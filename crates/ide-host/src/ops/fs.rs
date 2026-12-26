@@ -1,7 +1,7 @@
 use super::Channel;
 use crate::{Host, Project};
 use ide_command::command;
-use ide_core::{CancellationToken, IdeError, IdeResult, IpcBytes, RequestId};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcBytes, RequestId, TextChange};
 use ide_vfs::FileEntry;
 use ide_workspace::DeletionUndo;
 use serde::{Deserialize, Serialize};
@@ -369,6 +369,36 @@ pub async fn fs_create_file_bytes(host: &Host, window: &str, path: PathBuf, data
     .await
 }
 
+/// Writes a file whose replacement the user already confirmed (a save dialog). An existing one is
+/// replaced in one step, so it is still there when the write fails.
+#[command(trust = always)]
+pub async fn fs_replace_file_bytes(host: &Host, window: &str, path: PathBuf, data: IpcBytes) -> IdeResult<()> {
+    let project = host.project(window).ok();
+    host.blocking(move || {
+        let new = path.symlink_metadata().is_err();
+        if new {
+            ide_vfs::create_file_bytes(&path, &data)?;
+        } else {
+            // Refuses what the project's rules don't let go, such as a Unity asset's `.meta`.
+            ide_workspace::file_ops::deletion_paths(&path)?;
+            if let Some(p) = &project
+                && path.is_file()
+            {
+                p.history.record_deletion(&path, DELETE_SNAPSHOT_LIMIT);
+            }
+            ide_vfs::replace_file_bytes(&path, &data)?;
+        }
+        if let Some(p) = project {
+            if new {
+                notify_vcs_of_created_file(&p, &path);
+            }
+            p.documents.on_disk_changed(&[path]);
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[command(trust = always)]
 pub async fn fs_create_dir(path: PathBuf) -> IdeResult<()> {
     super::blocking(move || ide_vfs::create_dir(&path)).await
@@ -680,25 +710,88 @@ pub async fn fs_read_text(host: &Host, window: &str, path: PathBuf) -> IdeResult
     .await
 }
 
+/// `read` for each of `items`, on a few threads: `None` where it panicked.
+fn read_each<T: Sync, R: Send>(items: &[T], read: impl Fn(&T) -> Option<R> + Sync) -> Vec<Option<R>> {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let chunk = items.len().div_ceil(workers).max(1);
+    let read = &read;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = items
+            .chunks(chunk)
+            .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|(len, h)| h.join().unwrap_or_else(|_| std::iter::repeat_with(|| None).take(len).collect()))
+            .collect()
+    })
+}
+
 /// Reads many text files in one call, as `fs_read_text` does each (usage lists show a line from
 /// each of hundreds of files): `None` for one that can't be read.
 #[command(trust = always)]
 pub async fn fs_read_texts(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<Vec<Option<String>>> {
     let project = host.project(window).ok();
     host.blocking(move || {
-        let read = |path: &PathBuf| match &project {
+        Ok(read_each(&paths, |path| match &project {
             Some(p) => p.text_of(path).ok(),
             None => ide_vfs::load_text(path).ok().map(|t| t.text),
-        };
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
-        let chunk = paths.len().div_ceil(workers).max(1);
-        Ok(std::thread::scope(|scope| {
-            let parts: Vec<_> = paths
-                .chunks(chunk)
-                .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
-                .collect();
-            parts.into_iter().flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![None; len])).collect()
         }))
+    })
+    .await
+}
+
+/// A file and the text it had when last read.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownText {
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// What [`fs_diff_texts`] says of a file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", tag = "kind", content = "changes")]
+pub enum TextDiff {
+    Changes(Vec<TextChange>),
+    /// Binary, or over [`ide_vfs::LARGE_FILE_THRESHOLD`].
+    NoText,
+    /// Missing, or it can't be read now.
+    Unread,
+}
+
+/// Changes when a file does: its modification time and size. `None` for one that is missing.
+#[command(trust = always)]
+pub async fn fs_stamps(host: &Host, paths: Vec<PathBuf>) -> IdeResult<Vec<Option<String>>> {
+    let stamp = |path: &PathBuf| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(format!("{}:{}", ide_vfs::mtime_ms(&meta), meta.len()))
+    };
+    host.blocking(move || Ok(paths.iter().map(stamp).collect())).await
+}
+
+/// What changed in each file on disk since it had `text`, as an open document gets it when it is
+/// reloaded.
+#[command(trust = always)]
+pub async fn fs_diff_texts(host: &Host, window: &str, files: Vec<KnownText>) -> IdeResult<Vec<TextDiff>> {
+    let project = host.project(window).ok();
+    host.blocking(move || {
+        let diff = |file: &KnownText| {
+            let meta = std::fs::metadata(&file.path).ok().filter(|meta| meta.is_file())?;
+            if meta.len() > ide_vfs::LARGE_FILE_THRESHOLD {
+                return Some(TextDiff::NoText);
+            }
+            let loaded = match &project {
+                Some(p) => p.documents.load_file(&file.path),
+                None => ide_vfs::load_text(&file.path),
+            }
+            .ok()?;
+            if loaded.binary {
+                return Some(TextDiff::NoText);
+            }
+            Some(TextDiff::Changes(ide_text::Document::new(&file.text).diff(&loaded.text).changes))
+        };
+        Ok(read_each(&files, diff).into_iter().map(|found| found.unwrap_or(TextDiff::Unread)).collect())
     })
     .await
 }
@@ -734,15 +827,7 @@ pub async fn fs_read_file_lines(
                 }?;
                 Some(lines_at(&text, &query.lines))
             };
-            let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
-            let chunk = files.len().div_ceil(workers).max(1);
-            let out = std::thread::scope(|scope| {
-                let parts: Vec<_> = files
-                    .chunks(chunk)
-                    .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
-                    .collect();
-                parts.into_iter().flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![None; len])).collect::<Vec<_>>()
-            });
+            let out = read_each(&files, read);
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
@@ -820,8 +905,8 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_read_file_lines, inside_any_root,
-        window_project,
+        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_read_file_lines,
+        fs_replace_file_bytes, inside_any_root, window_project,
     };
     use crate::ops::Channel;
     use crate::{Host, HostConfig};
@@ -873,6 +958,85 @@ mod tests {
         std::fs::write(right.join("a.txt"), "kept").unwrap();
         assert!(copy_entry(None, &left, &right, Path::new("a.txt"), false).is_err());
         assert_eq!(std::fs::read_to_string(right.join("a.txt")).unwrap(), "kept");
+    }
+
+    #[tokio::test]
+    async fn fs_replace_file_bytes_creates_and_replaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let replace =
+            |path: &Path, data: &[u8]| fs_replace_file_bytes(&host, "main", path.to_path_buf(), data.to_vec().into());
+        let file = tmp.path().join("new/plot.png");
+        replace(&file, b"\x89PNG\xff").await.unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"\x89PNG\xff");
+        replace(&file, b"second").await.unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"second");
+
+        // The `.meta` of a Unity asset is refused.
+        std::fs::create_dir_all(tmp.path().join("Assets")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("ProjectSettings")).unwrap();
+        std::fs::write(tmp.path().join("ProjectSettings/ProjectVersion.txt"), "").unwrap();
+        for name in ["logo.png", "logo.png.meta"] {
+            std::fs::write(tmp.path().join("Assets").join(name), name).unwrap();
+        }
+        assert!(replace(&tmp.path().join("Assets/logo.png.meta"), b"x").await.is_err());
+        assert_eq!(std::fs::read(tmp.path().join("Assets/logo.png.meta")).unwrap(), b"logo.png.meta");
+
+        // A folder is refused and kept.
+        assert!(replace(&tmp.path().join("new"), b"x").await.is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"second");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fs_replace_file_bytes_keeps_modes_and_links() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let at = |name: &str| tmp.path().join(name);
+        let replace = |path: PathBuf| fs_replace_file_bytes(&host, "main", path, b"new".to_vec().into());
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        // A new file gets the default mode, not the temporary file's.
+        std::fs::write(at("default"), "").unwrap();
+        replace(at("created")).await.unwrap();
+        assert_eq!(mode(&at("created")), mode(&at("default")));
+
+        // An existing one keeps its own.
+        std::fs::write(at("read-only"), "old").unwrap();
+        std::fs::set_permissions(at("read-only"), std::fs::Permissions::from_mode(0o444)).unwrap();
+        replace(at("read-only")).await.unwrap();
+        assert_eq!(std::fs::read(at("read-only")).unwrap(), b"new");
+        assert_eq!(mode(&at("read-only")), 0o444);
+
+        // A link is replaced; the file it points to is not touched.
+        std::fs::write(at("target"), "old").unwrap();
+        std::fs::create_dir(at("folder")).unwrap();
+        std::fs::write(at("folder/kept"), "old").unwrap();
+        for (link, target) in [("link", "target"), ("dangling", "gone"), ("folder-link", "folder")] {
+            symlink(at(target), at(link)).unwrap();
+            replace(at(link)).await.unwrap();
+            assert!(!at(link).is_symlink());
+            assert_eq!(std::fs::read(at(link)).unwrap(), b"new");
+        }
+        assert_eq!(std::fs::read(at("target")).unwrap(), b"old");
+        assert_eq!(std::fs::read(at("folder/kept")).unwrap(), b"old");
+        assert!(!at("gone").exists());
+    }
+
+    /// Longer than a name with a temporary file's suffix may be.
+    #[tokio::test]
+    async fn fs_replace_file_bytes_takes_long_names_and_read_only_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let dir = tmp.path().join("out");
+        let file = dir.join(format!("{}.txt", "n".repeat(240)));
+        fs_replace_file_bytes(&host, "main", file.clone(), b"old".to_vec().into()).await.unwrap();
+        ide_vfs::set_writable(&file, false).unwrap();
+        fs_replace_file_bytes(&host, "main", file.clone(), b"new".to_vec().into()).await.unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert!(std::fs::metadata(&file).unwrap().permissions().readonly());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
 
     #[tokio::test]
@@ -1037,6 +1201,7 @@ ide_command::domain!(
     fs_delete,
     fs_delete_many,
     fs_delete_with_undo,
+    fs_diff_texts,
     fs_entry_kind,
     fs_find_package_dir,
     fs_has_trash,
@@ -1046,9 +1211,11 @@ ide_command::domain!(
     fs_read_texts,
     fs_refresh,
     fs_rename,
+    fs_replace_file_bytes,
     fs_same_file,
     fs_scratches_dir,
     fs_set_writable,
+    fs_stamps,
     fs_synchronize_directories,
     fs_undo_delete,
 );

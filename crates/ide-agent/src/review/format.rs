@@ -54,6 +54,17 @@ impl Format {
         Some(decode(&std::fs::read(path).ok()?)?.1)
     }
 
+    /// The bytes `text`, with `\n` line breaks, had when written in this format; `None` for
+    /// mixed line endings, which the text does not keep.
+    pub(super) fn encode(&self, text: &str) -> Option<Vec<u8>> {
+        let text = match self.eol {
+            Eol::Mixed => return None,
+            Eol::Crlf => text.replace('\n', "\r\n"),
+            Eol::Lf | Eol::None => text.to_owned(),
+        };
+        ide_vfs::encode(&text, &self.encoding, self.bom).ok()
+    }
+
     /// Whether text of this format, written the way of `now`, gives the same bytes.
     pub(super) fn restorable_in(&self, now: &Self) -> bool {
         // ASCII is the same bytes in every encoding but UTF-16.

@@ -175,6 +175,13 @@ interface editor {
     /// A project-relative path targets one file; none targets all open matching tabs.
     refresh-tab-titles: func(project: borrow<project>, path: option<string>) -> result<_, error>;
 
+    /// Ask for this plugin's inlay hints again in a trusted project (API 1.27).
+    /// A project-relative path targets one file. With none, refresh every editor
+    /// of a declared language. Requests are debounced and hidden tabs wait until
+    /// shown. Available from commands and background events. Returns invalid
+    /// without an `inlay-hints` provider declaration.
+    refresh-inlay-hints: func(project: borrow<project>, path: option<string>) -> result<_, error>;
+
     /// A file open in an editor.
     resource text-editor {
         /// Absolute path of the file.

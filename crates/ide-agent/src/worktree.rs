@@ -3534,6 +3534,11 @@ const MAX_SUMMARY_BYTES: usize = 1024 * 1024;
 /// medium files would otherwise diff them all; past this the rest are listed by kind only.
 const MAX_SUMMARY_TOTAL_BYTES: usize = 4 * MAX_SUMMARY_BYTES;
 
+/// Maximum files read from disk and baseline per turn comparison. Past this (or once
+/// [`MAX_SUMMARY_TOTAL_BYTES`] is spent), remaining paths are classified from `lstat` metadata
+/// alone so massive turns cannot stall turn completion for minutes.
+const MAX_SUMMARY_FILES: usize = 256;
+
 /// The files among `changed` that differ from how they were as the turn `start` began.
 pub(crate) fn turn_changes(
     cwd: &Path,
@@ -3569,14 +3574,38 @@ pub(crate) fn compare_turn(
     // Charged as files are diffed: a turn that rewrites hundreds of files stays bounded, and
     // the rest are listed with their kind and no counts rather than delaying the turn's end.
     let mut spent = 0usize;
+    let mut inspected = 0usize;
     for rel in changed {
         let path = base.join(rel);
+        let meta = std::fs::symlink_metadata(&path);
+        // Once the byte or file budget is exhausted, skip disk reads and git baseline lookups:
+        // reading thousands of blobs just to discard their line counts stalls turn completion.
+        if spent >= MAX_SUMMARY_TOTAL_BYTES || inspected >= MAX_SUMMARY_FILES {
+            let kind = match meta {
+                Ok(m) if m.is_dir() && !m.file_type().is_symlink() => continue,
+                Ok(_) => ChangeKind::Modified,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => ChangeKind::Deleted,
+                Err(_) => continue,
+            };
+            out.push(AgentChange {
+                rel_path: rel.clone(),
+                kind,
+                added: 0,
+                removed: 0,
+                old_path: None,
+                repo: None,
+                path: IpcPath(path),
+                read_only: false,
+            });
+            continue;
+        }
         // A regular file larger than the summary budget is never read: listing it from
         // metadata alone keeps a huge file from stalling the end of the turn.
-        let large = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > MAX_SUMMARY_BYTES as u64);
+        let large = meta.is_ok_and(|m| m.is_file() && m.len() > MAX_SUMMARY_BYTES as u64);
         // A folder (a submodule, say) or a file that can't be read has nothing to compare.
         let now = if large { Some(Some(Entry::default())) } else { on_disk(&path, rel) };
         let Some(now) = now else { continue };
+        inspected += 1;
         // The start snapshot is only read for files a summary can afford to diff; a larger
         // file keeps an existence-only baseline so it is still `Modified`, not mistaken for
         // `Added` when it already existed at the turn's start.
@@ -3613,7 +3642,8 @@ pub(crate) fn compare_turn(
         };
         let (old, new) = (then_entry.as_ref(), now.as_ref());
         let cost = [old, new].iter().flatten().map(|e| e.bytes.len()).sum::<usize>();
-        let (added, removed) = if spent + cost > MAX_SUMMARY_TOTAL_BYTES {
+        let (added, removed) = if spent.saturating_add(cost) > MAX_SUMMARY_TOTAL_BYTES {
+            spent = MAX_SUMMARY_TOTAL_BYTES;
             (0, 0)
         } else {
             spent += cost;
@@ -5827,5 +5857,80 @@ mod tests {
             changed_in_turn_scoped(&workspace, &start, &mut live_end, &mut committed, &[], &[repo_b], None).unwrap();
         assert_eq!(scoped, changed_in_turn(&workspace, &start).unwrap());
         assert!(scoped.1.contains("repo-b/committed.txt"));
+    }
+
+    #[test]
+    fn compare_turn_stops_reading_baselines_once_file_budget_is_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let total = MAX_SUMMARY_FILES + 20;
+        let mut changed = BTreeSet::new();
+        for i in 0..total {
+            let rel = format!("f{i:04}.txt");
+            if i < total - 2 {
+                std::fs::write(dir.path().join(&rel), format!("line {i}\n")).unwrap();
+            }
+            changed.insert(rel);
+        }
+        // Also include a directory entry past the budget; it must still be skipped.
+        std::fs::create_dir(dir.path().join("z_dir")).unwrap();
+        changed.insert("z_dir".into());
+
+        let then_calls = std::cell::Cell::new(0usize);
+        let existed_calls = std::cell::Cell::new(0usize);
+        let out = compare_turn(
+            dir.path(),
+            &changed,
+            |_| {
+                then_calls.set(then_calls.get() + 1);
+                Ok(None)
+            },
+            |_| {
+                existed_calls.set(existed_calls.get() + 1);
+                false
+            },
+        );
+
+        assert_eq!(then_calls.get(), MAX_SUMMARY_FILES);
+        assert_eq!(existed_calls.get(), 0);
+        assert_eq!(out.len(), total);
+        assert!(out.iter().all(|c| c.rel_path != "z_dir"));
+        assert_eq!(out[0].kind, ChangeKind::Added);
+        assert_eq!(out[0].added, 1);
+        assert_eq!(out[MAX_SUMMARY_FILES].kind, ChangeKind::Modified);
+        assert_eq!(out[MAX_SUMMARY_FILES].added, 0);
+        assert_eq!(out[total - 1].kind, ChangeKind::Deleted);
+        assert_eq!(out[total - 1].removed, 0);
+    }
+
+    #[test]
+    fn compare_turn_stops_reading_baselines_once_byte_budget_is_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let chunk = "a\n".repeat(450 * 1024); // ~900 KiB (< MAX_SUMMARY_BYTES = 1 MiB)
+        let mut changed = BTreeSet::new();
+        for i in 0..8 {
+            let rel = format!("big{i}.txt");
+            std::fs::write(dir.path().join(&rel), &chunk).unwrap();
+            changed.insert(rel);
+        }
+
+        let then_calls = std::cell::Cell::new(0usize);
+        let out = compare_turn(
+            dir.path(),
+            &changed,
+            |_| {
+                then_calls.set(then_calls.get() + 1);
+                Ok(None)
+            },
+            |_| false,
+        );
+
+        // 4 files fit in the 4 MiB budget; the 5th exceeds it and trips the budget cap,
+        // so files 6..8 skip baseline reads entirely.
+        assert_eq!(then_calls.get(), 5);
+        assert_eq!(out.len(), 8);
+        assert!(out[0].added > 0);
+        assert_eq!(out[4].added, 0);
+        assert_eq!(out[7].added, 0);
+        assert_eq!(out[7].kind, ChangeKind::Modified);
     }
 }

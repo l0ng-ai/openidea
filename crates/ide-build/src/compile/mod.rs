@@ -466,19 +466,26 @@ fn gradle_steps(root: &Path, model: &BuildModel, kind: BuildKind, module: Option
 }
 
 fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Option<&Path>) -> Vec<BuildStep> {
-    let prefix = module
-        .and_then(|m| {
-            let rel = rel_str(root, m);
-            g.projects.iter().filter(|p| p.dir == rel).map(|p| p.path.clone()).next()
-        })
-        .filter(|p| p != ":")
-        .map(|p| format!("{p}:"))
-        .unwrap_or_default();
-    let tasks: Vec<String> = match kind {
-        BuildKind::Build => vec![format!("{prefix}classes"), format!("{prefix}testClasses")],
-        BuildKind::Rebuild => {
-            vec![format!("{prefix}clean"), format!("{prefix}classes"), format!("{prefix}testClasses")]
+    let project = module.and_then(|m| {
+        let rel = rel_str(root, m);
+        g.projects.iter().find(|p| p.dir == rel)
+    });
+    let prefix = project.filter(|p| p.path != ":").map(|p| format!("{}:", p.path)).unwrap_or_default();
+    let compile = || {
+        let compiled: Vec<&crate::GradleProject> = match project {
+            Some(p) => vec![p],
+            // A task name alone runs in every project of the opened build that has it.
+            None => g.projects.iter().filter(|p| p.build.is_none()).collect(),
+        };
+        if compiled.iter().any(|p| p.android) {
+            compiled.into_iter().flat_map(android_build_tasks).collect()
+        } else {
+            vec![format!("{prefix}classes"), format!("{prefix}testClasses")]
         }
+    };
+    let tasks: Vec<String> = match kind {
+        BuildKind::Build => compile(),
+        BuildKind::Rebuild => std::iter::once(format!("{prefix}clean")).chain(compile()).collect(),
         BuildKind::Artifacts => vec![format!("{prefix}assemble")],
     };
     let mut s = BuildStep::new(&g.command, &["--console=plain"], &subdir(root, &g.dir), Format::Gradle);
@@ -486,6 +493,21 @@ fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Opt
     s.env = g.env.clone();
     s.gradle_build = Some(g.dir.clone());
     vec![s]
+}
+
+/// The tasks that build `project` of a build with Android modules, which have no `classes`:
+/// the selected variant of an Android module, the classes of a JVM one.
+fn android_build_tasks(project: &crate::GradleProject) -> Vec<String> {
+    let path = project.path.trim_end_matches(':');
+    let has = |name: &str| project.tasks.iter().any(|t| t.name == name);
+    if !project.android {
+        return ["classes", "testClasses"].into_iter().filter(|t| has(t)).map(|t| format!("{path}:{t}")).collect();
+    }
+    let Some(variant) = project.android_variant.as_deref().map(crate::android::cap) else {
+        return vec![format!("{path}:assemble")];
+    };
+    let tests = Some(format!("compile{variant}UnitTestSources")).filter(|t| has(t));
+    std::iter::once(format!("assemble{variant}")).chain(tests).map(|t| format!("{path}:{t}")).collect()
 }
 
 fn sbt_project_for_module<'a>(
@@ -3162,6 +3184,43 @@ mod tests {
         assert_eq!(args(&app, true, BuildKind::Build), ["--console=plain", ":app:classes", ":app:testClasses"]);
         assert_eq!(args(&root, false, BuildKind::Build), ["--console=plain", "classes"]);
         assert_eq!(args(&root, true, BuildKind::Build), ["--console=plain", "classes", "testClasses"]);
+    }
+
+    #[test]
+    fn gradle_builds_the_selected_variant_of_android_modules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("g");
+        write(&root, "settings.gradle", "include 'app', 'lib', 'docs', 'shared'");
+        write(&root, "app/build.gradle", "plugins { id 'com.android.application' }");
+        write(&root, "lib/build.gradle", "plugins { id 'java-library' }");
+        write(&root, "docs/build.gradle", "");
+        write(&root, "shared/build.gradle", "plugins { id 'com.android.kotlin.multiplatform.library' }");
+        let mut model = crate::load(&root, &tmp.path().join("cache"), None);
+        let args = |model: &BuildModel, module: Option<&str>, kind| {
+            let module = module.map(|m| root.join(m));
+            let plan = super::plan(&root, model, kind, module.as_deref(), None, None, &CancellationToken::new());
+            plan.unwrap().steps[0].args[1..].to_vec()
+        };
+        assert_eq!(args(&model, None, BuildKind::Build), ["classes", "testClasses"]);
+
+        // What a sync reports (`android::add_unit_test_tasks` and the task list).
+        for p in &mut model.gradle[0].projects {
+            p.android = ["app", "shared"].contains(&p.dir.as_str());
+            if p.dir == "app" {
+                p.android_variant = Some("freeDebug".into());
+                p.tasks =
+                    vec![crate::GradleTask { name: "compileFreeDebugUnitTestSources".into(), ..Default::default() }];
+            }
+        }
+        let app = [":app:assembleFreeDebug", ":app:compileFreeDebugUnitTestSources"];
+        let lib = [":lib:classes", ":lib:testClasses"];
+        assert_eq!(args(&model, Some("app"), BuildKind::Build), app);
+        assert_eq!(args(&model, Some("app"), BuildKind::Rebuild), [&[":app:clean"], &app[..]].concat());
+        assert_eq!(args(&model, Some("lib"), BuildKind::Build), lib);
+        // A module without variants has only `assemble`; one without classes (root, docs) nothing.
+        let all = [&app[..], &lib, &[":shared:assemble"]].concat();
+        assert_eq!(args(&model, None, BuildKind::Build), all);
+        assert_eq!(args(&model, None, BuildKind::Rebuild), [&["clean"], &all[..]].concat());
     }
 
     #[test]

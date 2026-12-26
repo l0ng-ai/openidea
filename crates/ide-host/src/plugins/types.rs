@@ -20,6 +20,15 @@ pub enum PickerAction {
     Finish { keys: Option<Vec<String>> },
 }
 
+/// Settings can only approve the replacement it displayed, in the scope that owns it.
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PluginProgram {
+    Ready { path: ide_core::IpcPath },
+    Unavailable { path: ide_core::IpcPath },
+    Changed { path: ide_core::IpcPath, revision: String },
+}
+
 /// A line a view's `process` body printed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -369,6 +378,14 @@ pub enum PluginEvent {
         path: Option<ide_core::IpcPath>,
         languages: Vec<String>,
     },
+    /// The plugin's inlay hints may have changed in one file or throughout the project (API 1.27).
+    #[serde(rename_all = "camelCase")]
+    InlayHintsChanged {
+        plugin_id: String,
+        root: ide_core::IpcPath,
+        path: Option<ide_core::IpcPath>,
+        languages: Vec<String>,
+    },
     /// A tab title provider registered or unregistered.
     TabTitleProvidersChanged,
     /// Invalidate cached tab titles for one file or the project.
@@ -539,6 +556,7 @@ impl PluginEvent {
             | Self::OpenDiff { plugin_id, .. }
             | Self::OpenReviewDiff { plugin_id, .. }
             | Self::LineMarkersChanged { plugin_id, .. }
+            | Self::InlayHintsChanged { plugin_id, .. }
             | Self::TabTitlesChanged { plugin_id, .. }
             | Self::RenderedDocsChanged { plugin_id, .. }
             | Self::DecorationsChanged { plugin_id, .. }
@@ -792,6 +810,16 @@ pub struct DecorationSet {
     pub tree: bool,
     pub items: Vec<ide_plugin::Decoration>,
     pub file: Option<ide_plugin::FileDecoration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<PublishedNotice>,
+}
+
+/// The token identifies one publication, even when a plugin repeats identical text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PublishedNotice {
+    pub token: String,
+    pub source: String,
+    pub content: ide_plugin::EditorNotice,
 }
 
 /// A request that the invoking window acknowledges through plugin_answer_command.

@@ -7,10 +7,11 @@ use crate::state::AppState;
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult};
 use ide_extension::ActivationEvent;
+use ide_extension::install_set::InstallSet;
 use ide_host::plugins::intellij::{self, InstalledIntellijTheme, IntellijThemeSource};
 use ide_host::plugins::{
-    ActiveTheme, CatalogPlugin, Consent, EventKind, HostWorkspace, InstallPreview, PackageFile, PluginEvent,
-    PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
+    ActiveTheme, CatalogPlugin, Consent, ConsentedPackage, EventKind, HostWorkspace, InstallPreview, PackageFile,
+    PluginEvent, PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
 };
 use ide_plugin::Limits;
 use parking_lot::Mutex;
@@ -330,6 +331,18 @@ pub async fn plugin_install_dir(state: State<'_, AppState>, path: PathBuf, conse
     blocking(move || host.install_from_dir(&path, &consent)).await
 }
 
+/// Installs `packages` in order, or none of them: a plugin after the plugins it depends on.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_install_set(
+    state: State<'_, AppState>,
+    packages: Vec<ConsentedPackage>,
+) -> IdeResult<Vec<PluginInfo>> {
+    let host = state.plugins.clone();
+    blocking(move || host.install_set(&packages)).await
+}
+
 /// Confirms a plugin waiting for consent (project plugins, new capabilities).
 #[desktop_command(trust = outside_restricted)]
 #[tauri::command]
@@ -639,13 +652,30 @@ pub fn plugin_set_market_url(state: State<'_, AppState>, url: Option<String>) {
     state.plugins.set_market_url(url);
 }
 
-/// Downloads and checks a marketplace plugin; returns the folder for the install page.
+/// What installing a marketplace plugin brings along, with the optional dependencies in `optional`.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_market_download(state: State<'_, AppState>, id: String) -> IdeResult<PathBuf> {
+pub async fn plugin_market_install_set(
+    state: State<'_, AppState>,
+    id: String,
+    optional: Vec<String>,
+) -> IdeResult<InstallSet> {
     let host = state.plugins.clone();
-    blocking(move || host.download_market_plugin(&id)).await
+    blocking(move || host.market_install_set(&id, &optional)).await
+}
+
+/// Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_market_download(
+    state: State<'_, AppState>,
+    id: String,
+    version: Option<String>,
+) -> IdeResult<PathBuf> {
+    let host = state.plugins.clone();
+    blocking(move || host.download_market_version(&id, version.as_deref())).await
 }
 
 /// Downloads the marketplace's newer version of the installed plugin `id` without installing it:
@@ -907,11 +937,13 @@ ide_command::desktop_domain!(
     plugin_forget_net_setting,
     plugin_grant,
     plugin_install_dir,
+    plugin_install_set,
     plugin_installed_intellij_themes,
     plugin_list,
     plugin_log_tab_spawn,
     plugin_market,
     plugin_market_download,
+    plugin_market_install_set,
     plugin_market_screenshots,
     plugin_market_url,
     plugin_net_setting_host,

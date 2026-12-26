@@ -6,6 +6,8 @@ const ipc = vi.hoisted(() => ({
   cancelRequest: vi.fn(async () => undefined),
   runStart: vi.fn(),
   runStop: vi.fn(async () => ({ status: "ok", data: null })),
+  runTomcatHome: vi.fn(),
+  runTomcatBuild: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -20,8 +22,9 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
 
 import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
-import { provideNotificationService } from "@/workbench/contributions";
+import { provideNotificationService, registerRunConfigType } from "@/workbench/contributions";
 import { resetRuns, runtime, startRun, stopSession, useRun } from "./store";
+import { tomcatType } from "./tomcat";
 
 const config: RunConfig = {
   id: "application:Main",
@@ -92,6 +95,52 @@ describe("Stop during Java launch resolution", () => {
   });
 });
 
+describe("Stop during a Tomcat artifact build", () => {
+  const tomcat: RunConfig = {
+    ...config,
+    id: "tomcat:web",
+    name: "Tomcat 9.0.120",
+    kind: "tomcat",
+    command: "catalina",
+    args: ["run"],
+    params: { tomcatHome: "/tomcat", deployment: "artifact", artifact: "project:web", buildArtifact: "true" },
+  };
+  let disposeType: () => void;
+  beforeEach(() => {
+    disposeType = registerRunConfigType(tomcatType);
+  });
+  afterEach(() => disposeType());
+
+  it.each(["cancelled", "success"])("cancels the build and handles a late %s response", async (response) => {
+    type Result = Awaited<ReturnType<typeof import("@/platform/ipc").commands.runTomcatBuild>>;
+    let resolve!: (result: Result) => void;
+    ipc.runTomcatHome.mockResolvedValue({ status: "ok", data: {} });
+    ipc.runTomcatBuild.mockReturnValue(
+      new Promise<Result>((done) => {
+        resolve = done;
+      }),
+    );
+    const launch = startRun(tomcat);
+    await vi.waitFor(() => expect(ipc.runTomcatBuild).toHaveBeenCalledOnce());
+    const session = useRun.getState().sessions[0]!;
+    expect(session.status).toBe("starting");
+    const request = ipc.runTomcatBuild.mock.calls[0]![1];
+    await stopSession(session.id);
+    expect(ipc.cancelRequest).toHaveBeenCalledWith(request);
+    expect(useRun.getState().sessions[0]?.status).toBe("finished");
+    resolve(
+      response === "cancelled"
+        ? { status: "error", error: { kind: "cancelled", message: "request cancelled" } }
+        : { status: "ok", data: null },
+    );
+    await launch;
+    expect(ipc.runStart).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    expect(useRun.getState().sessions[0]).toMatchObject({ stopped: true, status: "finished", runId: null });
+    expect(runtime(session.id)!.resolveRequest).toBeUndefined();
+  });
+});
+
 describe("Java run host separator", () => {
   it.each([
     { client: "Win32", separator: ":", paths: ["/p/classes", "/lib/a.jar"] },
@@ -126,6 +175,15 @@ describe("an executor's resolved hook", () => {
     await start(resolved);
     expect(resolved.mock.calls[0]![0].args).toEqual(["-cp", "/p/target/classes", "Main"]);
     expect(ipc.runStart.mock.calls[0]![0].args).toEqual(["-javaagent:a.jar", "-cp", "/p/target/classes", "Main"]);
+  });
+
+  it("gets the command of a JAR Application, which has nothing to resolve", async () => {
+    ipc.runStart.mockResolvedValue({ status: "ok", data: 42 });
+    const jar = { ...config, kind: "jar-application", args: ["-jar", "app.jar"] };
+    const resolved = async (launch: RunConfig) => ({ ...launch, args: ["-javaagent:a.jar", ...launch.args] });
+    await startRun(jar, undefined, undefined, { launch: jar, resolved });
+    expect(ipc.javaResolveLaunch).not.toHaveBeenCalled();
+    expect(ipc.runStart.mock.calls[0]![0].args).toEqual(["-javaagent:a.jar", "-jar", "app.jar"]);
   });
 
   it("keeps a Gradle module's application out of Gradle", async () => {

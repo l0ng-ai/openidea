@@ -142,7 +142,7 @@ pub enum EditOrigin {
 pub trait DocumentObserver: Send + Sync {
     fn moved(&self, _from: &Path, _to: &Path) {}
     /// Only observers needing both versions should pay for materializing the two ropes.
-    fn observes_text(&self) -> bool {
+    fn observes_text(&self, _path: &Path) -> bool {
         false
     }
     fn text_changed(&self, _path: &Path, _origin: EditOrigin, _before: &str, _after: &str) {}
@@ -278,6 +278,17 @@ impl DocState {
         }
         !same_bytes
     }
+}
+
+/// A file as a document of it starts out.
+struct Opened {
+    loaded: ide_vfs::LoadedText,
+    encoding_chosen: bool,
+    editorconfig: Option<EditorConfigProps>,
+    doc: Document,
+    encoding: String,
+    has_bom: bool,
+    native_to_ascii: bool,
 }
 
 const CLEAN_SNAPSHOT_LIMIT: u64 = 5 * 1024 * 1024;
@@ -725,27 +736,15 @@ impl Documents {
         canonicalize_document_path(path).ok().and_then(|c| reg.by_key.get(&c).copied())
     }
 
-    /// Opens (or re-references) the document at `path`.
-    pub fn open(&self, path: &Path) -> IdeResult<DocumentInfo> {
-        let _operation = self.operations.lock();
-        if let Some(info) = self.reopen(path) {
-            return Ok(info);
-        }
+    /// What opening `path` would make of the file, without registering a document.
+    fn as_opened(&self, path: &Path) -> IdeResult<Opened> {
         let defaults = self.file_defaults();
         let editorconfig = self.editorconfig_for(path, &defaults);
         let (loaded, encoding_chosen) = Self::load_with_defaults(path, &defaults, editorconfig.as_ref())?;
         let editorconfig = editorconfig.filter(|_| !loaded.binary);
-        let language = (self.detect_language)(path, loaded.text.lines().next());
-        let ui_mode = (self.detect_ui_mode)(path, &language);
-        // Archive entries (`<jar>!/<entry>`) are read-only and kept from language
-        // servers and Local History, which only know real files.
-        let in_archive = ide_vfs::is_archive_path(path);
-        let meta = if in_archive { None } else { std::fs::metadata(path).ok() };
-        let writable = !in_archive && meta.as_ref().map(|m| !m.permissions().readonly()).unwrap_or(true);
-        let empty_file = meta.as_ref().is_some_and(|m| m.len() == 0);
-        let observed = !(loaded.binary || loaded.too_large || in_archive);
+        let empty_file = !ide_vfs::is_archive_path(path) && std::fs::metadata(path).is_ok_and(|m| m.len() == 0);
         let mut doc = Document::new(&loaded.text);
-        let (mut encoding, mut has_bom) = (loaded.encoding, loaded.has_bom);
+        let (mut encoding, mut has_bom) = (loaded.encoding.clone(), loaded.has_bom);
         // An empty file has nothing to detect: Code Style / File Encodings defaults apply.
         if empty_file && !loaded.binary {
             doc.set_line_ending(defaults.line_ending);
@@ -769,6 +768,26 @@ impl Documents {
                 (encoding, has_bom) = (enc.to_owned(), bom);
             }
         }
+        let native_to_ascii = !loaded.binary && defaults.native_to_ascii_for(path);
+        Ok(Opened { loaded, encoding_chosen, editorconfig, doc, encoding, has_bom, native_to_ascii })
+    }
+
+    /// Opens (or re-references) the document at `path`.
+    pub fn open(&self, path: &Path) -> IdeResult<DocumentInfo> {
+        let _operation = self.operations.lock();
+        if let Some(info) = self.reopen(path) {
+            return Ok(info);
+        }
+        let Opened { loaded, encoding_chosen, editorconfig, doc, encoding, has_bom, native_to_ascii } =
+            self.as_opened(path)?;
+        let language = (self.detect_language)(path, loaded.text.lines().next());
+        let ui_mode = (self.detect_ui_mode)(path, &language);
+        // Archive entries (`<jar>!/<entry>`) are read-only and kept from language
+        // servers and Local History, which only know real files.
+        let in_archive = ide_vfs::is_archive_path(path);
+        let meta = if in_archive { None } else { std::fs::metadata(path).ok() };
+        let writable = !in_archive && meta.as_ref().map(|m| !m.permissions().readonly()).unwrap_or(true);
+        let observed = !(loaded.binary || loaded.too_large || in_archive);
         // The loaded text doubles as the IPC copy when normalization had nothing
         // to do, so a huge file is held at most twice (rope + response).
         let ipc_text = (!loaded.text.contains('\r')).then_some(loaded.text);
@@ -780,7 +799,7 @@ impl Documents {
             ui_mode,
             encoding,
             has_bom,
-            native_to_ascii: !loaded.binary && defaults.native_to_ascii_for(path),
+            native_to_ascii,
             read_only: !observed || !writable,
             large: loaded.large,
             too_large: loaded.too_large,
@@ -1083,7 +1102,7 @@ impl Documents {
         }
         let old = OnceCell::<String>::new();
         let new = OnceCell::<String>::new();
-        for observer in self.observers.read().iter().filter(|o| o.observes_text()) {
+        for observer in self.observers.read().iter().filter(|o| o.observes_text(&st.path)) {
             observer.text_changed(
                 &st.path,
                 origin,
@@ -1629,16 +1648,47 @@ impl Documents {
         if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
             return Err(stale());
         }
-        let info = self.open(path)?;
-        let text = self.with_doc(info.id, |state| {
-            self.check_disk_conflict(info.id, state);
-            if state.dirty && state.disk_conflict {
-                return Err(stale());
+        // Read without opening or closing anything: a buffer kept for a disconnected client has
+        // no reference, and closing after a read would drop it with its unsaved text.
+        match self.by_path(path) {
+            Some(id) => self.with_doc(id, |state| {
+                self.check_disk_conflict(id, state);
+                if state.dirty && state.disk_conflict {
+                    return Err(stale());
+                }
+                Ok(state.doc.text())
+            }),
+            None => Ok(self.as_opened(path)?.doc.text()),
+        }
+    }
+
+    /// The bytes saving `text`, with `\n` line breaks, would put in the file of `path`: in the
+    /// encoding, with the BOM and the line endings its document has, or would open with. `None`
+    /// when that cannot be told. Only reads: no document is opened, referenced or closed.
+    pub fn bytes_as_saved(&self, path: &Path, text: &str) -> Option<Vec<u8>> {
+        if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+            return None;
+        }
+        let encode = |line_ending: LineEnding, encoding: &str, has_bom: bool, native_to_ascii: bool| {
+            let text = text.replace('\n', line_ending.as_str());
+            Ok(if native_to_ascii {
+                ide_vfs::encode_properties_ascii(&text).into_bytes()
+            } else {
+                ide_vfs::encode(&text, encoding, has_bom)?
+            })
+        };
+        let bytes: IdeResult<Vec<u8>> = match self.by_path(path) {
+            Some(id) => {
+                self.with_doc(id, |st| encode(st.doc.line_ending(), &st.encoding, st.has_bom, st.native_to_ascii))
             }
-            Ok(state.doc.text())
-        });
-        self.close(info.id);
-        text
+            None => self.as_opened(path).and_then(|opened| {
+                if opened.loaded.binary {
+                    return Err(IdeError::invalid("binary file"));
+                }
+                encode(opened.doc.line_ending(), &opened.encoding, opened.has_bom, opened.native_to_ascii)
+            }),
+        };
+        bytes.ok()
     }
 
     /// Whether the document has unsaved changes.

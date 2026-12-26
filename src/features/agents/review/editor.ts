@@ -1,5 +1,5 @@
 /** Draws the review queue's hunks in a file's text editor. */
-import type { Extension, Range } from "@codemirror/state";
+import { Compartment, type Extension, type Range } from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -15,6 +15,7 @@ import { LINE_INSET } from "@/editor/core/cm/lineInset";
 import { clearContext, setContext } from "@/platform/context";
 import { useFormFactor } from "@/platform/formFactor";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { useAgents } from "../storeState";
 import { reviewActions, reviewContext } from "./context";
 import { holdingCaretLine, hunkAtCaret, reviewField, setControls, setReview } from "./hunks";
@@ -339,10 +340,42 @@ const geometry = ViewPlugin.fromClass(
   },
 );
 
+/** Whether an editor has anything to do for review: the option is on, or files wait. */
+const wanted = () => useReview.getState().files.size > 0 || !!useProject.getState().settings?.agents?.reviewEdits;
+
+/** Puts `parts` into the editor while they are wanted: with review off it does no work. */
+function whileWanted(parts: Extension): Extension {
+  const installed = new Compartment();
+  const follow = ViewPlugin.define((view) => {
+    let on = view.state.facet(reviewContext) !== null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Not from inside an update, where nothing may be dispatched.
+    const check = () => {
+      if (wanted() === on) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        on = wanted();
+        view.dispatch({ effects: installed.reconfigure(on ? parts : []) });
+      });
+    };
+    const unqueue = useReview.subscribe(check);
+    const unset = useProject.subscribe(check);
+    check();
+    return {
+      destroy() {
+        clearTimeout(timer);
+        unqueue();
+        unset();
+      },
+    };
+  });
+  return [installed.of(wanted() ? parts : []), follow];
+}
+
 export function reviewExtension(ctx: EditorDocContext): Extension {
   // Library classes are not in the checkout, and the phone has no review.
   if (ctx.virtual || useFormFactor.getState().formFactor === "phone") return [];
-  return [
+  return whileWanted([
     reviewContext.of(ctx),
     reviewActions.of({
       undo: (view, hunk) => void undoInEditor(view, ctx, view.state.field(reviewField).hunks[hunk]),
@@ -354,5 +387,5 @@ export function reviewExtension(ctx: EditorDocContext): Extension {
     geometry,
     theme,
     ViewPlugin.define((view) => new ReviewFetcher(view, ctx.path)),
-  ];
+  ]);
 }

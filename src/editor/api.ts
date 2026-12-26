@@ -45,8 +45,15 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { cornerInset } from "@/editor/core/cm/cornerInset";
 export { iconAreaSource, mapLineStart, type IconAreaSource } from "@/editor/core/cm/iconArea";
 export { lineNumberOption, setLineNumberOptions, type LineNumberOptions } from "@/editor/core/cm/lineNumberOptions";
-export { lineMarks } from "@/editor/core/cm/lineMarks";
+export { lineMarks, type LineMarkStore } from "@/editor/core/cm/lineMarks";
 export { gutterIconsOn } from "@/editor/core/cm/localAppearance";
+export {
+  collapseEmptyTag,
+  collapseEmptyTagChange,
+  rawEmptyElements,
+  type EmptyTagCollapse,
+  type RawEmptyElement,
+} from "@/editor/core/cm/emptyTagCollapse";
 export {
   invalidateNavigationProviders,
   navigationEpoch,
@@ -104,7 +111,9 @@ export interface EditorContribution {
    * language-server document and URI (see {@link cellEditorExtensions}).
    */
   cellExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
-  /** Extensions for the source editor in the Find in Files dialog. */
+  /** Gutter extensions shared by Find in Files, Find and Find Usages. */
+  findPreviewGutter?: Extension;
+  /** Extensions for the source editors in the Find in Files dialog and Find Usages. */
   findPreviewExtensions?: (ctx: EditorDocContext) => Extension;
   /**
    * Extensions for a diff viewer pane that shows a file's open document (the working copy,
@@ -206,6 +215,30 @@ export function registerEditorContribution(c: EditorContribution): () => void {
 
 export function editorContributions(): EditorContribution[] {
   return [...useEditorRegistry.getState().contributions.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+}
+
+/** Keep the Find gutter live across VCS settings changes without restarting the dialog's language features. */
+export function findPreviewGutters(): Extension {
+  const compartment = new Compartment();
+  const gutters = () =>
+    editorContributions()
+      .map((c) => c.findPreviewGutter)
+      .filter((g) => g !== undefined);
+  const initial = gutters();
+  return [
+    compartment.of(initial),
+    ViewPlugin.define((view) => {
+      let current = initial;
+      const unsubscribe = useEditorRegistry.subscribe((state, previous) => {
+        if (state.contributions === previous.contributions) return;
+        const next = gutters();
+        if (next.length === current.length && next.every((g, i) => g === current[i])) return;
+        current = next;
+        view.dispatch({ effects: compartment.reconfigure(next) });
+      });
+      return { destroy: unsubscribe };
+    }),
+  ];
 }
 
 const embeddedCompartment = new Compartment();

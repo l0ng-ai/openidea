@@ -19,6 +19,8 @@ A plugin that needs a new extension point brings the extension point to the Open
 3. OpenIDEA's `plugins-index.yml` workflow merges that index into the release's `plugins-index.json` within the hour.
 4. IDEs read the index daily (or right away with **Rescan Plugins** in the gear menu of **Settings › Plugins**), and offer the newest version of each plugin they can load.
 
+The index lists the `[[depends]]` of each package, so a plugin installs together with the plugins it requires: the install page shows each one with its own permissions, and nothing is installed when one of them is missing or fails.
+
 ## List a plugin
 
 <Steps>

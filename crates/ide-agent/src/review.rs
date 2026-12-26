@@ -293,6 +293,8 @@ type Stamp = (u32, bool, BTreeMap<PathBuf, Option<String>>, usize);
 
 type Setting = Arc<dyn Fn() -> bool + Send + Sync>;
 
+type Encoder = Arc<dyn Fn(&Path, &str) -> Option<Vec<u8>> + Send + Sync>;
+
 type DocumentHook = Arc<dyn Fn(bool) -> BTreeSet<PathBuf> + Send + Sync>;
 
 #[derive(Default)]
@@ -300,6 +302,11 @@ pub(super) struct Queue {
     active: AtomicBool,
     timer: AtomicBool,
     documents: Mutex<Option<DocumentHook>>,
+    /// What the document of a file would write for a text.
+    encoder: RwLock<Option<Encoder>>,
+    /// Files with nothing queued whose undone changes may come back: all that is watched while
+    /// the queue is not active.
+    recall: RwLock<BTreeSet<PathBuf>>,
     /// Settings › Agents › "Review edits in the editor"; off until the host says where to read it.
     setting: RwLock<Option<Setting>>,
     edits: Mutex<Vec<Edit>>,
@@ -340,7 +347,6 @@ impl State {
         !self.files.is_empty()
             || self.turns.values().any(|t| t.enabled)
             || !self.pending.is_empty()
-            || !self.removed.is_empty()
             || self.unsaved.values().any(|u| u.outside.is_some())
     }
 
@@ -406,8 +412,20 @@ impl State {
     }
 
     fn stamp(&self) -> Stamp {
-        let mid_turn = !self.background.is_empty() || self.turns.values().any(|t| t.enabled);
-        (self.revision, mid_turn, self.heads.clone(), self.unsaved.len())
+        (self.revision, self.mid_turn(), self.heads.clone(), self.unsaved.len())
+    }
+
+    /// A background command alone does not count: what changes while only it runs is taken
+    /// for the user's.
+    fn mid_turn(&self) -> bool {
+        self.turns.values().any(|t| t.enabled)
+    }
+
+    /// An undone change may have come back to a file nothing else is watched in.
+    fn recall(&mut self, path: &Path) {
+        let Some(before) = self.removed.text(path).map(str::to_owned) else { return };
+        let Some(after) = read(path).filter(|after| *after != before) else { return };
+        self.change(path.to_owned(), Some(&before), after, Author::Other);
     }
 
     fn confirm(&mut self, path: &Path) {
@@ -541,12 +559,12 @@ impl State {
         }
     }
 
-    /// Whether the text before the agent can go back into the file byte for byte.
+    /// Whether what the file held before the agent is known to the byte. That the document
+    /// writes those bytes is asked apart, by `saves_same`.
     fn exact(&self, path: &Path) -> bool {
         let Some(File { base: Some(base), format, .. }) = self.files.get(path) else { return true };
         // A replacement character stands for bytes that are lost.
-        !base.contains('\u{fffd}')
-            && format.as_ref().is_some_and(|was| format::Format::of(path).is_some_and(|now| was.restorable_in(&now)))
+        !base.contains('\u{fffd}') && format.is_some()
     }
 
     /// Takes in what another program wrote where no watcher of the project looks.
@@ -873,6 +891,15 @@ fn unchanged_among(repo: &Repo, paths: &[PathBuf], rev: &str) -> BTreeSet<PathBu
     repo.unchanged_since(paths, rev).unwrap_or_default()
 }
 
+fn inexact(path: &Path) -> IdeError {
+    let message = format!(
+        "{} cannot be put back exactly: its encoding, BOM or line endings changed, \
+         or its earlier text cannot be read in full",
+        path.display()
+    );
+    IdeError::invalid(message)
+}
+
 fn moved(path: &Path) -> IdeError {
     let message = format!("{} no longer leads to the file that was changed", path.display());
     IdeError::new(ErrorKind::OutOfSync, message)
@@ -1071,6 +1098,42 @@ impl State {
                 if !self.files.contains_key(&path) {
                     self.left.remove(&path);
                 }
+            }
+        }
+    }
+
+    /// The checkpoint is taken while the session starts, the prompt sent later: whatever
+    /// changed in between was on disk before the agent was asked, whoever wrote it.
+    fn take_as_before_prompt(&mut self, id: &str, cwd: &Path) {
+        // Beside another turn on review what changed is its agent's. A second look at the
+        // checkout would take for seen what that agent wrote since the first.
+        if self.turns.iter().any(|(other, turn)| other != id && turn.enabled) {
+            return;
+        }
+        let Some(turn) = self.turns.get(id) else { return };
+        let Ok((_, changed)) = worktree::changed_in_turn(cwd, &turn.start) else { return };
+        let Some(at) = turn.at.clone() else { return };
+        let mut gone = Vec::new();
+        for rel in changed {
+            let path = at.base.join(&rel);
+            if let Some(text) = read(&path) {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    self.vouch(&path, &bytes);
+                }
+                if let Some(turn) = self.turns.get_mut(id) {
+                    turn.seen.insert(path, text);
+                }
+            } else if matches!(path.try_exists(), Ok(false)) {
+                gone.push(rel);
+            }
+        }
+        // Deleted by now: one the agent makes there is new.
+        if !gone.is_empty()
+            && let Some(turn) = self.turns.get_mut(id)
+        {
+            let start = Arc::make_mut(&mut turn.start);
+            for rel in gone {
+                start.before.insert(rel, None);
             }
         }
     }
@@ -1286,6 +1349,9 @@ impl Shared {
         }
         let active = state.active();
         self.review.active.store(active, Ordering::Release);
+        if !state.removed.paths().eq(self.review.recall.read().iter()) {
+            *self.review.recall.write() = state.removed.paths().cloned().collect();
+        }
         let files = dirty.then(|| state.list());
         let stamp = state.stamp();
         let unwritten = stamp != state.stamp;
@@ -1421,10 +1487,18 @@ impl Shared {
     }
 
     pub(super) fn review_changed(self: &Arc<Self>, paths: &[PathBuf], full: bool) {
+        let shared = self.clone();
         if !self.review.active.load(Ordering::Acquire) {
+            // Nothing but what was undone is followed, and without asking Git.
+            let recall = self.review.recall.read();
+            let back: Vec<_> = paths.iter().filter(|p| recall.contains(*p)).cloned().collect();
+            if !back.is_empty() {
+                self.runtime.spawn_blocking(move || {
+                    shared.review_update(|state| back.iter().for_each(|path| state.recall(path)));
+                });
+            }
             return;
         }
-        let shared = self.clone();
         let paths = paths.to_vec();
         self.runtime.spawn_blocking(move || shared.reconcile(&paths, full, |_| {}));
     }
@@ -1481,7 +1555,7 @@ impl Shared {
     /// Whether what changes in the checkout now may be an agent's on review.
     pub(super) fn review_under_way(&self) -> bool {
         let state = self.review.state.lock();
-        !state.background.is_empty() || state.turns.values().any(|t| t.enabled)
+        state.active() && (!state.background.is_empty() || state.mid_turn())
     }
 
     /// The agents are stopped by an orderly exit: what they wrote is compared now and their
@@ -1494,7 +1568,11 @@ impl Shared {
     /// Revoking trust stops the agents too, and no Git may run for them then: without the
     /// turns' records nothing that follows looks into the repository.
     pub(super) fn review_distrust(&self) {
-        if !self.review_trusted() {
+        let nothing = {
+            let state = self.review.state.lock();
+            state.turns.is_empty() && state.background.is_empty() && !state.active()
+        };
+        if !nothing && !self.review_trusted() {
             let mut state = self.review.state.lock();
             state.turns.clear();
             state.background.clear();
@@ -1562,8 +1640,11 @@ impl Task {
     }
 
     pub(super) async fn sync_review_mode(&self) -> IdeResult<()> {
-        let next = self.state.lock().snapshot();
         let shared = self.shared.clone();
+        if !shared.review_option() && !shared.review.active.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let next = self.state.lock().snapshot();
         crate::blocking(move || {
             shared.review_mode(&next.id, shared.reviewed(&next));
             Ok(())
@@ -1589,7 +1670,12 @@ impl Task {
             if start && !active && !task.shared.review_option() {
                 return Ok(());
             }
-            let joined = start && (active || enabled) && task.shared.review_join(Some(&task.id));
+            if !start && !active && !task.shared.review.state.lock().turns.contains_key(&task.id) {
+                return Ok(());
+            }
+            if start && (active || enabled) {
+                task.shared.review_join(Some(&task.id));
+            }
             let turn = checkpoint.filter(|_| start).map(|checkpoint| {
                 let git = task.shared.git_executable.read().as_ref().and_then(|hook| hook());
                 ide_vcs::with_git_executable(git.as_deref(), || {
@@ -1606,6 +1692,9 @@ impl Task {
                         state.started += 1;
                         turn.order = state.started;
                         state.turns.insert(task.id.clone(), turn);
+                        if crate::git_enabled(&task.shared) && task.shared.review_trusted() {
+                            state.take_as_before_prompt(&task.id, &cwd);
+                        }
                     }
                 } else {
                     state.flush(true);
@@ -1614,9 +1703,11 @@ impl Task {
             };
             // Even a disabled turn may switch mode later or overlap another task.
             if active || enabled {
-                task.shared.reconcile(&[], !start || joined, update);
+                // In full at the start too: what waits is read before the prompt is sent.
+                task.shared.reconcile(&[], true, update);
             } else {
-                task.shared.review_update(update);
+                let git = task.shared.git_executable.read().as_ref().and_then(|hook| hook());
+                ide_vcs::with_git_executable(git.as_deref(), || task.shared.review_update(update));
             }
             task.shared.save_review();
             Ok(())
@@ -1631,8 +1722,12 @@ impl Task {
         }
         let background = !task.task.background.is_empty();
         drop(task);
+        let wanted = self.shared.review.active.load(Ordering::Acquire) || self.shared.review_option();
+        if !wanted && !self.shared.review.state.lock().background.contains(&self.id) {
+            return;
+        }
         let update = |state: &mut State| {
-            if background {
+            if background && wanted {
                 state.background.insert(self.id.clone());
             } else {
                 state.background.remove(&self.id);
@@ -1649,6 +1744,17 @@ impl Task {
 }
 
 impl Shared {
+    /// Whether the document of `path` writes `base` back to the very bytes it had: the one
+    /// question every write of the text before the agent is asked. The document may save
+    /// otherwise than the file reads now, by a setting or a choice made for it. Asks the
+    /// documents, so never with the queue locked.
+    fn saves_same(&self, path: &Path, base: &str, format: &format::Format) -> bool {
+        // Only a manager without a project has no documents, and it writes nothing.
+        let Some(encode) = self.review.encoder.read().clone() else { return true };
+        let original = format.encode(base);
+        original.is_some() && encode(path, base) == original
+    }
+
     /// Whether `path` still leads to the queued file itself: a folder above it replaced by a
     /// link would send a write or a delete elsewhere.
     fn in_place(&self, state: &State, path: &Path) -> bool {
@@ -1684,12 +1790,29 @@ impl AgentManager {
         *self.shared.review.documents.lock() = Some(Arc::new(sync));
     }
 
+    pub fn set_review_encoder(&self, encode: impl Fn(&Path, &str) -> Option<Vec<u8>> + Send + Sync + 'static) {
+        *self.shared.review.encoder.write() = Some(Arc::new(encode));
+    }
+
     pub fn observing_review(&self) -> bool {
         self.shared.review.active.load(Ordering::Acquire)
     }
 
+    /// Whether what happens to `path` in the editor matters to the queue.
+    pub fn watches_review(&self, path: &Path) -> bool {
+        if self.observing_review() {
+            return true;
+        }
+        let recall = self.shared.review.recall.read();
+        // Asked on every edit of every document: the disk is asked only for a file that shares
+        // its name with one remembered, which covers a folder reached through a link.
+        recall.contains(path)
+            || recall.iter().any(|known| known.file_name() == path.file_name())
+                && ide_core::canonicalize(path).is_ok_and(|real| recall.contains(&real))
+    }
+
     pub fn review_edit(&self, path: &Path, origin: Origin, before: &str, after: &str) {
-        if !self.observing_review() || before.len().max(after.len()) as u64 > worktree::SAVED_MAX {
+        if !self.watches_review(path) || before.len().max(after.len()) as u64 > worktree::SAVED_MAX {
             return;
         }
         let mut edits = self.shared.review.edits.lock();
@@ -1776,7 +1899,7 @@ impl AgentManager {
         // The editor undoes a hunk by this answer: a commit not yet reported has to count.
         self.shared.reconcile(&[], false, |_| {});
         let unwatched = !path.starts_with(self.shared.project_root());
-        self.shared.review_update(|s| {
+        let (mut answer, origin) = self.shared.review_update(|s| {
             if unwatched {
                 s.catch_up(path);
             }
@@ -1784,15 +1907,20 @@ impl AgentManager {
                 return Err(IdeError::not_found("no pending edits"));
             }
             let file = s.files.get(path).ok_or_else(|| IdeError::not_found("no pending edits"))?;
-            Ok(AgentReviewHunks {
+            let answer = AgentReviewHunks {
                 path: IpcPath(path.to_owned()),
                 revision: file.revision,
                 pending: s.waits(path),
                 text: file.text.clone(),
                 exact: s.exact(path),
                 hunks: diff_hunks(file.base.as_deref().unwrap_or_default(), &file.text),
-            })
-        })
+            };
+            Ok((answer, file.base.clone().zip(file.format.clone())))
+        })?;
+        if let Some((base, format)) = origin {
+            answer.exact = answer.exact && self.shared.saves_same(path, &base, &format);
+        }
+        Ok(answer)
     }
 
     /// Accepts each target that is still as shown; returns the files that are not, which go on
@@ -1821,7 +1949,7 @@ impl AgentManager {
         }
         // What a commit accepted is no longer to be undone, reported by the watcher or not.
         self.shared.reconcile(&[], false, |_| {});
-        self.shared.review_update(|s| {
+        let plan: Vec<_> = self.shared.review_update(|s| {
             if s.commits.values().any(|gate| gate.is_locked()) {
                 return Err(IdeError::new(ErrorKind::OutOfSync, "a commit is running; try again after it"));
             }
@@ -1844,18 +1972,22 @@ impl AgentManager {
                                 return Err(moved(path));
                             }
                             if !s.exact(path) {
-                                let message = format!(
-                                    "{} cannot be put back exactly: its encoding, BOM or line endings changed, \
-                                     or its earlier text cannot be read in full",
-                                    path.display()
-                                );
-                                return Err(IdeError::invalid(message));
+                                return Err(inexact(path));
                             }
-                            Ok(ReviewUndo { path: path.clone(), base: f.base.clone(), text: f.text.clone() })
+                            let undo = ReviewUndo { path: path.clone(), base: f.base.clone(), text: f.text.clone() };
+                            Ok((undo, f.format.clone()))
                         })
                 })
-                .collect()
-        })
+                .collect::<IdeResult<_>>()
+        })?;
+        plan.into_iter()
+            .map(|(undo, format)| match (&undo.base, format) {
+                (Some(base), Some(format)) if !self.shared.saves_same(&undo.path, base, &format) => {
+                    Err(inexact(&undo.path))
+                }
+                _ => Ok(undo),
+            })
+            .collect()
     }
 
     /// The files `plan` created by the agent are deleted: no document reports that.
@@ -1960,6 +2092,24 @@ mod rules_metadata {
             Some(Some("the user's\n".into()))
         );
         assert_eq!(before_turns(&turns, &root.join("made"), &mut Checkouts::default()), Some(None));
+    }
+
+    #[test]
+    fn a_turn_starting_beside_another_takes_nothing_for_seen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap().success());
+        let turn = |name: &str, order| {
+            let dir = root.join(name);
+            Turn::new(Weak::new(), &root, Arc::new(worktree::start_turn(&root, &dir).unwrap()), dir, true, order)
+        };
+        let mut state = State::default();
+        state.turns.insert("older".into(), turn("older", 1));
+        state.turns.insert("new".into(), turn("new", 2));
+        // The older agent writes while the new turn starts.
+        std::fs::write(root.join("made"), "agent\n").unwrap();
+        state.take_as_before_prompt("new", &root);
+        assert!(state.turns["new"].seen.is_empty());
     }
 
     #[test]

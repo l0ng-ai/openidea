@@ -5,9 +5,27 @@ import { numberLiteralIntentions } from "../numberLiterals";
 import { javaBreakStringIntentions } from "./breakString";
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
+import {
+  javaDefaultNotLastCaseInSwitchFixes,
+  javaDefaultNotLastCaseInSwitchIntentions,
+} from "./defaultNotLastCaseInSwitch";
 import { javaEscapeRanges } from "./escapes";
+import { forLoopReplaceableByWhileFixes, forLoopReplaceableByWhileIntentions } from "./forLoopReplaceableByWhile";
+import {
+  javaMultipleVariablesInDeclarationFixes,
+  javaMultipleVariablesInDeclarationIntentions,
+} from "./multipleVariablesInDeclaration";
 import { reassignedAt } from "./reassigned";
+import { javaSwapIfStatementsIntentions } from "./swapIfStatements";
 import { javaTextBlockIntentions } from "./textBlock";
+import {
+  javaUnnecessaryBlockStatementFixes,
+  javaUnnecessaryBlockStatementIntentions,
+} from "./unnecessaryBlockStatement";
+import {
+  javaUnnecessaryLabelOnBreakStatementFixes,
+  javaUnnecessaryLabelOnBreakStatementIntentions,
+} from "./unnecessaryLabelOnBreakStatement";
 import { javaUnterminatedLiteralRanges } from "./unterminated";
 
 const TYPE_TOKENS = new Set(["class", "interface", "enum", "record", "annotation", "type", "typeParameter"]);
@@ -124,6 +142,19 @@ const javaSemantics: LanguageSemantics = {
     ...javaTextBlockIntentions(view),
     ...javaCopyStringIntentions(view),
     ...numberLiteralIntentions(view, "java"),
+    ...javaUnnecessaryLabelOnBreakStatementIntentions(view),
+    ...forLoopReplaceableByWhileIntentions(view),
+    ...javaUnnecessaryBlockStatementIntentions(view),
+    ...javaSwapIfStatementsIntentions(view),
+    ...javaMultipleVariablesInDeclarationIntentions(view),
+    ...javaDefaultNotLastCaseInSwitchIntentions(view),
+  ],
+  quickFixes: (view, from, to) => [
+    ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
+    ...forLoopReplaceableByWhileFixes(view, from, to),
+    ...javaUnnecessaryBlockStatementFixes(view, from, to),
+    ...javaMultipleVariablesInDeclarationFixes(view, from, to),
+    ...javaDefaultNotLastCaseInSwitchFixes(view, from, to),
   ],
 };
 

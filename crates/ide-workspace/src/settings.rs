@@ -1,6 +1,6 @@
 use ide_core::settings::{ProjectStructureSettings, Settings};
 use ide_core::{IdeError, IdeResult, project_dir};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
 /// The UI languages the frontend ships (`LOCALES` in `src/platform/i18n.ts`).
-pub const UI_LOCALES: &[&str] = &["en", "zh", "zh-TW", "ko", "fr", "pl", "pt", "es", "tr", "ru"];
+pub const UI_LOCALES: &[&str] = &["en", "zh", "zh-TW", "ko", "fr", "pl", "pt", "es", "tr", "ru", "it"];
 
 /// Maps an OS language tag (`tr-TR`, `fr_CA.UTF-8`, `zh-Hant-HK`) to one of [`UI_LOCALES`], English otherwise.
 pub fn ui_locale_for(language: &str) -> &'static str {
@@ -63,6 +63,8 @@ pub struct SettingsStore {
     contributions: RwLock<BTreeMap<String, ProjectStructureSettings>>,
     /// The project file's text `own` was computed from (`None`: no file).
     project_text: RwLock<Option<String>>,
+    /// Reads the workspace members' settings ([`Self::effective_for`]).
+    members: Mutex<ProjectSettingsReader>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -115,6 +117,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["keymap"],
     &["keymapOverrides"],
     &["customKeymaps"],
+    // Abbreviations go with the shortcuts.
+    &["actionAbbreviations"],
 ];
 
 const PROJECT_ONLY: &[&[&str]] = &[&["languages", "java", "maven", "autoDiscover"]];
@@ -532,6 +536,8 @@ fn with_contributions(mut own: Settings, contributions: &BTreeMap<String, Projec
 pub struct ProjectSettingsReader {
     global_file: PathBuf,
     user: Option<(Option<String>, UserLayer)>,
+    /// The project read last, under `user`: its root, its file's text and its settings.
+    last: Option<(PathBuf, Option<String>, Settings)>,
     #[cfg(test)]
     user_merges: usize,
 }
@@ -541,6 +547,7 @@ impl ProjectSettingsReader {
         Self {
             global_file: config_dir.join(PROJECT_FILE),
             user: None,
+            last: None,
             #[cfg(test)]
             user_merges: 0,
         }
@@ -549,25 +556,34 @@ impl ProjectSettingsReader {
     /// The effective settings of the project at `root`.
     pub fn effective(&mut self, root: &Path) -> Settings {
         let text = read_layer_text(&self.global_file);
-        let user = match self.user.take() {
-            Some((previous, user)) if previous == text => user,
-            _ => {
-                #[cfg(test)]
-                {
-                    self.user_merges += 1;
-                }
-                user_layer(&self.global_file, text.as_deref(), &mut Vec::new())
+        if self.user.as_ref().is_none_or(|(previous, _)| *previous != text) {
+            #[cfg(test)]
+            {
+                self.user_merges += 1;
             }
-        };
+            let user = user_layer(&self.global_file, text.as_deref(), &mut Vec::new());
+            self.user = Some((text, user));
+            self.last = None;
+        }
+        let (_, user) = self.user.as_ref().expect("read above");
         let project_file = project_dir::path(root, PROJECT_FILE);
         let project_text = read_layer_text(&project_file);
+        // A workspace's folder takes settings from its workspace file too.
+        let reusable = !root.join(crate::workspace::FILE).exists();
+        if let Some((last, text, settings)) = &self.last
+            && reusable
+            && last == root
+            && *text == project_text
+        {
+            return settings.clone();
+        }
         let settings = project_settings(
-            std::borrow::Cow::Borrowed(&user),
+            std::borrow::Cow::Borrowed(user),
             Some(&project_file),
             project_text.as_deref(),
             &mut Vec::new(),
         );
-        self.user = Some((text, user));
+        self.last = reusable.then(|| (root.to_owned(), project_text, settings.clone()));
         settings
     }
 }
@@ -653,6 +669,7 @@ impl SettingsStore {
             own: RwLock::new(Settings::default()),
             contributions: RwLock::default(),
             project_text: RwLock::default(),
+            members: Mutex::new(ProjectSettingsReader::new(config_dir)),
         };
         store.reload();
         store
@@ -714,6 +731,11 @@ impl SettingsStore {
     /// Reads the settings of other projects under the same user settings ([`Self::for_project`]).
     pub fn reader(&self) -> ProjectSettingsReader {
         ProjectSettingsReader::new(self.global_file.parent().unwrap_or(Path::new("")))
+    }
+
+    /// The effective settings [`Self::for_project`] would have now, without merging unchanged files again.
+    pub fn effective_for(&self, root: &Path) -> Settings {
+        self.members.lock().effective(root)
     }
 
     /// Effective (merged) settings.
@@ -1360,6 +1382,18 @@ mod tests {
         assert_eq!(merges(&mut reader, "[editor]\nfontSize = 12\n"), 2);
         assert_eq!(merges(&mut reader, "[editor]\nfontSize = 11\n"), 3);
         assert_eq!(reader.effective(&workspace).general.project_name, "Shop");
+
+        // Reading one project again follows its file and the user's.
+        let store = SettingsStore::load(&config, Some(&workspace));
+        for (user, project) in [(11, 8), (11, 6), (12, 6), (12, 6)] {
+            std::fs::write(&global, format!("[editor]\nfontSize = {user}\n")).unwrap();
+            project_file(&members[0], &format!("[editor]\ntabSize = {project}\n"));
+            let read = store.effective_for(&members[0]);
+            assert_eq!(read, store.for_project(&members[0]).effective());
+            assert_eq!((read.editor.font_size, read.editor.tab_size), (user as f32, project));
+        }
+        std::fs::remove_file(project_dir::path(&members[0], PROJECT_FILE)).unwrap();
+        assert_eq!(store.effective_for(&members[0]), store.for_project(&members[0]).effective());
     }
 
     #[test]
@@ -1960,6 +1994,32 @@ mod tests {
         let loaded_with_proj = SettingsStore::load(&cfg, Some(&proj));
         assert_eq!(loaded_with_proj.effective().quick_lists.len(), 1);
         assert_eq!(loaded_with_proj.effective().quick_lists[0].id, "my-tools");
+    }
+
+    #[test]
+    fn action_abbreviations_round_trip_globally_and_reject_project_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        assert!(store.effective().action_abbreviations.is_empty());
+
+        store
+            .set(SettingsScope::Global, "actionAbbreviations", json!({"file.save": ["sv"], "vcs.commit": ["cm", "ci"]}))
+            .unwrap();
+
+        let reloaded = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(reloaded.effective().action_abbreviations["file.save"], vec!["sv"]);
+        assert_eq!(reloaded.effective().action_abbreviations["vcs.commit"], vec!["cm", "ci"]);
+
+        assert!(reloaded.set(SettingsScope::Project, "actionAbbreviations", json!({"file.save": ["evil"]})).is_err());
+
+        // Even if hand-edited into a project settings file, project abbreviations must not override global ones.
+        std::fs::create_dir_all(proj.join(".openidea")).unwrap();
+        std::fs::write(proj.join(".openidea/settings.toml"), "[actionAbbreviations]\n\"file.save\" = [\"evil\"]\n")
+            .unwrap();
+        let loaded_with_proj = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(loaded_with_proj.effective().action_abbreviations["file.save"], vec!["sv"]);
     }
 
     #[test]

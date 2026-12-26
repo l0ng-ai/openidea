@@ -119,6 +119,7 @@ export interface VcsSettingsValid {
   commit: CommitSettingsValid;
   confirmation: {
     onCreate: VcsConfirm;
+    applyToExternalFiles: boolean;
     onDelete: VcsConfirm;
     showUpdateOptions: boolean;
     confirmDropCommits: boolean;
@@ -413,6 +414,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     },
     confirmation: {
       onCreate: "ask",
+      applyToExternalFiles: false,
       onDelete: "ask",
       showUpdateOptions: true,
       confirmDropCommits: true,
@@ -619,6 +621,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
     },
     confirmation: {
       onCreate: oneOf(conf.onCreate, confirm, d.confirmation.onCreate),
+      applyToExternalFiles: bool(conf.applyToExternalFiles, d.confirmation.applyToExternalFiles),
       onDelete: oneOf(conf.onDelete, confirm, d.confirmation.onDelete),
       showUpdateOptions: bool(conf.showUpdateOptions, d.confirmation.showUpdateOptions),
       confirmDropCommits: bool(conf.confirmDropCommits, d.confirmation.confirmDropCommits),

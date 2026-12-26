@@ -5,6 +5,7 @@ import { scrollbarMarks } from "@/editor/api";
 import { deferred } from "@/test/deferred";
 import { reviewExtension } from "./editor";
 import { reviewHunks } from "./hunks";
+import { useProject } from "@/platform/project";
 import { receiveReview, resetReview } from "./store";
 import { compareLineFragments } from "@/editor/comparison";
 
@@ -178,5 +179,46 @@ describe("agent review in the editor", () => {
     expect(texts(".cm-line.cm-openidea-reviewCurrent")).toEqual(["b"]);
     view.dispatch({ selection: { anchor: 4 } });
     expect(texts(".cm-line.cm-openidea-reviewCurrent")).toEqual(["d"]);
+  });
+});
+
+describe("an editor while there is nothing to review", () => {
+  const editor = () =>
+    new EditorView({
+      doc: "a\n",
+      extensions: reviewExtension({ doc: 1, path: PATH, language: "typescript", uiMode: null, readOnly: false }),
+      parent: document.body,
+    });
+  const option = (reviewEdits: boolean) => useProject.setState({ settings: { agents: { reviewEdits } } as never });
+
+  afterEach(() => {
+    receiveReview([]);
+    useProject.setState({ settings: null });
+  });
+
+  it("asks the backend nothing, until a file is queued or the option is switched on", async () => {
+    option(false);
+    fsCanonicalize.mockClear();
+    view = editor();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(fsCanonicalize).not.toHaveBeenCalled();
+    agentReviewHunks.mockResolvedValue({
+      revision: 1,
+      path: PATH,
+      pending: false,
+      text: "a\n",
+      exact: true,
+      hunks: [hunk(0, 1, "z\n")],
+    });
+    queue(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(fsCanonicalize).toHaveBeenCalledTimes(1);
+    expect(lineTexts()).toEqual(["a"]);
+    receiveReview([]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(lineTexts()).toEqual([]);
+    option(true);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(fsCanonicalize).toHaveBeenCalledTimes(2);
   });
 });

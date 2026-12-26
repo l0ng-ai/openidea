@@ -309,7 +309,7 @@ impl State {
                 files.insert(path.clone(), SavedFile { base, text, confirmed, format });
             }
         }
-        let mid_turn = !self.background.is_empty() || self.turns.values().any(|t| t.enabled);
+        let mid_turn = self.mid_turn();
         let (checkout, left) = (self.checkout.clone(), self.left.clone());
         Saved { files, heads: self.heads.clone(), repos: self.repos.clone(), mid_turn, checkout, left }
     }
@@ -467,6 +467,14 @@ mod tests {
             p.save(&state, mid_turn);
             assert_eq!(p.reopen().heads.is_empty(), mid_turn);
         }
+    }
+
+    #[test]
+    fn a_background_command_alone_is_not_a_turn_under_way() {
+        let p = project();
+        let (mut state, _) = p.pending();
+        state.background.insert("task".into());
+        assert!(!state.saved().mid_turn);
     }
 
     fn hunks(state: &State, path: &Path) -> Option<(Option<String>, u32)> {

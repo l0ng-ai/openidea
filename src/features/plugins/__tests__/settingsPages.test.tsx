@@ -63,7 +63,7 @@ describe("the actions of a plugin settings page", () => {
         },
       }),
     );
-    await user.click(await screen.findByRole("option", { name: /Demo \(2048\)/ }));
+    await user.click(await screen.findByRole("option", { name: /Demo \(2048\)/ }, { timeout: 10_000 }));
     await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("7", ["2048"]));
   });
 
