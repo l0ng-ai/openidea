@@ -646,6 +646,9 @@ struct SessionEntry {
     /// `session.abort` was sent for the current turn, so a subsequent `assistant.idle` without
     /// `aborted: true` still reports `stopReason: "cancelled"`.
     cancel_requested: bool,
+    /// `assistant.idle` ended a turn and its `session.idle` is still to come. One that arrives
+    /// after the next prompt was sent, but before its loop started, belongs to the old turn.
+    session_idle_due: bool,
     /// Counts `session.tasks.list` requests, so only the latest answer is reported.
     tasks_seq: u64,
     /// Counts explicit `session/set_config_option` commits so an async catalog refresh never
@@ -683,6 +686,7 @@ impl SessionEntry {
             temp_files: Vec::new(),
             main_busy: false,
             cancel_requested: false,
+            session_idle_due: false,
             tasks_seq: 0,
             config_seq: 0,
             ephemeral,
@@ -1799,7 +1803,20 @@ impl CopilotShim {
             // intermediate `assistant.idle` checkpoints between autonomous steps.
             let autopilot_assistant_idle =
                 main_agent && event_type == "assistant.idle" && entry.settings.mode == Mode::Autopilot;
-            let state = (main_agent && !autopilot_assistant_idle).then(|| main_loop_state(event_type)).flatten();
+            let late_session_idle = main_agent
+                && event_type == "session.idle"
+                && entry.session_idle_due
+                && entry.prompt.is_some()
+                && !entry.cancel_requested;
+            let skip_idle = autopilot_assistant_idle || late_session_idle;
+            let state = (main_agent && !skip_idle).then(|| main_loop_state(event_type)).flatten();
+            if main_agent {
+                match event_type {
+                    "assistant.idle" => entry.session_idle_due = !autopilot_assistant_idle,
+                    "assistant.turn_start" | "session.idle" => entry.session_idle_due = false,
+                    _ => {}
+                }
+            }
             if let Some(state) = state {
                 entry.main_busy = state == "running";
             }
@@ -1807,7 +1824,7 @@ impl CopilotShim {
             let fallback_limit =
                 catalog_snapshot.as_deref().and_then(|models| entry.settings.active_context_tokens(models));
             let mut translated = entry.translator.translate(session_id, event, fallback_limit);
-            if autopilot_assistant_idle {
+            if skip_idle {
                 translated.terminal = None;
             }
             if let Some(TurnTerminal::Idle { aborted }) = &mut translated.terminal

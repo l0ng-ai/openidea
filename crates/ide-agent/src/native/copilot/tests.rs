@@ -1057,7 +1057,36 @@ async fn autopilot_ignores_intermediate_assistant_idle_and_cancel_marks_assistan
     let res = tokio::time::timeout(Duration::from_secs(3), interactive_turn).await.unwrap().unwrap().unwrap();
     assert_eq!(res["stopReason"], "cancelled");
 
-    // 2) In autopilot mode, intermediate `assistant.idle` must NOT terminate the turn early.
+    // 2) The `session.idle` of that turn may come after the next prompt: it must not end the new turn.
+    let prompt_client = client.clone();
+    let next_turn = tokio::spawn(async move {
+        prompt_client
+            .request::<_, Value>(
+                "session/prompt",
+                json!({ "sessionId": "cop-manual-1", "prompt": [{ "type": "text", "text": "next" }] }),
+                None,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while server.calls.lock().iter().filter(|(m, _)| m == "session.send").count() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let event = |kind: &str| {
+        peer.notify("session.event", copilot_event("cop-manual-1", json!({ "type": kind, "data": {} }))).unwrap();
+    };
+    event("session.idle");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!next_turn.is_finished(), "the previous turn's session.idle must not end the new turn");
+    event("assistant.turn_start");
+    event("session.idle");
+    let res = tokio::time::timeout(Duration::from_secs(3), next_turn).await.unwrap().unwrap().unwrap();
+    assert_eq!(res["stopReason"], "end_turn");
+
+    // 3) In autopilot mode, intermediate `assistant.idle` must NOT terminate the turn early.
     let _: Value = client
         .request(
             "session/set_config_option",
@@ -1077,7 +1106,7 @@ async fn autopilot_ignores_intermediate_assistant_idle_and_cancel_marks_assistan
             .await
     });
     tokio::time::timeout(Duration::from_secs(3), async {
-        while server.calls.lock().iter().filter(|(m, _)| m == "session.send").count() < 2 {
+        while server.calls.lock().iter().filter(|(m, _)| m == "session.send").count() < 3 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
