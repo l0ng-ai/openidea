@@ -111,9 +111,19 @@ export function declarationSummary(
 
 const langCache = new Map<string, LanguageDescription | null>();
 
+// Built-in frontend Svelte mode; `@codemirror/language-data` has no Svelte grammar.
+const svelteLanguage = LanguageDescription.of({
+  name: "Svelte",
+  extensions: ["svelte"],
+  load: () => import("@/editor/core/cm/svelte").then((m) => m.svelte()),
+});
+
 function findLanguage(name: string): LanguageDescription | null {
   const key = name.toLowerCase();
-  if (!langCache.has(key)) langCache.set(key, LanguageDescription.matchLanguageName(languages, key, true));
+  if (!langCache.has(key)) {
+    const match = LanguageDescription.matchLanguageName(languages, key, true);
+    langCache.set(key, match ?? (key === "svelte" ? svelteLanguage : null));
+  }
   return langCache.get(key) ?? null;
 }
 

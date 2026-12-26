@@ -96,6 +96,15 @@ describe("markdown rendering", () => {
     expect(md.markupToHtml({ kind: "plaintext", value: "<b>" })).toBe('<p class="cm-lsp-plain">&#60;b&#62;</p>');
   });
 
+  it("highlights Svelte fenced code blocks", async () => {
+    const md = await freshMarkdown();
+    const tokens = await md.highlightTokens(
+      '<script>let count = 1;</script>\n<button class="x">{count}</button>',
+      "svelte",
+    );
+    expect(tokens.some((t) => t.cls.includes("tok-"))).toBe(true);
+  });
+
   it("renders LaTeX math in LSP / documentation markdown", async () => {
     const md = await freshMarkdown();
     await md.loadMarkdown();
