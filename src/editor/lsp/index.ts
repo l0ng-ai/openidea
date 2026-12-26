@@ -39,6 +39,7 @@ import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
 import { implementationsLens } from "./implementationLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
+import { unnecessaryLabelOnBreakStatementExtension } from "./semantic/java/unnecessaryLabelOnBreakStatement";
 import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctionBraces";
 import { operatorAssignmentExtension } from "./semantic/javascript/operatorAssignment";
 import { shorthandPropertyExtension } from "./semantic/javascript/shorthandProperty";
@@ -124,6 +125,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
           stringConcatenationExtension(),
         ]
       : []),
+    ...(ctx.language === "java" ? [unnecessaryLabelOnBreakStatementExtension()] : []),
     autoImportExtension(),
     ...(ctx.language === "python" ? [importPopupExtension()] : []),
     jsxAttrValueExtension(ctx.language),
