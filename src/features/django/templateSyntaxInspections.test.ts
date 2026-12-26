@@ -10,6 +10,7 @@ import {
   closeTagProblems,
   duplicatedBlockProblems,
   endBlockNameProblems,
+  extendsPositionProblems,
   templateSyntaxInspectionExtension,
 } from "./templateSyntaxInspections";
 
@@ -313,9 +314,60 @@ describe("endBlockNameProblems", () => {
   });
 });
 
+describe("extendsPositionProblems", () => {
+  it("accepts an extends tag as the first tag", () => {
+    expect(extendsPositionProblems('{% extends "base.html" %}')).toEqual([]);
+    expect(extendsPositionProblems("{%- extends 'base.html' -%}")).toEqual([]);
+  });
+
+  it("accepts comments, variables, HTML text, whitespace and a BOM before extends", () => {
+    const text = '\uFEFF{# comment #}\n{{ title }}\n<p>Hello</p>\n\n{% extends "base.html" %}';
+    expect(extendsPositionProblems(text)).toEqual([]);
+    expect(extendsPositionProblems("{% %}\n{% extends 'base.html' %}")).toEqual([]);
+  });
+
+  it("reports an extends tag after another tag without reporting the preceding tag", () => {
+    const text = '{% load my_custom_tags %}\n{% extends "base.html" %}';
+    expect(extendsPositionProblems(text)).toEqual([range(text, '{% extends "base.html" %}')]);
+  });
+
+  it("reports a second extends and extends after block or if tags", () => {
+    const second = '{% extends "base.html" %}\n{% extends "other.html" %}';
+    expect(extendsPositionProblems(second)).toEqual([range(second, '{% extends "other.html" %}')]);
+
+    const afterBlock = '{% block title %}x{% endblock %}\n{% extends "base.html" %}';
+    expect(extendsPositionProblems(afterBlock)).toEqual([range(afterBlock, '{% extends "base.html" %}')]);
+
+    const afterIf = '{% if a %}x{% endif %}\n{% extends "base.html" %}';
+    expect(extendsPositionProblems(afterIf)).toEqual([range(afterIf, '{% extends "base.html" %}')]);
+  });
+
+  it("does not report extends in raw bodies, one-line comments or an unclosed tag", () => {
+    const text = [
+      "{% comment %}{% extends 'a.html' %}{% endcomment %}",
+      "{% verbatim %}{% extends 'b.html' %}{% endverbatim %}",
+      "{# {% extends 'c.html' %} #}",
+      "{% load my_custom_tags %}",
+      '{% extends "base.html" %}',
+      "{% extends 'unclosed",
+    ].join("\n");
+    expect(extendsPositionProblems(text)).toEqual([range(text, '{% extends "base.html" %}')]);
+  });
+
+  it("handles tags with whitespace control", () => {
+    const text = "{%- load my_custom_tags -%}\n{%- extends 'base.html' -%}";
+    expect(extendsPositionProblems(text)).toEqual([range(text, "{%- extends 'base.html' -%}")]);
+  });
+});
+
 describe("analyzeTemplateSyntax", () => {
-  it("returns close tags, comments, duplicated blocks and end block names", () => {
-    const text = "{% block a %}{% endblock b %}\n{% block a %}{% endblock b %}\n{# broken";
+  it("returns close tags, comments, duplicated blocks, end block names and extends position", () => {
+    const text = [
+      "{% block a %}{% endblock b %}",
+      "{% block a %}{% endblock b %}",
+      '{% load my_custom_tags %}{% extends "base.html" %}',
+      "{# broken",
+    ].join("\n");
     const found = analyzeTemplateSyntax(text);
     expect(found.closeTags).toEqual([]);
     expect(found.comments).toEqual([{ kind: "unclosed", from: text.indexOf("{#"), to: text.indexOf("{#") + 2 }]);
@@ -330,6 +382,7 @@ describe("analyzeTemplateSyntax", () => {
         ...range(text, "{% endblock b %}", text.indexOf("{% endblock b %}") + 1),
       },
     ]);
+    expect(found.extendsPosition).toEqual([range(text, '{% extends "base.html" %}')]);
   });
 });
 
@@ -491,6 +544,50 @@ describe("the template structure inspections in the editor", () => {
 
     useProject.setState({ settings: null });
     await reported(2);
+  });
+
+  it("warns about an extends tag that is not the first tag", async () => {
+    mount('{% load my_custom_tags %}\n{% extends "base.html" %}');
+    await reported();
+    expect(diagnosticsFor(PATH)).toMatchObject([
+      {
+        severity: "warning",
+        source: "Django",
+        message: "Extends tag must be first tag in template",
+        range: { start: { line: 1, col: 0 }, end: { line: 1, col: 25 } },
+      },
+    ]);
+  });
+
+  it("does not warn when extends is the first tag", async () => {
+    mount('{% extends "base.html" %}');
+    await wait(450);
+    expect(diagnosticsFor(PATH)).toEqual([]);
+  });
+
+  it("turns the extends tag position inspection off separately", async () => {
+    const inspections = (overrides: object) => ({
+      profile: "default",
+      default: overrides,
+      project: {},
+      ideProfiles: {},
+      projectProfiles: {},
+    });
+    useProject.setState({
+      settings: {
+        inspections: inspections({ "builtin:django-extends-tag-position": { enabled: false } }),
+      } as never,
+    });
+    mount('{% load my_custom_tags %}\n{% extends "base.html" %}\n{% if a %}');
+    await reported();
+    expect(diagnosticsFor(PATH)).toMatchObject([{ message: "No closing tag for 'if' opening tag" }]);
+
+    useProject.setState({ settings: null });
+    await reported(2);
+    expect(diagnosticsFor(PATH)).toMatchObject([
+      { message: "No closing tag for 'if' opening tag" },
+      { message: "Extends tag must be first tag in template" },
+    ]);
   });
 
   it("rechecks after an edit", async () => {

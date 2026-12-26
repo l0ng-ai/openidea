@@ -349,6 +349,9 @@ export const DJANGO_DUPLICATED_BLOCK_NAMES_INSPECTION = "builtin:django-duplicat
 /** Django template `{% endblock %}` / `{% endpartialdef %}` names that differ from their opening tag (`features/django/templateSyntaxInspections.ts`). */
 export const DJANGO_END_BLOCK_NAMES_PRODUCER = "django-end-block-names";
 export const DJANGO_END_BLOCK_NAMES_INSPECTION = "builtin:django-end-block-names";
+/** Django template `{% extends %}` tags that are not the first tag in the template (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_EXTENDS_TAG_POSITION_PRODUCER = "django-extends-tag-position";
+export const DJANGO_EXTENDS_TAG_POSITION_INSPECTION = "builtin:django-extends-tag-position";
 /** Django template `{% static %}` paths that match no file in the project's static roots (`features/django/staticReferenceInspections.ts`). */
 export const DJANGO_UNRESOLVED_STATIC_REFERENCE_PRODUCER = "django-unresolved-static-reference";
 export const DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION = "builtin:django-unresolved-static-reference";
@@ -1020,6 +1023,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports an assignment that repeats its target on one side of a binary expression with a literal on the other, such as 'x = x + 1', and offers to replace it with the augmented assignment 'x += 1'. Works for +, -, *, /, //, %, **, &, |, ^, << and >>; the target must be a plain variable name, and for +, *, | and & it may also be the right operand. The literal must be a number, a string (including prefixed strings and plain f-strings without placeholders), True, False or None, since the check reads only the syntax tree and x += y can mutate a list in place where x = x + y creates a new one. Collection literals, negative numbers, strings with interpolations, parenthesized expressions, attributes and subscripts, annotated and chained assignments, assignments with a line continuation, and incomplete code are left alone. The inspection is off by default, as in PyCharm.",
     defaultLevel: "weakWarning",
     defaultEnabled: false,
+  },
+  {
+    id: DJANGO_EXTENDS_TAG_POSITION_INSPECTION,
+    suppressId: "ExtendsTagPosition",
+    producer: DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
+    name: "Misplaced {% extends %} tag",
+    group: "Django",
+    description: "Reports {% extends %} tags that are not the first tag in a template.",
+    defaultLevel: "warning",
   },
 ];
 
