@@ -14,7 +14,6 @@ import {
 } from "@/editor/api";
 import { onServerSettled } from "@/editor/lsp/availability";
 import { inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
-import { lspRequest } from "@/editor/lsp/lsp";
 import { startRename } from "@/editor/lsp/rename";
 import { tx } from "@/platform/i18n";
 import {
@@ -25,7 +24,8 @@ import {
   inspectionProfile,
   subscribeInspectionProfile,
 } from "@/platform/inspections";
-import { commands, isCancelled, isTauri, onIdeEvent, type Diagnostic, type Range } from "@/platform/ipc";
+import { isCancelled, isTauri, onIdeEvent, type Diagnostic, type Range } from "@/platform/ipc";
+import { pythonFactsOf } from "./pythonFacts";
 import { isSuppressed, type FactsOf } from "./pythonSuppression";
 
 const DEBOUNCE_MS = 500;
@@ -111,7 +111,7 @@ export function pythonShadowingExtension(ctx: EditorDocContext): Extension {
       const mine = ++sequence;
       const text = view.state.doc;
       try {
-        const facts = await lspRequest(() => commands.docPythonFacts(ctx.doc));
+        const facts = await pythonFactsOf(ctx.doc, text);
         if (disposed || mine !== sequence || view.state.doc !== text) return;
         const found = facts.shadowings.map((s) => problem(s.selection, tx`Shadows name '${s.name}' from outer scope`));
         latestFacts.set(view, { facts, doc: text });
