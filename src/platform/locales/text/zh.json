@@ -16316,5 +16316,20 @@
   "Reports an assignment that repeats its target on one side of a binary expression with a literal on the other, such as 'x = x + 1', and offers to replace it with the augmented assignment 'x += 1'. Works for +, -, *, /, //, %, **, &, |, ^, << and >>; the target must be a plain variable name, and for +, *, | and & it may also be the right operand. The literal must be a number, a string (including prefixed strings and plain f-strings without placeholders), True, False or None, since the check reads only the syntax tree and x += y can mutate a list in place where x = x + y creates a new one. Collection literals, negative numbers, strings with interpolations, parenthesized expressions, attributes and subscripts, annotated and chained assignments, assignments with a line continuation, and incomplete code are left alone. The inspection is off by default, as in PyCharm.": "报告在二元表达式一侧重复赋值目标、另一侧为字面量的赋值语句（如 'x = x + 1'），并提供将其替换为增强赋值 'x += 1' 的修复。支持 +、-、*、/、//、%、**、&、|、^、<< 和 >>；目标必须是普通变量名，对 +、*、| 和 & 还可以位于右侧。另一个操作数必须是数字、字符串（包括带前缀的字符串和不含占位符的普通 f-string）、True、False 或 None，因为该检查只读取语法树，而 x += y 可能会原地修改列表，x = x + y 则会创建新列表。集合字面量、负数、含插值的字符串、带括号的表达式、属性和下标、带注解和链式赋值、含续行符的赋值以及不完整的代码均不作提示。该检查与 PyCharm 一样默认关闭。",
   "Assignment can be replaced with an augmented assignment": "赋值可以替换为增强赋值",
   "Replace assignment with augmented assignment": "将赋值替换为增强赋值",
-  "Join subsequent variable declarations": "合并后续变量声明"
+  "Join subsequent variable declarations": "合并后续变量声明",
+  "These plugins are installed together. Each one asks for its own permissions.": "这些插件会一起安装，每个插件单独请求自己的权限。",
+  "Permissions of {name}": "{name} 的权限",
+  "No new permissions.": "没有新的权限。",
+  "Optional plugins it can use": "可配合使用的可选插件",
+  "Nothing was installed.": "未安装任何插件。",
+  "Cannot install {name}": "无法安装 {name}",
+  "Installed with it: {along}": "一并安装：{along}",
+  "{by} requires {requirement}, which is not in the marketplace.": "{by} 需要 {requirement}，但插件市场中没有该插件。",
+  "{by} requires {requirement}, but version {found} is installed and no newer version fits.": "{by} 需要 {requirement}，但已安装的是 {found} 版本，且没有合适的更新版本。",
+  "{by} requires {requirement}, but the marketplace has version {found}.": "{by} 需要 {requirement}，但插件市场提供的是 {found} 版本。",
+  "{by} requires {requirement}. Version {version} needs a newer OpenIDEA.": "{by} 需要 {requirement}，而 {version} 版本需要更新的 OpenIDEA。",
+  "No version suits both plugins: {a} requires {wantsA}, and {b} requires {wantsB}.": "没有同时适合两个插件的版本：{a} 需要 {wantsA}，{b} 需要 {wantsB}。",
+  "These plugins require each other, so none of them can start: {ring}.": "这些插件相互依赖，因此都无法启动：{ring}。",
+  "It requires too many other plugins.": "它需要的其他插件过多。",
+  "Downloading…": "正在下载…"
 }

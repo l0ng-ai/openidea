@@ -9571,5 +9571,20 @@
   "Reports an assignment that repeats its target on one side of a binary expression with a literal on the other, such as 'x = x + 1', and offers to replace it with the augmented assignment 'x += 1'. Works for +, -, *, /, //, %, **, &, |, ^, << and >>; the target must be a plain variable name, and for +, *, | and & it may also be the right operand. The literal must be a number, a string (including prefixed strings and plain f-strings without placeholders), True, False or None, since the check reads only the syntax tree and x += y can mutate a list in place where x = x + y creates a new one. Collection literals, negative numbers, strings with interpolations, parenthesized expressions, attributes and subscripts, annotated and chained assignments, assignments with a line continuation, and incomplete code are left alone. The inspection is off by default, as in PyCharm.": "Reports an assignment that repeats its target on one side of a binary expression with a literal on the other, such as 'x = x + 1', and offers to replace it with the augmented assignment 'x += 1'. Works for +, -, *, /, //, %, **, &, |, ^, << and >>; the target must be a plain variable name, and for +, *, | and & it may also be the right operand. The literal must be a number, a string (including prefixed strings and plain f-strings without placeholders), True, False or None, since the check reads only the syntax tree and x += y can mutate a list in place where x = x + y creates a new one. Collection literals, negative numbers, strings with interpolations, parenthesized expressions, attributes and subscripts, annotated and chained assignments, assignments with a line continuation, and incomplete code are left alone. The inspection is off by default, as in PyCharm.",
   "Assignment can be replaced with an augmented assignment": "Assignment can be replaced with an augmented assignment",
   "Replace assignment with augmented assignment": "Replace assignment with augmented assignment",
-  "Join subsequent variable declarations": "Join subsequent variable declarations"
+  "Join subsequent variable declarations": "Join subsequent variable declarations",
+  "These plugins are installed together. Each one asks for its own permissions.": "These plugins are installed together. Each one asks for its own permissions.",
+  "Permissions of {name}": "Permissions of {name}",
+  "No new permissions.": "No new permissions.",
+  "Optional plugins it can use": "Optional plugins it can use",
+  "Nothing was installed.": "Nothing was installed.",
+  "Cannot install {name}": "Cannot install {name}",
+  "Installed with it: {along}": "Installed with it: {along}",
+  "{by} requires {requirement}, which is not in the marketplace.": "{by} requires {requirement}, which is not in the marketplace.",
+  "{by} requires {requirement}, but version {found} is installed and no newer version fits.": "{by} requires {requirement}, but version {found} is installed and no newer version fits.",
+  "{by} requires {requirement}, but the marketplace has version {found}.": "{by} requires {requirement}, but the marketplace has version {found}.",
+  "{by} requires {requirement}. Version {version} needs a newer OpenIDEA.": "{by} requires {requirement}. Version {version} needs a newer OpenIDEA.",
+  "No version suits both plugins: {a} requires {wantsA}, and {b} requires {wantsB}.": "No version suits both plugins: {a} requires {wantsA}, and {b} requires {wantsB}.",
+  "These plugins require each other, so none of them can start: {ring}.": "These plugins require each other, so none of them can start: {ring}.",
+  "It requires too many other plugins.": "It requires too many other plugins.",
+  "Downloading…": "Downloading…"
 }
