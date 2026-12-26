@@ -109,8 +109,9 @@ fn split_script_args(args: &[String]) -> ScriptArgs {
 /// collection while idle and a narrow free-heap band, so the heap shrinks and memory goes
 /// back to the OS once an import or a build is over (a parallel collector keeps its peak
 /// committed for good), a 2 GB heap limit (the JVM's own is a quarter of physical
-/// memory), no JVM logging on stdout (the LSP channel), and no scan for installed JDKs at
-/// start (they are passed as `java.configuration.runtimes`).
+/// memory), an exit once the heap is exhausted (the server would answer nothing for minutes;
+/// it is restarted instead), no JVM logging on stdout (the LSP channel), and no scan for
+/// installed JDKs at start (they are passed as `java.configuration.runtimes`).
 pub const DEFAULT_VM_ARGS: &[&str] = &[
     "-XX:+UseG1GC",
     "-XX:G1PeriodicGCInterval=60000",
@@ -119,6 +120,7 @@ pub const DEFAULT_VM_ARGS: &[&str] = &[
     "-Dsun.zip.disableMemoryMapping=true",
     "-Xmx2G",
     "-Xms100m",
+    "-XX:+ExitOnOutOfMemoryError",
     "-Xlog:disable",
     "-DDetectVMInstallationsJob.disabled=true",
     "-Daether.dependencyCollector.impl=bf",
@@ -487,6 +489,7 @@ mod tests {
             (&["-XX:G1PeriodicGCInterval=0"], &["-XX:G1PeriodicGCInterval=60000"]),
             (&["-XX:MinHeapFreeRatio=40"], HEAP_FREE),
             (&["-XX:MaxHeapFreeRatio=70"], HEAP_FREE),
+            (&["-XX:-ExitOnOutOfMemoryError"], &["-XX:+ExitOnOutOfMemoryError"]),
             (&["-Xlog:gc*:file=gc.log"], &["-Xlog:disable"]),
             (&["-Dsun.zip.disableMemoryMapping=false"], &["-Dsun.zip.disableMemoryMapping=true"]),
             (&["-Daether.dependencyCollector.impl=df"], &["-Daether.dependencyCollector.impl=bf"]),

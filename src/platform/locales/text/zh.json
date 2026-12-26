@@ -1,6 +1,7 @@
 {
   "Cargo": "Cargo",
   "Cargo command": "Cargo 命令",
+  "Java language server ran out of memory": "Java 语言服务器内存不足",
   "Passed after -- for cargo test.": "执行 cargo test 时在 -- 后传入。",
   "1 comment": "1 条评论",
   "Discard all {count} queued comments?": "丢弃全部 {count} 条待发送评论？",
@@ -16,6 +17,7 @@
   "Send {count} comments": "发送 {count} 条评论",
   "Send 1 comment": "发送 1 条评论",
   "The file changed meanwhile": "文件在此期间已更改",
+  "The Java language server stopped because it reached its memory limit and is restarted, so code intelligence may pause. If this happens again, raise the limit in its JVM options, for example -Xmx4g.": "Java 语言服务器达到内存上限而停止，正在重新启动，代码智能可能会短暂中断。如果再次出现，请在其 JVM 选项中提高上限，例如 -Xmx4g。",
   "the plugin rename target cannot be resolved": "无法解析插件的重命名目标",
   "indexed rename target is no longer available": "索引中的重命名目标已不可用",
   "indexed rename target changed": "索引中的重命名目标已更改",
