@@ -782,6 +782,192 @@ test("fits conversation stream, composer, question card and off-screen rows live
   expect(Math.abs(restored.offscreenRowHeight - capped.offscreenRowHeight)).toBeLessThan(1);
 });
 
+/** Opens two chats of many long replies; `newer` was created after the page loaded. */
+async function openChats(page: Page) {
+  await openReply(page, "Initial reply");
+  await page.evaluate(async (task) => {
+    const storePath = "/src/features/agents/store.ts";
+    const store = await import(storePath);
+    const entries = Array.from({ length: 24 }, (_, i) => [
+      {
+        type: "user",
+        text: `Prompt ${i + 1} ` + "long ".repeat(60),
+        attachments: [],
+        sentMs: i,
+        doneMs: i,
+        steered: false,
+      },
+      { type: "agent", text: `Reply ${i + 1}: ` + "wrapped words across the column ".repeat(30) },
+    ]).flat();
+    const other = { ...task, id: "t2", title: "Other task" };
+    store.useAgents.setState({
+      tasks: new Map([
+        [task.id, task],
+        [other.id, other],
+      ]),
+      entries: new Map([
+        [task.id, entries],
+        [other.id, entries],
+      ]),
+    });
+    store.openTaskInEditorLocation(task.id);
+  }, TASK);
+  await expect(page.locator("[class*='_stream_']:visible [data-measured]").first()).toBeAttached();
+}
+
+const showChat = (page: Page, id: string, createdMs?: number) =>
+  page.evaluate(
+    async ({ id, createdMs, task }) => {
+      const storePath = "/src/features/agents/store.ts";
+      const store = await import(storePath);
+      const { tasks, entries } = store.useAgents.getState();
+      if (!tasks.has(id)) {
+        store.useAgents.setState({
+          tasks: new Map(tasks).set(id, { ...task, id, title: id, createdMs: createdMs ?? Date.now() }),
+          entries: new Map(entries).set(id, entries.get(task.id)),
+        });
+      }
+      store.openTaskInEditorLocation(id);
+    },
+    { id, createdMs, task: TASK },
+  );
+
+const columnWidth = (page: Page) =>
+  page
+    .locator("[class*='_stream_']:visible [class*='_conversationRow_']")
+    .last()
+    .evaluate((row) => Math.round(row.getBoundingClientRect().width));
+
+const widthButton = (page: Page, name: string) =>
+  page.locator("[data-testid='session-header']:visible").getByRole("button", { name, exact: true });
+
+test("each chat keeps the width chosen in its header, and new chats take the last one", async ({ page }) => {
+  await page.setViewportSize({ width: 2400, height: 900 });
+  await openChats(page);
+  await expect(widthButton(page, "Normal Width")).toHaveAttribute("aria-pressed", "true");
+  expect(await columnWidth(page)).toBe(900);
+
+  await widthButton(page, "Wide").click();
+  await expect(widthButton(page, "Wide")).toHaveAttribute("aria-pressed", "true");
+  expect(await columnWidth(page)).toBe(1300);
+  const composer = page.locator("[class*='_composerArea_']:visible");
+  expect((await composer.boundingBox())!.width).toBeCloseTo(1324, 0);
+
+  await showChat(page, "t2");
+  await expect.poll(() => columnWidth(page)).toBe(900);
+  await showChat(page, "new");
+  await expect.poll(() => columnWidth(page)).toBe(1300);
+
+  await showChat(page, "t1");
+  await widthButton(page, "Full Width").focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => columnWidth(page)).toBeGreaterThan(1350);
+  await showChat(page, "new");
+  await expect.poll(() => columnWidth(page)).toBe(1300);
+});
+
+test("each chat keeps its width after a restart", async ({ page }) => {
+  // Starts the app twice.
+  test.slow();
+  await page.setViewportSize({ width: 2400, height: 900 });
+  await openChats(page);
+  await widthButton(page, "Full Width").click();
+  await expect(widthButton(page, "Full Width")).toHaveAttribute("aria-pressed", "true");
+
+  // Another start of the app: only what was saved is left.
+  await openChats(page);
+  await expect(widthButton(page, "Full Width")).toHaveAttribute("aria-pressed", "true");
+  await showChat(page, "t2");
+  await expect(widthButton(page, "Normal Width")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("the New Task page sets the width of the next chat only", async ({ page }) => {
+  await page.setViewportSize({ width: 2400, height: 900 });
+  await openChats(page);
+  await page.evaluate(async () => {
+    const storePath = "/src/features/agents/store.ts";
+    (await import(storePath)).openHome();
+  });
+  const home = page.locator("[class*='_home_']:visible");
+  const button = (name: string) => home.getByRole("button", { name, exact: true });
+  const box = home.locator("[class*='_inner_']");
+  const width = async () => Math.round((await box.boundingBox())!.width);
+  await expect(button("Normal Width")).toHaveAttribute("aria-pressed", "true");
+  expect(await width()).toBe(680);
+  await button("Full Width").click();
+  await expect.poll(width).toBeGreaterThan(1350);
+  await button("Wide").click();
+  await expect(button("Wide")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(width).toBe(1300);
+
+  // Without an argument, as from Find Action or a shortcut, the action is about this page too.
+  const run = (id: string) =>
+    page.evaluate(async (id) => {
+      const actionsPath = "/src/platform/actions.ts";
+      await (await import(actionsPath)).executeAction(id);
+    }, id);
+  await run("agents.chatWidthNormal");
+  await expect.poll(width).toBe(680);
+  await run("agents.chatWidthWide");
+  await expect.poll(width).toBe(1300);
+
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await expect(button("Wide")).toBeHidden();
+  await page.setViewportSize({ width: 2400, height: 900 });
+
+  await showChat(page, "next");
+  await expect.poll(() => columnWidth(page)).toBe(1300);
+  await showChat(page, "t1");
+  await expect.poll(() => columnWidth(page)).toBe(900);
+});
+
+test("hides the chat width buttons in a panel no wider than the normal column", async ({ page }) => {
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await openChats(page);
+  await expect(widthButton(page, "Wide")).toBeVisible();
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await expect(widthButton(page, "Wide")).toBeHidden();
+});
+
+test("keeps the reading position when the chat width changes", async ({ page }) => {
+  await page.setViewportSize({ width: 2000, height: 900 });
+  await openChats(page);
+  const stream = page.locator("[class*='_stream_']:visible");
+  await stream.hover();
+  for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -500);
+  await page.waitForTimeout(400);
+  const topRow = () =>
+    stream.evaluate((root) => {
+      const top = root.getBoundingClientRect().top;
+      const row = [...root.querySelectorAll<HTMLElement>("[class*='_conversationRow_']")].find(
+        (r) => r.getBoundingClientRect().bottom > top + 1,
+      )!;
+      return { text: row.textContent!.slice(0, 40), offset: row.getBoundingClientRect().top - top };
+    });
+  expect(await stream.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(1000);
+  const before = await topRow();
+  for (const name of ["Wide", "Full Width", "Normal Width"]) {
+    await widthButton(page, name).click();
+    await page.waitForTimeout(500);
+    expect((await topRow()).text, name).toBe(before.text);
+  }
+});
+
+test("keeps an open message edit inside the column when the chat width changes", async ({ page }) => {
+  await page.setViewportSize({ width: 2000, height: 900 });
+  await openChats(page);
+  await widthButton(page, "Full Width").click();
+  const bubble = page.locator("[class*='_userMessage_']:visible").last();
+  await bubble.hover();
+  await bubble.getByRole("button", { name: "Edit", exact: true }).click();
+  const card = page.locator("[class*='_editCard_']:visible");
+  await expect(card).toBeVisible();
+  const text = await card.locator(".cm-content").textContent();
+  await widthButton(page, "Normal Width").click();
+  await expect.poll(async () => (await card.boundingBox())!.width).toBeLessThanOrEqual(720);
+  expect(await card.locator(".cm-content").textContent()).toBe(text);
+});
+
 test("keeps hover actions reachable when the pointer leaves the message body", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const reply = await openReply(page, "A short answer.");

@@ -10,7 +10,6 @@ import { usePaneShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
 import {
   type ComponentProps,
-  type RefObject,
   Fragment,
   useCallback,
   useContext,
@@ -47,6 +46,8 @@ import { FoldedContent } from "./session/Folds";
 import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
+import { useChatWidth } from "./chatWidth";
+import { usePanelWidth } from "./usePanelWidth";
 import { Stream } from "./session/Stream";
 import { openSessionUsage, useObservabilityUi } from "./observabilityModel";
 import {
@@ -106,21 +107,6 @@ function syncSessionBreakpoints(el: HTMLElement, width: number) {
   }
 }
 
-function useSessionBreakpoints(ref: RefObject<HTMLDivElement | null>, active: boolean) {
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || !active) return;
-    syncSessionBreakpoints(el, el.clientWidth);
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver((entries) => {
-      const width = entries[entries.length - 1]?.contentBoxSize?.[0]?.inlineSize ?? el.clientWidth;
-      syncSessionBreakpoints(el, width);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [ref, active]);
-}
-
 function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   // A kept-alive tab stays mounted behind the shown one: it isn't read there, nor searched.
   const shown = usePaneShown();
@@ -169,8 +155,10 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const [turnsRequest, setTurnsRequest] = useState(0);
   const [inputFocus, setInputFocus] = useState(0);
   const { fitWindowWidth } = useAgentSettings();
+  const chosenWidth = useChatWidth(task);
+  const chatWidth = phone ? (fitWindowWidth ? "full" : "normal") : chosenWidth;
   const sessionRoot = useRef<HTMLDivElement>(null);
-  useSessionBreakpoints(sessionRoot, shown && !!task);
+  usePanelWidth(sessionRoot, shown && !!task, syncSessionBreakpoints);
   const { fontZoom, zoomStyle, customChat, indicator } = useAgentFontZoomSurface(
     sessionRoot,
     sessionKey(id),
@@ -225,7 +213,12 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   return (
     <div
       ref={sessionRoot}
-      className={clsx(styles.session, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
+      className={clsx(
+        styles.session,
+        docked && styles.docked,
+        chatWidth === "wide" && styles.wideWidth,
+        chatWidth === "full" && styles.fitWidth,
+      )}
       style={zoomStyle}
       data-agent-custom-chat={customChat ? "" : undefined}
       onFocusCapture={() => shown && setFocusedSession(session)}
@@ -265,6 +258,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
             findFocus={findFocus}
             turnsRequest={turnsRequest}
             fontZoom={fontZoom}
+            chatWidth={chatWidth}
             onCloseFind={() => setFinding(false)}
             drafts={drafts}
           />

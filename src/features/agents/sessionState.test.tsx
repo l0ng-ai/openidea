@@ -16,6 +16,7 @@ import { hideContextMenu, useContextMenuStore } from "@/ui";
 import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask, RemoteSession } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
+import { setChatWidth, useChatWidths } from "./chatWidth";
 import { originalImages } from "./mobileImages";
 import { conversationRows } from "./session/conversationRows";
 import { ThoughtEntry } from "./session/toolEntries";
@@ -3274,6 +3275,72 @@ describe("meters in the task header", () => {
     expect(sevenDayRow).toHaveAttribute("data-tone", "danger");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "Session Info" })).toBeNull();
+  });
+
+  it("sets the width of one chat from its header and remeasures its rows", async () => {
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    const flushFrames = () => {
+      for (let pass = 0; pass < 2; pass++) {
+        for (const cb of frames.splice(0)) cb(performance.now());
+      }
+    };
+    const widths = { normal: "Normal Width", wide: "Wide", full: "Full Width" } as const;
+    try {
+      const a = render(<SessionEditor input={input("A")} />).container;
+      const b = render(<SessionEditor input={input("B")} />).container;
+      await screen.findByText("Answer A");
+      const root = (container: HTMLElement) => container.querySelector(`.${styles.session}`)!;
+      const row = a.querySelector(`.${styles.conversationRow}`)!;
+      const group = within(within(a).getByRole("toolbar", { name: "Chat width" }));
+      const pressed = () =>
+        group
+          .getAllByRole("button")
+          .filter((button) => button.getAttribute("aria-pressed") === "true")
+          .map((button) => button.getAttribute("aria-label"));
+      act(flushFrames);
+      expect(pressed()).toEqual([widths.normal]);
+      for (const width of ["wide", "full", "normal"] as const) {
+        expect(row).toHaveAttribute("data-measured");
+        act(() => setChatWidth("A", width));
+        expect(pressed()).toEqual([widths[width]]);
+        expect(root(a).classList.contains(styles.wideWidth!)).toBe(width === "wide");
+        expect(root(a).classList.contains(styles.fitWidth!)).toBe(width === "full");
+        expect(root(b)).not.toHaveClass(styles.wideWidth!);
+        expect(root(b)).not.toHaveClass(styles.fitWidth!);
+        expect(row).not.toHaveAttribute("data-measured");
+        act(flushFrames);
+      }
+    } finally {
+      raf.mockRestore();
+      localStorage.removeItem("openidea.agents.chatWidth.v1");
+      useChatWidths.setState({ byTask: {}, defaults: [] });
+    }
+  });
+
+  it("marks a session no wider than the Normal column, also when a theme changes that column", async () => {
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
+    const doc = document.documentElement;
+    doc.style.setProperty("--agent-conversation-width", "900px");
+    try {
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const root = container.querySelector(`.${styles.session}`)!;
+      expect(root).not.toHaveAttribute("data-within-normal-width");
+      doc.style.setProperty("--agent-conversation-width", "1200px");
+      doc.setAttribute("data-plugin-theme", "roomy");
+      await waitFor(() => expect(root).toHaveAttribute("data-within-normal-width"));
+      doc.style.setProperty("--agent-conversation-width", "900px");
+      doc.removeAttribute("data-plugin-theme");
+      await waitFor(() => expect(root).not.toHaveAttribute("data-within-normal-width"));
+    } finally {
+      doc.style.removeProperty("--agent-conversation-width");
+      doc.removeAttribute("data-plugin-theme");
+      width.mockRestore();
+    }
   });
 
   it("toggles fitWidth on the session root and remeasures off-screen rows from settings.agents.fitWindowWidth", async () => {

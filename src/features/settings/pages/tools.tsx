@@ -1199,6 +1199,7 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.fitWindowWidth",
             label: "Fit conversation to the window width",
+            hint: "Applies to chats without their own width. The width buttons at the top of a chat set it for that chat and for new ones.",
           },
           {
             kind: "toggle",

@@ -1,9 +1,10 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AgentConfigOption, AgentProvider, CustomAgentInput, NewAgentTask, ProjectInfo } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { HomeEditor } from "./HomeEditor";
 import { closeAutomationDialog, useAutomations } from "./automationsModel";
+import { setDefaultChatWidth, useChatWidths } from "./chatWidth";
 import homeStyles from "./Home.module.css";
 import { HOME, disconnect, savedDraft, updateComposer, useAgents } from "./store";
 
@@ -357,6 +358,30 @@ it("switches Cursor per-model context and fast options cleanly without sending s
     { id: "reasoning_effort", value: "high" },
     { id: "context", value: "300k" },
   ]);
+});
+
+it("shows the width the next chat gets, over the setting", () => {
+  const settings = useProject.getState().settings;
+  try {
+    useProject.setState({ settings: { ...settings, agents: { ...settings?.agents, fitWindowWidth: true } } as never });
+    const { container } = render(<HomeEditor />);
+    const root = container.querySelector(`.${homeStyles.home}`)!;
+    const group = within(screen.getByRole("toolbar", { name: "Chat width" }));
+    const pressed = () => group.getAllByRole("button", { pressed: true }).map((b) => b.getAttribute("aria-label"));
+    expect(pressed()).toEqual(["Full Width"]);
+    act(() => setDefaultChatWidth("wide"));
+    expect(pressed()).toEqual(["Wide"]);
+    expect(root).toHaveClass(homeStyles.wideWidth!);
+    expect(root).not.toHaveClass(homeStyles.fitWidth!);
+    act(() => setDefaultChatWidth("normal"));
+    expect(pressed()).toEqual(["Normal Width"]);
+    expect(root).not.toHaveClass(homeStyles.wideWidth!);
+    expect(root).not.toHaveClass(homeStyles.fitWidth!);
+  } finally {
+    useProject.setState({ settings });
+    localStorage.removeItem("openidea.agents.chatWidth.v1");
+    useChatWidths.setState({ byTask: {}, defaults: [] });
+  }
 });
 
 it("applies fitWidth on the New Task page only when fitWindowWidth is enabled", () => {

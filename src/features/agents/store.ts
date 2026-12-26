@@ -33,6 +33,7 @@ import { auxiliaryWindow, windowLabel } from "@/platform/auxWindow";
 import { flashTaskbarForRequest } from "./taskbarFlash";
 import { routeToWindow, taskWindowDraft, taskWindowFocused, updateTaskWindowDraft } from "./taskWindowRouting";
 import { clearAgentTaskFontZoom, resetAllAgentFontZoom } from "./fontZoom";
+import { clearChatWidth } from "./chatWidth";
 import {
   clearAgentDiffComments,
   commitEditingAgentDiffComments,
@@ -1393,6 +1394,7 @@ function onEvent(e: AgentEvent) {
       clearAgentTaskFontZoom(sessionKey(e.id));
       clearDismissedAssets(e.id);
       forgetHiddenEdits(e.id);
+      clearChatWidth(e.id);
       closeTaskTabs(e.id);
       break;
     }
