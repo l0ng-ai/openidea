@@ -144,6 +144,7 @@ describe("inspections tree", () => {
       "TypeScript",
       "Version control",
       "YAML",
+      "XML",
     ]);
     const python = find(tree, "group:Python")!;
     expect(python.children.map((n) => n.id)).toEqual([

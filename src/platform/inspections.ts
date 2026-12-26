@@ -471,6 +471,10 @@ export const HTML_EXTRA_CLOSING_TAG_INSPECTION = "builtin:html-extra-closing-tag
 export const HTML_REQUIRED_TITLE_ELEMENT_PRODUCER = "html-required-title-element";
 export const HTML_REQUIRED_TITLE_ELEMENT_INSPECTION = "builtin:html-required-title-element";
 
+/** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
+export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
+export const XML_EMPTY_TAG_BODY_INSPECTION = "builtin:xml-empty-tag-body";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -1253,6 +1257,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Properties files",
     description:
       "Reports trailing whitespace at the end of a property key or value, including escaped whitespace: a backslash before a space, or \\t, \\n, \\r, \\f or \\uXXXX for a whitespace character. In a key, whitespace must be escaped to be part of the key, so the spaces and tabs between a key and its separator are not reported; comments and blank lines are skipped. Alt+Enter removes the reported whitespace. The check reads only the text. JetBrains' 'Ignore visible whitespaces' option is not exposed, as JetBrains stores it as an attribute of the inspection in its profile XML rather than as an option, so imported profiles cannot carry it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: XML_EMPTY_TAG_BODY_INSPECTION,
+    suppressId: "CheckTagEmptyBody",
+    producer: XML_EMPTY_TAG_BODY_PRODUCER,
+    name: "Empty element content",
+    group: "XML",
+    description:
+      "Reports an XML element whose opening tag is immediately followed by its closing tag, such as <a></a>, with no text, whitespace, comment, child element or other content between them. Alt+Enter offers 'Collapse empty tag', which rewrites <a></a> as <a/> and <a b=1></a> as <a b=1 /> so the slash stays out of an unquoted attribute value. Self-closing, incomplete and mismatched tags are not reported. Only XML files are checked; XAML (.axaml) and UXML files and the XML syntax in HTML or other markup are left alone.",
     defaultLevel: "warning",
   },
 ];

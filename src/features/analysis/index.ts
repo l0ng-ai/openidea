@@ -46,6 +46,7 @@ import { pythonDecoratorOutsideClassExtension } from "./pythonDecoratorOutsideCl
 import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
 import { yamlRecursiveAliasExtension } from "./yamlRecursiveAlias";
 import { propertiesTrailingSpacesExtension } from "./propertiesTrailingSpaces";
+import { xmlEmptyTagBodyExtension } from "./xmlEmptyTagBody";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
 
@@ -268,6 +269,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.html-required-title-element",
       extensions: htmlRequiredTitleElementExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.xml-empty-tag-body",
+      extensions: xmlEmptyTagBodyExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());

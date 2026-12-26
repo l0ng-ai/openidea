@@ -48,6 +48,13 @@ export { lineNumberOption, setLineNumberOptions, type LineNumberOptions } from "
 export { lineMarks, type LineMarkStore } from "@/editor/core/cm/lineMarks";
 export { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 export {
+  collapseEmptyTag,
+  collapseEmptyTagChange,
+  rawEmptyElements,
+  type EmptyTagCollapse,
+  type RawEmptyElement,
+} from "@/editor/core/cm/emptyTagCollapse";
+export {
   invalidateNavigationProviders,
   navigationEpoch,
   onNavigationProvidersChanged,
