@@ -25,6 +25,7 @@ import {
   type TextEditorHandle,
 } from "@/editor/api";
 import { restoresVcsText, useDocMeta, type DocAttachmentTarget, type DocumentManager } from "./document";
+import { isRemote } from "../cm/lineMarks";
 import { saveOnBlur } from "../saveOnBlur";
 import { editorHistoryBindings } from "../cm/baseKeymap";
 import { contributionExtensions, indentExtension } from "../cm/setup";
@@ -216,7 +217,7 @@ export async function attachDocument(
         if (released || model.closed || target.forwarding) return;
         for (const tr of u.transactions)
           if (tr.docChanged && !isExternalChange(tr) && !tr.annotation(transientChange))
-            model.onLocal(tr.changes, target, restoresVcsText(tr));
+            model.onLocal(tr.changes, target, restoresVcsText(tr), isRemote(tr));
       }),
     ],
     save: async (options) => {

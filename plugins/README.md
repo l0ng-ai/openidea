@@ -2602,7 +2602,12 @@ it, with the same prompts and editor window as `resolve_code_action`. File actio
 the tool that found them (`source`) and be `unnecessary` (faded) or
 `deprecated` (struck through).
 Editor providers run under the edit-path budget: 50 ms, after which the
-result is dropped, and an interruption at 500 ms. Navigation the user asked
+result is dropped (logged as a warning at most once a minute per plugin and
+call kind, with the elapsed or queued time and host-call summary), and an
+interruption at 500 ms. Each host read (`Project::read_file`, `fs`, …) is a
+round-trip of up to a few milliseconds against those 50 ms, so keep per-call
+reads to a handful or answer from state kept in memory, and check
+`host::call_budget()` (`answer_ms`) before optional work. Navigation the user asked
 for (`definition`, `implementation`, `type-definition`) has 500 ms and 2 s
 instead; `implementation` for gutter markers keeps the edit-path budget. Every plugin providing a
 kind is asked at the same time, so each has the whole budget. When a

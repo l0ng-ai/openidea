@@ -234,10 +234,19 @@ mod tests {
         // Close all views then reopen the same path: a new index incarnation.
         host.close_project("a");
         drop(a);
+        let added_while_closed = first.join("reopened.idx");
+        std::fs::write(&added_while_closed, "def reopened").unwrap();
         let reopened = host.open_project("a", &first).unwrap();
         assert!(reopened.index.wait_idle(WAIT));
         flush(&plugins);
-        assert_eq!(recorded(&plugins).len(), 4);
+        let reopened_events = recorded(&plugins);
+        assert_eq!(reopened_events.len(), 4, "{reopened_events:?}");
+        assert_eq!(reopened_events[3]["project"], to_ipc(&first));
+        assert!(
+            reopened_events[3]["files"].as_array().unwrap().contains(&serde_json::json!(to_ipc(&added_while_closed)))
+        );
+        flush(&plugins);
+        assert_eq!(recorded(&plugins), reopened_events, "same reopened revision must not repeat");
         host.close_project("a");
         host.close_project("b");
         host.shutdown().await;

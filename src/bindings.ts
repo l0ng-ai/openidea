@@ -1298,6 +1298,11 @@ export const commands = {
 	 *  View Undo.
 	 */
 	fsDeleteWithUndo: (path: string, permanently: boolean | null) => typedError<DeletionUndo, IdeError>(__TAURI_INVOKE("fs_delete_with_undo", { path, permanently })),
+	/**
+	 *  What changed in each file on disk since it had `text`, as an open document gets it when it is
+	 *  reloaded.
+	 */
+	fsDiffTexts: (files: KnownText[]) => typedError<TextDiff[], IdeError>(__TAURI_INVOKE("fs_diff_texts", { files })),
 	fsEntryKind: (path: string) => typedError<EntryKind, IdeError>(__TAURI_INVOKE("fs_entry_kind", { path })),
 	/**
 	 *  The folder of the Java package `name` in the first of `roots` (folders or `<archive>!`) that has
@@ -1379,6 +1384,8 @@ export const commands = {
 	 *  wait for a login.
 	 */
 	fsSetWritable: (path: string, writable: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("fs_set_writable", { path, writable })),
+	/**  Changes when a file does: its modification time and size. `None` for one that is missing. */
+	fsStamps: (paths: string[]) => typedError<(string | null)[], IdeError>(__TAURI_INVOKE("fs_stamps", { paths })),
 	/**
 	 *  Runs Compare Directories' synchronisation operations in order. A failed operation is
 	 *  reported and the rest still run; cancellation stops before the next one.
@@ -1991,7 +1998,8 @@ export const commands = {
 	label: string,
 } | null, IdeError>(__TAURI_INVOKE("maven_goto_declaration", { pom, pos })),
 	/**
-	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows —
+	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows — the one the
+	 *  project's Maven options name (`.mvn/maven.config`, `.mvn/jvm.config`, `MAVEN_OPTS`), else
 	 *  the `<localRepository>` of the user settings file (the configured one, else the one `-s` in
 	 *  `.mvn/maven.config` names, else `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
 	 *  `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
@@ -3640,8 +3648,11 @@ export const commands = {
 	 *  through `on_event` and left out. Cancel with `cancel_request(request)`.
 	 */
 	toolsInstallDownloadedUpdates: (request: RequestId, onEvent: Channel<InstallEvent>) => typedError<ToolUpdate[], IdeError>(__TAURI_INVOKE("tools_install_downloaded_updates", { request, onEvent })),
-	/**  Status of every known language server / debug adapter and the languages using it. */
-	toolsList: () => typedError<ToolInfo[], IdeError>(__TAURI_INVOKE("tools_list")),
+	/**
+	 *  Status of every known language server / debug adapter and the languages using it; of `names`
+	 *  only when given, which doesn't wait for the other tools' version checks.
+	 */
+	toolsList: (names: string[] | null) => typedError<ToolInfo[], IdeError>(__TAURI_INVOKE("tools_list", { names })),
 	/**  Removes a tool the IDE installed. */
 	toolsUninstall: (name: string) => typedError<ToolInfo, IdeError>(__TAURI_INVOKE("tools_uninstall", { name })),
 	/**
@@ -12351,7 +12362,13 @@ export type EditorSettings_Deserialize = {
 	fontSize?: number | null,
 	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
 	maxCodeInsightFileSizeMb?: number,
+	/**  In pixels. */
 	lineHeight?: number | null,
+	/**
+	 *  Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+	 *  `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+	 */
+	lineSpacing?: number | null,
 	tabSize?: number,
 	insertSpaces?: boolean,
 	softWrap?: boolean,
@@ -12420,7 +12437,13 @@ export type EditorSettings_Serialize = {
 	fontSize: number | null,
 	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
 	maxCodeInsightFileSizeMb: number,
+	/**  In pixels. */
 	lineHeight: number | null,
+	/**
+	 *  Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+	 *  `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+	 */
+	lineSpacing: number | null,
 	tabSize: number,
 	insertSpaces: boolean,
 	softWrap: boolean,
@@ -16072,6 +16095,12 @@ export type JvmValue = { kind: "null" } | { kind: "primitive"; typeName: string;
 export type KernelSpec = {
 	name: string,
 	displayName: string,
+};
+
+/**  A file and the text it had when last read. */
+export type KnownText = {
+	path: string,
+	text: string,
 };
 
 /**  Editor › Code Style › <Language> › Tabs and Indents (unset fields inherit). */
@@ -24203,6 +24232,13 @@ export type TextChange = {
 	insert: string,
 };
 
+/**  What [`fs_diff_texts`] says of a file. */
+export type TextDiff = { kind: "changes"; changes: TextChange[] } | 
+/**  Binary, or over [`ide_vfs::LARGE_FILE_THRESHOLD`]. */
+{ kind: "noText" } | 
+/**  Missing, or it can't be read now. */
+{ kind: "unread" };
+
 /**  An edit expressed in line/column coordinates (LSP `TextEdit`). */
 export type TextEdit = {
 	range: Range,
@@ -25203,6 +25239,8 @@ export type Variable_Serialize = {
 export type VcsConfirmationSettings = {
 	/**  `ask` | `silently` | `never`. */
 	onCreate?: string,
+	/**  Add files created outside OpenIDEA when `on_create` is `silently`. */
+	applyToExternalFiles?: boolean,
 	onDelete?: string,
 	/**  Update Project opens its options dialog first. */
 	showUpdateOptions?: boolean,

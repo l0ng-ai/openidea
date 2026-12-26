@@ -235,6 +235,40 @@ fn warm_snapshot_reports_its_own_settle_without_a_scan_task() {
 }
 
 #[test]
+fn warm_snapshot_settles_after_relisting_a_changed_folder() {
+    let f = Fixture::new(&[("src/existing.rs", "fn existing() {}"), ("kept/kept.rs", "fn kept() {}")]);
+    let first = f.open();
+    let cold = wait_settled(&first);
+    assert!(first.shared.store.as_ref().unwrap().snapshot_exists());
+    drop(first);
+    // Leave a distinct folder mtime after closing the cached index.
+    std::thread::sleep(Duration::from_millis(20));
+    let added = f.write("src/added.rs", "fn added_symbol() {}");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = events.clone();
+    let warm = f.open_with(Arc::new(move |event| captured.lock().push(event)));
+    let settled = wait_settled(&warm);
+    assert!(settled > cold);
+    assert_eq!(warm.files_named("added.rs"), [added]);
+    assert_eq!(symbols(&warm, "added_symbol", SymbolFilter::All), ["added_symbol"]);
+    let events = events.lock();
+    assert!(
+        !events.iter().any(|event| matches!(event, IdeEvent::Task { title, done: false, .. } if title == "Indexing")),
+        "the stale folder must be relisted from the warm snapshot, not via a full walk"
+    );
+    assert_eq!(
+        events.iter().find_map(|event| match event {
+            IdeEvent::IndexState { indexing: false, files, .. } => Some(*files),
+            _ => None,
+        }),
+        Some(3),
+        "the first non-indexing state must already include the relisted file"
+    );
+    drop(events);
+    assert_eq!(wait_settled(&warm), settled, "relisting publishes one startup revision");
+}
+
+#[test]
 fn indexes_files_and_symbols_honouring_excludes() {
     let fx = sample();
     let events = Arc::new(Mutex::new(Vec::new()));
@@ -1510,6 +1544,153 @@ fn warm_start_detects_a_new_file_in_an_existing_empty_directory() {
     let idx = f.open();
     assert_eq!(idx.status().files, 2);
     assert_eq!(symbols(&idx, "new_symbol", SymbolFilter::All), ["new_symbol"]);
+}
+
+/// A start from the snapshot, and whether it walked the whole tree.
+fn reopen(f: &Fixture) -> (Arc<ProjectIndex>, bool) {
+    let scanned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = scanned.clone();
+    let idx = f.open_with(Arc::new(move |event: IdeEvent| {
+        if matches!(event, IdeEvent::Task { .. }) {
+            seen.store(true, Ordering::Relaxed);
+        }
+    }));
+    (idx, scanned.load(Ordering::Relaxed))
+}
+
+/// Indexes `f` and closes it, leaving time for later changes to get mtimes of their own.
+fn index_and_close(f: &Fixture) {
+    drop(f.open());
+    std::thread::sleep(Duration::from_millis(20));
+}
+
+fn indexed(idx: &ProjectIndex) -> Vec<String> {
+    let data = idx.shared.data.read();
+    let mut out: Vec<String> =
+        data.hot.rows.iter().filter(|row| row.live).map(|row| row.rel(data.hot.text()).to_owned()).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn warm_start_lists_again_only_the_folders_that_changed() {
+    let f = Fixture::new(&[
+        ("src/a.rs", "fn aaaa() {}\n"),
+        ("src/old.rs", "fn oldfile() {}\n"),
+        ("src/removed/deep/r.rs", "fn rrrr() {}\n"),
+        ("edited/e.rs", "fn eeee() {}\n"),
+        ("kept/k.rs", "fn kkkk() {}\n"),
+    ]);
+    index_and_close(&f);
+    f.write("src/new.rs", "fn newfile() {}\n");
+    f.write("src/fresh/deeper/n.rs", "fn nnnn() {}\n");
+    std::fs::remove_file(f.root.join("src/old.rs")).unwrap();
+    std::fs::remove_dir_all(f.root.join("src/removed")).unwrap();
+    // In place: the folder's own mtime stays.
+    f.write("edited/e.rs", "fn edited_symbol() {}\n");
+
+    let (idx, walked) = reopen(&f);
+    assert!(!walked, "the whole tree was walked");
+    assert_eq!(indexed(&idx), ["edited/e.rs", "kept/k.rs", "src/a.rs", "src/fresh/deeper/n.rs", "src/new.rs"]);
+    for name in ["aaaa", "newfile", "nnnn", "edited_symbol", "kkkk"] {
+        assert_eq!(symbols(&idx, name, SymbolFilter::All), [name]);
+    }
+    for name in ["oldfile", "rrrr", "eeee"] {
+        assert!(symbols(&idx, name, SymbolFilter::All).is_empty(), "{name}");
+    }
+    assert!(idx.find_dirs("removed", 10).is_empty());
+    drop(idx);
+    // The snapshot written since serves the next start.
+    let (idx, walked) = reopen(&f);
+    assert!(!walked);
+    assert_eq!(idx.status().files, 5);
+}
+
+#[test]
+fn warm_start_applies_changed_ignore_files_to_everything_below_them() {
+    let f = Fixture::new(&[
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        ("sub/deep/gen/a.rs", "fn aaaa() {}\n"),
+        ("other/b.rs", "fn bbbb() {}\n"),
+    ]);
+    index_and_close(&f);
+    for (change, ignored) in [
+        (Some("gen/\n"), true),      // added
+        (Some("nothing/\n"), false), // edited
+        (Some("*.rs\n"), true),      // edited again
+        (None, false),               // removed
+    ] {
+        match change {
+            Some(rules) => drop(f.write("sub/.gitignore", rules)),
+            None => std::fs::remove_file(f.root.join("sub/.gitignore")).unwrap(),
+        }
+        let (idx, walked) = reopen(&f);
+        assert!(!walked, "{change:?}: the whole tree was walked");
+        if ignored {
+            assert_filename_only(&idx, "sub/deep/gen/a.rs");
+        } else {
+            assert_eq!(symbols(&idx, "aaaa", SymbolFilter::All), ["aaaa"], "{change:?}");
+        }
+        assert_eq!(symbols(&idx, "bbbb", SymbolFilter::All), ["bbbb"]);
+        drop(idx);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn warm_start_sees_a_repository_created_inside_the_project() {
+    let f = Fixture::new(&[
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (".gitignore", "*.gen.rs\n"),
+        ("member/deep/a.gen.rs", "fn aaaa() {}\n"),
+    ]);
+    index_and_close(&f);
+    // A repository of its own stops the ignore files above it.
+    f.write("member/.git/HEAD", "ref: refs/heads/main\n");
+    let (idx, walked) = reopen(&f);
+    assert!(!walked);
+    assert_eq!(symbols(&idx, "aaaa", SymbolFilter::All), ["aaaa"]);
+    drop(idx);
+
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::remove_dir_all(f.root.join("member/.git")).unwrap();
+    let (idx, _) = reopen(&f);
+    assert_filename_only(&idx, "member/deep/a.gen.rs");
+}
+
+#[cfg(unix)]
+#[test]
+fn warm_start_drops_folders_below_one_replaced_by_a_symlink() {
+    let f = Fixture::new(&[("a/b/old.rs", "fn old_symbol() {}\n"), ("kept.rs", "fn kept() {}\n")]);
+    index_and_close(&f);
+    let outside = f._dir.path().join("outside");
+    std::fs::rename(f.root.join("a"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, f.root.join("a")).unwrap();
+    let (idx, _) = reopen(&f);
+    assert_eq!(indexed(&idx), ["kept.rs"]);
+}
+
+#[test]
+fn warm_start_walks_the_tree_when_too_many_folders_changed() {
+    let paths: Vec<String> = (0..100).map(|i| format!("d{i}/a.rs")).collect();
+    let files: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), "fn a() {}\n")).collect();
+    let f = Fixture::new(&files);
+    index_and_close(&f);
+    for i in 0..3 {
+        f.write(&format!("d{i}/b.rs"), "fn b() {}\n");
+    }
+    let (idx, walked) = reopen(&f);
+    assert!(!walked);
+    assert_eq!(idx.status().files, 103);
+    drop(idx);
+
+    std::thread::sleep(Duration::from_millis(20));
+    for i in 0..100 {
+        f.write(&format!("d{i}/c.rs"), "fn c() {}\n");
+    }
+    let (idx, walked) = reopen(&f);
+    assert!(walked, "a hundred changed folders were listed one by one");
+    assert_eq!(idx.status().files, 203);
 }
 
 #[test]

@@ -83,7 +83,7 @@ import {
 } from "./diffInput";
 import { buildChangeTree, changeFileNodes, selectedChangeNodes, type ChangeNode } from "./changes";
 import { currentChangeModules } from "./changeModules";
-import { useChangelists } from "./changelists";
+import { inDialogList, useChangelists } from "./changelists";
 import { openDialog } from "./dialogs";
 import {
   editableHunk,
@@ -907,7 +907,9 @@ export function registerVcsActions(): () => void {
         // an empty selection is final and does not fall back to the checked changes.
         const dialog = commitDialogTreeSelection();
         if (dialog && !explicit?.length) {
-          if (dialog.paths.length) {
+          if (dialog.unstagedPaths.length) {
+            void executeAction(ROLLBACK_UNSTAGED, dialog.unstagedPaths);
+          } else if (dialog.paths.length) {
             const files = rollbackCandidates(dialog.paths);
             if (files.length) showRollbackDialog(files);
           }
@@ -944,8 +946,13 @@ export function registerVcsActions(): () => void {
               : undefined;
         if (paths?.length) return showRollbackDialog(rollbackCandidates(paths));
         const active = maybeEditorService()?.activePath();
-        const activeChanged = active ? rollbackCandidates([active]) : [];
-        showRollbackDialog(activeChanged.length ? activeChanged : rollbackCandidates());
+        // From the Commit dialog, only changes of the changelist it shows.
+        const { dialogList } = useCommit.getState();
+        const { status, root } = useVcs.getState();
+        const lists = useChangelists.getState().state;
+        const shown = dialogList ? status.filter((f) => inDialogList(f, root ?? "", lists, dialogList)) : status;
+        const activeChanged = active ? rollbackCandidates([active], shown) : [];
+        showRollbackDialog(activeChanged.length ? activeChanged : rollbackCandidates(undefined, shown));
       },
     },
     {

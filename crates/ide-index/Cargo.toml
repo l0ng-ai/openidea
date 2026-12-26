@@ -20,6 +20,7 @@ blake3.workspace = true
 tracing.workspace = true
 ignore.workspace = true
 globset.workspace = true
+hashbrown.workspace = true
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 
 [build-dependencies]
