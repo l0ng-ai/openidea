@@ -33,12 +33,13 @@ pub use up_to_date::{class_files_stamp, menu_up_to_date, record_menu_build};
 use crate::process::{self, Stream};
 use crate::{BuildModel, maven};
 use ide_core::build_jobs::append_default_jobs;
+use ide_core::maven_config::MavenConfig;
 use ide_core::settings::{CMakeProfile, split_build_args};
 use ide_core::{CancellationToken, Diagnostic, IdeError, IdeResult, Pos, Range, Severity};
 use parse::{ColUnit, Format, OutputParser, RawMessage};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -440,7 +441,8 @@ pub(super) fn maven_steps(
         s.args.extend(extra.iter().cloned());
         s.args.extend(goals.iter().map(|g| (*g).to_owned()));
         s.env = p.env.clone();
-        s
+        offer_local_parents(m, p, &mut s)?;
+        Ok(s)
     };
     let Some(module) = module else {
         if kind == BuildKind::Build
@@ -449,7 +451,7 @@ pub(super) fn maven_steps(
         {
             return Ok(steps);
         }
-        return Ok(tops.iter().map(|p| step(p, &[])).collect());
+        return tops.iter().map(|p| step(p, &[])).collect();
     };
     // The reactor root containing the module builds it with what it depends on (`-pl … -am`).
     let rel = rel_str(root, module);
@@ -458,9 +460,9 @@ pub(super) fn maven_steps(
     };
     let top = maven_reactor(m, &rel).ok_or_else(|| IdeError::not_found("no linked Maven project found for module"))?;
     if let Some(pl) = maven::module_selector(root, top, target) {
-        return Ok(vec![step(top, &["-pl".into(), pl, "-am".into()])]);
+        return Ok(vec![step(top, &["-pl".into(), pl, "-am".into()])?]);
     }
-    Ok(vec![step(top, &[])])
+    Ok(vec![step(top, &[])?])
 }
 
 fn gradle_steps(root: &Path, model: &BuildModel, kind: BuildKind, module: Option<&Path>) -> IdeResult<Vec<BuildStep>> {
@@ -1632,32 +1634,119 @@ fn has_reactor_test_jar(root: &Path, model: &BuildModel, module: &Path) -> bool 
     false
 }
 
+const WORKSPACE: &str = "-Dopenidea.build.workspace=";
+
+const EXTENSIONS: &str = "-Dmaven.ext.class.path=";
+
+/// The extensions the project or its environment gives Maven with `-Dmaven.ext.class.path`, from the
+/// place Maven takes it from: `MAVEN_ARGS`, `.mvn/maven.config`, then the options of its JVM.
+fn own_extensions(step: &BuildStep) -> Option<String> {
+    let named =
+        |text: &str| text.split_whitespace().rev().find_map(|word| word.strip_prefix(EXTENSIONS)).map(str::to_owned);
+    let config = MavenConfig::file(&step.cwd);
+    let [opts, args] = fingerprint::option_vars(step).map(|v| v.unwrap_or_default().to_string_lossy().into_owned());
+    let jvm = || {
+        let text = std::fs::read_to_string(config.with_file_name("jvm.config")).unwrap_or_default();
+        let base = config.parent()?.parent()?.to_string_lossy();
+        Some(named(&text)?.replace("${MAVEN_PROJECTBASEDIR}", &base))
+    };
+    named(&args)
+        .or_else(|| MavenConfig::read(&config).properties.remove("maven.ext.class.path"))
+        .or_else(|| named(&opts))
+        .or_else(jvm)
+}
+
+/// Whether the last run with the file of `step` took a parent POM from it, as the extension notes
+/// beside it. What it built isn't reused: Maven takes the installed parent once there is one, in a
+/// repository the IDE may not know.
+pub(crate) fn used_open_parent(step: &BuildStep) -> bool {
+    step.args
+        .iter()
+        .filter_map(|arg| arg.strip_prefix(WORKSPACE))
+        .any(|file| Path::new(&format!("{file}.used")).exists())
+}
+
+/// [`used_open_parent`] of the runs of the reactor `top`.
+pub(crate) fn reactor_used_open_parent(m: &maven::MavenModel, top: &maven::MavenProject) -> bool {
+    let mut step = BuildStep::new("", &[], Path::new(""), Format::Maven);
+    offer_local_parents(m, top, &mut step).is_err() || used_open_parent(&step)
+}
+
+/// Gives a Maven run of the reactor `top` the parent POMs that its projects declare without a
+/// `relativePath` to them ([`maven::MavenProject::local_parents`]): Maven looks for those in the
+/// repositories only (Maven 3 even when the parent lists the module). An installed one still wins.
+pub(crate) fn offer_local_parents(
+    m: &maven::MavenModel,
+    top: &maven::MavenProject,
+    step: &mut BuildStep,
+) -> IdeResult<()> {
+    let chains: BTreeSet<_> = reactor_projects(m, top).into_iter().map(|p| &p.local_parents).collect();
+    if chains.iter().all(|chain| chain.is_empty()) {
+        return Ok(());
+    }
+    // The linked projects a prepare run resolves already.
+    let linked = step.args.iter().find_map(|arg| arg.strip_prefix(WORKSPACE));
+    let mut text = linked.map(std::fs::read_to_string).transpose()?.unwrap_or_default();
+    for chain in chains {
+        // The parent of an installed one is Maven's to find.
+        let mut child = "";
+        for (coordinates, pom) in chain {
+            text.push_str(&format!("{coordinates}\t{}\t\t{child}\n", pom.display()));
+            child = coordinates;
+        }
+    }
+    let file = launch_file(text.as_bytes(), "tsv")?;
+    step.args.retain(|arg| !arg.starts_with(WORKSPACE));
+    if !step.args.iter().any(|arg| arg.starts_with("-Dopenidea.build.output=")) {
+        // This option replaces the project's own.
+        if !step.args.iter().any(|arg| arg.starts_with(EXTENSIONS)) {
+            step.args.extend(own_extensions(step).map(|paths| format!("{EXTENSIONS}{paths}")));
+        }
+        add_extension(step)?;
+    }
+    // Before the goals: callers replace the last argument.
+    step.args.insert(0, format!("{WORKSPACE}{}", file.display()));
+    Ok(())
+}
+
 const LAUNCH_TEST_JARS: &str = "-Dopenidea.launch.testJars=true";
 
 /// The same extension as the IDE's Java build, here only to extend the producers' lifecycle.
-fn add_test_jar_extension(args: &mut Vec<String>) -> IdeResult<()> {
+fn add_test_jar_extension(step: &mut BuildStep) -> IdeResult<()> {
+    add_extension(step)?;
+    step.args.push(LAUNCH_TEST_JARS.into());
+    Ok(())
+}
+
+/// A file for Maven with `content`, which another run can be reading.
+fn launch_file(content: &[u8], extension: &str) -> IdeResult<PathBuf> {
     use std::io::Write;
 
-    const JAR: &[u8] = include_bytes!("../../../../java/java-build/openidea-java-build.jar");
     let dir = ide_core::private_temp::dir("maven-launch")?;
-    let jar = dir.join(format!("{}.jar", blake3::hash(JAR)));
-    if std::fs::read(&jar).as_deref().ok() != Some(JAR) {
+    let path = dir.join(format!("{}.{extension}", blake3::hash(content)));
+    if std::fs::read(&path).as_deref().ok() != Some(content) {
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(JAR)?;
-        ide_core::replace::persist(file, &jar)?;
+        file.write_all(content)?;
+        ide_core::replace::persist(file, &path)?;
     }
+    Ok(path)
+}
+
+fn add_extension(step: &mut BuildStep) -> IdeResult<()> {
+    let jar = launch_file(include_bytes!("../../../../java/java-build/openidea-java-build.jar"), "jar")?;
+    let named: Vec<String> = step
+        .args
+        .extract_if(.., |arg| arg.starts_with(EXTENSIONS))
+        .map(|arg| arg[EXTENSIONS.len()..].to_owned())
+        .collect();
     let mut extensions = vec![jar];
-    args.retain(|arg| {
-        if let Some(paths) = arg.strip_prefix("-Dmaven.ext.class.path=") {
-            extensions.extend(std::env::split_paths(paths));
-            false
-        } else {
-            true
+    for path in named.iter().flat_map(std::env::split_paths) {
+        if !extensions.contains(&path) {
+            extensions.push(path);
         }
-    });
+    }
     let paths = std::env::join_paths(extensions).map_err(|e| IdeError::invalid(e.to_string()))?;
-    args.push(format!("-Dmaven.ext.class.path={}", paths.to_string_lossy()));
-    args.push(LAUNCH_TEST_JARS.into());
+    step.args.insert(0, format!("{EXTENSIONS}{}", paths.to_string_lossy()));
     Ok(())
 }
 
@@ -1690,7 +1779,7 @@ fn launch_plan(
                 *goal = if test { "process-test-classes" } else { "process-classes" }.into();
             }
             if !test && has_reactor_test_jar(root, model, module) {
-                add_test_jar_extension(&mut step.args)?;
+                add_test_jar_extension(step)?;
             }
         }
     }
@@ -2386,6 +2475,285 @@ mod tests {
         let steps = plan(root, &model, BuildKind::Build, None, None, Some(&mut narrowing), &cancel).unwrap().steps;
         assert_eq!(steps.len(), 1);
         assert!(steps[0].args.windows(2).any(|args| args == ["-f", "pom-xc.xml"]));
+    }
+
+    fn slashes(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    /// The POMs the plan of the reactor at `dir` gives Maven besides the repositories.
+    fn offered(root: &Path, dir: &str) -> Vec<String> {
+        let maven = Some(maven::load_with_repo(root, None));
+        let model = BuildModel { maven, ..Default::default() };
+        let module = root.join(dir);
+        let plan = plan(root, &model, BuildKind::Build, Some(&module), None, None, &CancellationToken::new()).unwrap();
+        let [step] = plan.steps.as_slice() else { panic!("{:?}", plan.steps) };
+        assert_eq!(step.args.last().unwrap(), "test-compile");
+        offered_poms(root, step)
+    }
+
+    fn offered_poms(root: &Path, step: &BuildStep) -> Vec<String> {
+        let file = step.args.iter().find_map(|a| a.strip_prefix(WORKSPACE));
+        assert_eq!(file.is_some(), step.args.iter().any(|a| a.starts_with("-Dmaven.ext.class.path=")));
+        let text = file.map(|f| std::fs::read_to_string(f).unwrap()).unwrap_or_default();
+        text.lines().map(|l| l.replace(&*root.to_string_lossy(), "").replace(['\t', '\\'], "/")).collect()
+    }
+
+    fn pom(parent: &str, id: &str, version: &str, rest: &str) -> String {
+        let parent = match parent.split_once(':') {
+            Some((id, version)) => format!(
+                "<parent><groupId>g</groupId><artifactId>{id}</artifactId><version>{version}</version><relativePath/></parent>"
+            ),
+            None => String::new(),
+        };
+        format!(
+            "<project>{parent}<groupId>g</groupId><artifactId>{id}</artifactId><version>{version}</version><packaging>pom</packaging>{rest}</project>"
+        )
+    }
+
+    #[test]
+    fn maven_gets_the_local_parent_poms_it_does_not_look_for() {
+        let modules = "<modules><module>child</module></modules>";
+        let child = pom("parent:1", "child", "1", "");
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+
+        // Beside it, found after it, with and without the element.
+        let beside = base.join("beside");
+        let release = "<properties><maven.compiler.release>17</maven.compiler.release></properties>";
+        write(&beside, "z-parent/pom.xml", &pom("", "parent", "1", release));
+        for child in [&child, &child.replace("<relativePath/>", "")] {
+            write(&beside, "child/pom.xml", child);
+            assert_eq!(offered(&beside, "child"), ["g:parent:1//z-parent/pom.xml//"]);
+            assert!(offered(&beside, "z-parent").is_empty());
+        }
+        let release = |root: &Path| {
+            let model = maven::load_with_repo(root, None);
+            model.projects.iter().find(|p| p.dir == "child").unwrap().java_version
+        };
+        assert_eq!(release(&beside), Some(17));
+        // The model reads what Maven does, not the other version at `relativePath`.
+        let listed = "<modules><module>child</module><module>z-parent</module></modules>";
+        write(&beside, "pom.xml", &pom("", "parent", "2", listed));
+        write(&beside, "child/pom.xml", &child.replace("<relativePath/>", ""));
+        assert_eq!(offered(&beside, "child"), ["g:parent:1//z-parent/pom.xml//"]);
+        assert_eq!(release(&beside), Some(17));
+
+        // Listing it as a module.
+        let above = base.join("above");
+        write(&above, "pom.xml", &pom("", "parent", "1", modules));
+        write(&above, "child/pom.xml", &child);
+        assert_eq!(offered(&above, "child"), ["g:parent:1//pom.xml//"]);
+        // Only the module is open.
+        assert_eq!(offered(&above.join("child"), ""), [format!("g:parent:1/{}/pom.xml//", slashes(&above))]);
+
+        // Another version, a parent that is nowhere here, and one that Maven finds.
+        for child in [
+            child.replacen("<version>1<", "<version>2<", 1),
+            child.replacen("<artifactId>parent<", "<artifactId>spring-boot-starter-parent<", 1),
+            child.replace("<relativePath/>", ""),
+        ] {
+            write(&above, "child/pom.xml", &child);
+            assert!(offered(&above, "child").is_empty(), "{child}");
+        }
+    }
+
+    #[test]
+    fn maven_gets_every_level_of_local_parents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        write(&root, "app/pom.xml", &pom("mid:1", "app", "1", ""));
+        write(&root, "mid/pom.xml", &pom("top:1", "mid", "1", ""));
+        write(&root, "top/pom.xml", &pom("", "top", "1", ""));
+        assert_eq!(offered(&root, "app"), ["g:mid:1//mid/pom.xml//", "g:top:1//top/pom.xml//g:mid:1"]);
+        // Maven 4 doesn't follow the `relativePath` of a parent it gets this way.
+        let relative =
+            |parent: &str, name: &str, version: &str| pom(parent, name, version, "").replace("<relativePath/>", "");
+        let modules = "<modules><module>base</module></modules>";
+        write(&root, "service/pom.xml", &pom("base:1", "service", "1", ""));
+        write(&root, "top/pom.xml", &pom("", "top", "1", modules));
+        write(&root, "top/base/pom.xml", &relative("top:1", "base", "1"));
+        let base = "g:base:1//top/base/pom.xml//".to_owned();
+        let both = [base.clone(), "g:top:1//top/pom.xml//g:base:1".to_owned()];
+        assert_eq!(offered(&root, "service"), both);
+        // Not the one that it names with another version, nor one that leads back.
+        write(&root, "top/base/pom.xml", &relative("top:2", "base", "1"));
+        assert_eq!(offered(&root, "service"), [base]);
+        write(&root, "top/pom.xml", &pom("base:1", "top", "1", modules));
+        write(&root, "top/base/pom.xml", &relative("top:1", "base", "1"));
+        assert_eq!(offered(&root, "service"), both);
+        write(&root, "top/pom.xml", &pom("", "top", "1", ""));
+        // Only the module is open.
+        write(&root, "top/app/pom.xml", &pom("top:1", "app", "1", ""));
+        assert_eq!(offered(&root.join("top/app"), ""), [format!("g:top:1/{}/top/pom.xml//", slashes(&root))]);
+    }
+
+    #[test]
+    fn maven_gets_no_pom_it_does_not_take_as_a_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let revision = "<properties><revision>1</revision></properties>";
+        write(&root, "app/pom.xml", &pom("parent:1", "app", "1", ""));
+        for parent in [
+            pom("", "parent", "1", "").replace("<packaging>pom<", "<packaging>jar<"),
+            pom("", "parent", "${revision}", revision),
+        ] {
+            write(&root, "parent/pom.xml", &parent);
+            assert!(offered(&root, "app").is_empty(), "{parent}");
+        }
+        write(&root, "parent/pom.xml", &pom("", "parent", "1", ""));
+        assert_eq!(offered(&root, "app"), ["g:parent:1//parent/pom.xml//"]);
+        write(&root, "app/pom.xml", &pom("parent:${revision}", "app", "1", revision));
+        assert!(offered(&root, "app").is_empty());
+        // Two copies: nothing says which one is meant.
+        write(&root, "app/pom.xml", &pom("parent:1", "app", "1", ""));
+        write(&root, "copy/pom.xml", &pom("", "parent", "1", ""));
+        assert!(offered(&root, "app").is_empty());
+    }
+
+    #[test]
+    fn maven_gets_local_parents_above_and_inside_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let above = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = above.join("project");
+        write(&above, "pom.xml", &pom("top:1", "mid", "1", ""));
+        write(&root, "app/pom.xml", &pom("mid:1", "app", "1", ""));
+        write(&root, "top/pom.xml", &pom("", "top", "1", ""));
+        let mid = format!("g:mid:1/{}/pom.xml//", slashes(&above));
+        assert_eq!(offered(&root, "app"), [mid, "g:top:1//top/pom.xml//g:mid:1".to_owned()]);
+    }
+
+    /// A folder that only groups projects has no POM.
+    #[test]
+    fn maven_gets_the_nearest_parent_with_the_coordinates_from_above_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let above = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = above.join("ws/services/app");
+        write(&root, "pom.xml", &pom("parent:1", "app", "1", ""));
+        write(&above, "ws/pom.xml", &pom("", "parent", "2", ""));
+        assert!(offered(&root, "").is_empty());
+        write(&above, "pom.xml", &pom("", "parent", "1", ""));
+        assert_eq!(offered(&root, ""), [format!("g:parent:1/{}/pom.xml//", slashes(&above))]);
+    }
+
+    /// A linked project outside the folder lists the POM above it, and the user unlinked that one.
+    #[test]
+    fn maven_gets_no_unlinked_parent_from_above_the_project() {
+        let release = "<properties><maven.compiler.release>17</maven.compiler.release></properties>";
+        let tmp = tempfile::tempdir().unwrap();
+        let above = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = above.join("project");
+        write(&above, "pom.xml", &pom("", "parent", "1", release));
+        write(&root, "pom.xml", &pom("parent:1", "app", "1", ""));
+        write(&root, "all/pom.xml", &pom("", "all", "1", "<modules><module>../..</module></modules>"));
+        for (unlinked, version) in [(vec![], Some(17)), (vec![slashes(&above.join("pom.xml"))], None)] {
+            let settings = ide_core::settings::MavenSettings {
+                linked_projects: vec!["all/pom.xml".into()],
+                unlinked_projects: unlinked,
+                ..Default::default()
+            };
+            let m = crate::load_declared_maven(
+                &root,
+                &root.join(".cache"),
+                Some(root.join(".repo")),
+                &settings,
+                None,
+                |_| false,
+            )
+            .unwrap();
+            let app = m.projects.iter().find(|p| p.artifact_id == "app").unwrap();
+            assert_eq!((app.java_version, app.local_parents.is_empty()), (version, version.is_none()));
+        }
+    }
+
+    /// Maven takes one `maven.ext.class.path`: the one that loads the IDE's extension also names the project's.
+    #[test]
+    fn the_extensions_of_the_project_stay_when_maven_gets_a_parent_pom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        write(&root, "app/pom.xml", &pom("parent:1", "app", "1", ""));
+        write(&root, "parent/pom.xml", &pom("", "parent", "1", ""));
+        let own = |name: &str| root.join(name).display().to_string();
+        let option = |name: &str| format!("{EXTENSIONS}{}", own(name));
+        let extensions = |env: &[(&str, String)]| {
+            let mut m = maven::load_with_repo(&root, None);
+            for p in &mut m.projects {
+                p.env = ["MAVEN_OPTS", "MAVEN_ARGS"].map(|name| (name.to_owned(), String::new())).into();
+                p.env.extend(env.iter().map(|(name, value)| ((*name).to_owned(), value.clone())));
+            }
+            let model = BuildModel { maven: Some(m), ..Default::default() };
+            let app = root.join("app");
+            let plan =
+                plan(&root, &model, BuildKind::Build, Some(&app), None, None, &CancellationToken::new()).unwrap();
+            let named: Vec<&str> = plan.steps[0].args.iter().filter_map(|arg| arg.strip_prefix(EXTENSIONS)).collect();
+            let [paths] = named.as_slice() else { panic!("{named:?}") };
+            std::env::split_paths(paths).skip(1).map(|p| p.display().to_string()).collect::<Vec<_>>()
+        };
+        assert!(extensions(&[]).is_empty());
+        assert_eq!(extensions(&[("MAVEN_OPTS", format!("-Xmx1g {}", option("opts.jar")))]), [own("opts.jar")]);
+        write(&root, ".mvn/jvm.config", &format!("-Xmx1g\n{EXTENSIONS}${{MAVEN_PROJECTBASEDIR}}/jvm.jar\n"));
+        assert_eq!(extensions(&[]), [format!("{}/jvm.jar", root.display())]);
+        write(&root, ".mvn/maven.config", &option("config.jar"));
+        assert_eq!(extensions(&[]), [own("config.jar")]);
+        assert_eq!(extensions(&[("MAVEN_ARGS", option("args.jar"))]), [own("args.jar")]);
+    }
+
+    /// Maven also takes `\` as a separator.
+    #[test]
+    fn the_model_reads_the_parent_at_a_relative_path_written_on_windows() {
+        let release = |v: u32| format!("<properties><maven.compiler.release>{v}</maven.compiler.release></properties>");
+        let tmp = tempfile::tempdir().unwrap();
+        let above = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = above.join("project");
+        write(&above, "actual/pom.xml", &pom("", "parent", "1", &release(17)));
+        write(&root, "copy/pom.xml", &pom("", "parent", "1", &release(11)));
+        let app = pom("parent:1", "app", "1", "");
+        let app = app.replace("<relativePath/>", r"<relativePath>..\..\actual\pom.xml</relativePath>");
+        write(&root, "app/pom.xml", &app);
+        let m = maven::load_with_repo(&root, None);
+        assert_eq!(m.projects.iter().find(|p| p.artifact_id == "app").unwrap().java_version, Some(17));
+        assert!(offered(&root, "app").is_empty());
+    }
+
+    #[test]
+    fn maven_gets_the_parent_poms_of_the_project_it_builds() {
+        let release = "<properties><maven.compiler.release>17</maven.compiler.release></properties>";
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        // Another POM of the folder, run with `-f`.
+        write(&root, "app/pom.xml", &pom("", "app", "1", ""));
+        write(&root, "app/pom-xc.xml", &pom("other:1", "app-xc", "1", ""));
+        write(&root, "other/pom.xml", &pom("", "other", "1", release));
+        let load = |unlinked: &[&str]| {
+            let settings = ide_core::settings::MavenSettings {
+                linked_projects: vec!["app/pom-xc.xml".into()],
+                unlinked_projects: unlinked.iter().map(|pom| (*pom).to_owned()).collect(),
+                ..Default::default()
+            };
+            crate::load_declared_maven(&root, &root.join(".cache"), Some(root.join(".repo")), &settings, None, |_| {
+                false
+            })
+            .unwrap()
+        };
+        let steps = |m: &maven::MavenModel| {
+            let model = BuildModel { maven: Some(m.clone()), ..Default::default() };
+            let steps = maven_steps(&root, &model, BuildKind::Build, None, None, &CancellationToken::new()).unwrap();
+            let app = steps.into_iter().filter(|s| s.cwd == root.join("app"));
+            app.map(|s| (s.args.contains(&"pom-xc.xml".to_owned()), offered_poms(&root, &s)))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let release =
+            |m: &maven::MavenModel| m.projects.iter().find(|p| p.artifact_id == "app-xc").unwrap().java_version;
+        let m = load(&[]);
+        let other = vec!["g:other:1//other/pom.xml//".to_owned()];
+        assert_eq!(steps(&m), BTreeMap::from([(false, vec![]), (true, other)]));
+        assert_eq!(release(&m), Some(17));
+
+        // A parent the user unlinked.
+        let m = load(&["other/pom.xml"]);
+        assert_eq!(steps(&m), BTreeMap::from([(false, vec![]), (true, vec![])]));
+        assert_eq!(release(&m), None);
+        assert!(!maven::build_files(&root, &m).contains(&root.join("other/pom.xml")));
     }
 
     #[test]
