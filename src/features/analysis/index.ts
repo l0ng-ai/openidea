@@ -23,6 +23,7 @@ import { resetDuplicates, showDuplicatesDiff } from "./duplicates";
 import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
+import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
 import { pythonMethodFirstArgAssignmentExtension } from "./pythonMethodFirstArgAssignment";
 import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
 import { pythonChainedComparisonsExtension } from "./pythonChainedComparisons";
@@ -204,6 +205,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-list-creation",
       extensions: pythonListCreationExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-incorrect-docstring",
+      extensions: pythonIncorrectDocstringExtension,
     }),
     registerEditorContribution({
       id: "analysis.python-nested-decorators",

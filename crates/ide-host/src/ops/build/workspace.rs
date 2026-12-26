@@ -9,19 +9,34 @@ pub(in crate::ops) struct Scope {
 
 pub(in crate::ops) fn scope_for(project: &Project, path: &Path) -> IdeResult<Scope> {
     let workspace = ide_workspace::workspace::Workspace::load(&project.root)?;
-    let root = workspace
-        .as_ref()
-        .and_then(|w| w.projects.iter().filter(|p| path.starts_with(p)).max_by_key(|p| p.components().count()))
-        .unwrap_or(&project.root);
-    Ok(Scope {
+    Ok(scope_at(project, workspace.as_ref().and_then(|w| member_of(&w.projects, path)).unwrap_or(&project.root)))
+}
+
+/// [`scope_for`] a POM or a resource it configures. The window's own when `path` and the file it
+/// leads to (through `..` or a symlink) are in different projects, or the workspace can't be read.
+pub(in crate::ops) fn pom_scope(project: &Project, path: &Path) -> Scope {
+    let workspace = ide_workspace::workspace::Workspace::load(&project.root).ok().flatten();
+    let member = workspace.as_ref().and_then(|w| {
+        let real = ide_core::canonicalize(path).ok()?;
+        member_of(&w.projects, path).filter(|member| member_of(&w.projects, &real) == Some(*member))
+    });
+    scope_at(project, member.unwrap_or(&project.root))
+}
+
+fn member_of<'a>(members: &'a [PathBuf], path: &Path) -> Option<&'a PathBuf> {
+    members.iter().filter(|p| path.starts_with(p)).max_by_key(|p| p.components().count())
+}
+
+fn scope_at(project: &Project, root: &PathBuf) -> Scope {
+    Scope {
         cache: cache_at(&project.root, &project.build_cache_dir(), root),
         settings: if root == &project.root {
             project.settings.effective()
         } else {
-            project.settings.for_project(root).effective()
+            project.settings.effective_for(root)
         },
         root: root.clone(),
-    })
+    }
 }
 
 pub(in crate::ops) fn cache_at(window_root: &Path, cache: &Path, root: &Path) -> PathBuf {

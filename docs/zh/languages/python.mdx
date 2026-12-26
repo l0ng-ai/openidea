@@ -253,6 +253,21 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 给单个名称赋一个列表字面量，并在其后连续调用 `name.append(…)` 时，如果可以写成一个列表字面量，会报告弱警告：`a = []` 后跟 `a.append(1)` 和 `a.append(2)` 会变为 `a = [1, 2]`，非空字面量（如 `a = [0]`）则在其原有元素之后加上追加的元素。将光标放在赋值语句上，按 `⌥⏎` / `Alt+Enter` 会提供 **替换为列表字面量**，它会替换该字面量并删除被合并的 `append` 语句。只合并同一块中针对同一名称的连续 `append` 调用：其他语句、给其他名称的赋值、`extend` 等其他方法、用到该列表本身的参数（如 `a.append(len(a))`）、字面量或调用内部以及语句之间的注释，以及带多个参数、关键字参数或 `*`/`**` 解包的 `append` 调用都会终止该序列。带注解、链式、元组和属性目标（如 `self.a = []`），以及不是列表字面量的值（如 `a = list()`）不检查。该检查只读取语法树，不依赖 basedpyright 或 Ruff，并可使用 `# noinspection PyListCreation` 抑制。
 
+### 不正确的 docstring
+
+函数的文档字符串中参数条目与函数的具名参数不一致时，会报告为弱警告：
+
+- 文档字符串中记录的不是该函数参数的参数名，会在该名称处报告**文档字符串中存在未预期的参数 x**；
+- 函数的参数没有在文档字符串中记录时，会在函数签名中的该参数处报告**文档字符串中缺少参数 x**，且仅当文档字符串包含已识别且至少列出一个参数的参数段落时才会报告。
+
+可识别四种文档字符串格式：reStructuredText 标签行如 `:param x:`（也支持 `:parameter`、`:arg`、`:argument`、`:key` 和 `:keyword`），Epytext 的 `@param x:` 标签，标题为 `Args:`、`Arguments:` 或 `Parameters:` 的 Google 段落（条目为 `name (type): description` 或 `name: description`），以及 `Parameters` 或 `Other Parameters` 段落（条目为 `name : type` 或裸 `name`）的 NumPy 格式。只检查普通的具名参数：第一个参数命名为 `self` 或 `cls` 时跳过；`*args` 和 `**kwargs` 既不要求记录也不视为参数，因此文档字符串中以普通名称记录它们时会报告为未预期参数。默认值和类型注解不检查。
+
+没有文档字符串的函数、没有已识别参数段落的普通文档字符串、模块和类的文档字符串，以及签名或文档字符串中有语法错误的函数都不作提示；以隐式拼接或带括号字符串形式书写的文档字符串同样跳过。
+
+将光标放在被报告的参数或文档字符串中的参数名上，`⌥⏎` / `Alt+Enter` 会提供**添加文档字符串参数 'x'**（按文档字符串的格式在最后一个参数条目之后插入新条目）和**移除文档字符串参数 'x'**（删除条目所在行及其后续缩进行的续行，仅在名称只被记录一次时提供）。混用多种格式的文档字符串会按 reStructuredText、Epytext、Google、NumPy 的顺序使用最先找到的格式写入新条目；非三引号文档字符串无法插入新行，因此不提供添加条目的操作。使用 `# noinspection PyIncorrectDocstring` 可在函数级别关闭该检查。
+
+该检查只读取语法树，不依赖 basedpyright 或 Ruff。它仅基于语法，不提供 PyCharm 的 **Fix docstring** 或 **Insert docstring stub** 操作；创建文档字符串存根请使用**插入文档字符串存根**意图操作。
+
 ### 嵌套的装饰器
 
 位于 `@classmethod` 或 `@staticmethod` 上方的装饰器在两者嵌套时会报告为弱警告：`classmethod` 和 `staticmethod` 先执行并返回描述符而非普通可调用对象，大多数装饰器并不期望收到这种对象。只检查最内层装饰器为纯 `classmethod` 或 `staticmethod` 引用（包括 `builtins.classmethod` 和 `builtins.staticmethod`）的情况，且只报告其上方最外层受影响的装饰器。已知能处理该描述符的外层装饰器不报告：`final`、`no_type_check`、`overload`、`override`、`type_check_only`、`singledispatchmethod`、`field_validator`、`model_validator`、`validator`、`cache_page` 和 `retry`。将光标放在被报告的装饰器上，按 `⌥⏎` / `Alt+Enter` 可选择 **移除装饰器**，它会删除该装饰器所在行。装饰器或签名中存在语法错误的定义会跳过。该检查只读取语法树，按装饰器的最后一个名称组件匹配（`typing.overload` 视为 `overload`），不解析别名；可使用 `# noinspection PyNestedDecorators` 抑制。
