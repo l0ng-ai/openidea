@@ -735,9 +735,10 @@ pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
     }
     #[cfg(windows)]
     {
-        // Console programs have no external graceful signal; the adapter gets its chance
-        // first. The job ends the program and everything it started, members included
-        // that the captured tree never saw.
+        // The graceful path (`windows_console::interrupt`) has already asked the program
+        // itself to exit; a forced stop has no external signal left, so the job ends the
+        // program and everything it started, members included that the captured tree
+        // never saw.
         if force {
             s.stop_exit_code.store(1, Ordering::Release);
             if let Some(job) = s.job.lock().as_ref() {
@@ -831,12 +832,22 @@ pub(crate) async fn wait_for_debuggee(s: &Arc<Session>, terminate: bool) {
         remember_debuggee(s).await;
         // A console program can run its signal handlers if asked nicely first: send
         // Ctrl+C the way Run does (`windows_console::interrupt`), and the loop below
-        // forces the job only when the program ignores it or the wait runs out.
-        if let Some(job) = s.job.lock().as_ref()
+        // forces the job only when the program ignores it or the wait runs out. A program
+        // suspended at a breakpoint cannot handle the interrupt, so it keeps the old
+        // behaviour: the force below ends it.
+        if !s.suspended.get()
             && let Ok(pid) = u32::try_from(pid)
             && pid > 0
         {
-            let _ = ide_run::interrupt(job, pid);
+            // `interrupt` spawns a helper process and waits for it: run that wait off the
+            // async threads, taking the job lock inside the blocking task.
+            let session = s.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(job) = session.job.lock().as_ref() {
+                    let _ = ide_run::interrupt(job, pid);
+                }
+            })
+            .await;
         }
         let deadline = Instant::now() + DEBUGGEE_EXIT_WAIT;
         let mut killed: Option<Instant> = None;
