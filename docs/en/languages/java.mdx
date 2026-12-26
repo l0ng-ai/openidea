@@ -119,6 +119,12 @@ In a Maven project with Kotlin sources, OpenIDEA builds the Kotlin code in the b
 
 Enter after `///` above a method, constructor, record or generic type starts a Markdown documentation comment (Java 23): the caret stays on the summary line, and `@param`, `@return` and `@throws` lines follow as the declaration calls for. Turn this off with **Insert documentation comment stub** in **Settings › Editor › General › Smart Keys**. Inside the comment, Enter continues it with `///`. Tags, `[links]` and HTML are highlighted as in Javadoc.
 
+## Inspections
+
+### Unnecessary label on 'break' statement
+
+Reports a labeled `break` statement when its label names the innermost `for`, enhanced `for`, `while`, `do` or `switch` statement that directly wraps it: the break already leaves that statement, so `break outer;` can be written `break;`. Breaks that need their label to leave an outer loop, `switch`, block or other statement, and breaks inside lambdas or local and anonymous classes, are left alone. **Remove label** (Alt+Enter) removes the label and its separating whitespace while keeping comments. The check reads only the syntax tree.
+
 ## Run and test
 
 | What                              | How it runs                                                                                                                      |

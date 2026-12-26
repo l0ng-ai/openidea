@@ -246,6 +246,10 @@ export interface BuiltinInspection {
 /** Turned on, the Java language server's compiler reports it (`ide-sdk` `SERIAL_VERSION_INSPECTION`). */
 export const JAVA_SERIAL_VERSION_INSPECTION = "java:missing-serial-version";
 
+/** Producer key of the unnecessary label on break statement inspection's diagnostics. */
+export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_PRODUCER = "java-unnecessary-label-on-break-statement";
+export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_INSPECTION = "builtin:java-unnecessary-label-on-break-statement";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -568,6 +572,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports classes that implement Serializable but declare no serialVersionUID field. Alt+Enter on the class name adds a default or a generated ID. The Java language server checks it, and restarts when this is changed.",
     defaultLevel: "warning",
     defaultEnabled: false,
+  },
+  {
+    id: JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_INSPECTION,
+    suppressId: "UnnecessaryLabelOnBreakStatement",
+    producer: JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_PRODUCER,
+    name: "Unnecessary label on 'break' statement",
+    group: "Java",
+    description:
+      "Reports a labeled 'break' statement whose label names the innermost loop or 'switch' that directly wraps it, since the break already leaves it without the label. Labels needed to leave an outer loop, switch or block, and breaks inside lambdas or classes, are left alone. Alt+Enter offers 'Remove label' to write 'break;'. The inspection reads only the syntax tree.",
+    defaultLevel: "warning",
   },
   {
     id: "builtin:phpstan",
