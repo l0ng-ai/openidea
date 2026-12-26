@@ -59,10 +59,10 @@ fn stub_stamp(root: &Path) -> StubStamp {
 /// open Python file.
 pub(crate) fn stub_path(root: &Path) -> PathBuf {
     let stamp = stub_stamp(root);
-    if let Some((cached_stamp, path)) = STUB_PATHS.lock().unwrap_or_else(|e| e.into_inner()).get(root) {
-        if *cached_stamp == stamp {
-            return path.clone();
-        }
+    if let Some((cached_stamp, path)) = STUB_PATHS.lock().unwrap_or_else(|e| e.into_inner()).get(root)
+        && *cached_stamp == stamp
+    {
+        return path.clone();
     }
     let json = || {
         let text = std::fs::read_to_string(root.join("pyrightconfig.json")).ok()?;
