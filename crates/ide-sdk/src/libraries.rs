@@ -1086,13 +1086,10 @@ pub(crate) fn jdk_library(jdk: &crate::java::Jdk) -> Option<LibraryGroup> {
     let src = ["lib/src.zip", "src.zip"].iter().map(|r| jdk.home.join(r)).find(|p| p.is_file());
     let roots = match src {
         Some(src) => {
-            let mut modules: Vec<LibraryRoot> = ide_vfs::read_dir(&ide_vfs::archive_root(&src), &[])
-                .unwrap_or_default()
+            let modules: Vec<LibraryRoot> = ide_vfs::archive_top_folders(&src)
                 .into_iter()
-                .filter(|e| e.kind == ide_vfs::EntryKind::Dir)
-                .map(|e| LibraryRoot { name: e.name.clone(), path: ide_vfs::archive_entry_path(&src, &e.name).into() })
+                .map(|name| LibraryRoot { path: ide_vfs::archive_entry_path(&src, &name).into(), name })
                 .collect();
-            modules.sort_by(|a, b| a.name.cmp(&b.name));
             if modules.is_empty() {
                 // An unreadable/empty src.zip still leaves the JDK home browsable.
                 named_roots(vec![(name.clone(), jdk.home.clone())])
