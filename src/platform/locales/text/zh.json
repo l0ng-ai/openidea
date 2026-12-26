@@ -16375,5 +16375,8 @@
   "'return' is unnecessary because it is the last statement in the method": "'return' 不必要，因为是方法中的最后一条语句",
   "'continue' is unnecessary because it is the last statement in the loop": "'continue' 不必要，因为是循环中的最后一条语句",
   "Reports unnecessary return and continue statements that can be safely removed: a bare 'return;' that is the last statement of a function or method, and a bare 'continue;' that is the last statement of a loop. Alt+Enter removes the statement, together with its line when it is alone on it. Return or continue statements with an expression, unbraced loop bodies, statements inside nested blocks such as 'if', 'switch', 'try' or 'finally', closures and incomplete code are left alone. The check reads only the syntax tree.": "报告可以安全移除的不必要的 return 和 continue 语句：作为函数或方法最后一条语句的裸 'return;'，以及作为循环最后一条语句的裸 'continue;'。按 Alt+Enter 可移除该语句；语句独占一行时连同该行一起移除。带表达式的 return 或 continue 语句、没有花括号的循环体、'if'、'switch'、'try' 或 'finally' 等嵌套块中的语句、闭包以及不完整的代码不会被报告。此检查只读取语法树。",
-  "Wrap with 'trans' tag": "用 'trans' 标签包裹"
+  "Wrap with 'trans' tag": "用 'trans' 标签包裹",
+  "Missing required 'alt' attribute": "缺少必需的 'alt' 属性",
+  "Reports an HTML area, img, applet or input[type=image] element that has no alt attribute. Custom elements (tag names with a hyphen), input elements whose type is missing or is not image, and files in other languages are left alone. Alt+Enter inserts an empty alt attribute before the end of the tag, reusing the quote style of the tag's existing attributes. The check reads only the syntax tree.": "报告没有 alt 属性的 HTML area、img、applet 或 input[type=image] 元素。自定义元素（标签名含连字符）、缺少 type 或 type 不是 image 的 input 元素以及其他语言的文件不作提示。按 Alt+Enter 会在标签结尾前插入空的 alt 属性，并沿用该标签现有属性的引号样式。该检查只读取语法树。",
+  "Insert required attribute 'alt'": "插入必需的属性 'alt'"
 }
