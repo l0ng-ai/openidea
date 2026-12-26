@@ -31,7 +31,10 @@ export function createExternalAdditions() {
   const baseline = new Set<string>();
   const autoStaged = new Set<string>();
   const blocked = new Set<string>();
+  /** Files and folders the watcher reported; a folder moved in stands for everything in it. */
   const created = new Set<string>();
+  /** An ignore rule changed: untracked files the next status shows may be old ones. */
+  let revealed = false;
   let initialized = false;
   let refreshingBaseline = false;
   let baselineRun = 0;
@@ -60,6 +63,11 @@ export function createExternalAdditions() {
   const holdAbsorb = (state: VcsState = useVcs.getState()) => {
     addBaseline(state);
     absorbAt = { status: state.status, version: state.version };
+  };
+
+  const wasCreated = (path: string) => {
+    for (let at = path; at; at = at.slice(0, Math.max(0, at.lastIndexOf("/")))) if (created.has(at)) return true;
+    return false;
   };
 
   const isGitFile = (path: string, state: VcsState) => {
@@ -107,15 +115,13 @@ export function createExternalAdditions() {
       if (file.unstaged !== "untracked" || file.staged || file.path.endsWith("/")) return false;
       const path = pathKey(file.path);
       return (
-        created.has(path) &&
-        !baseline.has(path) &&
-        !autoStaged.has(path) &&
-        !blocked.has(path) &&
-        isGitFile(path, state)
+        wasCreated(path) && !baseline.has(path) && !autoStaged.has(path) && !blocked.has(path) && isGitFile(path, state)
       );
     });
     if (!files.length) {
-      addBaseline(state);
+      // A status read can see a file before the watcher reports it: only an ignore rule makes the rest old.
+      if (revealed) addBaseline(state);
+      revealed = false;
       return;
     }
     if (staging) return;
@@ -146,6 +152,7 @@ export function createExternalAdditions() {
   const startBaseline = () => {
     baseline.clear();
     created.clear();
+    revealed = false;
     initialized = false;
     refreshingBaseline = true;
     const run = ++baselineRun;
@@ -181,6 +188,7 @@ export function createExternalAdditions() {
     if (event.ignoreRules?.length) {
       // Ignore-rule changes can reveal unrelated old files; they are not creations.
       created.clear();
+      revealed = true;
       return;
     }
     for (const path of event.created) {
@@ -222,6 +230,7 @@ export function createExternalAdditions() {
     autoStaged.clear();
     blocked.clear();
     created.clear();
+    revealed = false;
     initialized = false;
     refreshingBaseline = false;
     aside = false;

@@ -726,6 +726,26 @@ describe("files created outside OpenIDEA", () => {
     expect(mocks.stage).toHaveBeenCalledTimes(1);
   });
 
+  it("adds the files of a folder that was moved in", async () => {
+    await enable();
+    const inside = "/p/Moved/deep/File.cs";
+    created("/p/Moved");
+    publish(file(asset), file(inside), file("/p/MovedNot/File.cs"));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([inside]);
+  });
+
+  it("adds a file whose status arrives before the watcher reports it", async () => {
+    await enable();
+    publish(file(asset), file(added));
+    await settle();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    created(added);
+    publish(file(asset), file(added));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([added]);
+  });
+
   it("stages a batch of new files with one call", async () => {
     await enable();
     const more = "/p/More.cs";
