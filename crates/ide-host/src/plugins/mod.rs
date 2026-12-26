@@ -47,6 +47,7 @@ pub mod index_ops;
 pub(crate) mod injections;
 mod inlay_hints;
 mod install;
+mod install_set;
 pub mod intellij;
 mod ipc;
 mod java_agents;
@@ -60,6 +61,7 @@ mod network_inbox;
 mod pending_updates;
 mod points;
 mod problems_changed;
+mod programs;
 mod project_generators;
 mod project_structure;
 mod project_view;
@@ -91,6 +93,7 @@ pub use icons::{
     MAX_PLUGIN_ICON, map_asset as icon_theme_map_asset, plugin_icon, sanitize_svg, svg_prefix as icon_theme_svg_prefix,
 };
 pub(crate) use inlay_hints::merge as merge_inlay_hints;
+pub use install_set::ConsentedPackage;
 pub use market::{
     INDEX_FILE as MARKET_INDEX_FILE, MarketPlugin, OFFICIAL_INDEX as OFFICIAL_MARKET_INDEX, OFFICIAL_PUBLISHER,
     reachable_from as market_href_reachable_from, read_url as read_market_url, resolve as resolve_market_href,
@@ -113,7 +116,7 @@ use ide_language::plugin_point::PluginLanguages;
 use ide_language::{LanguageConfig, LanguageRegistry, ProgramPin};
 use ide_plugin::{
     Actor, ActorError, CANCELLED, CallError, HostApi, HostError, Invocation, Limits, PluginEngine, Runtime,
-    RuntimeSetup,
+    RuntimeSetup, SoftBudgetLogThrottle,
 };
 use parking_lot::{Condvar, Mutex, ReentrantMutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -280,6 +283,8 @@ struct LoadedPlugin {
     runtime: Mutex<Option<Arc<Actor>>>,
     /// Event batches handed to the actor and not finished yet.
     batches: Arc<Mutex<Batches>>,
+    /// Per-call-kind soft-budget warning throttle, kept across runtime restarts.
+    soft_budget_log: SoftBudgetLogThrottle,
 }
 
 #[derive(Default)]
@@ -396,6 +401,9 @@ pub struct InstallPreview {
     pub authors: Vec<String>,
     pub has_code: bool,
     pub capabilities: Vec<CapabilityInfo>,
+    /// Ids of the `capabilities` the installed version was neither granted nor
+    /// refused (all of them on a first install).
+    pub gained: Vec<String>,
     pub contributions: Vec<ContributionCount>,
     pub warnings: Vec<String>,
     /// Version currently installed under the same id.
@@ -747,6 +755,7 @@ impl PluginHost {
                     meta: Mutex::new(meta),
                     activating: Mutex::new(()),
                     batches: Arc::default(),
+                    soft_budget_log: SoftBudgetLogThrottle::default(),
                     runtime: Mutex::new(None),
                 }),
             );
@@ -1437,6 +1446,7 @@ impl PluginHost {
         };
         let needs_consent =
             grant.is_none() || publisher.is_none() || signer_changed || !capabilities.iter().all(answered);
+        let gained = capabilities.iter().filter(|c| !answered(c)).map(|c| c.id.clone()).collect();
         let docs = plugin_docs(&pkg).unwrap_or_else(|_| PluginDocs::from_manifest(m));
         Ok(InstallPreview {
             id: m.id.clone(),
@@ -1446,6 +1456,7 @@ impl PluginHost {
             authors: m.authors.clone(),
             has_code: m.wasm.is_some(),
             capabilities,
+            gained,
             contributions: counts(m),
             warnings: set.warnings.clone(),
             replaces,
@@ -1460,6 +1471,14 @@ impl PluginHost {
     /// reference) with the user's `consent`, replacing an installed version
     /// with the same id atomically.
     pub fn install_from_dir(&self, src: &Path, consent: &Consent) -> IdeResult<PluginInfo> {
+        let _guard = self.lifecycle.lock();
+        let info = self.install_keeping_versions(src, consent)?;
+        install::prune(&self.plugins_dir.join(&info.id));
+        Ok(info)
+    }
+
+    /// [`Self::install_from_dir`], leaving every earlier version on disk.
+    fn install_keeping_versions(&self, src: &Path, consent: &Consent) -> IdeResult<PluginInfo> {
         let _preview = self.unpacked_packages.lock().get(src).cloned();
         let _guard = self.lifecycle.lock();
         let (pkg, set) = self.validate_package(src)?;
@@ -1550,7 +1569,6 @@ impl PluginHost {
                 return Err(error);
             }
         }
-        install::prune(&root);
         self.settle_dependents(&id);
         self.changed();
         self.info_of(&id)
@@ -1849,9 +1867,7 @@ impl PluginHost {
         let Capability::Process(program) = &cap else {
             return Err(IdeError::invalid("expected a process capability"));
         };
-        if !plugin.manifest().declares(&cap) && !plugin.meta.lock().declared_extra.contains(&cap) {
-            return Err(IdeError::invalid("undeclared process capability"));
-        }
+        plugin.check_program_declared(&cap)?;
         let binary = if let Some(path) = path {
             Some(ledger::approve_program(path).map_err(IdeError::invalid)?)
         } else if root.is_none() {
@@ -2452,6 +2468,7 @@ impl PluginHost {
     /// (or the call failed: the editor then shows plain text).
     fn syntax_call<R: Send + 'static>(
         &self,
+        call: &'static str,
         language: &LanguageId,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Send + 'static,
     ) -> Option<R> {
@@ -2478,7 +2495,7 @@ impl PluginHost {
         // but the instance kept); interrupt at the hard one.
         let started = Instant::now();
         let hard = self.limits.edit_hard;
-        let result = actor.call(Some(self.limits.edit_soft), move |rt| f(rt, hard));
+        let result = actor.call_soft(call, self.limits.edit_soft, move |rt| f(rt, hard));
         self.finish_provider_call(&plugin, &actor, started, result)
     }
 
@@ -3881,6 +3898,7 @@ impl PluginHost {
             meta: Mutex::new(Meta::new()),
             activating: Mutex::new(()),
             batches: Arc::default(),
+            soft_budget_log: SoftBudgetLogThrottle::default(),
             runtime: Mutex::new(None),
         });
         {
@@ -4130,6 +4148,7 @@ impl PluginHost {
                 subject: plugin.subject(),
                 host: api,
                 limits: self.limits,
+                soft_budget_log: plugin.soft_budget_log.clone(),
             };
             let instance = self
                 .engine
@@ -4857,7 +4876,8 @@ fn owned<R: 'static>(
 
 impl ide_language::ExternalSyntax for PluginSyntax {
     fn highlights(&self, lang: &LanguageId, text: &str) -> Option<Vec<ide_language::ExternalToken>> {
-        let tokens = self.0.upgrade()?.syntax_call(lang, owned(lang, text, Runtime::syntax_highlights))?;
+        let tokens =
+            self.0.upgrade()?.syntax_call("syntax.highlights", lang, owned(lang, text, Runtime::syntax_highlights))?;
         Some(
             tokens
                 .into_iter()
@@ -4867,7 +4887,8 @@ impl ide_language::ExternalSyntax for PluginSyntax {
     }
 
     fn outline(&self, lang: &LanguageId, text: &str) -> Option<Vec<ide_language::ExternalSymbol>> {
-        let symbols = self.0.upgrade()?.syntax_call(lang, owned(lang, text, Runtime::syntax_outline))?;
+        let symbols =
+            self.0.upgrade()?.syntax_call("syntax.outline", lang, owned(lang, text, Runtime::syntax_outline))?;
         Some(
             symbols
                 .into_iter()
@@ -4886,7 +4907,8 @@ impl ide_language::ExternalSyntax for PluginSyntax {
     }
 
     fn folding(&self, lang: &LanguageId, text: &str) -> Option<Vec<ide_language::ExternalFold>> {
-        let folds = self.0.upgrade()?.syntax_call(lang, owned(lang, text, Runtime::syntax_folding))?;
+        let folds =
+            self.0.upgrade()?.syntax_call("syntax.folding", lang, owned(lang, text, Runtime::syntax_folding))?;
         Some(
             folds
                 .into_iter()
@@ -4966,7 +4988,9 @@ mod tests {
         };
         // Leave room for scheduling here. The exact 50 ms boundary is tested with a fixed clock.
         let cancel = ide_core::CancellationToken::new();
-        let edit = actor.call_edit_cancellable(&cancel, Duration::ZERO, Duration::from_secs(1), marker).unwrap();
+        let edit = actor
+            .call_edit_cancellable("line-markers", &cancel, Duration::ZERO, Duration::from_secs(1), marker)
+            .unwrap();
         assert!(edit.answer_ms.unwrap() <= 1000 && (1..=500).contains(&edit.interrupt_ms));
 
         // Queue the marker before the command starts work, so its wait includes the entire task.
@@ -5060,7 +5084,7 @@ mod tests {
             let result = match mode {
                 0 => actor.call(None, panic),
                 1 => actor.call_cancellable(&cancel, Duration::ZERO, panic),
-                2 => actor.call_edit_cancellable(&cancel, Duration::ZERO, Duration::from_secs(5), panic),
+                2 => actor.call_edit_cancellable("test", &cancel, Duration::ZERO, Duration::from_secs(5), panic),
                 _ => {
                     let (tx, rx) = std::sync::mpsc::channel();
                     if mode == 3 {
@@ -5361,6 +5385,7 @@ mod tests {
                 subject: plugin.subject(),
                 host: api,
                 limits,
+                soft_budget_log: SoftBudgetLogThrottle::default(),
             },
         )
         .unwrap();
@@ -5426,5 +5451,120 @@ mod tests {
         let io_logs = String::from_utf8_lossy(&io_buf.0.lock()).into_owned();
         assert!(io_logs.contains("plugin call timed out"), "{io_logs}");
         assert!(io_logs.contains("slowest_host=\"process.wait\""), "{io_logs}");
+    }
+
+    #[test]
+    fn soft_budget_discard_logs_plugin_provider_and_elapsed_time() {
+        use ide_core::{CancellationToken, Pos, Range};
+        use ide_plugin::{ProviderDocument, SyntaxNodeSnapshot};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("misbehave-pkg");
+        std::fs::create_dir_all(pkg.join("dist")).unwrap();
+        let wasm_src =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/misbehave/dist/plugin.wasm");
+        std::fs::copy(wasm_src, pkg.join("dist/plugin.wasm")).unwrap();
+        std::fs::write(
+            pkg.join("plugin.toml"),
+            "id = \"misbehave\"\nname = \"Misbehave\"\nversion = \"0.0.2\"\nengines.openidea = \"^1.20\"\n\
+             wasm = \"dist/plugin.wasm\"\n[capabilities]\nrequired = [\"editor.read\", \"project.read\"]\n\
+             [[contributes.commands]]\nid = \"echo\"\ntitle = \"echo\"\n\
+             [[contributes.providers]]\nkinds = [\"completion\", \"code-actions\", \"syntax-decorations\"]\nlanguages = [\"*\"]\n",
+        )
+        .unwrap();
+
+        let limits = Limits {
+            edit_soft: Duration::from_millis(30),
+            edit_hard: Duration::from_secs(5),
+            fuel: u64::MAX,
+            ..Limits::default()
+        };
+        let host = PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), limits).unwrap();
+        host.install_from_dir(&pkg, &Consent::all()).unwrap();
+        let (actor, _) = host.ensure_active(&host.get("misbehave").unwrap(), None).unwrap();
+
+        let doc = |text: &str| ProviderDocument {
+            path: tmp.path().join("a.yaml"),
+            language: "yaml".into(),
+            version: 1,
+            text: text.into(),
+        };
+
+        let buf = LogCapture::default();
+        let sub = tracing_subscriber::fmt().with_ansi(false).with_writer(buf.clone()).finish();
+        tracing::subscriber::with_default(sub, || {
+            // 1. Submitted edit-path provider (`Pending::wait`): answer computed past soft budget is logged once,
+            //    and a repeat within the cooldown window still bumps `slow_calls` without repeating the log line.
+            assert!(host.provide_completion(&doc("sleep:90"), Pos::new(0, 0), None).is_empty());
+            actor.call(None, |_| Ok(())).unwrap();
+            assert_eq!(host.provide_completion(&doc("fast"), Pos::new(0, 0), None).len(), 1);
+            assert_eq!(host.info_of("misbehave").unwrap().stats.slow_calls, 1);
+
+            assert!(host.provide_completion(&doc("sleep:90"), Pos::new(0, 0), None).is_empty());
+            actor.call(None, |_| Ok(())).unwrap();
+            assert_eq!(host.info_of("misbehave").unwrap().stats.slow_calls, 2);
+
+            let logs = String::from_utf8_lossy(&buf.0.lock()).into_owned();
+            assert!(logs.contains("plugin provider answer discarded after exceeding soft budget"), "{logs}");
+            assert!(logs.contains("plugin=misbehave"), "{logs}");
+            assert!(logs.contains("call=\"completion\""), "{logs}");
+            assert!(logs.contains("budget_ms=30"), "{logs}");
+            let elapsed_ms: u64 = logs
+                .split_whitespace()
+                .find_map(|field| field.strip_prefix("elapsed_ms=")?.parse().ok())
+                .expect("elapsed_ms field in log");
+            assert!(elapsed_ms >= 80, "expected full guest execution time (>=80ms), got {elapsed_ms}ms in:\n{logs}");
+            assert_eq!(logs.matches("plugin provider answer discarded").count(), 1, "{logs}");
+
+            // 2. Cancellable edit-path provider (`call_edit_cancellable`): cancelled calls stay quiet, another
+            //    call kind on the same plugin logs once, and a repeat within the cooldown window is suppressed.
+            let full = Range::new(Pos::new(0, 0), Pos::new(0, 4));
+            let nodes = vec![SyntaxNodeSnapshot { name: "sleep:90".into(), range: full, parent: None }];
+            let cancelled = CancellationToken::new();
+            let cancel_trigger = cancelled.clone();
+            let canceller = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(10));
+                cancel_trigger.cancel();
+            });
+            assert!(host.provide_syntax_decorations(&doc("abcd"), &[full], &nodes, &cancelled).is_empty());
+            canceller.join().unwrap();
+            assert_eq!(host.info_of("misbehave").unwrap().stats.slow_calls, 2);
+            assert!(!String::from_utf8_lossy(&buf.0.lock()).contains("syntax-decorations"));
+
+            let cancel = CancellationToken::new();
+            assert!(host.provide_syntax_decorations(&doc("abcd"), &[full], &nodes, &cancel).is_empty());
+            assert!(host.provide_syntax_decorations(&doc("abcd"), &[full], &nodes, &cancel).is_empty());
+            assert_eq!(host.info_of("misbehave").unwrap().stats.slow_calls, 4);
+
+            let logs = String::from_utf8_lossy(&buf.0.lock()).into_owned();
+            assert!(logs.contains("call=\"syntax-decorations\""), "{logs}");
+            assert_eq!(logs.matches("plugin provider answer discarded").count(), 2, "{logs}");
+
+            // 3. Queued behind a running command past soft budget: skipped job logs its call kind once.
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let blocker = actor
+                .submit(None, move |rt| {
+                    let out = rt.run_command("echo", Some("ok"), Invocation::default())?;
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(out)
+                })
+                .unwrap();
+            entered_rx.recv().unwrap();
+            assert!(host.provide_code_actions(&doc("lazy"), Range::point(Pos::new(0, 0))).is_empty());
+            assert!(host.provide_code_actions(&doc("lazy"), Range::point(Pos::new(0, 0))).is_empty());
+            assert_eq!(host.info_of("misbehave").unwrap().stats.slow_calls, 6);
+            release_tx.send(()).unwrap();
+            blocker.wait().unwrap();
+            actor.call(None, |_| Ok(())).unwrap();
+            assert_eq!(host.provide_code_actions(&doc("lazy"), Range::point(Pos::new(0, 0))).len(), 1);
+
+            let logs = String::from_utf8_lossy(&buf.0.lock()).into_owned();
+            assert!(logs.contains("plugin provider call skipped after waiting in queue past soft budget"), "{logs}");
+            assert!(logs.contains("call=\"code-actions\""), "{logs}");
+            assert!(logs.contains("behind=\"command\""), "{logs}");
+            assert_eq!(logs.matches("plugin provider call skipped").count(), 1, "{logs}");
+        });
     }
 }

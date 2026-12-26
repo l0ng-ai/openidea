@@ -96,6 +96,7 @@ The **API** column is the oldest plugin API the manifest may admit when it decla
 
 - Declare a program name (`process:checkstyle`). On grant, the IDE resolves it to an absolute path on the `PATH` of the machine where the project is, and records the file's content hash. It checks both again right before every start; a replaced file is refused until the user approves it again.
 - In **Settings › Plugins** the user can choose a different executable for a `process:` grant, globally or for the current project. The new choice is approved and pinned the same way. The plugin keeps calling its declared program name.
+- After an upgrade, select the scope where the executable was approved and use **Approve new file** to confirm the replacement at the same path. For remote projects, the server checks the file. If the file is missing, choose another executable or reset the choice.
 - `process:` grants are also derived from what a contribution starts: a language's `language-servers` and `debugger`, and a run detector's `command`. These are optional: refusing one keeps the rest of the plugin working.
 - Processes run in the project root of a trusted project. Plugins can only add environment variables, never replace or remove them.
 

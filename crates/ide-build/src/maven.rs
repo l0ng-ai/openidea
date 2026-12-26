@@ -371,7 +371,7 @@ struct RawDep {
     classifier: Option<String>,
     scope: Option<String>,
     system_path: Option<String>,
-    optional: bool,
+    optional: Option<String>,
 }
 
 impl RawDep {
@@ -507,7 +507,7 @@ fn read_dep(e: &Element) -> Option<RawDep> {
         classifier: e.text_of("classifier"),
         scope: e.text_of("scope"),
         system_path: e.text_of("systemPath"),
-        optional: e.text_of("optional").is_some_and(|o| o == "true"),
+        optional: e.text_of("optional"),
     })
 }
 
@@ -800,11 +800,14 @@ pub(crate) fn settings_check_files(settings: &Path) -> bool {
 /// `<localRepository>` of a settings file, when it names one: the repository a build
 /// with `-s <file>` resolves into, which is not necessarily the user's default.
 pub fn local_repository_of(settings: &Path) -> Option<PathBuf> {
-    let text = xml::read_text(settings)?;
-    let root = xml::parse(&text)?;
-    let repo = root.text_of("localRepository")?;
+    let repo = local_repository_text(settings)?;
     let repo = ide_core::maven_config::expand_local_repository(&repo, &dirs::home_dir().unwrap_or_default());
     (!repo.is_empty()).then(|| PathBuf::from(repo))
+}
+
+/// The same as it is written, variables included.
+pub(crate) fn local_repository_text(settings: &Path) -> Option<String> {
+    xml::parse(&xml::read_text(settings)?)?.text_of("localRepository")
 }
 
 /// The local repository a Maven run with these options resolves into: `-Dmaven.repo.local=`
@@ -1227,6 +1230,7 @@ impl Resolver {
                 kind: d.kind.as_deref().map(|v| interpolate(v, &props)),
                 classifier: d.classifier.as_deref().map(|v| interpolate(v, &props)),
                 version: d.version.as_deref().map(|v| interpolate(v, &props)),
+                scope: d.scope.as_deref().map(|v| interpolate(v, &props)),
                 ..d.clone()
             })
             .collect()
@@ -2226,7 +2230,7 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
                 kind: d.kind.as_deref().map(i).unwrap_or_else(|| "jar".into()),
                 classifier: d.classifier.as_deref().map(i),
                 scope: scope(d),
-                optional: d.optional,
+                optional: d.optional.as_deref().is_some_and(|v| i(v).eq_ignore_ascii_case("true")),
                 ..MavenDependency::default()
             })
             .collect();
@@ -2391,22 +2395,23 @@ pub(crate) struct Reactor {
     pub(crate) conditions: Vec<(PathBuf, bool)>,
 }
 
-/// Reads the reactor of `pom`. `None` when Maven can build other projects from the same files, or
+/// Reads the reactor of `pom`. The reason when Maven can build other projects from the same files, or
 /// the model may have read other files than Maven does.
 pub(crate) fn read_reactor(
     root: &Path,
     local_repo: Option<PathBuf>,
     activation: &ProfileActivation,
     pom: PathBuf,
-) -> Option<Reactor> {
-    let base = pom.parent()?.to_path_buf();
+) -> Result<Reactor, &'static str> {
+    const MISSING: &str = "a parent POM wasn't found or couldn't be read";
+    let base = pom.parent().ok_or(MISSING)?.to_path_buf();
     let mut resolver = Resolver::new(local_repo.clone(), activation.clone());
     let mut model = load_resolving(&mut resolver, root, &[], vec![pom.clone()]);
     let mut own = HashMap::new();
     for p in &model.projects {
         let id = (p.group_id.clone(), p.artifact_id.clone(), p.version.clone());
         if resolver.imported.contains(&id) && own.insert(id, root.join(&p.pom)).is_some() {
-            return None;
+            return Err("two modules have the same coordinates");
         }
     }
     // The copies in the repository, should Maven read one after all.
@@ -2416,26 +2421,33 @@ pub(crate) fn read_reactor(
         model = load_resolving(&mut resolver, root, &[], vec![pom]);
         let known = |id| model.projects.iter().any(|p| (&p.group_id, &p.artifact_id, &p.version) == id);
         if !resolver.own.keys().all(|(g, a, v)| known((g, a, v))) {
-            return None;
+            return Err("a BOM among the modules changes which modules there are");
         }
     }
     // An extension can take versions from the Git branch.
     let extensions = model.option_files.iter().any(|f| f.ends_with("extensions.xml"));
-    if resolver.untracked_import || resolver.incomplete || extensions {
-        return None;
+    if extensions {
+        return Err(".mvn/extensions.xml can change versions");
+    }
+    if resolver.untracked_import {
+        return Err("an imported BOM wasn't in the local repository, or a property gives its scope");
+    }
+    if resolver.incomplete {
+        return Err("a file turns on a profile of the POMs, or their parents and BOMs can't be followed");
     }
     let read: HashMap<PathBuf, RawPom> =
         resolver.poms.iter().filter_map(|(path, pom)| Some((path.clone(), pom.clone()?))).collect();
     let mut conditions = Vec::new();
     for (path, pom) in &read {
         let in_repo = resolver.local_repo.as_ref().is_some_and(|repo| path.starts_with(repo));
-        if in_repo && path.parent()?.to_string_lossy().ends_with("SNAPSHOT") {
-            return None;
+        if in_repo && path.parent().is_some_and(|dir| dir.to_string_lossy().ends_with("SNAPSHOT")) {
+            return Err("a parent or BOM is a SNAPSHOT from a repository");
         }
         for profile in &pom.profiles {
             // Only a BOM can have one here: `incomplete` covers the parents.
             let Some(file) = profile.activation.file() else { continue };
-            let file = file.replace("${user.home}", &dirs::home_dir()?.to_string_lossy());
+            let file =
+                file.replace("${user.home}", &dirs::home_dir().ok_or("the home folder is unknown")?.to_string_lossy());
             if !file.contains("${") {
                 let file = base.join(file);
                 conditions.push((file.clone(), file.exists()));
@@ -2443,25 +2455,30 @@ pub(crate) fn read_reactor(
                 // Turning on another profile turns off those active by default.
                 (std::ptr::eq(p, profile) || p.activation.by_default) && sets_versions(p, &read)
             }) {
-                return None;
+                return Err("a file turns on a profile of a BOM that sets versions");
             }
         }
         let (mut child, mut inheritors) = (path.clone(), vec![pom]);
-        while let Some(parent) = &read.get(&child)?.parent {
-            let dir = child.parent()?;
+        while let Some(parent) = &read.get(&child).ok_or(MISSING)?.parent {
+            let dir = child.parent().ok_or(MISSING)?;
             // The model accepts a local parent of another version, which Maven doesn't.
-            let modelled = resolver.parent_path(dir, parent)?;
+            let modelled = resolver.parent_path(dir, parent).ok_or(MISSING)?;
             let maven = resolver
                 .maven_parent(dir, parent)
-                .or_else(|| resolver.repo_pom(&parent.group_id, &parent.artifact_id, &parent.version))?;
+                .or_else(|| resolver.repo_pom(&parent.group_id, &parent.artifact_id, &parent.version))
+                .ok_or(MISSING)?;
+            let same = ide_core::canonicalize(&modelled).ok().zip(ide_core::canonicalize(maven).ok());
             if parent.version.starts_with(['[', '('])
-                || ide_core::canonicalize(&modelled).ok()? != ide_core::canonicalize(maven).ok()?
-                || imports_vary(read.get(&modelled)?, &inheritors)
+                || same.is_none_or(|(modelled, maven)| modelled != maven)
                 || inheritors.len() > MAX_PARENT_DEPTH
             {
-                return None;
+                return Err("a parent POM can't be followed");
             }
-            inheritors.push(read.get(&modelled)?);
+            let pom = read.get(&modelled).ok_or(MISSING)?;
+            if imports_vary(pom, &inheritors) {
+                return Err("modules can import other versions of a BOM than their parent");
+            }
+            inheritors.push(pom);
             child = modelled;
         }
     }
@@ -2470,7 +2487,7 @@ pub(crate) fn read_reactor(
     files.sort();
     files.extend(model.option_files);
     conditions.sort();
-    Some(Reactor { projects: model.projects, files, conditions })
+    Ok(Reactor { projects: model.projects, files, conditions })
 }
 
 /// Whether `profile` can change the versions its POM gives to those importing it.
@@ -2714,7 +2731,7 @@ pub(crate) fn read_effective_pom(text: &str, local_repo: Option<&Path>) -> (Effe
                     kind: d.kind.clone().unwrap_or_else(|| "jar".into()),
                     classifier: d.classifier.clone(),
                     scope: d.scope.clone().unwrap_or_else(|| "compile".into()),
-                    optional: d.optional,
+                    optional: d.optional.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("true")),
                     ..MavenDependency::default()
                 })
                 .collect();
@@ -3030,9 +3047,9 @@ pub fn goto_declaration(text: &str, path: &Path, pos: Pos, local_repo: Option<Pa
 /// The declaration of the property `name` in the pom at `path`, for files it configures
 /// outside the pom itself (a YAML resource's `@name@`): the first `<properties>` entry
 /// along the parent chain declaring it, `project.*` built-ins included.
-pub fn property_declaration(pom: &Path, name: &str, local_repo: Option<PathBuf>) -> Option<PomGoto> {
+pub fn property_declaration(pom: &Path, name: &str, options: &PomNavigationOptions) -> Option<PomGoto> {
     let text = xml::read_text(pom)?;
-    property_target(&text, pom, name, &PomNavigationOptions { local_repo, ..PomNavigationOptions::default() })
+    property_target(&text, pom, name, options)
 }
 
 /// [`goto_declaration`], where a `<parent>` and a dependency or plugin whose version no
@@ -3733,8 +3750,8 @@ fn collect_duplicates_in_block(
     }
 }
 
-/// The `<parent>` target: the POM found through `relativePath` / the local repository,
-/// else a project module from another opened build with the same coordinates.
+/// The `<parent>` target: the POM `relativePath` leads to when it is the declared parent, else a
+/// project module with its coordinates, else the local repository's POM.
 fn parent_target(
     parent: &Element,
     path: &Path,
@@ -3745,6 +3762,13 @@ fn parent_target(
     let group = parent.text_of("groupId")?;
     let artifact = parent.text_of("artifactId")?;
     let version = parent.text_of("version").unwrap_or_default();
+    if let Some(parent) = parse_pom(text).and_then(|pom| pom.parent)
+        && let Some(pom) = options.resolver().maven_parent(path.parent()?, &parent)
+        && let Some(parent_text) = xml::read_text(&pom)
+    {
+        let pom = ide_core::canonicalize(&pom).unwrap_or(pom);
+        return Some(pom_goto(pom, &parent_text, artifact));
+    }
     // Prefer the source POM when the parent is another project in the workspace;
     // an installed copy in the local repository is only the fallback. A stale module
     // entry must not hide that fallback when its file has since disappeared.
@@ -5188,6 +5212,27 @@ mod tests {
     }
 
     #[test]
+    fn interpolates_optional_before_reading_the_dependency_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pom = r#"<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>app</artifactId><version>1</version>
+              <properties><opt.in>true</opt.in><opt.out>false</opt.out></properties>
+              <dependencies>
+                <dependency><groupId>g</groupId><artifactId>a</artifactId><version>1</version><optional>${opt.in}</optional></dependency>
+                <dependency><groupId>g</groupId><artifactId>b</artifactId><version>1</version><optional>${opt.out}</optional></dependency>
+                <dependency><groupId>g</groupId><artifactId>c</artifactId><version>1</version><optional>TRUE</optional></dependency>
+                <dependency><groupId>g</groupId><artifactId>d</artifactId><version>1</version></dependency>
+              </dependencies>
+            </project>"#;
+        write(tmp.path(), "pom.xml", pom);
+        let model = load_with_repo(tmp.path(), None);
+        let flags = |deps: &[MavenDependency]| deps.iter().map(|d| d.optional).collect::<Vec<_>>();
+        assert_eq!(flags(&model.projects[0].dependencies), [true, false, true, false]);
+
+        let effective = pom.replace("${opt.in}", "true").replace("${opt.out}", "false");
+        assert_eq!(flags(&parse_effective_pom(&effective)[0].2), [true, false, true, false]);
+    }
+
+    #[test]
     fn interpolates_dependency_keys_before_looking_up_managed_versions_and_scopes() {
         let tmp = tempfile::tempdir().unwrap();
         write(
@@ -5246,6 +5291,41 @@ mod tests {
         let model = load_with_repo(tmp.path(), Some(repo));
         let deps = &model.projects[0].dependencies;
         assert_eq!((deps[0].version.as_deref(), deps[1].version.as_deref()), (Some("2"), Some("4")));
+    }
+
+    #[test]
+    fn imported_bom_interpolates_managed_scope_before_the_consumer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        write(
+            &repo,
+            "g/bom/1/bom-1.pom",
+            r#"<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>bom</artifactId><version>1</version><packaging>pom</packaging>
+              <properties><lib.scope>runtime</lib.scope></properties>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>lib</artifactId><version>2</version><scope>${lib.scope}</scope></dependency>
+                <dependency><groupId>g</groupId><artifactId>other</artifactId><version>3</version><scope>${lib.scope}</scope></dependency>
+              </dependencies></dependencyManagement>
+            </project>"#,
+        );
+        write(
+            tmp.path(),
+            "pom.xml",
+            r#"<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>app</artifactId><version>1</version>
+              <properties><lib.scope>test</lib.scope></properties>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+              </dependencies></dependencyManagement>
+              <dependencies>
+                <dependency><groupId>g</groupId><artifactId>lib</artifactId></dependency>
+                <dependency><groupId>g</groupId><artifactId>other</artifactId><scope>provided</scope></dependency>
+              </dependencies>
+            </project>"#,
+        );
+        let model = load_with_repo(tmp.path(), Some(repo));
+        let deps = &model.projects[0].dependencies;
+        assert_eq!(deps[0].scope, "runtime");
+        assert_eq!(deps[1].scope, "provided");
     }
 
     #[test]

@@ -3,14 +3,14 @@
 
 use crate::data::{FileRecord, IndexData, NewFile, StoredSymbol, safe_rel};
 use crate::filter::{Found, PathFilter, mtime_of};
-use crate::store::Store;
+use crate::store::{IGNORE_FILES, REPO_MARKERS, STALE, Snapshot, Store, has_ignore_input};
 use ide_core::event::IndexScan;
 use ide_core::{IdeEvent, SharedSink, TaskId};
 use ide_language::{LanguageRegistry, Syntax};
 use parking_lot::{Condvar, Mutex, RwLock, RwLockWriteGuard};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +44,10 @@ const WRITE_SLICE_FILES: usize = 64;
 /// Maximum symbols inserted under one `self.data.write()` hold (at least one file is
 /// always inserted per slice so large generated files still make progress).
 const WRITE_SLICE_SYMBOLS: usize = 2_048;
+/// A warm start re-lists up to this many changed folders, however small the project.
+const RELIST_MIN: usize = 64;
+/// Beyond that, more than one folder in this many changed and the full walk is used instead.
+const RELIST_SHARE: usize = 10;
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 #[cfg(not(test))]
 const SNAPSHOT_DELAY: Duration = Duration::from_secs(2);
@@ -67,12 +71,39 @@ fn snapshot_gap(cost: Duration) -> Duration {
     if cfg!(test) { SNAPSHOT_EVERY } else { gap_after(cost, SNAPSHOT_EVERY) }
 }
 
+/// Whether `changed` of the snapshot's `folders` are too many to re-list one by one.
+fn too_many_to_relist(changed: usize, folders: usize) -> bool {
+    changed > RELIST_MIN.max(folders / RELIST_SHARE)
+}
+
+/// Whether the folder `rel` (`""` for the root) or one above it is in `dirs`.
+fn at_or_below(rel: &str, dirs: &HashSet<&str>) -> bool {
+    let above = rel.rmatch_indices('/').map(|(at, _)| &rel[..at]);
+    !dirs.is_empty() && std::iter::once(rel).chain(above).chain(std::iter::once("")).any(|dir| dirs.contains(dir))
+}
+
+/// The snapshot's folders that no longer read as saved, by their names relative to the root.
+#[derive(Default)]
+struct ChangedFolders<'a> {
+    /// Still folders, to be listed again.
+    stale: HashSet<&'a str>,
+    /// No longer folders (removed, or replaced by a file or symlink): their files go.
+    gone: HashSet<&'a str>,
+}
+
 fn gap_after(cost: Duration, every: Duration) -> Duration {
     every.max(cost.saturating_mul(SNAPSHOT_COST_FACTOR).min(SNAPSHOT_EVERY_MAX))
 }
 /// A subtree scan with fewer files to parse runs without showing "Indexing" (see `scan`).
 const QUIET_SCAN_FILES: usize = 200;
 pub(crate) const MAX_RECENT: usize = 50;
+
+/// How a snapshot's folder reads at start-up.
+enum Folder {
+    Same,
+    Stale,
+    Gone,
+}
 
 pub(crate) enum Job {
     Changed(Vec<PathBuf>),
@@ -115,8 +146,8 @@ pub(crate) struct Shared {
     idle: Condvar,
     /// Coalesced post-update snapshot refresh.
     snapshot_due: Mutex<Option<Instant>>,
-    /// Set when the warm start rejected the snapshot and the fallback walk had nothing to write:
-    /// the walk's guard, which the next snapshot write keeps.
+    /// Set when the warm start rejected the snapshot, or listed folders of it again, and had
+    /// nothing to write: the guard of that walk, which the next snapshot write keeps.
     stale_snapshot: Mutex<Option<SystemTime>>,
     /// When the snapshot was last refreshed, and how long the next one waits after it
     /// (see [`snapshot_gap`]).
@@ -347,11 +378,14 @@ impl Shared {
     }
 
     /// Warm start: validate the snapshot's flat directory/file manifest and hydrate
-    /// without walking the tree. A changed scope, symlink, directory mtime, file
-    /// mtime or file size falls back to the full walk; the error says which, for
-    /// the start-up log.
+    /// without walking the tree. Folders that changed are then listed again, as the
+    /// watcher's rescan does. A changed scope or ignore input outside the project, or
+    /// too many changed folders, falls back to the full walk; the error says which,
+    /// for the start-up log.
     fn try_fast_start(&self) -> Result<(), &'static str> {
         let started = Instant::now();
+        // Taken before anything is read: a change from here on is checked again.
+        let guard = SystemTime::now();
         let Some(store) = &self.store else { return Err("no cache") };
         let load_started = Instant::now();
         let Some(snapshot) = store.load_snapshot() else { return Err("no snapshot for this build") };
@@ -369,54 +403,7 @@ impl Shared {
         }
         let root = filter.root();
         let validation_started = Instant::now();
-        // In parallel: on a network share each stat is a round trip.
-        let cancelled = &self.cancelled;
-        let dirs_valid = INDEX_POOL.install(|| {
-            (0..snapshot.dirs_len()).into_par_iter().all(|i| {
-                if cancelled.load(Ordering::Relaxed) {
-                    return false;
-                }
-                let rel = snapshot.dir(i);
-                let path = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
-                std::fs::symlink_metadata(&path)
-                    .is_ok_and(|meta| meta.is_dir() && mtime_of(&meta) == snapshot.dir_mtime(i))
-            })
-        });
-        if self.is_cancelled() {
-            return Err("cancelled");
-        }
-        if !dirs_valid {
-            return Err("directory changed");
-        }
-        let external = crate::store::external_ignore_candidates(root);
-        let saved_external: Vec<&str> = (0..snapshot.ignore_len())
-            .filter(|&i| snapshot.ignore_external(i))
-            .map(|i| snapshot.ignore_path(i))
-            .collect();
-        if external.len() != saved_external.len()
-            || external.iter().zip(&saved_external).any(|(path, saved)| crate::store::exact_text(path) != **saved)
-        {
-            return Err("ignore files changed");
-        }
-        // External entries are in `external`'s order, and read by its real paths.
-        let mut real = external.iter();
-        for i in 0..snapshot.ignore_len() {
-            let path = if snapshot.ignore_external(i) {
-                real.next().cloned().unwrap_or_default()
-            } else {
-                root.join(snapshot.ignore_path(i))
-            };
-            let meta = std::fs::metadata(path).ok();
-            let present = meta.is_some();
-            if present != snapshot.ignore_present(i) {
-                return Err("ignore files changed");
-            }
-            if let Some(meta) = meta
-                && (mtime_of(&meta) != snapshot.ignore_mtime(i) || meta.len() != snapshot.ignore_size(i))
-            {
-                return Err("ignore files changed");
-            }
-        }
+        let mut changed = self.changed_folders(&snapshot, root)?;
         let validation_elapsed = validation_started.elapsed();
         let build_started = Instant::now();
         // Files are checked against their folder's listing, one per folder: on Windows the
@@ -432,35 +419,39 @@ impl Shared {
             by_dir.entry(dir).or_default().push(i);
         }
         let by_dir: Vec<(&str, Vec<usize>)> = by_dir.into_iter().collect();
-        // Without their symbols, which move from the snapshot into the index below.
-        let entries: Option<Vec<Vec<(NewFile, usize)>>> = INDEX_POOL.install(|| {
+        let cancelled = &self.cancelled;
+        // Without their symbols, which move from the snapshot into the index below. With each
+        // folder's files, whether one of them changed in a folder whose own mtime did not.
+        type Checked<'a> = (Vec<(NewFile, usize)>, Option<&'a str>);
+        let checked: Option<Vec<Checked<'_>>> = INDEX_POOL.install(|| {
             by_dir
                 .par_iter()
                 .map(|(dir, files)| {
                     if cancelled.load(Ordering::Relaxed) {
                         return None;
                     }
+                    let entries = files.iter().map(|&i| (snapshot.file_entry(i, root), i)).collect();
+                    // Listed again below, or dropped.
+                    if changed.stale.contains(dir) || at_or_below(dir, &changed.gone) {
+                        return Some((entries, None));
+                    }
                     let path = if dir.is_empty() { root.to_owned() } else { root.join(dir) };
                     let listed: HashMap<std::ffi::OsString, std::fs::Metadata> = std::fs::read_dir(&path)
-                        .ok()?
+                        .into_iter()
+                        .flatten()
                         .filter_map(|e| {
                             let e = e.ok()?;
                             Some((e.file_name(), e.metadata().ok()?))
                         })
                         .collect();
-                    files
-                        .iter()
-                        .map(|&i| {
-                            let rel = snapshot.rel(i);
-                            let name = rel.rfind('/').map_or(rel, |at| &rel[at + 1..]);
-                            let meta = listed.get(std::ffi::OsStr::new(name))?;
-                            if !meta.is_file() || mtime_of(meta) != snapshot.mtime(i) || meta.len() != snapshot.size(i)
-                            {
-                                return None;
-                            }
-                            Some((snapshot.file_entry(i, root), i))
+                    let same = files.iter().all(|&i| {
+                        let rel = snapshot.rel(i);
+                        let name = rel.rfind('/').map_or(rel, |at| &rel[at + 1..]);
+                        listed.get(std::ffi::OsStr::new(name)).is_some_and(|meta| {
+                            meta.is_file() && mtime_of(meta) == snapshot.mtime(i) && meta.len() == snapshot.size(i)
                         })
-                        .collect::<Option<Vec<_>>>()
+                    });
+                    Some((entries, (!same).then_some(*dir)))
                 })
                 .collect()
         });
@@ -468,23 +459,38 @@ impl Shared {
         if self.is_cancelled() {
             return Err("cancelled");
         }
-        let Some(entries) = entries else { return Err("file changed") };
-        let mut entries: Vec<(NewFile, usize)> = entries.into_iter().flatten().collect();
+        let Some(checked) = checked else { return Err("cancelled") };
+        let mut entries: Vec<(NewFile, usize)> = Vec::with_capacity(snapshot.len());
+        for (files, changed_in) in checked {
+            entries.extend(files);
+            changed.stale.extend(changed_in);
+        }
+        if too_many_to_relist(changed.stale.len() + changed.gone.len(), snapshot.dirs_len()) {
+            return Err("directory changed");
+        }
         // The folders came out of a hash map; slots follow the snapshot's text instead.
         entries.sort_unstable_by_key(|&(_, file)| file);
         let hydrated = snapshot.len();
+        let folder = |rel: &&str| if rel.is_empty() { root.to_owned() } else { root.join(rel) };
+        let relist: Vec<PathBuf> = changed.stale.iter().map(folder).collect();
+        let gone: HashSet<PathBuf> = changed.gone.iter().map(folder).collect();
+        let relisted = relist.len() + gone.len();
         let insert_started = Instant::now();
         // Build and shrink the fresh tables outside the lock so concurrent readers never
         // block while a large snapshot is assembled or compacted.
         let mut data = IndexData::default();
         snapshot.load_into(&mut data, entries, root);
+        // Never published: what was below them may now resolve through a symlink.
+        let dropped = if gone.is_empty() { Vec::new() } else { data.paths_in_trees(&gone) };
+        for path in &dropped {
+            data.remove(path);
+        }
         data.shrink();
         self.replace_data(data);
         tracing::info!(
             mode = "snapshot",
             snapshot_hydrated = hydrated,
-            discovered = 0usize,
-            symbol_extractions = 0usize,
+            relisted_folders = relisted,
             load_ms = loaded.as_millis() as u64,
             directory_validation_ms = validation_elapsed.as_millis() as u64,
             file_validation_build_ms = built.as_millis() as u64,
@@ -498,8 +504,6 @@ impl Shared {
             insert_started.elapsed(),
             started.elapsed()
         );
-        self.indexing.store(false, Ordering::SeqCst);
-        self.emit_state();
         let recent = store.load_recent_file().unwrap_or_else(|| {
             let recent = store.load_recent();
             let _ = store.save_recent_file(&recent);
@@ -513,9 +517,152 @@ impl Shared {
         }
         r.truncate(MAX_RECENT);
         drop(r);
+        if relisted > 0 {
+            self.relist(&relist, &dropped, guard);
+        }
+        self.indexing.store(false, Ordering::SeqCst);
+        self.emit_state();
         // The decoded snapshot is gone; hand its memory back as after a full scan.
         ide_core::memory::release_free_pages();
         Ok(())
+    }
+
+    /// Stats the snapshot's folders and ignore inputs. `Err` when only the full walk can answer.
+    fn changed_folders<'a>(&self, snapshot: &'a Snapshot, root: &Path) -> Result<ChangedFolders<'a>, &'static str> {
+        let cancelled = &self.cancelled;
+        let folder = |rel: &str| if rel.is_empty() { root.to_owned() } else { root.join(rel) };
+        // In parallel: on a network share each stat is a round trip.
+        let states: Vec<Folder> = INDEX_POOL.install(|| {
+            (0..snapshot.dirs_len())
+                .into_par_iter()
+                .map(|i| {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return Folder::Same;
+                    }
+                    match std::fs::symlink_metadata(folder(snapshot.dir(i))) {
+                        Ok(meta) if meta.is_dir() && mtime_of(&meta) == snapshot.dir_mtime(i) => Folder::Same,
+                        Ok(meta) if meta.is_dir() => Folder::Stale,
+                        Ok(_) => Folder::Gone,
+                        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Folder::Gone,
+                        Err(_) => Folder::Stale,
+                    }
+                })
+                .collect()
+        });
+        if self.is_cancelled() {
+            return Err("cancelled");
+        }
+        let mut changed = ChangedFolders::default();
+        for (i, state) in states.iter().enumerate() {
+            match state {
+                Folder::Same => {}
+                Folder::Stale => {
+                    changed.stale.insert(snapshot.dir(i));
+                }
+                Folder::Gone => {
+                    changed.gone.insert(snapshot.dir(i));
+                }
+            }
+        }
+        // A folder below a gone one may still stat, through the symlink that replaced it.
+        if !changed.gone.is_empty() {
+            for i in 0..snapshot.dirs_len() {
+                let dir = snapshot.dir(i);
+                if at_or_below(dir, &changed.gone) {
+                    changed.stale.remove(dir);
+                    changed.gone.insert(dir);
+                }
+            }
+        }
+        if changed.gone.contains("") || too_many_to_relist(changed.stale.len() + changed.gone.len(), states.len()) {
+            return Err("directory changed");
+        }
+        let external = crate::store::external_ignore_candidates(root);
+        let saved_external: Vec<&str> = (0..snapshot.ignore_len())
+            .filter(|&i| snapshot.ignore_external(i))
+            .map(|i| snapshot.ignore_path(i))
+            .collect();
+        if external.len() != saved_external.len()
+            || external.iter().zip(&saved_external).any(|(path, saved)| crate::store::exact_text(path) != **saved)
+        {
+            return Err("ignore files changed");
+        }
+        // Folders whose ignore rules changed: everything below them is listed again. A nested one
+        // saved as STALE counts, since a removed repository marker leaves nothing to compare.
+        let mut rules: HashSet<&str> = (0..snapshot.dirs_len())
+            .filter(|&i| snapshot.dir_mtime(i) == STALE)
+            .map(|i| snapshot.dir(i))
+            .filter(|dir| !dir.is_empty())
+            .collect();
+        let mut recorded: HashSet<&str> = HashSet::new();
+        // External entries are in `external`'s order, and read by its real paths.
+        let mut real = external.iter();
+        for i in 0..snapshot.ignore_len() {
+            let saved = snapshot.ignore_path(i);
+            let outside = snapshot.ignore_external(i);
+            let path = if outside { real.next().cloned().unwrap_or_default() } else { root.join(saved) };
+            let meta = std::fs::metadata(path).ok();
+            let marker = !outside && REPO_MARKERS.contains(&saved.rsplit('/').next().unwrap_or(saved));
+            let same = meta.is_some() == snapshot.ignore_present(i)
+                && (marker
+                    || meta.is_none_or(|meta| {
+                        mtime_of(&meta) == snapshot.ignore_mtime(i) && meta.len() == snapshot.ignore_size(i)
+                    }));
+            if outside {
+                if !same {
+                    return Err("ignore files changed");
+                }
+                continue;
+            }
+            recorded.insert(saved);
+            if !same {
+                rules.insert(saved.rfind('/').map_or("", |at| &saved[..at]));
+            }
+        }
+        // A new ignore file changes its folder's mtime.
+        for dir in &changed.stale {
+            let path = folder(dir);
+            let new = IGNORE_FILES.iter().chain(&REPO_MARKERS).any(|name| {
+                let rel = if dir.is_empty() { (*name).to_owned() } else { format!("{dir}/{name}") };
+                !recorded.contains(rel.as_str()) && has_ignore_input(&path, name)
+            });
+            if new {
+                rules.insert(dir);
+            }
+        }
+        if !rules.is_empty() {
+            for i in 0..snapshot.dirs_len() {
+                let dir = snapshot.dir(i);
+                if at_or_below(dir, &rules) && !changed.gone.contains(dir) {
+                    changed.stale.insert(dir);
+                }
+            }
+            if too_many_to_relist(changed.stale.len() + changed.gone.len(), states.len()) {
+                return Err("ignore files changed");
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Brings a warm start's changed `folders` up to date, and forgets the `dropped` files.
+    fn relist(&self, folders: &[PathBuf], dropped: &[PathBuf], guard: SystemTime) {
+        let filter = self.filter();
+        let deletes: Vec<String> = dropped.iter().filter_map(|p| filter.store_key(p)).collect();
+        if !deletes.is_empty() {
+            self.persist(&[], &deletes, true);
+        }
+        // Start-up does not wait for a snapshot write: it follows on the usual schedule.
+        let saved = (Instant::now(), SNAPSHOT_EVERY);
+        *self.snapshot_saved.lock() = Some(saved);
+        self.reconcile(folders);
+        // Replaced even if nothing indexed changed, or every start would list these again.
+        if *self.snapshot_saved.lock() == Some(saved) && !self.is_cancelled() {
+            *self.stale_snapshot.lock() = Some(guard);
+            self.schedule_snapshot();
+        }
+        if let Some(store) = &self.store {
+            store.release_db();
+        }
     }
 
     fn load_recent(&self, store: &Store, root: &Path) {
@@ -1155,8 +1302,7 @@ impl Shared {
     fn write_snapshot(&self, store: &Store, filter: &PathFilter, guard: SystemTime) {
         // A snapshot still on disk means nothing indexed changed since the rejected start: this
         // write only replaces it and keeps the fallback walk's guard, so a change since the walk
-        // that no watcher event reported is not blessed into it. Discarded, the old one stays to
-        // hydrate the next start, as it would have without the attempt.
+        // that no watcher event reported is not blessed into it.
         let replacing = self.stale_snapshot.lock().take().filter(|_| store.snapshot_exists());
         let guard = replacing.map_or(guard, |walk| walk.min(guard));
         let d = self.data.read();
@@ -1164,13 +1310,7 @@ impl Shared {
         let outcome = store.save_snapshot(&d, filter, guard);
         let cost = started.elapsed();
         match outcome {
-            Ok(None) => tracing::info!("index snapshot: written in {cost:?}"),
-            Ok(Some(changed)) => {
-                if replacing.is_none() {
-                    store.remove_snapshot();
-                }
-                tracing::info!("index snapshot: discarded after {cost:?}, {changed:?} changed since the scan")
-            }
+            Ok(stale) => tracing::info!("index snapshot: written in {cost:?}, {stale} stale folders"),
             Err(e) => tracing::warn!("index snapshot: {e}"),
         }
         *self.snapshot_saved.lock() = Some((Instant::now(), snapshot_gap(cost)));
@@ -1185,6 +1325,8 @@ impl Shared {
     /// would re-read the entire project after every change to a file at its root. A folder without
     /// known subfolders is walked whole, unless listing its few files gives the same.
     fn reconcile(&self, dirs: &[PathBuf]) {
+        // Before any folder is listed: one changing after that is not recorded as seen.
+        let guard = SystemTime::now();
         let filter = self.filter();
         // For each reported folder: its subfolders with indexed files, and how many indexed files
         // are directly in it.
@@ -1242,7 +1384,7 @@ impl Shared {
         // Reported folders may nest; parse each file once.
         let mut unique = HashSet::new();
         found.retain(|f| unique.insert(f.path.clone()));
-        self.scan(Some(&trees), &shallow, Some(found), SystemTime::now());
+        self.scan(Some(&trees), &shallow, Some(found), guard);
     }
 
     fn save_snapshot_now(&self) {
@@ -2275,10 +2417,10 @@ mod metric_tests {
         assert_eq!(index.try_fast_start(), Err("names not valid UTF-8"));
     }
 
-    /// U+FFFD in a name is valid UTF-8, so such a snapshot is checked like any other and the
-    /// fallback scan replaces it once a folder changed.
+    /// U+FFFD in a name is valid UTF-8, so such a snapshot is checked like any other and a
+    /// changed folder is listed again.
     #[test]
-    fn a_change_in_a_folder_named_with_u_fffd_is_reported_as_one() {
+    fn a_change_in_a_folder_named_with_u_fffd_is_seen() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join("a\u{fffd}")).unwrap();
@@ -2288,7 +2430,8 @@ mod metric_tests {
         index.scan(None, &[], None, SystemTime::now()).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(root.join("a\u{fffd}/new.rs"), "fn new() {}\n").unwrap();
-        assert_eq!(index.try_fast_start(), Err("directory changed"));
+        assert_eq!(index.try_fast_start(), Ok(()));
+        assert!(index.data.read().slot(&root.join("a\u{fffd}/new.rs")).is_some());
     }
 
     #[test]
@@ -2409,18 +2552,23 @@ mod metric_tests {
         std::fs::create_dir(root.join(r"x\y")).unwrap();
         let open = scanned(root.clone(), dir.path().join("cache"));
         write_while_closed(root.join(r"x\y").join("new.rs"), "fn new() {}\n");
-        assert_eq!(open().try_fast_start(), Err("directory changed"));
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        assert!(index.data.read().slot(&root.join(r"x\y").join("new.rs")).is_some());
     }
 
     #[cfg(unix)]
     #[test]
     fn an_ignore_file_in_a_folder_with_a_backslash_in_its_name_is_checked() {
         let dir = tempfile::tempdir().unwrap();
-        let root = project_at(dir.path().join("project"), &[r"x\y/.gitignore"]);
+        let root = project_at(dir.path().join("project"), &[r"x\y/.gitignore", r"x\y/a.rs"]);
         let open = scanned(root.clone(), dir.path().join("cache"));
         assert_eq!(open().try_fast_start(), Ok(()));
-        write_while_closed(root.join(r"x\y/.gitignore"), "*.tmp\n");
-        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+        write_while_closed(root.join(r"x\y/.gitignore"), "*.rs\n");
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        let data = index.data.read();
+        assert!(data.ignored_of(data.slot(&root.join(r"x\y").join("a.rs")).unwrap()));
     }
 
     /// A folder above the project whose name is not UTF-8.
@@ -2456,12 +2604,15 @@ mod metric_tests {
     fn an_ignore_file_with_an_unreadable_path_above_the_project_keeps_it_warm() {
         let dir = tempfile::tempdir().unwrap();
         let parent = unreadable_parent(dir.path());
-        let root = project_at(parent.join("proj"), &["main.rs", "sub/.gitignore"]);
+        let root = project_at(parent.join("proj"), &["main.rs", "sub/.gitignore", "sub/deep/a.rs"]);
         std::fs::write(parent.join(".ignore"), "").unwrap();
         let open = scanned(root.clone(), dir.path().join("cache"));
         assert_eq!(open().try_fast_start(), Ok(()));
-        write_while_closed(root.join("sub/.gitignore"), "*.tmp\n");
-        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+        write_while_closed(root.join("sub/.gitignore"), "*.rs\n");
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        let data = index.data.read();
+        assert!(data.ignored_of(data.slot(&root.join("sub/deep/a.rs")).unwrap()));
     }
 
     /// What `run` does when the warm start is refused.
@@ -2566,14 +2717,14 @@ mod metric_tests {
         std::ffi::OsStr::from_bytes(b"bad\xff")
     }
 
-    /// Runs the worker on `index` and gives its delayed snapshot write `wait` to happen.
-    #[cfg(target_os = "linux")]
+    /// Runs the worker on `index` until start-up is done, and gives a snapshot write it scheduled
+    /// `wait` to happen.
     fn run_and_wait(index: &Shared, wait: Duration) {
         std::thread::scope(|s| {
             s.spawn(|| index.run(true));
             let idle = index.wait_idle(Duration::from_secs(30));
             let deadline = Instant::now() + wait;
-            while index.snapshot_saved.lock().is_none() && Instant::now() < deadline {
+            while index.snapshot_due.lock().is_some() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
             index.cancel();
@@ -2658,7 +2809,7 @@ mod metric_tests {
         assert!(index.snapshot_saved.lock().is_none());
     }
 
-    /// A snapshot the warm start rejects is stale even when nothing indexed changed: the fallback
+    /// A snapshot the warm start refuses is stale even when nothing indexed changed: the fallback
     /// scan replaces it, so the next start is warm again.
     #[test]
     fn a_rejected_snapshot_is_rewritten_by_the_fallback_scan() {
@@ -2673,27 +2824,62 @@ mod metric_tests {
             index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
             index
         };
+        // An ignore file outside the project: a change to it refuses the warm start.
+        let above = dir.path().join(".ignore");
+        std::fs::write(&above, "").unwrap();
         open().scan(None, &[], None, SystemTime::now()).unwrap();
         std::thread::sleep(Duration::from_millis(20));
-        // A file created and deleted while the project was closed: only the folder's mtime moved.
+        // A rule that matches no file of the project: nothing indexed changes.
+        std::fs::write(above, "*.tmp\n").unwrap();
+        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+        let index = open();
+        // Replaced off start-up: the worker writes it once the delay has passed.
+        run_and_wait(&index, Duration::from_secs(10));
+        assert!(index.store.as_ref().unwrap().snapshot_exists());
+        drop(index);
+        assert_eq!(open().try_fast_start(), Ok(()));
+    }
+
+    /// A warm start lists a changed folder again and saves its new time even when nothing indexed
+    /// changed, so the next start does not list it again.
+    #[test]
+    fn a_warm_start_saves_the_folder_it_listed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        std::thread::sleep(Duration::from_millis(20));
+        // A file created and deleted while the project was closed: only the folder's mtime moves.
         std::fs::write(root.join("src/main.rs.swp"), "").unwrap();
         std::fs::remove_file(root.join("src/main.rs.swp")).unwrap();
+        let moved = mtime_of(&std::fs::metadata(root.join("src")).unwrap());
         let index = open();
-        let (idle, written) = std::thread::scope(|s| {
-            s.spawn(|| index.run(true));
-            let idle = index.wait_idle(Duration::from_secs(30));
-            // Replaced off start-up: the worker writes it once the delay has passed.
-            let store = index.store.as_ref().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while index.snapshot_saved.lock().is_none() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let written = store.snapshot_exists();
-            index.cancel();
-            (idle, written)
-        });
-        assert!(idle && written);
-        drop(index);
+        let saved = || {
+            let snapshot = index.store.as_ref().unwrap().load_snapshot()?;
+            (0..snapshot.dirs_len()).find(|&i| snapshot.dir(i) == "src").map(|i| snapshot.dir_mtime(i))
+        };
+        assert_ne!(saved().unwrap(), moved);
+        run_and_wait(&index, Duration::from_secs(10));
+        assert_eq!(saved(), Some(moved));
+    }
+
+    /// More changed folders than a warm start lists again refuse it, and the fallback scan replaces
+    /// the snapshot even when nothing indexed changed.
+    #[test]
+    fn a_snapshot_with_too_many_changed_folders_is_rewritten_by_the_fallback_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<String> = (0..=RELIST_MIN).map(|i| format!("d{i}/main.rs")).collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let root = project_at(dir.path().join("project"), &files);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        std::thread::sleep(Duration::from_millis(20));
+        // A file created and deleted in each folder while closed: only the folders' mtimes move.
+        for file in files {
+            let swap = root.join(file).with_extension("swp");
+            std::fs::write(&swap, "").unwrap();
+            std::fs::remove_file(swap).unwrap();
+        }
+        assert_eq!(open().try_fast_start(), Err("directory changed"));
+        run_and_wait(&open(), Duration::from_secs(10));
         assert_eq!(open().try_fast_start(), Ok(()));
     }
 
@@ -2707,7 +2893,7 @@ mod metric_tests {
         let cache = dir.path().join("cache");
         let mut index = shared(&root);
         index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
-        // A guard after every write, so save_snapshot does not discard the file
+        // A guard after every write, so save_snapshot records no folder as stale
         // when a directory mtime lands on the same instant as the scan start.
         let guard = || SystemTime::now() + std::time::Duration::from_secs(2);
         let cold = index.scan(None, &[], None, guard()).unwrap();
@@ -2793,7 +2979,11 @@ mod metric_tests {
         let dir_mtime = std::fs::metadata(root.join("src/deep")).unwrap().modified().unwrap();
         std::fs::write(root.join("src/deep/b.rs"), "pub fn b() { /* longer */ }\n").unwrap();
         std::fs::File::open(root.join("src/deep")).and_then(|f| f.set_modified(dir_mtime)).ok();
-        assert_eq!(open().try_fast_start(), Err("file changed"));
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        let data = index.data.read();
+        let slot = data.slot(&root.join("src/deep/b.rs")).unwrap();
+        assert_eq!(data.record(slot).size, 28);
     }
 
     #[test]
@@ -3034,55 +3224,145 @@ mod metric_tests {
         }
     }
 
-    /// A discarded write is logged as discarded, naming the folder, not as written.
-    #[test]
-    fn a_discarded_snapshot_write_is_logged_as_discarded() {
-        // With a single dispatcher, tracing caches a callsite's interest from whichever thread
-        // registers it first: a second one keeps this test's subscriber from being skipped.
-        let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("project");
+    /// A scanned project with a folder `out`, and a store to snapshot it in.
+    fn scanned_with_out_folder(dir: &Path) -> (PathBuf, Shared) {
+        let root = dir.join("project");
         std::fs::create_dir_all(root.join("out")).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         let root = ide_core::canonicalize(root).unwrap();
         let mut index = shared(&root);
-        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.store = Some(Store::open(&dir.join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
+        (root, index)
+    }
+
+    fn recorded_mtime(store: &Store, folder: &str) -> u64 {
+        let snapshot = store.load_snapshot().expect("snapshot written");
+        let at = (0..snapshot.dirs_len()).find(|&i| snapshot.dir(i) == folder).expect("folder listed");
+        snapshot.dir_mtime(at)
+    }
+
+    /// A folder that changes during the write is recorded as stale instead of dropping the whole
+    /// snapshot, and the next start lists it again.
+    #[test]
+    fn a_folder_changed_during_a_snapshot_write_is_saved_as_stale() {
+        // With a single dispatcher, tracing caches a callsite's interest from whichever thread
+        // registers it first: a second one keeps this test's subscriber from being skipped.
+        let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let dir = tempfile::tempdir().unwrap();
+        let (root, index) = scanned_with_out_folder(dir.path());
         let store = index.store.as_ref().unwrap();
-        let filter = index.filter();
         std::thread::sleep(Duration::from_millis(20));
         let guard = SystemTime::now();
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(root.join("out/next.txt"), "").unwrap();
         let messages: Arc<Mutex<Vec<String>>> = Arc::default();
-        tracing::subscriber::with_default(Messages(messages.clone()), || index.write_snapshot(store, &filter, guard));
+        tracing::subscriber::with_default(Messages(messages.clone()), || {
+            index.write_snapshot(store, &index.filter(), guard)
+        });
         let logged = std::mem::take(&mut *messages.lock());
-        assert!(logged.iter().all(|m| !m.contains("written")), "{logged:?}");
-        assert!(logged.iter().any(|m| m.contains("discarded") && m.contains("\"out\"")), "{logged:?}");
+        assert!(logged.iter().any(|m| m.contains("written") && m.contains("1 stale folders")), "{logged:?}");
+        assert_eq!(recorded_mtime(store, "out"), crate::store::STALE);
+        assert_ne!(recorded_mtime(store, ""), crate::store::STALE);
+
+        assert_eq!(index.try_fast_start(), Ok(()));
+        assert!(index.data.read().slot(&root.join("out/next.txt")).is_some());
     }
 
-    /// A write dropped because a folder changed after the scan names that folder, so its log line
-    /// can say so instead of "written".
+    /// A removed repository leaves no file to compare: only its folder's mtime says the rules
+    /// of the folders below may have changed.
     #[test]
-    fn a_discarded_snapshot_write_names_the_folder() {
+    fn a_repository_removed_during_a_snapshot_write_is_seen() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
-        std::fs::create_dir_all(root.join("out")).unwrap();
-        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("vendor/.git")).unwrap();
+        std::fs::create_dir_all(root.join("vendor/src")).unwrap();
+        for folder in 0..10 {
+            std::fs::create_dir_all(root.join(format!("other{folder}"))).unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "*.rs\n").unwrap();
+        std::fs::write(root.join("vendor/src/a.rs"), "fn a() {}\n").unwrap();
         let root = ide_core::canonicalize(root).unwrap();
         let mut index = shared(&root);
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
         let store = index.store.as_ref().unwrap();
-        let filter = index.filter();
+        let file = root.join("vendor/src/a.rs");
+        let ignored = |index: &Shared| {
+            let data = index.data.read();
+            data.slot(&file).is_none_or(|slot| data.ignored_of(slot))
+        };
+        assert!(!ignored(&index), "the nested repository stops the project's ignore file");
         std::thread::sleep(Duration::from_millis(20));
         let guard = SystemTime::now();
         std::thread::sleep(Duration::from_millis(20));
-        std::fs::write(root.join("out/next.txt"), "").unwrap();
-        assert_eq!(store.save_snapshot(&index.data.read(), &filter, guard), Ok(Some("out".to_owned())));
+        std::fs::remove_dir(root.join("vendor/.git")).unwrap();
+        index.write_snapshot(store, &index.filter(), guard);
+
+        assert_eq!(index.try_fast_start(), Ok(()));
+        assert!(ignored(&index));
+    }
+
+    #[test]
+    fn a_folder_changed_at_the_guard_time_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, index) = scanned_with_out_folder(dir.path());
+        let store = index.store.as_ref().unwrap();
+        let mtime = mtime_of(&std::fs::metadata(root.join("out")).unwrap());
+        let guard = |nanos| SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos);
+        store.save_snapshot(&index.data.read(), &index.filter(), guard(mtime)).unwrap();
+        assert_eq!(recorded_mtime(store, "out"), crate::store::STALE);
+        // A step later, as fine as every platform's clock keeps.
+        store.save_snapshot(&index.data.read(), &index.filter(), guard(mtime + 1_000)).unwrap();
+        assert_eq!(recorded_mtime(store, "out"), mtime);
+    }
+
+    /// An mtime of zero is what [`mtime_of`] answers when it cannot be read.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_mtime_cannot_be_read_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, index) = scanned_with_out_folder(dir.path());
+        let store = index.store.as_ref().unwrap();
+        std::fs::File::open(root.join("out")).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
         let later = SystemTime::now() + Duration::from_secs(2);
-        assert_eq!(store.save_snapshot(&index.data.read(), &filter, later), Ok(None));
-        assert!(store.snapshot_exists());
+        assert_eq!(store.save_snapshot(&index.data.read(), &index.filter(), later), Ok(1));
+        assert_eq!(recorded_mtime(store, "out"), crate::store::STALE);
+    }
+
+    /// An ignore file deleted after the scan and before the write shaped the index: its folder
+    /// is listed again with everything below it.
+    #[test]
+    fn an_ignore_file_deleted_before_the_write_is_saved_as_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join("sub/deep")).unwrap();
+        std::fs::write(root.join("sub/.ignore"), "*.rs\n").unwrap();
+        std::fs::write(root.join("sub/deep/a.rs"), "fn a() {}\n").unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!(index.data.read().symbol_count, 0);
+        std::thread::sleep(Duration::from_millis(20));
+        let guard = SystemTime::now();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::remove_file(root.join("sub/.ignore")).unwrap();
+        index.write_snapshot(index.store.as_ref().unwrap(), &index.filter(), guard);
+
+        assert_eq!(index.try_fast_start(), Ok(()));
+        assert_eq!(index.data.read().symbol_count, 1);
+        assert!(index.data.read().slot(&root.join("sub/.ignore")).is_none());
+    }
+
+    #[test]
+    fn a_large_share_of_changed_folders_is_not_listed_one_by_one() {
+        assert!(!too_many_to_relist(RELIST_MIN, 1), "a few are listed however small the project");
+        assert!(too_many_to_relist(RELIST_MIN + 1, 1));
+        let folders = 100 * RELIST_MIN;
+        assert!(!too_many_to_relist(folders / RELIST_SHARE, folders));
+        assert!(too_many_to_relist(folders / RELIST_SHARE + 1, folders));
     }
 
     #[test]
@@ -3224,23 +3504,28 @@ mod metric_tests {
             assert!(started > 1, "stats ran on {started} threads");
         }
         assert_eq!(threaded, sequential);
-        // A folder changed after the scan drops the snapshot, with and without threads: the root,
-        // checked first, and (on Unix, where a folder's mtime can be set) one deep in the tree.
+        // A folder changed after the scan is saved as stale, with and without threads: every one
+        // for a guard before them all, and (on Unix, where a folder's mtime can be set) one deep
+        // in the tree.
         shared.write_snapshot(store, &filter, SystemTime::UNIX_EPOCH);
-        assert!(store.load_snapshot().is_none());
+        assert!(snapshot_manifest(store).0.iter().all(|(_, mtime)| *mtime == crate::store::STALE));
         #[cfg(unix)]
         {
             let folder = std::fs::File::open(root.join("out/g7/d1007")).unwrap();
             let late = SystemTime::now() + std::time::Duration::from_secs(3600);
+            let stale = |store: &Store| {
+                let dirs = snapshot_manifest(store).0.into_iter();
+                dirs.filter(|(_, mtime)| *mtime == crate::store::STALE).map(|(rel, _)| rel).collect::<Vec<_>>()
+            };
             for threads in [Some(0), None] {
                 folder.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_001_007)).unwrap();
                 shared.write_snapshot(store, &filter, guard());
-                assert!(store.load_snapshot().is_some());
+                assert_eq!(stale(store), Vec::<String>::new());
                 folder.set_modified(late).unwrap();
                 crate::store::STAT_THREADS.set(threads);
                 shared.write_snapshot(store, &filter, guard());
                 crate::store::STAT_THREADS.set(Some(0));
-                assert!(store.load_snapshot().is_none(), "threads {threads:?}");
+                assert_eq!(stale(store), ["out/g7/d1007"], "threads {threads:?}");
             }
             folder.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_001_007)).unwrap();
         }
@@ -3260,7 +3545,7 @@ mod metric_tests {
     /// drops the snapshot with and without threads, as it does on the single-thread path.
     #[cfg(unix)]
     #[test]
-    fn ignore_symlink_target_created_after_the_scan_drops_the_snapshot() {
+    fn ignore_symlink_target_created_after_the_scan_is_saved_as_changed() {
         for threads in [Some(0), None] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("project");
@@ -3282,7 +3567,11 @@ mod metric_tests {
             crate::store::STAT_THREADS.set(threads);
             shared.write_snapshot(store, &filter, guard);
             crate::store::STAT_THREADS.set(Some(0));
-            assert!(store.load_snapshot().is_none(), "threads {threads:?}");
+            let snapshot = store.load_snapshot().unwrap();
+            let at = (0..snapshot.ignore_len())
+                .find(|&i| snapshot.ignore_path(i) == "out/g9/d1099/.ignore")
+                .expect("recorded");
+            assert_eq!(snapshot.ignore_mtime(at), crate::store::STALE, "threads {threads:?}");
         }
     }
 

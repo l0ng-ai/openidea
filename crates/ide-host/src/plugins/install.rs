@@ -482,6 +482,51 @@ pub(super) fn activate_previous(root: &Path, previous: &PreviousPackage) -> io::
     Ok(dir)
 }
 
+/// Which versions of a plugin are in use, to go back to if installing it with others fails.
+pub(super) struct Snapshot {
+    active: Option<String>,
+    previous: Option<String>,
+    installed: bool,
+}
+
+pub(super) fn snapshot(root: &Path) -> io::Result<Snapshot> {
+    Ok(Snapshot {
+        active: read_install_pointer(root, ACTIVE_FILE)?,
+        previous: read_install_pointer(root, PREVIOUS_FILE)?,
+        installed: active_dir(root).is_some(),
+    })
+}
+
+/// Undoes [`install_version`], which put a package in `added` since `before`:
+/// the versions in use then are again. Returns the active one, if any.
+pub(super) fn restore(root: &Path, before: &Snapshot, added: &Path) -> io::Result<Option<PathBuf>> {
+    let remove_pointer = |name: &str| match retry_file_operation(|| std::fs::remove_file(root.join(name))) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    if !before.installed {
+        remove_pointer(ACTIVE_FILE)?;
+        remove_pointer(PREVIOUS_FILE)?;
+        remove_package_dir(added)?;
+        // Kept when it holds something else.
+        let _ = std::fs::remove_dir(root);
+        return Ok(None);
+    }
+    let active = match &before.active {
+        Some(active) => active.clone(),
+        // The flat layout: installing moved it to a version directory.
+        None => read_install_pointer(root, PREVIOUS_FILE)?
+            .ok_or_else(|| io::Error::other("the earlier plugin package is no longer installed"))?,
+    };
+    write_pointer(root, ACTIVE_FILE, &active)?;
+    match &before.previous {
+        Some(previous) => write_pointer(root, PREVIOUS_FILE, previous)?,
+        None => remove_pointer(PREVIOUS_FILE)?,
+    }
+    prune(root);
+    Ok(active_dir(root))
+}
+
 /// Removes versions other than the active and the previous one.
 pub fn prune(root: &Path) {
     // An unreadable pointer might name an installed package. Do not prune in that case.

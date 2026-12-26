@@ -193,6 +193,8 @@ struct Script {
     delay_initialize: Option<Duration>,
     initialized_delay: Duration,
     launch_delay: Duration,
+    /// Answer `configurationDone` this late, as CodeLLDB does while it loads the program's modules.
+    configuration_done_delay: Duration,
     /// Answer a child session's `launch` this long after its `configurationDone`, reading
     /// requests meanwhile. Like js-debug, one of `accept` that arrives in between is answered
     /// and has no effect: the log gets a `dropped` entry for it.
@@ -269,6 +271,7 @@ impl Default for Script {
             delay_initialize: None,
             initialized_delay: Duration::ZERO,
             launch_delay: Duration::ZERO,
+            configuration_done_delay: Duration::ZERO,
             child_launch_delay: Duration::ZERO,
             pending_startup: None,
             startup_error: None,
@@ -306,6 +309,7 @@ impl AdapterLauncher for FakeLauncher {
                 port: None,
                 stderr: Arc::default(),
                 program_output: None,
+                elevated: None,
             })
         })
     }
@@ -541,6 +545,7 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                     );
                     continue;
                 }
+                tokio::time::sleep(script.configuration_done_delay).await;
                 if !script.ignore_configuration_done {
                     ok!(msg, Value::Null);
                 }
@@ -955,6 +960,7 @@ fn config() -> LaunchConfig {
         cwd: Some("/p".into()),
         env: BTreeMap::from([("A".into(), "1".into())]),
         extra_json: Some(r#"{"justMyCode": false, "args": ["--override"]}"#.into()),
+        elevated: false,
     }
 }
 
@@ -979,6 +985,17 @@ async fn slow_launch_and_attach_follow_adapter_startup() {
             h.manager.stop(id).await.unwrap();
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_configuration_done_is_waited_for() {
+    let h = harness(Script { configuration_done_delay: Duration::from_secs(125), ..Script::default() });
+    let id = h
+        .start(LaunchConfig { adapter: "codelldb".into(), ..config() })
+        .await
+        .expect("the adapter answers once the program is loaded");
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    h.manager.stop(id).await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -2188,6 +2205,7 @@ async fn js_debug_launch_gets_port_and_workspace_folder() {
             })
             .to_string(),
         ),
+        elevated: false,
     };
     h.start(config).await.unwrap();
     let launch = h.request("launch")["arguments"].clone();
@@ -2214,19 +2232,36 @@ async fn codelldb_console_evaluates_expressions() {
             cwd: Some("/p".into()),
             env: BTreeMap::new(),
             extra_json: Some(extra.to_string()),
+            elevated: false,
         };
         h.start(config).await.unwrap();
         h.request("launch")["arguments"].clone()
     };
     let launch = launch_with(json!({})).await;
     assert_eq!(launch["_adapterSettings"]["consoleMode"], "evaluate");
-    assert_eq!(launch["sourceLanguages"], json!(["rust"]));
+    assert_eq!(launch["sourceLanguages"], json!(["cpp"]));
 
     let launch =
         launch_with(json!({"_adapterSettings": {"consoleMode": "commands", "showDisassembly": "never"}})).await;
     assert_eq!(launch["_adapterSettings"], json!({"consoleMode": "commands", "showDisassembly": "never"}));
     let launch = launch_with(json!({"_adapterSettings": {"showDisassembly": "never"}})).await;
     assert_eq!(launch["_adapterSettings"], json!({"consoleMode": "evaluate", "showDisassembly": "never"}));
+}
+
+/// Rust formatters can crash CodeLLDB on C++ values: only a Cargo package's program gets them.
+#[test]
+fn codelldb_formats_rust_only_for_a_cargo_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let (package, game) = (dir.path().join("tool"), dir.path().join("game"));
+    std::fs::create_dir_all(package.join("target/debug")).unwrap();
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(package.join("Cargo.toml"), "").unwrap();
+    let program = package.join("target/debug/tool");
+    assert_eq!(codelldb_language(&game, &json!({"program": program})), "rust");
+    assert_eq!(codelldb_language(dir.path(), &json!({"program": "tool/target/debug/tool"})), "rust");
+    assert_eq!(codelldb_language(&package, &json!({"program": "/usr/bin/true"})), "rust");
+    assert_eq!(codelldb_language(&game, &json!({"program": game.join("game")})), "cpp");
+    assert_eq!(codelldb_language(&game, &json!({})), "cpp");
 }
 
 /// An adapter that is already listening (java-debug inside jdtls): the client
@@ -2252,6 +2287,7 @@ async fn connects_to_running_debug_server_over_tcp() {
         cwd: Some(std::env::temp_dir().into()),
         env: BTreeMap::new(),
         extra_json: Some(json!({"debugServer": port, "mainClass": "demo.App"}).to_string()),
+        elevated: false,
     };
     let id = manager.start(config, owner).await.unwrap();
     let launch = log.lock().iter().find(|m| m["command"] == "launch").cloned().unwrap();
@@ -2290,6 +2326,7 @@ async fn delve_adapter_inherits_the_selected_go_environment() {
         cwd: None,
         env: BTreeMap::from([("PATH".into(), "/chosen/go/bin".into()), ("GOROOT".into(), "/chosen/go".into())]),
         extra_json: Some(json!({"mode":"debug"}).to_string()),
+        elevated: false,
     };
     let id = manager.start(config, owner).await.unwrap();
     assert!(env.lock().contains(&("PATH".into(), "/chosen/go/bin".into())));
@@ -2323,6 +2360,7 @@ async fn connects_to_remote_debug_server_by_host() {
             json!({"debugServer": format!("localhost:{port}"), "mode": "remote", "substitutePath": [{"from": "/src", "to": "/app"}]})
                 .to_string(),
         ),
+        elevated: false,
     };
     let id = manager.start(config, owner).await.unwrap();
     let attach = log.lock().iter().find(|m| m["command"] == "attach").cloned().unwrap();
@@ -2962,6 +3000,7 @@ fn godot_launch(project: &std::path::Path) -> LaunchConfig {
         cwd: Some(project.to_path_buf().into()),
         env: BTreeMap::new(),
         extra_json: Some(json!({"project": project, "scene": "main"}).to_string()),
+        elevated: false,
     }
 }
 
@@ -4655,6 +4694,7 @@ async fn rdbg_drains_test_output_after_dap_closes_before_killing_the_process() {
                     port: None,
                     stderr: Arc::default(),
                     program_output: Some(rx),
+                    elevated: None,
                 })
             })
         }

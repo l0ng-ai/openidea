@@ -877,6 +877,7 @@ export const commands = {
 	dbSetManualCommit: (id: string, manual: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_manual_commit", { id, manual })),
 	dbSetPassword: (id: string, password: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_password", { id, password, save })),
 	dbSetSshSecret: (id: string, secret: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_ssh_secret", { id, secret, save })),
+	dbSkippedSources: () => typedError<DbSkippedSource[], IdeError>(__TAURI_INVOKE("db_skipped_sources")),
 	dbSourceFolders: () => typedError<DbSourceFolder_Serialize[], IdeError>(__TAURI_INVOKE("db_source_folders")),
 	dbSources: () => typedError<DataSource_Serialize[], IdeError>(__TAURI_INVOKE("db_sources")),
 	dbStatements: (id: string, text: string, from: number, to: number, request: number | null) => typedError<SqlStatement[], IdeError>(__TAURI_INVOKE("db_statements", { id, text, from, to, request })),
@@ -1015,7 +1016,7 @@ export const commands = {
 	debugSetVariable: (session: DebugSessionId, container: number, name: string, evaluateName: string | null, frameId: number | null, value: string) => typedError<Variable_Serialize, IdeError>(__TAURI_INVOKE("debug_set_variable", { session, container, name, evaluateName, frameId, value })),
 	debugStackTrace: (session: DebugSessionId, threadId: number) => typedError<StackFrame_Serialize[], IdeError>(__TAURI_INVOKE("debug_stack_trace", { session, threadId })),
 	/**  Starts a session owned by this window: its events (and those of child sessions) go here only. */
-	debugStart: (config: LaunchConfig) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start", { config })),
+	debugStart: (config: LaunchConfig_Deserialize) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start", { config })),
 	debugStep: (session: DebugSessionId, threadId: number, kind: StepKind) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step", { session, threadId, kind })),
 	debugStepInTarget: (session: DebugSessionId, threadId: number, targetId: number) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step_in_target", { session, threadId, targetId })),
 	/**  Smart Step Into: the calls on the current line of `frame_id`. */
@@ -1055,6 +1056,7 @@ export const commands = {
 	deploySync: (steps: SyncStep[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_sync", { steps, server, request })),
 	deployTestConnection: (connection: FsConnection, path: string, password: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("deploy_test_connection", { connection, path, password })),
 	deployUpload: (paths: IpcPath[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_upload", { paths, server, request })),
+	deployUploadRevisions: (files: RevisionFile[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_upload_revisions", { files, server, request })),
 	/**
 	 *  Show Diff in External Tool: starts the tool set in the global settings (never a
 	 *  project's, which a cloned repository could carry) on the two sides, on this machine
@@ -1306,6 +1308,11 @@ export const commands = {
 	 *  View Undo.
 	 */
 	fsDeleteWithUndo: (path: string, permanently: boolean | null) => typedError<DeletionUndo, IdeError>(__TAURI_INVOKE("fs_delete_with_undo", { path, permanently })),
+	/**
+	 *  What changed in each file on disk since it had `text`, as an open document gets it when it is
+	 *  reloaded.
+	 */
+	fsDiffTexts: (files: KnownText[]) => typedError<TextDiff[], IdeError>(__TAURI_INVOKE("fs_diff_texts", { files })),
 	fsEntryKind: (path: string) => typedError<EntryKind, IdeError>(__TAURI_INVOKE("fs_entry_kind", { path })),
 	/**
 	 *  The folder of the Java package `name` in the first of `roots` (folders or `<archive>!`) that has
@@ -1366,6 +1373,11 @@ export const commands = {
 	 */
 	fsRefresh: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("fs_refresh", { paths })),
 	fsRename: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_rename", { from, to })),
+	/**
+	 *  Writes a file whose replacement the user already confirmed (a save dialog). An existing one is
+	 *  replaced in one step, so it is still there when the write fails.
+	 */
+	fsReplaceFileBytes: (path: string, data: IpcBytes) => typedError<null, IdeError>(__TAURI_INVOKE("fs_replace_file_bytes", { path, data })),
 	/**  The existing file or directory a path written in `from` names (`href`, `url()`, a string literal). */
 	fsResolveReference: (from: IpcPath, value: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_resolve_reference", { from, value })),
 	/**  Whether both paths reach the same file, however they are spelled; fails when either is missing. */
@@ -1382,6 +1394,8 @@ export const commands = {
 	 *  wait for a login.
 	 */
 	fsSetWritable: (path: string, writable: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("fs_set_writable", { path, writable })),
+	/**  Changes when a file does: its modification time and size. `None` for one that is missing. */
+	fsStamps: (paths: string[]) => typedError<(string | null)[], IdeError>(__TAURI_INVOKE("fs_stamps", { paths })),
 	/**
 	 *  Runs Compare Directories' synchronisation operations in order. A failed operation is
 	 *  reported and the rest still run; cancellation stops before the next one.
@@ -1994,7 +2008,8 @@ export const commands = {
 	label: string,
 } | null, IdeError>(__TAURI_INVOKE("maven_goto_declaration", { pom, pos })),
 	/**
-	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows —
+	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows — the one the
+	 *  project's Maven options name (`.mvn/maven.config`, `.mvn/jvm.config`, `MAVEN_OPTS`), else
 	 *  the `<localRepository>` of the user settings file (the configured one, else the one `-s` in
 	 *  `.mvn/maven.config` names, else `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
 	 *  `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
@@ -2319,6 +2334,8 @@ export const commands = {
 	pluginDevices: (pluginId: string, providerId: string) => typedError<Device[], IdeError>(__TAURI_INVOKE("plugin_devices", { pluginId, providerId })),
 	/**  Sends one action to the owner of a review and returns its replacement snapshot. */
 	pluginDiffReviewAction: (session: string, action: DiffReviewAction) => typedError<DiffReview, IdeError>(__TAURI_INVOKE("plugin_diff_review_action", { session, action })),
+	/**  Dismiss only the publication the user saw, across all windows. */
+	pluginDismissEditorNotice: (pluginId: string, token: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_dismiss_editor_notice", { pluginId, token })),
 	/**
 	 *  Downloads the marketplace's newer version of the installed plugin `id` without installing it:
 	 *  it is installed the next time the IDE starts. `None` when no update of `id` is offered.
@@ -2353,6 +2370,8 @@ export const commands = {
 	 *  the capabilities the user accepted on the install page.
 	 */
 	pluginInstallDir: (path: string, consent: Consent) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_install_dir", { path, consent })),
+	/**  Installs `packages` in order, or none of them: a plugin after the plugins it depends on. */
+	pluginInstallSet: (packages: ConsentedPackage[]) => typedError<PluginInfo[], IdeError>(__TAURI_INVOKE("plugin_install_set", { packages })),
 	/**  Theme plugins installed in the JetBrains IDEs of this user, the ones in use first. */
 	pluginInstalledIntellijThemes: () => typedError<InstalledIntellijTheme[], IdeError>(__TAURI_INVOKE("plugin_installed_intellij_themes")),
 	pluginLanguageVisuals: (doc: DocId) => typedError<PluginLanguageVisuals, IdeError>(__TAURI_INVOKE("plugin_language_visuals", { doc })),
@@ -2377,8 +2396,10 @@ export const commands = {
 	pluginLogTabSpawn: (pluginId: string, key: string, on: string[], cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_log_tab_spawn", { pluginId, key, on, cols, rows, onOutput })),
 	/**  The marketplace's plugins: read again when `refresh` or when none was read yet, else the last index read. */
 	pluginMarket: (refresh: boolean) => typedError<MarketPlugin_Serialize[], IdeError>(__TAURI_INVOKE("plugin_market", { refresh })),
-	/**  Downloads and checks a marketplace plugin; returns the folder for the install page. */
-	pluginMarketDownload: (id: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id })),
+	/**  Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page. */
+	pluginMarketDownload: (id: string, version: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id, version })),
+	/**  What installing a marketplace plugin brings along, with the optional dependencies in `optional`. */
+	pluginMarketInstallSet: (id: string, optional: string[]) => typedError<InstallSet, IdeError>(__TAURI_INVOKE("plugin_market_install_set", { id, optional })),
 	/**  The screenshots of a marketplace plugin, downloaded and checked. */
 	pluginMarketScreenshots: (id: string) => typedError<PluginScreenshot[], IdeError>(__TAURI_INVOKE("plugin_market_screenshots", { id })),
 	pluginMarketUrl: () => __TAURI_INVOKE<string | null>("plugin_market_url"),
@@ -2422,12 +2443,14 @@ export const commands = {
 	pluginPrepareDebugRun: (config: RunConfig_Deserialize) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("plugin_prepare_debug_run", { config })),
 	/**  Validates the package in `path` for the install page (nothing is copied). */
 	pluginPreviewInstall: (path: string) => typedError<InstallPreview, IdeError>(__TAURI_INVOKE("plugin_preview_install", { path })),
-	/**  The currently approved executable in the selected scope, after revalidating its pin. */
-	pluginProgram: (pluginId: string, program: string, scope: SettingsScope) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("plugin_program", { pluginId, program, scope })),
+	/**  Inspect an executable for Settings without authorizing its use. */
+	pluginProgram: (pluginId: string, program: string, scope: SettingsScope) => typedError<{ kind: "ready"; path: IpcPath } | { kind: "unavailable"; path: IpcPath } | { kind: "changed"; path: IpcPath; revision: string } | null, IdeError>(__TAURI_INVOKE("plugin_program", { pluginId, program, scope })),
 	/**  Rearranges native children for one plugin-owned Project pane. */
 	pluginProjectViewModify: (pluginId: string, viewId: string, parent: ProjectViewNativeNode, children: ProjectViewNativeNode[], settings: string, request: number | null) => typedError<ProjectViewProjectionNode[] | null, IdeError>(__TAURI_INVOKE("plugin_project_view_modify", { pluginId, viewId, parent, children, settings, request })),
 	/**  Reads an IntelliJ theme plugin (`.jar`, Marketplace `.zip`, plugin folder) or `.theme.json` to import. */
 	pluginReadIntellijTheme: (path: string) => typedError<IntellijThemeSource, IdeError>(__TAURI_INVOKE("plugin_read_intellij_theme", { path })),
+	/**  Accept only the same replacement shown by plugin_program on the execution host. */
+	pluginReapproveProgram: (pluginId: string, program: string, scope: SettingsScope, revision: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_reapprove_program", { pluginId, program, scope, revision })),
 	/**  Releases an unpacked plugin preview once its install flow is finished. */
 	pluginReleasePackagePreview: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_release_package_preview", { path })),
 	/**  Re-reads a plugin from disk (after rebuilding a dev plugin). */
@@ -2856,6 +2879,11 @@ export const commands = {
 	remoteInvoke: (cmd: string, args: string, onChannel: Channel<ChannelFrame>) => typedError<string, IdeError>(__TAURI_INVOKE("remote_invoke", { cmd, args, onChannel })),
 	remoteList: (connection: FsConnection, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("remote_list", { connection, path })),
 	remoteMkdir: (connection: FsConnection, path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_mkdir", { connection, path })),
+	/**
+	 *  Like [`remote_invoke`], for the New Project window with a location in WSL distribution
+	 *  `distro`: runs one of [`NEW_PROJECT_COMMANDS`] there, connecting first when needed.
+	 */
+	remoteNewProjectInvoke: (distro: string, cmd: string, args: string, onChannel: Channel<ChannelFrame>) => typedError<string, IdeError>(__TAURI_INVOKE("remote_new_project_invoke", { distro, cmd, args, onChannel })),
 	remoteOf: (path: IpcPath) => __TAURI_INVOKE<[FsConnection, string] | null>("remote_of", { path }),
 	remoteOpen: (connection: FsConnection, path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("remote_open", { connection, path })),
 	remoteReadBytes: (connection: FsConnection, path: string, maxBytes: number) => typedError<string, IdeError>(__TAURI_INVOKE("remote_read_bytes", { connection, path, maxBytes })),
@@ -3383,7 +3411,7 @@ export const commands = {
 	/**  Remembers the password / passphrase of configuration `id` (`None` forgets it). */
 	sshSetSecret: (id: string, secret: string | null, save: boolean) => __TAURI_INVOKE<void>("ssh_set_secret", { id, secret, save }),
 	/**  Test Connection: connects with `config` as edited (not necessarily saved). */
-	sshTest: (config: SshConfiguration, secret: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("ssh_test", { config, secret })),
+	sshTest: (config: SshConfiguration, secret: string | null, proxyPassword: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("ssh_test", { config, secret, proxyPassword })),
 	/**  Trusts the host key that failed the last connection of configuration `id`. */
 	sshTrustHost: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("ssh_trust_host", { id })),
 	/**  Languages Search Structurally supports (those with a bundled grammar). */
@@ -3613,6 +3641,8 @@ export const commands = {
 	toolchainCheck: (toolchain: Toolchain) => typedError<{ [key in string]: ToolCheck }, IdeError>(__TAURI_INVOKE("toolchain_check", { toolchain })),
 	/**  Settings › Toolchains: toolchains for the MinGW / MSYS2 and Visual Studio installs found (Windows). */
 	toolchainsDetect: () => typedError<Toolchain[], IdeError>(__TAURI_INVOKE("toolchains_detect")),
+	/**  Static language and tool list for the Language Servers page, without executable probing. */
+	toolsCatalog: () => typedError<ToolCatalogEntry[], IdeError>(__TAURI_INVOKE("tools_catalog")),
 	/**
 	 *  Downloads the newer version of the tool `name`, without installing it: it is installed the
 	 *  next time the IDE starts ([`tools_install_downloaded_updates`]), or by the next install.
@@ -3636,8 +3666,11 @@ export const commands = {
 	 *  through `on_event` and left out. Cancel with `cancel_request(request)`.
 	 */
 	toolsInstallDownloadedUpdates: (request: RequestId, onEvent: Channel<InstallEvent>) => typedError<ToolUpdate[], IdeError>(__TAURI_INVOKE("tools_install_downloaded_updates", { request, onEvent })),
-	/**  Status of every known language server / debug adapter and the languages using it. */
-	toolsList: () => typedError<ToolInfo[], IdeError>(__TAURI_INVOKE("tools_list")),
+	/**
+	 *  Status of every known language server / debug adapter and the languages using it; of `names`
+	 *  only when given, which doesn't wait for the other tools' version checks.
+	 */
+	toolsList: (names: string[] | null) => typedError<ToolInfo[], IdeError>(__TAURI_INVOKE("tools_list", { names })),
 	/**  Removes a tool the IDE installed. */
 	toolsUninstall: (name: string) => typedError<ToolInfo, IdeError>(__TAURI_INVOKE("tools_uninstall", { name })),
 	/**
@@ -3729,7 +3762,7 @@ export const commands = {
 } | null, shelfBatch: string | null) => typedError<CheckoutOutcome, IdeError>(__TAURI_INVOKE("vcs_checkout", { repo, branch, create, options, shelfBatch })),
 	vcsCheckoutAffectedFiles: (repositories: IpcPath[], branch: string) => typedError<([IpcPath, string[]])[], IdeError>(__TAURI_INVOKE("vcs_checkout_affected_files", { repositories, branch })),
 	/**  Clones a repository (Get from VCS). Works without an open project. */
-	vcsClone: (request: RequestId, url: string, dest: string, depth: number | null, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_clone", { request, url, dest, depth, onOutput })),
+	vcsClone: (request: RequestId, url: string, dest: string, depth: number | null, githubLogin: string | null, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_clone", { request, url, dest, depth, githubLogin, onOutput })),
 	/**  Moves a running clone/checkout task to the background so closing its dialog does not cancel it. */
 	vcsCloneBackground: (request: RequestId) => __TAURI_INVOKE<void>("vcs_clone_background", { request }),
 	/**  Commit hooks may run for a long time. Cancel with `cancel_request(request)`. */
@@ -6988,7 +7021,7 @@ export type AgentTask_Deserialize = {
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
-	/**  Only a subagent is waiting for input; the task's own turn has ended. */
+	/**  The task's own turn has ended; only its subagents work or wait for input. */
 	turnEnded?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
@@ -7074,7 +7107,7 @@ export type AgentTask_Serialize = {
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
-	/**  Only a subagent is waiting for input; the task's own turn has ended. */
+	/**  The task's own turn has ended; only its subagents work or wait for input. */
 	turnEnded?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
@@ -9681,6 +9714,12 @@ export type Consent = {
 	signerChange?: boolean,
 };
 
+/**  An unpacked package and the user's answer for it. */
+export type ConsentedPackage = {
+	path: IpcPath,
+	consent: Consent,
+};
+
 /**  A clickable link rule for Run and Debug console output (API 1.21, `ui.set-console-links`). */
 export type ConsoleLinkRule = {
 	pattern: string,
@@ -10307,7 +10346,7 @@ export type DbDriver = "sqlite" | "postgres" |
 /**  Microsoft SQL Server. */
 "sqlServer" | "clickhouse" | 
 /**  Oracle Database (pure-Rust thin driver, no client library). */
-"oracle" | "snowflake" | "jdbc";
+"oracle" | "snowflake" | "mongodb" | "jdbc";
 
 /**  How to open an existing DuckLake catalog read-only through DuckDB. */
 export type DbDuckLake = DbDuckLake_Serialize | DbDuckLake_Deserialize;
@@ -10679,6 +10718,13 @@ export type DbSessionContext = {
 	roles: string[],
 };
 
+/**  A data source left out because this version has no driver for it: a newer one wrote it. */
+export type DbSkippedSource = {
+	id: string,
+	name: string,
+	driver: string,
+};
+
 /**
  *  Snowflake connection settings beyond the shared ones: the account identifier is
  *  [`DataSource::host`], the schema [`DbOptions::default_schema`].
@@ -10830,6 +10876,11 @@ export type DbTableInfo = {
 	kind: DbTableKind,
 	/**  The table's or view's comment; `None` when it has none, or the engine keeps no comments. */
 	comment?: string | null,
+	/**
+	 *  For a PostgreSQL declarative partition, its parent partitioned table as `schema.name`.
+	 *  `None` for plain tables and views; the parent may live in another schema.
+	 */
+	parent?: string | null,
 };
 
 export type DbTableKind = "table" | "view" | "materializedView";
@@ -11172,6 +11223,7 @@ export type DecorationSet_Deserialize = {
 	tree: boolean,
 	items: Decoration_Deserialize[],
 	file: FileDecoration | null,
+	notice?: PublishedNotice | null,
 };
 
 /**  A plugin-owned editor or project-tree decoration set for one file. */
@@ -11182,6 +11234,7 @@ export type DecorationSet_Serialize = {
 	tree: boolean,
 	items: Decoration_Serialize[],
 	file: FileDecoration | null,
+	notice?: PublishedNotice | null,
 };
 
 /**  An editor decoration. */
@@ -12391,6 +12444,14 @@ export type EditorLaunch_Serialize = {
 	request?: string | null,
 };
 
+/**  A plugin banner above a file's text editors (API 1.27). */
+export type EditorNotice = {
+	level: string,
+	text: string,
+	icon: string | null,
+	actions: CardAction[],
+};
+
 export type EditorSettings = EditorSettings_Serialize | EditorSettings_Deserialize;
 
 export type EditorSettings_Deserialize = {
@@ -12398,7 +12459,13 @@ export type EditorSettings_Deserialize = {
 	fontSize?: number | null,
 	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
 	maxCodeInsightFileSizeMb?: number,
+	/**  In pixels. */
 	lineHeight?: number | null,
+	/**
+	 *  Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+	 *  `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+	 */
+	lineSpacing?: number | null,
 	tabSize?: number,
 	insertSpaces?: boolean,
 	softWrap?: boolean,
@@ -12467,7 +12534,13 @@ export type EditorSettings_Serialize = {
 	fontSize: number | null,
 	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
 	maxCodeInsightFileSizeMb: number,
+	/**  In pixels. */
 	lineHeight: number | null,
+	/**
+	 *  Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+	 *  `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+	 */
+	lineSpacing: number | null,
 	tabSize: number,
 	insertSpaces: boolean,
 	softWrap: boolean,
@@ -15083,6 +15156,34 @@ export type IndentConfig_Serialize = {
 
 export type IndentStyle = "space" | "tab";
 
+/**
+ *  A plugin a listed version depends on. Unlike the manifest's declaration it
+ *  accepts unknown fields: a later index may say more about it.
+ */
+export type IndexDependency = IndexDependency_Serialize | IndexDependency_Deserialize;
+
+/**
+ *  A plugin a listed version depends on. Unlike the manifest's declaration it
+ *  accepts unknown fields: a later index may say more about it.
+ */
+export type IndexDependency_Deserialize = {
+	id: string,
+	/**  Semver requirement on its version; none accepts any. */
+	version?: string | null,
+	optional?: boolean,
+};
+
+/**
+ *  A plugin a listed version depends on. Unlike the manifest's declaration it
+ *  accepts unknown fields: a later index may say more about it.
+ */
+export type IndexDependency_Serialize = {
+	id: string,
+	/**  Semver requirement on its version; none accepts any. */
+	version?: string | null,
+	optional?: boolean,
+};
+
 /**  A published plugin version. */
 export type IndexEntry = IndexEntry_Serialize | IndexEntry_Deserialize;
 
@@ -15138,6 +15239,8 @@ export type IndexEntry_Deserialize = {
 	 *  in any folder (`*.pio`).
 	 */
 	suggest?: string[],
+	/**  The manifest's `[[depends]]`. Empty in an index written before it was listed. */
+	depends?: IndexDependency_Deserialize[],
 };
 
 /**  A published plugin version. */
@@ -15192,6 +15295,8 @@ export type IndexEntry_Serialize = {
 	 *  in any folder (`*.pio`).
 	 */
 	suggest: string[],
+	/**  The manifest's `[[depends]]`. Empty in an index written before it was listed. */
+	depends?: IndexDependency_Serialize[],
 };
 
 /**  The average of a plugin's reviews (1–5 stars) and how many there are. */
@@ -15466,6 +15571,15 @@ export type InstallEvent =
 /**  Download progress; `fraction` is 0..1 when the size is known. */
 { type: "progress"; fraction: number | null; message: string };
 
+/**  One plugin to install. */
+export type InstallItem = {
+	id: string,
+	name: string,
+	version: string,
+	/**  The installed version it replaces. */
+	replaces: string | null,
+};
+
 /**  What the install page shows before anything is copied. */
 export type InstallPreview = {
 	id: string,
@@ -15475,6 +15589,11 @@ export type InstallPreview = {
 	authors: string[],
 	hasCode: boolean,
 	capabilities: CapabilityInfo[],
+	/**
+	 *  Ids of the `capabilities` the installed version was neither granted nor
+	 *  refused (all of them on a first install).
+	 */
+	gained: string[],
 	contributions: ContributionCount[],
 	warnings: string[],
 	/**  Version currently installed under the same id. */
@@ -15497,6 +15616,21 @@ export type InstallPreview = {
 	needsConsent: boolean,
 };
 
+/**  Why a plugin's dependencies can't be installed with it. */
+export type InstallProblem = 
+/**  Not in the marketplace. */
+{ kind: "missing"; need: PluginRequirement } | 
+/**  Neither installed nor in the marketplace in an accepted version. */
+{ kind: "version"; need: PluginRequirement; found: string; installed: boolean } | 
+/**  The accepted versions need a newer plugin API than this IDE's. */
+{ kind: "engine"; need: PluginRequirement; version: string } | 
+/**  Two plugins accept no common version of a third. */
+{ kind: "conflict"; id: string; needs: PluginRequirement[] } | 
+/**  `a → b → a`. */
+{ kind: "cycle"; ring: string[] } | 
+/**  More plugins than an install brings along. */
+{ kind: "tooMany" };
+
 export type InstallRemoteSkillRequest = {
 	owner: string,
 	repo: string,
@@ -15512,6 +15646,15 @@ export type InstallRemoteSkillRequest = {
 	confirmWarnings?: boolean,
 	/**  Must be `true` to replace an existing folder of the same name in `scope`. */
 	overwrite?: boolean,
+};
+
+/**  The plugins to install, every one after those it depends on. */
+export type InstallSet = {
+	/**  Empty when there is a `problem`. */
+	plugins: InstallItem[],
+	/**  The plugin's own optional dependencies that are not installed and could be. */
+	optional: InstallItem[],
+	problem: InstallProblem | null,
 };
 
 /**  The settings folder of a JetBrains IDE (or Android Studio) of this user. */
@@ -16119,6 +16262,12 @@ export type KernelSpec = {
 	displayName: string,
 };
 
+/**  A file and the text it had when last read. */
+export type KnownText = {
+	path: string,
+	text: string,
+};
+
 /**  Editor › Code Style › <Language> › Tabs and Indents (unset fields inherit). */
 export type LanguageCodeStyle = LanguageCodeStyle_Serialize | LanguageCodeStyle_Deserialize;
 
@@ -16149,6 +16298,13 @@ export type LanguageCodeStyle_Deserialize = {
 	wrapColumns?: boolean | null,
 	wrapValues?: boolean | null,
 	alignColumns?: boolean | null,
+	/**  SQL query layout. Unset fields preserve the original formatter defaults. */
+	subqueryIndentation?: string | null,
+	cteIndentation?: string | null,
+	closingParenthesis?: string | null,
+	joinIndentation?: string | null,
+	selectColumnsWrapping?: string | null,
+	blankLinesAroundUnion?: string | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
@@ -16207,6 +16363,13 @@ export type LanguageCodeStyle_Serialize = {
 	wrapColumns?: boolean | null,
 	wrapValues?: boolean | null,
 	alignColumns?: boolean | null,
+	/**  SQL query layout. Unset fields preserve the original formatter defaults. */
+	subqueryIndentation?: string | null,
+	cteIndentation?: string | null,
+	closingParenthesis?: string | null,
+	joinIndentation?: string | null,
+	selectColumnsWrapping?: string | null,
+	blankLinesAroundUnion?: string | null,
 	/**
 	 *  Java: organize imports switches to a wildcard import once this many
 	 *  classes of one package are used (jdtls `starThreshold`; IDEA's default
@@ -16448,7 +16611,9 @@ export type LargeCommitFile = {
 /**  What a freshly opened window should do once its frontend is up. */
 export type Launch = Launch_Serialize | Launch_Deserialize;
 
-export type LaunchConfig = {
+export type LaunchConfig = LaunchConfig_Serialize | LaunchConfig_Deserialize;
+
+export type LaunchConfig_Deserialize = {
 	name: string,
 	/**  DAP adapter name from `languages/*.toml` (or a built-in: codelldb, debugpy, js-debug, delve, netcoredbg). */
 	adapter: string,
@@ -16458,6 +16623,31 @@ export type LaunchConfig = {
 	args: string[],
 	cwd: IpcPath | null,
 	env: { [key in string]: string },
+	/**  Start the debug adapter (and the program it launches) as administrator. */
+	elevated?: boolean,
+	/**
+	 *  Adapter specific extra arguments as JSON text, merged into the launch request.
+	 *  A `"cargo": {"args": [...], "filter": {"name", "kind"}}` entry builds with cargo
+	 *  and launches the produced executable; `"debugServer": <port>` connects to an
+	 *  adapter already listening on that local port (e.g. java-debug inside jdtls)
+	 *  instead of starting one, `"debugServer": "host:port"` to one on another machine
+	 *  (`dlv --headless`, `debugpy --listen`).
+	 */
+	extraJson: string | null,
+};
+
+export type LaunchConfig_Serialize = {
+	name: string,
+	/**  DAP adapter name from `languages/*.toml` (or a built-in: codelldb, debugpy, js-debug, delve, netcoredbg). */
+	adapter: string,
+	/**  `launch` or `attach`. */
+	request: string,
+	program: string | null,
+	args: string[],
+	cwd: IpcPath | null,
+	env: { [key in string]: string },
+	/**  Start the debug adapter (and the program it launches) as administrator. */
+	elevated?: boolean,
 	/**
 	 *  Adapter specific extra arguments as JSON text, merged into the launch request.
 	 *  A `"cargo": {"args": [...], "filter": {"name", "kind"}}` entry builds with cargo
@@ -18925,6 +19115,8 @@ at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asTe
 ({ type: "documentIndexesChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  The plugin's line markers may have changed in one file or throughout the project. */
 ({ type: "lineMarkersChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**  The plugin's inlay hints may have changed in one file or throughout the project (API 1.27). */
+({ type: "inlayHintsChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  A tab title provider registered or unregistered. */
 ({ type: "tabTitleProvidersChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Invalidate cached tab titles for one file or the project. */
@@ -19092,6 +19284,8 @@ at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asTe
 ({ type: "documentIndexesChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  The plugin's line markers may have changed in one file or throughout the project. */
 ({ type: "lineMarkersChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**  The plugin's inlay hints may have changed in one file or throughout the project (API 1.27). */
+({ type: "inlayHintsChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  A tab title provider registered or unregistered. */
 ({ type: "tabTitleProvidersChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Invalidate cached tab titles for one file or the project. */
@@ -19354,6 +19548,9 @@ export type PluginOutputLine = {
 	text: string,
 };
 
+/**  Settings can only approve the replacement it displayed, in the scope that owns it. */
+export type PluginProgram = { kind: "ready"; path: IpcPath } | { kind: "unavailable"; path: IpcPath } | { kind: "changed"; path: IpcPath; revision: string };
+
 /**  What a plugin's reviews add up to. */
 export type PluginRating = {
 	count: number,
@@ -19361,6 +19558,14 @@ export type PluginRating = {
 	average: number | null,
 	/**  Reviews with 1, 2, 3, 4 and 5 stars. */
 	distribution: number[],
+};
+
+/**  A requirement and the plugin that has it. */
+export type PluginRequirement = {
+	/**  Name of the plugin that requires it. */
+	by: string,
+	/**  `acme.base ^1.0`. */
+	requirement: string,
 };
 
 export type PluginReview = {
@@ -20145,7 +20350,9 @@ export type ProjectViewNativeNode = {
 
 export type ProjectViewNodeKind = "file" | "directory";
 
-export type ProjectViewProjectionNode = { kind: "existingNode"; id: string; parent: string | null } | { kind: "virtualFolder"; id: string; parent: string | null; label: string; icon: string | null };
+export type ProjectViewProjectionNode = { kind: "existingNode"; id: string; parent: string | null } | { kind: "virtualFolder"; id: string; parent: string | null; label: string; icon: string | null } | 
+/**  A folder whose children take its place. */
+{ kind: "inlineFolder"; path: string };
 
 /**  Payload for promoting an auto-memory note into `AGENTS.md`. */
 export type PromoteAgentMemoryInput = {
@@ -20198,6 +20405,13 @@ export type PruneTarget = "containers" |
 "allImages" | "volumes" | "networks" | 
 /**  Stopped containers, unused networks, dangling images and build cache. */
 "system";
+
+/**  The token identifies one publication, even when a plugin repeats identical text. */
+export type PublishedNotice = {
+	token: string,
+	source: string,
+	content: EditorNotice,
+};
 
 export type PublisherReply = {
 	body: string,
@@ -20386,6 +20600,8 @@ export type PythonFacts = {
 	classes: PythonClassFacts[],
 	/**  `# noinspection` comments, in source order. */
 	suppressions: PythonSuppression[],
+	/**  Names that shadow a binding from an outer scope, in source order. */
+	shadowings: PythonShadowing[],
 };
 
 /**  An import that binds a name: `from module import name`, or `import module` without `name`. */
@@ -20492,6 +20708,15 @@ export type PythonSettings = {
 	 *  unless the run sets it); off: matplotlib's own window.
 	 */
 	showPlotsInToolWindow?: boolean,
+};
+
+/**  A name that shadows a binding from an enclosing scope. */
+export type PythonShadowing = {
+	name: string,
+	/**  The shadowing identifier (selection range). */
+	selection: Range,
+	/**  The statement or definition the warning belongs to, for `# noinspection`. */
+	statement: Range,
 };
 
 export type PythonStubLinks = {
@@ -21302,6 +21527,13 @@ export type RevisionComparison = {
 	rightLabel: string | null,
 };
 
+/**  A file as it was in a commit. */
+export type RevisionFile = {
+	path: IpcPath,
+	/**  `None`: the commit deleted the file. */
+	revision: string | null,
+};
+
 export type RewrittenCommit = {
 	head: HeadChange,
 	commit: string,
@@ -21463,6 +21695,8 @@ export type RunExtras_Deserialize = {
 	 *  (colours, line editing, full-screen programs); the console renders it as a terminal.
 	 */
 	emulateTerminal?: boolean,
+	/**  "Run with elevated privileges": start the process as administrator (UAC on Windows). */
+	elevated?: boolean,
 	/**
 	 *  Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
 	 *  with the run's working directory and environment.
@@ -21521,6 +21755,8 @@ export type RunExtras_Serialize = {
 	 *  (colours, line editing, full-screen programs); the console renders it as a terminal.
 	 */
 	emulateTerminal?: boolean,
+	/**  "Run with elevated privileges": start the process as administrator (UAC on Windows). */
+	elevated?: boolean,
 	/**
 	 *  Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
 	 *  with the run's working directory and environment.
@@ -22419,6 +22655,11 @@ export type Settings_Deserialize = {
 	 *  keymap's own overrides. `keymap` may name one of these ids.
 	 */
 	customKeymaps?: { [key in string]: CustomKeymap },
+	/**
+	 *  Keymap › action abbreviations (global only): action id → short codes that
+	 *  find the action in Search Everywhere and Find Action.
+	 */
+	actionAbbreviations?: { [key in string]: string[] },
 	notifications?: NotificationSettings,
 	/**  System Settings › HTTP Proxy (global only). */
 	proxy?: ProxySettings,
@@ -22508,6 +22749,11 @@ export type Settings_Serialize = {
 	 *  keymap's own overrides. `keymap` may name one of these ids.
 	 */
 	customKeymaps: { [key in string]: CustomKeymap },
+	/**
+	 *  Keymap › action abbreviations (global only): action id → short codes that
+	 *  find the action in Search Everywhere and Find Action.
+	 */
+	actionAbbreviations: { [key in string]: string[] },
 	notifications: NotificationSettings,
 	/**  System Settings › HTTP Proxy (global only). */
 	proxy: ProxySettings,
@@ -22974,7 +23220,28 @@ export type SshConfiguration = {
 	saveSecret?: boolean,
 	/**  Folder a new SSH session's shell starts in; empty: the home directory. `~/` is the home directory. */
 	startDirectory?: string,
+	/**  The proxy the connection is made through. */
+	proxy?: SshProxy,
 };
+
+/**  The proxy of an SSH configuration. Its password is a saved password, never part of the settings. */
+export type SshProxy = {
+	kind?: SshProxyKind,
+	host?: string,
+	/**  `None`: 80 for HTTP, 1080 for SOCKS5. */
+	port?: number | null,
+	/**  Empty: no authentication. */
+	login?: string,
+};
+
+/**  The kind of proxy an SSH connection goes through. */
+export type SshProxyKind = 
+/**  A direct connection. */
+"none" | 
+/**  The `CONNECT` method of an HTTP proxy. */
+"http" | 
+/**  SOCKS5; the proxy resolves host names. */
+"socks";
 
 /**  Tools › SSH Configurations. */
 export type SshSettings = {
@@ -24209,6 +24476,13 @@ export type TextChange = {
 	insert: string,
 };
 
+/**  What [`fs_diff_texts`] says of a file. */
+export type TextDiff = { kind: "changes"; changes: TextChange[] } | 
+/**  Binary, or over [`ide_vfs::LARGE_FILE_THRESHOLD`]. */
+{ kind: "noText" } | 
+/**  Missing, or it can't be read now. */
+{ kind: "unread" };
+
 /**  An edit expressed in line/column coordinates (LSP `TextEdit`). */
 export type TextEdit = {
 	range: Range,
@@ -24346,6 +24620,17 @@ export type ToolCallDisplay =
 "grouped" | 
 /**  Each call on its own line. */
 "each";
+
+/**  Identity of one tool for the Language Servers page list, without installation probing. */
+export type ToolCatalogEntry = {
+	name: string,
+	displayName: string,
+	kind: ToolKind,
+	command: string,
+	languages: string[],
+	alternatives: string[],
+	companion: boolean,
+};
 
 /**
  *  One tool of a toolchain as Settings › Toolchains shows it: the executable used (chosen, from the
@@ -25198,6 +25483,8 @@ export type Variable_Serialize = {
 export type VcsConfirmationSettings = {
 	/**  `ask` | `silently` | `never`. */
 	onCreate?: string,
+	/**  Add files created outside OpenIDEA when `on_create` is `silently`. */
+	applyToExternalFiles?: boolean,
 	onDelete?: string,
 	/**  Update Project opens its options dialog first. */
 	showUpdateOptions?: boolean,

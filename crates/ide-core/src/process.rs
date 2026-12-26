@@ -1165,7 +1165,9 @@ pub fn host_var_os_in(dir: &Path, key: impl AsRef<OsStr>) -> Option<OsString> {
 fn host_var_os_for(dir: Option<&Path>, key: &OsStr) -> Option<OsString> {
     match child_env_changes(dir).into_iter().find(|(k, _)| same_key(k, key)) {
         Some((_, fixed)) => fixed,
-        None => std::env::var_os(key).or_else(|| shell_env_for(dir).find(|(k, _)| k == key).map(|(_, v)| v)),
+        // Not in the overlay or the project's environment either: both are in the changes.
+        None => std::env::var_os(key)
+            .or_else(|| login_env()?.iter().find(|(k, _)| k == key).map(|(_, value)| value.clone())),
     }
 }
 

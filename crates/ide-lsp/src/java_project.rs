@@ -9,7 +9,7 @@ use ide_core::ipc_path::to_ipc;
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
 use ide_language::LanguageServerConfig;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +26,41 @@ const REPLACE_LIBRARIES: &str = "java-analyzer/replaceLibraries";
 /// `ide_sdk::apply::configure_java_analyzer_libraries`.
 const LIBRARIES_SETTING: &str = "/openidea/libraries";
 const MODULES_SETTING: &str = "/openidea/modules";
+
+/// java-analyzer's explicit Gradle reload, advertised in `capabilities.experimental`: the
+/// server reruns Gradle for the given build roots, overwrites their disk cache and re-imports.
+const GRADLE_RELOAD: &str = "java-analyzer/gradleReload";
+
+/// The root of the Gradle build that `file` belongs to: the nearest folder with a
+/// `settings.gradle(.kts)`, else the file's own for a single project. `None` when it is not a
+/// Gradle build file. All modules of a build share one root, and Gradle runs once for it.
+fn gradle_build_root(file: &Path) -> Option<PathBuf> {
+    let name = file.file_name()?.to_str()?;
+    if !name.ends_with(".gradle") && !name.ends_with(".gradle.kts") {
+        return None;
+    }
+    let dir = file.parent()?;
+    let is_root = |dir: &&Path| ["settings.gradle", "settings.gradle.kts"].iter().any(|name| dir.join(name).is_file());
+    Some(dir.ancestors().find(is_root).unwrap_or(dir).to_path_buf())
+}
+
+/// Reruns Gradle for the reload's build roots on a server that announces [`GRADLE_RELOAD`]. The
+/// server overwrites the roots' disk cache with the fresh model and re-imports; Gradle failures
+/// keep the previous model and are reported per root in the result.
+async fn reload_gradle_projects(run: Running, roots: BTreeSet<PathBuf>) {
+    let outcomes = match run.peer.request::<_, Vec<Value>>(GRADLE_RELOAD, json!({ "roots": roots }), None).await {
+        Ok(outcomes) => outcomes,
+        Err(e) => {
+            tracing::debug!("java-analyzer: {GRADLE_RELOAD}: {e}");
+            return;
+        }
+    };
+    for outcome in outcomes {
+        if let Some(message) = outcome["message"].as_str() {
+            tracing::warn!("java-analyzer: Gradle reload of {}: {message}", outcome["root"]);
+        }
+    }
+}
 
 fn java_libraries(cfg: &LanguageServerConfig) -> Option<&Value> {
     cfg.settings.as_ref()?.pointer(LIBRARIES_SETTING)
@@ -244,24 +279,38 @@ impl LspManager {
     }
 
     /// Re-imports projects on java-analyzer even when their build files did not change, as
-    /// [`Self::java_update_project_configs`] does on jdtls. java-analyzer has no command for it;
-    /// it re-imports when a build file it watches changes, so `files` are reported as changed.
+    /// [`Self::java_update_project_configs`] does on jdtls. A server that announces
+    /// [`GRADLE_RELOAD`] reruns Gradle for the builds of `files`. For Maven, and on other
+    /// servers, `files` are reported as changed: it re-imports when a build file it watches does.
     pub fn java_analyzer_reimport(&self, files: &[PathBuf]) {
         let java = LanguageId::new("java");
-        let mut targets: HashMap<_, (Running, Vec<Value>)> = HashMap::new();
+        let mut targets: HashMap<_, (Running, Vec<Value>, BTreeSet<PathBuf>)> = HashMap::new();
         for file in files {
             for server in self.servers_for(&java, file) {
                 if is_java_analyzer(&binary(&server))
                     && let Some(run) = server.running()
                 {
-                    let (_, changes) = targets.entry(server.id).or_insert_with(|| (run, Vec::new()));
-                    changes.push(json!({ "uri": uri::path_to_uri(file), "type": 2 }));
+                    let reloads = run.caps.read().raw["experimental"][GRADLE_RELOAD] == true;
+                    let (_, changes, roots) =
+                        targets.entry(server.id).or_insert_with(|| (run, vec![], BTreeSet::new()));
+                    match gradle_build_root(file).filter(|_| reloads) {
+                        Some(root) => {
+                            roots.insert(root);
+                        }
+                        None => changes.push(json!({ "uri": uri::path_to_uri(file), "type": 2 })),
+                    }
                 }
             }
         }
-        for (run, changes) in targets.into_values() {
-            if let Err(e) = run.peer.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes })) {
+        for (run, changes, roots) in targets.into_values() {
+            if !changes.is_empty()
+                && let Err(e) = run.peer.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }))
+            {
                 tracing::debug!("java-analyzer: didChangeWatchedFiles: {e}");
+            }
+            if !roots.is_empty() {
+                // Gradle can run for tens of seconds; the reload finishes in the background.
+                tokio::spawn(reload_gradle_projects(run, roots));
             }
         }
     }
