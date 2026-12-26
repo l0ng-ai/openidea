@@ -95,15 +95,19 @@ fn selection(
 /// falls back to the unscoped build. The `step` closure builds a reactor step
 /// with the caller's goals and options.
 pub(super) fn narrowed_maven_steps(
-    cache: &Path,
+    narrowing: &mut Narrowing,
     root: &Path,
     m: &maven::MavenModel,
     step: &impl Fn(&maven::MavenProject, &[String]) -> IdeResult<BuildStep>,
     cancel: &CancellationToken,
 ) -> IdeResult<Option<Vec<BuildStep>>> {
     let mut steps = Vec::new();
+    let (mut unchanged, mut rebuilt) = (HashSet::new(), HashSet::new());
+    let paths = |inputs: &LaunchFingerprint| -> Vec<PathBuf> {
+        inputs.input_files().map(|file| normalize(&root.join(file))).collect()
+    };
     for top in m.projects.iter().filter(|p| !p.aggregated) {
-        let record = load_record(cache, &top.reactor_cache_key());
+        let record = load_record(narrowing.cache, &top.reactor_cache_key());
         let Some(record) = record.filter(|_| !super::reactor_used_open_parent(m, top)) else {
             steps.push(step(top, &[])?);
             continue;
@@ -111,12 +115,14 @@ pub(super) fn narrowed_maven_steps(
         let reactor = reactor_projects(m, top);
         let mut changed = HashSet::new();
         let mut lying: Vec<PathBuf> = Vec::new();
+        let mut inputs = Vec::new();
         for project in &reactor {
             let Some(current) = fingerprint::module_fingerprint(root, project, cancel)? else {
                 return Ok(None);
             };
             let Some(recorded) = record.modules.get(&project.dir) else {
                 changed.insert(project.dir.clone());
+                inputs.push((&project.dir, current));
                 continue;
             };
             if recorded.fingerprint != current {
@@ -126,11 +132,20 @@ pub(super) fn narrowed_maven_steps(
             if !recorded.outputs.iter().all(|out| root.join(out).is_dir()) {
                 changed.insert(project.dir.clone());
             }
+            inputs.push((&project.dir, current));
+        }
+        let affected = affected_projects(&reactor, &changed);
+        for (dir, fingerprint) in inputs {
+            let files = if affected.contains(dir) { &mut rebuilt } else { &mut unchanged };
+            files.extend(paths(&fingerprint));
+        }
+        // What a module no longer builds may still be an input of another.
+        for (_, recorded) in record.modules.iter().filter(|(dir, _)| affected.contains(*dir)) {
+            rebuilt.extend(paths(&recorded.fingerprint));
         }
         if changed.is_empty() {
             continue;
         }
-        let affected = affected_projects(&reactor, &changed);
         restamp(root, &lying);
         if affected.len() >= reactor.len() || affected.contains(&top.dir) {
             steps.push(step(top, &[])?);
@@ -143,6 +158,8 @@ pub(super) fn narrowed_maven_steps(
             }
         }
     }
+    // Modules may share a source folder.
+    narrowing.unchanged = &unchanged - &rebuilt;
     Ok(Some(steps))
 }
 
@@ -219,8 +236,12 @@ mod tests {
     }
 
     fn steps(cache: &Path, root: &Path, model: &BuildModel) -> Option<Vec<BuildStep>> {
+        narrow(&mut Narrowing { cache, unchanged: HashSet::new() }, root, model)
+    }
+
+    fn narrow(narrowing: &mut Narrowing, root: &Path, model: &BuildModel) -> Option<Vec<BuildStep>> {
         narrowed_maven_steps(
-            cache,
+            narrowing,
             root,
             model.maven.as_ref().unwrap(),
             &|p, extra| {
@@ -413,6 +434,64 @@ mod tests {
         let steps = steps(&cache, root, &model).unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].cwd, subdir(root, "solo"));
+    }
+
+    #[test]
+    fn files_of_modules_left_out_are_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = two_reactors(root);
+        let cache = root.join("cache");
+        let unchanged = || {
+            let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new() };
+            narrow(&mut narrowing, root, &model).unwrap();
+            let sources =
+                ["chain/lib/src/main/java/t/L.java", "chain/app/src/main/java/t/A.java", "solo/src/main/java/t/S.java"];
+            sources.map(|file| narrowing.unchanged.contains(&root.join(file)))
+        };
+        assert_eq!(unchanged(), [false; 3], "no build is recorded yet");
+        record_module_build(&cache, root, &model, &CancellationToken::new());
+        assert_eq!(unchanged(), [true; 3]);
+        // `app` depends on `mid`, so it is built again too.
+        write(root, "chain/mid/src/main/java/t/M.java", "package t; public class M { int x; }");
+        assert_eq!(unchanged(), [true, false, true]);
+    }
+
+    #[test]
+    fn files_a_changed_module_no_longer_builds_are_not_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let pom = |name: &str, build: &str| {
+            format!("<project><groupId>t</groupId><artifactId>{name}</artifactId><version>1</version>{build}</project>")
+        };
+        let shared = "a/src/main/resources/X.java";
+        write(root, "a/pom.xml", &pom("a", ""));
+        write(root, shared, "class X {}");
+        let folder = "<build><sourceDirectory>../a/src/main/resources</sourceDirectory></build>";
+        write(root, "b/pom.xml", &pom("b", folder));
+        let model = || BuildModel { maven: Some(maven::load(root)), ..Default::default() };
+        let cache = root.join("cache");
+        record_module_build(&cache, root, &model(), &CancellationToken::new());
+        write(root, "b/pom.xml", &pom("b", ""));
+        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new() };
+        assert_eq!(narrow(&mut narrowing, root, &model()).unwrap().len(), 1);
+        assert!(narrowing.unchanged.contains(&root.join("a/pom.xml")), "{:?}", narrowing.unchanged);
+        assert!(!narrowing.unchanged.contains(&root.join(shared)));
+    }
+
+    #[test]
+    fn unchanged_files_outside_the_module_folder_are_normalized() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let pom = "<project><groupId>t</groupId><artifactId>app</artifactId><version>1</version><build><sourceDirectory>../shared</sourceDirectory></build></project>";
+        write(root, "app/pom.xml", pom);
+        write(root, "shared/t/A.java", "package t; class A {}");
+        let model = BuildModel { maven: Some(maven::load(root)), ..Default::default() };
+        let cache = root.join("cache");
+        record_module_build(&cache, root, &model, &CancellationToken::new());
+        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new() };
+        assert!(narrow(&mut narrowing, root, &model).unwrap().is_empty());
+        assert!(narrowing.unchanged.contains(&root.join("shared/t/A.java")), "{:?}", narrowing.unchanged);
     }
 
     #[test]

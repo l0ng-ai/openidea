@@ -359,6 +359,11 @@ impl LaunchFingerprint {
         self.files.keys().any(|path| !current.files.contains_key(path))
     }
 
+    /// The input files that exist; those inside the project are relative to it.
+    pub(super) fn input_files(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().filter(|(_, stamp)| stamp.is_some()).map(|(path, _)| path.as_path())
+    }
+
     /// Folders (relative to the project) of the Maven projects whose POM is an input.
     pub(super) fn project_dirs(&self) -> impl Iterator<Item = &Path> {
         self.files

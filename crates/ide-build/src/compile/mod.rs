@@ -288,16 +288,24 @@ pub struct PlanSettings {
     pub auto_discover_maven: bool,
 }
 
+/// Narrows a Maven `Build` of the project to the modules changed since the last one.
+pub struct Narrowing<'a> {
+    /// Holds the records of the last build.
+    pub cache: &'a Path,
+    /// Set by [`plan`] when it narrows: the inputs of the modules left out. What earlier builds reported in
+    /// these files still holds, and this build won't report it again.
+    pub unchanged: HashSet<PathBuf>,
+}
+
 /// The build of `root`, or of the module containing `file` (Build Module / Recompile).
-/// `cache` enables the module-scoped Maven narrowing of `Build` project builds;
-/// `None` plans every build exactly as before.
+/// Without `narrowing`, a project build runs every module.
 pub fn plan(
     root: &Path,
     model: &BuildModel,
     kind: BuildKind,
     file: Option<&Path>,
     settings: Option<PlanSettings>,
-    cache: Option<&Path>,
+    narrowing: Option<&mut Narrowing>,
     cancel: &CancellationToken,
 ) -> IdeResult<BuildPlan> {
     let project_name = root.file_name().map_or_else(|| "project".to_owned(), |n| n.to_string_lossy().into_owned());
@@ -361,7 +369,7 @@ pub fn plan(
             combined.extend(gradle_steps(root, model, kind, None)?);
         }
         if has_maven {
-            combined.extend(maven_steps(root, model, kind, None, cache, cancel)?);
+            combined.extend(maven_steps(root, model, kind, None, narrowing, cancel)?);
         }
         if has_sbt {
             combined.extend(sbt_steps(root, model, kind, None));
@@ -369,7 +377,7 @@ pub fn plan(
         combined
     } else {
         match system {
-            BuildSystem::Maven => maven_steps(root, model, kind, module_dir.as_deref(), cache, cancel)?,
+            BuildSystem::Maven => maven_steps(root, model, kind, module_dir.as_deref(), narrowing, cancel)?,
             BuildSystem::Gradle => gradle_steps(root, model, kind, module_dir.as_deref())?,
             BuildSystem::Sbt => sbt_steps(root, model, kind, module_dir.as_deref()),
             BuildSystem::Cargo => cargo_steps(&dir, kind),
@@ -393,7 +401,7 @@ pub(super) fn maven_steps(
     model: &BuildModel,
     kind: BuildKind,
     module: Option<&Path>,
-    cache: Option<&Path>,
+    narrowing: Option<&mut Narrowing>,
     cancel: &CancellationToken,
 ) -> IdeResult<Vec<BuildStep>> {
     let fallback;
@@ -438,8 +446,8 @@ pub(super) fn maven_steps(
     };
     let Some(module) = module else {
         if kind == BuildKind::Build
-            && let Some(cache) = cache
-            && let Some(steps) = modules::narrowed_maven_steps(cache, root, m, &step, cancel)?
+            && let Some(narrowing) = narrowing
+            && let Some(steps) = modules::narrowed_maven_steps(narrowing, root, m, &step, cancel)?
         {
             return Ok(steps);
         }
@@ -2451,19 +2459,20 @@ mod tests {
             ..Default::default()
         };
         let cache = root.join("cache");
+        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new() };
         let cancel = CancellationToken::new();
-        let steps = plan(root, &model, BuildKind::Build, None, None, Some(&cache), &cancel).unwrap().steps;
+        let steps = plan(root, &model, BuildKind::Build, None, None, Some(&mut narrowing), &cancel).unwrap().steps;
         assert_eq!(steps.len(), 2);
         assert_eq!(steps[0].cwd, steps[1].cwd);
         assert!(!steps[0].args.iter().any(|arg| arg == "-f"));
         assert!(steps[1].args.windows(2).any(|args| args == ["-f", "pom-xc.xml"]));
 
         modules::record_module_build(&cache, root, &model, &cancel);
-        let steps = plan(root, &model, BuildKind::Build, None, None, Some(&cache), &cancel).unwrap().steps;
+        let steps = plan(root, &model, BuildKind::Build, None, None, Some(&mut narrowing), &cancel).unwrap().steps;
         assert!(steps.is_empty());
 
         write(root, "pom-xc.xml", "<project><artifactId>changed</artifactId></project>");
-        let steps = plan(root, &model, BuildKind::Build, None, None, Some(&cache), &cancel).unwrap().steps;
+        let steps = plan(root, &model, BuildKind::Build, None, None, Some(&mut narrowing), &cancel).unwrap().steps;
         assert_eq!(steps.len(), 1);
         assert!(steps[0].args.windows(2).any(|args| args == ["-f", "pom-xc.xml"]));
     }

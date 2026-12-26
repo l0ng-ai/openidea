@@ -40,6 +40,8 @@ import { usagesLensExtension } from "./codeLens";
 import { implementationsLens } from "./implementationLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { unnecessaryBlockStatementExtension } from "./semantic/java/unnecessaryBlockStatement";
+import { multipleVariablesInDeclarationExtension } from "./semantic/java/multipleVariablesInDeclaration";
+import { defaultNotLastCaseInSwitchExtension } from "./semantic/java/defaultNotLastCaseInSwitch";
 import { unnecessaryLabelOnBreakStatementExtension } from "./semantic/java/unnecessaryLabelOnBreakStatement";
 import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctionBraces";
 import { forLoopReplaceableByWhileExtension } from "./semantic/java/forLoopReplaceableByWhile";
@@ -48,6 +50,8 @@ import { shorthandPropertyExtension } from "./semantic/javascript/shorthandPrope
 import { stringConcatenationExtension } from "./semantic/javascript/stringConcatenation";
 import { traditionalArrayLiteralExtension } from "./semantic/php/traditionalArrayLiteral";
 import { phpUnnecessaryDoubleQuotesExtension } from "./semantic/php/unnecessaryDoubleQuotes";
+import { phpIssetNestedAccessExtension } from "./semantic/php/issetNestedAccess";
+import { arrayPushSingleElementExtension } from "./semantic/php/arrayPushSingleElement";
 import { phpUnnecessaryStopStatementExtension } from "./semantic/php/unnecessaryStopStatement";
 import { autoImportExtension } from "./autoImport";
 import { importPopupExtension } from "./importPopup";
@@ -131,11 +135,22 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
         ]
       : []),
     ...(ctx.language === "java"
-      ? [unnecessaryLabelOnBreakStatementExtension(), unnecessaryBlockStatementExtension()]
+      ? [
+          unnecessaryLabelOnBreakStatementExtension(),
+          unnecessaryBlockStatementExtension(),
+          multipleVariablesInDeclarationExtension(),
+          defaultNotLastCaseInSwitchExtension(),
+        ]
       : []),
-    ...(ctx.language === "php" ? [phpUnnecessaryStopStatementExtension()] : []),
-    ...(ctx.language === "php" ? [traditionalArrayLiteralExtension()] : []),
-    ...(ctx.language === "php" ? [phpUnnecessaryDoubleQuotesExtension()] : []),
+    ...(ctx.language === "php"
+      ? [
+          phpUnnecessaryStopStatementExtension(),
+          traditionalArrayLiteralExtension(),
+          phpUnnecessaryDoubleQuotesExtension(),
+          phpIssetNestedAccessExtension(),
+          arrayPushSingleElementExtension(),
+        ]
+      : []),
     autoImportExtension(),
     ...(ctx.language === "python" ? [importPopupExtension()] : []),
     ...(ctx.language === "java" ? [forLoopReplaceableByWhileExtension()] : []),

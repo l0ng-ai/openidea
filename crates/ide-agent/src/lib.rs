@@ -9358,7 +9358,7 @@ impl Task {
             let send_now = self.send_now.swap(false, Ordering::AcqRel);
             // A Stop before the turn began is known only from its cancel.
             let mut stopped = explicit_stop || cancelled && !send_now;
-            let (changed, next, archived, turn_at_end, ctx_epoch_at_end) = {
+            let (changed, next, archived, turn_at_end, ctx_epoch_at_end, had_background) = {
                 let mut s = self.state.lock();
                 while s.has_child_sessions() && (stopped || self.explicit_stop.swap(false, Ordering::AcqRel)) {
                     drop(s);
@@ -9400,11 +9400,13 @@ impl Task {
                     };
                 let next = (go_on && !s.task.queue.is_empty()).then(|| s.task.queue.remove(0));
                 let (turn_at_end, ctx_epoch_at_end) = (self.turns.load(Ordering::Acquire), s.context_usage_epoch);
+                // Read before the task is free: they can end while the turn is being saved.
+                let had_background = !s.background_tasks.is_empty();
                 if next.is_none() {
                     s.busy = false;
                     s.active_scheduled_turn = None;
                 }
-                (changed, next, archived, turn_at_end, ctx_epoch_at_end)
+                (changed, next, archived, turn_at_end, ctx_epoch_at_end, had_background)
             };
             self.mark_dirty(changed);
             if archived {
@@ -9444,7 +9446,8 @@ impl Task {
                         return;
                     }
                     self.mark_context_usage_stale();
-                    if self.has_pending_recycle() {
+                    // With background work the recycle waits for the next turn: a report may still come.
+                    if !had_background && self.has_pending_recycle() {
                         let candidate = self
                             .live
                             .lock()
