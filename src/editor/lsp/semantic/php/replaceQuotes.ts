@@ -16,6 +16,14 @@ interface Char {
   to: number;
 }
 
+/** The optional `b`/`B` prefix, quote and body of a quoted PHP string literal, or null for another token. */
+export function quotedString(text: string): { prefix: number; quote: "'" | '"'; body: string } | null {
+  const prefix = /^[bB]?/.exec(text)![0].length;
+  const quote = text[prefix];
+  if ((quote !== "'" && quote !== '"') || text.length < prefix + 2 || !text.endsWith(quote)) return null;
+  return { prefix, quote: quote === "'" ? "'" : '"', body: text.slice(prefix + 1, -1) };
+}
+
 /** The value of a single-quoted body: only `\\` and `\'` are escapes. */
 function singleQuotedChars(body: string): Char[] | null {
   const out: Char[] = [];
@@ -31,7 +39,7 @@ function singleQuotedChars(body: string): Char[] | null {
 }
 
 /** The value of a double-quoted body, or null when it interpolates or needs a double-quoted escape. */
-function doubleQuotedChars(body: string): Char[] | null {
+export function doubleQuotedChars(body: string): Char[] | null {
   const out: Char[] = [];
   for (let i = 0; i < body.length; i++) {
     const c = body[i]!;
@@ -87,11 +95,10 @@ export function replaceQuotesChanges(state: EditorState, pos: number): ChangeSpe
     while (node.name !== "String" && node.parent) node = node.parent;
     if (node.name !== "String") continue;
     const text = state.sliceDoc(node.from, node.to);
-    const open = /^[bB]?/.exec(text)![0].length;
-    const quote = text[open];
-    if ((quote !== "'" && quote !== '"') || text.length < open + 2 || !text.endsWith(quote)) continue;
-    const bodyFrom = node.from + open + 1;
-    const body = text.slice(open + 1, -1);
+    const literal = quotedString(text);
+    if (!literal) continue;
+    const { prefix, quote, body } = literal;
+    const bodyFrom = node.from + prefix + 1;
     const chars = quote === "'" ? singleQuotedChars(body) : doubleQuotedChars(body);
     if (!chars) continue;
     const target = quote === "'" ? '"' : "'";

@@ -17,7 +17,7 @@ vi.mock("@/platform/ipc", async (orig) => {
   };
 });
 const { activate, versionCompletions } = await import("./index");
-const { editorContributions, contributedIntentions } = await import("@/editor/api");
+const { editorContributions, contributedIntentions, _emitEditorEvent } = await import("@/editor/api");
 const { diagnosticsFor } = await import("@/editor/lsp/diagnostics");
 const { lspDoc } = await import("@/editor/lsp/lsp");
 const { quickFixesAt, applyCodeAction, showIntentions } = await import("@/editor/lsp/intentions");
@@ -318,6 +318,27 @@ describe("Gradle catalog settings discovery", () => {
     dependencyVersions.mockResolvedValue({ status: "ok", data: [catalogItem] });
     const result = await complete(new CompletionContext(view.state, from + 3, true, view));
     expect(result).toMatchObject({ from, options: [{ label: "3.5.0" }, { label: "3.4.0" }] });
+  });
+
+  it("drops updates looked up before the settings stop importing the file", async () => {
+    files["/p/shop/settings.gradle"] = 'versionCatalogs { create("tools") { from(files("logic/deps.toml")) } }';
+    files["/p/shop/logic/settings.gradle"] = "";
+    const path = "/p/shop/logic/deps.toml";
+    dependencyVersions.mockResolvedValue({ status: "ok", data: [catalogItem] });
+    editor(path, false, source);
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    expect(diagnosticsFor(path)).toHaveLength(1);
+
+    let answer = (_: unknown) => {};
+    dependencyVersions.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    _emitEditorEvent({ type: "docChanged", path: "/p/shop/settings.gradle" } as never);
+    await settle();
+    dependencyVersions.mockResolvedValue({ status: "ok", data: [] });
+    _emitEditorEvent({ type: "docChanged", path: "/p/shop/settings.gradle" } as never);
+    answer({ status: "ok", data: [catalogItem] });
+    await settle();
+    expect(diagnosticsFor(path)).toEqual([]);
   });
 
   it("enables a catalog outside the project root declared by root settings", async () => {

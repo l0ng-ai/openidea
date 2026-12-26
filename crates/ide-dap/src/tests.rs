@@ -309,6 +309,7 @@ impl AdapterLauncher for FakeLauncher {
                 port: None,
                 stderr: Arc::default(),
                 program_output: None,
+                elevated: None,
             })
         })
     }
@@ -959,6 +960,7 @@ fn config() -> LaunchConfig {
         cwd: Some("/p".into()),
         env: BTreeMap::from([("A".into(), "1".into())]),
         extra_json: Some(r#"{"justMyCode": false, "args": ["--override"]}"#.into()),
+        elevated: false,
     }
 }
 
@@ -2203,6 +2205,7 @@ async fn js_debug_launch_gets_port_and_workspace_folder() {
             })
             .to_string(),
         ),
+        elevated: false,
     };
     h.start(config).await.unwrap();
     let launch = h.request("launch")["arguments"].clone();
@@ -2229,6 +2232,7 @@ async fn codelldb_console_evaluates_expressions() {
             cwd: Some("/p".into()),
             env: BTreeMap::new(),
             extra_json: Some(extra.to_string()),
+            elevated: false,
         };
         h.start(config).await.unwrap();
         h.request("launch")["arguments"].clone()
@@ -2283,6 +2287,7 @@ async fn connects_to_running_debug_server_over_tcp() {
         cwd: Some(std::env::temp_dir().into()),
         env: BTreeMap::new(),
         extra_json: Some(json!({"debugServer": port, "mainClass": "demo.App"}).to_string()),
+        elevated: false,
     };
     let id = manager.start(config, owner).await.unwrap();
     let launch = log.lock().iter().find(|m| m["command"] == "launch").cloned().unwrap();
@@ -2321,6 +2326,7 @@ async fn delve_adapter_inherits_the_selected_go_environment() {
         cwd: None,
         env: BTreeMap::from([("PATH".into(), "/chosen/go/bin".into()), ("GOROOT".into(), "/chosen/go".into())]),
         extra_json: Some(json!({"mode":"debug"}).to_string()),
+        elevated: false,
     };
     let id = manager.start(config, owner).await.unwrap();
     assert!(env.lock().contains(&("PATH".into(), "/chosen/go/bin".into())));
@@ -2354,6 +2360,7 @@ async fn connects_to_remote_debug_server_by_host() {
             json!({"debugServer": format!("localhost:{port}"), "mode": "remote", "substitutePath": [{"from": "/src", "to": "/app"}]})
                 .to_string(),
         ),
+        elevated: false,
     };
     let id = manager.start(config, owner).await.unwrap();
     let attach = log.lock().iter().find(|m| m["command"] == "attach").cloned().unwrap();
@@ -2993,6 +3000,7 @@ fn godot_launch(project: &std::path::Path) -> LaunchConfig {
         cwd: Some(project.to_path_buf().into()),
         env: BTreeMap::new(),
         extra_json: Some(json!({"project": project, "scene": "main"}).to_string()),
+        elevated: false,
     }
 }
 
@@ -4686,6 +4694,7 @@ async fn rdbg_drains_test_output_after_dap_closes_before_killing_the_process() {
                     port: None,
                     stderr: Arc::default(),
                     program_output: Some(rx),
+                    elevated: None,
                 })
             })
         }

@@ -253,12 +253,15 @@ function annotation(p: Param, name: string): Annotation | undefined {
 const isMap = (type: string) =>
   /^(java\.util\.)?(Map|MultiValueMap|HttpHeaders|LinkedMultiValueMap|HashMap)\b/.test(type);
 
-/** Skip `!name` and `name!=value`. Any "!" or "=" after the first "=" belongs to the value. */
-function condition(cond: string): [] | [name: string, value?: string] {
+/** Only `!name` requires absence. Any "!" or "=" after the first "=" belongs to the value. */
+function condition(cond: string): { name?: string; value?: string; absent?: boolean } {
   const at = cond.indexOf("=");
-  if (at < 0) return cond.trimStart().startsWith("!") ? [] : [cond.trim()];
+  if (at < 0) {
+    const name = cond.trim();
+    return name.startsWith("!") ? { name: name.slice(1), absent: true } : { name };
+  }
   const name = cond.slice(0, at).trim();
-  return name.endsWith("!") ? [] : [name, cond.slice(at + 1).trim()];
+  return name.endsWith("!") ? {} : { name, value: cond.slice(at + 1).trim() };
 }
 
 function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Constants): Endpoint | null {
@@ -275,8 +278,8 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   const paths: string[] = [];
   for (const b of bases.length ? bases : [""]) for (const p of own.length ? own : [""]) paths.push(joinPaths(b, p));
 
-  const query: QueryParam[] = [];
-  const headers: { name: string; value: string }[] = [];
+  let query: QueryParam[] = [];
+  let headers: { name: string; value: string }[] = [];
   let bodyType: string | null = null;
   for (const p of method.params) {
     const rp = annotation(p, "RequestParam");
@@ -291,18 +294,26 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   }
   // Spring checks mapping conditions before it binds arguments or applies their defaults.
   for (const cond of [...c.strings(classMapping?.args.get("params")), ...c.strings(m.ann.args.get("params"))]) {
-    const [name, value] = condition(cond);
+    const { name, value, absent } = condition(cond);
     if (!name) continue;
+    if (absent) {
+      query = query.filter((q) => q.name !== name);
+      continue;
+    }
     const param = query.find((q) => q.name === name);
     if (!param) query.push({ name, value: value ?? null });
     else if (value !== undefined) param.value = value;
   }
   for (const cond of [...c.strings(classMapping?.args.get("headers")), ...c.strings(m.ann.args.get("headers"))]) {
-    const [name, value] = condition(cond);
+    const { name, value, absent } = condition(cond);
     if (!name) continue;
     const key = name.toLowerCase();
     // Spring handles media types separately and ignores their name-only conditions.
     if (value === undefined && (key === "accept" || key === "content-type")) continue;
+    if (absent) {
+      headers = headers.filter((h) => h.name.toLowerCase() !== key);
+      continue;
+    }
     const header = headers.find((h) => h.name.toLowerCase() === key);
     if (!header) headers.push({ name, value: value ?? `{{${name}}}` });
     else if (value !== undefined) header.value = value;
