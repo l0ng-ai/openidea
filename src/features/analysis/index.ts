@@ -32,6 +32,7 @@ import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspectio
 import { pythonShadowingExtension } from "./pythonShadowing";
 import { pythonRedundantParenthesesExtension } from "./pythonRedundantParentheses";
 import { pythonListCreationExtension } from "./pythonListCreation";
+import { pythonDictCreationExtension } from "./pythonDictCreation";
 import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
 import { pythonNestedDecoratorsExtension } from "./pythonNestedDecorators";
 import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
@@ -213,6 +214,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-nested-decorators",
       extensions: pythonNestedDecoratorsExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-dict-creation",
+      extensions: pythonDictCreationExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());

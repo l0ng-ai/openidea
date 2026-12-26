@@ -272,6 +272,18 @@ The check reads only the syntax tree and does not depend on basedpyright or Ruff
 
 A decorator placed above `@classmethod` or `@staticmethod` is reported as a weak warning when the two are nested: `classmethod` and `staticmethod` run first and return a descriptor rather than a plain callable, which most decorators do not expect. Only plain `classmethod` and `staticmethod` references (including `builtins.classmethod` and `builtins.staticmethod`) as the innermost decorator are checked, and only the outermost affected decorator above them is reported. Outer decorators known to handle the descriptor are not reported: `final`, `no_type_check`, `overload`, `override`, `type_check_only`, `singledispatchmethod`, `field_validator`, `model_validator`, `validator`, `cache_page` and `retry`. With the caret on the reported decorator, `⌥⏎` / `Alt+Enter` offers **Remove decorator**, which deletes the decorator's line. Decorated definitions with syntax errors in their decorators or signature are skipped. The check reads only the syntax tree and matches decorators by their last name component (`typing.overload` counts as `overload`), without resolving aliases; `# noinspection PyNestedDecorators` suppresses it.
 
+### Dictionary creation
+
+Assigning a dictionary literal and then assigning its keys one by one is reported as a weak warning when it can be written as one literal:
+
+```python
+d = {}
+d['a'] = 1
+d['b'] = 2
+```
+
+becomes `d = {'a': 1, 'b': 2}`. The first assignment must be `name = {...}` with a single-line literal of `key: value` pairs (no `**` unpacking and no trailing comma), followed by consecutive `name[key] = value` statements in the same block. Keys must be literals (`'a'`, `1`, `True`, `False` or `None`); non-literal keys, slices, nested subscripts such as `d['a']['b']`, values that refer to the dictionary itself, comments inside or between the statements, multi-line literals and other statements stop the merge. With the caret on a reported initialization, `⌥⏎` / `Alt+Enter` offers **Replace dictionary creation**. The check reads only the syntax tree, so it does not depend on basedpyright or Ruff, and `# noinspection PyDictCreation` suppresses it.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

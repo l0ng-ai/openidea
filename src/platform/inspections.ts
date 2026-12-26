@@ -401,6 +401,8 @@ export const PYTHON_INCORRECT_DOCSTRING_PRODUCER = "python-incorrect-docstring";
 export const PYTHON_INCORRECT_DOCSTRING_INSPECTION = "builtin:python-incorrect-docstring";
 export const PYTHON_NESTED_DECORATORS_PRODUCER = "python-nested-decorators";
 export const PYTHON_NESTED_DECORATORS_INSPECTION = "builtin:python-nested-decorators";
+export const PYTHON_DICT_CREATION_PRODUCER = "python-dict-creation";
+export const PYTHON_DICT_CREATION_INSPECTION = "builtin:python-dict-creation";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -982,6 +984,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a decorator placed above '@classmethod' or '@staticmethod' that receives the descriptor they return instead of a plain callable. The outer decorators known to handle the descriptor ('final', 'no_type_check', 'overload', 'override', 'type_check_only', 'singledispatchmethod', 'field_validator', 'model_validator', 'validator', 'cache_page', 'retry') are not reported, and only the outermost affected decorator is reported. Only plain 'classmethod' and 'staticmethod' references are treated as the inner decorator, matched by the decorator's last name component without resolving aliases. Alt+Enter removes the reported decorator's line.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_DICT_CREATION_INSPECTION,
+    suppressId: "PyDictCreation",
+    producer: PYTHON_DICT_CREATION_PRODUCER,
+    name: "Dictionary initialization can be replaced with a literal",
+    group: "Python",
+    description:
+      "Reports a dictionary initialized by assigning a dictionary literal such as d = {} and then assigning its keys one by one with d['a'] = 1, which can be written as one dictionary literal such as d = {'a': 1}, and offers to rewrite it. Only consecutive name[key] = value statements in the same block are merged; keys must be literals, and comments, multi-line or unpacked literals, trailing commas, non-literal keys, slices, nested subscripts, values that refer to the dictionary itself and other statements stop the sequence.",
     defaultLevel: "weakWarning",
   },
 ];
