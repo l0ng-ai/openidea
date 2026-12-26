@@ -482,6 +482,8 @@ pub enum EventKind {
     ProjectTreeExpanded,
     /// A Maven or Gradle build sync finished (`Event::Other` `"build-synced"`, JSON `{tool, ok}`; API 1.23).
     BuildSynced,
+    /// The project file index has settled (API 1.27): JSON `{project}` (`Event::IndexSettled`).
+    IndexSettled,
     /// A Java debug session redefined classes through HotSwap (`Event::Other`
     /// `"java-classes-redefined"`, JSON `{session, config, classes, error}`; API 1.23).
     JavaClassesRedefined,
@@ -524,6 +526,7 @@ impl EventKind {
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
             Self::BuildSynced => "build-synced",
+            Self::IndexSettled => "index-settled",
             Self::JavaClassesRedefined => "java-classes-redefined",
             Self::AgentLimitsChanged => "agent-limits-changed",
             Self::HttpEnvironmentChanged => "http-environment-changed",
@@ -655,6 +658,13 @@ pub struct FilesChanged {
     pub removed: Vec<String>,
 }
 
+/// Latest settled project file index (API 1.27).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct IndexSettled {
+    /// Absolute root of the project whose file index is ready.
+    pub project: String,
+}
+
 /// Options for [`crate::host::subscribe_paths_with_options`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SubscriptionOptions {
@@ -698,6 +708,8 @@ pub enum Event {
     /// Problems of specific files changed (API 1.26). Re-read `paths` with
     /// [`crate::host::problems`]`(Some(path))`, or all problems when `full` is true.
     ProblemsChangedPaths(ProblemsChangedPaths),
+    /// The project file index has settled (API 1.27).
+    IndexSettled(IndexSettled),
     /// A kind this SDK doesn't know: its name and JSON data.
     Other {
         kind: String,
@@ -959,6 +971,11 @@ impl Event {
             && let Ok(change) = serde_json::from_str(&data)
         {
             return Self::ProblemsChangedPaths(change);
+        }
+        if kind == "index-settled"
+            && let Ok(settled) = serde_json::from_str(&data)
+        {
+            return Self::IndexSettled(settled);
         }
         Self::Other { kind, data }
     }
@@ -1547,6 +1564,7 @@ mod tests {
         assert_eq!(EventKind::ActionPerformed.name(), "action-performed");
         assert_eq!(EventKind::ProblemsChangedPaths.name(), "problems-changed-paths");
         assert_eq!(EventKind::WindowFocused.name(), "window-focused");
+        assert_eq!(EventKind::IndexSettled.name(), "index-settled");
         assert_eq!(ActionSource::parse("context-menu"), ActionSource::ContextMenu);
         assert_eq!(ActionSource::parse("pen"), ActionSource::Other, "a source of a newer IDE");
         let d = Diagnostic::new(Range::default(), Severity::Hint, "m").code("c");
@@ -1575,6 +1593,13 @@ mod tests {
         );
         let malformed = Event::from_other("problems-changed-paths".into(), "{".into());
         assert!(matches!(malformed, Event::Other { ref kind, .. } if kind == "problems-changed-paths"));
+
+        assert_eq!(
+            Event::from_other("index-settled".into(), r#"{"project":"/p"}"#.into()),
+            Event::IndexSettled(IndexSettled { project: "/p".into() })
+        );
+        let malformed = Event::from_other("index-settled".into(), "{}".into());
+        assert!(matches!(malformed, Event::Other { ref kind, .. } if kind == "index-settled"));
 
         let document = Document { version: 7, text: "a😀b".into() };
         let change = DocumentChanged {

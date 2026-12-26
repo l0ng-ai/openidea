@@ -1658,6 +1658,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "project-tree-expanded".into(),
             data: serde_json::to_string(&paths).expect("paths serialize"),
         }),
+        WorkbenchEvent::IndexSettled { project, .. } => wit_events::Event::Other(wit_types::Extension {
+            kind: "index-settled".into(),
+            data: serde_json::json!({ "project": project }).to_string(),
+        }),
         WorkbenchEvent::BuildSynced { tool, ok } => wit_events::Event::Other(wit_types::Extension {
             kind: "build-synced".into(),
             data: serde_json::json!({ "tool": tool, "ok": ok }).to_string(),
@@ -4641,6 +4645,14 @@ mod tests {
             assert_eq!(extension.kind, kind);
             assert_eq!(extension.data, r#"{"row":51}"#);
         }
+    }
+
+    #[test]
+    fn index_settled_uses_the_released_other_case_and_hides_the_revision() {
+        let event = WorkbenchEvent::IndexSettled { project: "/p".into(), revision: 42 };
+        let wit_events::Event::Other(extension) = event_to_wit(event) else { panic!("other") };
+        assert_eq!(extension.kind, "index-settled");
+        assert_eq!(extension.data, r#"{"project":"/p"}"#);
     }
 
     #[test]

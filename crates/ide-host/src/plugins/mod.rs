@@ -44,6 +44,7 @@ mod icon_patterns;
 mod icon_settings;
 mod icons;
 pub mod index_ops;
+mod index_settled;
 pub(crate) mod injections;
 mod inlay_hints;
 mod install;
@@ -297,6 +298,8 @@ struct Batches {
     running_token: Option<Arc<()>>,
     /// The instance and window (with its project) that last got `window-focused`.
     focused: Option<(std::sync::Weak<Actor>, FilesQueueKey)>,
+    /// Most recent index-settled generation that has been scheduled for each root.
+    index_settled: HashMap<String, (u64, Arc<()>)>,
 }
 
 type FilesQueueKey = (Option<String>, Option<PathBuf>);
@@ -2696,6 +2699,7 @@ impl PluginHost {
         for p in plugins.values() {
             {
                 let mut batches = p.batches.lock();
+                batches.index_settled.remove(&root_ipc);
                 batches.files_pending.retain(|(client, ws_root), _| {
                     client.as_deref() != Some(window) && ws_root.as_deref() != Some(root)
                 });
@@ -2918,6 +2922,7 @@ impl PluginHost {
                             | WorkbenchEvent::ContentTabAction(_)
                             | WorkbenchEvent::DiffReviewAction(_)
                             | WorkbenchEvent::AgentLimitsChanged(_)
+                            | WorkbenchEvent::IndexSettled { .. }
                     )
                 })
                 .collect(),
@@ -2996,6 +3001,9 @@ impl PluginHost {
         source: Option<files_changed::Source>,
     ) {
         let mut events = events;
+        // File-index readiness is produced and deduplicated by the host's
+        // settled-index pump, not by generic workbench event producers.
+        events.retain(|event| !matches!(event, WorkbenchEvent::IndexSettled { .. }));
         files_changed::retain_live(&mut events, source.as_ref());
         if events.is_empty() {
             return;
@@ -3175,6 +3183,7 @@ impl PluginHost {
         self.reload_changed_links();
         self.queue_watched_changes(now);
         self.queue_due_timers(now);
+        let index_activated = self.deliver_settled_indexes(now);
         let running: BTreeSet<String> = self
             .plugins
             .read()
@@ -3248,9 +3257,9 @@ impl PluginHost {
             self.delivering.fetch_add(due.len(), Ordering::SeqCst);
             due
         };
-        let mut changed = false;
+        let mut changed = index_activated;
         for ((id, client), queue, mode) in due {
-            changed |= self.deliver(&id, client, queue, mode);
+            changed |= self.deliver(&id, client, queue, mode, None);
             self.delivering.fetch_sub(1, Ordering::SeqCst);
         }
         // Batches that crashed since.
@@ -3301,6 +3310,9 @@ impl PluginHost {
                 if let WorkbenchEvent::DiffReviewAction(action) = event {
                     return shared.review_request_live(plugin.id(), client, &action.request_id);
                 }
+                if let WorkbenchEvent::IndexSettled { project, revision } = event {
+                    return index_settled::still_current(shared, plugin, client, project, *revision, subs);
+                }
                 match event {
                     WorkbenchEvent::FileOpened(_)
                     | WorkbenchEvent::FileSaved(_)
@@ -3324,6 +3336,7 @@ impl PluginHost {
             && !kinds.contains(&EventKind::InputMethodChanged)
             && !kinds.contains(&EventKind::Scheduled)
             && !kinds.contains(&EventKind::FilesChanged)
+            && !kinds.contains(&EventKind::IndexSettled)
             && !kinds.contains(&EventKind::ProblemsChanged)
             && !kinds.contains(&EventKind::ProblemsChangedPaths)
             && !kinds.iter().any(|k| {
@@ -3348,7 +3361,14 @@ impl PluginHost {
     /// being handled (a save while the previous save is still being checked).
     /// Filesystem deltas must all run: a newer delta cannot replace an older one.
     /// Returns whether the plugin was activated.
-    fn deliver(&self, id: &str, client: Option<String>, mut queue: EventQueue, mode: Option<ModeDelivery>) -> bool {
+    fn deliver(
+        &self,
+        id: &str,
+        client: Option<String>,
+        mut queue: EventQueue,
+        mode: Option<ModeDelivery>,
+        index_claim: Option<index_settled::IndexClaim>,
+    ) -> bool {
         files_changed::retain_live(&mut queue.events, queue.files_source.as_ref());
         if queue.events.is_empty() {
             return false;
@@ -3362,6 +3382,7 @@ impl PluginHost {
                 client.clone(),
                 EventQueue { since: queue.since, last_event: queue.last_event, events: other, files_source: None },
                 mode,
+                index_claim,
             );
             return self.deliver(
                 id,
@@ -3373,9 +3394,13 @@ impl PluginHost {
                     files_source: queue.files_source,
                 },
                 None,
+                None,
             ) | changed;
         }
         let Ok(plugin) = self.get(id) else { return false };
+        if index_claim.as_ref().is_some_and(|claim| !claim.belongs_to(&plugin)) {
+            return false;
+        }
         let subs = self.shared.subscriptions.lock().clone();
         let eligible = Self::filter_delivery_events(&self.shared, &plugin, client.as_deref(), &queue.events, &subs);
         if eligible.is_empty() {
@@ -3385,8 +3410,9 @@ impl PluginHost {
             return false;
         }
         let Ok((actor, activated)) = self.ensure_active(&plugin, client.as_deref()) else { return false };
+        let index_root = index_claim.as_ref().map(|claim| claim.root().to_owned());
         let invocation = Invocation {
-            workspace_root: client.as_deref().and_then(|c| self.shared.project_of(c)),
+            workspace_root: index_root.or_else(|| client.as_deref().and_then(|c| self.shared.project_of(c))),
             client: client.clone(),
             editor: client.as_deref().and_then(|c| self.shared.event_editors.read().get(c).cloned()),
             selected_paths: Vec::new(),
@@ -3463,6 +3489,10 @@ impl PluginHost {
             move |rt| {
                 let _mode = mode;
                 let _ticket = ticket;
+                let mut index_claim = index_claim;
+                if index_claim.as_ref().is_some_and(|claim| !claim.current()) {
+                    return Ok(());
+                }
                 let mut queue = {
                     let mut batches = start.lock();
                     let queue = if filesystem {
@@ -3495,6 +3525,9 @@ impl PluginHost {
                     return Ok(());
                 }
                 let events = Self::relativize_documents(&shared, invocation.client.as_deref(), events);
+                if let Some(claim) = &mut index_claim {
+                    claim.delivered();
+                }
                 rt.handle_events(events, invocation)
             },
             move |result| {
@@ -4341,6 +4374,7 @@ impl PluginHost {
         self.registry.dispose_plugin(plugin.id());
         self.clear_provider_diagnostics(plugin.id());
         self.shared.clear_plugin(plugin.id(), true);
+        plugin.batches.lock().index_settled.clear();
         self.queues.lock().retain(|(id, _), _| id != plugin.id());
     }
 

@@ -855,6 +855,11 @@ impl MockHost {
         self.state.borrow_mut().timers.remove(id).map(|_| crate::Event::Timer(id.to_owned()))
     }
 
+    /// A synthetic index-settled event to hand to the plugin handler in native tests.
+    pub fn index_settled(&self, project: impl Into<String>) -> crate::Event {
+        crate::Event::IndexSettled(crate::IndexSettled { project: project.into() })
+    }
+
     pub fn subscriptions(&self) -> BTreeSet<EventKind> {
         self.state.borrow().subscriptions.clone()
     }
@@ -5475,6 +5480,14 @@ mod tests {
         mock.set_project_root(None);
         assert!(matches!(project.notify(NotificationLevel::Info, "Update", "", &[]), Err(Error::NotFound(_))));
         assert_eq!(mock.project_notifications().len(), 1);
+    }
+
+    #[test]
+    fn index_settled_uses_events_and_typed_payload() {
+        let mock = MockHost::install().with_capabilities(&["events"]);
+        host::subscribe(EventKind::IndexSettled).unwrap();
+        assert!(mock.subscriptions().contains(&EventKind::IndexSettled));
+        assert_eq!(mock.index_settled("/p"), Event::IndexSettled(crate::IndexSettled { project: "/p".into() }));
     }
 
     #[test]

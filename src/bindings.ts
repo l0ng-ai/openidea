@@ -12691,6 +12691,8 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
 "project-tree-expanded" | 
 /**  A Maven or Gradle build sync finished (API 1.23): JSON `{tool, ok}` (`Event::Other`). */
 "build-synced" | 
+/**  The project file index settled (API 1.27): JSON `{project}` (`Event::Other`). */
+"index-settled" | 
 /**
  *  A Java debug session redefined classes through HotSwap (API 1.23):
  *  JSON `{session, config, classes, error}` (`Event::Other`).
@@ -25845,6 +25847,11 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
 { kind: "buildSynced"; value: {
 	tool: string,
 	ok: boolean,
+} } | 
+/**  A successful project file index scan settled. Revision stays host-side to reject stale deliveries. */
+{ kind: "indexSettled"; value: {
+	project: string,
+	revision: number,
 } } | 
 /**  A Java debug session redefined classes through HotSwap (API 1.23). */
 { kind: "javaClassesRedefined"; value: JavaClassesRedefined } | 

@@ -2172,6 +2172,7 @@ log/blame return empty lists and diff returns `None`.
 | `problems-changed`       | `events`       | problems changed; re-read all problems with `host::problems(None)`                                                                                         |
 | `problems-changed-paths` | `events`       | API 1.26, `Event::ProblemsChangedPaths`: JSON `{paths, full}`; up to 256 deduplicated in-project paths, or `full: true` to re-read all problems            |
 | `window-focused`         | `events`       | API 1.26, `Event::Other`: this window took the focus, opened or shows another project; once when subscribing. Sent once while the same window keeps it     |
+| `index-settled`          | `events`       | API 1.27, `Event::IndexSettled`: successful project file index startup/rescan settles, JSON `{project}`                                                    |
 | `files-changed`          | `events`       | debounced created, modified and removed paths in open projects (API 1.3)                                                                                   |
 | `file-saved`             | `events`       | after the file is written                                                                                                                                  |
 | `editor-focused`         | `events`       | the focused editor changes (path, or none)                                                                                                                 |
@@ -2219,6 +2220,22 @@ keep sending the payload-less event; a path subscriber receives a legacy-only ev
 payload arrives. Repeated notifications coalesce in the queue to one bounded paths union and
 at most one legacy event, and are exempt from the queue overflow cap. Requires `events` and
 `engines.openidea = "^1.26"`.
+
+API 1.27 adds `index-settled` (`EventKind::IndexSettled`,
+`Event::IndexSettled(IndexSettled { project })`, activation
+`on-event:index-settled`), under the existing `events` capability.
+It reports the latest successful project file index state after startup, a
+foreground rescan, or a bulk update (the index's existing threshold of at
+least 200 changed paths in a worker batch). A late subscriber catches up to
+the current settled state; rapid successful passes may coalesce. Ordinary
+file edits and failed or cancelled scans do not send it. Multiple views of
+one project do not replay the notification, but a closed and reopened
+project creates a new index. The callback runs in a window of that project
+(on its remote host where applicable); use its project handle to query
+the current files. This does not indicate navigation-batch readiness.
+The released WIT event stays unchanged: `event::other` carries kind
+`index-settled` and JSON `{project}` (absolute project root).
+Declare `engines.openidea = "^1.27"`.
 
 Kinds are names (`subscribe` takes a string), so later IDEs add kinds without
 a new API: an IDE refuses a kind it doesn't know with `invalid`, and a kind

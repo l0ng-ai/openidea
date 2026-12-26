@@ -211,6 +211,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "watched-files-changed",
     "project-tree-expanded",
     "build-synced",
+    "index-settled",
     "java-classes-redefined",
     "agent-limits-changed",
     "input-method-changed",
@@ -565,6 +566,9 @@ impl Manifest {
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "agent-limits-changed" | "diff-review-action"))
             {
                 self.needs_api(&format!("`{event}`"), 24)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if kind == "index-settled") {
+                self.needs_api(&format!("`{event}`"), 27)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "build-synced" | "java-classes-redefined"))
             {
@@ -1463,6 +1467,21 @@ mod net_ask_api_tests {
                 } else {
                     assert!(parsed.unwrap_err().contains("new in plugin API 1.26"), "{event} {engine}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn index_settled_requires_api_1_27() {
+        for engine in ["^1.26", "^1.27"] {
+            let manifest = format!(
+                "id='test'\nname='Test'\nversion='1.0.0'\nwasm='plugin.wasm'\nengines.openidea='{engine}'\nactivation=['on-event:index-settled']\n"
+            );
+            let parsed = Manifest::parse(&manifest);
+            if engine == "^1.27" {
+                parsed.unwrap();
+            } else {
+                assert!(parsed.unwrap_err().contains("new in plugin API 1.27"));
             }
         }
     }
