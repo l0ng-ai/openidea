@@ -1415,8 +1415,16 @@ pub fn configure_java_compiler_with_level(
     inspections: &InspectionSettings,
     language_level: Option<&str>,
 ) {
+    // Annotation-based null analysis: dereferencing a `@Nullable` parameter warns like
+    // IntelliJ. Annotation names absent from the project classpath are ignored by JDT, so
+    // projects without these libraries see no change.
     const DEFAULTS: &str = "org.eclipse.jdt.core.compiler.problem.forbiddenReference=warning\n\
-org.eclipse.jdt.core.compiler.problem.discouragedReference=warning\n";
+org.eclipse.jdt.core.compiler.problem.discouragedReference=warning\n\
+org.eclipse.jdt.core.compiler.annotation.nullanalysis=enabled\n\
+org.eclipse.jdt.core.compiler.annotation.nonnull=jakarta.annotation.Nonnull\n\
+org.eclipse.jdt.core.compiler.annotation.nonnull.secondary=javax.annotation.Nonnull\n\
+org.eclipse.jdt.core.compiler.annotation.nullable=jakarta.annotation.Nullable\n\
+org.eclipse.jdt.core.compiler.annotation.nullable.secondary=org.jspecify.annotations.Nullable,javax.annotation.Nullable\n";
     let serial = missing_serial_version(inspections);
     let normalized_level = language_level.and_then(java_compliance);
     let mut stem = "compiler-defaults".to_owned();
@@ -3097,7 +3105,10 @@ mod java_compiler_tests {
         let path = prefs_path(&options);
         assert!(path.starts_with(&cache));
         let prefs = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(prefs.lines().count(), 2);
+        assert_eq!(prefs.lines().count(), 7);
+        assert!(prefs.contains("org.eclipse.jdt.core.compiler.annotation.nullanalysis=enabled\n"));
+        assert!(prefs.contains("org.eclipse.jdt.core.compiler.annotation.nonnull=jakarta.annotation.Nonnull\n"));
+        assert!(prefs.contains("org.eclipse.jdt.core.compiler.annotation.nullable.secondary=org.jspecify.annotations.Nullable,javax.annotation.Nullable\n"));
         for problem in ["forbiddenReference", "discouragedReference"] {
             assert!(prefs.contains(&format!("org.eclipse.jdt.core.compiler.problem.{problem}=warning\n")));
         }
