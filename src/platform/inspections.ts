@@ -250,6 +250,10 @@ export const JAVA_SERIAL_VERSION_INSPECTION = "java:missing-serial-version";
 export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_PRODUCER = "java-unnecessary-label-on-break-statement";
 export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_INSPECTION = "builtin:java-unnecessary-label-on-break-statement";
 
+/** Producer key of the default not last case in switch inspection's diagnostics. */
+export const JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_PRODUCER = "java-default-not-last-case-in-switch";
+export const JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_INSPECTION = "builtin:java-default-not-last-case-in-switch";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -1114,6 +1118,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     name: "Invalid comparison expression in Django template",
     group: "Django",
     description: "Reports missing whitespaces before and after comparison operators in Django templates.",
+    defaultLevel: "warning",
+  },
+  {
+    id: JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_INSPECTION,
+    suppressId: "DefaultNotLastCaseInSwitch",
+    producer: JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_PRODUCER,
+    name: "'default' not last case in 'switch'",
+    group: "Java",
+    description:
+      "Reports a 'default' label in a 'switch' statement that is followed by another case label. Alt+Enter offers the fix to move the default branch to the end of the switch: the text from the 'default' label to the next label, comments included, is moved to the end of the switch body. Arrow rules always offer the fix. For old-style 'default:' labels the direct statement before the next label must be a 'break' or 'yield' statement, the direct statement before 'default' must also be one when another label precedes it, and the last branch must end with 'break', 'return', 'throw', 'continue' or 'yield', so moving 'default' past it cannot change which branch runs. Switch expressions, guard clauses, incomplete switches and switches with syntax errors are left alone. The inspection reads only the syntax tree.",
     defaultLevel: "warning",
   },
 ];

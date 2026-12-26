@@ -5,6 +5,10 @@ import { numberLiteralIntentions } from "../numberLiterals";
 import { javaBreakStringIntentions } from "./breakString";
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
+import {
+  javaDefaultNotLastCaseInSwitchFixes,
+  javaDefaultNotLastCaseInSwitchIntentions,
+} from "./defaultNotLastCaseInSwitch";
 import { javaEscapeRanges } from "./escapes";
 import { reassignedAt } from "./reassigned";
 import { javaTextBlockIntentions } from "./textBlock";
@@ -129,8 +133,12 @@ const javaSemantics: LanguageSemantics = {
     ...javaCopyStringIntentions(view),
     ...numberLiteralIntentions(view, "java"),
     ...javaUnnecessaryLabelOnBreakStatementIntentions(view),
+    ...javaDefaultNotLastCaseInSwitchIntentions(view),
   ],
-  quickFixes: (view, from, to) => [...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to)],
+  quickFixes: (view, from, to) => [
+    ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
+    ...javaDefaultNotLastCaseInSwitchFixes(view, from, to),
+  ],
 };
 
 registerLanguageSemantics("java", javaSemantics);

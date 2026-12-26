@@ -125,6 +125,10 @@ Enter after `///` above a method, constructor, record or generic type starts a M
 
 Reports a labeled `break` statement when its label names the innermost `for`, enhanced `for`, `while`, `do` or `switch` statement that directly wraps it: the break already leaves that statement, so `break outer;` can be written `break;`. Breaks that need their label to leave an outer loop, `switch`, block or other statement, and breaks inside lambdas or local and anonymous classes, are left alone. **Remove label** (Alt+Enter) removes the label and its separating whitespace while keeping comments. The check reads only the syntax tree.
 
+### 'default' not last case in 'switch'
+
+Reports a `default` label in a `switch` statement when another case label comes after it. With arrow rules, **Make 'default' the last case** (Alt+Enter) moves the rule to the end of the switch. With `default:` labels the fix is offered only when the branch before the next label ends with a direct `break` or `yield` statement, the branch before `default` also does when another label precedes it, and the last branch ends with `break`, `return`, `throw`, `continue` or `yield`, so moving `default` cannot change which branch runs; the move takes the text from `default` up to the next label, comments included. Switch expressions, `when` guards, incomplete switches and switches with syntax errors are not checked. The check reads only the syntax tree.
+
 ## Run and test
 
 | What                              | How it runs                                                                                                                      |
