@@ -16516,5 +16516,18 @@
   "APK built": "APK 构建完成",
   "App Bundle built": "App Bundle 构建完成",
   "Clean Project": "清理项目",
-  "The project has no Android application module with a build variant.": "项目中没有带构建变体的 Android 应用模块。"
+  "The project has no Android application module with a build variant.": "项目中没有带构建变体的 Android 应用模块。",
+  "Next Agent Change": "代理的下一处更改",
+  "Previous Agent Change": "代理的上一处更改",
+  "Next File with Agent Changes": "下一个含代理更改的文件",
+  "Couldn't open the next file with agent changes": "无法打开下一个含代理更改的文件",
+  "Previous File with Agent Changes": "上一个含代理更改的文件",
+  "Agent changes": "代理更改",
+  "{0} of {1} File": "{0} / {1} 个文件",
+  "{0} of {1} Files": "{0} / {1} 个文件",
+  "Undo All": "全部撤销",
+  "Keep All": "全部保留",
+  "Undo File": "撤销此文件",
+  "Keep File": "保留此文件",
+  "More Agent Review Actions": "更多代理审查操作"
 }
