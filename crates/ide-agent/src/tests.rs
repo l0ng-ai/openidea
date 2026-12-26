@@ -17317,6 +17317,22 @@ async fn mark_read_defers_and_coalesces_persistence() {
     assert!(!saved["task"]["unread"].as_bool().unwrap_or(false));
 }
 
+/// `/dev/null` takes the write but not the flush. On Linux it answers EINVAL, which
+/// `ide_vfs::sync` accepts from filesystems without fsync, so this runs on macOS only.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_save_that_cannot_be_flushed_keeps_the_previous_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("task.json");
+    write_file(&path, b"previous").unwrap();
+    std::os::unix::fs::symlink("/dev/null", path.with_extension("json.tmp")).unwrap();
+
+    let saved = write_file(&path, b"next");
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"previous");
+    assert!(saved.is_err());
+}
+
 /// An immediate shutdown right after `mark_read` still flushes the cleared unread flag to disk.
 #[tokio::test(flavor = "multi_thread")]
 async fn mark_read_flushes_on_immediate_shutdown() {
