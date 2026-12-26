@@ -211,6 +211,39 @@ describe("Spring mappings (Kotlin)", () => {
 });
 
 describe("mapping conditions", () => {
+  it("omits bound parameters and headers that the mapping requires to be absent", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = "!debug")
+class ItemController {
+    @GetMapping(path = "/items", headers = "!X-Legacy")
+    String list(@RequestParam(name = "debug", defaultValue = "false") boolean debug,
+                @RequestParam(name = "page", defaultValue = "1") int page,
+                @RequestHeader(name = "x-legacy", required = false) String legacy,
+                @RequestHeader(name = "X-Mode", defaultValue = "brief") String mode) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items?page=1\nX-Mode: brief\n",
+    );
+  });
+
+  it("keeps differently cased query parameters and allowed defaults for unequal values", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(headers = {"!X-Old", "X-Mode!=test", "!Accept"})
+class ReportController {
+    @GetMapping(params = {"!debug", "mode!=test"})
+    String list(@RequestParam(name = "Debug", defaultValue = "no") String debug,
+                @RequestParam(defaultValue = "live") String mode,
+                @RequestHeader(name = "X-Old", defaultValue = "1") int old,
+                @RequestHeader(name = "X-Mode", defaultValue = "live") String header,
+                @RequestHeader(name = "Accept", defaultValue = "text/plain") String accept) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ReportController.list\nGET http://localhost/?Debug=no&mode=live\nX-Mode: live\nAccept: text/plain\n",
+    );
+  });
+
   it("keeps literal exclamation marks in required values and skips negated conditions", () => {
     const [controller] = springControllers(`
 @RestController
