@@ -196,6 +196,7 @@ mod tests {
             extra_json: Some(
                 serde_json::json!({"env": {"CONDA_DEFAULT_ENV": "mine", "PYTHONPATH": "src"}}).to_string(),
             ),
+            elevated: false,
         };
         prepare_debug(&mut config, std::slice::from_ref(&root), None, Some(&prefix)).unwrap();
         let value: serde_json::Value = serde_json::from_str(config.extra_json.as_deref().unwrap()).unwrap();
@@ -222,6 +223,7 @@ mod tests {
             cwd: None,
             env: BTreeMap::new(),
             extra_json: Some(serde_json::json!({"env": null, "debugServer": "remote:5678"}).to_string()),
+            elevated: false,
         };
         let before = config.extra_json.clone();
         prepare_debug(&mut config, std::slice::from_ref(&root), None, None).unwrap();
@@ -249,6 +251,7 @@ mod tests {
                 cwd: None,
                 env: vars.clone(),
                 extra_json: extra.then(|| serde_json::json!({"env": vars}).to_string()),
+                elevated: false,
             };
             prepare_debug(&mut config, std::slice::from_ref(&root), None, None).unwrap();
             let vars: BTreeMap<String, String> = if extra {
@@ -278,6 +281,7 @@ mod tests {
             cwd: None,
             env,
             extra_json: Some(extra.to_string()),
+            elevated: false,
         };
         let env_of = |config: &LaunchConfig| -> serde_json::Value {
             serde_json::from_str::<serde_json::Value>(config.extra_json.as_deref().unwrap()).unwrap()["env"].clone()

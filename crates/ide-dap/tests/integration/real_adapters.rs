@@ -41,6 +41,7 @@ fn launch(adapter: &str, program: &Path, cwd: &Path, extra: serde_json::Value) -
         cwd: Some(cwd.into()),
         env: BTreeMap::from([("OPENIDEA_FIXTURE".into(), "1".into())]),
         extra_json: Some(extra.to_string()),
+        elevated: false,
     }
 }
 
@@ -721,6 +722,7 @@ async fn attach_to_processes() {
                 cwd: case.source.parent().map(Into::into),
                 env: BTreeMap::new(),
                 extra_json: Some(extra.to_string()),
+                elevated: false,
             };
             let run = Run::new();
             run.manager
