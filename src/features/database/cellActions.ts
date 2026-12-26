@@ -1,5 +1,5 @@
 import { registerActions, type ActionContext } from "@/platform/actions";
-import { getContext, setContext } from "@/platform/context";
+import { getContext, setContext, type ContextKeys } from "@/platform/context";
 import { writeClipboardText } from "@/platform/clipboard";
 import { aggregateText, defaultAggregate, type Aggregates } from "./resultView";
 
@@ -45,8 +45,8 @@ const grids = new WeakMap<Element, CellActions>();
 let active: CellActions | null = null;
 
 /** The focused grid (not while a text field in it has focus). */
-export function activeCellGrid(): CellActions | null {
-  return getContext().dbCellGridFocus ? active : null;
+export function activeCellGrid(ctx: ContextKeys = getContext()): CellActions | null {
+  return ctx.dbCellGridFocus ? active : null;
 }
 
 const COPIES: Array<[CellCopy, string, string]> = [

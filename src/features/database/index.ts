@@ -10,7 +10,7 @@ import { onFileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
 import { call, commands, emitLocalIdeEvent, isErrorKind, onIdeEvent } from "@/platform/ipc";
 import { registerActions, type ActionContext } from "@/platform/actions";
-import { setContext } from "@/platform/context";
+import { setContext, type ContextKeys } from "@/platform/context";
 import { databaseSearchIndex } from "./search";
 import { activeCellGrid } from "./cellActions";
 import {
@@ -178,9 +178,9 @@ const TABLE_COMMANDS: Array<[TableCommand, string, string, string[]]> = [
 ];
 
 /** The editor and rows a menu passed (focus has moved to the menu), else the focused grid's. */
-function tableTarget(arg: unknown): TableCommandTarget {
+function tableTarget(arg: unknown, ctx: ContextKeys): TableCommandTarget {
   if (arg && typeof arg === "object" && "rows" in arg) return arg as TableCommandTarget;
-  return { rows: activeCellGrid()?.selectedRows() ?? [], editor: null };
+  return { rows: activeCellGrid(ctx)?.selectedRows() ?? [], editor: null };
 }
 
 /** The Database window, on the stripe by default only while the project has data sources. */
@@ -687,13 +687,13 @@ export function activate(): () => void {
         category: "Tools",
         keywords: ["table editor", "data editor", ...keywords],
         keyWhen: "dbTableEditorFocus",
-        enabled: ({ arg }: ActionContext) => {
-          const { rows, editor } = tableTarget(arg);
+        enabled: ({ arg, ctx }: ActionContext) => {
+          const { rows, editor } = tableTarget(arg, ctx);
           const handler = (editor ?? focusedTableEditor())?.commands?.[command];
           return !!handler && handler.enabled(rows);
         },
-        run: ({ arg }: ActionContext) => {
-          const { rows, editor } = tableTarget(arg);
+        run: ({ arg, ctx }: ActionContext) => {
+          const { rows, editor } = tableTarget(arg, ctx);
           const handler = (editor ?? activeTableEditor())?.commands?.[command];
           if (handler?.enabled(rows)) handler.run(rows);
         },

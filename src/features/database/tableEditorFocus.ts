@@ -47,14 +47,16 @@ export interface TableEditorHandle {
 const handles = new WeakMap<Element, TableEditorHandle>();
 let active: TableEditorHandle | null = null;
 let editingCell = false;
+let popupFocused = false;
 
 const isCellEditor = (el: Element) => el.matches("[data-cell-editor]");
 const isTextField = (el: Element) =>
   !isCellEditor(el) && !!el.closest("input, textarea, select, [contenteditable='true']");
 
 function update() {
-  setContext("dbTableEditorFocus", !!active);
-  setContext("dbTableEditorChanges", !!active && (active.dirty || editingCell));
+  const focused = !!active && !popupFocused;
+  setContext("dbTableEditorFocus", focused);
+  setContext("dbTableEditorChanges", focused && (active!.dirty || editingCell));
 }
 
 function onFocusIn(event: FocusEvent) {
@@ -64,6 +66,14 @@ function onFocusIn(event: FocusEvent) {
   const root =
     target?.closest("[data-db-table-editor]") ??
     (target?.hasAttribute("data-editor-focus") ? target.querySelector("[data-db-table-editor]") : null);
+  // A popup or dialog (Find Action) takes focus while the table stays the target;
+  // keep the handle so actions evaluated against the saved context still know it.
+  if (!root && target?.closest("[data-popup], [role=dialog]")) {
+    popupFocused = true;
+    update();
+    return;
+  }
+  popupFocused = false;
   active = (root && !isTextField(target!) && handles.get(root)) || null;
   editingCell = !!active && isCellEditor(target!);
   update();
@@ -104,6 +114,7 @@ export function installTableEditorFocus(): () => void {
     document.removeEventListener("focusin", onFocusIn);
     active = null;
     editingCell = false;
+    popupFocused = false;
     update();
   };
 }
