@@ -160,6 +160,7 @@ describe("inspections tree", () => {
       "builtin:python-incorrect-docstring",
       "builtin:python-nested-decorators",
       "builtin:python-dict-creation",
+      "builtin:python-shadowing-builtins",
     ]);
     expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",

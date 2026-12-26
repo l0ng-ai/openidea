@@ -403,6 +403,8 @@ export const PYTHON_NESTED_DECORATORS_PRODUCER = "python-nested-decorators";
 export const PYTHON_NESTED_DECORATORS_INSPECTION = "builtin:python-nested-decorators";
 export const PYTHON_DICT_CREATION_PRODUCER = "python-dict-creation";
 export const PYTHON_DICT_CREATION_INSPECTION = "builtin:python-dict-creation";
+export const PYTHON_SHADOWING_BUILTINS_PRODUCER = "python-shadowing-builtins";
+export const PYTHON_SHADOWING_BUILTINS_INSPECTION = "builtin:python-shadowing-builtins";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -994,6 +996,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a dictionary initialized by assigning a dictionary literal such as d = {} and then assigning its keys one by one with d['a'] = 1, which can be written as one dictionary literal such as d = {'a': 1}, and offers to rewrite it. Only consecutive name[key] = value statements in the same block are merged; keys must be literals, and comments, multi-line or unpacked literals, trailing commas, non-literal keys, slices, nested subscripts, values that refer to the dictionary itself and other statements stop the sequence.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_SHADOWING_BUILTINS_INSPECTION,
+    suppressId: "PyShadowingBuiltins",
+    producer: PYTHON_SHADOWING_BUILTINS_PRODUCER,
+    name: "Shadowing built-in names",
+    group: "Python",
+    description:
+      "Reports a function, class, parameter or assignment target that uses the name of a Python built-in, such as 'def list():' or 'list = []'. Built-in names are the ones the highlighter knows. Names with a single leading underscore, definitions directly in a class body, attribute and subscript targets and imports are left alone; a name that also shadows an outer-scope binding is reported by this check as well as by 'Shadowing names from outer scopes'. Alt+Enter renames the element. PyCharm's option to ignore a custom list of names is not available.",
     defaultLevel: "weakWarning",
   },
 ];
