@@ -13,6 +13,7 @@ import { phpPropertyIntentions } from "./propertyActions";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 import { phpShortArrayIntentions } from "./shortArray";
 import { phpTraditionalArrayLiteralFixes, phpTraditionalArrayLiteralIntentions } from "./traditionalArrayLiteral";
+import { phpUnnecessaryDoubleQuotesFixes } from "./unnecessaryDoubleQuotes";
 import { phpUnnecessaryStopStatementFixes, phpUnnecessaryStopStatementIntentions } from "./unnecessaryStopStatement";
 
 const STYLE = {
@@ -110,6 +111,7 @@ const phpSemantics: LanguageSemantics = {
   quickFixes: (view, from, to) => [
     ...phpUnnecessaryStopStatementFixes(view, from, to),
     ...phpTraditionalArrayLiteralFixes(view, from, to),
+    ...phpUnnecessaryDoubleQuotesFixes(view, from, to),
   ],
   generate: phpGenerateEntries,
 };

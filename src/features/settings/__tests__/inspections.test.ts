@@ -92,6 +92,7 @@ describe("PHPStan inspections", () => {
       "builtin:phpstan",
       "builtin:php-unnecessary-stop-statement",
       "builtin:php-traditional-array-literal",
+      "builtin:php-unnecessary-double-quotes",
     ]);
     const phpstan = find(tree, "PHP/builtin:phpstan")!;
     expect(phpstan.children.map((n) => [n.id, n.name])).toEqual([

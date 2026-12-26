@@ -46,6 +46,7 @@ import { operatorAssignmentExtension } from "./semantic/javascript/operatorAssig
 import { shorthandPropertyExtension } from "./semantic/javascript/shorthandProperty";
 import { stringConcatenationExtension } from "./semantic/javascript/stringConcatenation";
 import { traditionalArrayLiteralExtension } from "./semantic/php/traditionalArrayLiteral";
+import { phpUnnecessaryDoubleQuotesExtension } from "./semantic/php/unnecessaryDoubleQuotes";
 import { phpUnnecessaryStopStatementExtension } from "./semantic/php/unnecessaryStopStatement";
 import { autoImportExtension } from "./autoImport";
 import { importPopupExtension } from "./importPopup";
@@ -131,6 +132,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     ...(ctx.language === "java" ? [unnecessaryLabelOnBreakStatementExtension()] : []),
     ...(ctx.language === "php" ? [phpUnnecessaryStopStatementExtension()] : []),
     ...(ctx.language === "php" ? [traditionalArrayLiteralExtension()] : []),
+    ...(ctx.language === "php" ? [phpUnnecessaryDoubleQuotesExtension()] : []),
     autoImportExtension(),
     ...(ctx.language === "python" ? [importPopupExtension()] : []),
     ...(ctx.language === "java" ? [forLoopReplaceableByWhileExtension()] : []),
