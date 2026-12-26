@@ -2,6 +2,7 @@ import type { Text } from "@codemirror/state";
 import type { Tree } from "@lezer/common";
 import type { LanguageSemantics, SemanticRange } from "../languages";
 import { registerLanguageSemantics } from "../languages";
+import { phpArrayPushSingleElementFixes, phpArrayPushSingleElementIntentions } from "./arrayPushSingleElement";
 import { phpArrowFunctionIntentions } from "./arrowFunction";
 import { phpConstructAt, phpConstructDocumentation } from "./constructs";
 import { phpGenerateEntries } from "./generate";
@@ -101,8 +102,12 @@ const phpSemantics: LanguageSemantics = {
     ...phpPropertyIntentions(view),
     ...phpInvertIfIntentions(view),
     ...phpUnnecessaryStopStatementIntentions(view),
+    ...phpArrayPushSingleElementIntentions(view),
   ],
-  quickFixes: (view, from, to) => [...phpUnnecessaryStopStatementFixes(view, from, to)],
+  quickFixes: (view, from, to) => [
+    ...phpUnnecessaryStopStatementFixes(view, from, to),
+    ...phpArrayPushSingleElementFixes(view, from, to),
+  ],
   generate: phpGenerateEntries,
 };
 

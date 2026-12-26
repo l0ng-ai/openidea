@@ -393,6 +393,9 @@ export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenati
 /** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
 export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
 export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
+/** PhpStorm's 'array_push()' with single element inspection (`editor/lsp/semantic/php/arrayPushSingleElement.ts`). */
+export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_PRODUCER = "php-array-push-single-element";
+export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION = "builtin:php-array-push-single-element";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -1115,6 +1118,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description: "Reports missing whitespaces before and after comparison operators in Django templates.",
     defaultLevel: "warning",
+  },
+  {
+    id: PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION,
+    suppressId: "PhpArrayPushWithOneElementInspection",
+    producer: PHP_ARRAY_PUSH_SINGLE_ELEMENT_PRODUCER,
+    name: "'array_push()' with single element",
+    group: "PHP",
+    description:
+      "Reports 'array_push()' calls that add a single element to an array, since '$array[] = $value' does the same without the overhead of calling a function. Only a call that is a whole expression statement with exactly two arguments and no spread or named arguments is reported: the first argument must be a writable variable, property or subscript and the second a single element. Calls whose return value is used, calls with more or fewer elements, calls with a relative namespace name (such as 'Foo\\array_push'), method calls, non-writable targets, calls with comments inside and incomplete code are left alone. Alt+Enter offers 'Replace with array append' to rewrite the call as '$array[] = $value'. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
   },
 ];
 

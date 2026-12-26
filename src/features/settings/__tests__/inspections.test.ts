@@ -91,6 +91,7 @@ describe("PHPStan inspections", () => {
       "lsp:intelephense",
       "builtin:phpstan",
       "builtin:php-unnecessary-stop-statement",
+      "builtin:php-array-push-single-element",
     ]);
     const phpstan = find(tree, "PHP/builtin:phpstan")!;
     expect(phpstan.children.map((n) => [n.id, n.name])).toEqual([
