@@ -5,7 +5,7 @@
  * components of Vue, Svelte and Astro files have both.
  */
 import { syntaxTree } from "@codemirror/language";
-import type { ChangeSpec, EditorState, Extension } from "@codemirror/state";
+import type { ChangeSpec, EditorState, Extension, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { intentionProviders, type ContributedIntention } from "@/editor/api";
@@ -45,34 +45,53 @@ function collapseAt(state: EditorState, element: SyntaxNode | null, language: st
 }
 
 /** `<div/>text</div>` in HTML has its closing tag, unless that one belongs to an open element of the same name. */
-function hasClosingTag(state: EditorState, element: SyntaxNode, name: string): boolean {
+function hasClosingTag(doc: Text, element: SyntaxNode, name: string): boolean {
   if (element.lastChild!.name !== "CloseTag") return false;
   for (let outer = element.parent; outer; outer = outer.parent) {
     const open = outer.name === "Element" ? outer.firstChild! : null;
-    if (open?.name === "OpenTag" && outer.lastChild!.name !== "CloseTag" && tagName(state, open) === name) return false;
+    if (open?.name === "OpenTag" && outer.lastChild!.name !== "CloseTag" && tagName(doc, open) === name) return false;
   }
   return true;
 }
 
-function expand(state: EditorState, element: SyntaxNode | null, language: string, pos: number): ChangeSpec | null {
+export interface TagExpansion {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+/**
+ * The change replacing a self-closing `element`'s `/>` with `></name>`, or null when the
+ * element is not a complete self-closing tag, is a void HTML element or has its closing
+ * tag. Shared by the Expand tag context action and the HTML "Empty tag" inspection.
+ */
+export function expandTagChange(doc: Text, element: SyntaxNode | null, language: string): TagExpansion | null {
   const tag = element?.firstChild;
   const nameNode = tag?.firstChild?.nextSibling;
-  // The element of an HTML `<div/>` goes on after the tag.
-  if (!element || !nameNode || pos > tag.to || !/^(JSX)?(Open|SelfClosing)Tag$/.test(tag.name)) return null;
-  const name = tagName(state, tag);
-  const { from, to } = tag.lastChild!;
-  if (name === null || state.sliceDoc(from, to) !== "/>" || hasClosingTag(state, element, name)) return null;
+  if (!element || !tag || !nameNode || !/^(JSX)?(Open|SelfClosing)Tag$/.test(tag.name)) return null;
+  const name = tagName(doc, tag);
+  const end = tag.lastChild;
+  if (!end) return null;
+  const { from, to } = end;
+  if (name === null || doc.sliceString(from, to) !== "/>" || hasClosingTag(doc, element, name)) return null;
   // A comment before the name, or a name that goes on with an expression as Razor's `<h@level />`.
-  if (/Comment$/.test(nameNode.name) || !/[\s/]/.test(state.sliceDoc(nameNode.to, nameNode.to + 1))) return null;
+  if (/Comment$/.test(nameNode.name) || !/[\s/]/.test(doc.sliceString(nameNode.to, nameNode.to + 1))) return null;
   // `<Link/>` is a component where names are case-sensitive, and a void element in HTML.
   const caseSensitive = tag.name.startsWith("JSX") || language in COMPONENT_NAMES;
   if (!XML_LANGUAGES.has(language) && VOID_ELEMENTS.test(caseSensitive ? name : name.toLowerCase())) return null;
 
-  const line = state.doc.lineAt(from);
+  const line = doc.lineAt(from);
   const before = line.text.slice(0, from - line.from);
   // The space of `<Foo />` goes; the indentation of a `/>` on its own line stays.
   const spaces = before.trim() ? before.length - before.trimEnd().length : 0;
   return { from: from - spaces, to, insert: `></${name}>` };
+}
+
+function expand(state: EditorState, element: SyntaxNode | null, language: string, pos: number): ChangeSpec | null {
+  // The element of an HTML `<div/>` goes on after the tag.
+  const tag = element?.firstChild;
+  if (!element || !tag || pos > tag.to) return null;
+  return expandTagChange(state.doc, element, language);
 }
 
 export function emptyTagIntentions(view: EditorView, language: string): ContributedIntention[] {
