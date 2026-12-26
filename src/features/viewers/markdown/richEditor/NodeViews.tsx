@@ -6,6 +6,7 @@
  * - Preserved raw Markdown blocks (YAML front matter, HTML blocks, reference definitions)
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { closeHistory } from "@tiptap/pm/history";
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -22,6 +23,7 @@ import { renderMermaidSvg } from "../mermaid";
 import { PREVIEW_SOURCE_EDIT_DELAY } from "../previewTasks";
 import { remoteImageUrl, resolveLink } from "../render";
 import { ImageResizeHandle } from "./ImageResizeHandle";
+import { MermaidVisualEditor } from "./MermaidVisualEditor";
 import styles from "./MarkdownRichEditor.module.css";
 
 export interface RichEditorHostContextValue {
@@ -50,28 +52,30 @@ function allowedRootsFor(filePath: string): string[] {
 // Fenced Code Block (with language input + Mermaid / Math live preview)
 // ---------------------------------------------------------------------------
 
-export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
+export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewProps) {
+  const { readOnly } = useContext(RichEditorHostContext);
   const language = typeof node.attrs.language === "string" ? node.attrs.language : "";
   const langLower = language.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
   const isMermaid = langLower === "mermaid";
   const isMath = langLower === "math";
   const bodyText = node.textContent;
-  const editable = editor.isEditable;
+  const editable = !readOnly && editor.isEditable;
 
   const [editingSource, setEditingSource] = useState(false);
   const [mermaidEntry, setMermaidEntry] = useState<{
     key: string;
     svg?: string;
+    width?: number;
     error?: string;
   } | null>(null);
   const [themeRevision, setThemeRevision] = useState(themeKey);
   const mathPreviewRef = useRef<HTMLDivElement>(null);
-  const previewSource = usePreviewSource(isMermaid || isMath ? bodyText : "");
+  const [previewSource, flushPreviewSource] = usePreviewSource(isMermaid || isMath ? bodyText : "");
 
   const mermaidKey = isMermaid && previewSource.trim() ? `${themeRevision}\n${previewSource}` : "";
   const mermaidError = previewSource === bodyText && mermaidEntry?.key === mermaidKey ? mermaidEntry.error : undefined;
   const mermaidSvg = mermaidEntry?.svg;
-  const mermaidMarkup = useMemo(() => (mermaidSvg ? { __html: mermaidSvg } : undefined), [mermaidSvg]);
+  const mermaidWidth = mermaidEntry?.width;
 
   useEffect(() => {
     if (!isMermaid) return;
@@ -85,8 +89,8 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
       if (!alive || !result) return;
       setMermaidEntry((previous) =>
         "svg" in result
-          ? { key: mermaidKey, svg: result.svg }
-          : { key: mermaidKey, svg: previous?.svg, error: result.error },
+          ? { key: mermaidKey, svg: result.svg, width: result.width }
+          : { key: mermaidKey, svg: previous?.svg, width: previous?.width, error: result.error },
       );
     });
     return () => {
@@ -104,28 +108,48 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
     renderEquation(mathPreviewRef.current, tex, true, editingSource);
   }, [isMath, previewSource, editingSource]);
 
+  const handleVisualSourceChange = (nextSource: string) => {
+    if (!editable) return;
+    const pos = typeof getPos === "function" ? getPos() : undefined;
+    if (typeof pos !== "number") return;
+    const from = pos + 1;
+    const to = from + node.content.size;
+    const tr = closeHistory(editor.state.tr);
+    if (nextSource.length > 0) tr.insertText(nextSource, from, to);
+    else tr.delete(from, to);
+    editor.view.dispatch(tr);
+    flushPreviewSource(nextSource);
+  };
+
+  const hasMermaidBody = isMermaid && (bodyText.trim().length > 0 || previewSource.trim().length > 0);
   const hideSource = (isMermaid || isMath) && !editingSource && bodyText.trim().length > 0;
+  const hideCodeChrome = hasMermaidBody && !editingSource;
 
   return (
-    <NodeViewWrapper className={styles.codeBlock} data-md-code-lang={langLower || undefined}>
-      <div className={styles.codeHeader} contentEditable={false} data-md-skip-highlight="">
-        <input
-          type="text"
-          className={styles.codeLangInput}
-          value={language}
-          readOnly={!editable}
-          placeholder={tx("plain text")}
-          aria-label={tx("Code language")}
-          spellCheck={false}
-          onChange={(e) => updateAttributes({ language: e.target.value || null })}
-        />
-        {(isMermaid || isMath) && (
-          <button type="button" className={styles.nodeActionBtn} onClick={() => setEditingSource((v) => !v)}>
-            <Icon name="edit" size={12} />
-            <span>{editingSource ? tx("Hide source") : tx("Edit source")}</span>
-          </button>
-        )}
-      </div>
+    <NodeViewWrapper
+      className={hideCodeChrome ? `${styles.codeBlock} ${styles.codeBlockFrameless}` : styles.codeBlock}
+      data-md-code-lang={langLower || undefined}
+    >
+      {!hideCodeChrome && (
+        <div className={styles.codeHeader} contentEditable={false} data-md-skip-highlight="">
+          <input
+            type="text"
+            className={styles.codeLangInput}
+            value={language}
+            readOnly={!editable}
+            placeholder={tx("plain text")}
+            aria-label={tx("Code language")}
+            spellCheck={false}
+            onChange={(e) => updateAttributes({ language: e.target.value || null })}
+          />
+          {(isMermaid || isMath) && (
+            <button type="button" className={styles.nodeActionBtn} onClick={() => setEditingSource((v) => !v)}>
+              <Icon name="edit" size={12} />
+              <span>{editingSource ? tx("Hide source") : tx("Edit source")}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       <pre
         className={hideSource ? styles.codePreHidden : styles.codePre}
@@ -135,23 +159,22 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
       </pre>
 
       {isMermaid && (bodyText.trim() || previewSource.trim()) && (
-        <div
-          className={styles.mermaidPreview}
-          contentEditable={false}
-          data-md-mermaid-preview=""
-          onDoubleClick={() => {
-            if (editable) setEditingSource(true);
+        <MermaidVisualEditor
+          source={bodyText}
+          mermaidSvg={mermaidSvg}
+          mermaidWidth={mermaidWidth}
+          mermaidError={mermaidError}
+          editable={editable}
+          editingSource={editingSource}
+          onToggleSource={() => setEditingSource((v) => !v)}
+          onChangeSource={handleVisualSourceChange}
+          onUndo={() => {
+            editor.commands.undo();
           }}
-        >
-          {mermaidMarkup && <div className={styles.mermaidOutput} dangerouslySetInnerHTML={mermaidMarkup} />}
-          {mermaidError ? (
-            <div className={styles.mermaidError} role="alert">
-              {mermaidError}
-            </div>
-          ) : (
-            !mermaidMarkup && <div className={styles.mermaidStatus}>{tx("Rendering diagram…")}</div>
-          )}
-        </div>
+          onRedo={() => {
+            editor.commands.redo();
+          }}
+        />
       )}
 
       {isMath && (bodyText.trim() || previewSource.trim()) && (
@@ -168,14 +191,14 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
   );
 }
 
-function usePreviewSource(source: string): string {
+function usePreviewSource(source: string): [string, (next: string) => void] {
   const [preview, setPreview] = useState(source);
   useEffect(() => {
     if (source === preview) return;
     const timer = setTimeout(() => setPreview(source), PREVIEW_SOURCE_EDIT_DELAY);
     return () => clearTimeout(timer);
   }, [source, preview]);
-  return preview;
+  return [preview, setPreview];
 }
 
 // ---------------------------------------------------------------------------

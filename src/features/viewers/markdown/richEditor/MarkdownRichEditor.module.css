@@ -350,6 +350,12 @@
   overflow: hidden;
 }
 
+.codeBlockFrameless {
+  border-color: transparent;
+  background: transparent;
+  overflow: visible;
+}
+
 .codeHeader {
   display: flex;
   align-items: center;
