@@ -16418,5 +16418,11 @@
   "Delete redundant isset calls": "删除冗余的 'isset' 调用",
   "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.": "报告像 `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` 这样可以替换为 `isset($a['a']['b']) && isset($b->b)` 的写法。",
   "Convert to short list syntax": "转换为短列表语法",
-  "Convert to traditional list syntax": "转换为传统列表语法"
+  "Convert to traditional list syntax": "转换为传统列表语法",
+  "Multiple variables in one declaration": "一条声明中的多个变量",
+  "Variables with different array dimension in one declaration": "一条声明中的变量数组维度不同",
+  "Split into separate declarations": "拆分为单独的声明",
+  "Ignore 'for' loop declarations": "忽略 'for' 循环声明",
+  "Only warn on different array dimensions in a single declaration": "仅对单条声明中数组维度不同的情况发出警告",
+  "Reports a local variable declaration or field that declares two or more variables at once, such as 'int a = 1, b = 2;'. Enum constants, enhanced 'for' declarations and try-with-resources declarations are left alone. At the default level nothing is highlighted and Alt+Enter offers the fix; a higher level highlights the first variable's name. With \"Ignore 'for' loop declarations\" on (the default), a 'for' loop initializer is not reported. With \"Only warn on different array dimensions in a single declaration\" on, only a declaration whose variables differ in array dimensions is reported. Alt+Enter offers 'Split into separate declarations': modifiers, annotations and comments between declarators are kept, C-style array brackets move into the type, and a 'for' initializer keeps its first variable in the header (its last when a later variable's initializer refers to an earlier variable) and moves the others before the loop, wrapping a loop that is not already in a block. The inspection reads only the syntax tree.": "报告一次声明两个或更多变量的局部变量声明或字段，例如 'int a = 1, b = 2;'。枚举常量、增强 'for' 声明和 try-with-resources 声明不作提示。默认级别下不高亮，按 Alt+Enter 可使用修复；提高级别后会高亮第一个变量名。启用“忽略 'for' 循环声明”（默认）时，不报告 'for' 循环初始化器。启用“仅对单条声明中数组维度不同的情况发出警告”时，只报告变量数组维度不同的声明。按 Alt+Enter 可选择 '拆分为单独的声明'：保留修饰符、注解和声明符之间的注释，将 C 风格数组方括号移入类型；对于 'for' 初始化器，第一个变量保留在循环头中（当后面的变量初始化器引用前面的变量时改为保留最后一个变量），其余变量移到循环之前；若循环不在代码块中，会先为其加上代码块。该检查只读取语法树。"
 }
