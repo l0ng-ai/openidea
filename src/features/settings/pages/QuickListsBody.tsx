@@ -6,7 +6,14 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent }
 import clsx from "clsx";
 import { useActions, type Action } from "@/platform/actions";
 import { t, tx } from "@/platform/i18n";
-import { defaultPreset, formatBinding, PRESETS, type Keymap } from "@/platform/keymap";
+import {
+  defaultPreset,
+  formatBinding,
+  type Keymap,
+  type KeymapSetting,
+  PRESETS,
+  resolveKeymapSetting,
+} from "@/platform/keymap";
 import {
   newQuickListId,
   overlayQuickListActions,
@@ -159,7 +166,8 @@ function AddActionDialog({
 
 export function QuickListsEditor() {
   const [raw, setRaw] = useSetting<unknown>("quickLists", "global");
-  const [keymapPreset] = useSetting<string>("keymap", "global");
+  const [keymapPresetRaw] = useSetting<KeymapSetting>("keymap", "global");
+  const keymapPreset = resolveKeymapSetting(keymapPresetRaw);
   const [keymapOverrides] = useSetting<Keymap | undefined>("keymapOverrides", "global");
   const [customKeymapsRaw] = useSetting<CustomKeymaps | undefined>("customKeymaps", "global");
   const rawActionMap = useActions((s) => s.actions);

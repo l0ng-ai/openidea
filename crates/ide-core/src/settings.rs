@@ -18,6 +18,9 @@ pub struct Settings {
     pub general: GeneralSettings,
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
+    /// The backend reads the keymap only for defaults and validation: the active preset
+    /// stays the frontend's, so a per-OS `keymap` table resolves to this OS's entry.
+    #[serde(deserialize_with = "keymap_for_host_os")]
     pub keymap: String,
     pub files: FileSettings,
     /// Per-action keybinding overrides on top of the `keymap` preset: action id →
@@ -1322,6 +1325,30 @@ impl Default for Settings {
 /// IDEA's keymap for the OS (`src/platform/keymaps/`).
 fn default_keymap() -> &'static str {
     if cfg!(target_os = "macos") { "intellij-macos" } else { "intellij-windows" }
+}
+
+/// A per-OS active keymap (`keymap = { macos = "custom.x" }`), the frontend's format for
+/// #14083: the entry of the host OS wins, a missing one falls back to the OS default.
+fn keymap_for_host_os<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Id(String),
+        PerOs { macos: Option<String>, windows: Option<String>, linux: Option<String> },
+    }
+    let entry = match Value::deserialize(d)? {
+        Value::Id(id) => return Ok(id),
+        Value::PerOs { macos, windows, linux } => {
+            if cfg!(target_os = "macos") {
+                macos
+            } else if cfg!(target_os = "windows") {
+                windows
+            } else {
+                linux
+            }
+        }
+    };
+    Ok(entry.filter(|id| !id.trim().is_empty()).unwrap_or_else(|| default_keymap().into()))
 }
 
 /// A named set of files: `file:src//*.ts && !file:*.test.ts` (project-relative path patterns
@@ -3709,6 +3736,23 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"editor":{"fontWeight":300,"boldFontWeight":600}}"#).unwrap();
         assert_eq!((s.editor.font_weight, s.editor.bold_font_weight), (300, 600));
         assert_eq!(s.editor.font_size, 13.0);
+    }
+
+    #[test]
+    fn keymap_per_os_table_resolves_to_the_host_os_entry() {
+        let s: Settings =
+            serde_json::from_str(r#"{"keymap":{"macos":"custom.m","windows":"vscode-windows"}}"#).unwrap();
+        let expected = if cfg!(target_os = "macos") {
+            "custom.m"
+        } else if cfg!(target_os = "windows") {
+            "vscode-windows"
+        } else {
+            default_keymap()
+        };
+        assert_eq!(s.keymap, expected);
+        // A plain id still reads the same as before, and no entry falls back to the OS default.
+        let plain: Settings = serde_json::from_str(r#"{"keymap":"eclipse-windows"}"#).unwrap();
+        assert_eq!(plain.keymap, "eclipse-windows");
     }
 
     #[test]

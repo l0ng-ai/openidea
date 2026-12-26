@@ -13,6 +13,7 @@ import { validateCMake, validateToolchains, type ToolchainValid } from "@/platfo
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
 import { validateCustomFileTypes, type CustomFileTypes } from "@/platform/customFileTypes";
+import type { KeymapPerOs, KeymapSetting } from "@/platform/keymap";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
 import type {
   AgentSettings,
@@ -150,7 +151,7 @@ export interface ValidSettings extends WorkflowSettings {
     /** `theme-default` follows the IDE theme. */
     colorScheme: string;
   } & EditorExtras;
-  keymap: string;
+  keymap: KeymapSetting;
   files: {
     autoSave: boolean;
     syncOnFocus: boolean;
@@ -577,6 +578,19 @@ function bindingMap(raw: unknown): Record<string, string[]> {
   return out;
 }
 
+/** A plain id applies to every OS; per-OS entries keep only `macos`/`windows`/`linux`. */
+function validateKeymapSetting(raw: unknown, d: string): KeymapSetting {
+  if (typeof raw === "string") return raw.trim() || d;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return d;
+  const entries = obj(raw);
+  const out: KeymapPerOs = {};
+  for (const os of ["macos", "windows", "linux"] as const) {
+    const id = entries[os];
+    if (typeof id === "string" && id.trim()) out[os] = id.trim();
+  }
+  return Object.keys(out).length ? out : d;
+}
+
 export function validateSettings(raw: Settings | unknown): ValidSettings {
   const d = DEFAULT_SETTINGS;
   const root = obj(raw);
@@ -648,7 +662,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       colorScheme: str(e.colorScheme, d.editor.colorScheme),
       ...validateEditorExtras(e),
     },
-    keymap: str(root.keymap, d.keymap),
+    keymap: validateKeymapSetting(root.keymap, d.keymap),
     files: {
       autoSave: bool(f.autoSave, d.files.autoSave),
       syncOnFocus: bool(f.syncOnFocus, d.files.syncOnFocus),
