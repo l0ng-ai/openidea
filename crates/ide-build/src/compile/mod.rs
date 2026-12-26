@@ -2658,6 +2658,7 @@ mod tests {
                 Some(root.join(".repo")),
                 &settings,
                 None,
+                &Default::default(),
                 |_| false,
             )
             .unwrap();
@@ -2730,10 +2731,8 @@ mod tests {
                 unlinked_projects: unlinked.iter().map(|pom| (*pom).to_owned()).collect(),
                 ..Default::default()
             };
-            crate::load_declared_maven(&root, &root.join(".cache"), Some(root.join(".repo")), &settings, None, |_| {
-                false
-            })
-            .unwrap()
+            let (cache, repo) = (root.join(".cache"), Some(root.join(".repo")));
+            crate::load_declared_maven(&root, &cache, repo, &settings, None, &Default::default(), |_| false).unwrap()
         };
         let steps = |m: &maven::MavenModel| {
             let model = BuildModel { maven: Some(m.clone()), ..Default::default() };

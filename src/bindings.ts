@@ -2433,8 +2433,11 @@ export const commands = {
 } | null) => __TAURI_INVOKE<void>("plugin_post_events", { events, editor }),
 	/**  Revalidates a plugin run's executable before debugging, including reruns. */
 	pluginPrepareDebugRun: (config: RunConfig_Deserialize) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("plugin_prepare_debug_run", { config })),
-	/**  Validates the package in `path` for the install page (nothing is copied). */
-	pluginPreviewInstall: (path: string) => typedError<InstallPreview, IdeError>(__TAURI_INVOKE("plugin_preview_install", { path })),
+	/**
+	 *  Validates the package in `path` for the install page (nothing is copied). `together`: the
+	 *  packages installed together with it, whose APIs it may call.
+	 */
+	pluginPreviewInstall: (path: string, together: string[]) => typedError<InstallPreview, IdeError>(__TAURI_INVOKE("plugin_preview_install", { path, together })),
 	/**  Inspect an executable for Settings without authorizing its use. */
 	pluginProgram: (pluginId: string, program: string, scope: SettingsScope) => typedError<{ kind: "ready"; path: IpcPath } | { kind: "unavailable"; path: IpcPath } | { kind: "changed"; path: IpcPath; revision: string } | null, IdeError>(__TAURI_INVOKE("plugin_program", { pluginId, program, scope })),
 	/**  Rearranges native children for one plugin-owned Project pane. */
@@ -8684,6 +8687,14 @@ export type CallHierarchy = {
 	incomplete: ReferencesIncomplete | null,
 };
 
+/**  An API another plugin exposes, as shown to the user who grants it. */
+export type CapabilityApi = {
+	/**  The name of the plugin exposing it. */
+	plugin: string,
+	/**  That plugin's words on what the API gives access to. */
+	description: string,
+};
+
 /**  A capability as the UI shows it. */
 export type CapabilityInfo = {
 	/**  `project.read`, `net:crates.io`, … */
@@ -8698,6 +8709,8 @@ export type CapabilityInfo = {
 	reason?: string | null,
 	/**  `reason` translated by the plugin's `locales/<tag>.json`, by language tag. */
 	reasonLocales?: { [key in string]: string },
+	/**  The API a `plugin:<api>` capability gives access to. */
+	api?: CapabilityApi | null,
 };
 
 /**
@@ -22579,6 +22592,7 @@ export type Settings_Deserialize = {
 	general?: GeneralSettings,
 	appearance?: AppearanceSettings_Deserialize,
 	editor?: EditorSettings_Deserialize,
+	/**  The active keymap of this operating system (see [`keymap_for_host_os`]). */
 	keymap?: string,
 	files?: FileSettings,
 	/**
@@ -22673,6 +22687,7 @@ export type Settings_Serialize = {
 	general: GeneralSettings,
 	appearance: AppearanceSettings_Serialize,
 	editor: EditorSettings_Serialize,
+	/**  The active keymap of this operating system (see [`keymap_for_host_os`]). */
 	keymap: string,
 	files: FileSettings,
 	/**

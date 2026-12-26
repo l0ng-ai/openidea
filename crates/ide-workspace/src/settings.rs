@@ -552,6 +552,16 @@ impl ProjectSettingsReader {
         }
     }
 
+    /// [`Self::effective`]; none when the project's settings file can't be read, as what it sets
+    /// isn't known.
+    pub fn effective_if_readable(&mut self, root: &Path) -> Option<Settings> {
+        let readable = match std::fs::read_to_string(project_dir::path(root, PROJECT_FILE)) {
+            Ok(text) => parse_layer(&text).is_ok(),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+        readable.then(|| self.effective(root))
+    }
+
     /// The effective settings of the project at `root`.
     pub fn effective(&mut self, root: &Path) -> Settings {
         let text = read_layer_text(&self.global_file);

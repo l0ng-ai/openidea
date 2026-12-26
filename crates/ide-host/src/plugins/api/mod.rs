@@ -1198,6 +1198,8 @@ pub(super) struct Shared {
     pub websockets: super::websocket::WebSocketHub,
     pub(super) input_method_reader: RwLock<Option<super::InputMethodReader>>,
     pub workspace: RwLock<Option<Arc<dyn PluginWorkspace>>>,
+    /// The host, for calls from one plugin to another ([`super::PluginHost::connect_plugins`]).
+    pub(super) host: RwLock<std::sync::Weak<super::PluginHost>>,
     /// `<plugins>/.data`: one directory per plugin id.
     pub data_dir: PathBuf,
     pub(super) tasks: Mutex<HashMap<u64, TaskEntry>>,
@@ -1333,6 +1335,7 @@ impl Shared {
             websockets: super::websocket::WebSocketHub::new(sink.clone()),
             input_method_reader: RwLock::default(),
             workspace: RwLock::new(None),
+            host: RwLock::default(),
             secrets: RwLock::new(Arc::new(FileSecretStore { dir: data_dir.clone() })),
             path_var: RwLock::new(Arc::new(|| std::env::var_os("PATH"))),
             languages: super::PluginLanguages::new(),
@@ -2399,6 +2402,20 @@ impl PluginApi {
     pub(super) fn setting_value(&self, key: &str) -> Option<String> {
         let raw = self.setting(None, key)?;
         serde_json::from_str::<String>(&raw).ok()
+    }
+
+    /// The plugin's `net:setting:` grants whose host is approved, each with the `net:` one
+    /// it stands for.
+    pub(super) fn approved_setting_hosts(&self, subject: &Subject) -> Vec<(Capability, Capability)> {
+        self.net_setting_hosts(subject)
+            .into_iter()
+            .filter_map(|(cap, approved, _pending)| {
+                let host = approved?;
+                let Capability::NetSetting { http, key: _ } = &cap else { return None };
+                let host = if *http { Capability::NetHttp(host) } else { Capability::Net(host) };
+                Some((cap, host))
+            })
+            .collect()
     }
 
     /// The plugin's `net:setting:` grants with their hosts: the approved host
@@ -4137,6 +4154,22 @@ impl HostApi for PluginApi {
             .transpose()?;
         let result = workspace.lsp_request(root, server, method, params, notify, cancel, timeout)?;
         Ok(result.to_string())
+    }
+
+    fn plugin_api_call(
+        &self,
+        invocation: &ide_plugin::Invocation,
+        root: &Path,
+        api: &str,
+        method: &str,
+        params: Option<String>,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<String, HostError> {
+        self.require_api("`plugin-apis`", 27)?;
+        let host = self.shared.host.read().upgrade();
+        let host = host.ok_or_else(|| HostError::NotFound(format!("{api} is not available")))?;
+        host.call_plugin_api(self.id(), invocation, root, api, method, params, cancel, timeout)
     }
 
     fn lsp_definition(

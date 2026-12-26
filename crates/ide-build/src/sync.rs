@@ -107,6 +107,10 @@ pub struct SyncOptions {
     pub gradle_command: Option<String>,
     /// Maven options before the goals (`-s`, `-Dmaven.repo.local=`).
     pub maven_options: Vec<String>,
+    /// The local repository the model is loaded with; the default one when none.
+    pub maven_repo: Option<PathBuf>,
+    /// The other projects open in the window.
+    pub others: std::sync::Arc<maven::OpenParents>,
     /// Use the results a recent sync had for a top-level Maven project with the same inputs,
     /// instead of running Maven on it again.
     pub changed_only: bool,
@@ -1047,8 +1051,8 @@ pub fn sync_maven_skipping(
         maven::ProfileActivation::new(root, &options.maven_settings, &options.profiles, options.jdk_version);
     let linked = &options.maven_settings.linked_projects;
     let poms = maven::project_poms(root, linked, options.maven_settings.auto_discover, skip_dir);
-    let mut model =
-        maven::load_from_poms(root, maven::default_local_repo(), &activation, &options.maven_settings, poms);
+    let repo = options.maven_repo.clone().or_else(maven::default_local_repo);
+    let mut model = maven::load_from_poms(root, repo, &activation, &options.maven_settings, poms, &options.others);
     let unlinked = maven::UnlinkedProjects::from_model(&model, &options.maven_settings);
     unlinked.filter(&mut model);
     let mut cache = MavenCache {
@@ -4013,6 +4017,7 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             &Default::default(),
             &Default::default(),
             jdk,
+            &Default::default(),
             &Default::default(),
             |_| false,
         )

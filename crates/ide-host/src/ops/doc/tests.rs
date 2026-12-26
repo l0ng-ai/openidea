@@ -109,6 +109,12 @@ async fn a_closed_file_gets_the_changes_of_an_open_one() {
         let text = f.project.documents.snapshot(doc).unwrap().text;
         f.events.lock().clear();
         let got = diff(&text, Some(new.as_bytes())).await;
+        if new.len() == old.len() {
+            // As in `rearrange_returns_utf16_edits_that_put_methods_in_order`: the scan skips a file of
+            // the same length and timestamp.
+            let file = std::fs::File::options().write(true).open(&f.path).unwrap();
+            file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2)).unwrap();
+        }
         f.sync().await;
         let events = f.document_events();
         let [IdeEvent::DocPatched { changes, .. }] = events.as_slice() else { panic!("{events:?}") };
