@@ -1955,6 +1955,8 @@ pub struct EditorSettings {
     pub font_weight: u16,
     /// Typography Settings › Bold font weight: wherever the editor renders bold.
     pub bold_font_weight: u16,
+    /// Editor › Font › Round character width to whole pixels (IDEA's integer font metrics).
+    pub whole_pixel_width: bool,
     pub general: EditorGeneralSettings,
     pub appearance: EditorAppearanceSettings,
     pub breadcrumbs: BreadcrumbsSettings,
@@ -2015,6 +2017,7 @@ impl Default for EditorSettings {
             fallback_font: String::new(),
             font_weight: 400,
             bold_font_weight: 700,
+            whole_pixel_width: false,
             general: EditorGeneralSettings::default(),
             appearance: EditorAppearanceSettings::default(),
             breadcrumbs: BreadcrumbsSettings::default(),
@@ -3748,6 +3751,15 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"editor":{"fontWeight":300,"boldFontWeight":600}}"#).unwrap();
         assert_eq!((s.editor.font_weight, s.editor.bold_font_weight), (300, 600));
         assert_eq!(s.editor.font_size, 13.0);
+    }
+
+    #[test]
+    fn whole_pixel_character_width_defaults_off_and_round_trips() {
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["editor"]["wholePixelWidth"], false);
+        let s: Settings = serde_json::from_str(r#"{"editor":{"wholePixelWidth":true}}"#).unwrap();
+        assert!(s.editor.whole_pixel_width);
+        assert_eq!(serde_json::to_value(s).unwrap()["editor"]["wholePixelWidth"], true);
     }
 
     #[test]

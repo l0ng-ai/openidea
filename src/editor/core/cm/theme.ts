@@ -8,7 +8,7 @@
 import { EditorView } from "@codemirror/view";
 import type { Extension } from "@codemirror/state";
 import { BRACKET_COLORS } from "./rainbowBrackets";
-import { LINE_INSET, LINE_INSET_VAR } from "./lineInset";
+import { columnWidth, LINE_INSET, LINE_INSET_VAR } from "./lineInset";
 import { GUIDE_COLORS } from "./indentGuides";
 import { inlineBackground, inlineFramedFallback, inlineFramedModern } from "./inlineBg";
 
@@ -251,6 +251,7 @@ export const openideaTheme = EditorView.theme({
     fontWeight: "var(--fw-code, 400)",
     fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
     lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
+    letterSpacing: "var(--openidea-editor-letter-spacing, 0px)",
   },
   // Paint the editor's opaque background onto the composited scroll layer so Chromium/WebView2 keeps LCD subpixel text.
   // No horizontal bounce: it pulls the gutter away from the edge.
@@ -287,7 +288,7 @@ export const openideaTheme = EditorView.theme({
     { display: "none" },
   // Distraction Free Mode: no gutter; the text column (n chars + line padding) is centred.
   "&.cm-openidea-distractionFree": {
-    "--openidea-df-width": `calc(var(--openidea-df-columns, 80) * 1ch + ${16 + LINE_INSET}px)`,
+    "--openidea-df-width": `calc(${columnWidth("var(--openidea-df-columns, 80)")} + ${16 + LINE_INSET}px)`,
   },
   "&.cm-openidea-distractionFree .cm-gutters": { display: "none" },
   "&.cm-openidea-distractionFree .cm-content": {
@@ -321,6 +322,7 @@ export const openideaTheme = EditorView.theme({
   // Gutter: numbers | VCS bar | fold chevrons | hairline
   ".cm-gutters, .cm-openidea-stickyGutter": {
     cursor: "default",
+    letterSpacing: "0px",
     backgroundColor: "var(--bg-editor-gutter, var(--bg-editor, var(--bg-island, var(--bg-app))))",
     color: "var(--editor-line-number)",
     border: "none",

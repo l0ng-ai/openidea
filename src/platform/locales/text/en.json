@@ -9760,5 +9760,6 @@
   "APK built": "APK built",
   "App Bundle built": "App Bundle built",
   "Clean Project": "Clean Project",
-  "The project has no Android application module with a build variant.": "The project has no Android application module with a build variant."
+  "The project has no Android application module with a build variant.": "The project has no Android application module with a build variant.",
+  "Round character width to whole pixels": "Round character width to whole pixels"
 }

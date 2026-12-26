@@ -10,6 +10,11 @@ export const LINE_INSET = 2.5;
 export const LINE_INSET_VAR = "--openidea-line-inset";
 export const lineInsetPadding = `var(${LINE_INSET_VAR}, 6px)`;
 
+/** Width of `columns` editor columns in CSS, including the whole-pixel letter spacing when enabled. */
+export function columnWidth(columns: string | number): string {
+  return `calc(${columns} * 1ch + ${columns} * var(--openidea-editor-letter-spacing, 0px))`;
+}
+
 /**
  * The hanging indent of a soft-wrapped line of code: wrapped parts start at its leading
  * whitespace's column. Null for a line without one, or of whitespace only.
@@ -23,7 +28,7 @@ export function hangingIndentStyle(text: string, tabSize: number): string | null
     else break;
   }
   return cols > 0 && cols < text.length + tabSize
-    ? `padding-left: calc(${lineInsetPadding} + ${cols}ch); text-indent: -${cols}ch`
+    ? `padding-left: calc(${lineInsetPadding} + ${columnWidth(cols)}); text-indent: calc(-1 * ${columnWidth(cols)})`
     : null;
 }
 

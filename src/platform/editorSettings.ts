@@ -182,6 +182,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
   boldFontWeight: 700,
   /** Editor › Font › Line height multiplier of the font's own height; 0 keeps the pixel value. */
   lineSpacing: 0,
+  /** Editor › Font › Round character width to whole pixels (IDEA's integer font metrics). */
+  wholePixelWidth: false,
   general: {
     wheelZoom: false,
     wheelZoomScope: "active" as "active" | "all",

@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessagesHost } from "@/workbench/messages";
 import type { Settings } from "@/platform/ipc";
@@ -74,5 +74,27 @@ describe("Editor › Font focus target", () => {
     } finally {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
+  });
+
+  it("stages whole-pixel character width and previews its letter spacing", async () => {
+    render(
+      <>
+        <SettingsDialog />
+        <MessagesHost />
+      </>,
+    );
+    await act(async () => {
+      await executeAction("file.settings", "editor.font");
+    });
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    const option = within(dialog).getByRole("checkbox", { name: "Round character width to whole pixels" });
+    const preview = within(dialog).getByLabelText("Font preview") as HTMLTextAreaElement;
+    expect(option).not.toBeChecked();
+    expect(preview.style.letterSpacing).toBe("");
+    fireEvent.click(option);
+    expect(option).toBeChecked();
+    expect(preview.style.letterSpacing).toBe("0px");
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+    expect(settingsSet).toHaveBeenCalledWith("global", "editor.wholePixelWidth", "true");
   });
 });

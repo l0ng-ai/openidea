@@ -16503,5 +16503,6 @@
   "APK built": "APK 构建完成",
   "App Bundle built": "App Bundle 构建完成",
   "Clean Project": "清理项目",
-  "The project has no Android application module with a build variant.": "项目中没有带构建变体的 Android 应用模块。"
+  "The project has no Android application module with a build variant.": "项目中没有带构建变体的 Android 应用模块。",
+  "Round character width to whole pixels": "字符宽度取整像素"
 }

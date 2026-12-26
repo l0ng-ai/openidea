@@ -7,7 +7,7 @@ import { FontPicker } from "../../components/FontPicker";
 import { useSettingFocus } from "../../components/settingFocus";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Checkbox, type SelectOption, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
-import { measuredFontHeight, monoFontFamily } from "@/platform/fonts";
+import { measuredFontHeight, monoFontFamily, wholePixelLetterSpacing } from "@/platform/fonts";
 import { NumberInput, Row, SearchLabel, Select } from "../../components/Form";
 import { useLabelMatch, usePageContext, useSetting } from "../../components/context";
 import { FONT_WEIGHTS, LINE_SPACING_LIMITS, fontWeightOf, fontWeightVars } from "@/platform/editorSettings";
@@ -253,8 +253,10 @@ function Preview() {
   const [ligatures] = useSetting<boolean>("editor.ligatures");
   const [weight] = useSetting<number>("editor.fontWeight");
   const [boldWeight] = useSetting<number>("editor.boldFontWeight");
+  const [wholePixelWidth] = useSetting<boolean>("editor.wholePixelWidth");
   const [text, setText] = useState(SAMPLE);
   const fam = monoFontFamily(family, fallback, "var(--font-mono)");
+  const spacing = wholePixelWidth ? wholePixelLetterSpacing(family, fallback, size) : null;
   return (
     <>
       <div className={styles.previewTitle}>
@@ -271,6 +273,7 @@ function Preview() {
           fontFamily: fam,
           fontSize: `${size}px`,
           lineHeight: `${line}px`,
+          ...(spacing !== null && { letterSpacing: `${spacing}px` }),
           fontVariantLigatures: ligatures ? "normal" : "none",
         }}
       />
@@ -284,6 +287,7 @@ const FONT_SECTIONS: EditorSection[] = [
       { t: "custom", label: "Font", keywords: ["font family", "Show only monospaced fonts"], component: FontRow },
       { t: "custom", label: "Size", keywords: ["Line height"], component: SizeRow },
       { t: "check", key: "editor.ligatures", label: "Enable ligatures" },
+      { t: "check", key: "editor.wholePixelWidth", label: "Round character width to whole pixels" },
     ],
   },
   {
@@ -331,7 +335,18 @@ export const FONT_PAGE: PageSpec = {
   group: "Editor",
   order: 22,
   projectScope: true,
-  keywords: ["typeface", "monospace", "ligatures", "font size", "line spacing", "font weight", "bold"],
+  keywords: [
+    "typeface",
+    "monospace",
+    "ligatures",
+    "font size",
+    "line spacing",
+    "font weight",
+    "bold",
+    "letter spacing",
+    "character width",
+    "whole pixels",
+  ],
   component: FontPage,
   dynamicLabels: () => sectionLabels(FONT_SECTIONS),
 };
