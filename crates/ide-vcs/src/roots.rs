@@ -159,11 +159,13 @@ pub struct ProjectUpdateTarget {
 }
 
 impl Repos {
-    /// Discovers repositories in independent project folders of a workspace.
+    /// Discovers repositories in independent project folders of a workspace. Nested repositories
+    /// ignored by their enclosing repository's rules are left out — a clone of a dependency is not
+    /// one of the project's roots — while declared submodules stay (see [`Self::discover_unignored`]).
     pub fn discover_roots(roots: &[PathBuf], skip: &dyn Fn(&Path) -> bool) -> IdeResult<Self> {
         let mut repos = Vec::new();
         for root in roots {
-            for repo in Self::discover(root, skip)?.repos {
+            for repo in Self::discover_unignored(root, skip)?.repos {
                 if !repos.iter().any(|r: &Arc<Repo>| r.root() == repo.root()) {
                     repos.push(repo);
                 }
@@ -820,6 +822,28 @@ mod tests {
         assert_eq!(repos.for_path(&file).unwrap().root(), api.join("libs/sdk"), "a nested file is its own repo's");
         assert_eq!(repos.for_path(&docs.join("a.md")).unwrap().root(), mono, "a subfolder member is its repo's");
         assert!(repos.for_path(&plain.join("x")).is_none());
+    }
+
+    /// A workspace member's git-ignored clone of a dependency is not a VCS root (#13774): the
+    /// Git Log shows the project's repositories, not every repository under its dependencies.
+    #[test]
+    fn workspace_scan_skips_a_git_ignored_dependency_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let (project, dep, kept) =
+            (base.join("project"), base.join("project/third-party/lib"), base.join("project/tools/gen"));
+        git_init(&project);
+        git_init(&dep);
+        git_init(&kept);
+        std::fs::write(project.join(".gitignore"), "/third-party/\n").unwrap();
+
+        let repos = Repos::discover_roots(std::slice::from_ref(&project), &|_| false).unwrap();
+        assert_eq!(
+            repos.roots(),
+            [project.clone(), kept.clone()],
+            "the ignored dependency clone is not a root; a tracked nested one is"
+        );
+        assert_eq!(Repos::discover(&project, &|_| false).unwrap().roots(), [project, dep, kept]);
     }
 
     /// A folder the enclosing repository still tracks became a repository of its own: both
