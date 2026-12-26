@@ -9510,6 +9510,8 @@ export type CompletionSettings = {
 	documentationDelay?: number,
 	parameterInfo?: boolean,
 	parameterInfoDelay?: number,
+	/**  Parameter Info › Show full method signatures: the method name and return type along with the parameters. */
+	showFullMethodSignatures?: boolean,
 };
 
 export type ComposeFileOverride = "kept" | "excluded";
