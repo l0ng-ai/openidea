@@ -1,8 +1,15 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const openUrl = vi.fn(async (_url: string) => {});
+const { openUrl, webOpen, guessOs, isWebMode } = vi.hoisted(() => ({
+  openUrl: vi.fn(async (_url: string) => {}),
+  webOpen: vi.fn(async (_url: string, _browser: string | null) => ({ status: "ok", data: null })),
+  guessOs: vi.fn(() => "windows"),
+  isWebMode: vi.fn(() => false),
+}));
 
-vi.mock("./ipc", () => ({ isTauri: () => true }));
+vi.mock("./ipc", () => ({ isTauri: () => true, call: (result: unknown) => result, commands: { webOpen } }));
+vi.mock("./osInfo", () => ({ guessOs }));
+vi.mock("./webBridge", () => ({ isWebMode }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
 
 import {
@@ -12,6 +19,60 @@ import {
   openExternalUrl,
   registerUrlHandler,
 } from "./openUrl";
+
+describe("Linux desktop links", () => {
+  beforeEach(() => {
+    guessOs.mockReturnValue("linux");
+    webOpen.mockClear();
+    openUrl.mockClear();
+  });
+  afterEach(() => {
+    guessOs.mockReturnValue("windows");
+  });
+
+  it("uses the host launcher for web links and leaves non-web links to the opener", async () => {
+    const url = "https://example.com/a?b=1#section";
+    await openExternalUrl(url);
+    await openExternalUrl("mailto:a@b.co");
+    expect(webOpen).toHaveBeenCalledExactlyOnceWith(url, null);
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith("mailto:a@b.co");
+  });
+
+  it("leaves the Linux web client in the browser", async () => {
+    isWebMode.mockReturnValueOnce(true);
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    try {
+      await openExternalUrl("https://example.com/");
+      expect(open).toHaveBeenCalledExactlyOnceWith("https://example.com/", "_blank", "noopener");
+      expect(webOpen).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it.each([
+    ["Homepage-style _blank", "_blank", {}],
+    ["Ctrl", "", { ctrlKey: true }],
+  ])("routes a %s click before Tauri's window listener", (_name, target, modifiers) => {
+    const tauriClick = vi.fn((event: MouseEvent) => {
+      if (!event.defaultPrevented) void openUrl("https://example.com/docs");
+    });
+    window.addEventListener("click", tauriClick);
+    const off = installLinkClicks();
+    document.body.innerHTML = `<a href="https://example.com/docs" target="${target}"><span>Homepage</span></a>`;
+    try {
+      document
+        .querySelector("span")!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...modifiers }));
+      expect(tauriClick).toHaveBeenCalledOnce();
+      expect(openUrl).not.toHaveBeenCalled();
+      expect(webOpen).toHaveBeenCalledExactlyOnceWith("https://example.com/docs", null);
+    } finally {
+      off();
+      window.removeEventListener("click", tauriClick);
+    }
+  });
+});
 
 describe("openExternalUrl", () => {
   beforeEach(() => openUrl.mockClear());
