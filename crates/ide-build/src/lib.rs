@@ -100,6 +100,7 @@ pub fn load_linked(
         sbt_settings,
         None,
         &Default::default(),
+        &Default::default(),
         |_| false,
     )
 }
@@ -116,10 +117,11 @@ pub fn load_linked_with_jdk(
     sbt_settings: &ide_core::settings::SbtSettings,
     maven_jdk_version: Option<u32>,
     android_variants: &std::collections::BTreeMap<String, String>,
+    others: &maven::OpenParents,
     skip_build_dir: impl Fn(&Path) -> bool,
 ) -> BuildModel {
-    let maven =
-        load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, &skip_build_dir).map(|mut m| {
+    let maven = load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, others, &skip_build_dir)
+        .map(|mut m| {
             // The user settings' profiles can be chosen too (`-P` applies to them as well).
             if let Some(settings_file) = maven::user_settings_file(root, settings) {
                 for p in maven::settings_profiles(&settings_file) {
@@ -161,6 +163,7 @@ pub fn load_declared_maven(
     maven_repo: Option<PathBuf>,
     settings: &ide_core::settings::MavenSettings,
     maven_jdk_version: Option<u32>,
+    others: &maven::OpenParents,
     skip_maven_dir: impl Fn(&Path) -> bool,
 ) -> Option<MavenModel> {
     let poms = maven::project_poms(root, &settings.linked_projects, settings.auto_discover, skip_maven_dir);
@@ -168,7 +171,7 @@ pub fn load_declared_maven(
         let activation =
             maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
         let repo = maven_repo.or_else(maven::default_local_repo);
-        let mut m = maven::load_from_poms(root, repo, &activation, settings, poms);
+        let mut m = maven::load_from_poms(root, repo, &activation, settings, poms, others);
         maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
         m
     })
@@ -618,6 +621,7 @@ mod tests {
                 &Default::default(),
                 &Default::default(),
                 None,
+                &Default::default(),
                 &Default::default(),
                 |_| panic!("automatic discovery is off"),
             )
