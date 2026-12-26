@@ -122,9 +122,7 @@ export function CliSignInDialog({
   const [enterpriseHost, setEnterpriseHost] = useState("");
   const targetKind = target.kind;
   const agentId = target.kind === "agent" ? target.id : "";
-  const copilotLogin =
-    target.kind === "agent" &&
-    (target.baseId ? /^copilot(?:-|$)/.test(target.baseId) : /^copilot(?:-|$)/.test(agentId));
+  const copilotLogin = target.kind === "agent" && /^copilot(?:-|$)/.test(target.baseId || agentId);
   const [hostConfirmed, setHostConfirmed] = useState(() => !copilotLogin);
 
   useEffect(() => {
@@ -272,6 +270,8 @@ export function CliSignInDialog({
     };
   }, [agentId, attempt, copilotLogin, enterpriseHost, hostConfirmed, targetKind]);
 
+  // Copilot asks for the host again: a wrong one is the likely cause.
+  const retry = () => (copilotLogin ? setHostConfirmed(false) : setAttempt((n) => n + 1));
   const running = hostConfirmed && exitCode === null && !error;
   const title = target.kind === "gh" ? tx("Sign In to GitHub CLI") : tx`Sign In to ${target.name}`;
 
@@ -349,7 +349,7 @@ export function CliSignInDialog({
                 { label: "Cancel", role: "cancel", onClick: cancelAndClose },
               ]
             : [
-                { label: "Retry", role: "default", onClick: () => setAttempt((n) => n + 1) },
+                { label: "Retry", role: "default", onClick: retry },
                 { label: "Close", role: "cancel", onClick: cancelAndClose },
               ]
       }
@@ -366,9 +366,6 @@ export function CliSignInDialog({
               value={enterpriseHost}
               placeholder="https://example.ghe.com"
               onChange={(event) => setEnterpriseHost(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") setHostConfirmed(true);
-              }}
             />
             <p className={styles.hostHint}>
               <T>Leave empty for GitHub.com, or enter your *.ghe.com host.</T>

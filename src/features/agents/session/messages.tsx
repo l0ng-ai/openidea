@@ -454,7 +454,7 @@ function AgentErrorEntry({ task, message }: { task: RowTask; message: string }) 
       </div>
       {signingIn && (
         <CliSignInDialog
-          target={{ kind: "agent", id: task.provider, name }}
+          target={{ kind: "agent", id: task.provider, name, baseId: providerBase }}
           onClose={() => setSigningIn(false)}
           onCompleted={() => {
             void refreshProviders();
