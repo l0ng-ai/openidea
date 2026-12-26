@@ -393,6 +393,9 @@ export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenati
 /** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
 export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
 export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
+/** PhpStorm's unnecessary double quotes inspection (`editor/lsp/semantic/php/unnecessaryDoubleQuotes.ts`). */
+export const PHP_UNNECESSARY_DOUBLE_QUOTES_PRODUCER = "php-unnecessary-double-quotes";
+export const PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION = "builtin:php-unnecessary-double-quotes";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -604,6 +607,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "PHP",
     description:
       "Reports unnecessary return and continue statements that can be safely removed: a bare 'return;' that is the last statement of a function or method, and a bare 'continue;' that is the last statement of a loop. Alt+Enter removes the statement, together with its line when it is alone on it. Return or continue statements with an expression, unbraced loop bodies, statements inside nested blocks such as 'if', 'switch', 'try' or 'finally', closures and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION,
+    suppressId: "PhpUnnecessaryDoubleQuotesInspection",
+    producer: PHP_UNNECESSARY_DOUBLE_QUOTES_PRODUCER,
+    name: "Double quotes are unnecessary",
+    group: "PHP",
+    description:
+      "Reports double-quoted string literals that do not contain string interpolation, escape sequences or single quotes, so they can be written with single quotes instead. Any backslash counts as an escape sequence, even before another backslash, a double quote or a dollar sign, so strings with escapes are left alone; interpolated variables such as $name, {$name} or ${name}, strings containing a single quote, heredoc and nowdoc literals, and strings in embedded non-PHP code are left alone too. The 'Replace unnecessary double quotes' quick fix rewrites the literal with single quotes, keeping its value. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
   },
   {

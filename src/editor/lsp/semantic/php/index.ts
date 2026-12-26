@@ -12,6 +12,7 @@ import { phpPromotePropertyIntentions } from "./promoteProperty";
 import { phpPropertyIntentions } from "./propertyActions";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 import { phpShortArrayIntentions } from "./shortArray";
+import { phpUnnecessaryDoubleQuotesFixes } from "./unnecessaryDoubleQuotes";
 import { phpUnnecessaryStopStatementFixes, phpUnnecessaryStopStatementIntentions } from "./unnecessaryStopStatement";
 
 const STYLE = {
@@ -102,7 +103,10 @@ const phpSemantics: LanguageSemantics = {
     ...phpInvertIfIntentions(view),
     ...phpUnnecessaryStopStatementIntentions(view),
   ],
-  quickFixes: (view, from, to) => [...phpUnnecessaryStopStatementFixes(view, from, to)],
+  quickFixes: (view, from, to) => [
+    ...phpUnnecessaryStopStatementFixes(view, from, to),
+    ...phpUnnecessaryDoubleQuotesFixes(view, from, to),
+  ],
   generate: phpGenerateEntries,
 };
 
