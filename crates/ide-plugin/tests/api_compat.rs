@@ -35,6 +35,7 @@ fn components() -> Vec<PathBuf> {
         repo().join("crates/ide-plugin/tests/fixtures/editor-tab-title/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/rename/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/rename-policy/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/plugin-apis/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/diagnostics/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/inlay-hints/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/language-features/dist/plugin.wasm"),

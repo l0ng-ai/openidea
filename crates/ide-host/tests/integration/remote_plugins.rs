@@ -179,10 +179,51 @@ async fn remote_approval_pins_the_servers_executable_only() {
     };
     let (result, ()) = tokio::join!(run, approve);
     assert_eq!(result.unwrap(), json!("0 problems"));
-    let again = tokio::time::timeout(Duration::from_secs(10), invoke(&peer, "plugin_run_command", args))
+    let again = tokio::time::timeout(Duration::from_secs(10), invoke(&peer, "plugin_run_command", args.clone()))
         .await
         .expect("the approved command runs without another prompt");
     assert_eq!(again.unwrap(), json!("0 problems"));
+
+    // A replacement during a command needs a new decision on the desktop.
+    std::fs::write(&tool, "#!/bin/sh\n# updated\necho '<checkstyle/>'\n").unwrap();
+    let run = invoke(&peer, "plugin_run_command", args.clone());
+    let review = async {
+        let prompt = || {
+            client.plugin_events.lock().iter().find_map(|m| {
+                let PluginEvent::PromptRequested {
+                    prompt_id,
+                    prompt: ide_plugin::Prompt::ProgramChanged { change },
+                    ..
+                } = &m.event
+                else {
+                    return None;
+                };
+                assert_eq!(m.window.as_deref(), Some("main"));
+                assert_eq!(Path::new(&change.path), tool);
+                assert_eq!(change.capability, "process:checkstyle");
+                Some(prompt_id.clone())
+            })
+        };
+        until("server replacement approval", 10, || prompt().is_some()).await;
+        let answer = json!({ "promptId": prompt().unwrap(), "answer": ["allow"] });
+        assert_eq!(invoke(&peer, "plugin_answer_prompt", answer).await.unwrap(), json!(true));
+    };
+    let (result, ()) = tokio::join!(run, review);
+    assert_eq!(result.unwrap(), json!("0 problems"));
+    let again = tokio::time::timeout(Duration::from_secs(10), invoke(&peer, "plugin_run_command", args)).await.unwrap();
+    assert_eq!(again.unwrap(), json!("0 problems"));
+
+    // Settings inspects and renews the server's pin, never the desktop's.
+    std::fs::write(&tool, "#!/bin/sh\necho '<checkstyle/>'\n").unwrap();
+    let selection = json!({ "pluginId": "test.checkstyle", "program": "checkstyle", "scope": "global" });
+    let changed = invoke(&peer, "plugin_program", selection.clone()).await.unwrap();
+    assert_eq!(changed["kind"], "changed");
+    assert_eq!(changed["path"], json!(tool));
+    let mut approval = selection.clone();
+    approval["revision"] = changed["revision"].clone();
+    invoke(&peer, "plugin_reapprove_program", approval).await.unwrap();
+    let ready = invoke(&peer, "plugin_program", selection).await.unwrap();
+    assert_eq!(ready, json!({ "kind": "ready", "path": tool }));
     assert_eq!(
         desktop.program_for("test.checkstyle", "checkstyle").unwrap(),
         bin.join("checkstyle").canonicalize().unwrap()

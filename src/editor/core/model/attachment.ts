@@ -25,6 +25,8 @@ import {
   type TextEditorHandle,
 } from "@/editor/api";
 import { restoresVcsText, useDocMeta, type DocAttachmentTarget, type DocumentManager } from "./document";
+import { isRemote } from "../cm/lineMarks";
+import { TransientDoc } from "./transient";
 import { saveOnBlur } from "../saveOnBlur";
 import { editorHistoryBindings } from "../cm/baseKeymap";
 import { contributionExtensions, indentExtension } from "../cm/setup";
@@ -34,14 +36,16 @@ class AttachedView implements DocAttachmentTarget {
   forwarding = false;
   storedState: EditorState | null = null;
   history = new Compartment();
+  readonly transient = new TransientDoc();
   readonly listeners = new Set<(changes: ChangeSet) => void>();
   historyState?: () => EditorState | null;
   adoptHistory?: (state: EditorState) => void;
 
   applyExternal(changes: ChangeSet, annotations: Annotation<unknown>[]) {
     if (this.forwarding) return;
-    if (this.view) this.view.dispatch({ changes, annotations });
-    else if (this.storedState) this.storedState = this.storedState.update({ changes, annotations }).state;
+    const viewChanges = this.transient.external(changes);
+    if (this.view) this.view.dispatch({ changes: viewChanges, annotations });
+    else if (this.storedState) this.storedState = this.storedState.update({ changes: viewChanges, annotations }).state;
     for (const listener of this.listeners) listener(changes);
   }
 }
@@ -106,7 +110,12 @@ export async function attachDocument(
         }
         _removeEditor(handle);
         if (target.view === view) {
-          target.storedState = view.state;
+          const restore = target.transient.active ? target.transient.restore(model.sync.localText) : null;
+          target.storedState =
+            restore && !restore.empty
+              ? view.state.update({ changes: restore, annotations: [transientChange.of(true)] }).state
+              : view.state;
+          target.transient.reset();
           target.view = null;
         }
       },
@@ -159,10 +168,12 @@ export async function attachDocument(
           view.update([tr]);
           continue;
         }
+        const changes = target.transient.local(tr, model.sync.localText);
         target.forwarding = true;
         try {
           view.update([tr]);
-          slot.dispatchLocal({ changes: tr.changes, userEvent: tr.annotation(Transaction.userEvent) });
+          if (changes && !changes.empty)
+            slot.dispatchLocal({ changes, userEvent: tr.annotation(Transaction.userEvent) });
         } finally {
           target.forwarding = false;
         }
@@ -214,9 +225,11 @@ export async function attachDocument(
       documentSynced.of(() => model.sync.whenIdle()),
       EditorView.updateListener.of((u) => {
         if (released || model.closed || target.forwarding) return;
-        for (const tr of u.transactions)
-          if (tr.docChanged && !isExternalChange(tr) && !tr.annotation(transientChange))
-            model.onLocal(tr.changes, target, restoresVcsText(tr));
+        for (const tr of u.transactions) {
+          if (!tr.docChanged || isExternalChange(tr)) continue;
+          const changes = target.transient.local(tr, model.sync.localText);
+          if (changes && !changes.empty) model.onLocal(changes, target, restoresVcsText(tr), isRemote(tr));
+        }
       }),
     ],
     save: async (options) => {

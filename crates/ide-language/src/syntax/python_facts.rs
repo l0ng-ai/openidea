@@ -17,6 +17,19 @@ pub struct PythonFacts {
     pub classes: Vec<PythonClassFacts>,
     /// `# noinspection` comments, in source order.
     pub suppressions: Vec<PythonSuppression>,
+    /// Names that shadow a binding from an outer scope, in source order.
+    pub shadowings: Vec<PythonShadowing>,
+}
+
+/// A name that shadows a binding from an enclosing scope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PythonShadowing {
+    pub name: String,
+    /// The shadowing identifier (selection range).
+    pub selection: crate::Range,
+    /// The statement or definition the warning belongs to, for `# noinspection`.
+    pub statement: crate::Range,
 }
 
 /// A `# noinspection Id1,Id2` comment (PyCharm's) and the code it covers: the statement
@@ -110,7 +123,11 @@ fn extract(tree: &Tree, text: &str) -> PythonFacts {
             methods: methods_of(node, text, &idx, &imports),
         });
     });
-    PythonFacts { classes, suppressions: suppressions(tree, text, &idx) }
+    PythonFacts {
+        classes,
+        suppressions: suppressions(tree, text, &idx),
+        shadowings: collect_shadowings(tree, text, &idx),
+    }
 }
 
 /// The row a definition starts on: its first decorator's when it has one.
@@ -371,6 +388,526 @@ fn is_string(statement: Node) -> bool {
 fn statements_of(block: Node) -> Vec<Node> {
     let mut cursor = block.walk();
     block.named_children(&mut cursor).filter(|child| child.kind() != "comment").collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScopeKind {
+    Module,
+    Class,
+    Function,
+    Lambda,
+    Comprehension,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingKind {
+    /// A function or class name. PyCharm does not report a nested function shadowing a
+    /// method of its enclosing class, so class-body definitions are not outer bindings.
+    Definition,
+    Value,
+    Parameter,
+}
+
+struct Binding {
+    name: String,
+    start: usize,
+    end: usize,
+    statement: (usize, usize),
+    kind: BindingKind,
+    candidate: bool,
+}
+
+struct Scope {
+    kind: ScopeKind,
+    parent: Option<usize>,
+    bindings: Vec<Binding>,
+    globals: Vec<String>,
+    nonlocals: Vec<String>,
+}
+
+struct Scopes {
+    scopes: Vec<Scope>,
+}
+
+impl Scopes {
+    fn new() -> Self {
+        Self {
+            scopes: vec![Scope {
+                kind: ScopeKind::Module,
+                parent: None,
+                bindings: Vec::new(),
+                globals: Vec::new(),
+                nonlocals: Vec::new(),
+            }],
+        }
+    }
+
+    fn push(&mut self, kind: ScopeKind, parent: usize) -> usize {
+        let id = self.scopes.len();
+        self.scopes.push(Scope {
+            kind,
+            parent: Some(parent),
+            bindings: Vec::new(),
+            globals: Vec::new(),
+            nonlocals: Vec::new(),
+        });
+        id
+    }
+
+    fn bind(&mut self, scope: usize, name_node: Node, text: &str, kind: BindingKind, report: bool) {
+        let name = text_of(name_node, text);
+        if name.is_empty() {
+            return;
+        }
+        let scope_kind = self.scopes[scope].kind;
+        let named = match kind {
+            BindingKind::Parameter => name.as_str() != "self" && !name.starts_with('_'),
+            BindingKind::Definition | BindingKind::Value => name != "_",
+        };
+        let candidate = report && named && !matches!(scope_kind, ScopeKind::Class | ScopeKind::Comprehension);
+        let statement = enclosing_statement(name_node);
+        self.scopes[scope].bindings.push(Binding {
+            name,
+            start: name_node.start_byte(),
+            end: name_node.end_byte(),
+            statement: (statement.start_byte(), statement.end_byte()),
+            kind,
+            candidate,
+        });
+    }
+
+    fn add_parameters(&mut self, params: Node, scope: usize, text: &str) {
+        for param in child_nodes(params) {
+            let mut names = Vec::new();
+            match param.kind() {
+                "identifier" => names.push(param),
+                "typed_parameter" => {
+                    if let Some(first) = param.named_child(0) {
+                        match first.kind() {
+                            "identifier" | "keyword_identifier" => names.push(first),
+                            "list_splat_pattern" | "dictionary_splat_pattern" => {
+                                if let Some(name) = first.named_child(0).filter(|n| is_name_node(*n)) {
+                                    names.push(name);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                "default_parameter" => {
+                    if let Some(name) = param.child_by_field_name("name") {
+                        if is_name_node(name) {
+                            names.push(name);
+                        } else if name.kind() == "tuple_pattern" {
+                            collect_target_identifiers(name, &mut names);
+                        }
+                    }
+                }
+                "typed_default_parameter" => {
+                    if let Some(name) = param.child_by_field_name("name").filter(|n| is_name_node(*n)) {
+                        names.push(name);
+                    }
+                }
+                "list_splat_pattern" | "dictionary_splat_pattern" => {
+                    if let Some(name) = param.named_child(0).filter(|n| is_name_node(*n)) {
+                        names.push(name);
+                    }
+                }
+                "tuple_pattern" => collect_target_identifiers(param, &mut names),
+                _ => {}
+            }
+            for name in names {
+                self.bind(scope, name, text, BindingKind::Parameter, true);
+            }
+        }
+    }
+}
+
+fn is_name_node(node: Node) -> bool {
+    matches!(node.kind(), "identifier" | "keyword_identifier")
+}
+
+fn child_nodes(node: Node) -> Vec<Node> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).collect()
+}
+
+/// The outermost node before the enclosing block: the statement a warning is attached to.
+fn enclosing_statement(mut node: Node) -> Node {
+    while let Some(parent) = node.parent() {
+        if matches!(parent.kind(), "module" | "block") {
+            break;
+        }
+        node = parent;
+    }
+    node
+}
+
+fn collect_shadowings(tree: &Tree, text: &str, idx: &LineIndex) -> Vec<PythonShadowing> {
+    let mut scopes = Scopes::new();
+    walk(tree.root_node(), 0, text, &mut scopes);
+    let mut found = Vec::new();
+    for scope in &scopes.scopes {
+        if matches!(scope.kind, ScopeKind::Class | ScopeKind::Comprehension) {
+            continue;
+        }
+        for binding in &scope.bindings {
+            if !binding.candidate {
+                continue;
+            }
+            let declared =
+                scope.globals.iter().any(|n| n == &binding.name) || scope.nonlocals.iter().any(|n| n == &binding.name);
+            if declared || !shadows_outer(&scopes.scopes, scope.parent, &binding.name) {
+                continue;
+            }
+            found.push((
+                binding.start,
+                PythonShadowing {
+                    name: binding.name.clone(),
+                    selection: idx.range(binding.start, binding.end),
+                    statement: idx.range(binding.statement.0, binding.statement.1),
+                },
+            ));
+        }
+    }
+    found.sort_by_key(|(start, _)| *start);
+    found.into_iter().map(|(_, shadowing)| shadowing).collect()
+}
+
+fn shadows_outer(scopes: &[Scope], mut scope: Option<usize>, name: &str) -> bool {
+    while let Some(id) = scope {
+        let current = &scopes[id];
+        match current.kind {
+            // PyCharm resolves a name to the comprehension's own variable and stops there.
+            ScopeKind::Comprehension => {
+                if current.bindings.iter().any(|b| b.name.as_str() == name) {
+                    return false;
+                }
+            }
+            ScopeKind::Class => {
+                if current.bindings.iter().any(|b| b.name.as_str() == name && b.kind != BindingKind::Definition) {
+                    return true;
+                }
+            }
+            ScopeKind::Module | ScopeKind::Function | ScopeKind::Lambda => {
+                if current.bindings.iter().any(|b| b.name.as_str() == name) {
+                    return true;
+                }
+            }
+        }
+        scope = current.parent;
+    }
+    false
+}
+
+/// The nearest enclosing scope that owns a walrus target (skipping comprehension scopes).
+fn outer_binding_scope(scopes: &Scopes, mut scope: usize) -> usize {
+    while scopes.scopes[scope].kind == ScopeKind::Comprehension {
+        match scopes.scopes[scope].parent {
+            Some(parent) => scope = parent,
+            None => break,
+        }
+    }
+    scope
+}
+
+fn walk(node: Node, scope: usize, text: &str, scopes: &mut Scopes) {
+    match node.kind() {
+        "function_definition" => {
+            if let Some(name) = node.child_by_field_name("name") {
+                scopes.bind(scope, name, text, BindingKind::Definition, true);
+            }
+            let body = node.child_by_field_name("body");
+            let params = node.child_by_field_name("parameters");
+            let inner = scopes.push(ScopeKind::Function, scope);
+            if let Some(params) = params {
+                scopes.add_parameters(params, inner, text);
+            }
+            for child in child_nodes(node) {
+                let is_body = body.is_some_and(|b| same_span(b, child));
+                if is_body {
+                    walk(child, inner, text, scopes);
+                } else {
+                    // Parameter defaults and annotations evaluate in the enclosing scope.
+                    walk(child, scope, text, scopes);
+                }
+            }
+            return;
+        }
+        "class_definition" => {
+            if let Some(name) = node.child_by_field_name("name") {
+                scopes.bind(scope, name, text, BindingKind::Definition, true);
+            }
+            let body = node.child_by_field_name("body");
+            let inner = scopes.push(ScopeKind::Class, scope);
+            for child in child_nodes(node) {
+                if body.is_some_and(|b| same_span(b, child)) {
+                    walk(child, inner, text, scopes);
+                } else {
+                    walk(child, scope, text, scopes);
+                }
+            }
+            return;
+        }
+        "lambda" => {
+            let body = node.child_by_field_name("body");
+            let params = node.child_by_field_name("parameters");
+            let inner = scopes.push(ScopeKind::Lambda, scope);
+            if let Some(params) = params {
+                scopes.add_parameters(params, inner, text);
+            }
+            for child in child_nodes(node) {
+                if body.is_some_and(|b| same_span(b, child)) {
+                    walk(child, inner, text, scopes);
+                } else {
+                    walk(child, scope, text, scopes);
+                }
+            }
+            return;
+        }
+        "list_comprehension" | "set_comprehension" | "dictionary_comprehension" | "generator_expression" => {
+            let inner = scopes.push(ScopeKind::Comprehension, scope);
+            for child in child_nodes(node) {
+                walk(child, inner, text, scopes);
+            }
+            return;
+        }
+        "for_in_clause" => {
+            if let Some(left) = node.child_by_field_name("left") {
+                add_target_bindings(scopes, scope, left, text, false);
+            }
+            for child in child_nodes(node) {
+                walk(child, scope, text, scopes);
+            }
+            return;
+        }
+        "for_statement" => {
+            if let Some(left) = node.child_by_field_name("left") {
+                add_target_bindings(scopes, scope, left, text, true);
+            }
+            for child in child_nodes(node) {
+                walk(child, scope, text, scopes);
+            }
+            return;
+        }
+        "assignment" | "augmented_assignment" => {
+            if let Some(left) = node.child_by_field_name("left") {
+                add_target_bindings(scopes, scope, left, text, true);
+            }
+            for child in child_nodes(node) {
+                walk(child, scope, text, scopes);
+            }
+            return;
+        }
+        "named_expression" => {
+            if let Some(name) = node.child_by_field_name("name") {
+                let target = outer_binding_scope(scopes, scope);
+                scopes.bind(target, name, text, BindingKind::Value, true);
+            }
+            for child in child_nodes(node) {
+                walk(child, scope, text, scopes);
+            }
+            return;
+        }
+        "with_item" => {
+            if let Some(value) = node.child_by_field_name("value") {
+                add_with_targets(value, scope, text, scopes);
+            }
+            for child in child_nodes(node) {
+                walk(child, scope, text, scopes);
+            }
+            return;
+        }
+        "except_clause" => {
+            // `except b as e` parses as an `as_pattern` in the `value` field.
+            if let Some(value) = node.child_by_field_name("value") {
+                add_with_targets(value, scope, text, scopes);
+            }
+            if let Some(alias) = node.child_by_field_name("alias") {
+                add_target_bindings(scopes, scope, alias, text, true);
+            }
+            for child in child_nodes(node) {
+                walk(child, scope, text, scopes);
+            }
+            return;
+        }
+        "import_statement" | "import_from_statement" | "future_import_statement" => {
+            add_import_bindings(scopes, scope, node, text);
+            return;
+        }
+        "global_statement" => {
+            let names: Vec<String> =
+                child_nodes(node).into_iter().filter(|n| is_name_node(*n)).map(|n| text_of(n, text)).collect();
+            scopes.scopes[scope].globals.extend(names);
+            return;
+        }
+        "nonlocal_statement" => {
+            let names: Vec<String> =
+                child_nodes(node).into_iter().filter(|n| is_name_node(*n)).map(|n| text_of(n, text)).collect();
+            scopes.scopes[scope].nonlocals.extend(names);
+            return;
+        }
+        "case_clause" => {
+            let mut captures = Vec::new();
+            for child in child_nodes(node) {
+                if child.kind() == "case_pattern" {
+                    match_captures(child, &mut captures);
+                }
+            }
+            for capture in captures {
+                scopes.bind(scope, capture, text, BindingKind::Value, true);
+            }
+            for child in child_nodes(node) {
+                walk(child, scope, text, scopes);
+            }
+            return;
+        }
+        _ => {}
+    }
+    for child in child_nodes(node) {
+        walk(child, scope, text, scopes);
+    }
+}
+
+fn same_span(a: Node, b: Node) -> bool {
+    a.start_byte() == b.start_byte() && a.end_byte() == b.end_byte()
+}
+
+fn add_target_bindings(scopes: &mut Scopes, scope: usize, target: Node, text: &str, report: bool) {
+    let mut names = Vec::new();
+    collect_target_identifiers(target, &mut names);
+    for name in names {
+        scopes.bind(scope, name, text, BindingKind::Value, report);
+    }
+}
+
+fn collect_target_identifiers<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
+    match node.kind() {
+        "identifier" | "keyword_identifier" => out.push(node),
+        "pattern_list"
+        | "tuple_pattern"
+        | "list_pattern"
+        | "expression_list"
+        | "tuple"
+        | "list"
+        | "parenthesized_expression"
+        | "as_pattern_target"
+        | "pattern" => {
+            for child in child_nodes(node) {
+                collect_target_identifiers(child, out);
+            }
+        }
+        "list_splat_pattern" | "list_splat" | "dictionary_splat_pattern" => {
+            if let Some(child) = node.named_child(0) {
+                collect_target_identifiers(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn add_with_targets(node: Node, scope: usize, text: &str, scopes: &mut Scopes) {
+    match node.kind() {
+        "as_pattern" => {
+            if let Some(alias) = node.child_by_field_name("alias") {
+                add_target_bindings(scopes, scope, alias, text, true);
+            }
+            if let Some(inner) = node.named_child(0) {
+                add_with_targets(inner, scope, text, scopes);
+            }
+        }
+        "parenthesized_expression" | "tuple" | "expression_list" | "list" | "pattern_list" => {
+            for child in child_nodes(node) {
+                add_with_targets(child, scope, text, scopes);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn add_import_bindings(scopes: &mut Scopes, scope: usize, node: Node, text: &str) {
+    let mut names = Vec::new();
+    let mut cursor = node.walk();
+    for child in node.children_by_field_name("name", &mut cursor) {
+        match child.kind() {
+            "aliased_import" => {
+                if let Some(alias) = child.child_by_field_name("alias") {
+                    names.push(alias);
+                }
+            }
+            "dotted_name" => {
+                if let Some(first) = child.named_child(0).filter(|n| is_name_node(*n)) {
+                    names.push(first);
+                }
+            }
+            _ if is_name_node(child) => names.push(child),
+            _ => {}
+        }
+    }
+    for name in names {
+        scopes.bind(scope, name, text, BindingKind::Value, false);
+    }
+}
+
+/// The identifiers a match pattern binds; class names, keyword names and literal keys are not captures.
+fn match_captures<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
+    match node.kind() {
+        "case_pattern" => {
+            for child in child_nodes(node) {
+                match_captures(child, out);
+            }
+        }
+        "as_pattern" => {
+            for child in child_nodes(node) {
+                if is_name_node(child) {
+                    out.push(child);
+                } else {
+                    match_captures(child, out);
+                }
+            }
+        }
+        "keyword_pattern" => {
+            for child in child_nodes(node).into_iter().skip(1) {
+                match_captures(child, out);
+            }
+        }
+        "class_pattern" => {
+            for child in child_nodes(node).into_iter().skip(1) {
+                match_captures(child, out);
+            }
+        }
+        "dict_pattern" => {
+            let mut cursor = node.walk();
+            let values: Vec<Node> = node.children_by_field_name("value", &mut cursor).collect();
+            for value in values {
+                match_captures(value, out);
+            }
+            for child in child_nodes(node) {
+                if child.kind() == "splat_pattern" {
+                    match_captures(child, out);
+                }
+            }
+        }
+        "splat_pattern" => {
+            if let Some(name) = node.named_child(0).filter(|n| is_name_node(*n)) {
+                out.push(name);
+            }
+        }
+        "list_pattern" | "tuple_pattern" | "union_pattern" => {
+            for child in child_nodes(node) {
+                match_captures(child, out);
+            }
+        }
+        "dotted_name" => {
+            if let Some(first) = node.named_child(0).filter(|n| is_name_node(*n))
+                && node.named_child(1).is_none()
+            {
+                out.push(first);
+            }
+        }
+        "identifier" | "keyword_identifier" => out.push(node),
+        _ => {}
+    }
 }
 
 /// The decorators written on a definition, without the `@` or the call arguments.
@@ -647,5 +1184,92 @@ mod tests {
         for name in ["uses", "nested", "sup", "stub", "empty", "prop", "__repr__", "positional"] {
             assert_eq!(deleted(name), None, "{name}");
         }
+    }
+
+    fn shadowed(f: &PythonFacts) -> Vec<(String, u32, u32)> {
+        f.shadowings.iter().map(|s| (s.name.clone(), s.selection.start.line, s.selection.start.col)).collect()
+    }
+
+    fn names_by_line(f: &PythonFacts) -> Vec<(String, u32)> {
+        f.shadowings.iter().map(|s| (s.name.clone(), s.selection.start.line)).collect()
+    }
+
+    #[test]
+    fn py_charm_function_shadowing() {
+        let f = facts(
+            "global_foo = 1\n\ndef test_outer_function():\n    foo = 1\n    def bar():\n        foo, bar = 1, 2\n    def baz(foo, bar, baz):\n        pass\n    def nested():\n        def baz(foo):\n            bar = 1\n",
+        );
+        assert_eq!(
+            shadowed(&f),
+            [
+                ("foo".to_string(), 5, 8),
+                ("bar".to_string(), 5, 13),
+                ("foo".to_string(), 6, 12),
+                ("bar".to_string(), 6, 17),
+                ("baz".to_string(), 6, 22),
+                ("baz".to_string(), 9, 12),
+                ("foo".to_string(), 9, 16),
+                ("bar".to_string(), 10, 12),
+            ]
+        );
+    }
+
+    #[test]
+    fn py_charm_class_shadowing() {
+        let f = facts(
+            "def test_outer_class():\n    baz = 1\n    quux = 2\n    spam = 3\n    class C(object):\n        def foo(self):\n            def foo():\n                def bar():\n                    class C:\n                        def baz(self):\n                            pass\n            def bar():\n                pass\n\n            baz = 2\n\n        def spam(self):\n            pass\n\n        quux = 1\n",
+        );
+        assert_eq!(shadowed(&f), [("bar".to_string(), 7, 20), ("C".to_string(), 8, 26), ("baz".to_string(), 14, 12)]);
+    }
+
+    #[test]
+    fn py_charm_globals_and_underscores() {
+        let f = facts(
+            "global_foo = 1\n\ndef test_outer_global():\n    global global_foo\n    global_foo = 2\n\ndef test_outer_single_underscore():\n    _ = \"abc\"\n    def foo():\n        _ = \"def\"\n\ndef test_outer_underscore_prefixed():\n    _a = \"abc\"\n    def foo():\n        _a = \"def\"\n\ndef test_outer_underscore_prefixed_parameter():\n    def foo(_a):\n        def bar(_a):\n            print(_a)\n        print(_a)\n",
+        );
+        assert_eq!(shadowed(&f), [("_a".to_string(), 14, 8)]);
+    }
+
+    #[test]
+    fn py_charm_comprehensions_are_own_scope() {
+        let f = facts(
+            "def test_outer_comprehensions():\n    print(x for x in range(10))\n    print([y for y in range(10)])\n    def f(x, y):\n        pass\n",
+        );
+        assert!(f.shadowings.is_empty());
+    }
+
+    #[test]
+    fn binding_forms_are_shadowing_sources() {
+        let f = facts(
+            "import os\nfrom sys import path as sys_path\n\nouter = 0\npattern_value = 0\nloop_value = 0\nctx = 0\nerror = 0\nmatch_value = 0\n\ndef target():\n    os = 1\n    sys_path = 2\n    outer = 3\n    pattern_value, other = 4, 5\n    for loop_value in range(3):\n        pass\n    with open(\"x\") as ctx:\n        pass\n    try:\n        pass\n    except Exception as error:\n        pass\n    if (match_value := 6):\n        pass\n    match 1:\n        case [match_value, nested_match]:\n            pass\n",
+        );
+        assert_eq!(
+            names_by_line(&f),
+            [
+                ("os".to_string(), 11),
+                ("sys_path".to_string(), 12),
+                ("outer".to_string(), 13),
+                ("pattern_value".to_string(), 14),
+                ("loop_value".to_string(), 15),
+                ("ctx".to_string(), 17),
+                ("error".to_string(), 21),
+                ("match_value".to_string(), 23),
+                ("match_value".to_string(), 26),
+            ]
+        );
+    }
+
+    #[test]
+    fn shadowing_keeps_the_statement_span_for_noinspection() {
+        let f = facts(
+            "# noinspection PyShadowingNames\ndef outer():\n    value = 1\n\n    # noinspection PyShadowingNames\n    def inner(value):\n        pass\n",
+        );
+        assert_eq!(f.shadowings.len(), 1);
+        let shadowing = &f.shadowings[0];
+        assert_eq!(
+            (shadowing.name.as_str(), shadowing.selection.start.line, shadowing.selection.start.col),
+            ("value", 5, 14)
+        );
+        assert_eq!((shadowing.statement.start.line, shadowing.statement.start.col), (5, 4));
     }
 }

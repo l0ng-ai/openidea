@@ -9,6 +9,7 @@
 //! - [`UiStore`] / [`UiPoint`]: UI contributions, validated here and projected
 //!   by the client without the possibility to fail;
 //! - [`ledger`]: which capabilities the user granted to which plugin;
+//! - [`install_set`]: what installs along with a marketplace plugin;
 //! - [`package`]: the package file, its signature and the marketplace index.
 //!
 //! Dependency direction: `ide-core` ← `ide-extension` ← feature crates (their
@@ -16,6 +17,7 @@
 
 mod capability;
 mod index;
+pub mod install_set;
 pub mod ledger;
 mod manifest;
 pub mod package;
@@ -65,8 +67,8 @@ pub fn is_code_injection_env(name: &str) -> bool {
 }
 
 pub use capability::{
-    Capability, CapabilityInfo, Risk, expand_ipc_name, host_matches, manifest_host, valid_url_handler_host,
-    validate_ipc_name,
+    Capability, CapabilityApi, CapabilityInfo, Risk, expand_ipc_name, host_matches, manifest_host,
+    valid_url_handler_host, validate_ipc_name,
 };
 pub use index::ContributionIndex;
 pub use manifest::{
@@ -74,14 +76,14 @@ pub use manifest::{
     MAX_SCREENSHOTS, Manifest, Screenshot, check_relative, engine_compatible, validate_item_id, validate_plugin_id,
     validate_point_id,
 };
-pub use plugin_api::ExportDecl;
+pub use plugin_api::{ApiTerms, ExportDecl};
 pub use plugin_point::{FieldType, PointDecl};
 pub use point::{Commit, Disposable, ExtensionPoint, MAX_PACKAGE_FILE, Package, Placement, Prepared, decode};
 pub use registry::{
     ChangeListener, Contribution, ContributionInfo, DeclaredPoint, ExtensionRegistry, LOCALES_DIR, LOCALES_POINT,
     PreparedSet,
 };
-pub use resolve::{Blocked, Dependency, DependencyState, Node, Plan, dependency_state, dependents, plan};
+pub use resolve::{Blocked, Dependency, DependencyState, Node, Plan, dependency_state, dependents, plan, reaches};
 pub use ui::{UiContribution, UiDecl, UiPoint, UiStore, to_json};
 pub use when::validate_when;
 

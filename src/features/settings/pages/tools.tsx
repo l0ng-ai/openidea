@@ -1120,6 +1120,17 @@ export const TOOLS_PAGES: PageSpec[] = [
         ],
       },
       {
+        title: "Review",
+        options: [
+          {
+            kind: "toggle",
+            key: "agents.reviewEdits",
+            label: "Review edits in the editor",
+            hint: "Highlights the agent's edits so you can keep or undo each one. Works in modes that edit files without asking but ask before commands: Accept edits in Claude Code, Auto Edit in Gemini CLI. After an agent's first task, new tasks start in a mode that approves everything, where edits are not reviewed. Change that in Settings › Agents › Permissions.",
+          },
+        ],
+      },
+      {
         title: "Sending",
         options: [
           { kind: "select", key: "agents.sendWith", label: "Send messages with", options: SEND_KEY_OPTIONS },

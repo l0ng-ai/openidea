@@ -92,7 +92,7 @@ function endsWithCast(node: SyntaxNode): boolean {
   return false;
 }
 
-function hasError(node: SyntaxNode): boolean {
+export function hasError(node: SyntaxNode): boolean {
   let found = false;
   node.cursor().iterate(({ type }) => {
     if (type.isError) found = true;

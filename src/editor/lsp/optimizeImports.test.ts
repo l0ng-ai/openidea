@@ -3,12 +3,12 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { CodeAction } from "@/platform/ipc";
 
-const lspCodeActions = vi.fn();
+const lspCodeActionQuery = vi.fn();
 const lspApplyCodeAction = vi.fn(async () => ({ status: "ok" as const, data: null }));
 vi.mock("./interactiveCommand", () => ({ runInteractiveCodeAction: vi.fn(async () => false) }));
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
-  return { ...actual, isTauri: () => true, commands: { ...actual.commands, lspCodeActions, lspApplyCodeAction } };
+  return { ...actual, isTauri: () => true, commands: { ...actual.commands, lspCodeActionQuery, lspApplyCodeAction } };
 });
 
 const { lspDoc } = await import("./lsp");
@@ -45,14 +45,17 @@ const action = (kind: string): CodeAction =>
 
 describe("Optimize Imports in JavaScript / TypeScript", () => {
   it("removes unused imports with the server's own action", async () => {
-    lspCodeActions.mockResolvedValue({ status: "ok", data: [action("source.removeUnusedImports.ts")] });
+    lspCodeActionQuery.mockResolvedValue({
+      status: "ok",
+      data: { actions: [action("source.removeUnusedImports.ts")], advertisedKinds: null },
+    });
     expect(await removeUnusedImports(editor("typescript"))).toBe(true);
-    expect(lspCodeActions.mock.calls[0]![2]).toEqual(["source.removeUnusedImports"]);
+    expect(lspCodeActionQuery.mock.calls[0]![3]).toEqual(["source.removeUnusedImports"]);
     expect(lspApplyCodeAction).toHaveBeenCalledTimes(1);
   });
 
   it("leaves other languages to organize imports", async () => {
     expect(await removeUnusedImports(editor("java"))).toBe(false);
-    expect(lspCodeActions).not.toHaveBeenCalled();
+    expect(lspCodeActionQuery).not.toHaveBeenCalled();
   });
 });

@@ -403,6 +403,10 @@ mod imp {
         wit::editor::refresh_rendered_docs(p, path).map_err(error)
     }
 
+    pub fn project_refresh_inlay_hints(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        wit::editor::refresh_inlay_hints(p, path).map_err(error)
+    }
+
     pub fn project_apply_document_edits(
         p: &ProjectRes,
         path: &str,
@@ -595,6 +599,27 @@ mod imp {
             .collect::<Vec<_>>();
         wit::decorations::set_styled(path, set, &items).map_err(error)
     }
+    fn card_action(a: &CardAction) -> wit::types::CardAction {
+        wit::types::CardAction {
+            icon: a.icon.clone(),
+            label: a.label.clone(),
+            tooltip: a.tooltip.clone(),
+            command: a.command.clone(),
+            argument: a.argument.clone(),
+        }
+    }
+    pub fn set_editor_notice(path: &str, id: &str, notice: &EditorNotice) -> Result<(), Error> {
+        let notice = wit::decorations::EditorNotice {
+            level: notice.level.clone(),
+            text: notice.text.clone(),
+            icon: notice.icon.clone(),
+            actions: notice.actions.iter().map(card_action).collect(),
+        };
+        wit::decorations::set_editor_notice(path, id, &notice).map_err(error)
+    }
+    pub fn clear_editor_notice(path: Option<&str>, id: &str) -> Result<(), Error> {
+        wit::decorations::clear_editor_notice(path, id).map_err(error)
+    }
     pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
         let items = items
             .iter()
@@ -608,17 +633,7 @@ mod imp {
                     foreground: c.foreground.clone(),
                     background: c.background.clone(),
                 }),
-                actions: d
-                    .actions
-                    .iter()
-                    .map(|a| wit::types::CardAction {
-                        icon: a.icon.clone(),
-                        label: a.label.clone(),
-                        tooltip: a.tooltip.clone(),
-                        command: a.command.clone(),
-                        argument: a.argument.clone(),
-                    })
-                    .collect(),
+                actions: d.actions.iter().map(card_action).collect(),
             })
             .collect::<Vec<_>>();
         wit::decorations::set_actionable(path, set, &items).map_err(error)
@@ -671,17 +686,7 @@ mod imp {
                     foreground: c.foreground.clone(),
                     background: c.background.clone(),
                 }),
-                actions: d
-                    .actions
-                    .iter()
-                    .map(|a| wit::types::CardAction {
-                        icon: a.icon.clone(),
-                        label: a.label.clone(),
-                        tooltip: a.tooltip.clone(),
-                        command: a.command.clone(),
-                        argument: a.argument.clone(),
-                    })
-                    .collect(),
+                actions: d.actions.iter().map(card_action).collect(),
                 font: d.font.as_ref().map(decoration_font_out),
             })
             .collect::<Vec<_>>();
@@ -1360,6 +1365,14 @@ mod imp {
         params: Option<&str>,
     ) -> Result<String, Error> {
         wit::language_servers::request(project, server, method, params).map_err(error)
+    }
+    pub fn plugin_api_call(
+        project: &ProjectRes,
+        api: &str,
+        method: &str,
+        params: Option<&str>,
+    ) -> Result<String, Error> {
+        wit::plugin_apis::call(project, api, method, params).map_err(error)
     }
     pub fn lsp_notify(project: &ProjectRes, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
         wit::language_servers::notify(project, server, method, params).map_err(error)
@@ -2119,6 +2132,14 @@ pub struct Project {
 }
 
 impl Project {
+    /// The project of a call that only lends its handle: the export's glue releases it.
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    pub fn __borrowed(project: &imp::ProjectRes) -> std::mem::ManuallyDrop<Self> {
+        // SAFETY: the handle outlives the call, and this copy never drops it.
+        std::mem::ManuallyDrop::new(Self { inner: unsafe { imp::ProjectRes::from_handle(project.handle()) } })
+    }
+
     /// Creates/replaces only this plugin's source. Requires database.sources and trust.
     pub fn upsert_data_source(&self, source: &PluginDataSource) -> Result<(), Error> {
         imp::database_upsert(&self.inner, source)
@@ -2222,6 +2243,17 @@ impl Project {
     /// The same for a notification: no answer is awaited.
     pub fn language_server_notify(&self, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
         imp::lsp_notify(&self.inner, server, method, params)
+    }
+
+    /// Calls `method` of `api`, exposed by another plugin (API 1.27), and returns its answer as
+    /// JSON. `params` is JSON. The API must be listed under `apis` in `[[depends]]` and granted
+    /// by the user, else [`Error::Denied`]; the project must be trusted.
+    ///
+    /// [`Error::NotFound`] when the plugin is missing, switched off or cannot run, or has no such
+    /// API, version or method: what a plugin with an optional dependency handles. The other
+    /// plugin's own error is passed on.
+    pub fn call_plugin_api(&self, api: &str, method: &str, params: Option<&str>) -> Result<String, Error> {
+        imp::plugin_api_call(&self.inner, api, method, params)
     }
 
     /// The Maven / Gradle dependency graph of `module` (a Maven `groupId:artifactId` or a
@@ -2360,6 +2392,13 @@ impl Project {
     /// matching open files in this project (API 1.26).
     pub fn refresh_tab_titles(&self, path: Option<&str>) -> Result<(), Error> {
         imp::project_refresh_tab_titles(&self.inner, path)
+    }
+
+    /// Ask for inlay hints again in one project-relative file or every open editor
+    /// of a declared language in this trusted project (API 1.27). Works from timers
+    /// and process or network events too, once their data is there.
+    pub fn refresh_inlay_hints(&self, path: Option<&str>) -> Result<(), Error> {
+        imp::project_refresh_inlay_hints(&self.inner, path)
     }
 
     /// Applies versioned edits to an explicitly named open document. Returns
@@ -3570,6 +3609,15 @@ pub fn set_file_decoration(path: &str, set: &str, item: &FileDecoration) -> Resu
 /// Clear this plugin's tree decoration set in all projects. Requires project.read.
 pub fn clear_file_decorations(set: &str) -> Result<(), Error> {
     imp::clear_file_decorations(set)
+}
+/// Show or replace a notice above all text editors of this file (API 1.27, project.read).
+/// At most 16 ids, three notices per file, three actions per notice and 256 characters per line.
+pub fn set_editor_notice(path: &str, id: &str, notice: &EditorNotice) -> Result<(), Error> {
+    imp::set_editor_notice(path, id, notice)
+}
+/// Clear a notice on one file or, for None, all files (API 1.27, project.read).
+pub fn clear_editor_notice(path: Option<&str>, id: &str) -> Result<(), Error> {
+    imp::clear_editor_notice(path, id)
 }
 /// Set a note shown after a file's name in the project tree, replacing this tree set's
 /// annotation for the file (API 1.7). One line of at most 200 characters. Requires project.read.
