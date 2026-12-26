@@ -25,6 +25,8 @@ import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
 import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
 import { pythonAugmentAssignmentExtension } from "./pythonAugmentAssignment";
+import { pythonDefaultArgumentExtension } from "./pythonDefaultArgument";
+import { pythonDivisionByZeroExtension } from "./pythonDivisionByZero";
 import { pythonMethodFirstArgAssignmentExtension } from "./pythonMethodFirstArgAssignment";
 import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
 import { pythonChainedComparisonsExtension } from "./pythonChainedComparisons";
@@ -37,6 +39,7 @@ import { pythonListCreationExtension } from "./pythonListCreation";
 import { pythonDictCreationExtension } from "./pythonDictCreation";
 import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
 import { pythonNestedDecoratorsExtension } from "./pythonNestedDecorators";
+import { pythonDecoratorOutsideClassExtension } from "./pythonDecoratorOutsideClass";
 import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
@@ -228,6 +231,18 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-augment-assignment",
       extensions: pythonAugmentAssignmentExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-decorator-outside-class",
+      extensions: pythonDecoratorOutsideClassExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-default-argument",
+      extensions: pythonDefaultArgumentExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-division-by-zero",
+      extensions: pythonDivisionByZeroExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());

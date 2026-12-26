@@ -737,16 +737,17 @@ fn symbol_score(
     Some(score)
 }
 
-/// `Foo.bar`, `Foo::bar`, `Foo#bar` -> (container `Foo`, name `bar`).
+/// What separates a symbol from its container in a query. Languages differ (`Foo::bar`,
+/// `App\Foo`), and routes write `foo/bar`.
+const SYMBOL_SEPARATORS: [&str; 5] = ["::", "#", ".", "/", "\\"];
+
+/// `Foo.bar`, `Foo::bar`, `Foo#bar`, `foo/bar`, `App\Foo` -> (container `Foo`, name `bar`).
 fn split_symbol_query(q: &str) -> (Option<&str>, &str) {
-    for sep in ["::", "#", "."] {
-        if let Some((c, n)) = q.rsplit_once(sep)
-            && !c.is_empty()
-        {
-            return (Some(c.rsplit(['.', ':', '#']).next().unwrap_or(c)), n);
-        }
-    }
-    (None, q)
+    let last = SYMBOL_SEPARATORS.iter().filter_map(|sep| Some((q.rfind(sep).filter(|&at| at > 0)?, sep.len()))).max();
+    let Some((at, len)) = last else { return (None, q) };
+    let container = &q[..at];
+    let tail = container.rsplit(['.', ':', '#', '/', '\\']).find(|part| !part.is_empty());
+    (Some(tail.unwrap_or(container)), &q[at + len..])
 }
 
 pub(crate) fn find_symbols(
@@ -772,7 +773,26 @@ pub(crate) fn find_symbols_until(
     if q.is_empty() || limit == 0 {
         return Some(Vec::new());
     }
-    let (container_q, name_q) = split_symbol_query(&q);
+    let (container, name) = split_symbol_query(&q);
+    let found = find_split_symbols(data, recents, container, name, filter, limit, include, stopped)?;
+    // A name may hold a slash itself, such as the make target `build/app`.
+    if found.is_empty() && container.is_some() && q.contains(['/', '\\']) {
+        return find_split_symbols(data, recents, None, &q, filter, limit, include, stopped);
+    }
+    Some(found)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_split_symbols(
+    data: &IndexData,
+    recents: &Recents,
+    container_q: Option<&str>,
+    name_q: &str,
+    filter: SymbolFilter,
+    limit: usize,
+    include: &(impl Fn(&Path) -> bool + Sync),
+    stopped: &(impl Fn() -> bool + Sync),
+) -> Option<Vec<SymbolMatch>> {
     let name = Needle::new(name_q);
     let container = container_q.map(Needle::new);
     let syms = &data.syms;
@@ -1138,6 +1158,11 @@ mod tests {
         assert_eq!(normalize_file_query("/home/me/src/a.rs", Some(Path::new("/home/me/src"))), "a.rs");
         assert_eq!(split_symbol_query("Order.save"), (Some("Order"), "save"));
         assert_eq!(split_symbol_query("a::b::C::new"), (Some("C"), "new"));
+        assert_eq!(split_symbol_query(r"\app\admin\order\Order::index"), (Some("Order"), "index"));
+        assert_eq!(split_symbol_query("order/order/index"), (Some("order"), "index"));
+        assert_eq!(split_symbol_query("order.order/index"), (Some("order"), "index"));
+        assert_eq!(split_symbol_query(r"App\Models\User"), (Some("Models"), "User"));
+        assert_eq!(split_symbol_query("/users"), (None, "/users"));
         assert_eq!(split_symbol_query("save"), (None, "save"));
         assert_eq!(split_symbol_query(".save"), (None, ".save"));
     }

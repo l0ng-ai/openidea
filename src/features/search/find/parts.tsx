@@ -2,8 +2,15 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import clsx from "clsx";
 import { Compartment, EditorState, Prec, StateEffect, StateField, type Range, type Text } from "@codemirror/state";
 import { Decoration, EditorView, keymap, drawSelection, type DecorationSet } from "@codemirror/view";
-import { attachDocument, codePreviewExtensions, editorContributions, type DocumentAttachment } from "@/editor/api";
+import {
+  attachDocument,
+  codePreviewExtensions,
+  editorContributions,
+  findPreviewGutters,
+  type DocumentAttachment,
+} from "@/editor/api";
 import { editorBaseKeymap } from "@/editor/core/cm/baseKeymap";
+import { inGutterMenuArea, previewGutterMenuItems } from "@/editor/core/gutterMenu";
 import { findExtension } from "@/editor/core/cm/find";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { bindingsFor, isFindStroke, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
@@ -15,7 +22,7 @@ import { releasePreview, takePreview } from "./preview";
 import { notifications } from "@/workbench/contributions";
 import type { PreviewLine } from "./replaceFlow";
 import styles from "./parts.module.css";
-import { T } from "@/ui";
+import { showContextMenu, T } from "@/ui";
 import { t, tx } from "@/platform/i18n";
 import { bookmarkGutter } from "../bookmarks/gutter";
 
@@ -127,7 +134,7 @@ export function CodePreview({
   locate,
   version = 0,
   showBookmarkGutter = false,
-  findInFiles = false,
+  findInFiles,
   findScope,
 }: {
   path: string | null;
@@ -137,7 +144,7 @@ export function CodePreview({
   locate?: () => { line: number; highlights: readonly PreviewHighlight[] };
   version?: number;
   showBookmarkGutter?: boolean;
-  findInFiles?: boolean;
+  findInFiles?: "dialog" | "toolWindow";
   findScope?: RefObject<HTMLElement | null>;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -224,9 +231,12 @@ export function CodePreview({
         }
         const fail = (error: unknown) =>
           notifications().notify({ level: "error", title: t("app.unsaved.saveFailed"), body: String(error) });
-        const contributed = findInFiles
-          ? editorContributions().map((c) => c.findPreviewExtensions?.(att.context()) ?? [])
-          : [];
+        const contributed = findInFiles ? [findPreviewGutters()] : [];
+        if (findInFiles === "dialog") {
+          for (const c of editorContributions()) {
+            if (c.findPreviewExtensions) contributed.push(c.findPreviewExtensions(att.context()));
+          }
+        }
         const saved = att.editorState();
         view = new EditorView({
           parent: hostRef.current!,
@@ -317,8 +327,26 @@ export function CodePreview({
       className={clsx(styles.preview, find && current && styles.previewFinding)}
       role="region"
       aria-label={tx("Preview")}
+      onContextMenu={(event) => {
+        const view = viewRef.current;
+        if (!findInFiles || !path || !view || event.defaultPrevented || !inGutterMenuArea(event.target)) return;
+        event.preventDefault();
+        const block = view.lineBlockAtHeight(event.clientY - view.documentTop);
+        showContextMenu(event, previewGutterMenuItems(path, view, view.state.doc.lineAt(block.from).number - 1));
+      }}
       onKeyDown={(event) => {
         if (event.key !== "Escape") event.stopPropagation();
+        const view = viewRef.current;
+        if (!findInFiles || !path || !view || event.defaultPrevented || event.target !== view.contentDOM) return;
+        if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+        event.preventDefault();
+        const { head } = view.state.selection.main;
+        const { left, top } = view.scrollDOM.getBoundingClientRect();
+        showContextMenu(
+          { x: left, y: view.coordsAtPos(head)?.bottom ?? top },
+          previewGutterMenuItems(path, view, view.state.doc.lineAt(head).number - 1),
+          { owner: view.dom },
+        );
       }}
     >
       {find && current && (

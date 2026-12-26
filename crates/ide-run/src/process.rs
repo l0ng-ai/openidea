@@ -36,7 +36,7 @@ const OUTPUT_QUEUE_CHUNKS: usize = 128;
 /// orphaned descendants before reporting the exit.
 const EXIT_DRAIN: Duration = Duration::from_millis(500);
 /// Delay between SIGINT and SIGKILL on [`ProcessManager::stop`].
-const STOP_GRACE: Duration = Duration::from_secs(3);
+const STOP_GRACE: Duration = Duration::from_secs(10);
 /// Longest a configuration's stop command (e.g. `docker stop`) may take before signals follow.
 const STOP_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 /// Finished runs kept for [`ProcessManager::list`].

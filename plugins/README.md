@@ -3416,6 +3416,22 @@ virtual parent. With no `icon`, it uses the native folder icon. The IDE scopes
 virtual IDs to the pane and native parent. Omitted native children remain at the
 end in native order. Return `None` to keep the original child list.
 
+`inline_folders` (API 1.27, optional) names folders by path, below or equal to
+the parent, whose own rows disappear: their children, arranged by their own
+`modify_children` call, show in their place. Inlining `src` puts the source sets
+directly below their module; inlining the project root shows its children at the
+top level. An older IDE ignores the export and keeps the rows.
+
+The call shares the time budget of `modify_children` and has the same limits. If
+it fails, takes too long or names too many folders, every folder keeps its row.
+So does a folder that is empty, still loading or cannot be read. The children
+follow the view options for hidden and excluded files as they would below their
+folder's row, and rows with the same name show the folder they come from.
+
+Rows are still real files and folders: **New**, **Paste** and a drop on the
+parent's row act on the parent, never on an inlined folder, which has no row to
+act on. On a row that took a folder's place they act on that row's own path.
+
 After rules change, call `host::refresh_project_view("go-folders", None)` or
 pass the affected real directory. Stable virtual IDs let the pane retain its
 expanded folders and selection across refreshes. Use

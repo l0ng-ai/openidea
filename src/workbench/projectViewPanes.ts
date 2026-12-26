@@ -14,7 +14,9 @@ export interface ProjectViewNativeNode {
 
 export type ProjectViewProjectionNode =
   | { kind: "existingNode"; id: string; parent?: string | null }
-  | { kind: "virtualFolder"; id: string; label: string; icon?: string | null; parent?: string | null };
+  | { kind: "virtualFolder"; id: string; label: string; icon?: string | null; parent?: string | null }
+  /** The folder at `path`, below the native parent or a project root itself, shown as its contents. */
+  | { kind: "inlineFolder"; path: string };
 
 export interface ProjectViewPane {
   id: ProjectViewPaneId;
