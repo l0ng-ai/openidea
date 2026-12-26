@@ -44,9 +44,9 @@ On the desktop, run **Pair Mobile Device…**, select **Copy Pairing Code**, and
 
 ## Pairing relays
 
-The desktop, phone and `openidea-server` share the endpoint builder in `crates/ide-pair`. It adds the OpenIDEA relay in China to iroh's production relays. Each endpoint measures the candidates and chooses a home relay. Direct connections and n0 address lookup remain enabled. The phone's link indicator shows the active path type and round-trip time.
+The desktop, phone and `openidea-server` share the endpoint builder in `crates/ide-pair`. It uses iroh's production relays and adds any relays you configure. Each endpoint measures the candidates and chooses a home relay. Direct connections and n0 address lookup remain enabled. The phone's link indicator shows the active path type and round-trip time.
 
-The relay is configurable: Settings › Tools › Mobile Pairing lists the relay URLs (`[mobile] relayUrls` in `settings.toml`, comma-separated), defaulting to `https://122.51.164.233` — point it at your own relay to cut latency, or when the built-in one is unreachable. `openidea-server` reads the same setting from its config directory; the phone reads its own `relays.json` (a JSON array of the same URLs) from its app data directory, falling back to the built-in relay without one. Invalid URLs are skipped with a warning, and a change takes effect on restart. When the desktop pairs over a different relay, the pairing ticket carries it, so the phone reaches the desktop without extra configuration.
+The relay is configurable: Settings › Tools › Mobile Pairing lists the relay URLs (`[mobile] relayUrls` in `settings.toml`, comma-separated), empty by default — add your own relay to cut latency, or when iroh's public relays are unreachable (for example from mainland China). `OPENIDEA_IROH_RELAY_URL` replaces the relay map with a single relay. `openidea-server` reads the same setting from its config directory; the phone reads its own `relays.json` (a JSON array of the same URLs) from its app data directory, using only iroh's public relays without one. Invalid URLs are skipped with a warning, and a change takes effect on restart. When the desktop pairs over a different relay, the pairing ticket carries it, so the phone reaches the desktop without extra configuration.
 
 ## Releasing
 

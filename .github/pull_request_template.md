@@ -18,6 +18,7 @@
      - Performance: before/after numbers on the same machine, and the results unchanged
      - Windows/Linux only: CI job plus a screenshot or log from a real machine
      - Settings / persisted data: starting from the previous version's data
+     - Network / data flow: destination, trigger, data sent, how to disable; PRIVACY.md updated, or "No new data flow"
      - Copy, docs, refactor, no UI change: write "No visible change"
 
      Drag screenshots and recordings in here; don't commit them. -->

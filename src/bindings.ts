@@ -18199,8 +18199,9 @@ export type MobilePairing = {
 export type MobileSettings = {
 	/**
 	 *  The relay URLs pairing tries, separated by commas or whitespace
-	 *  (`https://relay.example:3340`); defaults to the built-in relay. For a self-hosted
-	 *  relay, to cut latency or when the built-in one is unreachable. Takes effect on restart.
+	 *  (`https://relay.example:3340`); empty by default, which pairs through iroh's public
+	 *  relays only. Add a self-hosted relay to cut latency or when those are unreachable.
+	 *  Takes effect on restart.
 	 */
 	relayUrls?: string,
 };
