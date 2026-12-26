@@ -414,6 +414,15 @@ impl Fixture {
         write(&self.root, rel, text);
     }
 
+    fn terminal_gradle(&self, args: &[&str]) {
+        let gradle = &self.model.gradle[0];
+        let mut command = std::process::Command::new(&gradle.command);
+        command.args(args).current_dir(&self.root);
+        command.envs(&gradle.env);
+        let output = command.output().expect("Gradle runs");
+        assert!(output.status.success(), "Gradle failed:\n{}", String::from_utf8_lossy(&output.stderr));
+    }
+
     /// The incremental state files under the cache, for an assertion's message.
     fn build_states(&self) -> String {
         fn walk(dir: &Path, out: &mut String) {
@@ -436,8 +445,19 @@ impl Fixture {
 
     /// `<groupId>.<artifactId>/classes/…` in the project's output folder.
     fn out(&self, rel: &str) -> PathBuf {
-        let Some(maven) = &self.model.maven else { return model::output_root(&self.cache, self.key).join(rel) };
         let (project, rel) = rel.split_once('/').unwrap();
+        if self.model.maven.is_none() {
+            let name = project.strip_prefix("t.").unwrap_or(project);
+            let project = self.model.gradle[0].projects.iter().find(|p| p.name == name).unwrap();
+            let (set, rel) = if let Some(rel) = rel.strip_prefix("test-classes/") {
+                ("test", rel)
+            } else {
+                ("main", rel.strip_prefix("classes/").unwrap())
+            };
+            let output = if rel.ends_with(".class") { "classes/java" } else { "resources" };
+            return subdir(&self.root, &project.dir).join("build").join(output).join(set).join(rel);
+        }
+        let maven = self.model.maven.as_ref().unwrap();
         let project = maven.projects.iter().find(|p| format!("{}.{}", p.group_id, p.artifact_id) == project).unwrap();
         subdir(&self.root, &project.dir).join("target").join(rel)
     }
@@ -1849,6 +1869,7 @@ impl LibraryFixture {
             module_name: "m".into(),
             set_name: "main",
             cwd: self.root.clone(),
+            source_roots: vec![self.root.join("src")],
             sources: sources_of(&self.root.join("src")),
             output,
             maven_build_dir: None,
@@ -2491,11 +2512,12 @@ fn builds_gradle_projects_with_javac_and_only_what_changed() {
     assert!(f.out("t.lib/classes/l/L.class").is_file());
     assert!(f.out("t.app/classes/a/A.class").is_file());
     assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\n");
-    // Gradle's own outputs stay untouched.
-    assert!(!f.root.join("app/build/classes").exists());
+    // Safe Gradle projects use their declared application output folders.
+    assert!(f.root.join("app/build/classes/java/main").exists());
+    assert!(!model::output_root(&f.cache, f.key).exists());
 
     let built = f.launch(false);
-    assert!(built.class_paths.iter().any(|p| p.ends_with("t.lib/classes")), "{:?}", built.class_paths);
+    assert!(built.class_paths.contains(&f.root.join("lib/build/classes/java/main")), "{:?}", built.class_paths);
     assert!(!built.class_paths.iter().any(|p| p.extension().is_some_and(|e| e == "jar")), "{:?}", built.class_paths);
     assert_eq!(f.steps(), Vec::<String>::new(), "nothing changed");
 
@@ -2530,6 +2552,90 @@ fn builds_gradle_projects_with_javac_and_only_what_changed() {
     assert!(built.failure.is_some());
     let error = built.messages.iter().find(|m| m.severity == Severity::Error).expect("an error");
     assert_eq!(error.path.as_deref(), Some(f.root.join("lib/src/main/java/l/L.java").as_path()));
+}
+
+#[test]
+fn gradle_outputs_survive_terminal_builds_clean_and_foreign_classes() {
+    let Some(f) = Fixture::gradle(&[
+        (
+            "lib/src/main/java/l/L.java",
+            "package l; public class L { public static String name() { return \"one\"; } }\n",
+        ),
+        ("app/src/main/java/a/A.java", "package a; public class A { l.L value; }\n"),
+        ("app/src/main/resources/app.properties", "version=${version}\n"),
+    ]) else {
+        return;
+    };
+
+    assert_eq!(f.launch(false).failure, None);
+    f.terminal_gradle(&["classes", "--console=plain"]);
+    assert!(f.steps_of_launch().is_empty(), "the IDE should reuse terminal Gradle output");
+
+    // A terminal Gradle compile of the same sources leaves the resident build with no work to repeat.
+    f.terminal_gradle(&["classes", "--console=plain"]);
+    assert!(f.steps_of_launch().is_empty(), "the IDE should reuse terminal Gradle output");
+
+    // A source deleted after a terminal build cannot leave its class on the launch classpath.
+    f.write("app/src/main/java/a/Gone.java", "package a; class Gone {}\n");
+    f.terminal_gradle(&["classes", "--console=plain"]);
+    let gone = f.out("t.app/classes/a/Gone.class");
+    assert!(gone.is_file(), "Gradle did not write {}", gone.display());
+    fs::remove_file(f.root.join("app/src/main/java/a/Gone.java")).unwrap();
+    assert!(f.steps_of_launch().is_empty());
+    assert!(!gone.exists());
+
+    // clean removes the shared folders; the next IDE build recreates classes and resources.
+    f.terminal_gradle(&["clean", "--console=plain"]);
+    assert!(!f.out("t.app/classes/a/A.class").exists());
+    assert_eq!(f.launch(false).failure, None);
+    assert!(f.out("t.app/classes/a/A.class").is_file());
+    assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\n");
+
+    // A class written by another task in the shared build folder survives a resident rebuild.
+    let Some(home) = std::env::var_os("JAVA_HOME").map(PathBuf::from) else {
+        return;
+    };
+    let external_source = f.root.join("External.java");
+    fs::write(&external_source, "package foreign; public class External {}\n").unwrap();
+    let status = std::process::Command::new(home.join("bin/javac"))
+        .args(["-g:none", "-d"])
+        .arg(f.root.join("app/build/classes/java/main"))
+        .arg(&external_source)
+        .status()
+        .expect("javac runs");
+    assert!(status.success());
+    fs::remove_file(external_source).unwrap();
+    let rebuilt = f.java_build(&[]).build(
+        Target::Launch { module: &f.root.join("app"), test: false, include_provided: false },
+        BuildKind::Rebuild,
+        &CancellationToken::new(),
+        &|_| {},
+    );
+    assert!(matches!(rebuilt, Ok(Built::Done(outputs)) if outputs.failure.is_none()));
+    assert!(f.root.join("app/build/classes/java/main/foreign/External.class").is_file());
+}
+
+#[test]
+fn unsafe_gradle_outputs_keep_the_private_incremental_cache() {
+    let Some(f) = Fixture::gradle(&[
+        (
+            "app/build.gradle",
+            "tasks.withType(JavaCompile).configureEach { destinationDirectory.set(file(\"$buildDir/shared\")) }\n\
+             processResources { destinationDir = file(\"$buildDir/shared\") }\n",
+        ),
+        ("app/src/main/java/a/A.java", "package a; public class A {}\n"),
+    ]) else {
+        return;
+    };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    let sets = f.java_build(&[]).recorded_source_sets(&f.root.join("app"), false).unwrap();
+    assert!(
+        built.class_paths.iter().any(|path| path.starts_with(model::output_root(&f.cache, f.key))),
+        "paths={built:?}, sets={sets:?}"
+    );
+    assert!(!f.root.join("app/build/shared/a/A.class").exists());
+    assert!(f.steps_of_launch().is_empty());
 }
 
 #[test]

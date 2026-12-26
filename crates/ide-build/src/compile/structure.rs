@@ -1105,6 +1105,7 @@ fn build_structure_set(
             module_name: module_name(ctx.root),
             set_name,
             cwd: ctx.root.to_path_buf(),
+            source_roots: Vec::new(),
             sources,
             output: out.to_path_buf(),
             maven_build_dir: None,

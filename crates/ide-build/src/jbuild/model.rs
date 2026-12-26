@@ -41,6 +41,14 @@ pub struct ProjectModel {
 pub struct SourceSet {
     pub source_roots: Vec<PathBuf>,
     pub output: PathBuf,
+    /// Gradle keeps processed resources beside, rather than inside, its classes output.
+    /// Maven omits this field because its resources are combined with `output`.
+    #[serde(default)]
+    pub resource_output: PathBuf,
+    /// The build tool's build directory, when it is different from the output's parent.
+    /// Gradle needs this to clean shared output without deleting classes another task owns.
+    #[serde(default)]
+    pub build_dir: PathBuf,
     pub classpath: Vec<PathBuf>,
     pub runtime_classpath: Vec<PathBuf>,
     #[serde(default)]
@@ -59,6 +67,14 @@ pub struct ResourceRoot {
     pub includes: Vec<String>,
     #[serde(default)]
     pub excludes: Vec<String>,
+}
+
+impl SourceSet {
+    /// The folder whose files belong on the runtime classpath for this source set's resources.
+    /// Older Maven models have no `resourceOutput`, and Maven's classes/resources are combined.
+    pub fn resource_output(&self) -> &Path {
+        if self.resource_output.as_os_str().is_empty() { &self.output } else { &self.resource_output }
+    }
 }
 
 /// maven-compiler-plugin's configuration of one source set, as its mojo was configured.
@@ -97,9 +113,11 @@ pub struct CompilerConfig {
 }
 
 impl ReactorModel {
-    /// The output folders of every project's classes and test classes.
+    /// The application output folders of every project's classes and resources.
     pub fn outputs(&self) -> impl Iterator<Item = &Path> {
-        self.projects.iter().flat_map(|p| [p.main.output.as_path(), p.test.output.as_path()])
+        self.projects.iter().flat_map(|p| {
+            [p.main.output.as_path(), p.main.resource_output(), p.test.output.as_path(), p.test.resource_output()]
+        })
     }
 }
 
@@ -165,7 +183,7 @@ pub(super) fn reactor_dir(cache: &Path, top_dir: &str) -> PathBuf {
     if top_dir.is_empty() { base.join("_root") } else { crate::gradle::state_path(&base, top_dir) }
 }
 
-/// The outputs of the projects that don't compile into the build tool's own folders,
+/// Private outputs for projects whose build-tool folders cannot be shared,
 /// `<out>/<groupId>.<artifactId>/classes` (`-Dopenidea.build.output=<out>`).
 pub(super) fn output_root(cache: &Path, top_dir: &str) -> PathBuf {
     reactor_dir(cache, top_dir).join("out")

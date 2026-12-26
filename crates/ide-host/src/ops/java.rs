@@ -211,7 +211,8 @@ pub(crate) async fn resolve_launch(
             })
         };
         let (built, answer) = alongside(build_task, server.as_mut()).await;
-        if let Some(outputs) = built.map_err(|e| IdeError::internal(e.to_string()))?? {
+        let built = built.map_err(|e| IdeError::internal(e.to_string()))??;
+        if let Some(outputs) = built {
             progress("Resolving the classpath");
             let answer = async {
                 match answer {
@@ -246,6 +247,20 @@ pub(crate) async fn resolve_launch(
             })
             .await
             .map_err(|e| IdeError::internal(e.to_string()))?;
+        }
+        if policy == BuildPolicy::NoBuild {
+            let missing = ServiceBuild {
+                service: &host.java_build,
+                data_dir: &host.local_data_dir,
+                root: &scope.root,
+                cache: &scope.cache,
+                settings: &scope.settings,
+                model: &model,
+            }
+            .recorded_output_missing(&module, test);
+            if missing {
+                return Err(IdeError::unavailable(format!("No existing Java build output for {}", module.display())));
+            }
         }
     }
     let waiting = launches.waiting.add(module.clone(), test, policy, events.clone());
@@ -438,6 +453,10 @@ impl ServiceBuild<'_> {
         Some(f(&build))
     }
 
+    fn recorded_output_missing(&self, module: &Path, test: bool) -> bool {
+        self.with(module, |build| build.recorded_output_missing(module, test)).unwrap_or(false)
+    }
+
     /// Builds `target`; `None` when the build tool has to (the service doesn't build it, or failed).
     pub fn build(
         &self,
@@ -589,10 +608,8 @@ async fn resolve_launch_without_jdtls(
                     events(event);
                 }
             };
-            if policy == BuildPolicy::NoBuild && !aggregator {
-                return (model, None, false);
-            }
-            if served_by_service(&scope.root, &model, &scope.settings, &module)
+            if !aggregator
+                && served_by_service(&scope.root, &model, &scope.settings, &module)
                 && !compile::launch_has_non_java_sources(&scope.root, &model, &module, test)
             {
                 match build_with_service(
@@ -620,6 +637,27 @@ async fn resolve_launch_without_jdtls(
                 }
             }
             if policy == BuildPolicy::NoBuild {
+                if !aggregator {
+                    let missing = ServiceBuild {
+                        service: &service,
+                        data_dir: &data_dir,
+                        root: &scope.root,
+                        cache: &scope.cache,
+                        settings: &scope.settings,
+                        model: &model,
+                    }
+                    .recorded_output_missing(&module, test);
+                    if missing {
+                        return (
+                            model,
+                            Some(Err(IdeError::unavailable(format!(
+                                "No existing Java build output for {}",
+                                module.display()
+                            )))),
+                            true,
+                        );
+                    }
+                }
                 return (model, None, false);
             }
             let (root, cache_dir) = (&scope.root, &scope.cache);
