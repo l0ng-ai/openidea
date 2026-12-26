@@ -140,6 +140,7 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
     ("codebuddy", "CodeBuddy Code", Driver::Acp, &["codebuddy", "--acp"], "Run `codebuddy` in a terminal and sign in."),
     ("kimi", "Kimi CLI", Driver::Acp, &["kimi", "acp"], "Run `kimi` in a terminal and sign in."),
     ("trae", "TRAE CLI", Driver::Acp, &["traecli", "acp", "serve"], "Run `traecli` in a terminal and sign in."),
+    ("atomcode", "AtomCode", Driver::Acp, &["atomcode", "acp"], "Run `atomcode login` in a terminal."),
     ("goose", "Goose", Driver::Acp, &["goose", "acp"], "Run `goose configure` in a terminal."),
     ("auggie", "Auggie", Driver::Acp, &["auggie", "--acp"], "Run `auggie login` in a terminal."),
     ("kiro", "Kiro", Driver::Acp, &["kiro-cli", "acp"], "Run `kiro-cli login` in a terminal."),
@@ -1720,6 +1721,7 @@ mod tests {
         assert_eq!(args("claude"), ["auth", "login"]);
         assert_eq!(args("copilot"), ["login"]);
         assert_eq!(args("goose"), ["configure"]);
+        assert_eq!(args("atomcode"), ["login"]);
         assert_eq!(args("hermes"), ["model"]);
         assert_eq!(args("antigravity-acp"), ["login"]);
         // dsh requires an explicit profile; bare `dsh` exits with an error.

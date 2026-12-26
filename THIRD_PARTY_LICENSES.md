@@ -26,6 +26,9 @@ their owners.
 The `trae` logo is the unmodified path from [Lobe Icons](https://github.com/lobehub/lobe-icons), licensed
 under MIT. TRAE is a trademark of its owner.
 
+The `atomcode` logo is the icon of the [AtomCode](https://github.com/atomgit-atomcode/atomcode) VS Code
+extension, licensed under MIT, with the root `fill` moved onto a group.
+
 ## Microsoft ConPTY
 
 `crates/ide-core/resources/conpty/` contains the unmodified Microsoft Windows Console

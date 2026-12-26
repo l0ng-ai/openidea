@@ -160,6 +160,7 @@ describe("providerIcon", () => {
     expect(providerIcon("amp-acp")).toBe("agent-amp-acp");
     expect(providerIcon("claude-acp")).toBe("agent-claude");
     expect(providerIcon("codebuddy")).toBe("agent-codebuddy-code");
+    expect(providerIcon("atomcode")).toBe("agent-atomcode");
     expect(providerIcon("codex-acp")).toBe("agent-codex");
     expect(providerIcon("kimi-code")).toBe("agent-kimi");
     expect(providerIcon("opencode-v2")).toBe("agent-opencode");
