@@ -437,6 +437,10 @@ export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-ze
 export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
 export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
 
+/** JetBrains' YAML "Recursive alias" inspection (`features/analysis/yamlRecursiveAlias.ts`). */
+export const YAML_RECURSIVE_ALIAS_PRODUCER = "yaml-recursive-alias";
+export const YAML_RECURSIVE_ALIAS_INSPECTION = "builtin:yaml-recursive-alias";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -1129,6 +1133,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description: "Reports missing whitespaces before and after comparison operators in Django templates.",
     defaultLevel: "warning",
+  },
+  {
+    id: YAML_RECURSIVE_ALIAS_INSPECTION,
+    suppressId: "YAMLRecursiveAlias",
+    producer: YAML_RECURSIVE_ALIAS_PRODUCER,
+    name: "Recursive alias",
+    group: "YAML",
+    description:
+      "Reports a YAML alias (*name) whose anchor (&name) has a value that contains the alias, such as 'x: &an {y: *an}', an indented block below the anchor with 'y: *an', a sequence item '*a', a merge key '<<: *a' or an alias inside a tagged value: expanding it would never end. Aliases outside the anchored value, aliases with no matching anchor and aliases whose anchor is in another document are left alone. An alias resolves to the last anchor of the same name before it in its document. The check reads only the syntax tree. This is a syntax-only check with no quick fix.",
+    defaultLevel: "error",
   },
 ];
 

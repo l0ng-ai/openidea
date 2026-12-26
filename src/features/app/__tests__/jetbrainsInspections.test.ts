@@ -458,3 +458,14 @@ it("carries the required alt attribute inspection over", () => {
   });
   expect(result.unmapped).toEqual([]);
 });
+
+it("carries the YAML recursive alias inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="YAMLRecursiveAlias" enabled="true" level="ERROR" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:yaml-recursive-alias": { enabled: true, severity: "error" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
