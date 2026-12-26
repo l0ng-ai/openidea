@@ -36,6 +36,7 @@ pub mod plugins;
 mod provider;
 mod quota;
 pub mod registry;
+pub mod review;
 pub mod security;
 mod shell;
 pub mod skill_installer;
@@ -559,6 +560,7 @@ struct ProviderLimits {
 }
 
 struct Shared {
+    review: review::Queue,
     _checkpoint_store: Option<checkpoint_retention::StoreLease>,
     providers_flight: Mutex<Option<ProvidersFlight>>,
     paths: AgentPaths,
@@ -2107,6 +2109,7 @@ impl AgentManager {
             git_enabled: RwLock::new(None),
             repos: RwLock::new(None),
             working_copy: RwLock::new(None),
+            review: review::Queue::default(),
             fs_changes: Mutex::new(FsChangeLog::default()),
             change_reads: Arc::new(tokio::sync::Semaphore::new(MAX_CHANGE_READS)),
             change_flights: ReadFlights::default(),
@@ -2146,6 +2149,7 @@ impl AgentManager {
         let swarms = swarm::Swarms::load(swarm::dir_for(&shared.paths.store_dir));
         let tasks = Arc::new(RwLock::new(tasks));
         let _ = shared.all_tasks.set(Arc::downgrade(&tasks));
+        shared.load_review();
         Self { shared, tasks, swarms, catalog_generation: AtomicU64::new(0), organization: Mutex::new(()) }
     }
 
@@ -2350,6 +2354,7 @@ impl AgentManager {
                 log.record(WatchedChange::Paths(paths.to_vec()));
             }
         }
+        self.shared.review_changed(paths, full_rescan);
         self.wake_local_turn_previews();
     }
 
@@ -2369,6 +2374,7 @@ impl AgentManager {
                 }
             }
         }
+        self.shared.review_changed(&[], true);
         self.wake_local_turn_previews();
     }
 
@@ -4134,6 +4140,10 @@ impl AgentManager {
             return task.switch_discovered_model(target, value).await;
         };
         let previous = target.current.clone();
+        let approvals = config::is_approval_option(&target) || target.id == "collaboration_mode";
+        if approvals {
+            task.sync_review_mode().await?;
+        }
         // Cursor's `session/set_config_option` (Fast, effort) can take seconds. Show the
         // choice first so the switch and slider move immediately.
         task.persist();
@@ -4180,6 +4190,9 @@ impl AgentManager {
                 Ok(reply) => reply,
                 Err(e) => {
                     restore_config_choice(&task, &target, &value, previous.as_deref(), model_choice, previous_levels);
+                    if approvals {
+                        task.sync_review_mode().await?;
+                    }
                     task.persist();
                     task.emit_task();
                     return Err(IdeError::internal(task.describe(e)));
@@ -4226,6 +4239,9 @@ impl AgentManager {
             let model = s.task.model.clone().filter(|_| model_options);
             drop(s);
             task.shared.remember(&provider, Some(&config), None, model.as_deref());
+        }
+        if approvals || fresh_reported {
+            task.sync_review_mode().await?;
         }
         task.approve_pending();
         task.persist();
@@ -5163,6 +5179,22 @@ impl AgentManager {
         let pending = task.permissions.lock().remove(&permission);
         match pending {
             Some(request) => {
+                if matches!(option.as_deref(), Some("plan-accept-edits" | "plan-default"))
+                    && self.shared.review_option()
+                {
+                    let mut next = task.state.lock().snapshot();
+                    if next.provider == "claude" {
+                        let mode =
+                            if option.as_deref() == Some("plan-accept-edits") { "acceptEdits" } else { "default" };
+                        config::set_mode(&mut next.config, mode);
+                        self.shared.runtime.spawn_blocking(move || {
+                            task.shared.review_mode(&task.id, task.shared.reviewed(&next));
+                            config::set_mode(&mut task.state.lock().task.config, mode);
+                            let _ = request.reply.send(option);
+                        });
+                        return Ok(());
+                    }
+                }
                 let _ = request.reply.send(option);
                 Ok(())
             }
@@ -6692,6 +6724,8 @@ impl AgentManager {
             (s.task.cwd.0.clone(), s.before.clone(), saved, s.task.isolation == Isolation::Local)
         };
         let restored: Vec<String> = planned.iter().map(|file| file.rel.clone()).collect();
+        let paths: Vec<_> = planned.iter().map(|p| p.path.clone()).collect();
+        let review = self.shared.clone();
         let cwd_for_root = cwd.clone();
         let (base_root, restamped) = checkout(&self.shared, cwd, move |wc| {
             let base_root =
@@ -6700,6 +6734,7 @@ impl AgentManager {
                 Some(wc) => backend_changes::put_back(wc, planned, &before, saved.as_deref())?,
                 None => worktree::put_back(planned, &before, saved.as_deref())?,
             };
+            review.review_rollback(&paths);
             Ok((base_root, restamped))
         })
         .await?;
@@ -6766,6 +6801,7 @@ impl AgentManager {
             )
         };
         let cwd_for_claims = at.cwd().to_path_buf();
+        let review = self.shared.clone();
         let (base_root, restamped, restored) = checkout(&self.shared, cwd_for_claims.clone(), move |wc| {
             if wc.is_none() && is_external_cwd_untrusted(&project_root, &cwd_for_claims, trust.as_deref()) {
                 return Err(IdeError::invalid("Git repository is not trusted"));
@@ -6786,7 +6822,9 @@ impl AgentManager {
             let selected = changes.iter().filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)));
             let plan = worktree::plan_selected(at.cwd(), rev.as_deref(), selected, &before, saved.as_deref())?;
             let restored: Vec<_> = plan.iter().map(|file| file.rel.clone()).collect();
+            let paths: Vec<_> = plan.iter().map(|p| p.path.clone()).collect();
             let restamped = worktree::put_back(plan, &before, saved.as_deref())?;
+            review.review_rollback(&paths);
             Ok((base_root, restamped, restored))
         })
         .await?;
@@ -6854,6 +6892,7 @@ impl AgentManager {
         let trust = self.shared.repo_trust.read().clone();
         let dir = task.turn_dir();
         let task_for_read = task.clone();
+        let review = self.shared.clone();
         let (base_root, restamped, restored) = checkout(&self.shared, cwd.clone(), move |wc| {
             if wc.is_none() && is_external_cwd_untrusted(&project_root, &cwd, trust.as_deref()) {
                 return Err(IdeError::invalid("Git repository is not trusted"));
@@ -6883,8 +6922,10 @@ impl AgentManager {
                 changed.retain(|rel| rel_paths.contains(rel));
             }
             let restored: Vec<_> = changed.iter().cloned().collect();
-            let restamped =
-                worktree::put_back(worktree::rewind(&cwd, &turn, &dir, &changed)?, &before, saved.as_deref())?;
+            let plan = worktree::rewind(&cwd, &turn, &dir, &changed)?;
+            let paths: Vec<_> = plan.iter().map(|p| p.path.clone()).collect();
+            let restamped = worktree::put_back(plan, &before, saved.as_deref())?;
+            review.review_rollback(&paths);
             Ok((base_root, restamped, restored))
         })
         .await?;
@@ -7254,11 +7295,15 @@ impl AgentManager {
         self.shared.mcp_session_nonces.lock().clear();
         self.shared.swarm_mcp.clear();
         self.detach_sinks();
+        self.shared.review_distrust();
+        // Read before the agents stop: stopping one forgets its background commands.
+        let under_way = self.shared.review_under_way();
         for task in tasks {
             task.network_poke.notify_waiters();
             let was_live = task.kill().is_some();
             task.finish_shutdown(was_live, reason);
         }
+        self.shared.review_finish(under_way);
     }
 }
 
@@ -8406,6 +8451,7 @@ impl Task {
             (emptied, shown)
         };
         if shown {
+            self.review_background();
             self.emit_task();
         }
         emptied
@@ -8414,6 +8460,7 @@ impl Task {
     fn clear_shown_background(&self) {
         let cleared = !std::mem::take(&mut self.state.lock().task.background).is_empty();
         if cleared {
+            self.review_background();
             self.emit_task();
         }
     }
@@ -9303,6 +9350,7 @@ impl Task {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
+            self.review_turn(false).await;
             self.record_turn_changes(epoch).await;
             self.refresh_turn_previews(epoch).await;
             if self.shared.shut_down_since(epoch) {
@@ -10652,6 +10700,7 @@ impl Task {
         if self.cancel_pending.load(Ordering::Acquire) {
             return Ok("cancelled".into());
         }
+        self.review_turn(true).await;
         self.resume_running(epoch);
         if !prompt.images.is_empty() && !live.capabilities.images {
             return Err(Failure::from("This agent can't read images.".to_owned()));
@@ -12273,6 +12322,10 @@ impl Task {
             }
         };
         if task_changed {
+            if matches!(kind, "config_option_update" | "current_mode_update") {
+                let next = self.state.lock().snapshot();
+                self.shared.review_mode(&self.id, self.shared.reviewed(&next));
+            }
             if kind == "prompt_suggestions_update" || self.state.lock().prompt_optimization.is_some() {
                 self.emit_task();
                 return;
