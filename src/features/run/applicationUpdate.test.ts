@@ -3,7 +3,7 @@ import type { RunSession } from "./store";
 const mocks = vi.hoisted(() => ({
   action: vi.fn(async () => true),
   build: vi.fn(async () => {}),
-  sync: vi.fn(async (): Promise<false | { classFiles: string[]; outputDirs: string[] }> => false),
+  sync: vi.fn(async (): Promise<false | { classFiles: string[]; outputDirs: string[]; reload: boolean }> => false),
   update: vi.fn(async () => ({ status: "ok", data: null })),
   start: vi.fn(async () => {}),
   stop: vi.fn(async () => {}),
@@ -87,7 +87,7 @@ import {
   updateClasses,
   useApplicationUpdates,
 } from "./applicationUpdate";
-const outputs = { classFiles: ["/out/A.class"], outputDirs: ["/out"] };
+const outputs = { classFiles: ["/out/A.class"], outputDirs: ["/out"], reload: false };
 const session = { id: "run1", config: { id: "tomcat:one", kind: "tomcat" } } as RunSession;
 beforeEach(() => {
   vi.clearAllMocks();
@@ -120,7 +120,8 @@ describe("Tomcat application updates", () => {
     expect(mocks.action).toHaveBeenCalledWith("debug.reloadChangedClasses", {
       configId: "tomcat:one",
       built: true,
-      ...outputs,
+      classFiles: outputs.classFiles,
+      outputDirs: outputs.outputDirs,
       onStructuralChange: expect.any(Function),
     });
     expect(mocks.notify).not.toHaveBeenCalled();
@@ -162,10 +163,42 @@ describe("Tomcat application updates", () => {
     expect(mocks.action).toHaveBeenCalledWith("debug.reloadChangedClasses", {
       configId: "tomcat:one",
       built: true,
-      ...outputs,
+      classFiles: outputs.classFiles,
+      outputDirs: outputs.outputDirs,
     });
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.build).not.toHaveBeenCalled();
+  });
+  it("reloads the webapp when a class was added or removed instead of using HotSwap", async () => {
+    mocks.sync.mockResolvedValue({ ...outputs, reload: true });
+    await updateTomcat(session, "classes");
+    expect(mocks.build).not.toHaveBeenCalled();
+    expect(mocks.action).not.toHaveBeenCalled();
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    expect(mocks.update).toHaveBeenCalledWith(session.config, "reloadSynced");
+  });
+  it("never reloads the webapp from a frame deactivation when a class was added or removed", async () => {
+    mocks.sync.mockResolvedValue({ ...outputs, reload: true });
+    await updateTomcat(session, "classes", { automatic: true });
+    expect(mocks.build).not.toHaveBeenCalled();
+    expect(mocks.action).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+  it("reloads the webapp when a resource inside a dependency module's archive changed", async () => {
+    mocks.sync.mockResolvedValue({ classFiles: [], outputDirs: [], reload: true });
+    await updateTomcat(session, "resources");
+    expect(mocks.sync).toHaveBeenCalledWith(session.config, true);
+    expect(mocks.build).not.toHaveBeenCalled();
+    expect(mocks.action).not.toHaveBeenCalled();
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    expect(mocks.update).toHaveBeenCalledWith(session.config, "reloadSynced");
+  });
+  it("never reloads the webapp from a frame deactivation for a changed archive resource", async () => {
+    mocks.sync.mockResolvedValue({ classFiles: [], outputDirs: [], reload: true });
+    await updateTomcat(session, "resources", { automatic: true });
+    expect(mocks.build).not.toHaveBeenCalled();
+    expect(mocks.action).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
   });
   it("updates the deployment for the debugger's reload without redeploying a refused change", async () => {
     mocks.sync.mockResolvedValue(outputs);
@@ -177,7 +210,8 @@ describe("Tomcat application updates", () => {
     expect(mocks.action).toHaveBeenCalledWith("debug.reloadChangedClasses", {
       configId: "tomcat:one",
       built: true,
-      ...outputs,
+      classFiles: outputs.classFiles,
+      outputDirs: outputs.outputDirs,
     });
   });
   it("requests a reload without overwriting synced classes with an older WAR", async () => {

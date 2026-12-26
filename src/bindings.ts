@@ -3040,7 +3040,7 @@ export const commands = {
 	runTomcatHome: (home: string) => typedError<TomcatHome_Serialize, IdeError>(__TAURI_INVOKE("run_tomcat_home", { home })),
 	runTomcatInstallations: () => typedError<TomcatInstallation_Serialize[], IdeError>(__TAURI_INVOKE("run_tomcat_installations")),
 	runTomcatLog: (config: RunConfig_Deserialize, logKind: string, currentFile: string | null, offset: number) => typedError<TomcatLogChunk_Serialize, IdeError>(__TAURI_INVOKE("run_tomcat_log", { config, logKind, currentFile, offset })),
-	runTomcatSync: (config: RunConfig_Deserialize, module: string, classPaths: string[], resourcesOnly: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("run_tomcat_sync", { config, module, classPaths, resourcesOnly })),
+	runTomcatSync: (config: RunConfig_Deserialize, module: string, classPaths: string[], resourcesOnly: boolean) => typedError<TomcatSyncResult, IdeError>(__TAURI_INVOKE("run_tomcat_sync", { config, module, classPaths, resourcesOnly })),
 	runTomcatUpdate: (config: RunConfig_Deserialize, mode: string) => typedError<null, IdeError>(__TAURI_INVOKE("run_tomcat_update", { config, mode })),
 	/**  Temporary configurations as they are kept between sessions: without what settings derived. */
 	runWithoutDerived: (configs: RunConfig_Deserialize[]) => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_without_derived", { configs })),
@@ -24545,6 +24545,17 @@ export type TomcatLogChunk_Serialize = {
 	text: string,
 	nextOffset: number,
 	reset: boolean,
+};
+
+/**  Result of [`sync_outputs`]. */
+export type TomcatSyncResult = {
+	/**  The deployment now carries the module's current classes and web resources. */
+	synced: boolean,
+	/**
+	 *  A class was added or removed, or a resource inside a dependency module's archive changed:
+	 *  HotSwap cannot apply it, so the webapp needs a reload.
+	 */
+	reload: boolean,
 };
 
 /**  How tool calls between messages show. */
