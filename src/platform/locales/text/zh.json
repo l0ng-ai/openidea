@@ -1,4 +1,7 @@
 {
+  "Pin Settings above IDE window": "将设置窗口固定在 IDE 窗口上方",
+  "Unpin Settings": "取消固定设置窗口",
+  "Cannot change Settings window pin": "无法更改设置窗口固定状态",
   "Cargo": "Cargo",
   "Cargo command": "Cargo 命令",
   "Java language server ran out of memory": "Java 语言服务器内存不足",

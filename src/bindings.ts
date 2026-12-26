@@ -4247,6 +4247,12 @@ export const commands = {
 	/**  The agent tasks of this window's project that wait for the user, for the number on the app's icon. */
 	windowSetWaitingAgentTasks: (tasks: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_waiting_agent_tasks", { tasks })),
 	/**
+	 *  Queries or changes this Settings window's native owner relationship.
+	 *  A pinned Settings frame floats only above its own IDE window; it is not globally topmost.
+	 *  None reads actual ownership, Some changes it without recreating the window.
+	 */
+	windowSettingsPin: (pinned: boolean | null) => typedError<boolean, IdeError>(__TAURI_INVOKE("window_settings_pin", { pinned })),
+	/**
 	 *  Starts the system's dictation in this window's focused text field (macOS Dictation, Windows
 	 *  voice typing). Unavailable on other systems.
 	 */

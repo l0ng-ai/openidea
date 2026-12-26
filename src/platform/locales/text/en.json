@@ -1,4 +1,7 @@
 {
+  "Pin Settings above IDE window": "Pin Settings above IDE window",
+  "Unpin Settings": "Unpin Settings",
+  "Cannot change Settings window pin": "Cannot change Settings window pin",
   "Cargo": "Cargo",
   "Cargo command": "Cargo command",
   "Java language server ran out of memory": "Java language server ran out of memory",
