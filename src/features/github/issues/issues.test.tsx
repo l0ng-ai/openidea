@@ -327,6 +327,12 @@ it("renders repository header tab, account badge, two-line issue rows, and conte
   ]);
 });
 
+it("shows the window title as the only header tab while not connected", () => {
+  render(<IssuesHeaderTabs />);
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["GitHub Issues"]);
+  expect(screen.queryByRole("button", { name: /close/i })).toBeNull();
+});
+
 it("deduplicates paginated issues and keeps keyboard activation working after filtering", async () => {
   connectRepo();
   const openInput = vi.fn().mockResolvedValue(undefined);

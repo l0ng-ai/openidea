@@ -137,6 +137,14 @@ describe("tool window", () => {
       expect(getAction(id), id).toBeDefined();
   });
 
+  it("replaces the title with the tabs, and shows the title as a tab while not connected", () => {
+    expect(useContributions.getState().toolWindows.get("pullRequests")?.tabsReplaceTitle).toBe(true);
+    render(<PullRequestsTabs />);
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent)).toEqual(["Pull Requests"]);
+    expect(screen.queryByRole("button", { name: /close/i })).toBeNull();
+  });
+
   it("opens the tool window for Change Repository or Account while not connected", async () => {
     const show = vi.fn();
     provideToolWindowService({ show } as unknown as ToolWindowService);
