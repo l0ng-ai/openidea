@@ -101,6 +101,7 @@ const USER_ONLY: &[&[&str]] = &[
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
     &["notifications", "flashTaskbarOnAgentRequest"],
+    &["notifications", "showAgentTasksOnAppIcon"],
     &["database", "globalSqlDialect"],
     // Web server auth and listener: a downloaded project must not set a known
     // password/token or widen the bind host of the machine's server.
@@ -3071,6 +3072,28 @@ mod tests {
         settings.set(SettingsScope::Global, KEY, json!(false)).unwrap();
         let restarted = SettingsStore::load(&config, Some(&project));
         assert!(!restarted.effective().notifications.flash_taskbar_on_agent_request);
+    }
+
+    #[test]
+    fn the_number_on_the_app_icon_is_a_user_setting() {
+        const KEY: &str = "notifications.showAgentTasksOnAppIcon";
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        // As written by the previous version: no key.
+        std::fs::write(config.join("settings.toml"), "[notifications]\nflashTaskbarOnAgentRequest = false\n").unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[notifications]\nshowAgentTasksOnAppIcon = false\n")
+            .unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        let notifications = settings.effective().notifications;
+        assert!(notifications.show_agent_tasks_on_app_icon);
+        assert!(!notifications.flash_taskbar_on_agent_request);
+        assert!(settings.set(SettingsScope::Project, KEY, json!(false)).is_err());
+        settings.set(SettingsScope::Global, KEY, json!(false)).unwrap();
+        let restarted = SettingsStore::load(&config, Some(&project));
+        assert!(!restarted.effective().notifications.show_agent_tasks_on_app_icon);
     }
 
     #[test]

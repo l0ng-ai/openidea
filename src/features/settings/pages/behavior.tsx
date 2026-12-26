@@ -579,6 +579,15 @@ function SmoothScrollingRow() {
   );
 }
 
+const APP_BADGE_LABEL = "Show the number of agent tasks waiting for you on the taskbar or Dock icon";
+
+/** Only where the app's icon can show the number. */
+function AppBadgeRow() {
+  const supported = usePlatform((s) => s.appBadge);
+  if (!supported) return null;
+  return <BoundToggle k="notifications.showAgentTasksOnAppIcon" label={APP_BADGE_LABEL} />;
+}
+
 /** macOS desktop only: the native side scales the wheel steps before the page sees them. */
 export function MouseWheelSpeedRow() {
   const macos = usePlatform((s) => s.os === "macos");
@@ -1871,6 +1880,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "notifications.flashTaskbarOnAgentRequest",
             label: "Flash the taskbar or Dock icon when an agent waits for an answer",
+          },
+          {
+            kind: "custom",
+            label: APP_BADGE_LABEL,
+            keywords: ["badge", "unread", "agents"],
+            component: AppBadgeRow,
           },
         ],
       },
