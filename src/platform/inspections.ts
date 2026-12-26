@@ -487,6 +487,10 @@ export const HTML_EXTRA_CLOSING_TAG_INSPECTION = "builtin:html-extra-closing-tag
 export const HTML_REQUIRED_TITLE_ELEMENT_PRODUCER = "html-required-title-element";
 export const HTML_REQUIRED_TITLE_ELEMENT_INSPECTION = "builtin:html-required-title-element";
 
+/** JetBrains' "Empty tag" inspection (`features/analysis/htmlEmptySelfClosingTag.ts`). */
+export const HTML_EMPTY_SELF_CLOSING_TAG_PRODUCER = "html-empty-self-closing-tag";
+export const HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION = "builtin:html-empty-self-closing-tag";
+
 /** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
 export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
 export const XML_EMPTY_TAG_BODY_INSPECTION = "builtin:xml-empty-tag-body";
@@ -1332,6 +1336,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports 'array_push()' calls that add a single element to an array, since '$array[] = $value' does the same without the overhead of calling a function. Only a call that is a whole expression statement with exactly two arguments and no spread or named arguments is reported: the first argument must be a writable variable, property or subscript and the second a single element. Calls whose return value is used, calls with more or fewer elements, calls with a relative namespace name (such as 'Foo\\array_push'), method calls, non-writable targets, calls with comments inside and incomplete code are left alone. Alt+Enter offers 'Replace with array append' to rewrite the call as '$array[] = $value'. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION,
+    suppressId: "CheckEmptyScriptTag",
+    producer: HTML_EMPTY_SELF_CLOSING_TAG_PRODUCER,
+    name: "Empty tag",
+    group: "HTML",
+    description:
+      "Reports an HTML element that takes a closing tag but is written self-closing, such as <div/>, <script/> or <iframe/>, because browsers ignore the slash and put what follows the tag inside the element. Void elements such as <br/> and <img/>, custom elements (tag names with a hyphen), namespaced names, content inside SVG or MathML, tags that have their closing tag, as in <div/>text</div>, and files in other languages are left alone. Alt+Enter offers 'Expand tag', rewriting <div/> as <div></div> and keeping the tag's attributes. The check reads only the syntax tree.",
+    defaultLevel: "warning",
   },
 ];
 

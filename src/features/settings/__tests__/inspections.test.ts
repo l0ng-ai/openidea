@@ -203,6 +203,12 @@ describe("inspections tree", () => {
       "builtin:js-arrow-function-braces",
       "builtin:js-string-concatenation-template",
     ]);
+    expect(find(tree, "group:HTML")!.children.map((n) => n.id)).toEqual([
+      "builtin:html-required-alt-attribute",
+      "builtin:html-extra-closing-tag",
+      "builtin:html-required-title-element",
+      "builtin:html-empty-self-closing-tag",
+    ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
     // A server of several languages appears under each, as the same inspection.
     expect(find(tree, "JavaScript/lsp:typescript-language-server")!.description).toContain("TypeScript, JavaScript");
