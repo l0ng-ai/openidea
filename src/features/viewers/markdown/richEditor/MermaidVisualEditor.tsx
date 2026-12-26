@@ -39,6 +39,9 @@ import {
   type SvgDiagramGeometry,
   type SvgPoint,
 } from "../mermaidLayout";
+import { consumeMermaidAutoEdit } from "../mermaidTemplates";
+import { MermaidTemplatePicker } from "./MermaidTemplatePicker";
+import pickerStyles from "./MermaidTemplatePicker.module.css";
 import {
   FLOWCHART_SHAPES,
   addFlowchartEdge,
@@ -292,9 +295,10 @@ export function MermaidVisualEditor({
   );
   const customLayoutActive = useMemo(() => hasMermaidLayout(source), [source]);
 
-  const [inlineEditing, setInlineEditing] = useState(false);
+  const [inlineEditing, setInlineEditing] = useState(() => editable && consumeMermaidAutoEdit(source));
   const [expanded, setExpanded] = useState(false);
   const [showExpandedSource, setShowExpandedSource] = useState(false);
+  const [showExpandedTemplates, setShowExpandedTemplates] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<SvgPoint>({ x: 0, y: 0 });
   const [panMode, setPanMode] = useState(false);
@@ -1470,6 +1474,35 @@ export function MermaidVisualEditor({
 
       {inExpanded ? (
         <>
+          {editable && (
+            <div className={pickerStyles.starterPopoverAnchor}>
+              <button
+                type="button"
+                className={clsx(styles.toolBtn, showExpandedTemplates && styles.toolBtnActive)}
+                aria-expanded={showExpandedTemplates}
+                onClick={() => setShowExpandedTemplates((v) => !v)}
+              >
+                <Icon name="hierarchy" size={12} />
+                <span>{tx("Templates")}</span>
+              </button>
+              {showExpandedTemplates && (
+                <div className={pickerStyles.floatingPickerRight}>
+                  <MermaidTemplatePicker
+                    ariaLabel={tx("Choose diagram template")}
+                    onSelect={(tpl) => {
+                      commitSource(tpl.source);
+                      setSelectedNodeIds([]);
+                      setSelectedEdgeIndex(null);
+                      setSelectedItemId(null);
+                      setInlineLabel(null);
+                      setShowExpandedTemplates(false);
+                    }}
+                    onClose={() => setShowExpandedTemplates(false)}
+                  />
+                </div>
+              )}
+            </div>
+          )}
           <button
             type="button"
             className={clsx(styles.toolBtn, showExpandedSource && styles.toolBtnActive)}
@@ -1483,6 +1516,7 @@ export function MermaidVisualEditor({
             type="button"
             className={clsx(styles.toolBtn, styles.toolBtnPrimary)}
             onClick={() => {
+              setShowExpandedTemplates(false);
               setExpanded(false);
               expandedCloseFocusRef.current?.focus();
             }}

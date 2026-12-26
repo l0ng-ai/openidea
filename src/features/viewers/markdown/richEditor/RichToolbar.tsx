@@ -12,15 +12,18 @@ import type { Editor } from "@tiptap/react";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { Icon, type IconName } from "@/ui";
+import { markMermaidAutoEdit, type MermaidTemplate } from "../mermaidTemplates";
+import { MermaidTemplatePicker } from "./MermaidTemplatePicker";
 import { activeTableColumnInfo, setGfmColumnAlignment } from "./schema";
 import styles from "./MarkdownRichEditor.module.css";
+import pickerStyles from "./MermaidTemplatePicker.module.css";
 
 interface RichToolbarProps {
   editor: Editor;
   readOnly: boolean;
 }
 
-type PopoverKind = "heading" | "link" | "image" | null;
+type PopoverKind = "heading" | "link" | "image" | "diagram" | null;
 
 const HEADING_LEVELS = [1, 2, 3, 4, 5, 6] as const;
 
@@ -114,6 +117,24 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
         })
         .run();
     }
+    setPopover(null);
+  };
+
+  const openDiagramPopover = () => {
+    setPopover((cur) => (cur === "diagram" ? null : "diagram"));
+  };
+
+  const insertDiagramTemplate = (template: MermaidTemplate) => {
+    markMermaidAutoEdit(template.source);
+    editor
+      .chain()
+      .focus()
+      .insertContent({
+        type: "codeBlock",
+        attrs: { language: "mermaid" },
+        content: [{ type: "text", text: template.source }],
+      })
+      .run();
     setPopover(null);
   };
 
@@ -257,6 +278,10 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
         {toolBtn("image", tx("Insert Image"), openImagePopover, {
           active: popover === "image",
         })}
+        {toolBtn("hierarchy", tx("Insert Diagram"), openDiagramPopover, {
+          active: popover === "diagram",
+          disabled: Boolean(tableInfo),
+        })}
       </div>
 
       {/* Inline Link popover */}
@@ -342,6 +367,20 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
           <button type="button" className={styles.popoverPrimaryBtn} onClick={applyImage}>
             {tx("Insert")}
           </button>
+        </div>
+      )}
+
+      {/* Searchable Mermaid Diagram Template picker */}
+      {popover === "diagram" && !readOnly && (
+        <div className={pickerStyles.floatingPicker}>
+          <MermaidTemplatePicker
+            ariaLabel={tx("Insert Diagram")}
+            onSelect={insertDiagramTemplate}
+            onClose={() => {
+              setPopover(null);
+              editor.commands.focus();
+            }}
+          />
         </div>
       )}
 

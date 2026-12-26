@@ -20,9 +20,17 @@ import { isMdxPath } from "../../fileKinds";
 import { imageUrl } from "../../previewImages";
 import { resolveDocsRootAssetPath } from "../../previewMedia";
 import { renderMermaidSvg } from "../mermaid";
+import {
+  MERMAID_TEMPLATES,
+  QUICK_START_TEMPLATE_IDS,
+  markMermaidAutoEdit,
+  type MermaidTemplate,
+} from "../mermaidTemplates";
 import { PREVIEW_SOURCE_EDIT_DELAY } from "../previewTasks";
 import { remoteImageUrl, resolveLink } from "../render";
 import { ImageResizeHandle } from "./ImageResizeHandle";
+import { MermaidTemplatePicker } from "./MermaidTemplatePicker";
+import pickerStyles from "./MermaidTemplatePicker.module.css";
 import { MermaidVisualEditor } from "./MermaidVisualEditor";
 import styles from "./MarkdownRichEditor.module.css";
 
@@ -62,6 +70,7 @@ export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: No
   const editable = !readOnly && editor.isEditable;
 
   const [editingSource, setEditingSource] = useState(false);
+  const [showEmptyTemplates, setShowEmptyTemplates] = useState(false);
   const [mermaidEntry, setMermaidEntry] = useState<{
     key: string;
     svg?: string;
@@ -119,6 +128,20 @@ export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: No
     flushPreviewSource(nextSource);
   };
 
+  const handleApplyEmptyTemplate = (template: MermaidTemplate) => {
+    markMermaidAutoEdit(template.source);
+    setShowEmptyTemplates(false);
+    handleVisualSourceChange(template.source);
+  };
+
+  const quickTemplates = useMemo(
+    () =>
+      QUICK_START_TEMPLATE_IDS.map((id) => MERMAID_TEMPLATES.find((tpl) => tpl.id === id)).filter(
+        (tpl): tpl is MermaidTemplate => Boolean(tpl),
+      ),
+    [],
+  );
+
   const hideSource = (isMermaid || isMath) && !editingSource && bodyText.trim().length > 0;
 
   return (
@@ -149,9 +172,42 @@ export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: No
         <NodeViewContent<"code"> as="code" />
       </pre>
 
+      {isMermaid && editable && !bodyText.trim() && (
+        <div className={pickerStyles.emptyStarter} contentEditable={false} data-mermaid-empty-starter="">
+          <span className={pickerStyles.emptyStarterLabel}>{tx("Start from a template:")}</span>
+          {quickTemplates.map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              className={pickerStyles.starterChip}
+              onClick={() => handleApplyEmptyTemplate(tpl)}
+            >
+              <span>{tx(tpl.title)}</span>
+            </button>
+          ))}
+          <button
+            type="button"
+            className={pickerStyles.starterChip}
+            aria-expanded={showEmptyTemplates}
+            onClick={() => setShowEmptyTemplates((v) => !v)}
+          >
+            <span>{tx("More templates…")}</span>
+          </button>
+          {showEmptyTemplates && (
+            <div className={pickerStyles.inlinePickerWrap}>
+              <MermaidTemplatePicker
+                ariaLabel={tx("Choose diagram template")}
+                onSelect={handleApplyEmptyTemplate}
+                onClose={() => setShowEmptyTemplates(false)}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
       {isMermaid && (bodyText.trim() || previewSource.trim()) && (
         <MermaidVisualEditor
-          source={bodyText}
+          source={bodyText || previewSource}
           mermaidSvg={mermaidSvg}
           mermaidError={mermaidError}
           editable={editable}
