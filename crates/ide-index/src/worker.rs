@@ -1014,6 +1014,10 @@ impl Shared {
             self.remove_paths_chunked(&stale);
         }
         let index_changed = !stale.is_empty() || !todo.is_empty();
+        // A deferred reconciliation can discover a bulk deletion before the
+        // watcher reports it. Count removed entries as well as files to parse,
+        // without showing a foreground indexing task for deletion-only scans.
+        let bulk_changed = todo.len().saturating_add(stale.len()) >= QUIET_SCAN_FILES;
         let stale: Vec<String> = stale.iter().filter_map(|p| filter.store_key(p)).collect();
         if !stale.is_empty() {
             self.persist(&[], &stale, false);
@@ -1130,7 +1134,7 @@ impl Shared {
         if self.is_cancelled() {
             return None;
         }
-        if task.is_some() {
+        if task.is_some() || bulk_changed {
             self.mark_settled();
         }
         laps.outcomes.not_processed += total - laps.outcomes.total();
@@ -2262,6 +2266,44 @@ mod metric_tests {
         let data = shared.data.read();
         assert!(data.get(&base.join("v1/Old.java")).is_none());
         assert!(data.get(&base.join("v2/New.java")).is_some());
+    }
+
+    #[test]
+    fn reconcile_settles_bulk_removals_without_a_foreground_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        let shared = shared(&root);
+        let gone = root.join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        for i in 0..QUIET_SCAN_FILES {
+            std::fs::write(gone.join(format!("f{i}.rs")), "fn indexed() {}").unwrap();
+        }
+        let small = root.join("small.rs");
+        std::fs::write(&small, "fn small() {}").unwrap();
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        let initial = shared.settled_revision.load(Ordering::Acquire);
+        assert!(initial > 0);
+        assert_eq!(shared.data.read().file_count as usize, QUIET_SCAN_FILES + 1);
+
+        std::fs::remove_file(&small).unwrap();
+        shared.reconcile(std::slice::from_ref(&root));
+        assert_eq!(shared.settled_revision.load(Ordering::Acquire), initial, "single removal is not a settle");
+        assert_eq!(shared.data.read().file_count as usize, QUIET_SCAN_FILES);
+
+        // A deferred snapshot pass can observe the deletion before the
+        // watcher's Removed job arrives. It must announce a bulk settle too.
+        std::fs::remove_dir_all(&gone).unwrap();
+        shared.reconcile(std::slice::from_ref(&gone));
+        assert_eq!(shared.data.read().file_count, 0);
+        let removed = shared.settled_revision.load(Ordering::Acquire);
+        assert!(removed > initial, "bulk removal discovered by reconciliation must settle");
+        assert!(shared.scan_state().is_none());
+        shared.process(vec![Job::Removed(vec![gone])]);
+        assert_eq!(
+            shared.settled_revision.load(Ordering::Acquire),
+            removed,
+            "late watcher event must not settle twice"
+        );
     }
 
     #[test]

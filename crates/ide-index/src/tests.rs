@@ -200,7 +200,9 @@ fn settled_revision_tracks_successful_scans_but_not_ordinary_updates() {
     let updated = wait_settled(&index);
     assert!(updated > rescanned);
     assert_eq!(index.files_named("249.rs"), [bulk[249].clone()]);
-    std::fs::remove_dir_all(fx.root.join("many")).unwrap();
+    // Remove the directory from the project atomically, so the deferred
+    // reconciliation cannot observe a partially deleted filesystem batch.
+    std::fs::rename(fx.root.join("many"), fx._dir.path().join("removed-many")).unwrap();
     index.update(&[], &[fx.root.join("many")]);
     assert!(index.wait_idle(WAIT));
     let removed = wait_settled(&index);
