@@ -2324,6 +2324,8 @@ export const commands = {
 	pluginDevices: (pluginId: string, providerId: string) => typedError<Device[], IdeError>(__TAURI_INVOKE("plugin_devices", { pluginId, providerId })),
 	/**  Sends one action to the owner of a review and returns its replacement snapshot. */
 	pluginDiffReviewAction: (session: string, action: DiffReviewAction) => typedError<DiffReview, IdeError>(__TAURI_INVOKE("plugin_diff_review_action", { session, action })),
+	/**  Dismiss only the publication the user saw, across all windows. */
+	pluginDismissEditorNotice: (pluginId: string, token: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_dismiss_editor_notice", { pluginId, token })),
 	/**
 	 *  Downloads the marketplace's newer version of the installed plugin `id` without installing it:
 	 *  it is installed the next time the IDE starts. `None` when no update of `id` is offered.
@@ -11146,6 +11148,7 @@ export type DecorationSet_Deserialize = {
 	tree: boolean,
 	items: Decoration_Deserialize[],
 	file: FileDecoration | null,
+	notice?: PublishedNotice | null,
 };
 
 /**  A plugin-owned editor or project-tree decoration set for one file. */
@@ -11156,6 +11159,7 @@ export type DecorationSet_Serialize = {
 	tree: boolean,
 	items: Decoration_Serialize[],
 	file: FileDecoration | null,
+	notice?: PublishedNotice | null,
 };
 
 /**  An editor decoration. */
@@ -12363,6 +12367,14 @@ export type EditorLaunch_Serialize = {
 	endColumn?: number | null,
 	/**  Echoed in the window's ready report, so the opener ignores a report of an earlier request. */
 	request?: string | null,
+};
+
+/**  A plugin banner above a file's text editors (API 1.27). */
+export type EditorNotice = {
+	level: string,
+	text: string,
+	icon: string | null,
+	actions: CardAction[],
 };
 
 export type EditorSettings = EditorSettings_Serialize | EditorSettings_Deserialize;
@@ -20286,6 +20298,13 @@ export type PruneTarget = "containers" |
 "allImages" | "volumes" | "networks" | 
 /**  Stopped containers, unused networks, dangling images and build cache. */
 "system";
+
+/**  The token identifies one publication, even when a plugin repeats identical text. */
+export type PublishedNotice = {
+	token: string,
+	source: string,
+	content: EditorNotice,
+};
 
 export type PublisherReply = {
 	body: string,

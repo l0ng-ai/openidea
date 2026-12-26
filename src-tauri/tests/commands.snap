@@ -761,6 +761,7 @@ plugin_device_prepare                        trusted            project_host bin
 plugin_device_providers                      trusted            project_host bindings async
 plugin_devices                               trusted            project_host bindings async
 plugin_diff_review_action                    trusted            project_host bindings async
+plugin_dismiss_editor_notice                 trusted            project_host bindings sync
 plugin_download_update                       always             desktop      bindings async
 plugin_editor_tab_title                      trusted            project_host bindings async
 plugin_endpoints                             trusted            project_host bindings async

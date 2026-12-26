@@ -367,6 +367,13 @@ pub fn plugin_decoration_sets(plugins: &Arc<PluginHost>) -> BTreeMap<String, Vec
     plugins.decoration_sets()
 }
 
+/// Dismiss only the publication the user saw, across all windows.
+#[command(trust = trusted)]
+pub fn plugin_dismiss_editor_notice(plugins: &Arc<PluginHost>, plugin_id: String, token: String) -> IdeResult<()> {
+    plugins.shared.dismiss_editor_notice(&plugin_id, &token);
+    Ok(())
+}
+
 /// Languages that have a syntax-decoration provider. Does not load plugin code.
 #[command(trust = trusted)]
 pub fn plugin_syntax_decoration_languages(plugins: &Arc<PluginHost>) -> Vec<String> {
@@ -637,6 +644,7 @@ ide_command::domain!(
     plugin_context_keys,
     plugin_debug_attach_target,
     plugin_decoration_sets,
+    plugin_dismiss_editor_notice,
     plugin_device_prepare,
     plugin_device_providers,
     plugin_devices,
