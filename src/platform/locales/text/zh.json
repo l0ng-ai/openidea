@@ -16377,5 +16377,8 @@
   "Wrap with 'trans' tag": "用 'trans' 标签包裹",
   "Missing required 'alt' attribute": "缺少必需的 'alt' 属性",
   "Reports an HTML area, img, applet or input[type=image] element that has no alt attribute. Custom elements (tag names with a hyphen), input elements whose type is missing or is not image, and files in other languages are left alone. Alt+Enter inserts an empty alt attribute before the end of the tag, reusing the quote style of the tag's existing attributes. The check reads only the syntax tree.": "报告没有 alt 属性的 HTML area、img、applet 或 input[type=image] 元素。自定义元素（标签名含连字符）、缺少 type 或 type 不是 image 的 input 元素以及其他语言的文件不作提示。按 Alt+Enter 会在标签结尾前插入空的 alt 属性，并沿用该标签现有属性的引号样式。该检查只读取语法树。",
-  "Insert required attribute 'alt'": "插入必需的属性 'alt'"
+  "Insert required attribute 'alt'": "插入必需的属性 'alt'",
+  "Recursive alias": "递归别名",
+  "Alias can't be recursive": "别名不能递归",
+  "Reports a YAML alias (*name) whose anchor (&name) has a value that contains the alias, such as 'x: &an {y: *an}', an indented block below the anchor with 'y: *an', a sequence item '*a', a merge key '<<: *a' or an alias inside a tagged value: expanding it would never end. Aliases outside the anchored value, aliases with no matching anchor and aliases whose anchor is in another document are left alone. An alias resolves to the last anchor of the same name before it in its document. The check reads only the syntax tree. This is a syntax-only check with no quick fix.": "报告锚点 (&name) 的值中包含该别名的 YAML 别名 (*name)，例如 'x: &an {y: *an}'、锚点下方缩进块中的 'y: *an'、序列项 '*a'、合并键 '<<: *a' 或带标签值中的别名：展开该别名将永远不会结束。位于锚点值之外的别名、没有对应锚点的别名以及锚点在另一文档中的别名不作提示。别名解析到其所在文档中它之前最后一个同名锚点。该检查只读取语法树。这是仅基于语法的检查，不提供快速修复。"
 }
