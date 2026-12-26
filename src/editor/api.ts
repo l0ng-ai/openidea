@@ -104,6 +104,8 @@ export interface EditorContribution {
    * language-server document and URI (see {@link cellEditorExtensions}).
    */
   cellExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
+  /** Gutter extensions shared by the Find in Files dialog and Find tool window. */
+  findPreviewGutter?: Extension;
   /** Extensions for the source editor in the Find in Files dialog. */
   findPreviewExtensions?: (ctx: EditorDocContext) => Extension;
   /**
@@ -206,6 +208,30 @@ export function registerEditorContribution(c: EditorContribution): () => void {
 
 export function editorContributions(): EditorContribution[] {
   return [...useEditorRegistry.getState().contributions.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+}
+
+/** Keep the Find gutter live across VCS settings changes without restarting the dialog's language features. */
+export function findPreviewGutters(): Extension {
+  const compartment = new Compartment();
+  const gutters = () =>
+    editorContributions()
+      .map((c) => c.findPreviewGutter)
+      .filter((g) => g !== undefined);
+  const initial = gutters();
+  return [
+    compartment.of(initial),
+    ViewPlugin.define((view) => {
+      let current = initial;
+      const unsubscribe = useEditorRegistry.subscribe((state, previous) => {
+        if (state.contributions === previous.contributions) return;
+        const next = gutters();
+        if (next.length === current.length && next.every((g, i) => g === current[i])) return;
+        current = next;
+        view.dispatch({ effects: compartment.reconfigure(next) });
+      });
+      return { destroy: unsubscribe };
+    }),
+  ];
 }
 
 const embeddedCompartment = new Compartment();

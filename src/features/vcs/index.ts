@@ -12,7 +12,7 @@ import { registerVcsToolWindow } from "./vcsToolWindow";
 import { installVcsArgContext } from "./vcsArgContext";
 import { installGitEnabledContext, whileVcsEnabled } from "@/platform/gitEnabled";
 import { useTodoSettings } from "@/platform/todo";
-import { editorsFor, registerEditorContribution } from "@/editor/api";
+import { registerEditorContribution } from "@/editor/api";
 import {
   notifications,
   onMergeResolved,
@@ -247,23 +247,21 @@ function registerGitContributions(): () => void {
       id: "vcs.changeMarkers",
       order: 60,
       extensions: (ctx) => [changeMarkers(ctx), blameSlot(), inlineBlame(ctx)],
+      findPreviewGutter: blameSlot(),
     }),
     registerMenuGroup({
       id: "vcs.gutter",
       menus: ["editorGutter"],
       order: 10,
-      items: (_menu, { paths: [path] }) => {
+      items: (_menu, { paths: [path], gutterView: view }) => {
         const action = getAction("vcs.annotate");
-        if (!path || !action || !isActionEnabled(action, undefined, path)) return [];
-        const editors = editorsFor(path);
-        const shown = editors.some((h) => annotationsShown(h.view));
-        const label = editors.some(({ view }) => hasLinkedHistory(view.state))
-          ? "Annotate with Git Blame"
-          : annotateLabel(path);
+        const target = { path, view };
+        if (!path || !view || !action || !isActionEnabled(action, undefined, target)) return [];
+        const label = hasLinkedHistory(view.state) ? "Annotate with Git Blame" : annotateLabel(path);
         return [
           {
-            label: shown ? "Close Annotations" : label,
-            run: () => void executeAction("vcs.annotate", path),
+            label: annotationsShown(view) ? "Close Annotations" : label,
+            run: () => void executeAction("vcs.annotate", target),
           },
         ];
       },
