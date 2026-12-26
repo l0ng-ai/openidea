@@ -766,6 +766,11 @@ pub(crate) fn python_sdk(path: &Path, source: &str, root: Option<&Path>) -> Opti
     Some(python_sdk_with_version(path, source, root, python_version(path)?, None))
 }
 
+/// The SDK for an interpreter whose version was already probed in an earlier query.
+pub(crate) fn python_sdk_from_version(path: &Path, source: &str, root: Option<&Path>, version: String) -> Sdk {
+    python_sdk_with_version(path, source, root, version, None)
+}
+
 pub(crate) fn hatch_sdk(path: &Path, project: &Path, name: &str) -> Option<Sdk> {
     let owner = venv_of(path)
         .and_then(|home| hatch_env(&home))

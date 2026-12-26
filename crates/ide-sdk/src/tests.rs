@@ -2886,6 +2886,28 @@ fn python_library_paths_are_parsed_and_deduplicated() {
 }
 
 #[test]
+fn python_probe_version_ignores_other_output_and_needs_a_version_line() {
+    let stdlib = r#"["/usr/lib/python3.12", null]"#;
+    let sys_path = r#"["/usr/lib/python3.12/site-packages"]"#;
+    let out = format!("Python 2.7.18\nwarning: something\n{stdlib}\n{sys_path}\nPython 3.12.3\n");
+    assert_eq!(crate::libraries::python_probe_version(&out).as_deref(), Some("3.12.3"));
+    assert_eq!(
+        crate::libraries::python_library_paths(&out, &[]),
+        [
+            std::path::PathBuf::from("/usr/lib/python3.12"),
+            std::path::PathBuf::from("/usr/lib/python3.12/site-packages"),
+        ]
+    );
+    // A later line that is not a version does not shadow the probe's own line.
+    let noisy = format!("{stdlib}\n{sys_path}\nPython 3.12.3\nPython model loaded\n");
+    assert_eq!(crate::libraries::python_probe_version(&noisy).as_deref(), Some("3.12.3"));
+    // Missing or malformed version lines make the caller fall back to `--version`.
+    for out in [format!("{stdlib}\n{sys_path}\n"), "Python \nPython 3.12\nPython 3.12.3rc1\n".to_owned()] {
+        assert_eq!(crate::libraries::python_probe_version(&out), None, "{out:?}");
+    }
+}
+
+#[test]
 fn python_libraries_include_the_other_folders_on_sys_path() {
     // Ubuntu's /usr/bin/python3: `purelib` is the empty /usr/local dist-packages; apt's packages
     // and the user's site-packages are only on `sys.path` (#6042).
