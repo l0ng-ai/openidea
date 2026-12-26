@@ -11101,7 +11101,14 @@ export type DebugEvent =
  *  The program runs in a terminal the IDE gave it (`runInTerminal`): what is typed for it
  *  in the debug console reaches its input.
  */
-{ kind: "programInput" } | { kind: "breakpointsChanged"; path: IpcPath } | { kind: "terminated" } | { kind: "exited"; code: number; 
+{ kind: "programInput" } | { kind: "breakpointsChanged"; path: IpcPath } | 
+/**
+ *  The debugger set (or lost) a method breakpoint, e.g. java-debug when its class loads.
+ *  `index` is its place in the list last sent.
+ */
+{ kind: "functionBreakpointChanged"; index: number; name: string; verified: boolean; message: string | null } | 
+/**  The same for a field watchpoint. */
+{ kind: "dataBreakpointChanged"; index: number; dataId: string; verified: boolean; message: string | null } | { kind: "terminated" } | { kind: "exited"; code: number; 
 /**
  *  The signal the IDE stopped the program with, when its adapter did not report
  *  `exited` itself (java-debug on a launch Stop).
