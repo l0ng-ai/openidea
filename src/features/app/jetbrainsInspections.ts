@@ -11,6 +11,7 @@ import {
   HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION,
   JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION,
   HTML_EXTRA_CLOSING_TAG_INSPECTION,
+  HTML_REQUIRED_TITLE_ELEMENT_INSPECTION,
   JAVA_SERIAL_VERSION_INSPECTION,
   JS_ARROW_FUNCTION_BRACES_INSPECTION,
   JS_OPERATOR_ASSIGNMENT_INSPECTION,
@@ -54,6 +55,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["PhpTraditionalSyntaxArrayLiteralInspection", PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION],
   ["TrailingSpacesInProperty", PROPERTIES_TRAILING_SPACES_INSPECTION],
   ["HtmlExtraClosingTag", HTML_EXTRA_CLOSING_TAG_INSPECTION],
+  ["HtmlRequiredTitleElement", HTML_REQUIRED_TITLE_ELEMENT_INSPECTION],
   // PyCharm's short names are the `# noinspection` id plus "Inspection".
   ...BUILTIN_INSPECTIONS.flatMap((b) => (b.suppressId ? [[`${b.suppressId}Inspection`, b.id] as const] : [])),
 ]);
