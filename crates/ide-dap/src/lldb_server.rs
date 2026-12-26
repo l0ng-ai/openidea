@@ -217,6 +217,7 @@ fn io(stream: UnixStream, stderr: Arc<parking_lot::Mutex<Vec<String>>>, lease: A
         port: None,
         stderr,
         program_output: None,
+        elevated: None,
     }
 }
 
@@ -279,6 +280,7 @@ mod tests {
             pinned: None,
             resolve_lazy_variables: false,
             shared: true,
+            elevated: false,
         }
     }
 
