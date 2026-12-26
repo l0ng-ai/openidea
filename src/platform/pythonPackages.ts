@@ -1,6 +1,7 @@
 /** The packages of a Python interpreter, and which of them have a newer release. */
 import { useCallback, useEffect, useState } from "react";
 import { call, commands, nextRequestId, type PythonPackage } from "./ipc";
+import { cancelRequest } from "./textSearch";
 
 export function usePythonPackages(python: string | null) {
   const [tick, setTick] = useState(0);
@@ -41,8 +42,8 @@ export function usePythonPackages(python: string | null) {
       });
     return () => {
       live = false;
-      if (list !== undefined) void commands.cancelRequest(list);
-      if (check !== undefined) void commands.cancelRequest(check);
+      if (list !== undefined) cancelRequest(list);
+      if (check !== undefined) cancelRequest(check);
     };
   }, [python, tick]);
   const reload = useCallback(() => setTick((t) => t + 1), []);

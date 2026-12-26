@@ -17,29 +17,32 @@ test("severity entries open from the intention and apply from the keyboard", asy
       data: { CodeActionPath: ["Suppress or configure issues", group, title] },
     });
     const levels = ["None", "Silent", "Suggestion", "Warning", "Error"];
-    window.__ipc.handlers.lsp_code_actions = () => [
-      {
-        title: "Suppress or configure issues",
-        kind: "quickfix",
-        isPreferred: false,
-        disabledReason: null,
-        edit: null,
-        command: {
+    window.__ipc.handlers.lsp_code_action_query = () => ({
+      actions: [
+        {
           title: "Suppress or configure issues",
-          command: "roslyn.client.nestedCodeAction",
-          arguments: [
-            {
-              NestedCodeActions: [
-                entry("Suppress CS8618", "in Source"),
-                ...levels.map((level) => entry("Configure CS8618 severity", level)),
-              ],
-            },
-          ],
+          kind: "quickfix",
+          isPreferred: false,
+          disabledReason: null,
+          edit: null,
+          command: {
+            title: "Suppress or configure issues",
+            command: "roslyn.client.nestedCodeAction",
+            arguments: [
+              {
+                NestedCodeActions: [
+                  entry("Suppress CS8618", "in Source"),
+                  ...levels.map((level) => entry("Configure CS8618 severity", level)),
+                ],
+              },
+            ],
+          },
+          data: null,
+          server: 1,
         },
-        data: null,
-        server: 1,
-      },
-    ];
+      ],
+      advertisedKinds: null,
+    });
     window.__ipc.handlers.lsp_resolve_code_action = (args) => ({ ...(args.action as object), edit: { files: [] } });
     window.__ipc.handlers.lsp_resolve_command = () => null;
     window.__ipc.handlers.lsp_execute_code_action = () => [];
