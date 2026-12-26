@@ -140,9 +140,17 @@ export interface ProjectViewMenuContext {
   nodes: { id: string; kind: "file" | "directory" | "virtualFolder"; path?: string }[];
 }
 
+/** A file (absolute path) as it was in a commit; `null`: deleted there. */
+export interface RevisionFile {
+  path: string;
+  revision: string | null;
+}
+
 export interface MenuGroupContext {
   /** Files / directories the menu is for (absolute paths; a virtual URI for virtual documents). */
   paths: string[];
+  /** Git Log changed files: every file the menu is for, also those the commit deleted (`revision: null`). */
+  revisions?: readonly RevisionFile[];
   /** Per path: whether it is a directory (project view). */
   dirs?: boolean[];
   projectView?: ProjectViewMenuContext;
