@@ -41,9 +41,9 @@ pub(crate) enum Format {
 /// What a printed column counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColUnit {
-    /// Unicode scalar values (javac, kotlinc, rustc).
+    /// Unicode scalar values (kotlinc, rustc).
     Char,
-    /// UTF-16 code units (tsc).
+    /// UTF-16 code units (javac carets, tsc).
     Utf16,
     /// Bytes (go).
     Byte,
@@ -495,7 +495,9 @@ impl OutputParser {
             let t = line.trim_end();
             if t.trim_start() == "^" {
                 if p.msg.col.is_none() {
+                    // javac pads the caret with one space per UTF-16 code unit, preserving tabs.
                     p.msg.col = u32::try_from(t.chars().count()).ok();
+                    p.msg.unit = ColUnit::Utf16;
                 }
                 p.source_lines = 0;
                 return true;
@@ -671,6 +673,18 @@ mod tests {
         assert_eq!(pos(&kotlin[0]), (Severity::Error, "src/my module/A.kt", 4, Some(9)));
         let ts = parse(Format::Tsc, "src/my module/A.ts(2,7): error TS2304: Cannot find name 'x'.\n");
         assert_eq!(pos(&ts[0]), (Severity::Error, "src/my module/A.ts", 2, Some(7)));
+    }
+
+    #[test]
+    fn javac_caret_after_a_supplementary_character_is_already_utf16() {
+        let source = r#"class Example { String s = "😀"; Missing value; }"#;
+        let log = format!("/p/Example.java:1: error: cannot find symbol\n{source}\n{}^\n", " ".repeat(33));
+        for format in [Format::Gradle, Format::AndroidGradle] {
+            let out = parse(format, &log);
+            let msg = &out[0];
+            let column = crate::compile::utf16_col(Some(source), msg.col.unwrap(), msg.unit);
+            assert_eq!(column, 33);
+        }
     }
 
     #[test]
