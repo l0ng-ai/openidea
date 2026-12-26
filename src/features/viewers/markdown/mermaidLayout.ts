@@ -302,6 +302,11 @@ function defaultPortPair(fromBox: SvgRect, toBox: SvgRect): [EdgePortSide, EdgeP
   return dy >= 0 ? ["s", "n"] : ["n", "s"];
 }
 
+export interface RoutedEdgeInsets {
+  start?: number;
+  end?: number;
+}
+
 export interface RoutedEdgeResult {
   d: string;
   start: SvgPoint;
@@ -310,6 +315,92 @@ export interface RoutedEdgeResult {
   mid: SvgPoint;
   points: SvgPoint[];
   elbowAxis?: "x" | "y" | "both";
+}
+
+function pullPointAlong(anchor: SvgPoint, toward: SvgPoint, inset: number, maxFraction = 0.45): SvgPoint {
+  if (inset <= 0) return anchor;
+  const dx = toward.x - anchor.x;
+  const dy = toward.y - anchor.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return anchor;
+  const d = Math.min(inset, Math.max(0, Math.min(len * maxFraction, len - 1)));
+  return {
+    x: anchor.x + (dx / len) * d,
+    y: anchor.y + (dy / len) * d,
+  };
+}
+
+/**
+ * Measures how far a node's outer border stroke extends past its geometric bbox edge (`strokeWidth / 2`).
+ * Reads inline `style` / `stroke-width` first so it works identically in detached SVG fragments.
+ */
+function measureNodeStrokeHalf(el: SVGGElement): number {
+  const shape =
+    el.querySelector<SVGElement>(":scope > rect, :scope > polygon, :scope > circle, :scope > path") ??
+    el.querySelector<SVGElement>(
+      "rect.label-container, polygon.label-container, circle, path.label-container, rect, polygon",
+    );
+  if (!shape) return 0.5;
+  const styleAttr = shape.getAttribute("style") ?? "";
+  const styleMatch = styleAttr.match(/stroke-width\s*:\s*([+-]?[\d.]+)/i);
+  if (styleMatch) {
+    const w = Number.parseFloat(styleMatch[1]!);
+    if (Number.isFinite(w) && w > 0) return w / 2;
+  }
+  const attrW = Number.parseFloat(shape.getAttribute("stroke-width") ?? "");
+  if (Number.isFinite(attrW) && attrW > 0) return attrW / 2;
+  if (shape.isConnected && typeof getComputedStyle === "function") {
+    const comp = Number.parseFloat(getComputedStyle(shape).strokeWidth);
+    if (Number.isFinite(comp) && comp > 0) return comp / 2;
+  }
+  return 0.5;
+}
+
+/**
+ * Measures how far a Mermaid SVG `<marker>` projects past the path endpoint in SVG user units.
+ * E.g. Mermaid v12 `pointEnd` has `viewBox="0 0 10 10" refX="5" markerWidth="8"`, so 4px of the
+ * arrowhead extends forward past the path end — without pulling the path back by this overhang,
+ * `g.nodes` (painted above `g.edgePaths`) buries the front half of the arrowhead.
+ */
+export function measureMarkerOverhang(
+  svg: SVGSVGElement,
+  path: SVGPathElement,
+  attr: "marker-start" | "marker-end",
+): number {
+  const raw = path.getAttribute(attr)?.trim();
+  if (!raw) return 0;
+  const idMatch = raw.match(/#([^)"'\s]+)/);
+  if (idMatch) {
+    const markerId = idMatch[1]!;
+    const marker = [...svg.querySelectorAll("marker")].find((m) => m.getAttribute("id") === markerId);
+    if (marker) {
+      const vbParts = (marker.getAttribute("viewBox") ?? "")
+        .trim()
+        .split(/[\s,]+/)
+        .map(Number);
+      const refX = Number.parseFloat(marker.getAttribute("refX") ?? "");
+      const markerWidth = Number.parseFloat(marker.getAttribute("markerWidth") ?? "");
+      if (
+        vbParts.length === 4 &&
+        vbParts.every(Number.isFinite) &&
+        vbParts[2]! > 0 &&
+        Number.isFinite(refX) &&
+        Number.isFinite(markerWidth) &&
+        markerWidth > 0
+      ) {
+        const minX = vbParts[0]!;
+        const vbW = vbParts[2]!;
+        const scale = markerWidth / vbW;
+        if (attr === "marker-end") {
+          return Math.max(0, (minX + vbW - refX) * scale);
+        }
+        return Math.max(0, (refX - minX) * scale);
+      }
+    }
+  }
+  if (attr === "marker-end" && /pointEnd(?!-margin)/i.test(raw)) return 4;
+  if (attr === "marker-start" && /pointStart(?!-margin)/i.test(raw)) return 4;
+  return 0;
 }
 
 /** Builds an SVG path for an orthogonal polyline with smooth quadratic corner fillets (Lucidchart/Mermaid elbow look). */
@@ -351,10 +442,13 @@ export function buildRoutedEdgePath(
   toBox: SvgRect,
   edgeLayout: MermaidEdgeLayout | null,
   selfLoop: boolean,
+  insets?: RoutedEdgeInsets,
 ): RoutedEdgeResult {
   const route = edgeLayout?.route ?? "curved";
   const [defaultFromSide, defaultToSide] = defaultPortPair(fromBox, toBox);
   const customBend = edgeLayout?.bend ? { x: edgeLayout.bend[0], y: edgeLayout.bend[1] } : null;
+  const startInset = Math.max(0, insets?.start ?? 0);
+  const endInset = Math.max(0, insets?.end ?? 0);
 
   if (route === "straight") {
     const start = edgeLayout?.fromPort
@@ -363,9 +457,11 @@ export function buildRoutedEdgePath(
     const end = edgeLayout?.toPort
       ? portPointOfBox(toBox, edgeLayout.toPort)
       : computeRectAnchor(toBox, { x: fromBox.cx, y: fromBox.cy });
+    const drawStart = pullPointAlong(start, end, startInset);
+    const drawEnd = pullPointAlong(end, start, endInset);
     const mid = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
     return {
-      d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} L ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
+      d: `M ${drawStart.x.toFixed(1)} ${drawStart.y.toFixed(1)} L ${drawEnd.x.toFixed(1)} ${drawEnd.y.toFixed(1)}`,
       start,
       end,
       control: mid,
@@ -446,7 +542,24 @@ export function buildRoutedEdgePath(
         control = p2;
       }
     }
-    const d = buildRoundedPolylinePath(pts, 8);
+    const drawPts = pts.map((p) => ({ ...p }));
+    if (startInset > 0 && drawPts.length >= 2) {
+      const nextPt = drawPts.slice(1).find((p) => Math.hypot(p.x - drawPts[0]!.x, p.y - drawPts[0]!.y) >= 1);
+      if (nextPt) drawPts[0] = pullPointAlong(drawPts[0]!, nextPt, startInset, 0.9);
+    }
+    if (endInset > 0 && drawPts.length >= 2) {
+      const lastIdx = drawPts.length - 1;
+      const lastPt = drawPts[lastIdx]!;
+      let prevPt: SvgPoint | undefined;
+      for (let k = lastIdx - 1; k >= 0; k--) {
+        if (Math.hypot(lastPt.x - drawPts[k]!.x, lastPt.y - drawPts[k]!.y) >= 1) {
+          prevPt = drawPts[k]!;
+          break;
+        }
+      }
+      if (prevPt) drawPts[lastIdx] = pullPointAlong(lastPt, prevPt, endInset, 0.9);
+    }
+    const d = buildRoundedPolylinePath(drawPts, 8);
     return { d, start, end, control, mid: control, points: pts, elbowAxis };
   }
 
@@ -481,9 +594,13 @@ export function buildRoutedEdgePath(
 
   const start = edgeLayout?.fromPort ? rawStart : computeRectAnchor(fromBox, ctrl);
   const end = edgeLayout?.toPort ? rawEnd : computeRectAnchor(toBox, ctrl);
+  const startAim = Math.hypot(ctrl.x - start.x, ctrl.y - start.y) >= 1 ? ctrl : end;
+  const endAim = Math.hypot(ctrl.x - end.x, ctrl.y - end.y) >= 1 ? ctrl : start;
+  const drawStart = pullPointAlong(start, startAim, startInset);
+  const drawEnd = pullPointAlong(end, endAim, endInset);
   const mid = quadPointAtHalf(start, ctrl, end);
   return {
-    d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} Q ${ctrl.x.toFixed(1)} ${ctrl.y.toFixed(1)} ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
+    d: `M ${drawStart.x.toFixed(1)} ${drawStart.y.toFixed(1)} Q ${ctrl.x.toFixed(1)} ${ctrl.y.toFixed(1)} ${drawEnd.x.toFixed(1)} ${drawEnd.y.toFixed(1)}`,
     start,
     end,
     control: ctrl,
@@ -748,10 +865,20 @@ export function applyMermaidLayoutToSvg(
     const origLabelTransform = labelEl?.getAttribute(ORIG_TRANSFORM_ATTR) ?? "";
 
     if ((customEdgeLayout || relativeMoved) && fromEl && toEl) {
-      // Relative positions changed or custom route/ports set -> rebuild clean path between actual node boxes.
+      // Relative positions changed or custom route/ports set -> rebuild clean path between actual node boxes,
+      // pulling the path back by marker overhang + node border thickness so arrowheads never bury under nodes.
       const fromBox = getElementSvgBox(fromEl, svg);
       const toBox = getElementSvgBox(toEl, svg);
-      const routed = buildRoutedEdgePath(fromBox, toBox, customEdgeLayout, edge.from === edge.to);
+      const startOverhang = measureMarkerOverhang(svg, path, "marker-start");
+      const endOverhang = measureMarkerOverhang(svg, path, "marker-end");
+      const fromStrokeHalf = measureNodeStrokeHalf(fromEl);
+      const toStrokeHalf = measureNodeStrokeHalf(toEl);
+      const startInset = startOverhang > 0 ? startOverhang + Math.max(0.5, fromStrokeHalf) : 0;
+      const endInset = endOverhang > 0 ? endOverhang + Math.max(0.5, toStrokeHalf) : Math.max(0, toStrokeHalf - 0.5);
+      const routed = buildRoutedEdgePath(fromBox, toBox, customEdgeLayout, edge.from === edge.to, {
+        start: startInset,
+        end: endInset,
+      });
       path.setAttribute("d", routed.d);
       if (origPathTransform) path.setAttribute("transform", origPathTransform);
       else path.removeAttribute("transform");

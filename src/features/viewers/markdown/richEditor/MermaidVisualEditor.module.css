@@ -299,9 +299,10 @@
 
 .edgeSelectedPath {
   fill: none;
-  stroke: var(--accent);
-  stroke-width: 2.5;
-  stroke-dasharray: 5 3;
+  stroke: color-mix(in srgb, var(--accent) 26%, transparent);
+  stroke-width: 8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
   pointer-events: none;
 }
 
@@ -329,22 +330,44 @@
   stroke-width: 2;
 }
 
-.endpointHandle {
-  fill: var(--bg-popup);
-  stroke: var(--accent);
-  stroke-width: 2.25;
+.endpointGroup {
   cursor: crosshair;
 }
 
-.endpointHandle:hover {
+.endpointHitArea {
+  fill: transparent;
+  stroke: none;
+  cursor: crosshair;
+}
+
+.endpointHandle {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.75;
+  pointer-events: none;
+}
+
+.endpointGroup:hover .endpointHandle {
   fill: var(--accent);
+  stroke: var(--bg-popup);
+  stroke-width: 2;
+}
+
+.bendGroup {
+  cursor: move;
+}
+
+.bendHitArea {
+  fill: transparent;
+  stroke: none;
+  cursor: move;
 }
 
 .bendHandle {
   fill: var(--bg-popup);
   stroke: var(--accent);
-  stroke-width: 2;
-  cursor: move;
+  stroke-width: 1.75;
+  pointer-events: none;
 }
 
 .bendHandleX {
@@ -355,7 +378,7 @@
   cursor: ns-resize;
 }
 
-.bendHandle:hover {
+.bendGroup:hover .bendHandle {
   fill: var(--accent);
 }
 

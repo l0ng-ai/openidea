@@ -363,4 +363,40 @@ describe("mermaid.ts integration with %% openidea-layout:", () => {
     // "Conn" must sit right on B --> D midpoint between (260, 80) and (260, 240) -> (260, 160)!
     expect(labels[1]!.getAttribute("transform")).toBe("translate(260, 160)");
   });
+
+  it("pulls routed edge endpoints back by Mermaid marker overhang + node border thickness so arrowheads are never buried", () => {
+    const svg = parseSvgEl(
+      [
+        `<svg viewBox="0 0 420 200" width="420" height="200">`,
+        `<defs>`,
+        `  <marker id="m_pointEnd" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="8" markerHeight="8"><path d="M 0 0 L 10 5 L 0 10 z"/></marker>`,
+        `  <marker id="m_pointStart" viewBox="0 0 10 10" refX="4.5" refY="5" markerWidth="8" markerHeight="8"><path d="M 0 5 L 10 10 L 10 0 z"/></marker>`,
+        `</defs>`,
+        `<g class="edgePaths">`,
+        `  <path class="flowchart-link" id="L_A_B_0" data-id="L_A_B_0" marker-end="url(#m_pointEnd)" d="M 100 60 L 216 60"/>`,
+        `  <path class="flowchart-link" id="L_A_C_0" data-id="L_A_C_0" marker-start="url(#m_pointStart)" marker-end="url(#m_pointEnd)" d="M 104 60 L 216 140"/>`,
+        `</g>`,
+        `<g class="nodes">`,
+        `  <g class="node" id="flowchart-A-0" data-id="A" transform="translate(60, 60)"><rect x="-40" y="-20" width="80" height="40"/></g>`,
+        `  <g class="node" id="flowchart-B-1" data-id="B" transform="translate(260, 60)"><rect style="stroke-width:3px !important" x="-40" y="-20" width="80" height="40"/></g>`,
+        `  <g class="node" id="flowchart-C-2" data-id="C" transform="translate(260, 140)"><rect x="-40" y="-20" width="80" height="40"/></g>`,
+        `</g>`,
+        `</svg>`,
+      ].join(""),
+    );
+    const source = [
+      "flowchart LR",
+      "  A --> B",
+      "  A <--> C",
+      '%% openidea-layout: {"nodes":{},"edges":{"0":{"route":"elbow","fromPort":"e","toPort":"w"},"1":{"route":"straight","fromPort":"e","toPort":"w"}}}',
+    ].join("\n");
+
+    applyMermaidLayoutToSvg(svg, source);
+
+    const paths = [...svg.querySelectorAll<SVGPathElement>("path.flowchart-link")];
+    // Edge 0 targets B (left=220, thick 3px border -> strokeHalf=1.5) with pointEnd overhang=4 -> ends at 220 - 5.5 = 214.5
+    expect(paths[0]!.getAttribute("d")).toMatch(/L 214\.5 60\.0$/);
+    // Edge 1 is bidirectional between A (right=100, 1px -> strokeHalf=0.5, pointStart overhang=3.6 -> +4.1) and C (left=220, 1px -> -4.5)
+    expect(paths[1]!.getAttribute("d")).toMatch(/^M 103\.\d 62\.\d L 216\.\d 137\.\d$/);
+  });
 });

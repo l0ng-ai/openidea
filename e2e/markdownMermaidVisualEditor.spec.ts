@@ -167,6 +167,8 @@ test("Expanded Focus Canvas provides shape palette, pan/zoom, and live source dr
   await expect(shapesRail).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Add node", exact: true })).toHaveCount(0);
   await expect(dialog.locator("[data-mermaid-viewport-hud]")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Zoom to fit", exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Zoom to fit", exact: true }).click();
   await shapesRail.getByRole("button", { name: "Hexagon", exact: true }).click();
   await expect.poll(() => readMarkdownDoc(page)).toContain("C{{New node}}");
   await expect(
@@ -377,13 +379,36 @@ test("supports modeless hover-port connecting without moving nodes, Straight/Elb
   const relYAfter = dbAfter.y - orderAfter.y;
   expect(Math.abs(relYAfter - relYBefore)).toBeLessThanOrEqual(4);
 
-  // 2. Switch Route to Straight then Elbow -> verify actual rendered SVG path uses orthogonal segments
+  // 2. Switch Route to Straight then Elbow -> verify actual rendered SVG path uses rounded orthogonal segments, pulls back for arrowhead visibility, and selected-edge halo is never dashed
   await edgeInspector.getByRole("button", { name: "Straight", exact: true }).click();
   await expect.poll(() => readMarkdownDoc(page)).toContain('"route":"straight"');
   await edgeInspector.getByRole("button", { name: "Elbow", exact: true }).click();
   await expect
     .poll(() => visual.locator("[data-md-mermaid-preview] svg path.flowchart-link").last().getAttribute("d"))
     .toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+ Q [\d.-]+ [\d.-]+/);
+
+  const selectionAndArrow = await visual.evaluate((root) => {
+    const selPath = root.querySelector<SVGPathElement>("[data-mermaid-overlay] path[class*='edgeSelectedPath']");
+    const selStyle = selPath ? getComputedStyle(selPath) : null;
+    const epCircle = root.querySelector<SVGCircleElement>("[data-mermaid-overlay] circle[class*='endpointHandle']");
+    const epStyle = epCircle ? getComputedStyle(epCircle) : null;
+    const lastEdge = root.querySelectorAll<SVGPathElement>("[data-md-mermaid-preview] svg path.flowchart-link");
+    const d = lastEdge[lastEdge.length - 1]?.getAttribute("d") ?? "";
+    const nums = d.match(/[+-]?(?:\d+\.?\d*|\.\d+)/g)?.map(Number) ?? [];
+    const endY = nums[nums.length - 1] ?? 0;
+    const dbG = root.querySelector<SVGGElement>('[data-md-mermaid-preview] svg [data-openidea-node-id="DB"]');
+    const dbBBox = dbG?.getBBox();
+    const tr = dbG?.getAttribute("transform")?.match(/translate\(\s*([+-]?[\d.]+)[\s,]+([+-]?[\d.]+)/);
+    const dbBottom = dbBBox && tr ? Number.parseFloat(tr[2]!) + dbBBox.y + dbBBox.height : 0;
+    return {
+      dashArray: selStyle?.strokeDasharray ?? "",
+      endpointFill: epStyle?.fill ?? "",
+      arrowheadClearancePx: Number((endY - dbBottom).toFixed(1)),
+    };
+  });
+  expect(selectionAndArrow.dashArray).toBe("none");
+  expect(selectionAndArrow.endpointFill).toBe("none");
+  expect(selectionAndArrow.arrowheadClearancePx).toBeGreaterThanOrEqual(4);
 
   // 3. Reverse edge direction -> verify source updates to DB --> Deny while keeping DB anchored
   await edgeInspector.getByRole("button", { name: "Reverse", exact: true }).click();
@@ -479,6 +504,7 @@ test("supports Lucidchart Quick-Add port click, drop Shape Auto-Prompt, right-cl
   await page.keyboard.press("Meta+Enter");
   await expect.poll(() => readMarkdownDoc(page)).toContain("C[Database]");
   await expect.poll(() => readMarkdownDoc(page)).toContain("B --> C");
+  await expect.poll(() => readMarkdownDoc(page)).toContain('"route":"elbow"');
 
   // 2. Drop to empty canvas -> Shape Auto-Prompt popover -> choose Diamond -> spawns D{...} and focuses inline label
   await overlay.locator('[data-hit-node="A"]').click();

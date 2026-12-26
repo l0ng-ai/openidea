@@ -708,4 +708,94 @@ describe("MermaidVisualEditor in Live Preview", () => {
       expect(text).toContain("F --> G");
     });
   });
+
+  it("supports Lucidchart canvas gaps: default Elbow connections, double-click canvas placement, Cmd+C/Cmd+V copy/paste, delete pinning, right-click blank canvas menu, and Zoom to Fit", async () => {
+    const doc = ["```mermaid", "flowchart LR", "  A[Client] --> B[Service]", "```", ""].join("\n");
+    const { view, rendered } = mountDoc(doc);
+
+    await waitFor(() => expect(rendered.container.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    const overlay = await waitFor(() => {
+      const el = rendered.container.querySelector<SVGSVGElement>("[data-mermaid-overlay]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    mockSvgBounds(overlay);
+    const rootEl = rendered.container.querySelector<HTMLElement>("[data-mermaid-visual-editor]")!;
+
+    // 1. Double-click empty canvas -> places node C right at (360, 140), pins A & B, and auto-focuses inline label editor
+    fireEvent.doubleClick(overlay, { clientX: 360, clientY: 140 });
+    const inlineInput = await waitFor(() => screen.getByLabelText("Diagram label"));
+    fireEvent.change(inlineInput, { target: { value: "Worker" } });
+    fireEvent.keyDown(inlineInput, { key: "Enter", metaKey: true });
+    await waitFor(() => {
+      const text = view.state.doc.toString();
+      expect(text).toContain("C[Worker]");
+      expect(text).toContain('"C":[360,140]');
+      expect(text).toContain('"A":[80,80]');
+      expect(text).toContain('"B":[220,80]');
+    });
+
+    // 2. Connect B -> C via port drag -> defaults to rounded Elbow route
+    const hitB = overlay.querySelector<SVGRectElement>('[data-hit-node="B"]')!;
+    fireEvent.pointerDown(hitB, { button: 0, clientX: 220, clientY: 80 });
+    fireEvent.pointerUp(hitB, { button: 0, clientX: 220, clientY: 80 });
+    const [vbX, vbY, vbW, vbH] = (overlay.getAttribute("viewBox") ?? "0 0 500 200").split(/\s+/).map(Number);
+    const toClient = (sx: number, sy: number) => ({
+      clientX: ((sx - vbX!) / vbW!) * 500,
+      clientY: ((sy - vbY!) / vbH!) * 200,
+    });
+    const portBS = await waitFor(() =>
+      overlay.querySelector<SVGCircleElement>('[data-port-node="B"][data-port-side="s"]')!,
+    );
+    fireEvent.pointerDown(portBS, { button: 0, ...toClient(220, 100) });
+    fireEvent.pointerMove(overlay, toClient(360, 140));
+    fireEvent.pointerUp(overlay, toClient(360, 140));
+    await waitFor(() => {
+      const text = view.state.doc.toString();
+      expect(text).toContain("B --> C");
+      expect(text).toContain('"route":"elbow"');
+    });
+
+    // 3. Copy/Paste (Cmd+C -> Cmd+V) of selected node B -> pastes clone D cleanly offset without moving A/B/C
+    fireEvent.pointerDown(overlay.querySelector<SVGRectElement>('[data-hit-node="B"]')!, {
+      button: 0,
+      ...toClient(220, 80),
+    });
+    fireEvent.pointerUp(overlay, toClient(220, 80));
+    fireEvent.keyDown(rootEl, { key: "c", metaKey: true });
+    fireEvent.keyDown(rootEl, { key: "v", metaKey: true });
+    await waitFor(() => {
+      const text = view.state.doc.toString();
+      expect(text).toContain("D[Service]");
+      expect(text).toContain('"D":[248,108]');
+      expect(text).toContain('"A":[80,80]');
+    });
+
+    // 4. Right-click empty canvas -> opens canvas context menu with Add node, Paste, Select all, Reset to Auto
+    fireEvent.contextMenu(overlay, { clientX: 440, clientY: 30 });
+    const canvasMenu = await waitFor(() => screen.getByRole("menu"));
+    expect(within(canvasMenu).getByRole("menuitem", { name: "Add node" })).toBeInTheDocument();
+    expect(within(canvasMenu).getByRole("menuitem", { name: "Paste" })).toBeInTheDocument();
+    expect(within(canvasMenu).getByRole("menuitem", { name: "Select all" })).toBeInTheDocument();
+    expect(within(canvasMenu).getByRole("menuitem", { name: "Reset to Auto" })).toBeInTheDocument();
+    fireEvent.click(within(canvasMenu).getByRole("menuitem", { name: "Paste" }));
+    await waitFor(() => expect(view.state.doc.toString()).toContain("E[Service]"));
+
+    // 5. Delete selected node E -> removes E while keeping surviving nodes pinned
+    fireEvent.keyDown(rootEl, { key: "Backspace" });
+    await waitFor(() => {
+      const text = view.state.doc.toString();
+      expect(text).not.toContain("E[Service]");
+      expect(text).toContain('"A":[80,80]');
+    });
+
+    // 6. Expanded viewport HUD includes Zoom to fit button
+    fireEvent.click(screen.getByRole("button", { name: "Expand diagram" }));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Mermaid visual editor" }));
+    const fitBtn = within(dialog).getByRole("button", { name: "Zoom to fit" });
+    expect(fitBtn).toBeInTheDocument();
+    fireEvent.click(fitBtn);
+  });
 });

@@ -327,7 +327,28 @@ interface ShapePromptState {
 
 type ContextMenuState =
   | { kind: "node"; nodeId: string; xPct: number; yPct: number }
-  | { kind: "edge"; edgeIndex: number; xPct: number; yPct: number };
+  | { kind: "edge"; edgeIndex: number; xPct: number; yPct: number }
+  | { kind: "canvas"; svgPt: SvgPoint; xPct: number; yPct: number };
+
+interface CopiedFlowchartClipboard {
+  nodes: Array<{
+    oldId: string;
+    label: string;
+    shape: FlowchartNodeShape;
+    style?: FlowchartNodeStyle;
+    subgraphId: string | null;
+    cx: number;
+    cy: number;
+  }>;
+  edges: Array<{
+    from: string;
+    to: string;
+    label: string;
+    lineStyle: FlowchartEdgeLineStyle;
+    arrowhead: FlowchartEdgeArrowhead;
+  }>;
+  pasteCount: number;
+}
 
 type DragSession =
   | {
@@ -541,10 +562,14 @@ export function MermaidVisualEditor({
   const [geometry, setGeometry] = useState<SvgDiagramGeometry | null>(null);
   const inlineSvgHostRef = useRef<HTMLDivElement>(null);
   const expandedSvgHostRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const overlaySvgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<DragSession | null>(null);
   const inlineInputRef = useRef<HTMLTextAreaElement>(null);
   const inlineLabelActiveRef = useRef<{ target: InlineLabelTarget; draft: string } | null>(null);
   const justCommittedInlineLabelRef = useRef(false);
+  const clipboardRef = useRef<CopiedFlowchartClipboard | null>(null);
+  const [hasCopiedNodes, setHasCopiedNodes] = useState(false);
   const expandedCloseFocusRef = useRef<HTMLDivElement>(null);
 
   // Keep SVG markup object reference stable so React never remounts `<svg>` across debounce/error states.
@@ -766,19 +791,22 @@ export function MermaidVisualEditor({
     [commitInlineLabel, contextMenu, shapeMenuOpen, shapePrompt],
   );
 
-  /** Spawns a connected child node at `dropSvg` (keeping existing nodes pinned) and immediately opens inline label editing. */
+  /** Spawns a connected child node at `dropSvg` (keeping existing nodes pinned, defaulting to rounded Elbow route) and immediately opens inline label editing. */
   const spawnConnectedNodeAt = useCallback(
     (fromId: string, shape: FlowchartNodeShape, dropSvg: SvgPoint, fromPort?: EdgePortSide) => {
       const { source: withNode, nodeId } = addFlowchartNode(source, { shape, label: tx("New node") });
       let withEdge = addFlowchartEdge(withNode, fromId, nodeId);
       const newIdx = (parseFlowchart(withEdge)?.edges.length ?? 0) - 1;
-      if (fromPort && newIdx >= 0) {
+      if (newIdx >= 0) {
         const layout = parseMermaidLayout(withEdge);
         withEdge = writeMermaidLayout(withEdge, {
           ...layout,
           edges: {
             ...(layout.edges ?? {}),
-            [String(newIdx)]: { fromPort },
+            [String(newIdx)]: {
+              route: "elbow",
+              ...(fromPort ? { fromPort } : {}),
+            },
           },
         });
       }
@@ -846,25 +874,45 @@ export function MermaidVisualEditor({
   );
 
   const handleAddNode = useCallback(
-    (shape: FlowchartNodeShape = "rect", dropOffset?: [number, number]) => {
+    (shape: FlowchartNodeShape = "rect", opts?: { atPoint?: SvgPoint; autoEdit?: boolean }) => {
       const { source: next, nodeId } = addFlowchartNode(source, { shape });
       let finalSource = next;
-      if (dropOffset && (dropOffset[0] !== 0 || dropOffset[1] !== 0)) {
-        const layout = parseMermaidLayout(next);
-        layout.nodes[nodeId] = dropOffset;
-        finalSource = writeMermaidLayout(next, layout);
+      let targetPoint = opts?.atPoint;
+
+      if (targetPoint && geometry) {
+        finalSource = pinCurrentNodePositions(next, geometry, { [nodeId]: [targetPoint.x, targetPoint.y] });
+      } else if (hasMermaidLayout(source) && geometry && geometry.nodes.length > 0) {
+        // Keep existing custom-positioned nodes anchored when adding via toolbar/palette.
+        const refNode =
+          (activeSelectedNodeIds.length > 0
+            ? geometry.nodes.find((n) => n.id === activeSelectedNodeIds[0])
+            : undefined) ??
+          geometry.nodes.reduce((best, n) => (n.box.x + n.box.width > best.box.x + best.box.width ? n : best));
+        const preview = computeQuickAddPreview(refNode, "e", geometry.nodes);
+        targetPoint = { x: preview.box.cx, y: preview.box.cy };
+        finalSource = pinCurrentNodePositions(next, geometry, { [nodeId]: [targetPoint.x, targetPoint.y] });
       }
+
       commitSource(finalSource);
       setSelectedNodeIds([nodeId]);
       setSelectedEdgeIndex(null);
+      if (opts?.autoEdit) {
+        openInlineLabelForNode(nodeId, {
+          ...(targetPoint ? { point: targetPoint } : {}),
+          sourceOverride: finalSource,
+          selectAll: true,
+        });
+      }
     },
-    [commitSource, source],
+    [activeSelectedNodeIds, commitSource, geometry, openInlineLabelForNode, source],
   );
 
   const handleDeleteSelection = useCallback(() => {
     if (kind.mode === "flowchart") {
       if (activeSelectedNodeIds.length > 0) {
-        commitSource(deleteFlowchartNodes(source, activeSelectedNodeIds));
+        const deleted = deleteFlowchartNodes(source, activeSelectedNodeIds);
+        const remainingCount = (geometry?.nodes.length ?? 0) - activeSelectedNodeIds.length;
+        commitSource(remainingCount > 0 ? pinCurrentNodePositions(deleted, geometry) : deleted);
         setSelectedNodeIds([]);
       } else if (activeSelectedEdgeIndex !== null) {
         commitSource(pinCurrentNodePositions(deleteFlowchartEdge(source, activeSelectedEdgeIndex), geometry));
@@ -880,9 +928,120 @@ export function MermaidVisualEditor({
   const handleDuplicateSelection = useCallback(() => {
     if (kind.mode !== "flowchart" || activeSelectedNodeIds.length === 0) return;
     const { source: next, newIds } = duplicateFlowchartNodes(source, activeSelectedNodeIds);
-    commitSource(next);
+    if (geometry && geometry.nodes.length > 0) {
+      const extraPos: Record<string, [number, number]> = {};
+      activeSelectedNodeIds.forEach((origId, idx) => {
+        const newId = newIds[idx];
+        const origGeom = geometry.nodes.find((n) => n.id === origId);
+        if (newId && origGeom) {
+          extraPos[newId] = [origGeom.box.cx + 32, origGeom.box.cy + 32];
+        }
+      });
+      commitSource(pinCurrentNodePositions(next, geometry, extraPos));
+    } else {
+      commitSource(next);
+    }
     setSelectedNodeIds(newIds);
-  }, [activeSelectedNodeIds, commitSource, kind.mode, source]);
+    setSelectedEdgeIndex(null);
+  }, [activeSelectedNodeIds, commitSource, geometry, kind.mode, source]);
+
+  const handleCopySelection = useCallback(() => {
+    if (kind.mode !== "flowchart" || !flowchart || activeSelectedNodeIds.length === 0) return;
+    const idSet = new Set(activeSelectedNodeIds);
+    const copiedNodes = flowchart.nodes
+      .filter((n) => idSet.has(n.id))
+      .map((n) => {
+        const geom = geometry?.nodes.find((g) => g.id === n.id);
+        return {
+          oldId: n.id,
+          label: n.label,
+          shape: n.shape,
+          style: n.style,
+          subgraphId: n.subgraphId,
+          cx: geom?.box.cx ?? 100,
+          cy: geom?.box.cy ?? 80,
+        };
+      });
+    if (copiedNodes.length === 0) return;
+    const copiedEdges = flowchart.edges
+      .filter((ed) => idSet.has(ed.from) && idSet.has(ed.to))
+      .map((ed) => ({
+        from: ed.from,
+        to: ed.to,
+        label: ed.label,
+        lineStyle: ed.lineStyle,
+        arrowhead: ed.arrowhead,
+      }));
+    clipboardRef.current = { nodes: copiedNodes, edges: copiedEdges, pasteCount: 0 };
+    setHasCopiedNodes(true);
+  }, [activeSelectedNodeIds, flowchart, geometry, kind.mode]);
+
+  const handlePasteNodes = useCallback(
+    (atPoint?: SvgPoint) => {
+      const clip = clipboardRef.current;
+      if (kind.mode !== "flowchart" || !clip || clip.nodes.length === 0) return;
+      clip.pasteCount += 1;
+      const avgCx = clip.nodes.reduce((sum, n) => sum + n.cx, 0) / clip.nodes.length;
+      const avgCy = clip.nodes.reduce((sum, n) => sum + n.cy, 0) / clip.nodes.length;
+      const shiftX = atPoint ? atPoint.x - avgCx : clip.pasteCount * 28;
+      const shiftY = atPoint ? atPoint.y - avgCy : clip.pasteCount * 28;
+
+      let nextSrc = source;
+      const idMap = new Map<string, string>();
+      const newIds: string[] = [];
+      const extraPos: Record<string, [number, number]> = {};
+
+      for (const item of clip.nodes) {
+        const res = addFlowchartNode(nextSrc, {
+          label: item.label,
+          shape: item.shape,
+          style: item.style,
+          subgraphId: item.subgraphId,
+        });
+        nextSrc = res.source;
+        idMap.set(item.oldId, res.nodeId);
+        newIds.push(res.nodeId);
+        extraPos[res.nodeId] = [item.cx + shiftX, item.cy + shiftY];
+      }
+      for (const ed of clip.edges) {
+        const f = idMap.get(ed.from);
+        const t = idMap.get(ed.to);
+        if (f && t) {
+          nextSrc = addFlowchartEdge(nextSrc, f, t, {
+            label: ed.label,
+            lineStyle: ed.lineStyle,
+            arrowhead: ed.arrowhead,
+          });
+        }
+      }
+      commitSource(pinCurrentNodePositions(nextSrc, geometry, extraPos));
+      setSelectedNodeIds(newIds);
+      setSelectedEdgeIndex(null);
+    },
+    [commitSource, geometry, kind.mode, source],
+  );
+
+  const handleZoomToFit = useCallback(() => {
+    const vp = viewportRef.current;
+    const svg = getActiveSvg();
+    if (!vp || !svg) {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+    const vb = geometry?.viewBox;
+    const contentW = vb && vb.width > 0 ? vb.width : svg.getBoundingClientRect().width / Math.max(zoom, 0.1);
+    const contentH = vb && vb.height > 0 ? vb.height : svg.getBoundingClientRect().height / Math.max(zoom, 0.1);
+    const availW = Math.max(120, vp.clientWidth - 64);
+    const availH = Math.max(100, vp.clientHeight - 112);
+    if (contentW > 0 && contentH > 0) {
+      const fit = Math.min(2, Math.max(0.35, Math.min(availW / contentW, availH / contentH)));
+      setZoom(Number(fit.toFixed(2)));
+    } else {
+      setZoom(1);
+    }
+    setPan({ x: 0, y: 0 });
+  }, [geometry?.viewBox, getActiveSvg, zoom]);
 
   const handleWrapSubgraph = useCallback(() => {
     if (kind.mode !== "flowchart" || !flowchart) return;
@@ -928,6 +1087,18 @@ export function MermaidVisualEditor({
           e.preventDefault();
           e.stopPropagation();
           handleDuplicateSelection();
+          return;
+        }
+        if (lower === "c" && isVisualActive && kind.mode === "flowchart" && activeSelectedNodeIds.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleCopySelection();
+          return;
+        }
+        if (lower === "v" && isVisualActive && kind.mode === "flowchart" && clipboardRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          handlePasteNodes();
           return;
         }
       }
@@ -1033,9 +1204,11 @@ export function MermaidVisualEditor({
       contextMenu,
       expanded,
       flowchart,
+      handleCopySelection,
       handleDeleteSelection,
       handleDuplicateSelection,
       handleNudgeSelectedNodes,
+      handlePasteNodes,
       inlineEditing,
       inlineLabel,
       isVisualActive,
@@ -1462,22 +1635,19 @@ export function MermaidVisualEditor({
           const newIdx = (parseFlowchart(nextSrc)?.edges.length ?? 0) - 1;
           if (newIdx >= 0) {
             const layout = parseMermaidLayout(nextSrc);
-            // Smart Line (interior drop) omits toPort so the connector adapts dynamically; border-dot drop locks toPort.
-            const edgeEntry =
-              snap.mode === "port"
-                ? { ...(drag.fromPort ? { fromPort: drag.fromPort } : {}), toPort: snap.side }
-                : drag.fromPort
-                  ? { fromPort: drag.fromPort }
-                  : null;
-            if (edgeEntry) {
-              nextSrc = writeMermaidLayout(nextSrc, {
-                ...layout,
-                edges: {
-                  ...(layout.edges ?? {}),
-                  [String(newIdx)]: edgeEntry,
-                },
-              });
-            }
+            // Lucidchart default: rounded Elbow route; Smart Line (interior drop) omits toPort, border-dot drop locks toPort.
+            const edgeEntry = {
+              route: "elbow" as const,
+              ...(drag.fromPort ? { fromPort: drag.fromPort } : {}),
+              ...(snap.mode === "port" ? { toPort: snap.side } : {}),
+            };
+            nextSrc = writeMermaidLayout(nextSrc, {
+              ...layout,
+              edges: {
+                ...(layout.edges ?? {}),
+                [String(newIdx)]: edgeEntry,
+              },
+            });
           }
           // Pin all existing nodes so Mermaid's Dagre pass does not jump them when the new edge is added.
           nextSrc = pinCurrentNodePositions(nextSrc, geometry);
@@ -1616,8 +1786,14 @@ export function MermaidVisualEditor({
           setSelectedEdgeIndex(edgeIndex);
           setSelectedNodeIds([]);
           setContextMenu({ kind: "edge", edgeIndex, xPct, yPct });
+          return;
         }
       }
+
+      // Right-click empty canvas -> canvas actions menu (Add node, Paste, Select all, Reset to Auto)
+      e.preventDefault();
+      e.stopPropagation();
+      setContextMenu({ kind: "canvas", svgPt: pt, xPct, yPct });
     },
     [geometry, isVisualActive, kind.mode, selectedNodeIds],
   );
@@ -1627,8 +1803,7 @@ export function MermaidVisualEditor({
       if (!isVisualActive || kind.mode !== "flowchart" || !geometry) return;
       const target = e.target as Element;
       const pt = clientToSvgPoint(e.currentTarget, e.clientX, e.clientY, geometry.viewBox);
-      const nodeId =
-        target.getAttribute("data-hit-node") ?? geometry.nodes.find((n) => pointInBox(pt, n.box))?.id ?? null;
+      const nodeId = target.getAttribute("data-hit-node");
       if (nodeId) {
         e.preventDefault();
         e.stopPropagation();
@@ -1652,10 +1827,18 @@ export function MermaidVisualEditor({
         openInlineLabelForSubgraph(sgId);
         return;
       }
-      // Double-click empty canvas -> create a new node.
+      // Ignore double-clicks on ports or edge handles so they don't accidentally spawn a node.
+      if (
+        target.hasAttribute("data-port-node") ||
+        target.hasAttribute("data-endpoint-edge") ||
+        target.hasAttribute("data-bend-edge")
+      ) {
+        return;
+      }
+      // Double-click empty canvas -> place a new node right at the click point & focus inline label.
       e.preventDefault();
       e.stopPropagation();
-      handleAddNode("rect");
+      handleAddNode("rect", { atPoint: pt, autoEdit: true });
     },
     [
       geometry,
@@ -1668,7 +1851,7 @@ export function MermaidVisualEditor({
     ],
   );
 
-  // Palette HTML5 drag-and-drop onto expanded canvas
+  // Palette HTML5 drag-and-drop onto expanded canvas -> drops at exact cursor coordinate & focuses label
   const handlePaletteDragStart = (shape: FlowchartNodeShape) => (e: ReactDragEvent) => {
     e.dataTransfer.setData("application/x-openidea-mermaid-shape", shape);
     e.dataTransfer.effectAllowed = "copy";
@@ -1678,7 +1861,13 @@ export function MermaidVisualEditor({
     const shape = e.dataTransfer.getData("application/x-openidea-mermaid-shape") as FlowchartNodeShape;
     if (!shape || !FLOWCHART_SHAPES.includes(shape)) return;
     e.preventDefault();
-    handleAddNode(shape);
+    const overlayEl = overlaySvgRef.current;
+    if (overlayEl && geometry) {
+      const dropPt = clientToSvgPoint(overlayEl, e.clientX, e.clientY, geometry.viewBox);
+      handleAddNode(shape, { atPoint: dropPt, autoEdit: true });
+    } else {
+      handleAddNode(shape, { autoEdit: true });
+    }
   };
 
   // Selected node / edge metadata for contextual inspector
@@ -2278,6 +2467,15 @@ export function MermaidVisualEditor({
       >
         <Icon name="zoom-in" size={12} />
       </button>
+      <button
+        type="button"
+        className={styles.toolBtn}
+        aria-label={tx("Zoom to fit")}
+        title={tx("Zoom to fit")}
+        onClick={handleZoomToFit}
+      >
+        <span>{tx("Fit")}</span>
+      </button>
     </div>
   );
 
@@ -2476,6 +2674,7 @@ export function MermaidVisualEditor({
 
     return (
       <div
+        ref={viewportRef}
         data-mermaid-viewport=""
         className={clsx(
           styles.viewport,
@@ -2512,6 +2711,7 @@ export function MermaidVisualEditor({
             />
             {showOverlay && geometry && (
               <svg
+                ref={overlaySvgRef}
                 className={styles.overlaySvg}
                 viewBox={`${geometry.viewBox.x} ${geometry.viewBox.y} ${geometry.viewBox.width} ${geometry.viewBox.height}`}
                 data-mermaid-overlay=""
@@ -2660,39 +2860,48 @@ export function MermaidVisualEditor({
                   );
                 })}
 
-                {/* Selected edge highlight + endpoint/bend handles rendered above node ports so rewiring always wins */}
+                {/* Selected edge soft halo + hollow endpoint grips + track/bend handle rendered above node ports */}
                 {geometry.edges.map((edge) => {
                   if (selectedEdgeIndex !== edge.index) return null;
                   return (
                     <g key={`selected-edge-${edge.index}`}>
                       <path d={edge.pathD} transform={edge.pathTransform} className={styles.edgeSelectedPath} />
-                      <circle
-                        cx={edge.start.x}
-                        cy={edge.start.y}
-                        r={5.5}
-                        className={styles.endpointHandle}
-                        data-endpoint-edge={String(edge.index)}
-                        data-endpoint-end="from"
-                      />
-                      <circle
-                        cx={edge.end.x}
-                        cy={edge.end.y}
-                        r={5.5}
-                        className={styles.endpointHandle}
-                        data-endpoint-edge={String(edge.index)}
-                        data-endpoint-end="to"
-                      />
-                      <circle
-                        cx={edge.control.x}
-                        cy={edge.control.y}
-                        r={6}
-                        className={clsx(
-                          styles.bendHandle,
-                          edge.elbowAxis === "x" && styles.bendHandleX,
-                          edge.elbowAxis === "y" && styles.bendHandleY,
-                        )}
-                        data-bend-edge={String(edge.index)}
-                      />
+                      <g className={styles.endpointGroup}>
+                        <circle cx={edge.start.x} cy={edge.start.y} r={3.5} className={styles.endpointHandle} />
+                        <circle
+                          cx={edge.start.x}
+                          cy={edge.start.y}
+                          r={10}
+                          className={styles.endpointHitArea}
+                          data-endpoint-edge={String(edge.index)}
+                          data-endpoint-end="from"
+                        />
+                      </g>
+                      <g className={styles.endpointGroup}>
+                        <circle cx={edge.end.x} cy={edge.end.y} r={3.5} className={styles.endpointHandle} />
+                        <circle
+                          cx={edge.end.x}
+                          cy={edge.end.y}
+                          r={10}
+                          className={styles.endpointHitArea}
+                          data-endpoint-edge={String(edge.index)}
+                          data-endpoint-end="to"
+                        />
+                      </g>
+                      <g className={styles.bendGroup}>
+                        <circle cx={edge.control.x} cy={edge.control.y} r={4.5} className={styles.bendHandle} />
+                        <circle
+                          cx={edge.control.x}
+                          cy={edge.control.y}
+                          r={10}
+                          className={clsx(
+                            styles.bendHitArea,
+                            edge.elbowAxis === "x" && styles.bendHandleX,
+                            edge.elbowAxis === "y" && styles.bendHandleY,
+                          )}
+                          data-bend-edge={String(edge.index)}
+                        />
+                      </g>
                     </g>
                   );
                 })}
@@ -2813,6 +3022,18 @@ export function MermaidVisualEditor({
                       className={styles.contextMenuItem}
                       onClick={() => {
                         setContextMenu(null);
+                        handleCopySelection();
+                      }}
+                    >
+                      <Icon name="copy" size={12} />
+                      <span>{tx("Copy")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={styles.contextMenuItem}
+                      onClick={() => {
+                        setContextMenu(null);
                         handleDuplicateSelection();
                       }}
                     >
@@ -2844,7 +3065,7 @@ export function MermaidVisualEditor({
                       <span>{tx("Delete")}</span>
                     </button>
                   </>
-                ) : (
+                ) : contextMenu.kind === "edge" ? (
                   <>
                     <button
                       type="button"
@@ -2903,6 +3124,65 @@ export function MermaidVisualEditor({
                       <Icon name="trash" size={12} />
                       <span>{tx("Delete")}</span>
                     </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={styles.contextMenuItem}
+                      onClick={() => {
+                        const pt = contextMenu.svgPt;
+                        setContextMenu(null);
+                        handleAddNode("rect", { atPoint: pt, autoEdit: true });
+                      }}
+                    >
+                      <Icon name="plus" size={12} />
+                      <span>{tx("Add node")}</span>
+                    </button>
+                    {hasCopiedNodes && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={styles.contextMenuItem}
+                        onClick={() => {
+                          const pt = contextMenu.svgPt;
+                          setContextMenu(null);
+                          handlePasteNodes(pt);
+                        }}
+                      >
+                        <Icon name="copy" size={12} />
+                        <span>{tx("Paste")}</span>
+                      </button>
+                    )}
+                    {flowchart && flowchart.nodes.length > 0 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={styles.contextMenuItem}
+                        onClick={() => {
+                          setContextMenu(null);
+                          setSelectedNodeIds(flowchart.nodes.map((n) => n.id));
+                          setSelectedEdgeIndex(null);
+                        }}
+                      >
+                        <span>{tx("Select all")}</span>
+                      </button>
+                    )}
+                    {customLayoutActive && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={styles.contextMenuItem}
+                        onClick={() => {
+                          setContextMenu(null);
+                          handleResetAutoLayout();
+                        }}
+                      >
+                        <Icon name="refresh" size={12} />
+                        <span>{tx("Reset to Auto")}</span>
+                      </button>
+                    )}
                   </>
                 )}
               </div>
