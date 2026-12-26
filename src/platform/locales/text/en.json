@@ -3425,6 +3425,8 @@
   "Instruction and rule files are loaded directly by each agent. Edit or remove files to change what an agent reads.": "Instruction and rule files are loaded directly by each agent. Edit or remove files to change what an agent reads.",
   "Instruction files are loaded directly by this agent.": "Instruction files are loaded directly by this agent.",
   "Instruction stepping is not supported by {adapter}": "Instruction stepping is not supported by {adapter}",
+  "Method breakpoints are not supported by this debugger": "Method breakpoints are not supported by this debugger",
+  "Field watchpoints are not supported by this debugger": "Field watchpoints are not supported by this debugger",
   "Instructions are shown while the program is paused.": "Instructions are shown while the program is paused.",
   "Instructions for Generate Commit Message with Agent": "Instructions for Generate Commit Message with Agent",
   "Integrate": "Integrate",

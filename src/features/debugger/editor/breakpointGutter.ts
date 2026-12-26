@@ -324,8 +324,11 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
           return;
         }
         const line = lineAtEvent(this.view, e);
-        const bp = line == null ? undefined : breakpointsOf(path).find((b) => b.line === line);
-        const st = bp && useBreakpoints.getState().status[bp.id];
+        const special = specialAt(path).find((b) => b.line === line);
+        const bp = breakpointsOf(path).find((b) => b.line === line);
+        const st = special
+          ? useSpecialBreakpoints.getState().status[special.id]
+          : bp && useBreakpoints.getState().status[bp.id];
         const reason = sessionsRunning() && st && !st.verified ? st.message : undefined;
         if (reason) el.title = tx(reason);
         else el.removeAttribute("title");

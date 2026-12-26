@@ -85,7 +85,7 @@ In the Breakpoints dialog the same options are available, plus **Remove once hit
 | Field watchpoint          | **Toggle Field Watchpoint** on a field declaration, or **Add Field Watchpoint** on a value in the Variables view. Choose whether it stops on **Field access**, **Field modification** or both. |
 | Exception breakpoints     | The **Exception Breakpoints** section of the Breakpoints dialog lists the exception filters the adapter offers (for example caught and uncaught exceptions).                                   |
 
-Method breakpoints and field watchpoints need an adapter that supports DAP function and data breakpoints. Filters for debugpy, java-debug, js-debug and CodeLLDB are listed right away; other adapters' filters appear after you have debugged with them once.
+Method breakpoints and field watchpoints need an adapter that supports DAP function and data breakpoints. While you debug with an adapter that lacks them, they are shown as unverified: hover one to see why. When a java-analyzer session starts, its Debug console also lists the ones set in Java files. Filters for debugpy, java-debug, js-debug and CodeLLDB are listed right away; other adapters' filters appear after you have debugged with them once.
 
 ### The Breakpoints dialog
 
