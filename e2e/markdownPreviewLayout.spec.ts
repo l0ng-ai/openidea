@@ -749,6 +749,62 @@ const settled = (preview: Locator) =>
     return Math.abs(width - parseFloat(style.getPropertyValue("--markdown-block-width")));
   });
 
+test("scrolls either pane of a Markdown split with the other", async ({ workbench: page }) => {
+  await openSections(page, "Editor and Preview");
+  const source = page.locator(".cm-content:visible");
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  // The section at the top of each pane, with the progress to the next one.
+  const sourceSection = () =>
+    source.evaluate((el) => {
+      const view = (el as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
+      const y = view.scrollDOM.getBoundingClientRect().top - view.documentTop;
+      const section = Math.floor((view.state.doc.lineAt(view.lineBlockAtHeight(y).from).number - 1) / 4);
+      const top = (n: number) =>
+        view.lineBlockAt(view.state.doc.line(Math.min(n * 4 + 1, view.state.doc.lines)).from).top;
+      return section + (y - top(section)) / (top(section + 1) - top(section));
+    });
+  const previewSection = () =>
+    preview.evaluate((el) => {
+      const tops = [...el.querySelectorAll("h2")].map(
+        (h) => h.getBoundingClientRect().top - el.getBoundingClientRect().top,
+      );
+      const section = Math.max(
+        0,
+        tops.findLastIndex((top) => top <= 1),
+      );
+      return section - tops[section]! / ((tops[section + 1] ?? el.scrollHeight) - tops[section]!);
+    });
+  const wheelTo = async (pane: Locator, read: () => Promise<number>, section: number) => {
+    const box = (await pane.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, 300);
+    const start = await read();
+    for (let i = 0; i < 60 && (start < section ? (await read()) < section : (await read()) > section); i++)
+      await page.mouse.wheel(0, start < section ? 900 : -900);
+  };
+  const inStep = () =>
+    expect.poll(async () => Math.abs((await sourceSection()) - (await previewSection()))).toBeLessThan(0.1);
+
+  await wheelTo(preview, previewSection, 20);
+  await inStep();
+  expect(await sourceSection()).toBeGreaterThan(19);
+  // The source that followed doesn't push the preview back.
+  const offset = await preview.evaluate((el) => el.scrollTop);
+  await page.waitForTimeout(300);
+  expect(await preview.evaluate((el) => el.scrollTop)).toBe(offset);
+
+  await wheelTo(page.locator(".cm-scroller:visible"), sourceSection, 26);
+  await inStep();
+  expect(await previewSection()).toBeGreaterThan(25);
+
+  await preview.evaluate((el) => (el as HTMLElement).focus());
+  await page.keyboard.press("End");
+  await expect
+    .poll(() => page.locator(".cm-scroller:visible").evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+    .toBeLessThanOrEqual(1);
+  await page.keyboard.press("Home");
+  await expect.poll(() => page.locator(".cm-scroller:visible").evaluate((el) => el.scrollTop)).toBe(0);
+});
+
 test("keeps the Markdown reading position when toggling the right Structure stripe", async ({ workbench: page }) => {
   const { target, panel, stripe } = await openSections(page, "Preview Only");
   const preview = page.getByRole("document", { name: "Markdown preview" });
