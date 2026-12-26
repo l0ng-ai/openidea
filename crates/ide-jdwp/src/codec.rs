@@ -130,6 +130,10 @@ impl<'a> Reader<'a> {
         self.bytes.len() - self.pos
     }
 
+    pub fn position(&self) -> usize {
+        self.pos
+    }
+
     fn take(&mut self, n: usize) -> Result<&'a [u8], CodecError> {
         if n > self.remaining() {
             return Err(CodecError::Truncated);

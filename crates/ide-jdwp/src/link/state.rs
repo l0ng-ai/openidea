@@ -4,7 +4,10 @@ use super::ledger::{DISPOSE_CHUNK, Ledger};
 use super::suspends::Suspends;
 use super::{LinkError, LinkState, OWN_IDS};
 use crate::codec::{Header, Reader};
-use crate::ids::{EVENT_CLASS_PREPARE, IdSizes, ReplyIds, dispose_body, event_kind, object_ids, stop_of};
+use crate::ids::{
+    EVENT_CLASS_PREPARE, FieldListLayout, IdSizes, ReplyIds, dispose_body, event_kind, object_ids, stop_of,
+    without_static_fields,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::{OwnedMutexGuard, oneshot};
@@ -65,6 +68,8 @@ pub(super) struct Core {
     pub(super) own: HashMap<u32, OwnCommand>,
     /// Adapter commands with an id in [`OWN_IDS`] the JVM has not answered yet, per id.
     pub(super) adapter_reserved: HashMap<u32, u32>,
+    /// Adapter field-list requests waiting for a reply, by packet id.
+    pub(super) fields_pending: HashMap<u32, FieldListLayout>,
     pub(super) next_own: u32,
     pub(super) ledger: Ledger,
 }
@@ -72,7 +77,9 @@ pub(super) struct Core {
 /// Who gets a reply from the JVM.
 pub(super) enum Route {
     Own(OwnCommand),
-    Adapter,
+    Adapter {
+        fields: Option<FieldListLayout>,
+    },
     /// In [`OWN_IDS`] but nobody is waiting for it.
     Nobody,
 }
@@ -125,7 +132,20 @@ impl Core {
             }
         }
         self.invokes.remove(&id);
-        Route::Adapter
+        Route::Adapter { fields: self.fields_pending.remove(&id) }
+    }
+
+    /// Removes static fields from an adapter's field-list reply, so JDI does not later ask the
+    /// VM for their values through `ReferenceType.GetValues`.
+    pub(super) fn filter_field_list(&self, layout: FieldListLayout, body: &[u8]) -> Option<Vec<u8>> {
+        let sizes = self.sizes?;
+        match without_static_fields(body, layout, &sizes) {
+            Ok(filtered) => Some(filtered),
+            Err(error) => {
+                tracing::warn!("JDWP link: keeping fields of a malformed field-list reply: {error}");
+                None
+            }
+        }
     }
 
     pub(super) fn own_reply(&mut self, command: OwnCommand, header: &Header, body: Vec<u8>) {
@@ -225,6 +245,7 @@ impl Core {
     pub(super) fn close(&mut self) {
         self.closed = true;
         self.own.clear();
+        self.fields_pending.clear();
         self.ledger.clear();
     }
 

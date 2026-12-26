@@ -2,6 +2,7 @@
 
 use super::{Core, HANDSHAKE, OWN_IDS, OwnCommand, RESERVED_ID, Shared, check_handshake};
 use crate::codec::{HEADER_LEN, Header, MAX_ADAPTER_PACKET};
+use crate::ids::FieldListLayout;
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
@@ -117,6 +118,17 @@ async fn forward(shared: &Shared, packet: &[u8]) -> io::Result<()> {
             }
             if command.is_some_and(is_invoke) {
                 core.invokes.insert(h.id);
+            }
+            if !OWN_IDS.contains(&h.id) {
+                match command {
+                    Some((2, 4)) => {
+                        core.fields_pending.insert(h.id, FieldListLayout::Fields);
+                    }
+                    Some((2, 14)) => {
+                        core.fields_pending.insert(h.id, FieldListLayout::WithGeneric);
+                    }
+                    _ => {}
+                }
             }
             Some(match command {
                 Some(resume @ ((1, 9) | (11, 3))) => core.resume(resume, &packet[HEADER_LEN..]),
