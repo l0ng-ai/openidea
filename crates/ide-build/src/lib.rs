@@ -168,7 +168,7 @@ pub fn load_declared_maven(
         let activation =
             maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
         let repo = maven_repo.or_else(maven::default_local_repo);
-        let mut m = maven::load_from_poms(root, repo, &activation, &settings.linked_projects, poms);
+        let mut m = maven::load_from_poms(root, repo, &activation, settings, poms);
         maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
         m
     })
