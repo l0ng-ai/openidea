@@ -33,6 +33,7 @@ async fn connects_to_a_pqc_only_server_with_a_composite_user_key() {
         user: "dev".into(),
         auth: SshAuth::KeyPair,
         key_file: user_key_file.to_string_lossy().into(),
+        ..Default::default()
     };
 
     let Err(ConnectError::UnknownHostKey(k)) = Session::connect(&target, None, &files).await else {
@@ -61,6 +62,7 @@ async fn a_composite_user_key_is_rejected_for_another_user() {
         user: "intruder".into(),
         auth: SshAuth::KeyPair,
         key_file: user_key_file.to_string_lossy().into(),
+        ..Default::default()
     };
 
     trust_on_first_connect(&files.known_hosts, &target).await;

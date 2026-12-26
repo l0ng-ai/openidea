@@ -1,10 +1,12 @@
 import { Text } from "@codemirror/state";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentChange, AgentTask } from "@/bindings";
 import { DiffEditor } from "@/features/vcs/DiffEditor";
 import { createDiffViewerContributions } from "@/features/vcs/diffViewerProviders";
 import type { DiffData } from "@/features/vcs/diffInput";
+import { getContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { ContextMenuHost } from "@/ui";
 import { provideEditorService, type EditorInput } from "@/workbench/contributions";
@@ -46,11 +48,14 @@ import { activateAgentDiffReview, AgentDiffReview } from "./AgentDiffReview";
 import {
   addAgentDiffComment,
   agentChangeReviewContextData,
+  clearAgentDiffComments,
   fileDiffComments,
+  findLines,
   formatAgentDiffComments,
   mapLineRange,
   openAgentDiffDraft,
   removeAgentDiffComment,
+  removeAgentDiffDraft,
   resetAgentDiffComments,
   startEditingAgentDiffComment,
   taskDiffComments,
@@ -345,6 +350,59 @@ describe("Agent diff review comments (#8979)", () => {
       end: 1,
     });
     removeAgentDiffComment("nonexistent", "none");
+  });
+
+  it("finds the lines of a comment in a changed file", () => {
+    const doc = Text.of(["a", "b", "x", "c", "x", "y"]);
+    expect(findLines(doc, { start: 1, end: 1 }, "b")).toEqual({ start: 1, end: 1 });
+    expect(findLines(doc, { start: 5, end: 5 }, "x")).toEqual({ start: 4, end: 4 });
+    expect(findLines(doc, { start: 0, end: 1 }, "x\ny")).toEqual({ start: 4, end: 5 });
+    expect(findLines(doc, { start: 2, end: 3 }, "gone\ngone")).toEqual({ start: 2, end: 3 });
+  });
+
+  it("keeps comments on their lines when the file changes while its diff is closed", async () => {
+    const task = makeTask();
+    const change = makeChange("src/service.ts");
+    mocks.baseTexts.set(change.path, "one\ntwo\nthree\n");
+    mocks.fileTexts.set(change.path, "one\nTWO\nthree\n");
+    useAgents.setState({ tasks: new Map([[task.id, task]]), changes: new Map([[task.id, [change]]]) });
+    const at = { taskId: task.id, path: change.path, side: "right", onBase: false, commit: null } as const;
+    addAgentDiffComment({ ...at, start: 1, end: 1, code: "TWO", body: "louder" });
+    const { draft } = openAgentDiffDraft({ ...at, range: { start: 2, end: 2 }, code: "three" });
+
+    await openChangeDiff(task, change.path);
+    const showDiff = () => render(<DiffEditor input={mocks.openedInputs[0]!} />);
+    const lines = () => {
+      const comment = taskDiffComments(task.id)[0]!;
+      return [comment.start, useAgentDiffComments.getState().drafts.get(task.id)!.get(draft.key)!.range.start];
+    };
+    const { unmount } = showDiff();
+    expect(await screen.findByText("louder")).toBeTruthy();
+    expect(lines()).toEqual([1, 2]);
+
+    // Edited while open: the comment remembers the line as it reads now.
+    const view = EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-merge-b")!)!;
+    act(() => view.dispatch({ changes: { from: 4, to: 7, insert: "2" } }));
+    expect(taskDiffComments(task.id)[0]!.code).toBe("2");
+    unmount();
+
+    mocks.fileTexts.set(change.path, "zero\nhalf\none\n2\nthree\n");
+    showDiff();
+    expect(await screen.findByText("Line 4")).toBeTruthy();
+    expect(lines()).toEqual([3, 4]);
+  });
+
+  it("counts as unsent until sent or discarded", () => {
+    const at = { taskId: "one", path: "/repo/a.ts", side: "right", onBase: false, commit: null } as const;
+    const { draft } = openAgentDiffDraft({ ...at, range: { start: 0, end: 0 } });
+    expect(getContext().unsentAgentComments).toBe(false);
+    draft.field.setState({ text: "why" });
+    expect(getContext().unsentAgentComments).toBe(true);
+    addAgentDiffComment({ ...at, start: 0, end: 0, body: "why" });
+    removeAgentDiffDraft("one", draft.key);
+    expect(getContext().unsentAgentComments).toBe(true);
+    clearAgentDiffComments("one", { keepDrafts: true });
+    expect(getContext().unsentAgentComments).toBe(false);
   });
 
   it("commits unsaved inline edits on Send, deduplicates fileOrder, avoids focus steal on remount, and navigates unified left comments without double-mapping", async () => {
