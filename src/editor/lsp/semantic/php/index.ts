@@ -2,6 +2,7 @@ import type { Text } from "@codemirror/state";
 import type { Tree } from "@lezer/common";
 import type { LanguageSemantics, SemanticRange } from "../languages";
 import { registerLanguageSemantics } from "../languages";
+import { phpArrayPushSingleElementFixes, phpArrayPushSingleElementIntentions } from "./arrayPushSingleElement";
 import { phpArrowFunctionIntentions } from "./arrowFunction";
 import { phpConstructAt, phpConstructDocumentation } from "./constructs";
 import { phpGenerateEntries } from "./generate";
@@ -108,6 +109,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpInvertIfIntentions(view),
     ...phpUnnecessaryStopStatementIntentions(view),
     ...phpIssetNestedAccessIntentions(view),
+    ...phpArrayPushSingleElementIntentions(view),
   ],
   // Alt+Enter lists local rows from `intentions`, not `quickFixes`: the caret intention covers
   // `array` to `(`, and `phpTraditionalArrayLiteralIntentions` adds the row elsewhere without
@@ -117,6 +119,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpIssetNestedAccessFixes(view, from, to),
     ...phpTraditionalArrayLiteralFixes(view, from, to),
     ...phpUnnecessaryDoubleQuotesFixes(view, from, to),
+    ...phpArrayPushSingleElementFixes(view, from, to),
   ],
   generate: phpGenerateEntries,
 };

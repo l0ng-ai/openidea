@@ -416,6 +416,10 @@ export const PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION = "builtin:php-unnecessary
 /** PhpStorm's isset nested access inspection (`editor/lsp/semantic/php/issetNestedAccess.ts`). */
 export const PHP_ISSET_NESTED_ACCESS_PRODUCER = "php-isset-nested-access";
 export const PHP_ISSET_NESTED_ACCESS_INSPECTION = "builtin:php-isset-nested-access";
+
+/** PhpStorm's 'array_push()' with single element inspection (`editor/lsp/semantic/php/arrayPushSingleElement.ts`). */
+export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_PRODUCER = "php-array-push-single-element";
+export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION = "builtin:php-array-push-single-element";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -1318,6 +1322,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports a 'default' label in a 'switch' statement that is followed by another case label. Alt+Enter offers the fix to move the default branch to the end of the switch: the text from the 'default' label to the next label, comments included, is moved to the end of the switch body. Arrow rules always offer the fix. For old-style 'default:' labels the direct statement before the next label must be a 'break' or 'yield' statement, the direct statement before 'default' must also be one when another label precedes it, and the last branch must end with 'break', 'return', 'throw', 'continue' or 'yield', so moving 'default' past it cannot change which branch runs. Switch expressions, guard clauses, incomplete switches and switches with syntax errors are left alone. The inspection reads only the syntax tree.",
     defaultLevel: "warning",
+  },
+  {
+    id: PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION,
+    suppressId: "PhpArrayPushWithOneElementInspection",
+    producer: PHP_ARRAY_PUSH_SINGLE_ELEMENT_PRODUCER,
+    name: "'array_push()' with single element",
+    group: "PHP",
+    description:
+      "Reports 'array_push()' calls that add a single element to an array, since '$array[] = $value' does the same without the overhead of calling a function. Only a call that is a whole expression statement with exactly two arguments and no spread or named arguments is reported: the first argument must be a writable variable, property or subscript and the second a single element. Calls whose return value is used, calls with more or fewer elements, calls with a relative namespace name (such as 'Foo\\array_push'), method calls, non-writable targets, calls with comments inside and incomplete code are left alone. Alt+Enter offers 'Replace with array append' to rewrite the call as '$array[] = $value'. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
   },
 ];
 
