@@ -23,6 +23,11 @@ pub(crate) fn link_options(adapter: &str) -> ide_jdwp::LinkOptions {
 pub struct SourceMirror {
     dir: tempfile::TempDir,
     paths: HashMap<PathBuf, PathBuf>,
+    /// Client source paths by [`path_key`] of their mirror path, and mirror paths by key of
+    /// the client path. The adapter reports Windows paths in another spelling (forward
+    /// slashes, no verbatim prefix, any case) than the paths the mirror was built from.
+    client_paths: HashMap<String, PathBuf>,
+    adapter_paths: HashMap<String, PathBuf>,
     copies: Vec<(PathBuf, PathBuf)>,
     /// Folders scanned for sources, and whether each one's subfolders are source sets
     /// (`<module>/src`) rather than it being one source root (a variant's `src/free/kotlin`).
@@ -54,7 +59,15 @@ impl SourceMirror {
             return Err(IdeError::invalid("Kotlin source mirror must be outside the project"));
         }
         let dir = tempfile::Builder::new().prefix("openidea-kotlin-").tempdir_in(base)?;
-        let mut mirror = Self { dir, paths: HashMap::new(), copies: Vec::new(), source_dirs, roots: HashMap::new() };
+        let mut mirror = Self {
+            dir,
+            paths: HashMap::new(),
+            client_paths: HashMap::new(),
+            adapter_paths: HashMap::new(),
+            copies: Vec::new(),
+            source_dirs,
+            roots: HashMap::new(),
+        };
         mirror.scan_all()?;
         Ok(mirror)
     }
@@ -119,7 +132,8 @@ impl SourceMirror {
         mirror.push(real.file_name().ok_or_else(|| IdeError::invalid("Source has no filename"))?);
         // Same package and file name in one source set (e.g. main and test of a module):
         // the first wins; breakpoints in the other stay unverified instead of failing the session.
-        if self.paths.values().any(|p| p == &mirror) {
+        let mirror_key = path_key(&mirror);
+        if self.client_paths.contains_key(&mirror_key) {
             tracing::debug!("Kotlin debug mirror: skipping ambiguous {}", real.display());
             return Ok(());
         }
@@ -128,15 +142,17 @@ impl SourceMirror {
             fs::copy(real, &mirror)?;
             self.copies.push((real.to_owned(), mirror.clone()));
         }
-        self.paths.insert(real.to_owned(), mirror);
+        self.paths.insert(real.to_owned(), mirror.clone());
+        self.adapter_paths.insert(path_key(real), mirror.clone());
+        self.client_paths.insert(mirror_key, real.to_owned());
         Ok(())
     }
 
     pub fn adapter_path(&self, real: &Path) -> Option<PathBuf> {
-        self.paths.get(real).cloned()
+        self.paths.get(real).cloned().or_else(|| self.adapter_paths.get(&path_key(real)).cloned())
     }
     pub fn client_path(&self, mirror: &Path) -> Option<PathBuf> {
-        self.paths.iter().find_map(|(real, p)| (p == mirror).then(|| real.clone()))
+        self.client_paths.get(&path_key(mirror)).cloned()
     }
     pub fn refresh(&mut self) -> IdeResult<()> {
         for (real, mirror) in &self.copies {
@@ -165,6 +181,26 @@ impl SourceMirror {
             _ => {}
         }
     }
+}
+
+/// How a path is compared between the IDE and a debug adapter: Windows paths ignore the
+/// verbatim prefix, slash direction and case.
+fn path_key(path: &Path) -> String {
+    normalize_path_text(&path.to_string_lossy(), cfg!(windows))
+}
+
+fn normalize_path_text(text: &str, windows: bool) -> String {
+    if !windows {
+        return text.to_owned();
+    }
+    let mut path = text.replace('\\', "/");
+    if let Some(rest) = path.strip_prefix("//?/") {
+        path = match rest.get(..4) {
+            Some("UNC/") | Some("unc/") => format!("//{}", &rest[4..]),
+            _ => rest.to_owned(),
+        };
+    }
+    path.to_lowercase()
 }
 
 #[cfg(unix)]
@@ -289,5 +325,14 @@ mod tests {
             mirror.adapter_path(&main).unwrap().components().nth(mirror.root().components().count()),
             mirror.adapter_path(&java).unwrap().components().nth(mirror.root().components().count()),
         );
+    }
+    #[test]
+    fn windows_path_matching_ignores_prefix_slashes_and_case() {
+        let canonical =
+            r"\\?\C:\Users\PC\AppData\Local\Temp\openidea-kotlin-1\root0\src\main\java\OrbitApplication.java";
+        let reported = "C:/users/pc/appdata/local/temp/OPENIDEA-KOTLIN-1/root0/src/main/java/OrbitApplication.java";
+        assert_eq!(normalize_path_text(canonical, true), normalize_path_text(reported, true));
+        assert_ne!(normalize_path_text(canonical, false), normalize_path_text(reported, false));
+        assert_eq!(normalize_path_text(r"\\?\UNC\server\share\Main.kt", true), "//server/share/main.kt");
     }
 }

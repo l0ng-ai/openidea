@@ -188,7 +188,7 @@ impl AndroidLaunchGate {
 
 impl Drop for AndroidLaunchGate {
     fn drop(&mut self) {
-        let gates = self.gates.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut gates = self.gates.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(list) = gates.get_mut(&self.key) {
             list.retain(|inner| !Arc::ptr_eq(inner, &self.inner));
             if list.is_empty() {
@@ -488,7 +488,7 @@ impl RemoteAdb {
 
     async fn close(&self, ssh: &SshManager, only: Option<&Path>) {
         {
-            let mut gates = self.gates.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let gates = self.gates.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let keys: Vec<LaunchKey> =
                 gates.keys().filter(|key| only.is_none_or(|only| key.root.as_path() == only)).cloned().collect();
             for key in keys {
