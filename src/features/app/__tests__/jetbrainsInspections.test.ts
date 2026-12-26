@@ -426,3 +426,24 @@ it("carries the division by zero inspection over", () => {
   });
   expect(result.unmapped).toEqual([]);
 });
+
+it("carries the unnecessary label on break statement inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="UnnecessaryLabelOnBreakStatementInspection" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-unnecessary-label-on-break-statement": { enabled: true, severity: "warning" },
+  });
+});
+
+it("carries the unnecessary stop statement inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PhpUnnecessaryStopStatementInspection" enabled="true" level="WEAK WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:php-unnecessary-stop-statement": { enabled: true, severity: "weakWarning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});

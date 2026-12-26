@@ -9,8 +9,10 @@ import { phpHighlight } from "./highlighting";
 import { phpInvertIfIntentions } from "./invertIf";
 import { phpLocalName } from "./locals";
 import { phpPromotePropertyIntentions } from "./promoteProperty";
+import { phpPropertyIntentions } from "./propertyActions";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 import { phpShortArrayIntentions } from "./shortArray";
+import { phpUnnecessaryStopStatementFixes, phpUnnecessaryStopStatementIntentions } from "./unnecessaryStopStatement";
 
 const STYLE = {
   namedArgument: "cm-sem-php-named-argument",
@@ -96,8 +98,11 @@ const phpSemantics: LanguageSemantics = {
     ...phpShortArrayIntentions(view),
     ...phpArrowFunctionIntentions(view),
     ...phpPromotePropertyIntentions(view),
+    ...phpPropertyIntentions(view),
     ...phpInvertIfIntentions(view),
+    ...phpUnnecessaryStopStatementIntentions(view),
   ],
+  quickFixes: (view, from, to) => [...phpUnnecessaryStopStatementFixes(view, from, to)],
   generate: phpGenerateEntries,
 };
 

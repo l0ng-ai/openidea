@@ -8,6 +8,10 @@ import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import { javaEscapeRanges } from "./escapes";
 import { reassignedAt } from "./reassigned";
 import { javaTextBlockIntentions } from "./textBlock";
+import {
+  javaUnnecessaryLabelOnBreakStatementFixes,
+  javaUnnecessaryLabelOnBreakStatementIntentions,
+} from "./unnecessaryLabelOnBreakStatement";
 import { javaUnterminatedLiteralRanges } from "./unterminated";
 
 const TYPE_TOKENS = new Set(["class", "interface", "enum", "record", "annotation", "type", "typeParameter"]);
@@ -124,7 +128,9 @@ const javaSemantics: LanguageSemantics = {
     ...javaTextBlockIntentions(view),
     ...javaCopyStringIntentions(view),
     ...numberLiteralIntentions(view, "java"),
+    ...javaUnnecessaryLabelOnBreakStatementIntentions(view),
   ],
+  quickFixes: (view, from, to) => [...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to)],
 };
 
 registerLanguageSemantics("java", javaSemantics);
