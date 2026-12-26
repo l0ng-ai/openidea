@@ -33,9 +33,12 @@ import { CELL_PREVIEW_LIMIT, cellPreview, hasLineBreak } from "./cellPreview";
 import {
   booleanLiterals,
   defaultLiteralOf,
+  displayedBoolean,
   enumValuesOfType,
   isBooleanType,
   NULL_INPUT,
+  toBooleanLiteral,
+  writtenBoolean,
   type BooleanLiterals,
 } from "./cellEditors";
 import { copyAggregate, registerCellGrid, type CellActions, type CopyReferenceTarget } from "./cellActions";
@@ -442,9 +445,11 @@ export function Grid(props: GridProps) {
     [colorMapping, numeric, columns, props.driver, heatRowCount, heatValue],
   );
   const booleanText = booleanLiterals(props.driver);
+  /** The text shown for a value of column `c` (its stored value is what edits and SQL use). */
+  const shownValue = <T extends Cell>(c: number, v: T) => displayedBoolean(v, columns[c]!.type, props.driver);
   useEffect(() => {
     const sampleRows = Math.min(rowCount, 50);
-    const samples = columns.map((_, ci) => Array.from({ length: sampleRows }, (_, r) => value(r, ci)));
+    const samples = columns.map((_, ci) => Array.from({ length: sampleRows }, (_, r) => shownValue(ci, value(r, ci))));
     const decorations = (props.onFilter ? 20 : 0) + (onSort ? 20 : 0);
     const measure = textMeasurer(scrollRef.current);
     setWidths(columns.map((c, ci) => initialWidth(c, samples[ci]!, decorations, measure)));
@@ -598,11 +603,13 @@ export function Grid(props: GridProps) {
     const n = norm(sel);
     return Array.from({ length: n.right - n.left + 1 }, (_, i) => n.left + i);
   };
-  /** The selected cells, row by row: the block's columns of every selected row (as the Aggregates panel). */
+  /** The selected cells as shown, row by row: the block's columns of every selected row (as the Aggregates panel). */
   const selectedCells = (): Cell[] => {
     if (!sel) return [];
     const n = norm(sel);
-    return selectedRows().flatMap((r) => Array.from({ length: n.right - n.left + 1 }, (_, i) => value(r, n.left + i)));
+    return selectedRows().flatMap((r) =>
+      Array.from({ length: n.right - n.left + 1 }, (_, i) => shownValue(n.left + i, value(r, n.left + i))),
+    );
   };
   const rowSelected = (() => {
     const rows = new Set(selectedRows());
@@ -628,14 +635,16 @@ export function Grid(props: GridProps) {
       cut.forEach(({ i, j }, k) => (rows[i]![j] = full[k]!));
     }
     const head = header ? cols.map((c) => columns[c]!.name) : null;
+    // One-Row lists SQL literals, so it keeps the stored values.
+    const shownRows = () => rows.map((row) => row.map((v, j) => shownValue(cols[j]!, v)));
     const text =
       format === "onerow"
         ? toOneRow(rows, (v, c) =>
             sqlLiteral(v, props.driver, literalKind(props.driver, columns[cols[c]!]!.type, !!numeric[cols[c]!])),
           )
         : format === "tsv"
-          ? toTsv(head, rows)
-          : toCsv(head, rows);
+          ? toTsv(head, shownRows())
+          : toCsv(head, shownRows());
     void writeClipboardText(text);
   };
 
@@ -656,7 +665,7 @@ export function Grid(props: GridProps) {
     const text =
       prev && prev.includes("\r\n") && !/(^|[^\r])\n/.test(prev)
         ? editing.text.replace(/\r?\n/g, "\r\n")
-        : editing.text;
+        : writtenBoolean(editing.text, columns[editing.col]!.type, props.driver);
     if (text !== (prev ?? "") || prev === null) {
       if (!(prev === null && text === "")) onEdit?.(editing.row, editing.col, text);
     }
@@ -703,7 +712,7 @@ export function Grid(props: GridProps) {
     } = liveEditRef.current;
     if (row < 0 || row >= liveRows || col < 0 || col >= liveCols.length || liveRowState?.(row) === "deleted") return;
     if (!liveEditable && cell === null) return;
-    const text = cell ?? "";
+    const text = displayedBoolean(cell, liveCols[col]!.type, props.driver) ?? "";
     // JSON cells (type or content) edit in the JSON value editor when the dialog opens (#2333).
     const json = isJsonValue(liveCols[col]?.type ?? "", cell);
     setEditing({
@@ -775,16 +784,7 @@ export function Grid(props: GridProps) {
         }
         const d = columns[c]!.default;
         const literal = d != null ? defaultLiteralOf(d) : null;
-        if (literal !== null) {
-          const lit = booleanLiterals(props.driver);
-          const text =
-            bools[c] && /^(true|false|t|f|1|0)$/i.test(literal)
-              ? /^(true|t|1)$/i.test(literal)
-                ? lit.t
-                : lit.f
-              : literal;
-          onEdit(r, c, text);
-        }
+        if (literal !== null) onEdit(r, c, bools[c] ? toBooleanLiteral(literal, props.driver) : literal);
       }
     }
   };
@@ -957,7 +957,8 @@ export function Grid(props: GridProps) {
       );
       if (insert.kind === "row") {
         columns.forEach((column, col) => {
-          if (insert.values.has(column.name)) onEdit(top, col, insert.values.get(column.name)!);
+          if (insert.values.has(column.name))
+            onEdit(top, col, writtenBoolean(insert.values.get(column.name)!, column.type, props.driver));
         });
         return;
       }
@@ -970,7 +971,7 @@ export function Grid(props: GridProps) {
         const row = top + dr,
           col = left + dc;
         if (row >= rowCount || col >= columns.length || props.rowState?.(row) === "deleted") return;
-        onEdit(row, col, cell);
+        onEdit(row, col, writtenBoolean(cell, columns[col]!.type, props.driver));
         bottom = Math.max(bottom, row);
         right = Math.max(right, col);
       }),
@@ -1439,13 +1440,13 @@ export function Grid(props: GridProps) {
                         {val === null ? (
                           <span className={styles.null}>&lt;null&gt;</span>
                         ) : (
-                          cellText(displayed(val, !!numeric[c]))
+                          cellText(displayed(shownValue(c, val), !!numeric[c]))
                         )}
                       </>
                     ) : val === null ? (
                       <span className={styles.null}>&lt;null&gt;</span>
                     ) : (
-                      cellText(displayed(val, !!numeric[c]))
+                      cellText(displayed(shownValue(c, val), !!numeric[c]))
                     )}
                   </div>
                 );

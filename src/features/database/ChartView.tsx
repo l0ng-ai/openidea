@@ -4,6 +4,8 @@
  */
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { IconButton, Select, T } from "@/ui";
+import type { DbDriver } from "@/platform/ipc";
+import { displayedBoolean } from "./cellEditors";
 import { isNumericColumn, type GridColumn } from "./Grid";
 import type { Cell } from "./model";
 import { chartSeries, niceTicks, type ChartAggregate } from "./resultView";
@@ -22,7 +24,15 @@ const PAD = { left: 64, right: 16, top: 12, bottom: 44 };
 
 const grouped = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 });
 
-export function ChartView({ columns, rows }: { columns: readonly GridColumn[]; rows: ReadonlyArray<readonly Cell[]> }) {
+export function ChartView({
+  columns,
+  rows,
+  driver,
+}: {
+  columns: readonly GridColumn[];
+  rows: ReadonlyArray<readonly Cell[]>;
+  driver: DbDriver;
+}) {
   const numeric = useMemo(
     () =>
       columns.map((c, i) =>
@@ -43,7 +53,14 @@ export function ChartView({ columns, rows }: { columns: readonly GridColumn[]; r
   // IDEA combines equal X values with their mean unless told otherwise.
   const [aggregate, setAgg] = useState<ChartAggregate>("avg");
   const [settings, setSettings] = useState(false);
-  const points = useMemo(() => chartSeries(rows, x, y, aggregate), [rows, x, y, aggregate]);
+  const points = useMemo(
+    () =>
+      chartSeries(rows, x, y, aggregate).map((p) => ({
+        ...p,
+        label: displayedBoolean(p.label, columns[x]?.type ?? "", driver),
+      })),
+    [columns, rows, driver, x, y, aggregate],
+  );
 
   const host = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 600, h: 300 });

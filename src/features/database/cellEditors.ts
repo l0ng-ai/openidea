@@ -7,6 +7,7 @@
  * lists for types that don't carry them (PostgreSQL) are follow-ups.
  */
 import type { DbDriver } from "@/platform/ipc";
+import type { Cell } from "./model";
 
 /** The select editor's option that writes SQL NULL (not a possible cell value). */
 export const NULL_INPUT = "\u0000null";
@@ -37,6 +38,25 @@ export function booleanLiterals(driver: DbDriver | undefined): BooleanLiterals {
     default:
       return { t: "true", f: "false" };
   }
+}
+
+/** A boolean spelled `true` / `t` / `1` or `false` / `f` / `0`, in any letter case, as the driver's literal; other text stays. */
+export function toBooleanLiteral(text: string, driver: DbDriver | undefined): string {
+  if (!/^(true|false|t|f|1|0)$/i.test(text)) return text;
+  const lit = booleanLiterals(driver);
+  return /^(true|t|1)$/i.test(text) ? lit.t : lit.f;
+}
+
+/** A cell as the grid shows it: PostgreSQL sends a boolean as `t` / `f`, which reads `true` / `false` (DataGrip). */
+export function displayedBoolean<T extends Cell>(value: T, type: string, driver?: DbDriver): T | "true" | "false" {
+  if (driver !== "postgres" || (value !== "t" && value !== "f") || !isBooleanType(type, driver)) return value;
+  return value === "t" ? "true" : "false";
+}
+
+/** The inverse of `displayedBoolean`: a boolean typed or pasted into such a cell writes the literal the checkbox writes. */
+export function writtenBoolean<T extends Cell>(value: T, type: string, driver?: DbDriver): T | string {
+  if (driver !== "postgres" || value === null || !isBooleanType(type, driver)) return value;
+  return toBooleanLiteral(value, driver);
 }
 
 /**
