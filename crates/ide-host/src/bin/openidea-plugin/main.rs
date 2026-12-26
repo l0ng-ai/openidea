@@ -1356,8 +1356,10 @@ command = "export"
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("orm");
         std::fs::create_dir(&src).unwrap();
-        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../ide-plugin/tests/fixtures/ext-owner/dist/plugin.wasm");
-        std::fs::copy(fixture, src.join("plugin.wasm")).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures");
+        let use_code_of = |fixture: &str| {
+            std::fs::copy(fixtures.join(fixture).join("dist/plugin.wasm"), src.join("plugin.wasm")).unwrap();
+        };
         let write_manifest = |engine: &str, uses: &str, api: &str| {
             std::fs::write(
                 src.join("plugin.toml"),
@@ -1389,14 +1391,19 @@ apis = {{ "{api}" = "^1.0" }}
             .unwrap();
         };
 
-        write_manifest("^1.26", "project.read", "acme.base.things");
+        write_manifest("^1.27", "project.read", "acme.base.things");
+        use_code_of("ext-owner");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("`ApiProvider`"), "{err}");
+
+        use_code_of("plugin-apis");
         check(&src).unwrap();
 
-        write_manifest("^1.26", "vcs.write", "acme.base.things");
+        write_manifest("^1.27", "vcs.write", "acme.base.things");
         let err = check(&src).unwrap_err();
         assert!(err.contains("`vcs.write`"), "{err}");
 
-        write_manifest("^1.26", "project.read", "acme.other.things");
+        write_manifest("^1.27", "project.read", "acme.other.things");
         let err = check(&src).unwrap_err();
         assert!(err.contains("acme.base.<name>"), "{err}");
 
