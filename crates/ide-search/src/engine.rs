@@ -218,7 +218,7 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
                     continue;
                 }
                 let rel = rel_path(ctx.root, &normalized);
-                if !ctx.accepts_rel(&rel) || visited.contains_rel(&rel) {
+                if !ctx.accepts(&rel, &normalized) || visited.contains_rel(&rel) {
                     continue;
                 }
                 let parent_rel = rel_to_scope.parent().unwrap_or_else(|| Path::new(""));
@@ -266,7 +266,7 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
                     continue;
                 }
                 let rel = rel_path(ctx.root, &normalized);
-                if !ctx.accepts_rel(&rel) || visited.contains_rel(&rel) {
+                if !ctx.accepts(&rel, &normalized) || visited.contains_rel(&rel) {
                     continue;
                 }
                 visited.insert_rel(&rel);
@@ -315,7 +315,7 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
                         if !visited.is_empty() && visited.contains_rel(&rel) {
                             return WalkState::Continue;
                         }
-                        if !ctx.accepts_rel(&rel) {
+                        if !ctx.accepts(&rel, path) {
                             return WalkState::Continue;
                         }
                         if let Some(is_priority) = defer_non_priority
@@ -364,7 +364,7 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
                                     return WalkState::Continue;
                                 }
                                 let rel = rel_path(ctx.root, path);
-                                if (!visited.is_empty() && visited.contains_rel(&rel)) || !ctx.accepts_rel(&rel) {
+                                if (!visited.is_empty() && visited.contains_rel(&rel)) || !ctx.accepts(&rel, path) {
                                     return WalkState::Continue;
                                 }
                                 ctx.search_accepted_file(path, rel, &matcher, &mut searcher);
@@ -848,10 +848,10 @@ pub(crate) fn rel_path(root: &Path, path: &Path) -> String {
 }
 
 impl Ctx<'_> {
-    fn accepts_rel(&self, rel: &str) -> bool {
+    fn accepts(&self, rel: &str, path: &Path) -> bool {
         self.mask.matches(rel)
             && self.pattern.is_none_or(|p| p.matches(rel))
-            && self.filter.is_none_or(|keep| keep(rel))
+            && self.filter.is_none_or(|keep| keep(rel, path))
     }
 
     fn search_file(&self, path: &Path, matcher: &RegexMatcher, searcher: &mut Searcher) {
@@ -859,7 +859,7 @@ impl Ctx<'_> {
             return;
         }
         let rel = rel_path(self.root, path);
-        if !self.accepts_rel(&rel) {
+        if !self.accepts(&rel, path) {
             return;
         }
         self.search_accepted_file(path, rel, matcher, searcher);

@@ -720,7 +720,7 @@ fn file_set_scope_applies_the_path_filter() {
     ]);
     let q = SearchQuery { scope: SearchScope::FileSet { set: ide_search::ProjectFileSet::Test }, ..query("needle") };
     let out = Mutex::new(Vec::new());
-    let keep = |rel: &str| rel.starts_with("src/test/");
+    let keep = |rel: &str, _: &Path| rel.starts_with("src/test/");
     ide_search::search_filtered(p.path(), &q, Some(&keep), &|_| None, &CancellationToken::new(), &|f| {
         out.lock().unwrap().push(f.rel_path)
     })

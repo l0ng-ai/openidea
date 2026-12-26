@@ -88,7 +88,7 @@ mod tests {
         fs::write(root.join("pkg/open.py"), "nothing on disk\n").unwrap();
         let unsaved = root.join("pkg/open.py");
         let overlay = |p: &std::path::Path| (p == unsaved).then(|| "get_value()".to_owned());
-        let py = |rel: &str| rel.ends_with(".py");
+        let py = |rel: &str, _: &std::path::Path| rel.ends_with(".py");
         let mut found =
             files_with_word(root, &query("get_value", 10), Some(&py), &overlay, &CancellationToken::new()).unwrap();
         found.files.sort();

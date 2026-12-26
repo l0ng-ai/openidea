@@ -43,7 +43,7 @@ import { startedServer, type StartedServer } from "@/platform/serverPort";
 import { expireAspireDashboard, watchAspireDashboard } from "@/workbench/aspireDashboard";
 import { breakpointsOf, consumeTemporary, flushBreakpoints, refreshStates, resetStatuses } from "./breakpoints/store";
 import { interpolateLog, logParts, suspends } from "./breakpoints/model";
-import { syncSpecial, useSpecialBreakpoints } from "./breakpoints/special";
+import { flushSpecialBreakpoints, resetSpecialStatuses, sessionEnded, syncSpecial } from "./breakpoints/special";
 import { refreshExceptionFilters } from "./breakpoints/exceptions";
 import { flashTaskbarForBreakpoint, stopTaskbarFlash } from "./taskbarFlash";
 import { useProject } from "@/platform/project";
@@ -1102,7 +1102,7 @@ export async function startSession(
   const startedAt = Date.now();
   pendingStarts++;
   try {
-    await flushBreakpoints();
+    await Promise.all([flushBreakpoints(), flushSpecialBreakpoints()]);
     options.preparation?.signal.throwIfAborted();
     const adapterStarted = performance.now();
     const pending = { name: launch.name, runConfig: options.runConfig, preparation: options.preparation?.id };
@@ -1436,9 +1436,11 @@ function markTerminated(id: DebugSessionId) {
     const parent = parentId != null ? st.sessions[parentId] : undefined;
     if (parent && isLive(parent)) useDebug.setState({ active: parent.id });
   }
-  if (!Object.values(useDebug.getState().sessions).some(isLive)) {
+  const live = Object.values(useDebug.getState().sessions).filter(isLive);
+  if (live.length) sessionEnded(live.map((s) => s.caps));
+  else {
     resetStatuses();
-    useSpecialBreakpoints.setState({ status: {} });
+    resetSpecialStatuses();
     if (workflowSettings().debugger.hideOnTermination) {
       try {
         toolWindowService().hide("debug");

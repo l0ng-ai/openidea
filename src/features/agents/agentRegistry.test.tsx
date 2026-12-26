@@ -1184,14 +1184,24 @@ describe("Built-in executable overrides", () => {
       // 1) Agent Sign In dialog (`copilot login`)
       fireEvent.click(await screen.findByRole("button", { name: "Sign In…" }));
       expect(await screen.findByRole("dialog", { name: "Sign In to GitHub Copilot" })).toBeInTheDocument();
+      expect(commands.loginSpawn).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByLabelText("GitHub Enterprise host"), { target: { value: "example.ghe.com" } });
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
       await waitFor(() =>
         expect(commands.loginSpawn).toHaveBeenCalledWith(
           "copilot",
           expect.any(Number),
           expect.any(Number),
           expect.any(Function),
+          "example.ghe.com",
         ),
       );
+      // A failed sign-in asks for the host again, with the one typed.
+      act(() => onLoginEvent?.({ type: "exited", code: 1 }));
+      fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+      expect(screen.getByLabelText("GitHub Enterprise host")).toHaveValue("example.ghe.com");
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+      await waitFor(() => expect(commands.loginSpawn).toHaveBeenCalledTimes(2));
       act(() => {
         onLoginEvent?.({ type: "output", data: "Opening browser…\r\n" });
         onLoginEvent?.({ type: "exited", code: 0 });

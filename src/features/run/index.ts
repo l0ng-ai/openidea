@@ -124,6 +124,7 @@ import {
   updatableSessions,
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
+import { registerAndroidBuildActions } from "./androidBuild";
 import { registerFlutterBuildActions } from "./flutterBuild";
 import { selectAndroidVariant, toggleAndroidVariants } from "./AndroidVariantChooser";
 import {
@@ -769,6 +770,7 @@ export function activate(): () => void {
     registerUnityTestActions(),
     registerGoActions(),
     registerSwiftPackageActions(),
+    registerAndroidBuildActions(),
     registerFlutterBuildActions(),
     registerXcodeCleanActions(),
     syncCMakeBuildMenu(),
