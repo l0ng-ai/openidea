@@ -1034,19 +1034,25 @@ fn group_in_fullscreen(is_fullscreen: &[bool], states: &[(bool, bool)]) -> bool 
 #[cfg(target_os = "macos")]
 fn leave_fullscreen_before_close(app: &AppHandle, caller: &str) {
     let state = app.state::<WindowsState>();
-    let mut labels = state.groups.lock().group(caller).map(|g| g.members.clone()).unwrap_or_default();
-    if !labels.iter().any(|l| l == caller) {
-        labels.push(caller.to_owned());
-    }
+    let (labels, selected) = {
+        let groups = state.groups.lock();
+        match groups.group(caller) {
+            Some(group) => (group.members.clone(), group.selected.clone()),
+            None => (vec![caller.to_owned()], caller.to_owned()),
+        }
+    };
     let windows: Vec<WebviewWindow> = labels.iter().filter_map(|l| app.get_webview_window(l)).collect();
     let fullscreen: Vec<bool> = windows.iter().map(|w| w.is_fullscreen().unwrap_or(false)).collect();
     let states = crate::titlebar::fullscreen_states(&windows).unwrap_or_default();
     if !group_in_fullscreen(&fullscreen, &states) {
         return;
     }
-    for window in &windows {
-        let _ = window.set_fullscreen(false);
-    }
+    // A full-screen group is full screen as a whole and AppKit only shows its selected tab:
+    // toggling every member would leave and re-enter full screen, so leave through the shown tab.
+    let Some(target) = app.get_webview_window(&selected).or_else(|| windows.first().cloned()) else {
+        return;
+    };
+    let _ = target.set_fullscreen(false);
     // Leaving full screen animates after `set_fullscreen` returns.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while std::time::Instant::now() < deadline {
