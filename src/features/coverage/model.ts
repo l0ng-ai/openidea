@@ -14,9 +14,9 @@ const runsJvmTests = (args: readonly string[]) =>
     return ["test", "verify", "check", "integrationTest"].includes(task) || a.startsWith("-Dtest=") || a === "--tests";
   });
 
-/** An Application or Spring Boot configuration: its coverage is planned once the classpath is resolved. */
+/** An Application, Spring Boot or JAR Application configuration: its coverage is planned once it is built. */
 export function coversJavaApplication(config: Pick<RunConfig, "kind" | "isTest">): boolean {
-  return isJvmApplication(config) && !config.isTest;
+  return (isJvmApplication(config) || config.kind === "jar-application") && !config.isTest;
 }
 
 /**
