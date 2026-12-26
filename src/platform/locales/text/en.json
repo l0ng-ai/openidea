@@ -9748,5 +9748,9 @@
   "Convert concatenation to string interpolation": "Convert concatenation to string interpolation",
   "Convert string interpolation to concatenation": "Convert string interpolation to concatenation",
   "Call an API of the {plugin} plugin, which answers with its own permissions": "Call an API of the {plugin} plugin, which answers with its own permissions",
-  "{plugin} describes it as:": "{plugin} describes it as:"
+  "{plugin} describes it as:": "{plugin} describes it as:",
+  "APK built": "APK built",
+  "App Bundle built": "App Bundle built",
+  "Clean Project": "Clean Project",
+  "The project has no Android application module with a build variant.": "The project has no Android application module with a build variant."
 }
