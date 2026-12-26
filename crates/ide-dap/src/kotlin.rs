@@ -329,8 +329,8 @@ mod tests {
     #[test]
     fn windows_path_matching_ignores_prefix_slashes_and_case() {
         let canonical =
-            r"\\?\C:\Users\PC\AppData\Local\Temp\openidea-kotlin-1\root0\src\main\java\OrbitApplication.java";
-        let reported = "C:/users/pc/appdata/local/temp/OPENIDEA-KOTLIN-1/root0/src/main/java/OrbitApplication.java";
+            r"\\?\C:\Users\Example\AppData\Local\Temp\openidea-kotlin-1\root0\src\main\java\Main.java";
+        let reported = "C:/users/example/appdata/local/temp/OPENIDEA-KOTLIN-1/root0/src/main/java/Main.java";
         assert_eq!(normalize_path_text(canonical, true), normalize_path_text(reported, true));
         assert_ne!(normalize_path_text(canonical, false), normalize_path_text(reported, false));
         assert_eq!(normalize_path_text(r"\\?\UNC\server\share\Main.kt", true), "//server/share/main.kt");

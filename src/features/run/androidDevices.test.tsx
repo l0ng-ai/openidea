@@ -233,16 +233,16 @@ describe("Android device provider", () => {
 
   it("keeps a remote source's serial distinct and passes both to runs", async () => {
     targets = {
-      devices: [{ ...dev("c619ea6b", "device", "Xiaomi 15"), source: "remote:adb1" }],
+      devices: [{ ...dev("REMOTE123", "device", "Remote Phone"), source: "remote:adb1" }],
       avds: [],
       avdError: null,
     };
     await refreshDevices(provider());
     const device = useDevices.getState().devices[KEY]![0]!;
-    expect(device.id).toBe("remote:adb1|c619ea6b");
+    expect(device.id).toBe("remote:adb1|REMOTE123");
     selectDevice(provider(), device);
     const run = await onDevice(config([":app:installDebug"]), "run");
-    expect(run.env).toMatchObject({ ANDROID_SERIAL: "c619ea6b", OPENIDEA_ADB_SOURCE: "remote:adb1" });
+    expect(run.env).toMatchObject({ ANDROID_SERIAL: "REMOTE123", OPENIDEA_ADB_SOURCE: "remote:adb1" });
   });
 
   it("lists again before starting an AVD that the last listing showed stopped", async () => {
