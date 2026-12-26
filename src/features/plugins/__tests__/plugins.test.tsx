@@ -2028,6 +2028,7 @@ describe("marketplace", () => {
       description: "",
       authors: [],
       hasCode: true,
+      gained: [],
       capabilities: [
         { id: "editor.read", description: "Read", risk: "low", optional: false, granted: true },
         { id: "net:a.example", description: "Net", risk: "medium", optional: true, granted: true },
