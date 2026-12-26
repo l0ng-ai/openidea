@@ -349,6 +349,13 @@ export const DJANGO_DUPLICATED_BLOCK_NAMES_INSPECTION = "builtin:django-duplicat
 /** Django template `{% endblock %}` / `{% endpartialdef %}` names that differ from their opening tag (`features/django/templateSyntaxInspections.ts`). */
 export const DJANGO_END_BLOCK_NAMES_PRODUCER = "django-end-block-names";
 export const DJANGO_END_BLOCK_NAMES_INSPECTION = "builtin:django-end-block-names";
+/** Django template `{% extends %}` tags that are not the first tag in the template (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_EXTENDS_TAG_POSITION_PRODUCER = "django-extends-tag-position";
+export const DJANGO_EXTENDS_TAG_POSITION_INSPECTION = "builtin:django-extends-tag-position";
+
+/** Django template comparison operators without whitespace before or after (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_COMPARISON_WHITESPACE_PRODUCER = "django-comparison-whitespace";
+export const DJANGO_COMPARISON_WHITESPACE_INSPECTION = "builtin:django-comparison-whitespace";
 /** Django template `{% static %}` paths that match no file in the project's static roots (`features/django/staticReferenceInspections.ts`). */
 export const DJANGO_UNRESOLVED_STATIC_REFERENCE_PRODUCER = "django-unresolved-static-reference";
 export const DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION = "builtin:django-unresolved-static-reference";
@@ -397,6 +404,16 @@ export const PYTHON_COMPARISON_WITH_NONE_PRODUCER = "python-comparison-with-none
 export const PYTHON_COMPARISON_WITH_NONE_INSPECTION = "builtin:python-comparison-with-none";
 export const PYTHON_LIST_CREATION_PRODUCER = "python-list-creation";
 export const PYTHON_LIST_CREATION_INSPECTION = "builtin:python-list-creation";
+export const PYTHON_INCORRECT_DOCSTRING_PRODUCER = "python-incorrect-docstring";
+export const PYTHON_INCORRECT_DOCSTRING_INSPECTION = "builtin:python-incorrect-docstring";
+export const PYTHON_NESTED_DECORATORS_PRODUCER = "python-nested-decorators";
+export const PYTHON_NESTED_DECORATORS_INSPECTION = "builtin:python-nested-decorators";
+export const PYTHON_DICT_CREATION_PRODUCER = "python-dict-creation";
+export const PYTHON_DICT_CREATION_INSPECTION = "builtin:python-dict-creation";
+export const PYTHON_SHADOWING_BUILTINS_PRODUCER = "python-shadowing-builtins";
+export const PYTHON_SHADOWING_BUILTINS_INSPECTION = "builtin:python-shadowing-builtins";
+export const PYTHON_AUGMENT_ASSIGNMENT_PRODUCER = "python-augment-assignment";
+export const PYTHON_AUGMENT_ASSIGNMENT_INSPECTION = "builtin:python-augment-assignment";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -959,6 +976,75 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_INCORRECT_DOCSTRING_INSPECTION,
+    suppressId: "PyIncorrectDocstring",
+    producer: PYTHON_INCORRECT_DOCSTRING_PRODUCER,
+    name: "Incorrect docstring",
+    group: "Python",
+    description:
+      "Reports function parameters that have no entry in a structured docstring and docstring parameter entries that are not function parameters. reStructuredText (:param x: and its aliases), Epytext (@param x:), Google (Args:, Arguments:, Parameters:) and NumPy (Parameters, Other Parameters) docstrings are recognised. Functions without a docstring or with a plain docstring, module and class docstrings, and a first parameter named self or cls are left alone. Alt+Enter adds a missing parameter entry or removes an unexpected one in the docstring's format. This is a syntax-only check.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_NESTED_DECORATORS_INSPECTION,
+    suppressId: "PyNestedDecorators",
+    producer: PYTHON_NESTED_DECORATORS_PRODUCER,
+    name: "Problematic nesting of decorators",
+    group: "Python",
+    description:
+      "Reports a decorator placed above '@classmethod' or '@staticmethod' that receives the descriptor they return instead of a plain callable. The outer decorators known to handle the descriptor ('final', 'no_type_check', 'overload', 'override', 'type_check_only', 'singledispatchmethod', 'field_validator', 'model_validator', 'validator', 'cache_page', 'retry') are not reported, and only the outermost affected decorator is reported. Only plain 'classmethod' and 'staticmethod' references are treated as the inner decorator, matched by the decorator's last name component without resolving aliases. Alt+Enter removes the reported decorator's line.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_DICT_CREATION_INSPECTION,
+    suppressId: "PyDictCreation",
+    producer: PYTHON_DICT_CREATION_PRODUCER,
+    name: "Dictionary initialization can be replaced with a literal",
+    group: "Python",
+    description:
+      "Reports a dictionary initialized by assigning a dictionary literal such as d = {} and then assigning its keys one by one with d['a'] = 1, which can be written as one dictionary literal such as d = {'a': 1}, and offers to rewrite it. Only consecutive name[key] = value statements in the same block are merged; keys must be literals, and comments, multi-line or unpacked literals, trailing commas, non-literal keys, slices, nested subscripts, values that refer to the dictionary itself and other statements stop the sequence.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_SHADOWING_BUILTINS_INSPECTION,
+    suppressId: "PyShadowingBuiltins",
+    producer: PYTHON_SHADOWING_BUILTINS_PRODUCER,
+    name: "Shadowing built-in names",
+    group: "Python",
+    description:
+      "Reports a function, class, parameter or assignment target that uses the name of a Python built-in, such as 'def list():' or 'list = []'. Built-in names are the ones the highlighter knows. Names with a single leading underscore, definitions directly in a class body, attribute and subscript targets and imports are left alone; a name that also shadows an outer-scope binding is reported by this check as well as by 'Shadowing names from outer scopes'. Alt+Enter renames the element. PyCharm's option to ignore a custom list of names is not available.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_AUGMENT_ASSIGNMENT_INSPECTION,
+    suppressId: "PyAugmentAssignment",
+    producer: PYTHON_AUGMENT_ASSIGNMENT_PRODUCER,
+    name: "Assignment can be replaced with augmented assignment",
+    group: "Python",
+    description:
+      "Reports an assignment that repeats its target on one side of a binary expression with a literal on the other, such as 'x = x + 1', and offers to replace it with the augmented assignment 'x += 1'. Works for +, -, *, /, //, %, **, &, |, ^, << and >>; the target must be a plain variable name, and for +, *, | and & it may also be the right operand. The literal must be a number, a string (including prefixed strings and plain f-strings without placeholders), True, False or None, since the check reads only the syntax tree and x += y can mutate a list in place where x = x + y creates a new one. Collection literals, negative numbers, strings with interpolations, parenthesized expressions, attributes and subscripts, annotated and chained assignments, assignments with a line continuation, and incomplete code are left alone. The inspection is off by default, as in PyCharm.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
+  },
+  {
+    id: DJANGO_EXTENDS_TAG_POSITION_INSPECTION,
+    suppressId: "ExtendsTagPosition",
+    producer: DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
+    name: "Misplaced {% extends %} tag",
+    group: "Django",
+    description: "Reports {% extends %} tags that are not the first tag in a template.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_COMPARISON_WHITESPACE_INSPECTION,
+    suppressId: "DjangoRelation",
+    producer: DJANGO_COMPARISON_WHITESPACE_PRODUCER,
+    name: "Invalid comparison expression in Django template",
+    group: "Django",
+    description: "Reports missing whitespaces before and after comparison operators in Django templates.",
+    defaultLevel: "warning",
   },
 ];
 

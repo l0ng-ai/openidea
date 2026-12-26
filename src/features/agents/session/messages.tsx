@@ -543,6 +543,13 @@ export function UserMessage({
           <MessageActions
             items={[
               { icon: "copy", title: "Copy", onClick: () => void copyText(text) },
+              !archived &&
+                !!text.trim() && {
+                  icon: "quote",
+                  title: "Quote",
+                  action: "agents.quoteReply",
+                  actionArg: { task: task.id, text },
+                },
               inPlace && !!entry.text && { icon: "edit", title: "Edit", onClick: startEditing },
               canRewind && {
                 icon: "diff-revert",
