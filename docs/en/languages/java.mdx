@@ -147,6 +147,10 @@ Reports a local variable declaration or field that declares more than one variab
 
 Reports a `default` label in a `switch` statement when another case label comes after it. With arrow rules, **Make 'default' the last case** (Alt+Enter) moves the rule to the end of the switch. With `default:` labels the fix is offered only when the branch before the next label ends with a direct `break` or `yield` statement, the branch before `default` also does when another label precedes it, and the last branch ends with `break`, `return`, `throw`, `continue` or `yield`, so moving `default` cannot change which branch runs; the move takes the text from `default` up to the next label, comments included. Switch expressions, `when` guards, incomplete switches and switches with syntax errors are not checked. The check reads only the syntax tree.
 
+### Text label in 'switch' statement
+
+Reports a statement label written directly inside a `switch` statement, such as `case 1: loop: for (...) { … }` or `case 1: case2: break;`, since it is often a typo for a `case` label or an accidental jump target. Only statements that are direct children of the `switch` body are reported: a label inside a block or another nested statement, such as `case 1: { inner: ... }`, is left alone. Classic `switch` statements are checked only: arrow rules, switch expressions, `when` guards, incomplete switches and switches with syntax errors are not. A label that a nested `break label` still uses is reported too, as in JetBrains. There is no quick fix. The check reads only the syntax tree.
+
 ## Run and test
 
 | What                              | How it runs                                                                                                                      |
