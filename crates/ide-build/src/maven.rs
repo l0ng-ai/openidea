@@ -156,6 +156,13 @@ impl MavenProject {
 
 /// All projects belonging to the Maven reactor rooted at `top`, traversed through `<modules>`.
 pub(crate) fn reactor_projects<'a>(m: &'a MavenModel, top: &'a MavenProject) -> Vec<&'a MavenProject> {
+    reactor_projects_among(|| m.projects.iter(), top)
+}
+
+fn reactor_projects_among<'a, I: Iterator<Item = &'a MavenProject>>(
+    all: impl Fn() -> I,
+    top: &'a MavenProject,
+) -> Vec<&'a MavenProject> {
     let mut projects = Vec::new();
     let mut pending = vec![top];
     let mut seen = HashSet::new();
@@ -164,7 +171,7 @@ pub(crate) fn reactor_projects<'a>(m: &'a MavenModel, top: &'a MavenProject) -> 
             continue;
         }
         projects.push(p);
-        pending.extend(m.projects.iter().filter(|child| p.modules.contains(&child.pom)));
+        pending.extend(all().filter(|child| p.modules.contains(&child.pom)));
     }
     projects
 }
@@ -173,15 +180,56 @@ fn reactor_for<'a>(m: &'a MavenModel, target: &'a MavenProject) -> &'a MavenProj
     if !target.aggregated {
         return target;
     }
-    let mut matches =
+    let matches =
         m.projects.iter().filter(|top| !top.aggregated && reactor_projects(m, top).iter().any(|p| p.pom == target.pom));
+    nearest_top(target, matches).unwrap_or(target)
+}
+
+/// Of the reactor roots `matches` listing `target`: the nearest one above it, else the first.
+fn nearest_top<'a>(
+    target: &MavenProject,
+    mut matches: impl Iterator<Item = &'a MavenProject>,
+) -> Option<&'a MavenProject> {
     let first = matches.next();
     let ancestor = first
         .into_iter()
         .chain(matches)
         .filter(|top| top.dir.is_empty() || target.dir == top.dir || target.dir.starts_with(&format!("{}/", top.dir)))
         .max_by_key(|top| top.dir.len());
-    ancestor.or(first).unwrap_or(target)
+    ancestor.or(first)
+}
+
+/// Where Maven runs for the POMs of `m`, the model of the window at `root`: the folder of the
+/// reactor root owning each one, by the folder of the opened or attached project and the POM, as
+/// the model spells it and its real path. Empty when every reactor is in its project's own folder.
+pub fn reactor_dirs(m: &MavenModel, root: &Path) -> HashMap<(PathBuf, PathBuf), PathBuf> {
+    let owner = |p: &MavenProject| p.project_root.as_ref().map_or_else(|| root.to_path_buf(), PathBuf::from);
+    let tops: Vec<_> = m.projects.iter().filter(|p| !p.aggregated).collect();
+    // The usual project has nothing to walk for.
+    if tops.iter().all(|top| root.join(&top.dir) == owner(top)) {
+        return HashMap::new();
+    }
+    let mut out = HashMap::new();
+    let owners: HashSet<PathBuf> = tops.iter().map(|top| owner(top)).collect();
+    for of in owners {
+        // Attached projects can hold the same POM with other modules unlinked.
+        let own: Vec<_> = m.projects.iter().filter(|p| owner(p) == of).collect();
+        let mut listed: HashMap<&str, (&MavenProject, Vec<&MavenProject>)> = HashMap::new();
+        for top in own.iter().copied().filter(|p| !p.aggregated) {
+            for p in reactor_projects_among(|| own.iter().copied(), top) {
+                listed.entry(&p.pom).or_insert_with(|| (p, Vec::new())).1.push(top);
+            }
+        }
+        for (pom, (p, tops)) in listed {
+            let Some(top) = nearest_top(p, tops.into_iter()) else { continue };
+            // A linked POM keeps the spelling of the settings (`../tools/pom.xml`).
+            let path = root.join(pom);
+            for path in ide_core::canonicalize(&path).ok().into_iter().chain([path]) {
+                out.insert((of.clone(), path), root.join(&top.dir));
+            }
+        }
+    }
+    out
 }
 
 /// The linked reactor root owning the project at `pom` (project-relative).
@@ -4562,6 +4610,36 @@ mod tests {
             plugin_goal("dependency:build-classpath", None, None),
             "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath"
         );
+    }
+
+    /// Two attached projects list `/a/tools/shared`; only `/b` still has its module linked.
+    #[test]
+    fn an_attached_projects_reactors_do_not_follow_the_modules_of_another() {
+        let project = |owner: &str, dir: &str, modules: &[&str], aggregated| MavenProject {
+            project_root: Some(owner.into()),
+            pom: format!("{dir}/pom.xml"),
+            dir: dir.into(),
+            modules: modules.iter().map(|m| format!("{m}/pom.xml")).collect(),
+            aggregated,
+            ..MavenProject::default()
+        };
+        let model = MavenModel {
+            projects: vec![
+                project("/a", "/a/tools", &["/a/tools/shared"], false),
+                project("/a", "/a/tools/shared", &[], true),
+                project("/b", "/b/top", &["/a/tools/shared"], false),
+                project("/b", "/a/tools/shared", &["/a/tools/leaf"], true),
+                project("/b", "/a/tools/leaf", &[], true),
+            ],
+            ..MavenModel::default()
+        };
+        let dirs = reactor_dirs(&model, Path::new("/window"));
+        let of = |owner: &str, dir: &str| {
+            dirs.get(&(owner.into(), format!("{dir}/pom.xml").into())).map(|dir| dir.to_string_lossy().into_owned())
+        };
+        assert_eq!(of("/a", "/a/tools/shared").as_deref(), Some("/a/tools"));
+        assert_eq!(of("/a", "/a/tools/leaf"), None);
+        assert_eq!(of("/b", "/a/tools/leaf").as_deref(), Some("/b/top"));
     }
 
     #[test]

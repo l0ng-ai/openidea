@@ -15070,7 +15070,17 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| e.to_string())?;
+    (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        // Without the flush, a power loss can keep the rename but not the data,
+        // and this file is the only copy of the conversation.
+        ide_vfs::sync(&file, path)?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })()
+    .map_err(|e| e.to_string())?;
     #[cfg(test)]
     {
         *FILE_WRITES.lock().entry(path.to_owned()).or_default() += 1;

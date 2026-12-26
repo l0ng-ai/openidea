@@ -125,6 +125,8 @@ pub struct Project {
     /// Roots detected in the Maven modules outside the project (linked POMs, `../` reactor
     /// modules); see [`external_maven_roots`].
     external_roots: Arc<RwLock<Vec<SourceFolder>>>,
+    /// Where Maven runs for each POM ([`ide_build::maven::reactor_dirs`]), from the last build model.
+    pub(crate) maven_dirs: RwLock<MavenDirs>,
     /// The excluded folders of the workspace's other projects; see [`member_excludes`].
     pub(crate) member_excludes: MemberExcludes,
     /// OpenIDEA's own runtime directories (`data_dir`, `local_data_dir`, and the server's
@@ -1470,6 +1472,7 @@ impl Host {
             unresolved_markers,
             svn,
             external_log_repos: RwLock::default(),
+            maven_dirs: RwLock::default(),
             structure: Arc::new(StructureService::new(syntax.clone())),
             syntax,
             detected_roots,
@@ -2025,6 +2028,7 @@ impl Host {
             unresolved_markers: Arc::default(),
             svn: None,
             external_log_repos: RwLock::default(),
+            maven_dirs: RwLock::default(),
             structure: Arc::new(StructureService::new(syntax.clone())),
             syntax,
             detected_roots: Arc::default(),
@@ -2246,6 +2250,38 @@ fn documents(
                 modes.framework_ui_mode(lang, p, root.as_deref())
             })),
     )
+}
+
+/// [`Project::maven_dirs`]. Build models load side by side: one that started before the published
+/// one must not replace it.
+#[derive(Default)]
+pub(crate) struct MavenDirs {
+    started: u64,
+    published: u64,
+    dirs: HashMap<(PathBuf, PathBuf), PathBuf>,
+}
+
+impl MavenDirs {
+    /// A load starts, before it reads the settings: the number to [`publish`](Self::publish) with.
+    pub(crate) fn begin(&mut self) -> u64 {
+        self.started += 1;
+        self.started
+    }
+
+    pub(crate) fn publish(&mut self, load: u64, dirs: HashMap<(PathBuf, PathBuf), PathBuf>) {
+        if load > self.published {
+            (self.published, self.dirs) = (load, dirs);
+        }
+    }
+
+    pub(crate) fn get(&self, project: &Path, pom: &Path) -> Option<&PathBuf> {
+        if self.dirs.is_empty() {
+            return None;
+        }
+        let dir = |pom: PathBuf| self.dirs.get(&(project.to_path_buf(), pom));
+        // A POM no project lists, or one opened through a symlink.
+        dir(pom.to_path_buf()).or_else(|| dir(ide_core::canonicalize(pom).ok()?))
+    }
 }
 
 type FrameworkRoots = Arc<RwLock<Vec<PathBuf>>>;

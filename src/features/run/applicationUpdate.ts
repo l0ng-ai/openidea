@@ -135,21 +135,33 @@ export async function updateApplication(
         await buildTomcatArtifact(session.config, { fullWar: true });
         await call(commands.runTomcatUpdate(session.config, mode));
       }
+      const reload = async () => {
+        await call(commands.runTomcatUpdate(session.config, synced ? "reloadSynced" : "redeploy"));
+        notifications().notify({ group: "run", level: "info", title: tx("Tomcat application reload requested") });
+      };
       if (mode === "classes" && debugging) {
-        const reload = async () => {
-          await call(commands.runTomcatUpdate(session.config, synced ? "reloadSynced" : "redeploy"));
-          notifications().notify({ group: "run", level: "info", title: tx("Tomcat application reload requested") });
-        };
-        // The debugger reports the outcome. Dispatch alone says nothing about whether the JVM
-        // accepted the change, so never follow it with an unconditional success notification.
-        const dispatched =
-          getAction("debug.reloadChangedClasses") &&
-          (await executeAction("debug.reloadChangedClasses", {
-            configId: session.config.id,
-            ...(synced && { built: true, ...synced }),
-            ...(!automatic && { onStructuralChange: reload }),
-          }));
-        if (!dispatched && !automatic) await reload();
+        if (synced && synced.reload && !automatic) {
+          // A class was added or removed, or a resource inside a dependency module's archive
+          // changed: HotSwap cannot apply it, so reload the webapp. A frame deactivation never
+          // restarts the webapp under the user, and applies the changed classes it can.
+          await reload();
+        } else {
+          // The debugger reports the outcome. Dispatch alone says nothing about whether the JVM
+          // accepted the change, so never follow it with an unconditional success notification.
+          const dispatched =
+            getAction("debug.reloadChangedClasses") &&
+            (await executeAction("debug.reloadChangedClasses", {
+              configId: session.config.id,
+              ...(synced && { built: true, classFiles: synced.classFiles, outputDirs: synced.outputDirs }),
+              ...(!automatic && { onStructuralChange: reload }),
+            }));
+          if (!dispatched && !automatic) await reload();
+        }
+      } else if (mode === "resources" && debugging && synced && synced.reload) {
+        // A resource inside a dependency module's archive changed: the running class loader keeps
+        // serving the old archive until the webapp reloads. A frame deactivation never restarts
+        // the webapp under the user.
+        if (!automatic) await reload();
       } else {
         notifications().notify({ group: "run", level: "info", title: "Application updated" });
       }
@@ -177,13 +189,33 @@ export async function updateClasses(configId: string): Promise<void> {
 }
 
 /**
- * Asks how to update the application. From a toolbar button the chooser opens under it; from the
- * action (shortcut, Find Action) it opens in the middle of the window.
+ * The configuration a toolbar contribution asks to update: `ContributedToolbar` passes its
+ * `defaultArg` as a JSON string (`{ id, configId, kind, running, debug }`).
  */
-export function showApplicationUpdate(sessionId?: string, anchor?: HTMLElement): void {
+export function updateTargetConfigId(arg: unknown): string | undefined {
+  let value = arg;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return value && typeof value === "object" && "configId" in value && typeof value.configId === "string"
+    ? value.configId
+    : undefined;
+}
+
+/**
+ * Asks how to update the application. From a toolbar button the chooser opens under it; from the
+ * action (shortcut, Find Action) it opens in the middle of the window. `target` is a session id
+ * (`run1`, `debug:2`) or a configuration id from a toolbar contribution.
+ */
+export function showApplicationUpdate(target?: string, anchor?: HTMLElement): void {
   const state = useRun.getState();
   const candidates = updatableSessions();
-  const session = candidates.find((s) => s.id === (sessionId || state.activeSession)) ?? candidates[0];
+  const wanted = target || state.activeSession;
+  const session = candidates.find((s) => s.id === wanted || s.config.id === wanted) ?? candidates[0];
   if (!session) return;
   const policy = params(session)?.onUpdate ?? "ask";
   if (policy !== "ask" && updateAllowed(session.config, policy)) {
