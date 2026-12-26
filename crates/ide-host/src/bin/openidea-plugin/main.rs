@@ -21,6 +21,7 @@
 
 mod templates;
 
+use ide_extension::index_check::{Listed, check_index};
 use ide_extension::{Manifest, validate_plugin_id};
 use ide_host::plugins::{
     PluginHost, market_href_reachable_from, plugin_docs, plugin_icon, read_market_url, resolve_market_href,
@@ -57,7 +58,8 @@ commands:
                           versions stay for older IDEs); without, list only these packages,
                           each checked against the index's publishers. A new key replacing
                           an earlier one is endorsed with --previous-key, so installed
-                          plugins update to it without asking
+                          plugins update to it without asking. Refuses plugins that require
+                          each other or call an API their dependency doesn't expose
   merge <index> <other-index> --keep ID [--out FILE]
                           replace every publisher but ID in index with those of other-index
                           (a path or URL), their plugins and revocations
@@ -650,6 +652,7 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
     packages.sort();
     let engine = PluginEngine::new()?;
     let mut added: Vec<IndexEntry> = Vec::new();
+    let mut listed: Vec<Listed> = Vec::new();
     for path in packages {
         let tmp = scratch_dir("index")?;
         let scratch = tmp.path().join("package");
@@ -677,6 +680,13 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
             };
             let docs = plugin_docs(&pkg)?;
             let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let version = semver::Version::parse(&m.version).map_err(|e| format!("version {}: {e}", m.version))?;
+            listed.push(Listed {
+                id: m.id.clone(),
+                version,
+                depends: m.depends.clone(),
+                exports: Some(m.exports.clone()),
+            });
             Ok::<_, String>(IndexEntry {
                 id: m.id.clone(),
                 name: m.name.clone(),
@@ -721,6 +731,19 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
         }
         None => false,
     });
+    for e in &index.plugins {
+        if let Ok(version) = semver::Version::parse(&e.version) {
+            listed.push(Listed::from_index(&e.id, version, &e.depends));
+        }
+    }
+    listed.retain(|l| index.revocation(&l.id, &l.version.to_string()).is_none());
+    let report = check_index(&listed);
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+    if !report.errors.is_empty() {
+        return Err(report.errors.join("\n"));
+    }
     index.plugins.extend(added);
     index.prune_versions();
     write_index(&index, &out)
@@ -1075,6 +1098,34 @@ mod tests {
         signed_theme(t, "carol.noon", "carol", &keys[2].0, &community);
         let err = cmd_index(&strings(&[community.to_str().unwrap()])).unwrap_err();
         assert!(err.contains("unknown publisher"), "{err}");
+    }
+
+    /// Packages that pass `check` one by one may still not work together.
+    #[test]
+    fn plugins_that_require_each_other_are_not_indexed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path();
+        let key = t.join("acme.key");
+        std::fs::write(&key, PublisherKey::from_seed([1; 32]).seed_base64()).unwrap();
+        let (key, market) = (key.to_string_lossy().into_owned(), t.join("market"));
+        let pack = |id: &str, version: &str, needs: &str| {
+            signed_theme_version(t, id, version, "^1.5", "acme", &key, &market);
+            let src = t.join("src").join(format!("{id}-{version}"));
+            let manifest = std::fs::read_to_string(src.join("plugin.toml")).unwrap();
+            std::fs::write(src.join("plugin.toml"), format!("{manifest}\n[[depends]]\nid = \"{needs}\"\n")).unwrap();
+            let out = market.join(format!("{id}-{version}.oiplugin"));
+            let (src, out) = (src.to_str().unwrap(), out.to_str().unwrap());
+            cmd_pack(&strings(&[src, "--key", &key, "--publisher", "acme", "--out", out])).unwrap();
+        };
+        let index = || cmd_index(&strings(&[market.to_str().unwrap(), "--publisher", "acme", "--key", &key]));
+        pack("acme.a", "1.0.0", "acme.b");
+        pack("acme.b", "1.0.0", "acme.a");
+        let err = index().unwrap_err();
+        assert!(err.contains("acme.a 1.0.0 → acme.b 1.0.0 → acme.a 1.0.0"), "{err}");
+        assert!(!market.join("index.json").exists());
+        pack("acme.b", "1.0.1", "openidea.other");
+        index().unwrap();
+        assert!(market.join("index.json").exists());
     }
 
     /// An index read over the network is not merged when it names a download on this machine:

@@ -41,6 +41,7 @@ const SHAPES: [Shape; 3] = [Shape::Inside, Shape::Outside, Shape::Attached];
 /// A window with the project `app`, whose parent isn't installed, and the projects `others`.
 struct Window {
     _temp: tempfile::TempDir,
+    #[cfg(unix)]
     base: PathBuf,
     dir: PathBuf,
     host: Host,
@@ -79,7 +80,13 @@ impl Window {
             host.trust.decide(dir, true, false).unwrap();
         }
         host.open_project("main", &root).unwrap();
-        Self { _temp: temp, base, dir, host }
+        Self {
+            _temp: temp,
+            #[cfg(unix)]
+            base,
+            dir,
+            host,
+        }
     }
 
     fn app(&self) -> ide_build::MavenProject {

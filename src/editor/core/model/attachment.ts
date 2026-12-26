@@ -29,6 +29,7 @@ import { isRemote } from "../cm/lineMarks";
 import { TransientDoc } from "./transient";
 import { saveOnBlur } from "../saveOnBlur";
 import { editorHistoryBindings } from "../cm/baseKeymap";
+import { followLinkedSaveCleanup, saveCleanupHistory } from "../cm/saveCleanupHistory";
 import { contributionExtensions, indentExtension } from "../cm/setup";
 
 class AttachedView implements DocAttachmentTarget {
@@ -62,7 +63,7 @@ export async function attachDocument(
     target.adoptHistory = (state) => {
       const value = state.field(historyField, false);
       if (!value) return;
-      for (const extension of [[], [history(), historyField.init(() => value)]]) {
+      for (const extension of [[], [history(), saveCleanupHistory, historyField.init(() => value)]]) {
         const effects = target.history.reconfigure(extension);
         if (target.view) target.view.dispatch({ effects });
         else if (target.storedState) target.storedState = target.storedState.update({ effects }).state;
@@ -178,6 +179,7 @@ export async function attachDocument(
           target.forwarding = false;
         }
       }
+      followLinkedSaveCleanup(transactions, view);
     },
     extension: [
       EditorView.domEventHandlers({
@@ -193,7 +195,7 @@ export async function attachDocument(
           );
         },
       }),
-      options.sharedHistory ? target.history.of(history()) : [],
+      options.sharedHistory ? target.history.of([history(), saveCleanupHistory]) : [],
       options.sharedHistory
         ? [
             keymap.of(

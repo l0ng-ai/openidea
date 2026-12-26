@@ -2021,6 +2021,8 @@
   "Shelf": "Shelf",
   "Shell integration": "Integração do shell",
   "Shell path": "Caminho do shell",
+  "These annotations come from a shallow clone and may show the wrong commit and author.": "Estas anotações vêm de um clone superficial e podem mostrar o commit e o autor errados.",
+  "Fetch Full History": "Fazer fetch do histórico completo",
   "Shallow clone with a history truncated to": "Clone superficial com histórico truncado para",
   "Shelve Changes": "Guardar alterações no Shelf",
   "Shelve Changes…": "Guardar alterações no Shelf…",
