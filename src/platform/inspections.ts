@@ -393,6 +393,9 @@ export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenati
 /** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
 export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
 export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
+/** PhpStorm's isset nested access inspection (`editor/lsp/semantic/php/issetNestedAccess.ts`). */
+export const PHP_ISSET_NESTED_ACCESS_PRODUCER = "php-isset-nested-access";
+export const PHP_ISSET_NESTED_ACCESS_INSPECTION = "builtin:php-isset-nested-access";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -1115,6 +1118,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description: "Reports missing whitespaces before and after comparison operators in Django templates.",
     defaultLevel: "warning",
+  },
+  {
+    id: PHP_ISSET_NESTED_ACCESS_INSPECTION,
+    suppressId: "PhpIssetCanCheckNestedAccessDirectlyInspection",
+    producer: PHP_ISSET_NESTED_ACCESS_PRODUCER,
+    name: "'isset' can check nested array access and sub properties directly",
+    group: "PHP",
+    description:
+      "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.",
+    defaultLevel: "weakWarning",
   },
 ];
 

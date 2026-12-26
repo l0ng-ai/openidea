@@ -7,6 +7,7 @@ import { phpConstructAt, phpConstructDocumentation } from "./constructs";
 import { phpGenerateEntries } from "./generate";
 import { phpHighlight } from "./highlighting";
 import { phpInvertIfIntentions } from "./invertIf";
+import { phpIssetNestedAccessFixes, phpIssetNestedAccessIntentions } from "./issetNestedAccess";
 import { phpLocalName } from "./locals";
 import { phpPromotePropertyIntentions } from "./promoteProperty";
 import { phpPropertyIntentions } from "./propertyActions";
@@ -101,8 +102,12 @@ const phpSemantics: LanguageSemantics = {
     ...phpPropertyIntentions(view),
     ...phpInvertIfIntentions(view),
     ...phpUnnecessaryStopStatementIntentions(view),
+    ...phpIssetNestedAccessIntentions(view),
   ],
-  quickFixes: (view, from, to) => [...phpUnnecessaryStopStatementFixes(view, from, to)],
+  quickFixes: (view, from, to) => [
+    ...phpUnnecessaryStopStatementFixes(view, from, to),
+    ...phpIssetNestedAccessFixes(view, from, to),
+  ],
   generate: phpGenerateEntries,
 };
 

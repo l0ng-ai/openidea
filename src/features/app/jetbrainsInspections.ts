@@ -17,6 +17,7 @@ import {
   MARKDOWN_OUTDATED_TOC_INSPECTION,
   MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION,
   MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
+  PHP_ISSET_NESTED_ACCESS_INSPECTION,
   PYTHON_REQUIREMENTS_INSPECTION,
   SPELLING_INSPECTION,
   newProfileKey,
@@ -41,6 +42,8 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["MarkdownMissingHeaderSpace", MARKDOWN_HEADER_SPACE_INSPECTION],
   ["MarkdownUnusedLinkDefinition", MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION],
   ["MarkdownDuplicateLinkDefinition", MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION],
+  // PhpStorm's `# noinspection` id for this check already ends in "Inspection".
+  ["PhpIssetCanCheckNestedAccessDirectlyInspection", PHP_ISSET_NESTED_ACCESS_INSPECTION],
   // PyCharm's short names are the `# noinspection` id plus "Inspection".
   ...BUILTIN_INSPECTIONS.flatMap((b) => (b.suppressId ? [[`${b.suppressId}Inspection`, b.id] as const] : [])),
 ]);
