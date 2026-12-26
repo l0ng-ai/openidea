@@ -4,6 +4,8 @@ import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri, type RemoteTarget } from "@/platform/ipc";
 import { projectLocation, useRemote } from "@/platform/remote";
 import { choosePath } from "@/platform/choosePath";
+import { canPhoneDownload } from "@/platform/phoneDownload";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { confirmProjectTrust } from "@/platform/projectTrust";
 import { closeProject, confirmLeaveProject, dirname, openProject, useProject } from "@/platform/project";
 import { runSearchFieldCommand, showContextMenu } from "@/ui";
@@ -15,6 +17,7 @@ import { activateToolWindow } from "./toolwindows/store";
 import { toggleTheme } from "./theme";
 import { INDEX_TASK_ID, cancelTask, canCancel, useTasks } from "./tasks";
 import { maybeEditorService, showStatusInfo } from "./contributions";
+import { downloadFileToPhone } from "./phoneDownload";
 import { toggleStatusWidget } from "./statusBarWidgets";
 import { openRemoteProject } from "./projectWindow";
 
@@ -89,6 +92,24 @@ export function registerShellActions(): () => void {
       icon: "folder-open",
       keywords: ["folder", "project"],
       run: openProjectDialog,
+    },
+    {
+      id: "file.downloadToPhone",
+      title: "Download",
+      category: "File",
+      icon: "download",
+      when: "projectOpen",
+      enabled: ({ arg }) => {
+        if (!canPhoneDownload()) return false;
+        const path = typeof arg === "string" ? arg : maybeEditorService()?.activeInput?.()?.path;
+        return !!path && !isVirtualUri(path);
+      },
+      description: "Download the file to Downloads on this phone",
+      keywords: ["save to phone", "downloads", "export"],
+      run: async ({ arg }) => {
+        const path = typeof arg === "string" ? arg : maybeEditorService()?.activeInput?.()?.path;
+        if (path && !isVirtualUri(path)) await downloadFileToPhone(path);
+      },
     },
     {
       id: "file.closeProject",

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DownloadProgress, TransferReport } from "@/bindings";
+import { setCommandsRunElsewhere } from "@/platform/choosePath";
 import { commands } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
 import { invokeLocal } from "@/platform/tauriCore";
@@ -34,6 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  setCommandsRunElsewhere(false);
   open.mockReset();
   notify.mockReset();
   useRemote.setState({ session: null });
@@ -41,8 +43,11 @@ afterEach(() => {
 });
 
 describe("Download to… (#4718)", () => {
-  it("is offered only in a remote window", () => {
+  it("is offered only in a desktop remote window, never on a paired phone", () => {
     expect(canDownload()).toBe(true);
+    setCommandsRunElsewhere(true);
+    expect(canDownload()).toBe(false);
+    setCommandsRunElsewhere(false);
     useRemote.setState({ session: null });
     expect(canDownload()).toBe(false);
   });

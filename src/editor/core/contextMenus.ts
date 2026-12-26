@@ -12,6 +12,7 @@ import { useFormFactor } from "@/platform/formFactor";
 import { hoverActionsAt } from "@/platform/hoverActions";
 import { call, commands } from "@/platform/ipc";
 import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
+import { canPhoneDownload } from "@/platform/phoneDownload";
 import { relativePath, useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { showContextMenu, type MenuItem } from "@/ui";
@@ -377,6 +378,9 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
           // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
           ...menuGroupItems("editorTab", { paths: [path], text: host.tabText(tab.id) }),
           openInMenu(path),
+          ...(canPhoneDownload() && !isVirtualUri(path)
+            ? ([{ kind: "action", action: "file.downloadToPhone", arg: path, label: "Download" }] as MenuItem[])
+            : []),
           { kind: "separator" },
           localHistoryMenu(path),
           ...(inProject

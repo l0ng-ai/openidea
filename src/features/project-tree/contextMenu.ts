@@ -8,6 +8,7 @@ import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@
 import { formatBinding, hostBinding, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { effectiveContentRoots, validateProjectStructure } from "@/platform/languageSettings";
 import { isAbsolutePath } from "@/platform/paths";
+import { canPhoneDownload } from "@/platform/phoneDownload";
 import { relativePath, useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
@@ -441,13 +442,19 @@ export function contextMenuItems(
       ...menuGroupItems("openIn", menuGroupContext(nodes)),
     ]),
     inWorkspace &&
-      canDownload() &&
-      delegated(
-        "project.downloadTo",
-        nodes.map((n) => n.path),
-        "Download to…",
-        { icon: "download" },
-      ),
+      (canPhoneDownload()
+        ? singleFile &&
+          !singleFile.placeholder &&
+          !singleFile.group &&
+          !isVirtualUri(singleFile.path) &&
+          delegated("file.downloadToPhone", singleFile.path, "Download", { icon: "download" })
+        : canDownload() &&
+          delegated(
+            "project.downloadTo",
+            nodes.map((n) => n.path),
+            "Download to…",
+            { icon: "download" },
+          )),
     { kind: "separator" },
   );
 

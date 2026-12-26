@@ -23,6 +23,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(any(target_os = "ios", test))]
 mod dns;
+mod download;
 mod ssh;
 mod unpair;
 
@@ -1105,7 +1106,7 @@ pub fn run() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let builder = ssh::install(tauri::Builder::default());
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(system_bars_plugin());
+    let builder = builder.plugin(system_bars_plugin()).plugin(download::plugin());
     // Pairing by QR code: the camera reads the code the desktop shows.
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
@@ -1113,6 +1114,7 @@ pub fn run() {
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             app.manage(Phone::new(&data));
+            app.manage(download::DownloadCancels::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1130,6 +1132,8 @@ pub fn run() {
             ssh::phone_ssh_info,
             ssh::phone_ssh_probe,
             ssh::phone_ssh_pair,
+            download::phone_download_file,
+            download::phone_cancel_download,
             remote_invoke,
             phone_system_bars
         ])

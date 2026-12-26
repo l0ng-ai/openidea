@@ -1,6 +1,7 @@
 /** Download to… in a remote project: copies the selected remote files and folders to this machine. */
 import { Channel } from "@tauri-apps/api/core";
 import type { DownloadProgress } from "@/bindings";
+import { commandsRunElsewhere } from "@/platform/choosePath";
 import { open } from "@/platform/dialog";
 import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
@@ -10,8 +11,8 @@ import { notifications } from "@/workbench/contributions";
 import { upsertTask } from "@/workbench/tasks";
 import { isInside, nameOf } from "./paths";
 
-/** Whether this window's project files live on another machine, so they can be downloaded. */
-export const canDownload = () => isRemoteWindow();
+/** Whether this desktop window's project files live on another machine, so they can be downloaded. */
+export const canDownload = () => isRemoteWindow() && !commandsRunElsewhere();
 
 /** Asks for a local folder and downloads `paths` into it, each under its own name. */
 export async function downloadTo(paths: readonly string[]) {

@@ -4,6 +4,7 @@ import { useProject } from "@/platform/project";
 import type { ProjectInfo } from "@/platform/ipc";
 import { registerWorkbenchBanner } from "@/workbench/contributions";
 import { applyThemeAttributes, prefersLight, STARTUP_THEME_KEY, subscribeScheme } from "@/workbench/theme";
+import { PhoneDownloadBanner } from "./PhoneDownloadBanner";
 import { PhoneRecoveryBanner } from "./PhoneRecoveryBanner";
 import { PhoneGate } from "./PhoneGate";
 import { installPhoneViewport } from "./viewport";
@@ -32,6 +33,7 @@ export function bootPhone(): void {
   applyPhoneZoom(loadPhoneZoom());
   if (import.meta.env.DEV) void import("./devEval").then((m) => m.installPhoneEval());
   registerWorkbenchBanner({ id: "phone.recovery", component: PhoneRecoveryBanner });
+  registerWorkbenchBanner({ id: "phone.download", component: PhoneDownloadBanner });
   mountWindowRoot(PhoneApp);
 }
 
