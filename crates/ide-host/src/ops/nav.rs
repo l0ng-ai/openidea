@@ -836,9 +836,8 @@ static PYTHON_LIBRARIES: std::sync::LazyLock<PythonLibraries> = std::sync::LazyL
 /// Imports that bind `name` from the packages installed in the interpreter of the Python document
 /// `doc` (its workspace member's, else the project's): PyCharm's "Import this name" for library
 /// symbols, which basedpyright offers for the project and the standard library only. The first
-/// request walks the interpreter's `site-packages` in the background; module candidates answer as
-/// soon as the walk finishes, and a symbol is looked up in the files containing it until the full
-/// index is ready. A change there re-indexes it, and a request waits until cancelled.
+/// request indexes the interpreter's `site-packages` in the background, and a change there
+/// re-indexes it; until the index is ready, a request reads the files containing `name`.
 #[command(trust = always)]
 pub async fn nav_python_library_imports(
     host: &Host,

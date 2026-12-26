@@ -2,10 +2,10 @@
 //! "Import this name" for library symbols). basedpyright offers import fixes for the project's
 //! own symbols and the standard library only; this index covers `site-packages`.
 //!
-//! The module walk answers `import name` and `from package import submodule` candidates without
-//! reading files; the symbol pass reads every public module once (`__all__`, else its public
-//! top-level definitions, [`Syntax::python_exports`]) and a first lookup of one symbol parses
-//! only the files containing it. Indexes are shared by every request for the same folders and
+//! The module walk finds `import name` and `from package import submodule` without reading files; the
+//! symbol pass reads every public module once (`__all__`, else its public top-level definitions,
+//! [`Syntax::python_exports`]). Until it is done, a lookup parses only the files containing the
+//! name, with the same result. Indexes are shared by every request for the same folders and
 //! rebuilt in the background when one of the folders changes: installing, upgrading or removing
 //! a package adds or removes entries there (its `.dist-info` at least).
 
@@ -195,25 +195,17 @@ impl ModuleIndex {
         Self { sources, index }
     }
 
-    /// Module-only candidates without waiting for the symbol pass; otherwise looks up `name` in
-    /// the files that contain it. None when `cancel` fired first.
+    /// The candidates of the finished index, without waiting for the symbol pass: `name` is looked
+    /// up in the files that contain it. A name can be a module and a symbol (`import tqdm`,
+    /// `from tqdm import tqdm`), so a module found by the walk alone is not the whole answer.
+    /// None when `cancel` fired first.
     fn candidates(
         &self,
         name: &str,
         syntax: &Syntax,
         cancel: &CancellationToken,
     ) -> Option<Vec<PythonImportCandidate>> {
-        if cancel.is_cancelled() {
-            return None;
-        }
-        let structural = self.index.candidates(name);
-        if !structural.is_empty() {
-            return Some(structural);
-        }
         let exporters = PythonLibraryIndex::exporters(&self.sources, name, syntax, cancel)?;
-        if cancel.is_cancelled() {
-            return None;
-        }
         Some(self.index.candidates_with(name, &exporters))
     }
 }
@@ -458,9 +450,9 @@ impl PythonLibraries {
         }
     }
 
-    /// The import candidates of `name`. Module facts answer as soon as the walk finishes; a
-    /// symbol is looked up in the module files containing it while the full index builds, and
-    /// later requests answer from the finished index. None when `cancel` fired first.
+    /// The import candidates of `name`. While the full index builds, they come from the module walk
+    /// and the files containing `name`; later requests answer from the finished index. None when
+    /// `cancel` fired first.
     pub fn candidates(
         &self,
         roots: &[PathBuf],
@@ -810,6 +802,18 @@ mod tests {
         cancelled.cancel();
         assert!(partial.candidates("Figure", &syntax, &cancelled).is_none());
         assert!(partial.candidates("matplotlib", &syntax, &cancelled).is_none());
+    }
+
+    #[test]
+    fn a_name_that_is_a_module_and_a_symbol_has_both_before_the_scan_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "tqdm/__init__.py", "from .std import tqdm\n__all__ = ['tqdm']\n");
+        write(dir.path(), "tqdm/std.py", "class tqdm: pass\n");
+        let roots = [dir.path().to_path_buf()];
+        let partial = ModuleIndex::from_sources(walk_roots(&roots, &CancellationToken::new()).unwrap());
+        let found = describe(partial.candidates("tqdm", &Syntax::new(), &CancellationToken::new()).unwrap());
+        assert_eq!(found, ["import tqdm", "from tqdm import tqdm", "from tqdm.std import tqdm"]);
+        assert_eq!(found, candidates(&scan(&roots), "tqdm"));
     }
 
     #[test]
