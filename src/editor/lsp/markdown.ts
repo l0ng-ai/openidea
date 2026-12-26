@@ -12,6 +12,7 @@ import { LanguageDescription, type Language } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { classHighlighter, highlightTree, tagHighlighter, tags } from "@lezer/highlight";
 import type { Markup } from "@/bindings";
+import { ownModes } from "@/editor/core/cm/languages";
 import { openExternalUrl } from "@/platform/openUrl";
 import { onOtherShare } from "@/platform/paths";
 import { useProject } from "@/platform/project";
@@ -111,25 +112,27 @@ export function declarationSummary(
 
 const langCache = new Map<string, LanguageDescription | null>();
 
-// Built-in frontend Svelte mode; `@codemirror/language-data` has no Svelte grammar.
-const svelteLanguage = LanguageDescription.of({
-  name: "Svelte",
-  extensions: ["svelte"],
-  load: () => import("@/editor/core/cm/svelte").then((m) => m.svelte()),
-});
-
+/** By name or alias; the editor's own modes add what `@codemirror/language-data` has no grammar for. */
 function findLanguage(name: string): LanguageDescription | null {
   const key = name.toLowerCase();
   if (!langCache.has(key)) {
-    const match = LanguageDescription.matchLanguageName(languages, key, true);
-    langCache.set(key, match ?? (key === "svelte" ? svelteLanguage : null));
+    const known = LanguageDescription.matchLanguageName(languages, key, true);
+    // A loose match in the first list wins only when the second has no such name.
+    const own = ownModes.find((l) => l.name.toLowerCase() === key || l.alias.includes(key));
+    langCache.set(key, own && !isNamed(known, key) ? own : known);
   }
   return langCache.get(key) ?? null;
 }
 
+const isNamed = (l: LanguageDescription | null, key: string) =>
+  !!l && (l.name.toLowerCase() === key || l.alias.includes(key));
+
 export function languageForPath(path: string): string | null {
   const name = path.slice(path.lastIndexOf("/") + 1);
-  return LanguageDescription.matchFilename(languages, name)?.name ?? null;
+  return (
+    (LanguageDescription.matchFilename(languages, name) ?? LanguageDescription.matchFilename(ownModes, name))?.name ??
+    null
+  );
 }
 
 export interface CodeToken {
