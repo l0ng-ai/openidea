@@ -314,6 +314,14 @@ With the caret on the reported default value or its parameter, `⌥⏎` / `Alt+E
 
 The inspection is on by default, reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDefaultArgument` suppresses it.
 
+### Division by zero
+
+A division, floor division or remainder by a syntactically known zero — `/`, `//`, `%`, `/=`, `//=` and `%=` — is reported as a warning **Division by zero** when the dividend is syntactically known to be a built-in number. The dividend may be a numeric literal (an integer or float for all three operators, or a complex literal such as `1j` only for `/`), a unary `+` or `-` or parenthesized numeric literal, or a same-scope name assigned a numeric literal or annotated `int`, `float` or `complex`. The divisor may be a zero literal in any numeric format (`0`, `0.0`, `0e0`, `0j`, `0x0`, `0o0`, `0b0`, underscores included), `False`, a unary `+` or `-` or parenthesized zero, or a same-scope name assigned a zero literal; `True` is not zero.
+
+Names assigned conditionally or in another block, names declared `global` or `nonlocal`, outer-scope names, attributes and call results such as `f(x) / 0` are left alone, so `def f(x): return x / 0` is not reported. `%` is not reported when the dividend is a string, bytes or bytearray literal (including an f-string) or a same-scope name assigned or annotated as one, since `'%d' % 0` and `b'%d' % 0` are formatting rather than division. The reported range is the division expression or the augmented assignment, and no quick fix is offered.
+
+The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDivisionByZero` suppresses it. It does not constant-fold expressions, and unlike PyCharm it does not use type inference for the dividend or check calls such as `divmod(x, 0)`, `operator.floordiv` or `Fraction(x, 0)`.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
