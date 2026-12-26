@@ -414,6 +414,9 @@ export const PYTHON_SHADOWING_BUILTINS_PRODUCER = "python-shadowing-builtins";
 export const PYTHON_SHADOWING_BUILTINS_INSPECTION = "builtin:python-shadowing-builtins";
 export const PYTHON_AUGMENT_ASSIGNMENT_PRODUCER = "python-augment-assignment";
 export const PYTHON_AUGMENT_ASSIGNMENT_INSPECTION = "builtin:python-augment-assignment";
+/** Python class-specific decorators used outside a class (`features/analysis/pythonDecoratorOutsideClass.ts`). */
+export const PYTHON_DECORATOR_OUTSIDE_CLASS_PRODUCER = "python-decorator-outside-class";
+export const PYTHON_DECORATOR_OUTSIDE_CLASS_INSPECTION = "builtin:python-decorator-outside-class";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -1027,6 +1030,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports an assignment that repeats its target on one side of a binary expression with a literal on the other, such as 'x = x + 1', and offers to replace it with the augmented assignment 'x += 1'. Works for +, -, *, /, //, %, **, &, |, ^, << and >>; the target must be a plain variable name, and for +, *, | and & it may also be the right operand. The literal must be a number, a string (including prefixed strings and plain f-strings without placeholders), True, False or None, since the check reads only the syntax tree and x += y can mutate a list in place where x = x + y creates a new one. Collection literals, negative numbers, strings with interpolations, parenthesized expressions, attributes and subscripts, annotated and chained assignments, assignments with a line continuation, and incomplete code are left alone. The inspection is off by default, as in PyCharm.",
     defaultLevel: "weakWarning",
     defaultEnabled: false,
+  },
+  {
+    id: PYTHON_DECORATOR_OUTSIDE_CLASS_INSPECTION,
+    suppressId: "PyDecorator",
+    producer: PYTHON_DECORATOR_OUTSIDE_CLASS_PRODUCER,
+    name: "Class-specific decorator is used outside the class",
+    group: "Python",
+    description:
+      "Reports a decorator written exactly as '@classmethod' or '@staticmethod' on a function outside any class, such as a module-level function, a function inside a module-level 'if', 'try' or 'with' block, or a function nested in another function or method. Methods in a class body, including inside class-level 'if' or 'try' blocks and nested classes, and decorators on classes are left alone. Only the exact decorator text is matched: '@classmethod()', '@builtins.classmethod', aliased names, decorators with arguments and decorators with a trailing comment are not reported, and functions with syntax errors in their signature are skipped. Alt+Enter removes the decorator's line when the decorator is on a line of its own. This is a syntax-only check.",
+    defaultLevel: "warning",
   },
   {
     id: DJANGO_EXTENDS_TAG_POSITION_INSPECTION,

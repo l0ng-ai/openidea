@@ -296,6 +296,10 @@ d['b'] = 2
 
 将光标放在该赋值语句中，按 `⌥⏎` / `Alt+Enter` 可选择 **将赋值替换为增强赋值**。该检查默认关闭，可在 **设置 › 编辑器 › 检查** 中的 **赋值可以替换为增强赋值** 开启（PyCharm 也默认关闭），也可使用 `# noinspection PyAugmentAssignment` 在语句级别抑制。
 
+### 类专属装饰器用在类之外
+
+完全写作 `@classmethod` 或 `@staticmethod` 的装饰器如果用在任何类之外的函数上，会报告为警告**装饰器 @classmethod 用在了类之外的方法上**（或 `@staticmethod`）。当函数最近的类或函数祖先不是类时，就视为在类之外：包括模块级函数、模块级 `if`、`try` 或 `with` 块中的函数，以及嵌套在其他函数或方法中的函数。类体中的方法（包括类级 `if` 或 `try` 块以及嵌套类中的方法）和类上的装饰器不作提示。只匹配完全一致的装饰器文本：`@classmethod()`、`@builtins.classmethod`、别名、带参数的装饰器以及带行尾注释的装饰器均不报告，签名存在语法错误的函数会跳过。将光标放在被报告的装饰器上，按 `⌥⏎` / `Alt+Enter` 可选择**移除装饰器**，它会删除装饰器所在行，不留下空行，也不会删除下一行的注释；仅当装饰器独占一行时才提供该修复。该检查只读取语法树，不依赖 basedpyright 或 Ruff；可使用 `# noinspection PyDecorator` 抑制。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：
