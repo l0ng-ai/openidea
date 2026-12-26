@@ -38,6 +38,13 @@ describe("Linux desktop links", () => {
     expect(openUrl).toHaveBeenCalledExactlyOnceWith("mailto:a@b.co");
   });
 
+  it("does not pass disallowed schemes to either launcher on Linux", async () => {
+    const urls = ["file:///tmp/example.html", "javascript:void(0)", "data:text/plain,example", "example-app:open"];
+    await Promise.all(urls.map((url) => openExternalUrl(url)));
+    expect(webOpen).not.toHaveBeenCalled();
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+
   it("leaves the Linux web client in the browser", async () => {
     isWebMode.mockReturnValueOnce(true);
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
