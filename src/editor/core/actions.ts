@@ -831,7 +831,7 @@ function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
   const relativeLine = slot ? pathWithLines(view.state, path) : null;
   const pointer = slot ? jsonPointerAtCaret(view.state, slot) : null;
   const popup = copyPathPopup(
-    caretAnchor(view, view.state.selection.main.head),
+    "center",
     [
       row("project.copyAbsolutePath", "Absolute Path", pathToCopy("absolute", path)),
       row("editor.copyAbsolutePathWithLineNumber", "Absolute Path with line number", absoluteLine, absoluteLine),

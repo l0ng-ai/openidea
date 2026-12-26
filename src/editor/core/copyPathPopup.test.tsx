@@ -109,13 +109,12 @@ describe("editor Copy Path/Reference chooser", () => {
     });
   });
 
-  it("opens at the caret without copying, with every preview and assigned shortcut", async () => {
-    vi.spyOn(ctrl.activeSlot!.view!, "coordsAtPos").mockReturnValue({ left: 120, right: 121, top: 80, bottom: 100 });
+  it("opens centered without copying, with every preview and assigned shortcut", async () => {
     useKeymap.setState({ overrides: { "project.copyFileName": ["Meta+Alt+N"] } });
     await executeAction("editor.copyPathReference");
     await vi.waitFor(() => expect(popup().items.at(-1)?.disabled).toBeNull());
     expect(writeText).not.toHaveBeenCalled();
-    expect(popup().anchor).toEqual({ x: 120, y: 100 });
+    expect(popup().anchor).toBe("center");
     expect(popup().items.map(({ label, preview }) => [label, preview])).toEqual([
       ["Absolute Path", path],
       ["Absolute Path with line number", `${path}:2`],

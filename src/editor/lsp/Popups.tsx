@@ -420,7 +420,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
   return (
     <Popup
       open
-      anchor={popup.anchor}
+      anchor={copyPath && popup.anchor === "center" ? "top-center" : popup.anchor}
       placement={layout?.above ? "top-start" : undefined}
       onClose={closePopup}
       aria-label={popup.title}
