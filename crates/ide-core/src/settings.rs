@@ -168,6 +168,11 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = NewTaskApprovals)]
     pub new_task_approvals: NewTaskApprovals,
+    /// Highlight an agent's edits in the editor, to undo them piece by piece, in the modes
+    /// that edit files without asking but ask before commands. User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = bool)]
+    pub review_edits: bool,
     /// How long an in-flight turn hit by a transient network outage waits and probes for
     /// connectivity before degrading to a manual Resume prompt.
     #[serde(deserialize_with = "or_default")]
@@ -260,6 +265,7 @@ impl Default for AgentSettings {
             while_running: WhileRunning::Queue,
             attach_open_file: true,
             new_task_approvals: NewTaskApprovals::Bypass,
+            review_edits: false,
             network_retry_window: NetworkRetryWindow::Hour1,
             resume_interrupted: ResumeInterruptedPolicy::Ask,
             confirm_terminate_on_close: true,

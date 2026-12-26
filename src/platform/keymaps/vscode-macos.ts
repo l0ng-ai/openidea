@@ -463,6 +463,10 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.reformatCommitMessage": ["Alt+Shift+F"],
   "vcs.update": [],
   "vcs.rollback": [],
+  // The agent's change at the caret (keyWhen).
+  "agents.review.undoChange": ["Alt+Shift+Backspace"],
+  "agents.review.keepChange": [],
+  "agents.review.keepFile": [],
   "vcs.addToVcs": [],
   "vcs.showDiff": [],
   "vcs.log.changes.showDiff": [],
