@@ -1,5 +1,5 @@
 import { inheritanceIndex } from "./inheritanceGraph";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
@@ -70,7 +70,14 @@ import {
   type MarkerDeps,
 } from "./implementationGutter";
 import { importBindings } from "./inheritanceGraph";
-import { markLibraryFile, registerPendingEdits, setLibraryRoots } from "@/editor/api";
+import {
+  _addEditor,
+  _removeEditor,
+  markLibraryFile,
+  registerPendingEdits,
+  setLibraryRoots,
+  type TextEditorHandle,
+} from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 
@@ -2061,6 +2068,202 @@ describe("Rust: trait and impl markers", () => {
 
   it("drops the lookups in library sources", () => {
     expect(libraryCandidates(candidates()).some((c) => c.inheritable || c.superGoto)).toBe(false);
+  });
+});
+
+describe("markers of a saved document", () => {
+  const A = "/saved/A.java";
+  const B = "/saved/B.java";
+  /** Positions asked with `lsp_implementations`, by document. */
+  let asked: Record<number, number>;
+  let handles: TextEditorHandle[];
+  /** Documents whose next implementations request fails, and with what. */
+  let failing: Map<number, string>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    asked = {};
+    handles = [];
+    failing = new Map();
+    setInvokeRoute(async (command, args) => {
+      if (command === "doc_outline") return SHAPE_OUTLINE;
+      if (command === "lsp_type_hierarchy") throw { kind: "unavailable", message: "", data: null };
+      if (command === "lsp_implementations") {
+        const { doc, positions } = args as { doc: number; positions: Pos[] };
+        asked[doc] = (asked[doc] ?? 0) + positions.length;
+        // Slow enough for a save to arrive while the pass is running.
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const kind = failing.get(doc);
+        if (failing.delete(doc)) throw { kind, message: "", data: null };
+        return positions.map(() => [loc("/saved/Impl.java", 0)]);
+      }
+      return null;
+    });
+  });
+
+  afterEach(() => {
+    for (const handle of handles) {
+      _removeEditor(handle);
+      handle.view.destroy();
+    }
+    setInvokeRoute(null);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function open(doc: number, path: string, text: Text = Text.of(SHAPE)) {
+    const ctx = { doc, path, language: "java", uiMode: null, readOnly: false, virtual: false };
+    const view = new EditorView({
+      doc: text,
+      extensions: [lspDoc.of(ctx), iconAreaExtension, implementationGutter(ctx)],
+      parent: document.body,
+    });
+    const handle = { ctx, view, tabId: path } as unknown as TextEditorHandle;
+    _addEditor(handle);
+    handles.push(handle);
+    return handle;
+  }
+  const edit = ({ view }: TextEditorHandle) =>
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "\n" } });
+  const wait = (ms = 3000) => vi.advanceTimersByTimeAsync(ms);
+  const fsChanged = (paths: { created?: string[]; modified?: string[]; removed?: string[] }) => {
+    const event: IdeEvent = { type: "fsChanged", created: [], modified: [], removed: [], ignoreRules: [], ...paths };
+    for (const listener of ideListeners.get("fsChanged") ?? []) listener(event);
+  };
+  /** Positions asked for A (doc 61) and B (doc 62) since the last call. */
+  const take = () => {
+    const counts = [asked[61] ?? 0, asked[62] ?? 0];
+    asked = {};
+    return counts;
+  };
+  /** A and B open, their markers answered. */
+  async function openBoth() {
+    const editors = [open(61, A), open(62, B)] as const;
+    await wait();
+    expect(take()).toEqual([3, 3]);
+    return editors;
+  }
+
+  it.each(["modified", "created"] as const)("keeps its answers when the save is reported as %s", async (kind) => {
+    const [a] = await openBoth();
+    edit(a);
+    await wait();
+    take();
+    fsChanged({ [kind]: [A] });
+    await wait();
+    expect(take()).toEqual([0, 3]);
+  });
+
+  it("does not restart a running pass when saved", async () => {
+    const [a] = await openBoth();
+    edit(a);
+    await wait(700);
+    expect(take()).toEqual([3, 0]);
+    fsChanged({ modified: [A] });
+    await wait();
+    expect(take()).toEqual([0, 3]);
+    expect(a.view.dom.querySelector(".cm-openidea-lineMarker-implemented")).not.toBeNull();
+  });
+
+  it("keeps its answers when saved after its tab was switched away from", async () => {
+    const [a] = await openBoth();
+    edit(a);
+    await wait();
+    take();
+    const text = a.view.state.doc;
+    _removeEditor(a);
+    a.view.destroy();
+    fsChanged({ modified: [A] });
+    await wait();
+    open(61, A, text);
+    await wait();
+    expect(take()).toEqual([0, 3]);
+  });
+
+  it.each(["cancelled", "internal"])("asks again on save after a request failed as %s", async (kind) => {
+    const [a] = await openBoth();
+    failing.set(61, kind);
+    edit(a);
+    await wait();
+    take();
+    fsChanged({ modified: [A] });
+    await wait();
+    expect(take()).toEqual([3, 3]);
+    fsChanged({ modified: [A] });
+    await wait();
+    expect(take()).toEqual([0, 3]);
+  });
+
+  it.each([
+    { change: "a new file", event: { created: ["/saved/New.java"] } },
+    { change: "a closed file", event: { modified: ["/saved/Closed.java"] } },
+    { change: "a removed file", event: { removed: ["/saved/Closed.java"] } },
+    { change: "a save along with a closed file", event: { modified: [A, "/saved/Closed.java"] } },
+  ])("asks for every document again after $change", async ({ event }) => {
+    await openBoth();
+    fsChanged(event);
+    await wait();
+    expect(take()).toEqual([3, 3]);
+  });
+
+  it("asks for both documents again when they are saved together", async () => {
+    const [a, b] = await openBoth();
+    edit(a);
+    await wait();
+    edit(b);
+    await wait();
+    take();
+    fsChanged({ modified: [A, B] });
+    await wait();
+    expect(take()).toEqual([3, 3]);
+  });
+
+  it("asks again when a change made outside reaches the document after its fsChanged", async () => {
+    const [a] = await openBoth();
+    fsChanged({ modified: [A] });
+    edit(a);
+    await wait();
+    expect(take()).toEqual([3, 3]);
+  });
+
+  it("marks a Python class given a subclass in the same file once it is saved", async () => {
+    useProject.setState({ project: { root: "/saved-py" } as never });
+    const path = "/saved-py/a.py";
+    const classes = () =>
+      view.state.doc
+        .toString()
+        .split("\n")
+        .flatMap((text, line) => {
+          const match = /^class (\w+)(?:\((\w+)\))?/.exec(text);
+          return match ? [{ path, line, col: 6, name: match[1]!, bases: match[2] ? [match[2]] : [] }] : [];
+        });
+    setInvokeRoute(async (command, args) => {
+      if (command === "nav_inheritance" || command === "nav_inheritance_of") return classes();
+      if (command === "doc_outline") return classes().map((c) => item(c.name, "class", c.line, c.line + 1, [], 6));
+      if (command === "fs_read_texts") return (args as { paths: string[] }).paths.map(() => view.state.doc.toString());
+      if (command === "lsp_implementations" || command === "lsp_type_hierarchy") {
+        throw { kind: "unavailable", message: "", data: null };
+      }
+      return null;
+    });
+    const ctx = { doc: 63, path, language: "python", uiMode: null, readOnly: false };
+    const view: EditorView = new EditorView({
+      doc: Text.of(["class A:", "    pass", ""]),
+      extensions: [lspDoc.of(ctx), iconAreaExtension, implementationGutter(ctx)],
+      parent: document.body,
+    });
+    try {
+      await wait();
+      view.dispatch({ changes: { from: view.state.doc.length, insert: "class B(A):\n    pass\n" } });
+      await wait();
+      fsChanged({ modified: [path] });
+      await wait();
+      expect(view.dom.querySelector(".cm-openidea-lineMarker-overridden")).not.toBeNull();
+    } finally {
+      view.destroy();
+      useProject.setState({ project: null });
+    }
   });
 });
 
