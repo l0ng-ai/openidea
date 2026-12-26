@@ -48,6 +48,7 @@ import { shorthandPropertyExtension } from "./semantic/javascript/shorthandPrope
 import { stringConcatenationExtension } from "./semantic/javascript/stringConcatenation";
 import { traditionalArrayLiteralExtension } from "./semantic/php/traditionalArrayLiteral";
 import { phpUnnecessaryDoubleQuotesExtension } from "./semantic/php/unnecessaryDoubleQuotes";
+import { phpIssetNestedAccessExtension } from "./semantic/php/issetNestedAccess";
 import { phpUnnecessaryStopStatementExtension } from "./semantic/php/unnecessaryStopStatement";
 import { autoImportExtension } from "./autoImport";
 import { importPopupExtension } from "./importPopup";
@@ -133,9 +134,14 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     ...(ctx.language === "java"
       ? [unnecessaryLabelOnBreakStatementExtension(), unnecessaryBlockStatementExtension()]
       : []),
-    ...(ctx.language === "php" ? [phpUnnecessaryStopStatementExtension()] : []),
-    ...(ctx.language === "php" ? [traditionalArrayLiteralExtension()] : []),
-    ...(ctx.language === "php" ? [phpUnnecessaryDoubleQuotesExtension()] : []),
+    ...(ctx.language === "php"
+      ? [
+          phpUnnecessaryStopStatementExtension(),
+          traditionalArrayLiteralExtension(),
+          phpUnnecessaryDoubleQuotesExtension(),
+          phpIssetNestedAccessExtension(),
+        ]
+      : []),
     autoImportExtension(),
     ...(ctx.language === "python" ? [importPopupExtension()] : []),
     ...(ctx.language === "java" ? [forLoopReplaceableByWhileExtension()] : []),

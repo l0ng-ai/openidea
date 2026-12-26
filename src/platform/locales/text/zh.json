@@ -16412,5 +16412,9 @@
   "Empty element content": "空元素内容",
   "XML tag has empty body": "XML 标签内容为空",
   "Reports an XML element whose opening tag is immediately followed by its closing tag, such as <a></a>, with no text, whitespace, comment, child element or other content between them. Alt+Enter offers 'Collapse empty tag', which rewrites <a></a> as <a/> and <a b=1></a> as <a b=1 /> so the slash stays out of an unquoted attribute value. Self-closing, incomplete and mismatched tags are not reported. Only XML files are checked; XAML (.axaml) and UXML files and the XML syntax in HTML or other markup are left alone.": "报告开始标签后紧跟结束标签的 XML 元素，例如 <a></a>，两者之间没有文本、空白、注释、子元素或其他内容。Alt+Enter 提供“折叠空标签”，将 <a></a> 改写为 <a/>，将 <a b=1></a> 改写为 <a b=1 />，以免斜杠成为未加引号属性值的一部分。自闭合、不完整和不匹配的标签不会报告。仅检查 XML 文件；XAML（.axaml）和 UXML 文件以及 HTML 或其他标记中的 XML 语法不作检查。",
-  "Swap 'if' statements": "交换 if 语句"
+  "Swap 'if' statements": "交换 if 语句",
+  "'isset' can check nested array access and sub properties directly": "'isset' 可以直接检查嵌套数组访问和子属性",
+  "'isset' can check nested access directly": "'isset' 可以直接检查嵌套访问",
+  "Delete redundant isset calls": "删除冗余的 'isset' 调用",
+  "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.": "报告像 `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` 这样可以替换为 `isset($a['a']['b']) && isset($b->b)` 的写法。"
 }
