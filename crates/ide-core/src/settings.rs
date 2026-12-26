@@ -2544,7 +2544,7 @@ impl SwiftSettings {
 }
 
 /// Android Studio's "Android SDK Location", build variants, layout preview defaults and Remote ADB.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AndroidSettings {
     /// Android SDK folder given to the project's children as `ANDROID_HOME`. Empty = `sdk.dir`
@@ -2615,18 +2615,6 @@ impl RemoteAdbSource {
 pub const DEFAULT_REMOTE_ADB_HOST: &str = "127.0.0.1";
 /// Default port of a remote adb server: adb's own server port.
 pub const DEFAULT_REMOTE_ADB_PORT: u16 = 5037;
-
-impl Default for AndroidSettings {
-    fn default() -> Self {
-        Self {
-            sdk: String::new(),
-            build_variants: BTreeMap::new(),
-            preview_device: String::new(),
-            preview_theme: String::new(),
-            remote_adb_sources: Vec::new(),
-        }
-    }
-}
 
 /// The Flutter plugin's "Flutter SDK path".
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
