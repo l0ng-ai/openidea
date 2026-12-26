@@ -127,6 +127,22 @@ function namedParameters(fn: SyntaxNode, doc: Text): FunctionParam[] | null {
     .map((entry) => entry.param);
 }
 
+/** Every parameter name, those of `*args`, `**kwargs` and `self` too, and whether there is a `**` one. */
+function declaredNames(fn: SyntaxNode, doc: Text): { names: Set<string>; takesKeywords: boolean } {
+  const names = new Set<string>();
+  let takesKeywords = false;
+  let start = true;
+  for (let child = fn.getChild("ParamList")?.firstChild; child; child = child.nextSibling) {
+    if (child.name === ",") start = true;
+    else if (child.name === "**") takesKeywords = true;
+    else if (start && child.name === "VariableName") {
+      names.add(doc.sliceString(child.from, child.to));
+      start = false;
+    }
+  }
+  return { names, takesKeywords };
+}
+
 interface DocLine {
   /** Line text without its line break. */
   text: string;
@@ -187,6 +203,14 @@ interface DocEntry {
   blockBreakEnd: number | null;
   /** Leading whitespace of the entry's first line. */
   indent: string;
+  /** Documents a keyword argument, which `**kwargs` may take without naming it. */
+  keyword?: boolean;
+}
+
+interface DocEntries {
+  entries: DocEntry[];
+  /** A line in the place of an entry could not be read, so a parameter may be documented there. */
+  unread: boolean;
 }
 
 const leadingIndent = (text: string) => /^[ \t]*/.exec(text)![0];
@@ -206,8 +230,8 @@ function lineEntry(line: DocLine, name: string, nameFrom: number, format: Docstr
   };
 }
 
-/** reST `:param x:` tags, also `:parameter`, `:arg`, `:argument`, `:key` and `:keyword`. */
-const REST_PARAM = /^([ \t]*):(param|parameter|arg|argument|key|keyword)([ \t]+)([A-Za-z_]\w*)[ \t]*:/;
+/** reST `:param x:` and `:param int x:` tags, also `:parameter`, `:arg`, `:argument`, `:key` and `:keyword`. */
+const REST_PARAM = /^([ \t]*):(param|parameter|arg|argument|key|keyword)([ \t]+(?:[^:]*[^:\w])?)([A-Za-z_]\w*)[ \t]*:/;
 /** Epytext `@param x:` tags. */
 const EPYTEXT_PARAM = /^([ \t]*)@(param)([ \t]+)([A-Za-z_]\w*)[ \t]*:/;
 
@@ -219,12 +243,20 @@ function taggedEntries(lines: DocLine[], format: "rest" | "epytext"): DocEntry[]
     if (!match) continue;
     const name = match[4]!;
     const nameFrom = line.from + match[1]!.length + 1 + match[2]!.length + match[3]!.length;
-    out.push(lineEntry(line, name, nameFrom, format));
+    out.push({ ...lineEntry(line, name, nameFrom, format), keyword: match[2]!.startsWith("key") });
   }
   return out;
 }
 
-const GOOGLE_PARAM_SECTIONS = new Set(["args", "arguments", "parameters"]);
+const GOOGLE_KEYWORD_SECTIONS = new Set(["keyword args", "keyword arguments"]);
+const GOOGLE_PARAM_SECTIONS = new Set([
+  "args",
+  "arguments",
+  "parameters",
+  "params",
+  "other parameters",
+  ...GOOGLE_KEYWORD_SECTIONS,
+]);
 const GOOGLE_SECTIONS = new Set([
   ...GOOGLE_PARAM_SECTIONS,
   "returns",
@@ -252,9 +284,18 @@ function googleEntryName(lineText: string, indent: number): string | null {
   return /^[A-Za-z_]\w*$/.test(name) ? name : null;
 }
 
-function googleEntries(lines: DocLine[]): DocEntry[] {
+/** `*args` and `**kwargs`, whose entries are not checked. */
+const STARRED_ENTRY = /^\s*\\?\*/;
+
+function googleEntries(lines: DocLine[]): DocEntries {
   const out: DocEntry[] = [];
-  let section: { headerIndent: number; entryIndent: number | null; lastEntry: DocEntry | null } | null = null;
+  let unread = false;
+  let section: {
+    headerIndent: number;
+    entryIndent: number | null;
+    lastEntry: DocEntry | null;
+    keyword: boolean;
+  } | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const header = GOOGLE_HEADER.exec(line.text);
@@ -265,7 +306,9 @@ function googleEntries(lines: DocLine[]): DocEntry[] {
       const headerIndent = header[1]!.length;
       const name = header[2]!.trim().toLowerCase();
       if (GOOGLE_SECTIONS.has(name) && next < lines.length && indentLength(following) > headerIndent) {
-        section = GOOGLE_PARAM_SECTIONS.has(name) ? { headerIndent, entryIndent: null, lastEntry: null } : null;
+        section = GOOGLE_PARAM_SECTIONS.has(name)
+          ? { headerIndent, entryIndent: null, lastEntry: null, keyword: GOOGLE_KEYWORD_SECTIONS.has(name) }
+          : null;
         continue;
       }
     }
@@ -281,6 +324,7 @@ function googleEntries(lines: DocLine[]): DocEntry[] {
     if (indent === entryIndent) {
       const name = googleEntryName(line.text, indent);
       if (!name) {
+        unread ||= !STARRED_ENTRY.test(line.text);
         section.lastEntry = null;
         continue;
       }
@@ -294,6 +338,7 @@ function googleEntries(lines: DocLine[]): DocEntry[] {
         blockEnd: line.to,
         blockBreakEnd: line.breakEnd,
         indent: line.text.slice(0, indent),
+        keyword: section.keyword,
       };
       out.push(entry);
       section.lastEntry = entry;
@@ -302,7 +347,7 @@ function googleEntries(lines: DocLine[]): DocEntry[] {
       section.lastEntry.blockBreakEnd = line.breakEnd;
     }
   }
-  return out;
+  return { entries: out, unread };
 }
 
 const NUMPY_PARAM_SECTIONS = new Set(["parameters", "other parameters"]);
@@ -336,8 +381,9 @@ function numpyEntryName(lineText: string, indent: number): string | null {
   return /^[A-Za-z_]\w*$/.test(name) ? name : null;
 }
 
-function numpyEntries(lines: DocLine[]): DocEntry[] {
+function numpyEntries(lines: DocLine[]): DocEntries {
   const out: DocEntry[] = [];
+  let unread = false;
   let section: { headerIndent: number; entryIndent: number | null; lastEntry: DocEntry | null } | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -362,6 +408,7 @@ function numpyEntries(lines: DocLine[]): DocEntry[] {
     if (indent === entryIndent) {
       const name = numpyEntryName(line.text, indent);
       if (!name) {
+        unread ||= !STARRED_ENTRY.test(line.text);
         section.lastEntry = null;
         continue;
       }
@@ -383,17 +430,20 @@ function numpyEntries(lines: DocLine[]): DocEntry[] {
       section.lastEntry.blockBreakEnd = line.breakEnd;
     }
   }
-  return out;
+  return { entries: out, unread };
 }
 
 /** Parameter entries of every supported format in `lines`, in source order. */
-function docEntries(lines: DocLine[]): DocEntry[] {
-  return [
+function docEntries(lines: DocLine[]): DocEntries {
+  const google = googleEntries(lines);
+  const numpy = numpyEntries(lines);
+  const entries = [
     ...taggedEntries(lines, "rest"),
     ...taggedEntries(lines, "epytext"),
-    ...googleEntries(lines),
-    ...numpyEntries(lines),
+    ...google.entries,
+    ...numpy.entries,
   ].sort((a, b) => a.nameFrom - b.nameFrom);
+  return { entries, unread: google.unread || numpy.unread };
 }
 
 /**
@@ -450,13 +500,13 @@ function functionFindings(fn: SyntaxNode, doc: Text, lineBreak: string): Incorre
   if (!params) return [];
   const parsed = parseDocstring(doc, expr);
   if (!parsed) return [];
-  const entries = docEntries(parsed.lines);
+  const { entries, unread } = docEntries(parsed.lines);
   if (!entries.length) return [];
-  const paramNames = new Set(params.map((param) => param.name));
+  const { names: paramNames, takesKeywords } = declaredNames(fn, doc);
   const documented = new Set(entries.map((entry) => entry.name));
   const out: IncorrectDocstringFinding[] = [];
   for (const param of params) {
-    if (documented.has(param.name)) continue;
+    if (unread || documented.has(param.name)) continue;
     out.push({
       kind: "missing",
       name: param.name,
@@ -466,7 +516,7 @@ function functionFindings(fn: SyntaxNode, doc: Text, lineBreak: string): Incorre
     });
   }
   for (const entry of entries) {
-    if (paramNames.has(entry.name)) continue;
+    if (paramNames.has(entry.name) || (entry.keyword && takesKeywords)) continue;
     out.push({
       kind: "unexpected",
       name: entry.name,

@@ -116,9 +116,32 @@ describe("incorrect docstring", () => {
       "missing:b",
       "missing:c",
     ]);
-    expect(check('def f(a, *args, **kw):\n    """Doc.\n\n    :param a: x\n    :param args: x\n    """\n')).toEqual([
-      "unexpected:args",
+    expect(check('def f(a, *args, **kw):\n    """Doc.\n\n    :param a: x\n    :param args: x\n    """\n')).toEqual([]);
+  });
+
+  it("reads the type in a reST entry", () => {
+    const doc = (tag: string) => `def f(a, b):\n    """Doc.\n\n    :param a: x\n    :param ${tag} b: x\n    """\n`;
+    for (const type of ["int", "list[str]", "dict of str", "a.B"]) expect(check(doc(type)), type).toEqual([]);
+    expect(check(doc("int").replace(" b:", " z:"))).toEqual(["missing:b", "unexpected:z"]);
+  });
+
+  it("reports no missing parameter when an entry can't be read", () => {
+    const numpy =
+      'def f(a, x, y):\n    """Doc.\n\n    Parameters\n    ----------\n    a : int\n    x, y : int\n    """\n';
+    expect(check(numpy)).toEqual([]);
+    expect(check('def f(a, b):\n    """Doc.\n\n    Args:\n        a: x\n        b - y\n    """\n')).toEqual([]);
+    expect(check('def f(a, b, *c):\n    """Doc.\n\n    Args:\n        a: x\n        *c: y\n    """\n')).toEqual([
+      "missing:b",
     ]);
+  });
+
+  it("accepts keyword arguments that **kwargs takes", () => {
+    const google = (sig: string) =>
+      `def f(${sig}):\n    """Doc.\n\n    Args:\n        a: x\n\n    Keyword Args:\n        size: y\n    """\n`;
+    expect(check(google("a, **kw"))).toEqual([]);
+    expect(check(google("a, *, size"))).toEqual([]);
+    expect(check(google("a"))).toEqual(["unexpected:size"]);
+    expect(check('def f(a, **kw):\n    """Doc.\n\n    :param a: x\n    :key size: y\n    """\n')).toEqual([]);
   });
 
   it("checks methods, async, decorated and nested functions", () => {
