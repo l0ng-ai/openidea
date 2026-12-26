@@ -211,6 +211,10 @@ describe("inspections tree", () => {
       "builtin:html-empty-self-closing-tag",
     ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
+    expect(find(tree, "group:YAML")!.children.map((n) => n.id)).toEqual([
+      "builtin:yaml-recursive-alias",
+      "builtin:yaml-incompatible-types",
+    ]);
     expect(find(tree, "group:Java")!.children.map((n) => n.id)).toEqual([
       JAVA_SERIAL_VERSION_INSPECTION,
       "builtin:java-unnecessary-label-on-break-statement",

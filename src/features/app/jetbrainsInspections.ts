@@ -34,6 +34,7 @@ import {
   PYTHON_REQUIREMENTS_INSPECTION,
   SPELLING_INSPECTION,
   YAML_RECURSIVE_ALIAS_INSPECTION,
+  YAML_INCOMPATIBLE_TYPES_INSPECTION,
   XML_EMPTY_TAG_BODY_INSPECTION,
   newProfileKey,
   validateInspections,
@@ -68,6 +69,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["MarkdownDuplicateLinkDefinition", MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION],
   ["HtmlRequiredAltAttribute", HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION],
   ["YAMLRecursiveAlias", YAML_RECURSIVE_ALIAS_INSPECTION],
+  ["YAMLIncompatibleTypes", YAML_INCOMPATIBLE_TYPES_INSPECTION],
   // Its short name already ends in "Inspection", which the auto-map below would double.
   ["PhpTraditionalSyntaxArrayLiteralInspection", PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION],
   ["TrailingSpacesInProperty", PROPERTIES_TRAILING_SPACES_INSPECTION],
