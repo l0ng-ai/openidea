@@ -120,6 +120,9 @@ fn collect(
     local_repo: Option<PathBuf>,
 ) -> IdeResult<Option<Collected>> {
     let local_repo = plan.steps.first().and_then(named_repository).or(local_repo);
+    if plan.steps.iter().any(super::used_open_parent) {
+        return Ok(None);
+    }
     let Some(mut inputs) = maven::launch_inputs(root, projects, local_repo) else { return Ok(None) };
     let mut environment: BTreeMap<String, String> = std::env::vars()
         .map(|(key, value)| (key.to_ascii_uppercase(), value))
@@ -354,6 +357,11 @@ impl LaunchFingerprint {
     /// Whether an input path present in the previous fingerprint disappeared from the current one.
     pub fn has_removed_input(&self, current: &Self) -> bool {
         self.files.keys().any(|path| !current.files.contains_key(path))
+    }
+
+    /// The input files that exist; those inside the project are relative to it.
+    pub(super) fn input_files(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().filter(|(_, stamp)| stamp.is_some()).map(|(path, _)| path.as_path())
     }
 
     /// Folders (relative to the project) of the Maven projects whose POM is an input.
