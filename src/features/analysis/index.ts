@@ -41,6 +41,7 @@ import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstr
 import { pythonNestedDecoratorsExtension } from "./pythonNestedDecorators";
 import { pythonDecoratorOutsideClassExtension } from "./pythonDecoratorOutsideClass";
 import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
+import { propertiesTrailingSpacesExtension } from "./propertiesTrailingSpaces";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
 
@@ -243,6 +244,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-division-by-zero",
       extensions: pythonDivisionByZeroExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.properties-trailing-spaces",
+      extensions: propertiesTrailingSpacesExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());

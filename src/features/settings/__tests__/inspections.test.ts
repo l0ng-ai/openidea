@@ -134,6 +134,7 @@ describe("inspections tree", () => {
       "Other",
       "PHP",
       "Proofreading",
+      "Properties files",
       "Python",
       "SQL",
       "Thymeleaf",

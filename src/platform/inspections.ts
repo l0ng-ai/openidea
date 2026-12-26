@@ -433,6 +433,10 @@ export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argume
 export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
 export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
 
+/** JetBrains' "Trailing spaces in property" inspection (`features/analysis/propertiesTrailingSpaces.ts`). */
+export const PROPERTIES_TRAILING_SPACES_PRODUCER = "properties-trailing-spaces";
+export const PROPERTIES_TRAILING_SPACES_INSPECTION = "builtin:properties-trailing-spaces";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -1114,6 +1118,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     name: "Invalid comparison expression in Django template",
     group: "Django",
     description: "Reports missing whitespaces before and after comparison operators in Django templates.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PROPERTIES_TRAILING_SPACES_INSPECTION,
+    suppressId: "TrailingSpacesInProperty",
+    producer: PROPERTIES_TRAILING_SPACES_PRODUCER,
+    name: "Trailing spaces in property",
+    group: "Properties files",
+    description:
+      "Reports trailing whitespace at the end of a property key or value, including escaped whitespace: a backslash before a space, or \\t, \\n, \\r, \\f or \\uXXXX for a whitespace character. In a key, whitespace must be escaped to be part of the key, so the spaces and tabs between a key and its separator are not reported; comments and blank lines are skipped. Alt+Enter removes the reported whitespace. The check reads only the text. JetBrains' 'Ignore visible whitespaces' option is not exposed, as JetBrains stores it as an attribute of the inspection in its profile XML rather than as an option, so imported profiles cannot carry it.",
     defaultLevel: "warning",
   },
 ];
