@@ -204,6 +204,7 @@ mod tests {
             errors: 0,
             warnings: 0,
             duration_ms: 0.0,
+            output_dirs: Vec::new(),
             messages: severities
                 .iter()
                 .map(|s| BuildMessage { severity: *s, text: "m".into(), path: None, range: None, code: None })

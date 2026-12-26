@@ -90,6 +90,7 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
                 policy,
                 RequestId::next(),
                 false,
+                false,
                 ops::Channel::new(move |event: BuildEvent| sink.lock().unwrap().push(event)),
             )
             .await
@@ -160,6 +161,7 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
         false,
         BuildPolicy::Make,
         RequestId::next(),
+        false,
         false,
         channel,
     )
@@ -269,6 +271,7 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
             BuildPolicy::Make,
             RequestId::next(),
             false,
+            false,
             channel,
         )
         .await
@@ -354,6 +357,7 @@ async fn gradle_launch_compiles_with_the_ides_java_build() {
         BuildPolicy::Make,
         RequestId::next(),
         false,
+        false,
         channel,
     )
     .await
@@ -392,6 +396,36 @@ async fn gradle_launch_compiles_with_the_ides_java_build() {
     assert_eq!(built.system, ide_build::compile::BuildSystem::Javac);
     assert_eq!(built.errors, 1, "{:?}", built.messages);
     assert!(built.messages[0].path.as_deref().is_some_and(|p| p.ends_with("a/A.java")), "{:?}", built.messages);
+    // HotSwap finds the classes of every module there.
+    for dir in ["out/t.app/classes", "out/t.lib/classes"] {
+        assert!(built.output_dirs.iter().any(|p| Path::new(p).ends_with(dir)), "{:?}", built.output_dirs);
+    }
+
+    // A POM beside the Gradle build doesn't take over the module of a program that Gradle runs.
+    write(
+        &root,
+        "lib/src/main/java/l/L.java",
+        "package l;\npublic class L { public static String name() { return \"new\"; } }\n",
+    );
+    write(
+        &root,
+        "app/pom.xml",
+        "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>app</artifactId><version>1</version></project>",
+    );
+    let info = ops::java::java_resolve_launch(
+        &host,
+        "main",
+        root.join("app"),
+        false,
+        BuildPolicy::Make,
+        RequestId::next(),
+        false,
+        true,
+        ops::Channel::new(|_: BuildEvent| {}),
+    )
+    .await
+    .unwrap();
+    assert!(info.written_classes.iter().any(|p| Path::new(p).ends_with("out/t.lib/classes/l/L.class")), "{info:?}");
     host.shutdown().await;
 }
 

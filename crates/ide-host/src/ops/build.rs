@@ -2626,6 +2626,7 @@ pub(crate) async fn run_menu_build(
                     warnings: 0,
                     duration_ms: started.elapsed().as_secs_f64() * 1000.0,
                     messages: Vec::new(),
+                    output_dirs: Vec::new(),
                 });
             }
         }
@@ -2889,6 +2890,7 @@ fn service_build_result(
         warnings: count(ide_core::Severity::Warning),
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
         messages: outputs.messages,
+        output_dirs: outputs.class_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
     }))
 }
 

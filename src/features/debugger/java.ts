@@ -17,7 +17,7 @@ import {
   remoteJavaAgentNote,
   type JavaPreparation,
 } from "@/platform/javaLaunch";
-import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { maybeEditorService, notifications, type AttachedModule } from "@/workbench/contributions";
 import { withEnvFiles } from "./launch";
 
 export const JAVA_ADAPTER = "java-debug";
@@ -324,7 +324,7 @@ export interface JavaAttachTarget {
 
 export function isJavaAttachTarget(
   arg: unknown,
-): arg is JavaAttachTarget & { process?: number | null; runConfig?: RunConfig } {
+): arg is JavaAttachTarget & { process?: number | null; runConfig?: RunConfig; attached?: () => AttachedModule } {
   return !!arg && typeof arg === "object" && "port" in arg && typeof (arg as { port: unknown }).port === "number";
 }
 

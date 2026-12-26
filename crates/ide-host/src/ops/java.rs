@@ -66,6 +66,7 @@ pub(super) fn javac_encoding_for(root: &Path, settings: &Settings, path: &Path) 
 /// A module with Kotlin / Groovy / Scala sources is built by its build system, whose class directories come first.
 /// The build streams its console, messages and progress on `on_event` while it runs; a launch
 /// whose build another launch's build joins receives that build's events.
+/// `gradle`: Gradle runs the program, so Gradle builds the module even when it has a POM too.
 /// Run and Debug build a module the same way, so HotSwap reloads classes of the compiler whose
 /// classes the program runs.
 #[allow(clippy::too_many_arguments)]
@@ -78,6 +79,7 @@ pub async fn java_resolve_launch(
     policy: BuildPolicy,
     request: RequestId,
     include_provided: bool,
+    gradle: bool,
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<JavaLaunchInfo> {
     // Resources a Gradle build filters or renames are processed by Gradle, replacing the language
@@ -87,7 +89,8 @@ pub async fn java_resolve_launch(
     let events: LaunchEvents = std::sync::Arc::new(move |event| {
         let _ = on_event.send(event);
     });
-    let result = resolve_launch(host, window, module, test, policy, include_provided, &cancel, Some(events)).await;
+    let result =
+        resolve_launch(host, window, module, test, policy, include_provided, gradle, &cancel, Some(events)).await;
     host.end_request(request);
     result
 }
@@ -100,6 +103,7 @@ pub(crate) async fn resolve_launch(
     test: bool,
     policy: BuildPolicy,
     include_provided: bool,
+    gradle: bool,
     cancel: &CancellationToken,
     events: Option<LaunchEvents>,
 ) -> IdeResult<JavaLaunchInfo> {
@@ -127,6 +131,7 @@ pub(crate) async fn resolve_launch(
             test,
             policy,
             include_provided,
+            gradle,
             cancel,
             events,
         )
@@ -145,7 +150,7 @@ pub(crate) async fn resolve_launch(
         tokio::task::spawn_blocking(move || {
             launches.snapshots.lock().initialize();
             let root = &scope.root;
-            let model = load_launch_model(&scope);
+            let model = load_launch_model(&scope, gradle);
             let non_java = build && compile::launch_has_non_java_sources(root, &model, &module, test);
             let is_maven = is_maven_module(root, &model, &module);
             let served = served_by_service(root, &model, &scope.settings, &module);
@@ -168,6 +173,7 @@ pub(crate) async fn resolve_launch(
             test,
             policy,
             include_provided,
+            gradle,
             cancel,
             events,
         )
@@ -476,8 +482,13 @@ impl ServiceBuild<'_> {
     }
 }
 
-fn load_launch_model(scope: &workspace::Scope) -> BuildModel {
-    with_profiles(load(scope), &scope.cache)
+/// `gradle`: without the Maven projects, which a folder with both builds belongs to.
+fn load_launch_model(scope: &workspace::Scope, gradle: bool) -> BuildModel {
+    let mut model = with_profiles(load(scope), &scope.cache);
+    if gradle {
+        model.maven = None;
+    }
+    model
 }
 
 fn is_maven_module(root: &Path, model: &BuildModel, module: &Path) -> bool {
@@ -572,6 +583,7 @@ async fn resolve_launch_without_jdtls(
     test: bool,
     policy: BuildPolicy,
     include_provided: bool,
+    gradle: bool,
     cancel: &CancellationToken,
     events: Option<LaunchEvents>,
 ) -> IdeResult<JavaLaunchInfo> {
@@ -582,7 +594,7 @@ async fn resolve_launch_without_jdtls(
         let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
         let structure_project = project.clone();
         tokio::task::spawn_blocking(move || {
-            let model = load_launch_model(&scope);
+            let model = load_launch_model(&scope, gradle);
             let aggregator = is_maven_aggregator(&scope.root, &model, &module);
             let on_event = |event: BuildEvent| {
                 if let Some(events) = &events {
@@ -680,7 +692,7 @@ async fn resolve_launch_without_jdtls(
         Some(Err(e)) if e.kind == ErrorKind::Cancelled => return Err(e),
         Some(Err(e)) => {
             return Err(IdeError::unavailable(format!(
-                "Cannot build the module without jdtls: {}. Running needs a Maven or Gradle build, or jdtls",
+                "Cannot build the module: {}. It needs a Maven or Gradle build, or Java sources and a JDK to compile them",
                 e.message
             )));
         }
@@ -738,6 +750,14 @@ async fn resolve_launch_without_jdtls(
             },
         )?;
         info.class_paths = class_paths;
+        if !by_service && !is_maven && model.gradle_for_module(root, &module).is_some() {
+            let built = info.output_dirs.iter().map(PathBuf::from).collect();
+            let used: Vec<_> = info.class_paths.iter().chain(&info.module_paths).map(PathBuf::from).collect();
+            info.output_dirs = compile::gradle_launch_output_dirs(root, &model, built, &used)
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+        }
         if !by_service {
             apply_maven_system_classpath(&mut info, root, &model, &module);
         }
@@ -1286,7 +1306,7 @@ pub async fn java_javadoc(
             let module = resolve(&options.module);
             let Some(program) = javadoc_program(&options.java) else { return Ok(None) };
             let scope = workspace::scope_for(&project, &module)?;
-            let model = load_launch_model(&scope);
+            let model = load_launch_model(&scope, false);
             let service = ServiceBuild {
                 service: &service,
                 data_dir: &data_dir,
@@ -1496,7 +1516,7 @@ pub async fn java_junit_runner(
     let registries_only = host.configured_registries_only();
     tokio::task::spawn_blocking(move || {
         let scope = workspace::scope_for(&project, &module)?;
-        let model = load_launch_model(&scope);
+        let model = load_launch_model(&scope, false);
         let surefire = model
             .maven
             .as_ref()
