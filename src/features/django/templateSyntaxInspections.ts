@@ -1,9 +1,11 @@
 /**
  * Django template structure inspections: block tags whose opening and closing tags do not
  * match, one-line `{# … #}` comments with a missing `{#` or `#}`, duplicated `{% block %}`
- * names, `{% endblock %}` / `{% endpartialdef %}` names that differ from their block, and
- * comparison operators without whitespace before or after. Comments and the raw content of
- * `{% comment %}` / `{% verbatim %}` are skipped, and unknown custom tags are left alone.
+ * names, `{% endblock %}` / `{% endpartialdef %}` names that differ from their block,
+ * `{% extends %}` tags that are not the first tag of the template, and comparison operators
+ * without whitespace before or after.
+ * Comments and the raw content of `{% comment %}` / `{% verbatim %}` are skipped, and
+ * unknown custom tags are left alone.
  */
 import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin } from "@codemirror/view";
@@ -24,6 +26,8 @@ import {
   DJANGO_DUPLICATED_BLOCK_NAMES_PRODUCER,
   DJANGO_END_BLOCK_NAMES_INSPECTION,
   DJANGO_END_BLOCK_NAMES_PRODUCER,
+  DJANGO_EXTENDS_TAG_POSITION_INSPECTION,
+  DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
   inspectionProfile,
   subscribeInspectionProfile,
 } from "@/platform/inspections";
@@ -78,6 +82,12 @@ export interface EndBlockNameProblem {
   to: number;
 }
 
+export interface ExtendsPositionProblem {
+  /** Offsets of the whole `{% extends … %}` tag. */
+  from: number;
+  to: number;
+}
+
 export interface ComparisonWhitespaceProblem {
   kind: "before" | "after" | "both";
   /** Offsets of the comparison operator. */
@@ -90,6 +100,7 @@ export interface TemplateSyntaxProblems {
   comments: BrokenCommentProblem[];
   duplicatedBlocks: DuplicatedBlockProblem[];
   endBlockNames: EndBlockNameProblem[];
+  extendsPosition: ExtendsPositionProblem[];
   comparisonWhitespace: ComparisonWhitespaceProblem[];
 }
 
@@ -357,6 +368,20 @@ function endBlockNameProblemsFrom(tokens: readonly TemplateToken[]): EndBlockNam
   return problems.sort((a, b) => a.from - b.from);
 }
 
+function extendsPositionProblemsFrom(tokens: readonly TemplateToken[]): ExtendsPositionProblem[] {
+  let firstTagSeen = false;
+  const problems: ExtendsPositionProblem[] = [];
+  for (const token of tokens) {
+    if (token.kind !== "tag" || !token.name) continue;
+    if (!firstTagSeen) {
+      firstTagSeen = true;
+      if (token.name === "extends") continue;
+    }
+    if (token.name === "extends") problems.push({ from: token.from, to: token.to });
+  }
+  return problems;
+}
+
 function commentProblemsFrom(tokens: readonly TemplateToken[]): BrokenCommentProblem[] {
   const problems: BrokenCommentProblem[] = [];
   for (const token of tokens) {
@@ -402,6 +427,7 @@ export function analyzeTemplateSyntax(text: string): TemplateSyntaxProblems {
     comments: commentProblemsFrom(tokens),
     duplicatedBlocks: duplicatedBlockProblemsFrom(tokens),
     endBlockNames: endBlockNameProblemsFrom(tokens),
+    extendsPosition: extendsPositionProblemsFrom(tokens),
     comparisonWhitespace: comparisonWhitespaceProblemsFrom(text, tokens),
   };
 }
@@ -424,6 +450,11 @@ export function duplicatedBlockProblems(text: string): DuplicatedBlockProblem[] 
 /** `{% endblock name %}` and `{% endpartialdef name %}` tags in `text` whose name differs from their opening tag. */
 export function endBlockNameProblems(text: string): EndBlockNameProblem[] {
   return endBlockNameProblemsFrom(scanTemplate(text));
+}
+
+/** `{% extends %}` tags in `text` that are not the first tag of the template. */
+export function extendsPositionProblems(text: string): ExtendsPositionProblem[] {
+  return extendsPositionProblemsFrom(scanTemplate(text));
 }
 
 /** Comparison operators in `{% … %}` tags of `text` without whitespace before and/or after. */
@@ -464,6 +495,7 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
       DJANGO_BROKEN_LINE_COMMENT_PRODUCER,
       DJANGO_DUPLICATED_BLOCK_NAMES_PRODUCER,
       DJANGO_END_BLOCK_NAMES_PRODUCER,
+      DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
       DJANGO_COMPARISON_WHITESPACE_PRODUCER,
     ].map((producer) => holdFileDiagnostics(path, producer));
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -523,6 +555,17 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
       );
       setFileDiagnostics(
         path,
+        DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
+        found.extendsPosition.map((problem) => ({
+          range: offsetsToRange(doc, problem.from, problem.to),
+          severity: "warning",
+          message: tx("Extends tag must be first tag in template"),
+          source: "Django",
+          code: null,
+        })),
+      );
+      setFileDiagnostics(
+        path,
         DJANGO_COMPARISON_WHITESPACE_PRODUCER,
         found.comparisonWhitespace.map((problem) => ({
           range: offsetsToRange(doc, problem.from, problem.to),
@@ -542,16 +585,18 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
       const brokenComment = profile[DJANGO_BROKEN_LINE_COMMENT_INSPECTION]?.enabled !== false;
       const duplicatedBlocks = profile[DJANGO_DUPLICATED_BLOCK_NAMES_INSPECTION]?.enabled !== false;
       const endBlockNames = profile[DJANGO_END_BLOCK_NAMES_INSPECTION]?.enabled !== false;
+      const extendsPosition = profile[DJANGO_EXTENDS_TAG_POSITION_INSPECTION]?.enabled !== false;
       const comparisonWhitespace = profile[DJANGO_COMPARISON_WHITESPACE_INSPECTION]?.enabled !== false;
       let found: TemplateSyntaxProblems = {
         closeTags: [],
         comments: [],
         duplicatedBlocks: [],
         endBlockNames: [],
+        extendsPosition: [],
         comparisonWhitespace: [],
       };
       if (
-        (closeTag || brokenComment || duplicatedBlocks || endBlockNames || comparisonWhitespace) &&
+        (closeTag || brokenComment || duplicatedBlocks || endBlockNames || extendsPosition || comparisonWhitespace) &&
         doc.length <= MAX_LENGTH
       ) {
         const all = analyzeTemplateSyntax(doc.toString());
@@ -560,6 +605,7 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
           comments: brokenComment ? all.comments : [],
           duplicatedBlocks: duplicatedBlocks ? all.duplicatedBlocks : [],
           endBlockNames: endBlockNames ? all.endBlockNames : [],
+          extendsPosition: extendsPosition ? all.extendsPosition : [],
           comparisonWhitespace: comparisonWhitespace ? all.comparisonWhitespace : [],
         };
       }
@@ -575,6 +621,7 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
         comments: [],
         duplicatedBlocks: [],
         endBlockNames: [],
+        extendsPosition: [],
         comparisonWhitespace: [],
       } as TemplateSyntaxProblems,
       update: (u: { docChanged: boolean }) => {
@@ -584,6 +631,7 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
           comments: [],
           duplicatedBlocks: [],
           endBlockNames: [],
+          extendsPosition: [],
           comparisonWhitespace: [],
         };
         schedule(DELAY_MS);
