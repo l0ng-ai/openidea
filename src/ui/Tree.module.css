@@ -125,13 +125,14 @@
   padding-block: 0;
   overflow: visible;
 }
-/* The wrapper rises above the neighbouring panes the popped row reaches over, while the
-   tree itself stops clipping at the pane edge. */
+/* The wrapper rises above the neighbouring panes the popped row reaches over. With popovers the
+   row itself is in the top layer, so the tree keeps its clip (rows under the vertical scrollbar
+   stay covered); without them the tree drops the clip to let the fixed row out. */
 .wrap[data-row-popout] {
   z-index: var(--z-popup);
 }
-.wrap[data-row-popout] .tree,
-.wrap[data-row-flush] .tree[data-row-popout] {
+.wrap[data-row-popout]:not([data-row-top-layer]) .tree,
+.wrap[data-row-flush][data-row-popout]:not([data-row-top-layer]) .tree[data-row-popout] {
   clip-path: none;
 }
 .contentWidth {

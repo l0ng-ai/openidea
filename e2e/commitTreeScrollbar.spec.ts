@@ -102,6 +102,25 @@ test("a clipped change stays under the pointer when the tool window has glass su
   await expect(row).not.toHaveAttribute("data-tree-popout");
 });
 
+test("a popped row keeps the rows under the vertical scrollbar clipped", async ({ workbench: page }) => {
+  await stubChanges(page);
+  await page.keyboard.press("Meta+k");
+  const tree = page.getByRole("region", { name: "Commit", exact: true }).getByRole("tree", { name: "Changes" });
+  const row = tree.getByRole("treeitem", { name: /AccountSettlement/ });
+  await expect(row).toBeVisible();
+  await tree.evaluate((el) => {
+    el.parentElement!.style.height = "120px";
+  });
+  await expect(tree).toHaveAttribute("data-scrollbar-shown", "");
+
+  const before = (await row.boundingBox())!;
+  await page.mouse.move(before.x + 60, before.y + before.height / 2);
+  await expect(row).toHaveAttribute("data-tree-popout", "");
+  await expect.poll(() => row.evaluate((el) => el.matches(":popover-open"))).toBe(true);
+  const clip = await tree.evaluate((el) => getComputedStyle(el).clipPath);
+  expect(clip).not.toBe("none");
+});
+
 test("a vertical scrollbar never makes the rows fit and disappear again", async ({ workbench: page }) => {
   await stubChanges(page);
   await page.keyboard.press("Meta+k");

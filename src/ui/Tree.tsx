@@ -333,16 +333,18 @@ function useContentWidth<T>(
   return width;
 }
 
-// Glass panels establish a containing block for fixed descendants and clip them at the panel edge.
-// The top layer keeps the same interactive row in viewport coordinates without moving it out of the tree.
+// The top layer keeps the popped row clear of the tree's clip, so the clip can stay on for other rows.
+const hasPopoverApi = typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.showPopover === "function";
+
 function showPoppedRow(el: HTMLDivElement | null) {
-  if (!el || !el.ownerDocument.documentElement.hasAttribute("data-glass")) return;
+  if (!el) return;
   if (typeof el.showPopover === "function") {
     el.popover = "manual";
     el.showPopover();
     return () => el.removeAttribute("popover");
   }
-  // Older WebKit cannot escape the clip. Compensate for the panel origin so the row stays under the pointer.
+  // Older WebKit cannot escape the clip or a glass panel's containing block. Compensate for the
+  // panel origin so the row stays under the pointer; the tree drops its clip for such rows.
   const rect = el.getBoundingClientRect();
   const dx = parseFloat(el.style.left) - rect.left;
   const dy = parseFloat(el.style.top) - rect.top;
@@ -1205,6 +1207,7 @@ export function Tree<T>(props: TreeProps<T>) {
       className={clsx(styles.wrap, className)}
       data-row-flush={props.flushRows ? "" : undefined}
       data-row-popout={activePopout ? "" : undefined}
+      data-row-top-layer={activePopout && hasPopoverApi ? "" : undefined}
     >
       <div
         ref={scrollRef}
