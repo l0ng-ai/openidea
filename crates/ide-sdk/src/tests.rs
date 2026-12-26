@@ -407,6 +407,14 @@ fn java_analyzer_gets_the_project_jdk_and_maven_local_repository() {
 }
 
 #[test]
+fn java_analyzer_settings_that_are_no_object_stay_as_they_are() {
+    let mut cfg = server("java-analyzer");
+    cfg.settings = Some(serde_json::json!([]));
+    crate::apply::configure_java_analyzer_exclusions(&mut cfg, vec!["/copies".into()]);
+    assert_eq!(cfg.settings, Some(serde_json::json!([])));
+}
+
+#[test]
 fn java_analyzer_gets_a_project_encoding_other_than_utf8() {
     let tmp = folder_without_maven_options();
     let configured = |s: &Settings| {
