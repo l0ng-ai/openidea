@@ -16178,8 +16178,6 @@
   "Convert list comprehension to for loop": "将列表推导式转换为 for 循环",
   "Unresolved Django template tag": "未解析的 Django 模板标签",
   "Unresolved Django template filter": "未解析的 Django 模板过滤器",
-  "Reports tags used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "报告 Django 模板中使用了项目应用 templatetags 库中定义、但未通过 {% load %} 加载的标签。按 Alt+Enter 可选择“从 <library> 加载”，在 {% extends %} 之后或模板顶部插入加载标签。",
-  "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "报告 Django 模板中使用了项目应用 templatetags 库中定义、但未通过 {% load %} 加载的过滤器。按 Alt+Enter 可选择“从 <library> 加载”，在 {% extends %} 之后或模板顶部插入加载标签。",
   "Unresolved tag '{name}'": "未解析的标签 '{name}'",
   "Unresolved filter '{name}'": "未解析的过滤器 '{name}'",
   "Load from {library}": "从 {library} 加载",
@@ -16347,5 +16345,7 @@
   "Class-specific decorator is used outside the class": "在类之外使用了类专属装饰器",
   "Reports a decorator written exactly as '@classmethod' or '@staticmethod' on a function outside any class, such as a module-level function, a function inside a module-level 'if', 'try' or 'with' block, or a function nested in another function or method. Methods in a class body, including inside class-level 'if' or 'try' blocks and nested classes, and decorators on classes are left alone. Only the exact decorator text is matched: '@classmethod()', '@builtins.classmethod', aliased names, decorators with arguments and decorators with a trailing comment are not reported, and functions with syntax errors in their signature are skipped. Alt+Enter removes the decorator's line when the decorator is on a line of its own. This is a syntax-only check.": "报告在类之外的函数上写作 '@classmethod' 或 '@staticmethod' 的装饰器，例如模块级函数、模块级 'if'、'try' 或 'with' 块中的函数，或嵌套在其他函数或方法中的函数。类体中的方法（包括类级 'if' 或 'try' 块以及嵌套类中的方法）和类上的装饰器不作提示。只匹配完全一致的装饰器文本：'@classmethod()'、'@builtins.classmethod'、别名、带参数的装饰器以及带行尾注释的装饰器均不报告，签名存在语法错误的函数会跳过。装饰器独占一行时，Alt+Enter 会删除装饰器所在行。这是仅基于语法的检查。",
   "Merge 'else-if'": "合并 else-if",
-  "Split 'else-if'": "拆分 else-if"
+  "Split 'else-if'": "拆分 else-if",
+  "Reports tags used in a Django template without a {% load %} of a project app's templatetags library or one of Django's bundled libraries that defines them. Libraries listed in the TEMPLATES settings' builtins option count as loaded. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "报告 Django 模板中使用了未通过 {% load %} 加载、但由项目应用的 templatetags 库或 Django 自带库之一定义的标签。TEMPLATES 设置的 builtins 选项中列出的库视为已加载。按 Alt+Enter 可选择“从 <library> 加载”，在 {% extends %} 之后或模板顶部插入加载标签。",
+  "Reports filters used in a Django template without a {% load %} of a project app's templatetags library or one of Django's bundled libraries that defines them. Libraries listed in the TEMPLATES settings' builtins option count as loaded. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "报告 Django 模板中使用了未通过 {% load %} 加载、但由项目应用的 templatetags 库或 Django 自带库之一定义的过滤器。TEMPLATES 设置的 builtins 选项中列出的库视为已加载。按 Alt+Enter 可选择“从 <library> 加载”，在 {% extends %} 之后或模板顶部插入加载标签。"
 }

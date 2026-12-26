@@ -8,7 +8,7 @@
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
 import type { EditorDocContext } from "@/editor/api";
-import { templateLibraries, type TemplateLibrary } from "./templatetags";
+import { DJANGO_BUNDLED_LIBRARIES, matchesLibrary, templateLibraries, type TemplateLibrary } from "./templatetags";
 import {
   DJANGO_BUILTIN_FILTERS,
   DJANGO_BUILTIN_TAGS,
@@ -23,34 +23,6 @@ import {
 } from "./templateVariables";
 
 const VALID_FOR = /^\w*$/;
-
-const DJANGO_BUNDLED_LIBRARIES = [
-  { name: "cache", tags: ["cache"], filters: [] },
-  {
-    name: "humanize",
-    tags: [],
-    filters: ["apnumber", "intcomma", "intword", "naturalday", "naturaltime", "ordinal"],
-  },
-  {
-    name: "i18n",
-    tags: [
-      "blocktrans",
-      "blocktranslate",
-      "get_available_languages",
-      "get_current_language",
-      "get_current_language_bidi",
-      "get_language_info",
-      "get_language_info_list",
-      "language",
-      "trans",
-      "translate",
-    ],
-    filters: ["language_bidi", "language_name", "language_name_local", "language_name_translated"],
-  },
-  { name: "l10n", tags: ["localize"], filters: ["localize", "unlocalize"] },
-  { name: "static", tags: ["get_media_prefix", "get_static_prefix", "static"], filters: [] },
-  { name: "tz", tags: ["get_current_timezone", "localtime", "timezone"], filters: ["localtime", "timezone", "utc"] },
-];
 
 interface LoadedNames {
   /** Loaded tag name → library name. */
@@ -70,10 +42,6 @@ interface LoadSite extends Site {
 
 function isPunct(token: TemplateToken | undefined, value: string): boolean {
   return token?.kind === "punct" && token.value === value;
-}
-
-function matchesLibrary(token: string, name: string): boolean {
-  return token === name || token.endsWith(`.${name}`);
 }
 
 /** Whether `pos` is inside a quoted string of the element (the closing quote counts as inside). */
