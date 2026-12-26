@@ -296,6 +296,10 @@ The other operand must be a literal — a number, a string (prefixed strings and
 
 With the caret in the assignment, `⌥⏎` / `Alt+Enter` offers **Replace assignment with augmented assignment**. The inspection is off by default, as **Assignment can be replaced with augmented assignment** under **Settings › Editor › Inspections** (PyCharm also disables it by default), and `# noinspection PyAugmentAssignment` suppresses it for a statement.
 
+### Class-specific decorator outside a class
+
+A decorator written exactly as `@classmethod` or `@staticmethod` on a function outside any class is reported as a warning **Decorator @classmethod on a method outside the class** (or `@staticmethod`). A function counts as outside a class when its nearest enclosing class or function is not a class: module-level functions, functions inside a module-level `if`, `try` or `with` block, and functions nested in another function or method. Methods in a class body — including inside class-level `if` or `try` blocks and nested classes — and decorators on classes are left alone. Only the exact decorator text is matched: `@classmethod()`, `@builtins.classmethod`, aliased names, decorators with arguments and decorators with a trailing comment are not reported, and functions with syntax errors in their signature are skipped. With the caret on the reported decorator, `⌥⏎` / `Alt+Enter` offers **Remove decorator**, which deletes the decorator's line without leaving a blank line or removing comments on the following line; the fix is offered only when the decorator occupies a line of its own. The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDecorator` suppresses it.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
