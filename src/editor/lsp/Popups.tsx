@@ -49,7 +49,6 @@ import { DocView, DomContent } from "./DocView";
 import { renderCode } from "./markdown";
 import { describeSummary, type WorkspaceEditFileSummary } from "./workspaceEdit";
 import { searchInComments, setSearchInComments } from "./renameOptions";
-import { useUsagesStatus } from "./navigation";
 import { useFileColors } from "@/workbench/fileColors";
 import styles from "./Popups.module.css";
 import fieldsetStyles from "@/ui/DialogFieldset.module.css";
@@ -1223,16 +1222,6 @@ function ImportsOnPasteDialog({ popup }: { popup: Extract<LspPopup, { kind: "imp
 }
 
 /** Status bar text while ⌘⇧F7 usages are highlighted ("3 usages of 'x' found…"). */
-export function UsagesStatus() {
-  const text = useUsagesStatus((s) => s.text);
-  if (!text) return null;
-  return (
-    <span className={styles.statusMessage} role="status" title={text}>
-      {text}
-    </span>
-  );
-}
-
 /** Overlay host: renders the current LSP popup, if any. */
 export function LspPopups() {
   const popup = useLspPopup((s) => s.popup);

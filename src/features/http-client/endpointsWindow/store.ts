@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { onEndpointsChanged, searchEndpoints } from "@/workbench/contributions";
-import { indexKey } from "../jaxrs/routeIndex";
+import { indexKey } from "../indexKey";
 import { endpointRow, type EndpointRow } from "./model";
 
 interface EndpointsState {

@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Commit } from "@/bindings";
-import { showSyncCommits, SyncCommitsPopupHost, useSyncCommits } from "../SyncCommitsPopup";
+import { SyncCommitsPopupHost } from "../SyncCommitsPopup";
+import { showSyncCommits, useSyncCommits } from "../syncCommitsState";
 import { useVcs } from "../store";
 
 const vcsLog = vi.hoisted(() => vi.fn());

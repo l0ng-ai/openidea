@@ -54,7 +54,6 @@ import { focusedTaskListSelection, lastFocusedTaskListSelection, onTaskListSelec
 import { clearContext, setContext } from "@/platform/context";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { collectBatchTasks, comparisonBatchIdFromKey } from "./compareModel";
-import { exportTaskAsMarkdown } from "./exportMarkdown";
 import {
   defaultAutomationsBackend,
   openAutomationDialog,
@@ -493,7 +492,7 @@ export const taskActions: Action[] = [
     enabled: ({ ctx, arg }) => resolveExportTask(arg, ctx) !== null,
     run: async ({ ctx, arg }) => {
       const task = resolveExportTask(arg, ctx);
-      if (task) await exportTaskAsMarkdown(task);
+      if (task) await (await import("./exportMarkdown")).exportTaskAsMarkdown(task);
     },
   },
   {

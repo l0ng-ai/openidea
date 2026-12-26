@@ -11,7 +11,7 @@ vi.mock("@/editor/refactor/introduce", async (original) => ({
   ...(await original<typeof import("@/editor/refactor/introduce")>()),
   hoistRefusal: vi.fn(async () => null),
 }));
-vi.mock("../emmet/AbbreviationDialog", () => ({ promptAbbreviation: vi.fn() }));
+vi.mock("../emmet/abbreviationPrompt", () => ({ promptAbbreviation: vi.fn() }));
 import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
@@ -37,11 +37,11 @@ import {
   saveAsLiveTemplate,
   surroundWith,
   templateCompletionSource,
-  templateDoc,
   templateEditorExtension,
   templatesAt,
 } from "../editor";
-import { promptAbbreviation } from "../emmet/AbbreviationDialog";
+import { templateDoc } from "../target";
+import { promptAbbreviation } from "../emmet/abbreviationPrompt";
 import { loadEmmet } from "../emmet/model";
 import { updateEmmetSettings } from "../emmet/store";
 import { userNameFromPath } from "../userName";

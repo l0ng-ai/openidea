@@ -30,13 +30,6 @@ import { outputKey, usePluginOutput } from "./outputStore";
 import { ptyBridge } from "./ptyBridge";
 import { wheelZoomStep } from "@/platform/wheelZoom";
 
-export const PLUGIN_LOG_EDITOR_KIND = "pluginLog";
-
-export function pluginLogEditorTitle(input: EditorInput): string {
-  const data = input.data as Partial<PluginLogEditorData> | undefined;
-  return data?.title || input.key;
-}
-
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g; // eslint-disable-line no-control-regex
 
 function isActionStroke(stroke: string | null, actionId: string): boolean {

@@ -5,7 +5,6 @@
  */
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { create } from "zustand";
 import type { ExtractInterfaceInfo, InterfaceMember, Pos, ServerRefactored } from "@/bindings";
 import { whenSynced } from "@/editor/api";
 import { docOf, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
@@ -17,7 +16,9 @@ import { tx } from "@/platform/i18n";
 import { commands, isCancelled, nextRequestId, unavailableText } from "@/platform/ipc";
 import { editorService } from "@/workbench/contributions";
 import { cannotPerform } from "./catalog";
-import { JAVA_NAME, applyEdit, cancellable, confirmProblems } from "./signature";
+import { applyEdit, cancellable, confirmProblems } from "./signature";
+import { JAVA_NAME } from "./identifiers";
+import { useExtractInterfaceDialog } from "./dialogStores";
 
 /** Languages whose server extracts interfaces through the dialog. */
 export const EXTRACT_INTERFACE_LANGUAGES = new Set(["java"]);
@@ -71,7 +72,6 @@ export interface InterfaceRequest {
   packages: PackageChoice[];
 }
 
-export const useExtractInterfaceDialog = create<{ request: InterfaceRequest | null }>(() => ({ request: null }));
 let seq = 0;
 let running: AbortController | null = null;
 

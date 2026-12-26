@@ -81,7 +81,8 @@ export interface Action {
    * by themselves, not ones that wait on the user (a dialog).
    */
   indicatesRunning?: boolean;
-  run: (c: ActionContext) => void | Promise<void>;
+  /** What a promise resolves to is ignored; actions that finish later return it so callers can wait. */
+  run: (c: ActionContext) => void | Promise<unknown>;
 }
 
 interface ActionStore {
@@ -343,7 +344,7 @@ async function runAction(id: string, arg: unknown, propagateError: boolean): Pro
       }
   if (action.indicatesRunning) trackRun(id, 1);
   try {
-    let pending: void | Promise<void>;
+    let pending: void | Promise<unknown>;
     nesting++;
     try {
       pending = action.run({ ctx, arg });

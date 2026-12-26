@@ -5,49 +5,14 @@
  * installs with them from one dialog.
  */
 import { useRef, useState } from "react";
-import { create } from "zustand";
 import type { CapabilityInfo, Consent, InstallPreview, InstallProblem, PluginRequirement } from "@/bindings";
 import { tx, txPart, useI18n, useTx, VerbatimTextContext } from "@/platform/i18n";
 import { Badge, Checkbox, Dialog, T } from "@/ui";
 import { localizePluginText } from "./pluginMarkdown";
-import {
-  errorText,
-  setConsentPrompt,
-  setInstallSetPrompt,
-  type ConsentRequest,
-  type InstallSetAnswer,
-  type InstallSetPrompt,
-  type InstallSetRequest,
-} from "./store";
+import { errorText, type InstallSetAnswer } from "./store";
 import styles from "./PluginsPage.module.css";
-
-interface PendingConsent {
-  kind: "consent";
-  id: number;
-  req: ConsentRequest;
-  resolve: (c: Consent | null) => void;
-}
-
-interface PendingSet {
-  kind: "set";
-  id: number;
-  req: InstallSetRequest;
-  resolve: (answer: InstallSetAnswer | null) => void;
-}
-
-interface PendingProblem {
-  kind: "problem";
-  id: number;
-  name: string;
-  problem: InstallProblem;
-  resolve: () => void;
-}
-
-type Pending = PendingConsent | PendingSet | PendingProblem;
-
-let nextPendingId = 1;
-
-const usePending = create<{ queue: Pending[] }>(() => ({ queue: [] }));
+import { usePending } from "./consentQueue";
+import type { PendingConsent, PendingProblem, PendingSet } from "./consentQueue";
 
 const RISK_LABEL: Record<CapabilityInfo["risk"], { label: string; tone: "neutral" | "warning" | "danger" }> = {
   low: { label: "Low", tone: "neutral" },
@@ -166,18 +131,6 @@ export function capabilityDescription(cap: CapabilityInfo): string {
   }
   return tx(cap.description);
 }
-
-const enqueue = (pending: Pending) => usePending.setState((s) => ({ queue: [...s.queue, pending] }));
-
-function ask(req: ConsentRequest): Promise<Consent | null> {
-  return new Promise((resolve) => enqueue({ kind: "consent", id: nextPendingId++, req, resolve }));
-}
-
-const installSetPrompt: InstallSetPrompt = {
-  ask: (req) => new Promise((resolve) => enqueue({ kind: "set", id: nextPendingId++, req, resolve })),
-  explain: (name, problem) =>
-    new Promise((resolve) => enqueue({ kind: "problem", id: nextPendingId++, name, problem, resolve })),
-};
 
 type Accepted = ReadonlySet<string>;
 
@@ -547,16 +500,4 @@ export function ConsentDialogHost() {
   if (first.kind === "set") return <InstallSetDialog key={first.id} pending={first} onDone={onDone} />;
   if (first.kind === "problem") return <ProblemDialog key={first.id} pending={first} onDone={onDone} />;
   return <ConsentDialog key={first.id} pending={first} onDone={onDone} />;
-}
-
-/** Routes the store's consent requests to the dialog. */
-export function provideConsentDialog(): () => void {
-  setConsentPrompt(ask);
-  setInstallSetPrompt(installSetPrompt);
-  return () => {
-    setConsentPrompt(null);
-    setInstallSetPrompt(null);
-    for (const p of usePending.getState().queue) p.resolve(null);
-    usePending.setState({ queue: [] });
-  };
 }

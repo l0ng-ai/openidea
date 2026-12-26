@@ -19,6 +19,7 @@ import {
   type NodeFile,
   type NodeRoute,
 } from "./routes";
+import { readRouteSources } from "../routeSources";
 
 export const NODE_ENDPOINTS = "http.node";
 
@@ -271,7 +272,7 @@ function sourcePath(root: string, path: string): string | null {
 
 async function scan(root: string): Promise<Map<string, NodeFile>> {
   const files = new Map<string, NodeFile>();
-  for (const source of await call(commands.nodeRouteSources())) {
+  for (const source of await readRouteSources("nodeRouteSources")) {
     const path = ipcPath(source.path);
     const rel = sourcePath(root, path);
     if (rel !== null) files.set(path, parseNode({ path, rel, text: source.text }));

@@ -8,6 +8,7 @@ import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { deletedDrafts, fileChanges, type FileChange } from "../fileChanges";
 import { MAX_HOPS, missingModules, parsePython, routesOf, type PythonFile, type PythonRoute } from "./routes";
+import { readRouteSources } from "../routeSources";
 
 export const PYTHON_ENDPOINTS = "http.python";
 
@@ -192,7 +193,7 @@ function sourceAt(root: string, path: string, text: string) {
 
 async function scan(root: string): Promise<Map<string, PythonFile>> {
   const files = new Map<string, PythonFile>();
-  for (const source of await call(commands.pythonRouteSources())) {
+  for (const source of await readRouteSources("pythonRouteSources")) {
     const path = ipcPath(source.path);
     const found = sourceAt(root, path, source.text);
     if (found) files.set(path, parsePython(found));

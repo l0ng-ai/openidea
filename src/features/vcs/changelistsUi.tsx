@@ -18,7 +18,8 @@ import {
   validateListName,
 } from "./changelists";
 import { changedPathsUnder, groupOf } from "./changes";
-import { addToVcs, addToVcsTargets } from "./changeOps";
+import { addToVcs } from "./changeOps";
+import { addToVcsTargets } from "./changeTargets";
 import { useCommit } from "./commitStore";
 import { isModalCommit, openCommit } from "./commitUi";
 import { confirmDialog, openDialog } from "./dialogs";

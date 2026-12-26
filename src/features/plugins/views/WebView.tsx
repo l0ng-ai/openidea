@@ -34,7 +34,7 @@ import { ToolWindowCornerActions, useOwnToolWindowHeader } from "@/workbench/too
 import { pluginsBackend, type FileFilter } from "../backend";
 import { errorText, usePlugins } from "../store";
 import { FRAME_TAG, HEADERLESS_CORNER_INSET, frameTheme, frameThemeMessage, useFrameThemeUpdates } from "./frame";
-import { syncContentTabSession } from "./contentEditor";
+import { syncContentTabSession } from "./contentSession";
 import {
   PLUGIN_CONTENT_EDITOR_KIND,
   contentTabData,
@@ -43,7 +43,7 @@ import {
   openPluginDiffRequest,
   registerContentTabSender,
 } from "./contentTab";
-import { PLUGIN_LOG_EDITOR_KIND } from "./logEditor";
+import { PLUGIN_LOG_EDITOR_KIND } from "./logEditorKind";
 import { logTabData } from "./logTab";
 import { webPtyBackend } from "./ptyBackend";
 import { onViewMessage } from "./viewStore";
