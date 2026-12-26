@@ -292,6 +292,7 @@ db_set_console_manual_commit                 trusted            project_host bin
 db_set_manual_commit                         trusted            project_host bindings async
 db_set_password                              trusted            project_host bindings async
 db_set_ssh_secret                            trusted            project_host bindings async
+db_skipped_sources                           trusted            project_host bindings sync
 db_source_folders                            trusted            project_host bindings sync
 db_sources                                   trusted            project_host bindings sync
 db_statements                                trusted            project_host bindings async
@@ -461,6 +462,7 @@ fs_create_file_bytes                         always             project_host bin
 fs_delete                                    always             project_host bindings async
 fs_delete_many                               always             project_host bindings async
 fs_delete_with_undo                          always             project_host bindings async
+fs_diff_texts                                always             project_host bindings async
 fs_entry_kind                                always             project_host bindings async
 fs_find_package_dir                          always             project_host bindings async
 fs_has_trash                                 always             project_host bindings sync
@@ -478,10 +480,12 @@ fs_read_texts                                always             project_host bin
 fs_real_project_path                         always             project_host bindings async
 fs_refresh                                   always             project_host bindings async
 fs_rename                                    always             project_host bindings async
+fs_replace_file_bytes                        always             project_host bindings async
 fs_resolve_reference                         always             project_host bindings async
 fs_same_file                                 always             project_host bindings async
 fs_scratches_dir                             always             project_host bindings async
 fs_set_writable                              always             project_host bindings async
+fs_stamps                                    always             project_host bindings async
 fs_synchronize_directories                   always             project_host bindings async
 fs_undo_delete                               always             project_host bindings async
 gh_account_repos                             outside_restricted project_host bindings async
@@ -767,6 +771,7 @@ plugin_formatters                            trusted            project_host bin
 plugin_grant                                 outside_restricted desktop      bindings async
 plugin_gutter_actions                        trusted_file       project_host bindings async
 plugin_install_dir                           outside_restricted desktop      bindings async
+plugin_install_set                           outside_restricted desktop      bindings async
 plugin_installed_intellij_themes             always             desktop      bindings async
 plugin_language_visuals                      trusted_file       project_host bindings async
 plugin_line_marker_languages                 trusted            project_host bindings async
@@ -775,6 +780,7 @@ plugin_list                                  always             desktop      bin
 plugin_log_tab_spawn                         trusted            desktop      bindings async
 plugin_market                                always             desktop      bindings async
 plugin_market_download                       always             desktop      bindings async
+plugin_market_install_set                    always             desktop      bindings async
 plugin_market_screenshots                    always             desktop      bindings async
 plugin_market_url                            always             desktop      bindings sync
 plugin_navigation_files                      trusted            project_host bindings async
@@ -897,6 +903,7 @@ remote_import_local                          trusted            desktop      bin
 remote_invoke                                always             desktop      bindings async
 remote_list                                  always             project_host bindings async
 remote_mkdir                                 trusted            project_host bindings async
+remote_new_project_invoke                    always             desktop      bindings async
 remote_of                                    always             project_host bindings sync
 remote_open                                  always             project_host bindings async
 remote_read_bytes                            trusted            project_host bindings async
@@ -1088,6 +1095,7 @@ term_write                                   always             project_host bin
 text_highlights                              always             project_host bindings async
 toolchain_check                              always             project_host bindings async
 toolchains_detect                            always             project_host bindings async
+tools_catalog                                outside_project    project_host bindings sync
 tools_download_update                        outside_restricted project_host bindings async
 tools_install                                outside_project    project_host bindings async
 tools_install_downloaded_updates             outside_restricted project_host bindings async

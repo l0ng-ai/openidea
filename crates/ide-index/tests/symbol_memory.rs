@@ -1,42 +1,10 @@
 //! What the symbol table holds for each symbol. Allocations of the whole process are counted, so
 //! this is one test.
 
+mod common;
+
+use common::live;
 use ide_index::bench_support::{SyntheticIndex, hydrate_snapshot};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-
-struct Counting;
-
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        LIVE.fetch_add(layout.size(), Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        LIVE.fetch_add(layout.size(), Relaxed);
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size(), Relaxed);
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if new_size >= layout.size() {
-            LIVE.fetch_add(new_size - layout.size(), Relaxed);
-        } else {
-            LIVE.fetch_sub(layout.size() - new_size, Relaxed);
-        }
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static ALLOC: Counting = Counting;
 
 const FILES: usize = 5_000;
 const CLASSES: usize = 2;
@@ -49,24 +17,17 @@ const TEXT_PER_SYMBOL: f64 = 18.0;
 /// A base and a flavor slot on every symbol add 9.
 const LIVE_PER_SYMBOL: f64 = 62.0;
 
-/// The bytes `build` leaves allocated, and the index.
-fn live(build: impl FnOnce() -> SyntheticIndex) -> (usize, SyntheticIndex) {
-    let before = LIVE.load(Relaxed);
-    let index = build();
-    (LIVE.load(Relaxed) - before, index)
-}
-
 #[test]
 fn symbols_cost_what_their_columns_and_text_hold() {
     let cache = tempfile::tempdir().unwrap();
     let empty_cache = tempfile::tempdir().unwrap();
-    let (empty, empty_index) = live(|| SyntheticIndex::with_classes(FILES, 0, 0));
-    let (full, index) = live(|| SyntheticIndex::with_classes(FILES, CLASSES, METHODS));
+    let (empty, _, empty_index) = live(|| SyntheticIndex::with_classes(FILES, 0, 0));
+    let (full, _, index) = live(|| SyntheticIndex::with_classes(FILES, CLASSES, METHODS));
     assert_eq!(index.symbol_count() as usize, SYMBOLS);
     empty_index.save_snapshot(empty_cache.path());
     index.save_snapshot(cache.path());
-    let (empty_warm, _a) = live(|| hydrate_snapshot(empty_cache.path()));
-    let (full_warm, warm) = live(|| hydrate_snapshot(cache.path()));
+    let (empty_warm, _, _a) = live(|| hydrate_snapshot(empty_cache.path()));
+    let (full_warm, _, warm) = live(|| hydrate_snapshot(cache.path()));
     assert_eq!(warm.symbol_count() as usize, SYMBOLS);
 
     for (label, index, bytes) in [("cold", &index, full - empty), ("warm", &warm, full_warm - empty_warm)] {

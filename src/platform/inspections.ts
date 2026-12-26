@@ -311,9 +311,54 @@ export const MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION = "builtin:markdown-d
 export const DJANGO_MISSING_TEMPLATE_PRODUCER = "django-missing-template";
 export const DJANGO_MISSING_TEMPLATE_INSPECTION = "builtin:django-missing-template";
 
+/** Jinja2 template names in `{% extends %}`, `{% include %}`, `{% import %}` and `{% from %}` that resolve to no template (`features/jinja/templateInspections.ts`). */
+export const JINJA_MISSING_TEMPLATE_PRODUCER = "jinja-missing-template";
+export const JINJA_MISSING_TEMPLATE_INSPECTION = "builtin:jinja-missing-template";
+
 /** Django template URL names in `{% url %}` that no project URLconf defines (`features/django/urlInspections.ts`). */
 export const DJANGO_UNRESOLVED_URL_PRODUCER = "django-unresolved-url";
 export const DJANGO_UNRESOLVED_URL_INSPECTION = "builtin:django-unresolved-url";
+/** Django template tags used without `{% load %}` that a project templatetags library defines (`features/django/templateLoadInspections.ts`). */
+export const DJANGO_UNLOADED_TAG_PRODUCER = "django-unloaded-tag";
+export const DJANGO_UNLOADED_TAG_INSPECTION = "builtin:django-unloaded-tag";
+export const DJANGO_UNLOADED_FILTER_PRODUCER = "django-unloaded-filter";
+export const DJANGO_UNLOADED_FILTER_INSPECTION = "builtin:django-unloaded-filter";
+
+/** Django template partial names in `{% partial %}` that the template does not define (`features/django/templatePartials.ts`). */
+export const DJANGO_UNRESOLVED_PARTIAL_PRODUCER = "django-unresolved-partial";
+export const DJANGO_UNRESOLVED_PARTIAL_INSPECTION = "builtin:django-unresolved-partial";
+
+/**
+ * Django template arguments in `{% url %}` tags that do not match the URL pattern
+ * (`features/django/urlArgumentInspections.ts`).
+ */
+export const DJANGO_URL_ARGUMENTS_PRODUCER = "django-url-arguments";
+export const DJANGO_URL_ARGUMENTS_INSPECTION = "builtin:django-url-arguments";
+/** Django template block tags that are unclosed, stray or out of place (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_CLOSE_TAG_PRODUCER = "django-close-tag";
+export const DJANGO_CLOSE_TAG_INSPECTION = "builtin:django-close-tag";
+
+/** Django template one-line comments with an unpaired `{#` or `#}` (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_BROKEN_LINE_COMMENT_PRODUCER = "django-broken-line-comment";
+export const DJANGO_BROKEN_LINE_COMMENT_INSPECTION = "builtin:django-broken-line-comment";
+
+/** Django template `{% block %}` tags whose name an earlier block already used (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_DUPLICATED_BLOCK_NAMES_PRODUCER = "django-duplicated-block-names";
+export const DJANGO_DUPLICATED_BLOCK_NAMES_INSPECTION = "builtin:django-duplicated-block-names";
+
+/** Django template `{% endblock %}` / `{% endpartialdef %}` names that differ from their opening tag (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_END_BLOCK_NAMES_PRODUCER = "django-end-block-names";
+export const DJANGO_END_BLOCK_NAMES_INSPECTION = "builtin:django-end-block-names";
+/** Django template `{% extends %}` tags that are not the first tag in the template (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_EXTENDS_TAG_POSITION_PRODUCER = "django-extends-tag-position";
+export const DJANGO_EXTENDS_TAG_POSITION_INSPECTION = "builtin:django-extends-tag-position";
+
+/** Django template comparison operators without whitespace before or after (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_COMPARISON_WHITESPACE_PRODUCER = "django-comparison-whitespace";
+export const DJANGO_COMPARISON_WHITESPACE_INSPECTION = "builtin:django-comparison-whitespace";
+/** Django template `{% static %}` paths that match no file in the project's static roots (`features/django/staticReferenceInspections.ts`). */
+export const DJANGO_UNRESOLVED_STATIC_REFERENCE_PRODUCER = "django-unresolved-static-reference";
+export const DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION = "builtin:django-unresolved-static-reference";
 
 /** Python inheritance checks the IDE computes from its own inheritance graph (no server offers one). */
 export const PYTHON_CIRCULAR_BASES_PRODUCER = "python-circular-bases";
@@ -326,6 +371,49 @@ export const PYTHON_REDUNDANT_OVERRIDE_PRODUCER = "python-redundant-override";
 export const PYTHON_REDUNDANT_OVERRIDE_INSPECTION = "builtin:python-redundant-override";
 export const PYTHON_METHOD_MAY_BE_STATIC_PRODUCER = "python-method-may-be-static";
 export const PYTHON_METHOD_MAY_BE_STATIC_INSPECTION = "builtin:python-method-may-be-static";
+export const PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER = "python-simplify-boolean-check";
+export const PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION = "builtin:python-simplify-boolean-check";
+
+/** WebStorm's ES6 shorthand object property inspection (`editor/lsp/semantic/javascript/shorthandProperty.ts`). */
+export const JS_SHORTHAND_PROPERTY_PRODUCER = "js-shorthand-object-property";
+export const JS_SHORTHAND_PROPERTY_INSPECTION = "builtin:js-shorthand-object-property";
+/** WebStorm's operator assignment inspection (`editor/lsp/semantic/javascript/operatorAssignment.ts`). */
+export const JS_OPERATOR_ASSIGNMENT_PRODUCER = "js-operator-assignment";
+export const JS_OPERATOR_ASSIGNMENT_INSPECTION = "builtin:js-operator-assignment";
+/** WebStorm's arrow function braces inspection (`editor/lsp/semantic/javascript/arrowFunctionBraces.ts`). */
+export const JS_ARROW_FUNCTION_BRACES_PRODUCER = "js-arrow-function-braces";
+export const JS_ARROW_FUNCTION_BRACES_INSPECTION = "builtin:js-arrow-function-braces";
+/** WebStorm's string concatenation inspection (`editor/lsp/semantic/javascript/stringConcatenation.ts`). */
+export const JS_STRING_CONCATENATION_PRODUCER = "js-string-concatenation-template";
+export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenation-template";
+export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
+export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
+export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
+export const PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION = "builtin:python-single-quoted-docstring";
+export const PYTHON_SHADOWING_NAMES_PRODUCER = "python-shadowing-names";
+export const PYTHON_SHADOWING_NAMES_INSPECTION = "builtin:python-shadowing-names";
+export const PYTHON_UNNECESSARY_BACKSLASH_PRODUCER = "python-unnecessary-backslash";
+export const PYTHON_UNNECESSARY_BACKSLASH_INSPECTION = "builtin:python-unnecessary-backslash";
+export const PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_PRODUCER = "python-method-first-arg-assignment";
+export const PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_INSPECTION = "builtin:python-method-first-arg-assignment";
+export const PYTHON_CHAINED_COMPARISONS_PRODUCER = "python-chained-comparisons";
+export const PYTHON_CHAINED_COMPARISONS_INSPECTION = "builtin:python-chained-comparisons";
+export const PYTHON_REDUNDANT_PARENTHESES_PRODUCER = "python-redundant-parentheses";
+export const PYTHON_REDUNDANT_PARENTHESES_INSPECTION = "builtin:python-redundant-parentheses";
+export const PYTHON_COMPARISON_WITH_NONE_PRODUCER = "python-comparison-with-none";
+export const PYTHON_COMPARISON_WITH_NONE_INSPECTION = "builtin:python-comparison-with-none";
+export const PYTHON_LIST_CREATION_PRODUCER = "python-list-creation";
+export const PYTHON_LIST_CREATION_INSPECTION = "builtin:python-list-creation";
+export const PYTHON_INCORRECT_DOCSTRING_PRODUCER = "python-incorrect-docstring";
+export const PYTHON_INCORRECT_DOCSTRING_INSPECTION = "builtin:python-incorrect-docstring";
+export const PYTHON_NESTED_DECORATORS_PRODUCER = "python-nested-decorators";
+export const PYTHON_NESTED_DECORATORS_INSPECTION = "builtin:python-nested-decorators";
+export const PYTHON_DICT_CREATION_PRODUCER = "python-dict-creation";
+export const PYTHON_DICT_CREATION_INSPECTION = "builtin:python-dict-creation";
+export const PYTHON_SHADOWING_BUILTINS_PRODUCER = "python-shadowing-builtins";
+export const PYTHON_SHADOWING_BUILTINS_INSPECTION = "builtin:python-shadowing-builtins";
+export const PYTHON_AUGMENT_ASSIGNMENT_PRODUCER = "python-augment-assignment";
+export const PYTHON_AUGMENT_ASSIGNMENT_INSPECTION = "builtin:python-augment-assignment";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -422,6 +510,33 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description:
       "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNRESOLVED_PARTIAL_INSPECTION,
+    producer: DJANGO_UNRESOLVED_PARTIAL_PRODUCER,
+    name: "Unresolved Django partial name",
+    group: "Django",
+    description:
+      "Reports names in {% partial %} tags that no {% partialdef %} tag of the same template defines. Alt+Enter offers to create the partial definition after the {% partial %} tag.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNLOADED_TAG_INSPECTION,
+    producer: DJANGO_UNLOADED_TAG_PRODUCER,
+    name: "Unresolved Django template tag",
+    group: "Django",
+    description:
+      "Reports tags used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNLOADED_FILTER_INSPECTION,
+    producer: DJANGO_UNLOADED_FILTER_PRODUCER,
+    name: "Unresolved Django template filter",
+    group: "Django",
+    description:
+      "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
     defaultLevel: "warning",
   },
   {
@@ -638,6 +753,298 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       { key: SPELLING_OPTIONS.literals, label: "Process literals", default: true },
       { key: SPELLING_OPTIONS.comments, label: "Process comments", default: true },
     ],
+  },
+  {
+    id: JS_SHORTHAND_PROPERTY_INSPECTION,
+    suppressId: "ES6ShorthandObjectProperty",
+    producer: JS_SHORTHAND_PROPERTY_PRODUCER,
+    name: "Property can be replaced with shorthand",
+    group: "JavaScript and TypeScript",
+    description:
+      "Reports object literal and destructuring properties whose key and value are the same name, such as {foo: foo}, and offers to replace them with the shorthand form {foo}. A destructuring default such as {foo: foo = 1} becomes {foo = 1}. The reverse action expands a shorthand property: {foo} becomes {foo: foo} and {foo = 1} becomes {foo: foo = 1}. Computed and string keys, methods, getters and setters, rest properties and properties with comments inside are left alone, as is a property named __proto__ in an object literal, where the longhand form sets the prototype.",
+    // As in WebStorm, not highlighted by default; the action is offered at the caret either way.
+    defaultLevel: "none",
+  },
+  {
+    id: PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION,
+    suppressId: "PySimplifyBooleanCheck",
+    producer: PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER,
+    name: "Redundant boolean variable check",
+    group: "Python",
+    description:
+      "Reports comparisons with True, False, [] and, unless 'Ignore comparison to zero' is on, 0 in 'if', 'elif' and 'while' conditions that can be replaced by the value itself or its negation. Syntax only: comparisons with 'is' and 'is not' are not reported. Alt+Enter replaces the comparison with the simplified expression.",
+    defaultLevel: "weakWarning",
+    options: [{ key: "ignoreComparisonToZero", label: "Ignore comparison to zero", default: true }],
+  },
+  {
+    id: PYTHON_LOOP_TARGET_INSPECTION,
+    suppressId: "PyAssignmentToLoopOrWithParameter",
+    producer: PYTHON_LOOP_TARGET_PRODUCER,
+    name: "Assignments to 'for' loop or 'with' statement parameter",
+    group: "Python",
+    description:
+      "Reports a target of a `for` loop or a `with` statement that repeats a name already bound by an enclosing `for` or `with` target in the same function. The name `_` is ignored, and attribute and subscript targets are not checked. Inner statements in a parent `for` loop's `else` branch are allowed, and nested functions, classes and lambdas are separate scopes. This is a syntax-only check with no quick fix.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION,
+    suppressId: "PySingleQuotedDocstring",
+    producer: PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER,
+    name: "Single quoted docstring",
+    group: "Python",
+    description:
+      "Reports module, class and function docstrings whose delimiters are not triple double quotes, including single-quoted, double-quoted and triple-single-quoted strings. Alt+Enter converts the docstring to the triple double-quoted string form, keeping its prefix and escaping quotes when needed. Empty docstrings are not reported.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_SHADOWING_NAMES_INSPECTION,
+    suppressId: "PyShadowingNames",
+    producer: PYTHON_SHADOWING_NAMES_PRODUCER,
+    name: "Shadowing names from outer scopes",
+    group: "Python",
+    description:
+      "Reports a name, parameter or nested definition that shadows a binding from an enclosing scope. 'self', '_' and underscore-prefixed parameters, class-level definitions, names declared 'global' or 'nonlocal' and comprehension variables are left alone. Alt+Enter renames the element.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: JINJA_MISSING_TEMPLATE_INSPECTION,
+    producer: JINJA_MISSING_TEMPLATE_PRODUCER,
+    name: "Unresolved Jinja2 template reference",
+    group: "Django",
+    description:
+      "Reports Jinja2 template names in {% extends %}, {% include %}, {% import %} and {% from %} tags that do not name a template in the project's templates folders. Dynamic names and includes with 'ignore missing' are left alone. Alt+Enter offers to create the template in the project's templates folder.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_UNNECESSARY_BACKSLASH_INSPECTION,
+    suppressId: "PyUnnecessaryBackslash",
+    producer: PYTHON_UNNECESSARY_BACKSLASH_PRODUCER,
+    name: "Redundant backslash",
+    group: "Python",
+    description:
+      "Reports a backslash line continuation inside parentheses, brackets, braces, parameter lists or argument lists where the brackets already join the lines. Backslashes outside brackets and inside strings or comments are not reported. Alt+Enter removes the unnecessary backslash.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_INSPECTION,
+    suppressId: "PyMethodFirstArgAssignment",
+    producer: PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_PRODUCER,
+    name: "Reassigning the first argument of a method",
+    group: "Python",
+    description:
+      "Reports a method's first parameter, such as self or cls, being reassigned in the method body, including inside nested functions and as a nested function or class name. Static methods, class bodies, module-level code and first parameters declared as *args or **kwargs are not checked. This is a syntax-only check with no quick fix.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_CHAINED_COMPARISONS_INSPECTION,
+    suppressId: "PyChainedComparisons",
+    producer: PYTHON_CHAINED_COMPARISONS_PRODUCER,
+    name: "Too complex chained comparisons",
+    group: "Python",
+    description:
+      "Reports an 'and' chain of comparisons that share an operand and can be written as one comparison chain, such as 'a < b and b < c' for 'a < b < c'. Existing chains are flattened, and operators are inverted when the shared operand is on the left. Comparisons with 'in', 'is', 'not in' and 'is not', parenthesized comparisons, and chains containing comments or line breaks are left alone. Chained comparisons with a constant as the shared operand are reported unless 'Ignore statements with a constant in the middle' is on. Alt+Enter simplifies the chain.",
+    defaultLevel: "weakWarning",
+    options: [
+      {
+        key: "ignoreConstantInTheMiddle",
+        label: "Ignore statements with a constant in the middle",
+        default: false,
+      },
+    ],
+  },
+  {
+    id: PYTHON_REDUNDANT_PARENTHESES_INSPECTION,
+    suppressId: "PyRedundantParentheses",
+    producer: PYTHON_REDUNDANT_PARENTHESES_PRODUCER,
+    name: "Redundant parentheses",
+    group: "Python",
+    description:
+      "Reports parentheses that do not change how an expression is read: around a name or literal, the condition of an 'if', 'elif' or 'while' statement, the value of a 'return' or 'yield', an 'and' or 'or' group whose operands are both parenthesized, nested parentheses and an empty base class list such as 'class A():'. Parentheses that span lines, contain comments or surround tuples outside 'return' and 'yield' are left alone. Alt+Enter removes the redundant parentheses. The options skip a literal or name that is an operand of '%', tuples in 'return' and 'yield', and empty base class lists.",
+    defaultLevel: "weakWarning",
+    options: [
+      { key: "myIgnorePercOperator", label: "Ignore argument of % operator", default: false },
+      { key: "myIgnoreTupleInReturn", label: "Ignore tuples", default: false },
+      { key: "myIgnoreEmptyBaseClasses", label: "Ignore empty lists of base classes", default: false },
+    ],
+  },
+  {
+    id: DJANGO_URL_ARGUMENTS_INSPECTION,
+    suppressId: "DjangoUrlArguments",
+    producer: DJANGO_URL_ARGUMENTS_PRODUCER,
+    name: "Incorrect arguments in the {% url %} tag",
+    group: "Django",
+    description:
+      "Reports arguments in {% url %} tags that do not match the URL pattern: missing required arguments, unknown or extra arguments, and literal values that do not match the route's converter or regular expression. Names whose URL configuration is dynamic, external or could not be read, names defined by several patterns with different arguments, and optional regex groups are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: JS_OPERATOR_ASSIGNMENT_INSPECTION,
+    suppressId: "AssignmentReplaceableWithOperatorAssignmentJS",
+    producer: JS_OPERATOR_ASSIGNMENT_PRODUCER,
+    name: "Assignment can be replaced with operator assignment",
+    group: "JavaScript and TypeScript",
+    description:
+      "Reports an assignment that repeats its target on the left of a binary expression, such as x = x + 1, and offers to replace it with the operator assignment x += 1. Works for +, -, *, /, %, **, <<, >>, >>>, &, | and ^. The target must be a variable or a plain property access such as obj.count or this.total, without calls, computed keys, optional chains or type assertions, and the binary expression must start with that same target. Assignments whose right side reassigns the target or its base, expressions with comments inside and incomplete code are left alone. Comparisons and &&, || and ?? are not reported.",
+    defaultLevel: "warning",
+    defaultEnabled: false,
+  },
+  {
+    id: JS_ARROW_FUNCTION_BRACES_INSPECTION,
+    suppressId: "JSArrowFunctionBracesCanBeRemoved",
+    producer: JS_ARROW_FUNCTION_BRACES_PRODUCER,
+    name: "Redundant braces around arrow function body",
+    group: "JavaScript and TypeScript",
+    description:
+      "Reports braces around an arrow function body that holds only a return statement, such as (x) => { return x + 1; }, and offers to remove the braces and the return: (x) => x + 1. The expression is wrapped in parentheses when needed, as for an object literal. Comments inside the braces, directive prologues, blocks with several statements and incomplete code are left alone.",
+    defaultLevel: "none",
+  },
+  {
+    id: JS_STRING_CONCATENATION_INSPECTION,
+    suppressId: "JSStringConcatenationToES6Template",
+    producer: JS_STRING_CONCATENATION_PRODUCER,
+    name: "String concatenation is used instead of template literal",
+    group: "JavaScript and TypeScript",
+    description:
+      'Reports a + chain that joins string literals and expressions, such as "result: " + a + ".", and offers to replace it with a template literal: `result: ${a}.`. The chain must start with a string literal and contain at least one expression; chains of constants and chains with comments are left alone.',
+    // As in WebStorm, INFORMATION means no highlighting by default; the action is offered at the caret either way.
+    defaultLevel: "none",
+  },
+  {
+    id: DJANGO_CLOSE_TAG_INSPECTION,
+    suppressId: "DjangoCloseTag",
+    producer: DJANGO_CLOSE_TAG_PRODUCER,
+    name: "Mismatched opening and closing tags",
+    group: "Django",
+    description:
+      "Reports block tags in Django templates that have no matching closing tag, closing tags without an opening tag, and middle tags such as {% else %} or {% empty %} outside the block that accepts them. Unknown custom tags and the content of {% comment %} and {% verbatim %} blocks are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_BROKEN_LINE_COMMENT_INSPECTION,
+    suppressId: "DjangoBrokenLineComment",
+    producer: DJANGO_BROKEN_LINE_COMMENT_PRODUCER,
+    name: "Broken line comment",
+    group: "Django",
+    description:
+      "Reports one-line Django template comments that start with {# without ending in #} on the same line, or end with #} without an opening {#. The content of {% comment %} and {% verbatim %} blocks is left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_DUPLICATED_BLOCK_NAMES_INSPECTION,
+    suppressId: "DuplicatedBlockNames",
+    producer: DJANGO_DUPLICATED_BLOCK_NAMES_PRODUCER,
+    name: "Duplicated block names",
+    group: "Django",
+    description: "Reports duplicated block names in Django templates.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_END_BLOCK_NAMES_INSPECTION,
+    suppressId: "EndBlockNames",
+    producer: DJANGO_END_BLOCK_NAMES_PRODUCER,
+    name: "Django endblock name doesn't match the block name",
+    group: "Django",
+    description:
+      "Reports incorrect names of the closing blocks, such as {% endblock other %} closing {% block name %}.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION,
+    suppressId: "DjangoUnresolvedStaticReference",
+    producer: DJANGO_UNRESOLVED_STATIC_REFERENCE_PRODUCER,
+    name: "Unresolved static reference",
+    group: "Django",
+    description: "Reports unresolved references to static resources.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_COMPARISON_WITH_NONE_INSPECTION,
+    suppressId: "PyComparisonWithNone",
+    producer: PYTHON_COMPARISON_WITH_NONE_PRODUCER,
+    name: "Using equality operators to compare with None",
+    group: "Python",
+    description:
+      "Reports comparisons with None performed with equality operators, such as x == None or x != None. Only the right operand is checked: None == x is left alone. Alt+Enter replaces == with is and != with is not.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_LIST_CREATION_INSPECTION,
+    suppressId: "PyListCreation",
+    producer: PYTHON_LIST_CREATION_PRODUCER,
+    name: "List initialization can be replaced with a literal",
+    group: "Python",
+    description:
+      "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_INCORRECT_DOCSTRING_INSPECTION,
+    suppressId: "PyIncorrectDocstring",
+    producer: PYTHON_INCORRECT_DOCSTRING_PRODUCER,
+    name: "Incorrect docstring",
+    group: "Python",
+    description:
+      "Reports function parameters that have no entry in a structured docstring and docstring parameter entries that are not function parameters. reStructuredText (:param x: and its aliases), Epytext (@param x:), Google (Args:, Arguments:, Parameters:) and NumPy (Parameters, Other Parameters) docstrings are recognised. Functions without a docstring or with a plain docstring, module and class docstrings, and a first parameter named self or cls are left alone. Alt+Enter adds a missing parameter entry or removes an unexpected one in the docstring's format. This is a syntax-only check.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_NESTED_DECORATORS_INSPECTION,
+    suppressId: "PyNestedDecorators",
+    producer: PYTHON_NESTED_DECORATORS_PRODUCER,
+    name: "Problematic nesting of decorators",
+    group: "Python",
+    description:
+      "Reports a decorator placed above '@classmethod' or '@staticmethod' that receives the descriptor they return instead of a plain callable. The outer decorators known to handle the descriptor ('final', 'no_type_check', 'overload', 'override', 'type_check_only', 'singledispatchmethod', 'field_validator', 'model_validator', 'validator', 'cache_page', 'retry') are not reported, and only the outermost affected decorator is reported. Only plain 'classmethod' and 'staticmethod' references are treated as the inner decorator, matched by the decorator's last name component without resolving aliases. Alt+Enter removes the reported decorator's line.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_DICT_CREATION_INSPECTION,
+    suppressId: "PyDictCreation",
+    producer: PYTHON_DICT_CREATION_PRODUCER,
+    name: "Dictionary initialization can be replaced with a literal",
+    group: "Python",
+    description:
+      "Reports a dictionary initialized by assigning a dictionary literal such as d = {} and then assigning its keys one by one with d['a'] = 1, which can be written as one dictionary literal such as d = {'a': 1}, and offers to rewrite it. Only consecutive name[key] = value statements in the same block are merged; keys must be literals, and comments, multi-line or unpacked literals, trailing commas, non-literal keys, slices, nested subscripts, values that refer to the dictionary itself and other statements stop the sequence.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_SHADOWING_BUILTINS_INSPECTION,
+    suppressId: "PyShadowingBuiltins",
+    producer: PYTHON_SHADOWING_BUILTINS_PRODUCER,
+    name: "Shadowing built-in names",
+    group: "Python",
+    description:
+      "Reports a function, class, parameter or assignment target that uses the name of a Python built-in, such as 'def list():' or 'list = []'. Built-in names are the ones the highlighter knows. Names with a single leading underscore, definitions directly in a class body, attribute and subscript targets and imports are left alone; a name that also shadows an outer-scope binding is reported by this check as well as by 'Shadowing names from outer scopes'. Alt+Enter renames the element. PyCharm's option to ignore a custom list of names is not available.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_AUGMENT_ASSIGNMENT_INSPECTION,
+    suppressId: "PyAugmentAssignment",
+    producer: PYTHON_AUGMENT_ASSIGNMENT_PRODUCER,
+    name: "Assignment can be replaced with augmented assignment",
+    group: "Python",
+    description:
+      "Reports an assignment that repeats its target on one side of a binary expression with a literal on the other, such as 'x = x + 1', and offers to replace it with the augmented assignment 'x += 1'. Works for +, -, *, /, //, %, **, &, |, ^, << and >>; the target must be a plain variable name, and for +, *, | and & it may also be the right operand. The literal must be a number, a string (including prefixed strings and plain f-strings without placeholders), True, False or None, since the check reads only the syntax tree and x += y can mutate a list in place where x = x + y creates a new one. Collection literals, negative numbers, strings with interpolations, parenthesized expressions, attributes and subscripts, annotated and chained assignments, assignments with a line continuation, and incomplete code are left alone. The inspection is off by default, as in PyCharm.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
+  },
+  {
+    id: DJANGO_EXTENDS_TAG_POSITION_INSPECTION,
+    suppressId: "ExtendsTagPosition",
+    producer: DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
+    name: "Misplaced {% extends %} tag",
+    group: "Django",
+    description: "Reports {% extends %} tags that are not the first tag in a template.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_COMPARISON_WHITESPACE_INSPECTION,
+    suppressId: "DjangoRelation",
+    producer: DJANGO_COMPARISON_WHITESPACE_PRODUCER,
+    name: "Invalid comparison expression in Django template",
+    group: "Django",
+    description: "Reports missing whitespaces before and after comparison operators in Django templates.",
+    defaultLevel: "warning",
   },
 ];
 

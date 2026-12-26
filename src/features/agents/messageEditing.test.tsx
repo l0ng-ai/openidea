@@ -281,6 +281,14 @@ describe("rolling back to a message", () => {
   });
 });
 
+it("quotes an own message in the composer, after what is typed there", async () => {
+  useAgents.setState({ entries: new Map([[task.id, entries]]) });
+  updateComposer(task.id, { text: "Typed" });
+  render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+  await userEvent.click(screen.getAllByRole("button", { name: "Quote" })[0]!);
+  expect(composerDraft(task.id).text.trim()).toBe("Typed\n\n> Original message");
+});
+
 it("opens the original message for editing and still confirms rollback from the phone menu", async () => {
   const initial = useFormFactor.getState();
   useFormFactor.setState({ formFactor: "phone", touch: true });

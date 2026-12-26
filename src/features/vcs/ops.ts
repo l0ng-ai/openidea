@@ -174,6 +174,16 @@ export async function saveAll(written?: Set<string>): Promise<void> {
   await flushChangelists();
 }
 
+/** Refresh in Local Changes: unsaved edits are saved first, so the files they are in get listed. */
+export async function refreshChanges(): Promise<void> {
+  try {
+    await saveAll();
+  } catch {
+    // Reported by `saveAll`; what is on disk is still read again.
+  }
+  await refreshNow();
+}
+
 export function startShelfBatch(targets: readonly (string | null)[], enabled = true) {
   // Shelving around an update is Git's: a Subversion working copy's update keeps its changes.
   const roots = targets.filter((root) => root === null || vcsKindOf(root) === "git");

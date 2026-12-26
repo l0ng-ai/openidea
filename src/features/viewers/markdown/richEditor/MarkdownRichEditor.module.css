@@ -330,7 +330,6 @@
 .prose th,
 .prose td {
   min-width: 64px;
-  vertical-align: top;
 }
 
 .prose th > p,

@@ -39,6 +39,12 @@ export interface SqlWrapping {
   wrapColumns: boolean;
   wrapValues: boolean;
   alignColumns: boolean;
+  subqueryIndentation: "align" | "indent";
+  cteIndentation: "align" | "indent";
+  closingParenthesis: "auto" | "parent";
+  joinIndentation: "indent" | "from";
+  selectColumnsWrapping: "always" | "ifLong";
+  blankLinesAroundUnion: "remove" | "preserve";
 }
 
 export interface LanguageCodeStyle extends Partial<SqlWrapping> {
@@ -88,21 +94,29 @@ export interface SqlCaseStyle {
 export function sqlStyleOf(own: LanguageCodeStyle | undefined, margin: number) {
   const pick = (v: unknown, def: SqlWordCase): SqlWordCase =>
     v === "upper" || v === "lower" || v === "keep" ? v : def;
-  const validMargin = (n: number | undefined): n is number =>
-    n !== undefined && Number.isInteger(n) && n >= 1 && n <= 999;
+  const inRange = (n: number | undefined, max: number): n is number =>
+    n !== undefined && Number.isInteger(n) && n >= 1 && n <= max;
+  const indent = own?.indent ?? own?.tabSize;
   return {
     keywords: pick(own?.keywordCase, "upper"),
     identifiers: pick(own?.identifierCase, "keep"),
-    hardWrapAt: validMargin(own?.hardWrapAt)
+    hardWrapAt: inRange(own?.hardWrapAt, 999)
       ? own.hardWrapAt
-      : validMargin(margin)
+      : inRange(margin, 999)
         ? margin
         : EDITOR_EXTRA_DEFAULTS.codeStyle.hardWrapAt,
     keepExistingLineBreaks: own?.keepExistingLineBreaks === true,
     wrapColumns: own?.wrapColumns === true,
     wrapValues: own?.wrapValues === true,
     alignColumns: own?.alignColumns !== false,
-  };
+    indent: inRange(indent, 16) ? indent : 4,
+    subqueryIndentation: own?.subqueryIndentation === "indent" ? "indent" : "align",
+    cteIndentation: own?.cteIndentation === "indent" ? "indent" : "align",
+    closingParenthesis: own?.closingParenthesis === "parent" ? "parent" : "auto",
+    joinIndentation: own?.joinIndentation === "from" ? "from" : "indent",
+    selectColumnsWrapping: own?.selectColumnsWrapping === "ifLong" ? "ifLong" : "always",
+    blankLinesAroundUnion: own?.blankLinesAroundUnion === "preserve" ? "preserve" : "remove",
+  } satisfies SqlCaseStyle & SqlWrapping & { indent: number; hardWrapAt: number };
 }
 
 /**
@@ -134,6 +148,9 @@ export function lineCommentStyleFor(
   };
 }
 
+/** Editor › Font › Line height as a multiple of the font height (0 = pixels). */
+export const LINE_SPACING_LIMITS = { min: 0.5, max: 5, step: 0.1 } as const;
+
 export const MAX_CODE_INSIGHT_FILE_SIZE_MB = 50;
 export const MAX_VERTICAL_SCROLL_OFFSET = 100;
 
@@ -163,6 +180,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
   /** Typography Settings › Main / Bold font weight (CSS weights, IDEA's Regular / Bold). */
   fontWeight: 400,
   boldFontWeight: 700,
+  /** Editor › Font › Line height multiplier of the font's own height; 0 keeps the pixel value. */
+  lineSpacing: 0,
   general: {
     wheelZoom: false,
     wheelZoomScope: "active" as "active" | "all",
@@ -476,6 +495,10 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
   out.rainbowBracketColors = Math.min(5, Math.max(2, Math.round(out.rainbowBracketColors)));
   out.fontWeight = fontWeightOf(out.fontWeight, EDITOR_EXTRA_DEFAULTS.fontWeight);
   out.boldFontWeight = fontWeightOf(out.boldFontWeight, EDITOR_EXTRA_DEFAULTS.boldFontWeight);
+  out.lineSpacing =
+    typeof out.lineSpacing === "number" && Number.isFinite(out.lineSpacing) && out.lineSpacing > 0
+      ? Math.min(LINE_SPACING_LIMITS.max, Math.max(LINE_SPACING_LIMITS.min, Math.round(out.lineSpacing * 100) / 100))
+      : 0;
   return out;
 }
 

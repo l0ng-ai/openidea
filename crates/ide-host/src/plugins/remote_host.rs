@@ -232,6 +232,7 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
             | PluginEvent::ClipboardRequested { .. }
             | PluginEvent::LineMarkersChanged { .. }
             | PluginEvent::TabTitleProvidersChanged
+            | PluginEvent::InlayHintsChanged { .. }
             | PluginEvent::TabTitlesChanged { .. }
             | PluginEvent::RenderedDocsChanged { .. }
             | PluginEvent::EndpointsChanged { .. }

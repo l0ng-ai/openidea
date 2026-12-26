@@ -1123,11 +1123,17 @@ pub use roots::{ProjectUpdateTarget, Repos, marked_folders};
 pub use signing::{GitSigningConfig, GitSigningEdit, GpgSigningKey, SshSigningKey};
 pub use staged_text::{StagedText, StagedTextEdit, StagingLineHunk, StagingLineHunks};
 
-fn clone_args(url: &str, dest: &str, depth: Option<u32>, recurse_submodules: bool) -> IdeResult<Vec<String>> {
+fn clone_args(
+    no_hooks: String,
+    url: &str,
+    dest: &str,
+    depth: Option<u32>,
+    recurse_submodules: bool,
+) -> IdeResult<Vec<String>> {
     if depth == Some(0) {
         return Err(IdeError::invalid("clone depth must be greater than zero"));
     }
-    let mut args = vec!["-c".into(), "core.hooksPath=".into(), "clone".into(), "--progress".into()];
+    let mut args = vec!["-c".into(), no_hooks, "clone".into(), "--progress".into()];
     if recurse_submodules {
         args.push("--recurse-submodules".into());
     }
@@ -1138,6 +1144,26 @@ fn clone_args(url: &str, dest: &str, depth: Option<u32>, recurse_submodules: boo
     Ok(args)
 }
 
+// Resolve the selected login inside Git's helper, so a keyring token never
+// reaches the clone arguments, checkout filters or the saved remote.
+const GITHUB_CLONE_CONFIG: [&str; 4] = [
+    "-c",
+    "credential.https://github.com.helper=",
+    "-c",
+    r#"credential.https://github.com.helper=!f() {
+    test "$1" = get || return 0
+    gh="$OPENIDEA_CLONE_GH"
+    if ! token=$("$gh" auth token --hostname github.com --user "$OPENIDEA_CLONE_LOGIN" 2>/dev/null); then
+        token=${GH_TOKEN:-$GITHUB_TOKEN}
+        if test -z "$token" || test "$("$gh" api --hostname github.com user --jq .login)" != "$OPENIDEA_CLONE_LOGIN"; then
+            echo quit=true
+            return 0
+        fi
+    fi
+    printf 'username=%s\npassword=%s\n' "$OPENIDEA_CLONE_LOGIN" "$token"
+}; f"#,
+];
+
 /// Clones `url` into `dest` (which must not exist or be empty), streaming progress.
 /// `depth` creates a shallow clone containing at most that many commits.
 pub fn clone(
@@ -1145,6 +1171,7 @@ pub fn clone(
     dest: &Path,
     depth: Option<u32>,
     recurse_submodules: bool,
+    github_login: Option<&str>,
     cancel: &CancellationToken,
     on_output: &dyn Fn(String),
 ) -> IdeResult<()> {
@@ -1153,7 +1180,7 @@ pub fn clone(
     let dest = if dest.is_absolute() { dest.to_path_buf() } else { std::env::current_dir()?.join(dest) };
     #[cfg(windows)]
     if let Some(target) = wsl_clone_target(&dest) {
-        let args = clone_args(url, &target.dest, depth, recurse_submodules)?;
+        let args = clone_args(cli::no_hooks_wsl(), url, &target.dest, depth, recurse_submodules)?;
         let mut cmd = cli::wsl_git_command(&target.distro, &target.cwd);
         cmd.args(&args);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1164,8 +1191,15 @@ pub fn clone(
     let cwd = tempfile::tempdir()?;
     // No repository's config applies in that empty folder, so the user's git runs as it is.
     let _scope = ExecutionScope::enter(true);
-    let args = clone_args(url, &dest, depth, recurse_submodules)?;
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let args = clone_args(cli::no_hooks(), url, &dest, depth, recurse_submodules)?;
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Some(login) = github_login.filter(|_| url.starts_with("https://github.com/")) {
+        let gh = ide_core::tool_path::find_gh_executable()
+            .ok_or_else(|| IdeError::unavailable("GitHub CLI is not installed"))?;
+        args.splice(0..0, GITHUB_CLONE_CONFIG);
+        let env = [("OPENIDEA_CLONE_GH", gh.as_os_str()), ("OPENIDEA_CLONE_LOGIN", login.as_ref())];
+        return cli::run_streaming_env(cwd.path(), &args, &env, cancel, on_output);
+    }
     cli::run_streaming(cwd.path(), &args, cancel, on_output)
 }
 
@@ -1217,17 +1251,69 @@ mod clone_tests {
         assert_eq!(wsl_clone_target(Path::new(r"\\wsl.localhost\-x\app")), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn github_clone_overrides_the_default_helper_only_on_github() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("fake gh");
+        std::fs::write(
+            &gh,
+            r#"#!/bin/sh
+case "$*" in
+  "auth token --hostname github.com --user collaborator") echo selected ;;
+  "api --hostname github.com user --jq .login") echo ambient-user ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let fill = |host: &str, login: &str| {
+            let mut child = Command::new("git")
+                .current_dir(dir.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GH_TOKEN", "ambient")
+                .env_remove("GITHUB_TOKEN")
+                .env("OPENIDEA_CLONE_GH", &gh)
+                .env("OPENIDEA_CLONE_LOGIN", login)
+                .args(["-c", "credential.helper=!f() { echo username=other; echo password=default; }; f"])
+                .args(super::GITHUB_CLONE_CONFIG)
+                .args(["credential", "fill"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "url=https://{host}/org/repo.git\n").unwrap();
+            let out = child.wait_with_output().unwrap();
+            out.status.success().then(|| String::from_utf8(out.stdout).unwrap())
+        };
+        let selected = fill("github.com", "collaborator").unwrap();
+        assert!(selected.contains("username=collaborator\npassword=selected"));
+        assert!(fill("github.com", "ambient-user").unwrap().contains("password=ambient"));
+        assert!(fill("github.com", "signed-out").is_none());
+        assert!(fill("github.com.example.org", "collaborator").unwrap().contains("password=default"));
+    }
+
     #[test]
     fn builds_full_and_shallow_clone_commands() {
         assert_eq!(
-            clone_args("https://example.test/repo.git", "/tmp/repo", None, false).unwrap(),
-            ["-c", "core.hooksPath=", "clone", "--progress", "--", "https://example.test/repo.git", "/tmp/repo"]
+            clone_args("core.hooksPath=/none".into(), "https://example.test/repo.git", "/tmp/repo", None, false)
+                .unwrap(),
+            ["-c", "core.hooksPath=/none", "clone", "--progress", "--", "https://example.test/repo.git", "/tmp/repo"]
         );
         assert_eq!(
-            clone_args("https://example.test/repo.git", "/tmp/repo", Some(3), true).unwrap(),
+            clone_args("core.hooksPath=/none".into(), "https://example.test/repo.git", "/tmp/repo", Some(3), true)
+                .unwrap(),
             [
                 "-c",
-                "core.hooksPath=",
+                "core.hooksPath=/none",
                 "clone",
                 "--progress",
                 "--recurse-submodules",
@@ -1238,7 +1324,10 @@ mod clone_tests {
                 "/tmp/repo",
             ]
         );
-        assert!(clone_args("https://example.test/repo.git", "/tmp/repo", Some(0), true).is_err());
+        assert!(
+            clone_args("core.hooksPath=/none".into(), "https://example.test/repo.git", "/tmp/repo", Some(0), true)
+                .is_err()
+        );
     }
 }
 
@@ -1246,7 +1335,7 @@ mod clone_tests {
 pub fn init(dir: &Path) -> IdeResult<()> {
     let _scope = ExecutionScope::enter_with(true, opening_git_executable());
     // Writing the first `HEAD` runs the `reference-transaction` hook of a `.git` that was already there.
-    cli::run(dir, &["-c", "core.hooksPath=", "init", "-q"], None).map(|_| ())
+    cli::run(dir, &["-c", &cli::no_hooks(), "init", "-q"], None).map(|_| ())
 }
 
 /// Checks a complete reference name using Git's reference naming rules.

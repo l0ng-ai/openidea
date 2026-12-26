@@ -1574,6 +1574,20 @@ impl workspace::HostProject for StoreData {
     }
 }
 
+/// The absolute path a refresh signal names, without looking at the file system.
+fn refresh_path(root: &Path, path: Option<String>) -> Result<Option<PathBuf>, wit::Error> {
+    let Some(path) = path else { return Ok(None) };
+    let relative = Path::new(&path);
+    if path.is_empty()
+        || path.len() > 4096
+        || path.contains('\0')
+        || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(wit::Error::Invalid("expected a project-relative file path".into()));
+    }
+    Ok(Some(root.join(relative.components().collect::<PathBuf>())))
+}
+
 impl editor::Host for StoreData {
     fn refresh_line_markers(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
         if let Err(e) = self.host.require_api("editor.refresh-line-markers", 24) {
@@ -1581,19 +1595,9 @@ impl editor::Host for StoreData {
         }
         let root = &self.table.get(&project)?.root;
         // This signal needs no read grant. Don't probe the filesystem, even for missing files.
-        let path = match path {
-            Some(path) => {
-                let relative = Path::new(&path);
-                if path.is_empty()
-                    || path.len() > 4096
-                    || path.contains('\0')
-                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
-                {
-                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
-                }
-                Some(root.join(relative.components().collect::<PathBuf>()))
-            }
-            None => None,
+        let path = match refresh_path(root, path) {
+            Ok(path) => path,
+            Err(e) => return Ok(Err(e)),
         };
         Ok(self.host.refresh_line_markers(root, path.as_deref()).map_err(to_wit))
     }
@@ -1604,19 +1608,9 @@ impl editor::Host for StoreData {
         }
         let root = &self.table.get(&project)?.root;
         // Like refresh-line-markers: the signal needs no read grant and probes no files.
-        let path = match path {
-            Some(path) => {
-                let relative = Path::new(&path);
-                if path.is_empty()
-                    || path.len() > 4096
-                    || path.contains('\0')
-                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
-                {
-                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
-                }
-                Some(root.join(relative.components().collect::<PathBuf>()))
-            }
-            None => None,
+        let path = match refresh_path(root, path) {
+            Ok(path) => path,
+            Err(e) => return Ok(Err(e)),
         };
         Ok(self.host.refresh_tab_titles(root, path.as_deref()).map_err(to_wit))
     }
@@ -1627,21 +1621,24 @@ impl editor::Host for StoreData {
         }
         let root = &self.table.get(&project)?.root;
         // Like refresh-line-markers: the signal needs no read grant and probes no files.
-        let path = match path {
-            Some(path) => {
-                let relative = Path::new(&path);
-                if path.is_empty()
-                    || path.len() > 4096
-                    || path.contains('\0')
-                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
-                {
-                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
-                }
-                Some(root.join(relative.components().collect::<PathBuf>()))
-            }
-            None => None,
+        let path = match refresh_path(root, path) {
+            Ok(path) => path,
+            Err(e) => return Ok(Err(e)),
         };
         Ok(self.host.refresh_rendered_docs(root, path.as_deref()).map_err(to_wit))
+    }
+
+    fn refresh_inlay_hints(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("editor.refresh-inlay-hints", 27) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = &self.table.get(&project)?.root;
+        // Like refresh-line-markers: the signal needs no read grant and probes no files.
+        let path = match refresh_path(root, path) {
+            Ok(path) => path,
+            Err(e) => return Ok(Err(e)),
+        };
+        Ok(self.host.refresh_inlay_hints(root, path.as_deref()).map_err(to_wit))
     }
 
     fn document_at(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<editor::Document> {
@@ -2622,7 +2619,12 @@ fn call_budget_at(caller: CallerDeadline, deadline: Instant, now: Instant) -> ca
 #[test]
 fn soft_deadlines_count_queue_time_and_expire_without_cutting_execution_short() {
     let queued = Instant::now();
-    let caller = CallerDeadline::Soft(queued + Duration::from_millis(50));
+    let caller = CallerDeadline::Soft {
+        call: Some("code-actions"),
+        queued_at: queued,
+        budget: Duration::from_millis(50),
+        deadline: queued + Duration::from_millis(50),
+    };
     let started = queued + Duration::from_millis(40);
     let deadline = started + Duration::from_millis(500);
     let entry = call_budget_at(caller, deadline, started);
