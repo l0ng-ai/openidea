@@ -9,6 +9,7 @@ import { phpHighlight } from "./highlighting";
 import { phpInvertIfIntentions } from "./invertIf";
 import { phpLocalName } from "./locals";
 import { phpPromotePropertyIntentions } from "./promoteProperty";
+import { phpPropertyIntentions } from "./propertyActions";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 import { phpShortArrayIntentions } from "./shortArray";
 
@@ -96,6 +97,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpShortArrayIntentions(view),
     ...phpArrowFunctionIntentions(view),
     ...phpPromotePropertyIntentions(view),
+    ...phpPropertyIntentions(view),
     ...phpInvertIfIntentions(view),
   ],
   generate: phpGenerateEntries,
