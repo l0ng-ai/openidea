@@ -9667,5 +9667,9 @@
   "Empty element content": "Empty element content",
   "XML tag has empty body": "XML tag has empty body",
   "Reports an XML element whose opening tag is immediately followed by its closing tag, such as <a></a>, with no text, whitespace, comment, child element or other content between them. Alt+Enter offers 'Collapse empty tag', which rewrites <a></a> as <a/> and <a b=1></a> as <a b=1 /> so the slash stays out of an unquoted attribute value. Self-closing, incomplete and mismatched tags are not reported. Only XML files are checked; XAML (.axaml) and UXML files and the XML syntax in HTML or other markup are left alone.": "Reports an XML element whose opening tag is immediately followed by its closing tag, such as <a></a>, with no text, whitespace, comment, child element or other content between them. Alt+Enter offers 'Collapse empty tag', which rewrites <a></a> as <a/> and <a b=1></a> as <a b=1 /> so the slash stays out of an unquoted attribute value. Self-closing, incomplete and mismatched tags are not reported. Only XML files are checked; XAML (.axaml) and UXML files and the XML syntax in HTML or other markup are left alone.",
-  "Swap 'if' statements": "Swap 'if' statements"
+  "Swap 'if' statements": "Swap 'if' statements",
+  "'isset' can check nested array access and sub properties directly": "'isset' can check nested array access and sub properties directly",
+  "'isset' can check nested access directly": "'isset' can check nested access directly",
+  "Delete redundant isset calls": "Delete redundant isset calls",
+  "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.": "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`."
 }

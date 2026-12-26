@@ -404,6 +404,10 @@ export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessar
 /** PhpStorm's unnecessary double quotes inspection (`editor/lsp/semantic/php/unnecessaryDoubleQuotes.ts`). */
 export const PHP_UNNECESSARY_DOUBLE_QUOTES_PRODUCER = "php-unnecessary-double-quotes";
 export const PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION = "builtin:php-unnecessary-double-quotes";
+
+/** PhpStorm's isset nested access inspection (`editor/lsp/semantic/php/issetNestedAccess.ts`). */
+export const PHP_ISSET_NESTED_ACCESS_PRODUCER = "php-isset-nested-access";
+export const PHP_ISSET_NESTED_ACCESS_INSPECTION = "builtin:php-isset-nested-access";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -1268,6 +1272,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports an XML element whose opening tag is immediately followed by its closing tag, such as <a></a>, with no text, whitespace, comment, child element or other content between them. Alt+Enter offers 'Collapse empty tag', which rewrites <a></a> as <a/> and <a b=1></a> as <a b=1 /> so the slash stays out of an unquoted attribute value. Self-closing, incomplete and mismatched tags are not reported. Only XML files are checked; XAML (.axaml) and UXML files and the XML syntax in HTML or other markup are left alone.",
     defaultLevel: "warning",
+  },
+  {
+    id: PHP_ISSET_NESTED_ACCESS_INSPECTION,
+    suppressId: "PhpIssetCanCheckNestedAccessDirectlyInspection",
+    producer: PHP_ISSET_NESTED_ACCESS_PRODUCER,
+    name: "'isset' can check nested array access and sub properties directly",
+    group: "PHP",
+    description:
+      "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.",
+    defaultLevel: "weakWarning",
   },
 ];
 

@@ -7,6 +7,7 @@ import { phpConstructAt, phpConstructDocumentation } from "./constructs";
 import { phpGenerateEntries } from "./generate";
 import { phpHighlight } from "./highlighting";
 import { phpInvertIfIntentions } from "./invertIf";
+import { phpIssetNestedAccessFixes, phpIssetNestedAccessIntentions } from "./issetNestedAccess";
 import { phpLocalName } from "./locals";
 import { phpPromotePropertyIntentions } from "./promoteProperty";
 import { phpPropertyIntentions } from "./propertyActions";
@@ -104,12 +105,14 @@ const phpSemantics: LanguageSemantics = {
     ...phpPropertyIntentions(view),
     ...phpInvertIfIntentions(view),
     ...phpUnnecessaryStopStatementIntentions(view),
+    ...phpIssetNestedAccessIntentions(view),
   ],
   // Alt+Enter lists local rows from `intentions`, not `quickFixes`: the caret intention covers
   // `array` to `(`, and `phpTraditionalArrayLiteralIntentions` adds the row elsewhere without
   // duplicating it. The quick fixes serve hover, Alt+Shift+Enter and the Problems view.
   quickFixes: (view, from, to) => [
     ...phpUnnecessaryStopStatementFixes(view, from, to),
+    ...phpIssetNestedAccessFixes(view, from, to),
     ...phpTraditionalArrayLiteralFixes(view, from, to),
     ...phpUnnecessaryDoubleQuotesFixes(view, from, to),
   ],
