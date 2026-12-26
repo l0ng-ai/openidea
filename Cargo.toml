@@ -112,6 +112,7 @@ grep-matcher = "0.1"
 nucleo-matcher = "0.3"
 unicode-segmentation = "1"
 redb = "4"
+hashbrown = { version = "0.17.1", default-features = false }
 tree-sitter = "0.25"
 
 # protocols & integrations

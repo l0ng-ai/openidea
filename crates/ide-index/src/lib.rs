@@ -18,6 +18,7 @@ use std::time::Duration;
 
 mod data;
 mod filter;
+mod lookup;
 mod matching;
 pub mod python_library;
 mod store;
@@ -798,6 +799,54 @@ pub mod bench_support {
     /// Parsed files that have yet to be inserted.
     pub struct ClassFiles(Vec<(NewFile, Vec<StoredSymbol>)>);
 
+    impl ClassFiles {
+        pub fn paths(&self) -> impl Iterator<Item = &Path> {
+            self.0.iter().map(|(file, _)| &*file.entry.path)
+        }
+
+        /// The files `keep` takes, given their position, as parsed again.
+        pub fn copy_where(&self, keep: impl Fn(usize) -> bool) -> ClassFiles {
+            let kept = self.0.iter().enumerate().filter(|(i, _)| keep(*i));
+            let parsed = kept.map(|(_, (file, symbols))| {
+                let record = FileRecord { symbols: symbols.clone(), ..Default::default() };
+                NewFile::new(file.entry.path.to_path_buf(), file.rel.to_string(), record)
+            });
+            ClassFiles(parsed.collect())
+        }
+
+        pub fn append(&mut self, mut more: ClassFiles) {
+            self.0.append(&mut more.0);
+        }
+    }
+
+    /// `files` files named `name`, each in a folder of its own.
+    pub fn namesakes(name: &str, files: usize) -> ClassFiles {
+        let file = |i: usize| {
+            let rel = format!("namesakes/{i}/{name}");
+            NewFile::new(PathBuf::from(ROOT).join(&rel), rel, FileRecord::default())
+        };
+        ClassFiles((0..files).map(file).collect())
+    }
+
+    /// A project opened on the empty folder `dir`, then holding `files` below its root.
+    pub fn project_with(files: ClassFiles, dir: &Path) -> Arc<ProjectIndex> {
+        let (root, cache) = (dir.join("project"), dir.join("cache"));
+        std::fs::create_dir_all(&root).expect("project folder");
+        let languages = Arc::new(LanguageRegistry::load(None).expect("built-in languages"));
+        let syntax = Arc::new(Syntax::new());
+        let sink = Arc::new(ide_core::NullSink);
+        let project = ProjectIndex::open(&root, &cache, Vec::new(), Vec::new(), languages, syntax, sink)
+            .expect("an empty project");
+        assert!(project.wait_idle(Duration::from_secs(60)), "the empty project did not finish indexing");
+        let mut data = IndexData::default();
+        for (mut file, symbols) in files.0 {
+            file.entry.path = project.root().join(&*file.rel).into();
+            data.insert(file, symbols);
+        }
+        *project.shared.data.write() = data;
+        project
+    }
+
     /// `files` files, each with `classes` classes of `methods` methods; the first class of a file
     /// has a base.
     pub fn class_files(files: usize, classes: usize, methods: usize) -> ClassFiles {
@@ -891,6 +940,16 @@ pub mod bench_support {
             for (entry, symbols) in files.0 {
                 self.data.insert(entry, symbols);
             }
+        }
+
+        /// Releases spare capacity, as after a warm start.
+        pub fn shrink(&mut self) {
+            self.data.shrink();
+        }
+
+        /// Removes `paths` one by one; how many were indexed.
+        pub fn remove(&mut self, paths: &[PathBuf]) -> usize {
+            paths.iter().filter(|path| self.data.remove(path).is_some()).count()
         }
 
         /// Rewrites the symbol table, as after replacing many files.
