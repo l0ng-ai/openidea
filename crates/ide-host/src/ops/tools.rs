@@ -459,4 +459,37 @@ mod tests {
         let info = tools(&host, "main").unwrap().info(ide_tools::vue::SERVER, &host.languages.all()).unwrap();
         assert_eq!(info.status, ToolStatus::Missing, "Vue 3 root still needs latest even when 3.0.x is installed");
     }
+
+    #[tokio::test]
+    async fn tool_status_follows_the_ruff_formatter_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(base) });
+        let ruff = base.join("custom-ruff");
+        std::fs::write(&ruff, "").unwrap();
+        host.global_settings
+            .set(
+                ide_workspace::settings::SettingsScope::Global,
+                "languages.ruff.path",
+                serde_json::json!(ruff.to_string_lossy()),
+            )
+            .unwrap();
+        let info = tools(&host, "main").unwrap().info("ruff", &host.languages.all()).unwrap();
+        assert_eq!(info.status, ToolStatus::Custom);
+        assert_eq!(info.path.as_deref(), Some(ruff.as_path()));
+
+        // Tools › Tools path wins when both are set.
+        let general = base.join("general-ruff");
+        std::fs::write(&general, "").unwrap();
+        host.global_settings
+            .set(
+                ide_workspace::settings::SettingsScope::Global,
+                "tools.ruff.path",
+                serde_json::json!(general.to_string_lossy()),
+            )
+            .unwrap();
+        let info = tools(&host, "main").unwrap().info("ruff", &host.languages.all()).unwrap();
+        assert_eq!(info.status, ToolStatus::Custom);
+        assert_eq!(info.path.as_deref(), Some(general.as_path()));
+    }
 }

@@ -914,24 +914,57 @@ function TypeField({
   onChange: (value: string) => void;
 }) {
   const root = useProject((s) => s.project?.root ?? null);
+  // Settings that detection depends on (interpreters, hidden ones, project interpreter).
+  const reloadSettings = useProject((s) => (field.probeOptions ? s.settings : null));
   const listId = `run-field-${field.key}`;
-  const [loaded, setLoaded] = useState<ReadonlyArray<{ value: string; label: string; detail?: string }>>([]);
+  const [loaded, setLoaded] = useState<ReadonlyArray<{ value: string; label: string; detail?: string }> | null>(null);
+  const [probed, setProbed] = useState<ReadonlyArray<{ value: string; label: string; detail?: string }>>([]);
   // A select that stands for other params shows the value worked out from them.
   const shown = field.control === "select" && field.value ? field.value(params) : value;
+  const probes = !!field.probeOptions;
   useEffect(() => {
+    if (!field.loadOptions || probes) return;
     let live = true;
     void field
-      .loadOptions?.(shown)
+      .loadOptions(shown)
       .then((options) => live && setLoaded(options))
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [field, shown]);
+  }, [field, shown, probes]);
+  useEffect(() => {
+    if (!field.loadOptions || !probes) return;
+    let live = true;
+    void field
+      .loadOptions("")
+      .then((options) => live && setLoaded(options))
+      .catch(() => live && setLoaded([]));
+    return () => {
+      live = false;
+    };
+  }, [field, probes, root, reloadSettings]);
+  useEffect(() => {
+    if (!field.probeOptions || loaded === null) return;
+    let live = true;
+    void field
+      .probeOptions(shown, loaded)
+      .then((options) => live && setProbed(options))
+      .catch(() => live && setProbed([]));
+    return () => {
+      live = false;
+    };
+  }, [field, shown, loaded]);
   if (field.control === "output") return <OutputField label={field.label} text={field.value?.(params) ?? ""} />;
   if (field.control === "select") {
+    const detected = [...(loaded ?? []), ...probed];
     // Loaded options are detected data (JDKs, build modules), not catalog text.
-    const options: SelectOption[] = [...(field.options ?? []), ...loaded.map((o) => ({ ...o, verbatim: true }))];
+    const options: SelectOption[] = [
+      ...(field.options ?? []),
+      ...detected
+        .filter((o, i) => detected.findIndex((x) => x.value === o.value) === i)
+        .map((o) => ({ ...o, verbatim: true })),
+    ];
     if (shown && !options.some((o) => o.value === shown)) options.push({ value: shown, label: shown, verbatim: true });
     return (
       <Select

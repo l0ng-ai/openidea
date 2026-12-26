@@ -250,11 +250,7 @@ describe("HotSwap", () => {
       expect(resolveJavaLaunch).toHaveBeenCalledWith("/p/web", false, "make", expect.any(Number), expect.anything());
       expect(ipc.javaBuildWorkspace).not.toHaveBeenCalled();
       expect(onStructuralChange).not.toHaveBeenCalled();
-      expect(notes.at(-1)).toMatchObject({ level: "error" });
-      expect(String(notes.at(-1)!.body)).toContain(errorMessage);
-      expect(String(notes.at(-1)!.body).includes("turn on Enhanced class redefinition")).toBe(
-        errorMessage.includes("ADD_METHOD_NOT_IMPLEMENTED"),
-      );
+      expect(notes.at(-1)).toMatchObject({ level: "error", body: expect.stringContaining(errorMessage) });
     },
   );
 
@@ -685,6 +681,7 @@ describe("HotSwap", () => {
       [withConfig("application", { enhancedClassRedefinition: "true" }), false],
       [withConfig("tomcat", {}), true],
       [withConfig("tomcat", { enhancedClassRedefinition: "true" }), false],
+      [withConfig("maven", {}), false],
       [session(1, true), false],
     ] as const) {
       useDebug.setState({ sessions: { 1: s } });

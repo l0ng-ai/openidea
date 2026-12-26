@@ -100,8 +100,11 @@ export interface MarkerGutterOptions<M, C = unknown> {
   group?: GutterIconGroup;
   /** Other view updates that ask again (scrolling, for markers asked for the visible lines). */
   refreshOn?: (update: ViewUpdate) => boolean;
-  /** Events, beyond the server's, after which the markers may be stale; returns the unsubscribe. */
-  watch?: (stale: () => void) => () => void;
+  /**
+   * Events, beyond the server's, after which the markers may be stale, or (`retry`) only those the
+   * pass left unanswered are worth asking again; returns the unsubscribe.
+   */
+  watch?: (stale: () => void, retry: () => void) => () => void;
   /** Leave the document alone for a while after the server answered `unavailable`. */
   backoff?: FeatureBackoff;
 }
@@ -197,7 +200,11 @@ export function lspMarkerGutter<M, C = unknown>(ctx: EditorDocContext, options: 
       this.offSettings = useProject.subscribe((s, prev) => {
         if (s.settings !== prev.settings) this.refresh();
       });
-      this.offWatch = options.watch?.(() => this.refreshSoon()) ?? (() => {});
+      this.offWatch =
+        options.watch?.(
+          () => this.refreshSoon(),
+          () => this.refresh(),
+        ) ?? (() => {});
     }
 
     /** The markers on screen may be stale: an answer already on its way is dropped. */

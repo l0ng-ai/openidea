@@ -74,7 +74,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
         pathListSeparator: ":",
       },
     })),
-    runTomcatSync: vi.fn(async () => ({ status: "ok", data: true })),
+    runTomcatSync: vi.fn(async () => ({ status: "ok", data: { synced: true, reload: false } })),
     runTomcatBuild: vi.fn(async () => ({ status: "ok", data: null })),
   },
 }));
@@ -153,6 +153,22 @@ describe("Tomcat Local", () => {
     expect(port.value).toBe("9");
     fireEvent.change(port, { target: { value: "9090" } });
     expect(port.value).toBe("9090");
+    cleanup();
+  });
+
+  it("offers Enhanced class redefinition", () => {
+    const seen: (string | undefined)[] = [];
+    function Form() {
+      const [config, setConfig] = useState(newConfigOfType(tomcatType, []));
+      seen.push(config.params?.enhancedClassRedefinition);
+      return <TomcatSettings config={config} onChange={setConfig} />;
+    }
+    render(<Form />);
+    const option = screen.getByRole("checkbox", { name: "Enhanced class redefinition" }) as HTMLInputElement;
+    expect(option.checked).toBe(false);
+    fireEvent.click(option);
+    expect(option.checked).toBe(true);
+    expect(seen.at(-1)).toBe("true");
     cleanup();
   });
 
@@ -396,6 +412,7 @@ describe("updating a running Tomcat deployment", () => {
     expect(await syncTomcatOutputs(c, false)).toEqual({
       classFiles: ["/p/web/target/classes/A.class"],
       outputDirs: ["/p/web/target/classes"],
+      reload: false,
     });
     expect(commands.javaResolveLaunch).toHaveBeenCalledWith(
       "web",
@@ -406,6 +423,24 @@ describe("updating a running Tomcat deployment", () => {
       expect.anything(),
     );
     expect(commands.runTomcatSync).toHaveBeenCalledWith(c, "web", ["/p/web/target/classes", "/m2/lib.jar"], false);
+  });
+
+  it("propagates the reload flag and falls back when an archive cannot be patched", async () => {
+    const c = config({ deployment: "artifact", artifact: "maven:web/pom.xml" });
+    vi.mocked(commands.runTomcatSync).mockResolvedValueOnce({
+      status: "ok",
+      data: { synced: true, reload: true },
+    } as never);
+    expect(await syncTomcatOutputs(c, false)).toEqual({
+      classFiles: ["/p/web/target/classes/A.class"],
+      outputDirs: ["/p/web/target/classes"],
+      reload: true,
+    });
+    vi.mocked(commands.runTomcatSync).mockResolvedValueOnce({
+      status: "ok",
+      data: { synced: false, reload: false },
+    } as never);
+    expect(await syncTomcatOutputs(c, false)).toBe(false);
   });
 
   it("leaves WAR files, exploded directories and failed compilations to the WAR path", async () => {
@@ -474,6 +509,7 @@ describe("several Tomcat deployments", () => {
     expect(await syncTomcatOutputs(c, false)).toEqual({
       classFiles: ["/p/web/target/classes/A.class"],
       outputDirs: ["/p/web/target/classes"],
+      reload: false,
     });
     expect(commands.runTomcatSync).toHaveBeenCalledTimes(2);
     expect(vi.mocked(commands.runTomcatSync).mock.calls[1]?.[0]).toEqual(second);
