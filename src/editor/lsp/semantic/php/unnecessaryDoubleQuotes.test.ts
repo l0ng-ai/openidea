@@ -337,11 +337,11 @@ describe("the inspection", () => {
     expect(diagnosticsFor(PATH)).toHaveLength(1);
   });
 
-  it("is on by default", async () => {
+  it("is off by default", async () => {
     useProject.setState({ settings: null });
     open(`${PREFIX}$a = "plain";\n`);
     await settle();
-    expect(diagnosticsFor(PATH)).toHaveLength(1);
+    expect(diagnosticsFor(PATH)).toHaveLength(0);
   });
 
   it("updates the diagnostics after an edit and clears the fixed one", async () => {
@@ -387,7 +387,7 @@ describe("the inspection", () => {
     open(`${PREFIX}$a = "plain";\n`);
     await settle();
     expect(diagnosticsFor(PATH)[0]?.severity).toBe("info");
-    const profile = { [PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION]: { severity: "error" } };
+    const profile = { [PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION]: { enabled: true, severity: "error" } };
     const inspections = { profile: "default", default: profile, project: {}, ideProfiles: {}, projectProfiles: {} };
     useProject.setState({ settings: { inspections } as unknown as Settings });
     await settle();

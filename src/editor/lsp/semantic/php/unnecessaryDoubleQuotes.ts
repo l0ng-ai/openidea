@@ -49,7 +49,7 @@ export interface UnnecessaryDoubleQuotes {
   to: number;
 }
 
-/** On by default; a profile can turn it off. */
+/** Off by default; a profile can turn it on. */
 const isOn = () =>
   inspectionProfile()[PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION]?.enabled ??
   enabledByDefault(PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION);
