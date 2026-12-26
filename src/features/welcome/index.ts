@@ -28,7 +28,7 @@ export function activate(): () => void {
         title: "Manage Projects…",
         category: "File",
         icon: "folder",
-        keywords: ["open recent", "projects"],
+        keywords: ["recent projects", "open recent", "projects"],
         run: showRecentProjectsPopup,
       },
       {
