@@ -5482,6 +5482,8 @@ mod tests {
         let host = PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), limits).unwrap();
         host.install_from_dir(&pkg, &Consent::all()).unwrap();
         let (actor, _) = host.ensure_active(&host.get("misbehave").unwrap(), None).unwrap();
+        // The activation is still in the queue; a call behind it would be skipped, not run too long.
+        actor.call(None, |_| Ok(())).unwrap();
 
         let doc = |text: &str| ProviderDocument {
             path: tmp.path().join("a.yaml"),
