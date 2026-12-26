@@ -892,9 +892,12 @@ struct SyncManifest {
     files: std::collections::BTreeSet<String>,
     dependencies: Option<std::collections::BTreeSet<PathBuf>>,
     resources_only: bool,
-    /// The entries this sync wrote into each dependency module's archive, by deployment-relative jar path.
+    /// The entries each dependency module has in its archive, by deployment-relative jar path.
     #[serde(default)]
     jars: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Classes a resources-only update left out of those archives.
+    #[serde(default)]
+    pending: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 impl SyncManifest {
@@ -926,7 +929,7 @@ fn record_deployment(
         })
         .map(|entry| entry.to_string_lossy().replace('\\', "/"))
         .collect();
-    SyncManifest { files, dependencies: None, resources_only, jars: Default::default() }.save(base)
+    SyncManifest { files, resources_only, ..Default::default() }.save(base)
 }
 
 /// Updates the exploded artifact deployment from the module's own class output directories and
@@ -996,23 +999,33 @@ pub fn sync_outputs(
     // that packages it; without an archive (an external directory, a module the build doesn't
     // package) the WAR has to be rebuilt.
     let mut jars = previous.jars.clone();
+    let mut pending = previous.pending.clone();
     let mut reload = false;
+    // One archive can hold several outputs (Java and Kotlin classes).
+    let mut outputs: std::collections::BTreeMap<String, Vec<&Path>> = Default::default();
     for dir in &others {
-        if !modified_since(dir, since) {
-            continue;
-        }
-        let Some(lib) = lib_modules.iter().find(|m| &m.output == *dir) else {
+        if let Some(lib) = lib_modules.iter().find(|m| &m.output == *dir) {
+            outputs.entry(lib.jar.to_string_lossy().replace('\\', "/")).or_default().push(dir);
+        } else if modified_since(dir, since) {
             tracing::debug!("Tomcat update needs a WAR rebuild: no archive packages {}", dir.display());
             return Ok(unsupported);
-        };
-        let key = lib.jar.to_string_lossy().replace('\\', "/");
+        }
+    }
+    for (key, dirs) in outputs {
         let archive = dest.join(&key);
         if !key.starts_with("WEB-INF/lib/") || key.contains("..") || !archive.is_file() {
             tracing::debug!("Tomcat update needs a WAR rebuild: missing archive {key}");
             return Ok(unsupported);
         }
-        let patched = sync_jar(dir, &archive, jars.get(&key), resources_only)?;
+        let left_out = pending.remove(&key).unwrap_or_default();
+        let Some(patched) = sync_jar(&dirs, &archive, since, jars.get(&key), &left_out, resources_only)? else {
+            tracing::debug!("Tomcat update needs a WAR rebuild: {key} has classes its module doesn't");
+            return Ok(unsupported);
+        };
         reload |= patched.reload;
+        if !patched.pending.is_empty() {
+            pending.insert(key.clone(), patched.pending);
+        }
         jars.insert(key, patched.entries);
     }
     let mut current = std::collections::BTreeSet::new();
@@ -1034,8 +1047,8 @@ pub fn sync_outputs(
             fs::remove_file(path)?;
         }
     }
-    SyncManifest { files: current, dependencies: Some(dependencies), resources_only: previous.resources_only, jars }
-        .save(base)?;
+    let resources_only = previous.resources_only;
+    SyncManifest { files: current, dependencies: Some(dependencies), resources_only, jars, pending }.save(base)?;
     Ok(TomcatSyncResult { synced: true, reload })
 }
 
@@ -1147,80 +1160,103 @@ fn sync_tree(
 struct JarSync {
     /// The module's entries in the archive after the patch.
     entries: std::collections::BTreeSet<String>,
+    /// Changed classes a resources-only update didn't write.
+    pending: std::collections::BTreeSet<String>,
     /// A class entry was added or removed, or a resource entry changed: the JVM cannot HotSwap
     /// it and a running webapp keeps the old archive, so the webapp needs a reload.
     reload: bool,
 }
 
-/// Patches `archive` with the files of the module's `output` directory: changed and new files
-/// replace or add their entries, files this sync wrote before and the module no longer has are
-/// removed, and every other entry (manifests, build metadata, other modules' content) stays.
+/// Patches `archive` with the files of the module's `outputs`: files changed or added after
+/// `since` replace or add their entries, files that were in both and are gone are removed, and
+/// every other entry (manifests, build metadata, other modules' content) stays. A file that is
+/// not newer and not in the archive was left out by the build. `pending`: the classes an earlier
+/// resources-only update didn't write.
 /// The archive is rewritten only when an entry really changed, so its timestamp keeps Tomcat
-/// from reloading for nothing.
+/// from reloading for nothing. `None`: the first change after the deployment, and the archive has
+/// classes the module doesn't, either deleted ones or another library's.
 fn sync_jar(
-    output: &Path,
+    outputs: &[&Path],
     archive: &Path,
+    since: std::time::SystemTime,
     previous: Option<&std::collections::BTreeSet<String>>,
+    pending: &std::collections::BTreeSet<String>,
     resources_only: bool,
-) -> IdeResult<JarSync> {
+) -> IdeResult<Option<JarSync>> {
     let mut files = std::collections::BTreeMap::new();
-    collect_files(output, output, &mut files)?;
-    files.retain(|rel, _| !(resources_only && rel.ends_with(".class")));
+    for output in outputs {
+        collect_files(output, output, &mut files)?;
+    }
+    let newer: std::collections::BTreeSet<&String> = files
+        .iter()
+        .filter(|(_, path)| fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|time| time > since))
+        .map(|(rel, _)| rel)
+        .collect();
+    let removed: Vec<&String> = previous.into_iter().flatten().filter(|rel| !files.contains_key(*rel)).collect();
+    let mut zip = zip::ZipArchive::new(fs::File::open(archive)?).map_err(invalid)?;
+    if newer.is_empty() && removed.is_empty() && pending.is_empty() {
+        let entries = match previous {
+            Some(previous) => previous.clone(),
+            None => files.into_keys().filter(|rel| zip.by_name(rel).is_ok()).collect(),
+        };
+        return Ok(Some(JarSync { entries, pending: Default::default(), reload: false }));
+    }
     let mut entries: std::collections::BTreeMap<String, (Vec<u8>, Option<zip::DateTime>)> =
         std::collections::BTreeMap::new();
-    {
-        let mut zip = zip::ZipArchive::new(fs::File::open(archive)?).map_err(invalid)?;
-        for i in 0..zip.len() {
-            let mut file = zip.by_index(i).map_err(invalid)?;
-            if file.is_dir() {
-                continue;
-            }
-            let name = file.name().map_err(invalid)?.into_owned();
-            let modified = file.last_modified();
-            let mut data = Vec::new();
-            file.read_to_end(&mut data)?;
-            entries.insert(name, (data, modified));
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).map_err(invalid)?;
+        if file.is_dir() {
+            continue;
         }
+        let name = file.name().map_err(invalid)?.into_owned();
+        let modified = file.last_modified();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        entries.insert(name, (data, modified));
     }
-    let mut owned = std::collections::BTreeSet::new();
-    let mut reload = false;
+    drop(zip);
+    if previous.is_none() && entries.keys().any(|name| name.ends_with(".class") && !files.contains_key(name)) {
+        return Ok(None);
+    }
+    let mut result = JarSync { entries: Default::default(), pending: Default::default(), reload: false };
     let mut changed = false;
-    if let Some(previous) = previous {
-        for name in previous {
-            if resources_only && name.ends_with(".class") {
-                owned.insert(name.clone());
-                continue;
-            }
-            if files.contains_key(name) {
-                owned.insert(name.clone());
-            } else if entries.remove(name).is_some() {
-                changed = true;
-                reload = true;
-            }
+    for name in removed {
+        if resources_only && name.ends_with(".class") {
+            result.entries.insert(name.clone());
+        } else if entries.remove(name).is_some() {
+            changed = true;
+            result.reload = true;
         }
     }
     for (rel, path) in &files {
-        owned.insert(rel.clone());
-        let data = fs::read(path)?;
-        match entries.get_mut(rel) {
-            Some((current, _)) if *current == data => {}
-            Some((current, _)) => {
-                *current = data;
-                changed = true;
-                // A changed class is HotSwappable; a changed resource is not.
-                reload |= !rel.ends_with(".class");
-            }
-            None => {
-                entries.insert(rel.clone(), (data, None));
-                changed = true;
-                reload = true;
-            }
+        let is_class = rel.ends_with(".class");
+        let packaged = entries.contains_key(rel);
+        if !packaged && !newer.contains(rel) && !pending.contains(rel) {
+            continue;
         }
+        let data = fs::read(path)?;
+        if entries.get(rel).is_some_and(|(current, _)| *current == data) {
+            result.entries.insert(rel.clone());
+            continue;
+        }
+        if resources_only && is_class {
+            result.pending.insert(rel.clone());
+            if packaged {
+                result.entries.insert(rel.clone());
+            }
+            continue;
+        }
+        let modified = entries.get(rel).and_then(|(_, modified)| *modified);
+        entries.insert(rel.clone(), (data, modified));
+        result.entries.insert(rel.clone());
+        changed = true;
+        // Only a changed class is HotSwappable.
+        result.reload |= !is_class || !packaged;
     }
     if changed {
         write_archive(archive, &entries)?;
     }
-    Ok(JarSync { entries: owned, reload })
+    Ok(Some(result))
 }
 
 /// Writes `entries` as the zip `archive`, replacing it when the file system allows. A running
@@ -2273,6 +2309,88 @@ mod tests {
         let missing = [LibModule { output: dep.clone(), jar: PathBuf::from("WEB-INF/lib/other.jar") }];
         touch("a/Core.class", "newest");
         assert!(!sync_outputs(&base, &module, &paths, None, false, &missing).unwrap().synced);
+    }
+    #[test]
+    fn a_dependency_archive_follows_every_kind_of_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let base = root.join("base");
+        let (module, out) = (root.join("web"), root.join("web/target/classes"));
+        let (java, kotlin) = (root.join("core/java"), root.join("core/kotlin"));
+        let jar = base.join("deployment/WEB-INF/lib/core.jar");
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let put = |path: &Path, text: &str, old: bool| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+            if old {
+                fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(past).unwrap();
+            }
+        };
+        let pack = |entries: &[&str]| {
+            fs::create_dir_all(jar.parent().unwrap()).unwrap();
+            let mut w = zip::ZipWriter::new(fs::File::create(&jar).unwrap());
+            for name in entries {
+                w.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut w, b"old").unwrap();
+            }
+            w.finish().unwrap();
+        };
+        let entry = |name: &str| {
+            let mut archive = zip::ZipArchive::new(fs::File::open(&jar).unwrap()).unwrap();
+            let mut text = String::new();
+            archive.by_name(name).ok()?.read_to_string(&mut text).unwrap();
+            Some(text)
+        };
+        put(&out.join("App.class"), "app", true);
+        for name in ["A.class", "B.class", "local.properties"] {
+            put(&java.join(name), "old", true);
+        }
+        put(&kotlin.join("K.class"), "old", true);
+        // The build leaves `local.properties` out of the archive.
+        pack(&["A.class", "B.class", "K.class"]);
+        let libs = [&java, &kotlin].map(|dir| LibModule { output: dir.clone(), jar: "WEB-INF/lib/core.jar".into() });
+        let paths = [out.clone(), java.clone(), kotlin.clone()];
+        let sync = |resources_only| {
+            // Whatever is written next is newer than this update.
+            let result = sync_outputs(&base, &module, &paths, None, resources_only, &libs).unwrap();
+            if let Ok(file) = fs::OpenOptions::new().write(true).open(base.join("synced-files.json")) {
+                file.set_modified(past + std::time::Duration::from_secs(60)).unwrap();
+            }
+            (result.synced, result.reload)
+        };
+        let deploy = || {
+            let _ = fs::remove_file(base.join("synced-files.json"));
+            put(&base.join("artifact-path.txt"), "web.war", true);
+        };
+        deploy();
+        assert_eq!(sync(false), (true, false));
+
+        // Each output keeps its own classes; the file the build left out stays out.
+        put(&java.join("A.class"), "new", false);
+        assert_eq!(sync(false), (true, false));
+        assert_eq!((entry("A.class"), entry("K.class")), (Some("new".into()), Some("old".into())));
+        assert_eq!(entry("local.properties"), None);
+
+        // A resources-only update leaves a class for the next class update.
+        put(&java.join("A.class"), "newer", true);
+        put(&kotlin.join("K.class"), "newer", false);
+        assert_eq!(sync(true), (true, false));
+        assert_eq!(entry("K.class").as_deref(), Some("old"));
+        put(&kotlin.join("K.class"), "newer", true);
+        assert_eq!(sync(false), (true, false));
+        assert_eq!((entry("A.class"), entry("K.class")), (Some("newer".into()), Some("newer".into())));
+
+        // A deleted class is noticed although no other file changed.
+        fs::remove_file(java.join("B.class")).unwrap();
+        assert_eq!(sync(false), (true, true));
+        assert_eq!(entry("B.class"), None);
+
+        // After a new deployment nothing tells a deleted class from another library's: rebuild.
+        pack(&["A.class", "B.class", "K.class"]);
+        deploy();
+        put(&java.join("A.class"), "newest", false);
+        assert_eq!(sync(false), (false, false));
+        assert_eq!(entry("A.class").as_deref(), Some("old"));
     }
     #[test]
     fn web_sources_follow_the_war_plugin_and_gradle_settings() {

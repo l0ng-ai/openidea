@@ -140,11 +140,11 @@ export async function updateApplication(
         notifications().notify({ group: "run", level: "info", title: tx("Tomcat application reload requested") });
       };
       if (mode === "classes" && debugging) {
-        if (synced && synced.reload) {
+        if (synced && synced.reload && !automatic) {
           // A class was added or removed, or a resource inside a dependency module's archive
           // changed: HotSwap cannot apply it, so reload the webapp. A frame deactivation never
-          // restarts the webapp under the user.
-          if (!automatic) await reload();
+          // restarts the webapp under the user, and applies the changed classes it can.
+          await reload();
         } else {
           // The debugger reports the outcome. Dispatch alone says nothing about whether the JVM
           // accepted the change, so never follow it with an unconditional success notification.

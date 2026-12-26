@@ -181,7 +181,12 @@ describe("Tomcat application updates", () => {
     mocks.sync.mockResolvedValue({ ...outputs, reload: true });
     await updateTomcat(session, "classes", { automatic: true });
     expect(mocks.build).not.toHaveBeenCalled();
-    expect(mocks.action).not.toHaveBeenCalled();
+    expect(mocks.action).toHaveBeenCalledWith("debug.reloadChangedClasses", {
+      configId: "tomcat:one",
+      built: true,
+      classFiles: outputs.classFiles,
+      outputDirs: outputs.outputDirs,
+    });
     expect(mocks.update).not.toHaveBeenCalled();
   });
   it("reloads the webapp when a resource inside a dependency module's archive changed", async () => {

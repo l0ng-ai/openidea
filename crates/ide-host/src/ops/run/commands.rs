@@ -627,8 +627,8 @@ fn tomcat_lib_modules(
     mapped
 }
 
-/// The jar in `lib` whose entries include class files of the output directory `dir`, when
-/// exactly one archive matches (for a module whose archive name isn't `<artifactId>-<version>`).
+/// The jar in `lib` whose entries include most class files of the output directory `dir`, when
+/// exactly one archive matches best (for a module whose archive name isn't `<artifactId>-<version>`).
 fn matching_lib_jar(lib: &std::path::Path, dir: &std::path::Path) -> Option<String> {
     let mut classes = Vec::new();
     collect_class_files(dir, dir, &mut classes);
@@ -642,10 +642,11 @@ fn matching_lib_jar(lib: &std::path::Path, dir: &std::path::Path) -> Option<Stri
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jar")) {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else { continue };
-        let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { continue };
+        let Ok(file) = std::fs::File::open(&path) else { continue };
+        let Ok(mut archive) = zip::ZipArchive::new(std::io::BufReader::new(file)) else { continue };
         let hits = classes.iter().filter(|rel| archive.by_name(rel).is_ok()).count();
-        if hits == 0 {
+        // A few shared classes don't make a library the module's archive.
+        if hits * 2 <= classes.len() {
             continue;
         }
         let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
