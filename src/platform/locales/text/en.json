@@ -9671,5 +9671,7 @@
   "'isset' can check nested array access and sub properties directly": "'isset' can check nested array access and sub properties directly",
   "'isset' can check nested access directly": "'isset' can check nested access directly",
   "Delete redundant isset calls": "Delete redundant isset calls",
-  "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.": "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`."
+  "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.": "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.",
+  "Convert to short list syntax": "Convert to short list syntax",
+  "Convert to traditional list syntax": "Convert to traditional list syntax"
 }

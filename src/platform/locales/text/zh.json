@@ -16416,5 +16416,7 @@
   "'isset' can check nested array access and sub properties directly": "'isset' 可以直接检查嵌套数组访问和子属性",
   "'isset' can check nested access directly": "'isset' 可以直接检查嵌套访问",
   "Delete redundant isset calls": "删除冗余的 'isset' 调用",
-  "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.": "报告像 `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` 这样可以替换为 `isset($a['a']['b']) && isset($b->b)` 的写法。"
+  "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.": "报告像 `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` 这样可以替换为 `isset($a['a']['b']) && isset($b->b)` 的写法。",
+  "Convert to short list syntax": "转换为短列表语法",
+  "Convert to traditional list syntax": "转换为传统列表语法"
 }
