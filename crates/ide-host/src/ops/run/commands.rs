@@ -85,7 +85,7 @@ pub async fn run_application_build(
     }
     let project = host.project(window)?;
     tokio::task::spawn_blocking(move || {
-        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &project.settings.effective());
+        let model = crate::ops::build::load(&crate::ops::build::workspace::window_scope(&project));
         let plan = ide_build::application_update::plan(
             &project.root,
             &model,
@@ -383,7 +383,7 @@ pub async fn run_tomcat_artifacts(host: &Host, window: &str) -> IdeResult<Vec<id
     let project = host.project(window)?;
     tokio::task::spawn_blocking(move || {
         let settings = project.settings.effective();
-        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let model = crate::ops::build::load(&crate::ops::build::workspace::window_scope(&project));
         let mut artifacts = ide_build::web::artifacts(&project.root, &model);
         // Without a build tool, the Project Structure's WAR artifacts are built by the IDE.
         if model.maven.is_none() && model.gradle.is_empty() {
@@ -432,7 +432,7 @@ async fn run_tomcat_build_inner(
             let _ = on_event.send(event);
         };
         let settings = project.settings.effective();
-        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let model = crate::ops::build::load(&crate::ops::build::workspace::window_scope(&project));
         let mut artifacts = ide_build::web::artifacts(&project.root, &model);
         if model.maven.is_none() && model.gradle.is_empty() {
             let detected = project.detected_roots.read().clone();
@@ -550,7 +550,7 @@ pub async fn run_tomcat_sync(
         // The build model maps each dependency module's output to the archive packaging it.
         let (cached_output, lib_modules) = match crate::ops::build::workspace::scope_for(&project, &module) {
             Ok(scope) => {
-                let model = crate::ops::build::load_synced(&scope.root, &scope.cache, &scope.settings);
+                let model = crate::ops::build::load_synced(&scope);
                 let cached = ide_build::jbuild::recorded_main_output(&scope.root, &scope.cache, &model, &module)
                     .and_then(|dir| ide_core::canonicalize(dir).ok())
                     .filter(|dir| class_paths.contains(dir));

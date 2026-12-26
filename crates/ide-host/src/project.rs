@@ -570,6 +570,7 @@ impl Host {
                     ide_sdk::jdtls::launch_directly(cfg);
                 }
                 if cfg.name == "groovy-language-server" {
+                    use crate::ops::build::workspace::{Scope, open_parents};
                     // Before the overrides: a classpath set in Settings › Language Servers wins.
                     let cache = match &member {
                         Some(member) if member != window_root => build_cache.join(crate::project::project_key(member)),
@@ -600,8 +601,13 @@ impl Host {
                         (root, own)
                     };
                     let excludes = dir_matcher(&excludes);
-                    let classpath =
-                        crate::ops::java::groovy_classpath(root, &cache, &effective, (excludes_root, &excludes));
+                    let scope = Scope {
+                        root: root.to_owned(),
+                        cache,
+                        settings: effective.clone(),
+                        others: open_parents(window_root, &build_cache, settings.reader()),
+                    };
+                    let classpath = crate::ops::java::groovy_classpath(&scope, (excludes_root, &excludes));
                     set_groovy_classpath(cfg, classpath, &effective);
                 }
                 ide_sdk::apply::server_protocol_overrides(cfg, &effective);
@@ -5068,10 +5074,14 @@ mod maven_linkage_tests {
         assert!(roots.roots.iter().any(|r| r.path == "b/src/main/java"));
         assert!(!roots.roots.iter().any(|r| r.path.starts_with("a/")));
         assert!(tmp.path().join("a/pom.xml").is_file());
-        let model = crate::ops::build::load(tmp.path(), &tmp.path().join("cache"), &settings);
+        let load = |settings: &ide_core::settings::Settings| {
+            use crate::ops::build::{load, workspace::Scope};
+            load(&Scope::alone(tmp.path().into(), tmp.path().join("cache"), settings.clone()))
+        };
+        let model = load(&settings);
         assert_eq!(model.maven.unwrap().projects.len(), 1);
         settings.languages.java.maven.unlinked_projects.push("b/pom.xml".into());
-        let model = crate::ops::build::load(tmp.path(), &tmp.path().join("cache"), &settings);
+        let model = load(&settings);
         assert!(model.maven.unwrap().projects.is_empty());
     }
 }
