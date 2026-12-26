@@ -2148,9 +2148,11 @@ fn follows_api_changes_through_the_log() {
     };
     // As the sets compiled against it read the recorded state.
     let since = |state: &SetState, generation| {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        model::write_json(file.path(), state).unwrap();
-        incremental::ApiLog::load(file.path()).unwrap().changes_since(generation)
+        // Not a `NamedTempFile`: Windows can refuse to replace a file that is open.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        model::write_json(&path, state).unwrap();
+        incremental::ApiLog::load(&path).unwrap().changes_since(generation)
     };
     state.log(2, changes(&["a/A"], &["X"]), false);
     state.log(3, changes(&["a/B"], &[]), false);
