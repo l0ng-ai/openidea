@@ -1290,57 +1290,9 @@ pub(super) struct Shared {
     log_tabs: Mutex<HashMap<(String, String), LogTabs>>,
     /// plugin → (UiStore revision, parsed setting schemas) so `settings.get` avoids re-parsing JSON.
     setting_schemas: RwLock<HashMap<String, (u64, Arc<SettingSchemaMap>)>>,
-    /// plugin → bounded read-through cache for small `storage.get` values and one-time dir setup.
-    storage_caches: Mutex<StorageCaches>,
 }
 
 type SettingSchemaMap = HashMap<String, super::ui_points::SettingSchema>;
-
-const MAX_CACHED_STORAGE_ENTRY_BYTES: usize = 64 * 1024;
-const MAX_CACHED_STORAGE_ENTRIES: usize = 256;
-const MAX_CACHED_STORAGE_TOTAL_BYTES: usize = 2 << 20;
-
-#[derive(Default)]
-struct StorageCaches {
-    generation: u64,
-    by_plugin: HashMap<String, StorageCache>,
-}
-
-#[derive(Default)]
-struct StorageCache {
-    ready: bool,
-    entries: HashMap<String, Option<String>>,
-    cached_bytes: usize,
-}
-
-impl StorageCache {
-    fn entry_size(key: &str, value: &Option<String>) -> usize {
-        key.len() + value.as_ref().map_or(0, String::len)
-    }
-
-    fn remove(&mut self, key: &str) {
-        if let Some(previous) = self.entries.remove(key) {
-            self.cached_bytes = self.cached_bytes.saturating_sub(Self::entry_size(key, &previous));
-        }
-    }
-
-    fn insert(&mut self, key: String, value: Option<String>) {
-        let added = Self::entry_size(&key, &value);
-        if added > MAX_CACHED_STORAGE_ENTRY_BYTES {
-            self.remove(&key);
-            return;
-        }
-        self.remove(&key);
-        if self.entries.len() >= MAX_CACHED_STORAGE_ENTRIES
-            || self.cached_bytes.saturating_add(added) > MAX_CACHED_STORAGE_TOTAL_BYTES
-        {
-            self.entries.clear();
-            self.cached_bytes = 0;
-        }
-        self.cached_bytes = self.cached_bytes.saturating_add(added);
-        self.entries.insert(key, value);
-    }
-}
 
 /// A window's log tabs of one plugin: key → what it runs, oldest first.
 type LogTabs = Vec<(String, ide_plugin::ServiceLog)>;
@@ -1446,16 +1398,7 @@ impl Shared {
             project_generations: Mutex::default(),
             log_tabs: Mutex::default(),
             setting_schemas: RwLock::default(),
-            storage_caches: Mutex::default(),
         })
-    }
-
-    /// Drops cached setting schemas and storage entries for `plugin` (e.g. on uninstall).
-    pub(super) fn invalidate_plugin_caches(&self, plugin: &str) {
-        self.setting_schemas.write().remove(plugin);
-        let mut caches = self.storage_caches.lock();
-        caches.generation = caches.generation.wrapping_add(1);
-        caches.by_plugin.remove(plugin);
     }
 
     pub(super) fn project_generation(&self, root: &Path) -> Result<u64, HostError> {
@@ -4182,31 +4125,12 @@ impl HostApi for PluginApi {
     }
 
     fn storage_get(&self, key: &str) -> Result<Option<String>, HostError> {
-        let (ready, seen_generation) = {
-            let caches = self.shared.storage_caches.lock();
-            if let Some(cache) = caches.by_plugin.get(self.id()) {
-                if let Some(cached) = cache.entries.get(key) {
-                    return Ok(cached.clone());
-                }
-                (cache.ready, caches.generation)
-            } else {
-                (false, caches.generation)
-            }
-        };
-        let dir = if ready { self.shared.storage_dir(self.id()) } else { self.storage()? };
-        let file = dir.join(entry_name(key));
-        let value = match std::fs::read(&file) {
-            Ok(bytes) => decode_entry(&bytes).filter(|(k, _)| *k == key).map(|(_, v)| v.to_owned()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(storage_io(e)),
-        };
-        let mut caches = self.shared.storage_caches.lock();
-        if caches.generation == seen_generation {
-            let cache = caches.by_plugin.entry(self.id().to_owned()).or_default();
-            cache.ready = true;
-            cache.insert(key.to_owned(), value.clone());
+        let file = self.storage()?.join(entry_name(key));
+        match std::fs::read(&file) {
+            Ok(bytes) => Ok(decode_entry(&bytes).filter(|(k, _)| *k == key).map(|(_, v)| v.to_owned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(storage_io(e)),
         }
-        Ok(value)
     }
 
     fn storage_set(&self, key: &str, value: Option<String>) -> Result<(), HostError> {
@@ -4216,16 +4140,10 @@ impl HostApi for PluginApi {
         let dir = self.storage()?;
         let file = dir.join(entry_name(key));
         let Some(value) = value else {
-            match std::fs::remove_file(&file) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(storage_io(e)),
-                _ => {}
-            }
-            let mut caches = self.shared.storage_caches.lock();
-            caches.generation = caches.generation.wrapping_add(1);
-            let cache = caches.by_plugin.entry(self.id().to_owned()).or_default();
-            cache.ready = true;
-            cache.insert(key.to_owned(), None);
-            return Ok(());
+            return match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(storage_io(e)),
+                _ => Ok(()),
+            };
         };
         let others: usize = entries(&dir)?.filter(|(name, _)| *name != file).map(|(_, size)| size).sum();
         if others + key.len() + value.len() > MAX_STORAGE {
@@ -4234,13 +4152,7 @@ impl HostApi for PluginApi {
                 MAX_STORAGE >> 20
             )));
         }
-        write_entry(&dir, key, &value)?;
-        let mut caches = self.shared.storage_caches.lock();
-        caches.generation = caches.generation.wrapping_add(1);
-        let cache = caches.by_plugin.entry(self.id().to_owned()).or_default();
-        cache.ready = true;
-        cache.insert(key.to_owned(), Some(value));
-        Ok(())
+        write_entry(&dir, key, &value)
     }
 
     fn storage_keys(&self, prefix: &str) -> Result<Vec<String>, HostError> {

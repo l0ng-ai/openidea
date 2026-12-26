@@ -331,35 +331,6 @@ fn storage_quota_counts_utf8_keys_and_values_and_preserves_data_on_failure() {
 }
 
 #[test]
-fn storage_get_caches_small_entries_and_updates_on_write_delete_and_invalidate() {
-    let tmp = tempfile::tempdir().unwrap();
-    let api = api(tmp.path(), Arc::default());
-    api.storage_set("config", Some("v1".into())).unwrap();
-    assert_eq!(api.storage_get("config").unwrap().as_deref(), Some("v1"));
-
-    // Cache hit does not require re-reading the entry file from disk.
-    let entry_file = api.shared.storage_dir(api.id()).join(entry_name("config"));
-    std::fs::remove_file(&entry_file).unwrap();
-    assert_eq!(api.storage_get("config").unwrap().as_deref(), Some("v1"));
-
-    // Invalidation drops the in-memory cache so the next read observes disk state.
-    api.shared.invalidate_plugin_caches(api.id());
-    assert_eq!(api.storage_get("config").unwrap(), None);
-
-    // Writes and deletes keep the cache coherent.
-    api.storage_set("config", Some("v2".into())).unwrap();
-    assert_eq!(api.storage_get("config").unwrap().as_deref(), Some("v2"));
-    api.storage_set("config", None).unwrap();
-    assert_eq!(api.storage_get("config").unwrap(), None);
-
-    // Oversized values bypass the bounded cache and still read from disk.
-    let large = "x".repeat(MAX_CACHED_STORAGE_ENTRY_BYTES + 1);
-    api.storage_set("big", Some(large.clone())).unwrap();
-    assert!(!api.shared.storage_caches.lock().by_plugin.get(api.id()).unwrap().entries.contains_key("big"));
-    assert_eq!(api.storage_get("big").unwrap().as_deref(), Some(large.as_str()));
-}
-
-#[test]
 fn settings_get_caches_schema_by_ui_revision_and_uses_single_key_lookup() {
     use std::sync::atomic::AtomicUsize;
 
