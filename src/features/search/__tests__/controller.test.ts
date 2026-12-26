@@ -771,6 +771,40 @@ describe("SeController", () => {
     expect(text.loading).toBe(false);
   });
 
+  it("expands only an explicit Text scope and ignores stale library results", async () => {
+    const searches: Array<{ q: SearchQuery; onFile: (f: FileMatches) => void; done: () => void }> = [];
+    const { c, deps, last } = setup({
+      searchText: (_request, q, onFile) => new Promise<void>((done) => searches.push({ q, onFile, done })),
+    });
+    c.run({ query: "needle", tab: "text", includeNonProject: false, extra: {} });
+    await flush();
+    expect(searches.at(-1)!.q.scope).toEqual({ kind: "project" });
+    searches.at(-1)!.done();
+    await flush();
+    c.run({ query: "needle", tab: "text", includeNonProject: true, fileSet: "test", extra: {} });
+    await flush();
+    const old = searches.at(-1)!;
+    expect(old.q.scope).toEqual({ kind: "projectAndLibraries" });
+    c.run({ query: "needle", tab: "text", includeNonProject: false, extra: {} });
+    await flush();
+    expect(searches.at(-1)!.q.scope).toEqual({ kind: "project" });
+    old.onFile({
+      path: "/cache/dependency.jar!/pkg/a.java",
+      relPath: "dependency.jar!/pkg/a.java",
+      library: true,
+      matches: [{ line: 1, text: "needle", ranges: [[0, 6]], textOffset: 0 }],
+    });
+    old.done();
+    searches.at(-1)!.done();
+    await flush();
+    expect(last().sections.get("text")!.items).toEqual([]);
+    expect(deps.cancel).toHaveBeenCalled();
+    c.run({ query: "needle", tab: "all", includeNonProject: true, extra: {} });
+    await flush();
+    expect(searches.at(-1)!.q.scope).toEqual({ kind: "project" });
+    searches.at(-1)!.done();
+  });
+
   it("forwards Text matching options and defaults omitted ones to false", async () => {
     const searchText = vi.fn(async (_id: number, _q: SearchQuery) => {});
     const { c } = setup({ searchText });

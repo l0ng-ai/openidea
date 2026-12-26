@@ -656,7 +656,13 @@ function SearchEverywhereDialog() {
       }
       if (e.altKey) openIntentions();
       else if (hasPrimaryModifier(e) && tab === "text")
-        closeThen(() => void executeAction("find.inPath", { query: searchQuery.trim() }));
+        closeThen(
+          () =>
+            void executeAction("find.inPath", {
+              query: searchQuery.trim(),
+              projectAndLibraries: tab === "text" && includeNonProject,
+            }),
+        );
       else if (listing) activate(activeRow);
       else if (!fresh && !settled && !sel.moved) pendingEnter.current = { side: e.shiftKey };
       else activateSelection(e.shiftKey);
@@ -702,6 +708,7 @@ function SearchEverywhereDialog() {
     !pluginsMode &&
     showEmpty &&
     tab !== "actions" &&
+    tab !== "text" &&
     !emptyQuery &&
     !listing &&
     !includeNonProject &&
@@ -766,7 +773,12 @@ function SearchEverywhereDialog() {
           )}
         />
       )}
-      {emptyShown && (
+      {snap?.sections.get("text")?.libraryLimitHit && (
+        <div className={styles.empty} role="status">
+          {tx("Library search incomplete. Narrow the file mask or try again.")}
+        </div>
+      )}
+      {emptyShown && !snap?.sections.get("text")?.libraryLimitHit && (
         <div className={styles.empty}>
           {pluginsMode
             ? !pluginsReady
@@ -836,7 +848,13 @@ function SearchEverywhereDialog() {
                 variant="ghost"
                 className={clsx(styles.include, styles.scope)}
                 value={includeNonProject ? "allPlaces" : fileSet}
-                options={SE_SCOPES}
+                options={
+                  tab === "text"
+                    ? SE_SCOPES.map((scope) =>
+                        scope.value === "allPlaces" ? { ...scope, label: "Project and Libraries" } : scope,
+                      )
+                    : SE_SCOPES
+                }
                 onChange={(v) => {
                   if (v === "allPlaces") setIncludeNonProject(true);
                   else setIncludeNonProject(false, { fileSet: v });
@@ -877,7 +895,15 @@ function SearchEverywhereDialog() {
               className={styles.headerButton}
               title={tx("Open in Find Tool Window")}
               shortcut={tab === "text" ? formatBinding(hostBinding("Meta+Enter")) : undefined}
-              onClick={() => closeThen(() => void executeAction("find.inPath", { query: searchQuery.trim() }))}
+              onClick={() =>
+                closeThen(
+                  () =>
+                    void executeAction("find.inPath", {
+                      query: searchQuery.trim(),
+                      projectAndLibraries: tab === "text" && includeNonProject,
+                    }),
+                )
+              }
             />
           )}
         </div>

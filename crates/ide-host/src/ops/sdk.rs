@@ -433,20 +433,55 @@ pub async fn sdk_project_libraries(
 ) -> IdeResult<Vec<ide_sdk::libraries::LibraryGroup>> {
     host.require_trust(window)?;
     let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = discover_project_libraries(host, &project, &cancel, on_groups).await;
+    host.end_request(request);
+    let groups = result?;
+    if host.project(window).is_ok_and(|current| std::sync::Arc::ptr_eq(&current, &project)) {
+        host.mcp_reports.set_libraries(host.owner_window(window), &project, group_roots(&groups));
+    }
+    Ok(groups)
+}
+
+fn group_roots(groups: &[ide_sdk::libraries::LibraryGroup]) -> Vec<PathBuf> {
+    groups.iter().flat_map(|g| g.roots.iter().map(|r| r.path.0.clone())).collect()
+}
+
+/// Search obtains roots from the same host discovery, never from IPC-supplied
+/// filesystem paths. If the library tree has not finished discovering yet, join
+/// its cancellable singleflight rather than returning a false empty result.
+pub(crate) async fn search_library_roots(
+    host: &Host,
+    window: &str,
+    project: &std::sync::Arc<crate::project::Project>,
+    cancel: &ide_core::CancellationToken,
+) -> IdeResult<Vec<PathBuf>> {
+    project.require_trust()?;
+    let owner = host.owner_window(window);
+    if let Some(roots) = host.mcp_reports.library_snapshot(owner, project) {
+        return Ok(roots);
+    }
+    let groups = discover_project_libraries(host, project, cancel, Channel::new(|_| {})).await?;
+    let roots = group_roots(&groups);
+    if !cancel.is_cancelled() && host.project(window).is_ok_and(|current| std::sync::Arc::ptr_eq(&current, project)) {
+        host.mcp_reports.set_libraries(owner, project, roots.clone());
+    }
+    Ok(roots)
+}
+
+async fn discover_project_libraries(
+    host: &Host,
+    project: &std::sync::Arc<crate::project::Project>,
+    cancel: &ide_core::CancellationToken,
+    on_groups: Channel<Vec<ide_sdk::libraries::LibraryGroup>>,
+) -> IdeResult<Vec<ide_sdk::libraries::LibraryGroup>> {
     let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
     let config = host.config_dir.clone();
-    let cancel = host.begin_project_request(window, request);
     let (exclusions, matcher) = match project.cached_excluded_dirs(&settings) {
         Some(hit) => hit,
         None => {
             let (project, settings) = (project.clone(), settings.clone());
-            match host.blocking(move || Ok(project.excluded_dirs(&settings))).await {
-                Ok(dirs) => dirs,
-                Err(e) => {
-                    host.end_request(request);
-                    return Err(e);
-                }
-            }
+            host.blocking(move || Ok(project.excluded_dirs(&settings))).await?
         }
     };
     let container = container_python::library_group(host, &root, &settings);
@@ -456,12 +491,12 @@ pub async fn sdk_project_libraries(
         project.lsp.java_classpath_revision(),
     ))
     .unwrap_or_default();
-    let result = project
+    project
         .libraries_flight
         .run(
             // A scan with other excluded folders is never joined.
             |epoch| (epoch, settings_key.clone(), exclusions),
-            &cancel,
+            cancel,
             on_groups,
             |leader_cancel, fanout| {
                 let lsp = project.lsp.clone();
@@ -515,14 +550,7 @@ pub async fn sdk_project_libraries(
                 }
             },
         )
-        .await;
-    host.end_request(request);
-    let groups = result?;
-    if host.project(window).is_ok_and(|current| std::sync::Arc::ptr_eq(&current, &project)) {
-        host.mcp_reports
-            .set_libraries(window, groups.iter().flat_map(|g| g.roots.iter().map(|r| r.path.0.clone())).collect());
-    }
-    Ok(groups)
+        .await
 }
 
 /// Looks up `names` (bare command names): `node_modules/.bin` above `near`, then the search path.

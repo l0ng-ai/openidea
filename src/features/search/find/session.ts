@@ -10,6 +10,7 @@
  * per file and are published at most once per `PUBLISH_INTERVAL_MS`, so a burst of
  * files costs one view update instead of one per file.
  */
+import { markLibraryFile } from "@/editor/api";
 import { currentRange, followEdits, setReadFrom, type ResultRange } from "@/editor/resultPositions";
 import type { FileMatches, LineMatch, RequestId, SearchQuery, SearchSummary } from "@/platform/ipc";
 import { changesCase, expandReplacement, parseReplacement } from "@/platform/replacement";
@@ -186,6 +187,7 @@ export class FindSession {
       if (seq !== this.seq) return;
       const summary = await this.deps.start(request, query, (f) => {
         if (seq !== this.seq) return;
+        if (f.library) markLibraryFile(f.path);
         files.push(f);
         onRenewed?.(f.path, this.before.get(f.path), f);
         this.before.delete(f.path);
@@ -281,6 +283,8 @@ export interface MatchRow {
   place: ResultRange;
   /** Raw matched substrings (for replace previews). */
   matched: string[];
+  /** Read-only dependency result, not a Replace target. */
+  library?: boolean;
   /** Start of every match on the line (identifies the usages to replace). */
   starts: Array<{ line: number; col: number }>;
 }
@@ -299,6 +303,7 @@ export function matchRows(files: readonly FileMatches[]): MatchRow[] {
         // A long line comes in several windows: the column tells them apart.
         key: `${f.path}:${m.line}:${first[0] + m.textOffset}`,
         file: f,
+        ...(f.library ? { library: true } : {}),
         path: f.path,
         relPath: f.relPath,
         line: m.line,

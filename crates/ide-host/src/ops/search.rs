@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+pub(crate) mod library_search;
 
 /// Built-in language IDs for data, serialized assets, documentation, config, and logs.
 /// Files of these languages remain fully searchable after source-code files stream.
@@ -133,26 +136,86 @@ pub async fn search_start(
     on_event: Channel<SearchEvent>,
 ) -> IdeResult<()> {
     let project = host.project(window)?;
-    let cancel = host.begin_request(request);
-    let events = on_event.clone();
+    let cancel = host.begin_project_read_request(window, request);
     let syntax = host.syntax();
-    let summary = host
-        .blocking(move || {
-            let started = std::time::Instant::now();
-            if !query.include_excluded {
-                query.exclude.extend(project.search_excludes_for(&project.root, &query.scope));
-            }
-            let elapsed = started.elapsed();
-            if elapsed > SLOW_SETUP {
-                tracing::info!(ms = elapsed.as_millis() as u64, "find in files: slow to find the excluded folders");
-            }
-            search_project(&project, &syntax, &query, &cancel, &|file| {
-                let _ = events.send(SearchEvent::File { file });
+    let requested_libraries = matches!(query.scope, ide_search::SearchScope::ProjectAndLibraries);
+    let expanded = requested_libraries && project.is_trusted();
+    let library_query = expanded.then(|| query.clone());
+    // Only the project's emitted paths are needed to avoid a duplicate hit in
+    // a declared library folder that is also covered by the project walk.
+    let seen = Arc::new(Mutex::new(HashSet::new()));
+    let result = async {
+        let (p, s, c, events, found) =
+            (project.clone(), syntax.clone(), cancel.clone(), on_event.clone(), seen.clone());
+        let mut summary = host
+            .blocking(move || {
+                let started = std::time::Instant::now();
+                if !query.include_excluded {
+                    query.exclude.extend(p.search_excludes_for(&p.root, &query.scope));
+                }
+                let elapsed = started.elapsed();
+                if elapsed > SLOW_SETUP {
+                    tracing::info!(ms = elapsed.as_millis() as u64, "find in files: slow to find the excluded folders");
+                }
+                search_project(&p, &s, &query, &c, &|file| {
+                    if expanded {
+                        found.lock().insert(file.path.0.clone());
+                    }
+                    if !c.is_cancelled() {
+                        let _ = events.send(SearchEvent::File { file });
+                    }
+                })
             })
-        })
-        .await;
+            .await?;
+        if let Some(mut query) = library_query
+            && !query.pattern.is_empty()
+            && !summary.limit_hit
+            && !cancel.is_cancelled()
+        {
+            match super::sdk::search_library_roots(host, window, &project, &cancel).await {
+                Ok(mut roots) if !cancel.is_cancelled() && project.is_trusted() => {
+                    let max = if query.max_matches == 0 { 10_000 } else { query.max_matches };
+                    query.max_matches = max.saturating_sub(summary.matches);
+                    if query.max_matches != 0 {
+                        let events = on_event.clone();
+                        let c = cancel.clone();
+                        let seen = std::mem::take(&mut *seen.lock());
+                        let added = host
+                            .blocking(move || {
+                                library_search::include_attached_sources(
+                                    &mut roots,
+                                    &project.lsp.java_source_attachments(),
+                                );
+                                let literals = |path: &Path, text: &str| literals_of(&project, &syntax, path, text);
+                                let decode =
+                                    |path: &Path, bytes: &[u8]| project.documents.decode_search_bytes(path, bytes);
+                                library_search::search(&roots, &query, Some(&literals), &decode, &c, seen, &|file| {
+                                    if !c.is_cancelled() {
+                                        let _ = events.send(SearchEvent::File { file });
+                                    }
+                                })
+                            })
+                            .await?;
+                        summary.files = summary.files.saturating_add(added.files);
+                        summary.matches = summary.matches.saturating_add(added.matches);
+                        summary.elapsed_ms = summary.elapsed_ms.saturating_add(added.elapsed_ms);
+                        summary.limit_hit |= added.limit_hit || summary.matches >= max;
+                        summary.library_limit_hit |= added.library_limit_hit;
+                        summary.cancelled |= added.cancelled;
+                    }
+                }
+                // A failed discovery is an unavailable library pass, never a claim of completeness.
+                Err(_) if !cancel.is_cancelled() => summary.library_limit_hit = true,
+                _ => {}
+            }
+        }
+        summary.cancelled |= cancel.is_cancelled();
+        summary.library_limit_hit |= requested_libraries && !expanded && !summary.cancelled;
+        Ok::<_, ide_core::IdeError>(summary)
+    }
+    .await;
     host.end_request(request);
-    let _ = on_event.send(SearchEvent::Done { summary: summary? });
+    let _ = on_event.send(SearchEvent::Done { summary: result? });
     Ok(())
 }
 
@@ -187,6 +250,7 @@ pub(crate) fn search_project(
             ));
     let content_roots: Vec<std::path::PathBuf> = match query.scope {
         ide_search::SearchScope::Project
+        | ide_search::SearchScope::ProjectAndLibraries
         | ide_search::SearchScope::FileSet { .. }
         | ide_search::SearchScope::Pattern { .. } => project
             .content_roots()

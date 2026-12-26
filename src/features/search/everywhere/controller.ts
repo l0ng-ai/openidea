@@ -5,6 +5,7 @@
  * that support it. Sections whose inputs didn't change are not re-fetched
  * (e.g. "Show more" on one section).
  */
+import { markLibraryFile } from "@/editor/api";
 import type { Action } from "@/platform/actions";
 import type {
   FileMatch,
@@ -12,6 +13,7 @@ import type {
   ProjectFileSet,
   RequestId,
   SearchQuery,
+  SearchSummary,
   SymbolFilter,
   SymbolMatch,
   WorkspaceSymbol,
@@ -69,7 +71,11 @@ export interface SeDeps {
   /** Optional language-server symbols; rejects with `unavailable` when no server. */
   workspaceSymbols?(request: RequestId, query: string): Promise<WorkspaceSymbol[]>;
   /** Streams text matches; resolves when the search finished or was cancelled. */
-  searchText(request: RequestId, query: SearchQuery, onFile: (f: FileMatches) => void): Promise<void>;
+  searchText(
+    request: RequestId,
+    query: SearchQuery,
+    onFile: (f: FileMatches) => void,
+  ): Promise<SearchSummary | null | void>;
   cancel(request: RequestId): void;
   nextRequestId(): RequestId;
   actions(): readonly Action[];
@@ -163,6 +169,7 @@ export class SeController {
   /** External Libraries changed: Files with non-project items lists their archives. */
   invalidateLibraryFiles() {
     this.signatures.delete("files");
+    this.signatures.delete("text");
   }
 
   invalidateFiles() {
@@ -258,9 +265,16 @@ export class SeController {
     return !this.disposed && this.live.get(id) === gen;
   }
 
-  private set(id: SectionId, gen: number, items: SeItem[], hasMore: boolean, loading: boolean) {
+  private set(
+    id: SectionId,
+    gen: number,
+    items: SeItem[],
+    hasMore: boolean,
+    loading: boolean,
+    libraryLimitHit = false,
+  ) {
     if (!this.isLive(id, gen)) return;
-    this.sections.set(id, { items, hasMore, loading });
+    this.sections.set(id, { items, hasMore, loading, ...(libraryLimitHit ? { libraryLimitHit: true } : {}) });
     if (items.length) this.elapsed = Math.max(0, Math.round(this.deps.now() - this.started));
     if (!loading) {
       this.live.delete(id);
@@ -610,11 +624,19 @@ export class SeController {
       wholeWord: req?.filter?.wholeWord ?? false,
       include: req?.filter?.mask ? [req.filter.mask] : [],
       exclude: [],
-      scope: req?.fileSet && req.fileSet !== "all" ? { kind: "fileSet", set: req.fileSet } : { kind: "project" },
+      // Only the Text tab's explicit expanded scope opts into this expensive pass.
+      // The All tab's automatic widening must not start a library content scan.
+      scope:
+        req?.tab === "text" && req.includeNonProject
+          ? { kind: "projectAndLibraries" }
+          : req?.fileSet && req.fileSet !== "all"
+            ? { kind: "fileSet", set: req.fileSet }
+            : { kind: "project" },
       maxMatches: limit + 1,
     };
-    await this.deps.searchText(request, query, (f) => {
+    const summary = await this.deps.searchText(request, query, (f) => {
       if (!this.isLive(id, gen) || hasMore) return;
+      if (f.library) markLibraryFile(f.path);
       for (const t of textItems(f.path, f.relPath, f.matches)) {
         if (items.length >= limit) {
           hasMore = true;
@@ -624,6 +646,6 @@ export class SeController {
       }
       this.set(id, gen, [...items], hasMore, true);
     });
-    this.set(id, gen, items, hasMore, false);
+    this.set(id, gen, items, hasMore, false, !!summary?.libraryLimitHit);
   }
 }

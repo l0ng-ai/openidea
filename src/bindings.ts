@@ -13205,6 +13205,8 @@ export type FileMatches = FileMatches_Serialize | FileMatches_Deserialize;
 export type FileMatches_Deserialize = {
 	path: IpcPath,
 	relPath: string,
+	/**  The match is in a read-only dependency source/resource. */
+	library?: boolean,
 	matches: LineMatch_Deserialize[],
 	/**  The open document they were found in; `None` for the file on disk. */
 	doc?: SearchedDoc | null,
@@ -13214,6 +13216,8 @@ export type FileMatches_Deserialize = {
 export type FileMatches_Serialize = {
 	path: IpcPath,
 	relPath: string,
+	/**  The match is in a read-only dependency source/resource. */
+	library?: boolean,
 	matches: LineMatch_Serialize[],
 	/**  The open document they were found in; `None` for the file on disk. */
 	doc?: SearchedDoc | null,
@@ -22279,7 +22283,12 @@ export type SearchQuery = {
 	skipLargeFiles?: boolean,
 };
 
-export type SearchScope = { kind: "project" } | { kind: "directory"; path: IpcPath } | { kind: "files"; paths: IpcPath[] } | 
+export type SearchScope = { kind: "project" } | 
+/**
+ *  The project and the owning host's discovered library source / resource roots.
+ *  The filesystem walker treats this as Project; the host adds a read-only library pass.
+ */
+{ kind: "projectAndLibraries" } | { kind: "directory"; path: IpcPath } | { kind: "files"; paths: IpcPath[] } | 
 /**
  *  IDEA's named scopes over the project's roots ("Project Production Files" …).
  *  Walks the project like `Project`; the caller passes the matching [`PathFilter`].
@@ -22295,6 +22304,8 @@ export type SearchSummary = {
 	files: number,
 	matches: number,
 	limitHit: boolean,
+	/**  The separate library pass reached its file/byte budget (not a match limit). */
+	libraryLimitHit?: boolean,
 	cancelled: boolean,
 	elapsedMs: number,
 };

@@ -186,7 +186,7 @@ impl Archive {
             (tar_nodes(kind, &file)?, Contents::Tar(kind, Mutex::new(file)))
         } else {
             let mut zip = open_zip(file).map_err(|e| zip_error(path, e))?;
-            let nodes = zip_nodes(&mut zip)?;
+            let nodes = zip_nodes(&mut zip, None)?;
             (nodes, Contents::Zip(Mutex::new(zip)))
         };
         Ok(Self { stamp, mtime_ms, nodes, contents })
@@ -194,13 +194,30 @@ impl Archive {
 }
 
 /// The directory tree of a zip, with each entry's central-directory index.
-fn zip_nodes(zip: &mut Zip) -> IdeResult<HashMap<String, Node>> {
-    let mut nodes: HashMap<String, Node> = HashMap::with_capacity(zip.len());
+fn zip_nodes(zip: &mut Zip, cancel: Option<&ide_core::CancellationToken>) -> IdeResult<HashMap<String, Node>> {
+    let mut nodes: HashMap<String, Node> =
+        if cancel.is_some() { HashMap::new() } else { HashMap::with_capacity(zip.len()) };
     nodes.insert(String::new(), Node { dir: true, size: 0, modified: None, index: None, children: Vec::new() });
+    let mut name_bytes = 0usize;
     for i in 0..zip.len() {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(IdeError::cancelled());
+        }
         let Ok(file) = zip.by_index_raw(i) else { continue };
         let Ok(name) = file.name() else { continue };
         let Some(name) = clean_name(&name) else { continue };
+        // Content search must bound central-directory expansion too: each
+        // implicit parent becomes a node in the normalized browsing tree.
+        if cancel.is_some() {
+            name_bytes = name_bytes.saturating_add(name.len());
+            if name.len() > 4096
+                || name.split('/').count() > 128
+                || name_bytes > 16 * 1024 * 1024
+                || nodes.len() > 200_000
+            {
+                return Err(IdeError::invalid("library archive directory exceeds search bounds"));
+            }
+        }
         let (dir, size) = (file.is_dir(), file.size());
         let modified = file
             .last_modified()
@@ -352,9 +369,46 @@ pub fn archive_file_names(path: &Path) -> IdeResult<Vec<String>> {
     let file = File::open(path)?;
     let nodes = match tar_kind(path) {
         Some(kind) => tar_nodes(kind, &file)?,
-        None => zip_nodes(&mut open_zip(file).map_err(|e| zip_error(path, e))?)?,
+        None => zip_nodes(&mut open_zip(file).map_err(|e| zip_error(path, e))?, None)?,
     };
     Ok(nodes.into_iter().filter(|(_, n)| !n.dir).map(|(name, _)| name).collect())
+}
+
+/// Visit files of a zip-based library archive once, without extracting them or
+/// evicting the browsing cache. Names and duplicate-entry resolution are exactly
+/// those used by the read-only archive editor. The visitor may return false to stop;
+/// None means the central directory exceeded the caller's entry budget.
+/// The caller bounds uncompressed bytes read from each entry.
+pub fn visit_zip_entries(
+    path: &Path,
+    max_entries: usize,
+    cancel: &ide_core::CancellationToken,
+    accepts: impl Fn(&str) -> bool,
+    mut visit: impl FnMut(&str, u64, &mut dyn Read) -> bool,
+) -> IdeResult<Option<usize>> {
+    let mut zip = open_zip(File::open(path)?).map_err(|e| zip_error(path, e))?;
+    let count = zip.len();
+    if count > max_entries {
+        return Ok(None);
+    }
+    let nodes = zip_nodes(&mut zip, Some(cancel))?;
+    let mut files: Vec<_> = nodes.into_iter().filter(|(_, n)| !n.dir).collect();
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (name, node) in files {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if !accepts(&name) {
+            continue;
+        }
+        let Some(index) = node.index else { continue };
+        let mut entry = zip.by_index(index).map_err(|e| zip_error(path, e))?;
+        let size = entry.size();
+        if !visit(&name, size, &mut entry) {
+            break;
+        }
+    }
+    Ok(Some(count))
 }
 
 /// Lists one folder of an archive (`dir` = `""` for its root): directories
@@ -589,6 +643,54 @@ pub(crate) mod tests {
         let mut files = archive_file_names(&jar).unwrap();
         files.sort();
         assert_eq!(files, ["a.txt", "dir/b.txt"]);
+    }
+
+    #[test]
+    fn search_visitor_matches_buffered_archive_browsing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("search.jar");
+        write_zip(
+            &jar,
+            &[
+                ("damaged.txt", "bad"),
+                ("pkg/Same.txt", "first"),
+                ("pkg/./Same.txt", "last"),
+                ("pkg/Other.txt", "other"),
+            ],
+        );
+        let mut bytes = std::fs::read(&jar).unwrap();
+        bytes[0] = b'X';
+        std::fs::write(&jar, bytes).unwrap();
+        let opened = archive(&jar).unwrap();
+        let cancel = ide_core::CancellationToken::new();
+        let mut matches = Vec::new();
+        let count = visit_zip_entries(
+            &jar,
+            10,
+            &cancel,
+            |_| true,
+            |name, size, reader| {
+                let mut contents = Vec::new();
+                reader.read_to_end(&mut contents).unwrap();
+                assert_eq!(contents.len() as u64, size);
+                assert_eq!(contents, read_archive_entry(&jar, name).unwrap().0);
+                matches.push((name.to_owned(), contents));
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(count, Some(4));
+        assert_eq!(
+            matches,
+            [("pkg/Other.txt".to_owned(), b"other".to_vec()), ("pkg/Same.txt".to_owned(), b"last".to_vec())]
+        );
+        assert!(Arc::ptr_eq(&opened, &archive(&jar).unwrap()));
+        assert_eq!(visit_zip_entries(&jar, 1, &cancel, |_| true, |_, _, _| panic!("over budget")).unwrap(), None);
+        cancel.cancel();
+        assert_eq!(
+            visit_zip_entries(&jar, 10, &cancel, |_| true, |_, _, _| panic!("cancelled")).unwrap_err().kind,
+            ide_core::error::ErrorKind::Cancelled
+        );
     }
 
     #[test]
