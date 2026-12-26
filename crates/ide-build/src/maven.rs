@@ -3046,9 +3046,9 @@ pub fn goto_declaration(text: &str, path: &Path, pos: Pos, local_repo: Option<Pa
 /// The declaration of the property `name` in the pom at `path`, for files it configures
 /// outside the pom itself (a YAML resource's `@name@`): the first `<properties>` entry
 /// along the parent chain declaring it, `project.*` built-ins included.
-pub fn property_declaration(pom: &Path, name: &str, local_repo: Option<PathBuf>) -> Option<PomGoto> {
+pub fn property_declaration(pom: &Path, name: &str, options: &PomNavigationOptions) -> Option<PomGoto> {
     let text = xml::read_text(pom)?;
-    property_target(&text, pom, name, &PomNavigationOptions { local_repo, ..PomNavigationOptions::default() })
+    property_target(&text, pom, name, options)
 }
 
 /// [`goto_declaration`], where a `<parent>` and a dependency or plugin whose version no
@@ -3749,8 +3749,8 @@ fn collect_duplicates_in_block(
     }
 }
 
-/// The `<parent>` target: the POM found through `relativePath` / the local repository,
-/// else a project module from another opened build with the same coordinates.
+/// The `<parent>` target: the POM `relativePath` leads to when it is the declared parent, else a
+/// project module with its coordinates, else the local repository's POM.
 fn parent_target(
     parent: &Element,
     path: &Path,
@@ -3761,6 +3761,13 @@ fn parent_target(
     let group = parent.text_of("groupId")?;
     let artifact = parent.text_of("artifactId")?;
     let version = parent.text_of("version").unwrap_or_default();
+    if let Some(parent) = parse_pom(text).and_then(|pom| pom.parent)
+        && let Some(pom) = options.resolver().maven_parent(path.parent()?, &parent)
+        && let Some(parent_text) = xml::read_text(&pom)
+    {
+        let pom = ide_core::canonicalize(&pom).unwrap_or(pom);
+        return Some(pom_goto(pom, &parent_text, artifact));
+    }
     // Prefer the source POM when the parent is another project in the workspace;
     // an installed copy in the local repository is only the fallback. A stale module
     // entry must not hide that fallback when its file has since disappeared.
