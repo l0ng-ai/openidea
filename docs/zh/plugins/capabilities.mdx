@@ -82,6 +82,7 @@ optional = ["net:127.0.0.1", "clipboard.read"]
 | `java.agent`             | 高   | 在你启动的 Java 应用中运行插件的 Java 代理（见下文“Java 代理”）                                                                                                                                                         | 1.10                       |
 | `ipc:<path>`             | 高   | 项目所在机器上的本地 Unix 套接字或 Windows 命名管道                                                                                                                                                                     | 1.4                        |
 | `ide.commands`           | 高   | 像用户亲自选择一样运行任意 IDE 操作或其他插件的命令，包括运行程序、提交和推送。插件自己的命令不受此限制。                                                                                                               | 1.4                        |
+| `plugin:<API id>`        | 不定 | 调用另一个插件的一个 API（API 1.27）。该权限来自 `[[depends]]` 的 `apis`，而不是 `[capabilities]`；当更新使 API 能做更多事情时会再次询问。响应期间，对方插件只拥有该 API 在 `uses` 中列出的权限。                       |
 
 `host::current_input_method()`（API 1.26）同样需要 `events.input`。它只读取调用窗口当前的系统输入源，
 不订阅事件，也不切换键盘。无桌面的宿主、插件运行在远程项目的服务器上、无调用窗口或窗口未处于前台时返回 `None`；未授权则返回权限错误。

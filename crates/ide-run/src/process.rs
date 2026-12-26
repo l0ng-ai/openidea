@@ -302,6 +302,15 @@ pub(crate) fn invocation(config: &RunConfig, cwd: &Path) -> Invocation {
     invocation_in(config, cwd, None, None)
 }
 
+/// Whether the command is one line for the shell (`mvn clean package`), not a program to start.
+fn is_shell_line(config: &RunConfig, cwd: &Path) -> bool {
+    let command = config.command.trim();
+    let looks_like_shell = command.contains(char::is_whitespace) || command.contains(SHELL_CHARS);
+    let profile_executable =
+        config.kind == "dotnet" && config.extras.params.get("profileExecutable").is_some_and(|host| host == command);
+    !profile_executable && config.args.is_empty() && looks_like_shell && !cwd.join(command).is_file()
+}
+
 /// `search` is the PATH the child will actually have. Program resolution must use it:
 /// activation can put a different interpreter's folders first (see [`crate::python_path::activate_conda`]).
 fn invocation_in(
@@ -312,10 +321,7 @@ fn invocation_in(
 ) -> Invocation {
     let windows = cfg!(windows);
     let command = config.command.trim();
-    let looks_like_shell = command.contains(char::is_whitespace) || command.contains(SHELL_CHARS);
-    let profile_executable =
-        config.kind == "dotnet" && config.extras.params.get("profileExecutable").is_some_and(|host| host == command);
-    if !profile_executable && config.args.is_empty() && looks_like_shell && !cwd.join(command).is_file() {
+    if is_shell_line(config, cwd) {
         return shell_invocation(command, windows, std::env::var("COMSPEC").ok());
     }
     let mut args = config.args.clone();
@@ -1599,6 +1605,18 @@ fn launch_env(root: &Path, config: &RunConfig) -> IdeResult<LaunchEnv> {
             env.vars.insert("PATH".into(), text.to_owned());
         }
     }
+    let command = config.command.trim();
+    let program = if is_shell_line(config, &cwd) { ide_core::output_encoding::first_word(command) } else { command };
+    let var = |key: &str| match env.vars.get(key) {
+        Some(value) => Some(value.into()),
+        None if env.clear => None,
+        None => ide_core::process::host_var_os_in(&cwd, key),
+    };
+    if let Some(home) = env.vars.get("JAVA_HOME")
+        && let Some(java) = ide_core::version_managers::shim_java_version(program, OsStr::new(home), &cwd, &var)
+    {
+        env.vars.insert(ide_core::version_managers::MISE_JAVA_VERSION.into(), java);
+    }
     Ok(env)
 }
 
@@ -2743,5 +2761,42 @@ mod tests {
         let signaled_current = trace.iter().any(|(target, _)| *target == -(current as libc::pid_t));
         assert!(!signaled_stale, "kill_tree signaled the reaped build pid {stale}: {trace:?}");
         assert!(signaled_current, "kill_tree did not signal the follow-up pid {current}: {trace:?}");
+    }
+
+    /// mise's shims set the `JAVA_HOME` of the Java they select, not the one they are given.
+    #[test]
+    fn maven_and_gradle_give_the_jdk_of_the_configuration_to_mise() {
+        let dir = tempfile::tempdir().unwrap();
+        let jdk = dir.path().join("jdk17");
+        std::fs::create_dir_all(jdk.join("bin")).unwrap();
+        std::fs::write(jdk.join("bin").join(if cfg!(windows) { "java.exe" } else { "java" }), "").unwrap();
+        ide_core::project_env::set(
+            dir.path(),
+            vec![("MISE_DATA_DIR".into(), Some("mise".into())), ("MISE_JAVA_VERSION".into(), None)],
+        );
+        let selected = |command: &str, args: &[&str], env: &[(&str, &str)]| {
+            let mut config = bare_config(env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect());
+            config.command = command.into();
+            config.args = args.iter().map(|a| (*a).to_owned()).collect();
+            launch_env(dir.path(), &config).unwrap().vars.remove("MISE_JAVA_VERSION")
+        };
+        let home = jdk.to_string_lossy();
+        let java_home = [("JAVA_HOME", &*home)];
+        assert_eq!(selected("mvn", &["-version"], &java_home), None, "without mise");
+        std::fs::create_dir(dir.path().join("mise")).unwrap();
+        let chosen = Some(format!("path:{}", if cfg!(windows) { home.replace('\\', "/") } else { home.to_string() }));
+        assert_eq!(selected("mvn", &["-version"], &java_home), chosen);
+        assert_eq!(selected("gradle", &["build"], &java_home), chosen);
+        assert_eq!(selected("mvn -version", &[], &java_home), chosen, "one shell line");
+        assert_eq!(selected("\"mvn\" -version", &[], &java_home), chosen, "a quoted program");
+        assert_eq!(selected("mvn", &["-version"], &[("JAVA_HOME", "jdk17")]), chosen, "relative to the project");
+        // Nothing changes for another tool, without a JDK, or for a folder that is none.
+        assert_eq!(selected("java", &["-version"], &java_home), None);
+        assert_eq!(selected("mvn-report", &["-version"], &java_home), None);
+        assert_eq!(selected("mvn", &["-version"], &[]), None);
+        assert_eq!(selected("mvn", &["-version"], &[("JAVA_HOME", "jdk17/bin")]), None);
+        let own = [("JAVA_HOME", &*home), ("MISE_JAVA_VERSION", "21")];
+        assert_eq!(selected("mvn", &["-version"], &own).as_deref(), Some("21"), "the user's own choice stays");
+        ide_core::project_env::set(dir.path(), Vec::new());
     }
 }

@@ -1360,11 +1360,16 @@ pub struct Repo {
     execution_allowed: std::sync::atomic::AtomicBool,
     git_executable: std::sync::RwLock<Option<std::sync::Arc<Path>>>,
     root: PathBuf,
+    /// The file system `root` was on when it was opened.
+    #[cfg(unix)]
+    device: Option<u64>,
     git_dir: PathBuf,
     inner: std::sync::Mutex<repo::Cache>,
     ignored: std::sync::RwLock<IgnoredNames>,
     /// Working-tree status from `git status` instead of gitoxide.
     cli_status: std::sync::atomic::AtomicBool,
+    /// Untracked folders the last full status named as a whole.
+    untracked_folders: std::sync::RwLock<Vec<String>>,
     /// Set once the worktree or its git directory is no longer valid so callers stop retrying it.
     stale: std::sync::atomic::AtomicBool,
     automatic_shelf: std::sync::RwLock<Option<shelf::AutomaticShelf>>,

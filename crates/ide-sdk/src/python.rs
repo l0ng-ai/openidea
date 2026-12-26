@@ -551,6 +551,11 @@ pub(crate) fn has_pip(python: &Path) -> bool {
 
 fn installer(python: &Path) -> IdeResult<Installer> {
     let uv = ide_core::tool_path::find_command("uv", &crate::exec::search_path(), Path::new(""));
+    installer_with(python, uv, uv_install_dirs(python))
+}
+
+/// Where uv can be when it is not on PATH.
+fn uv_install_dirs(python: &Path) -> impl Iterator<Item = PathBuf> {
     let dirs = ["UV_INSTALL_DIR", "UV_UNMANAGED_INSTALL"]
         .into_iter()
         .filter_map(ide_core::process::host_var_os)
@@ -560,7 +565,29 @@ fn installer(python: &Path) -> IdeResult<Installer> {
     let dirs = dirs
         .chain(dirs::home_dir().into_iter().flat_map(|h| [h.join(".local/bin"), h.join("scoop/shims")]))
         .chain(dirs::data_local_dir().map(|d| d.join("Microsoft/WinGet/Links")));
-    installer_with(python, uv, dirs)
+    dirs.chain(base_scripts_dir(python))
+}
+
+/// Where the environment `python` belongs to, or a venv is based on, keeps its commands. A Conda
+/// environment's is only on PATH while the environment is active.
+pub(crate) fn base_scripts_dir(python: &Path) -> Option<PathBuf> {
+    // The folder of the base interpreter.
+    let home = venv_of(python).and_then(|venv| {
+        let cfg = std::fs::read_to_string(venv.join("pyvenv.cfg")).ok()?;
+        cfg.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == "home").then(|| PathBuf::from(value.trim()))
+        })
+    });
+    let dir = home.or_else(|| python.parent().map(Path::to_path_buf))?;
+    Some(if cfg!(windows) { dir.join(bin_dir()) } else { dir })
+}
+
+fn uv_in(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    dirs.into_iter().filter(|dir| dir.is_absolute()).find_map(|dir| {
+        let path = std::env::join_paths([dir]).ok()?;
+        ide_core::tool_path::find_command("uv", &path, Path::new(""))
+    })
 }
 
 pub(crate) fn installer_with(
@@ -569,12 +596,7 @@ pub(crate) fn installer_with(
     install_dirs: impl IntoIterator<Item = PathBuf>,
 ) -> IdeResult<Installer> {
     let venv = venv_of(python);
-    let uv = uv.or_else(|| {
-        install_dirs.into_iter().filter(|dir| dir.is_absolute()).find_map(|dir| {
-            let path = std::env::join_paths([dir]).ok()?;
-            ide_core::tool_path::find_command("uv", &path, Path::new(""))
-        })
-    });
+    let uv = uv.or_else(|| uv_in(install_dirs));
     // A venv uv created is managed with uv even when it was seeded with pip; any other
     // interpreter keeps its own pip (and pip.conf) first.
     if let (Some(home), Some(uv)) = (venv, &uv)
@@ -823,7 +845,8 @@ pub fn add_package(
     cancel: &CancellationToken,
     on_line: &dyn Fn(String),
 ) -> IdeResult<()> {
-    let uv = ide_core::tool_path::find_command("uv", &crate::exec::search_path(), Path::new(""));
+    let uv = ide_core::tool_path::find_command("uv", &crate::exec::search_path(), Path::new(""))
+        .or_else(|| uv_in(uv_install_dirs(python)));
     add_package_with(python, package, dir, top, uv, cancel, on_line)
 }
 

@@ -65,7 +65,8 @@ export interface PluginsBackend {
   /** Sets or clears a per-project enablement override for this window's project. */
   setProjectEnabled(id: string, enabled: boolean | null, onlyThisProject?: boolean): Promise<void>;
   /** Validates a package for the install page; nothing is copied. */
-  previewInstall(path: string): Promise<InstallPreview>;
+  /** `together`: the folders of the packages installed together with it. */
+  previewInstall(path: string, together?: readonly string[]): Promise<InstallPreview>;
   /** Installs all of `packages` in order, or none. */
   installSet(packages: ConsentedPackage[]): Promise<PluginInfo[]>;
   installDir(path: string, consent: Consent): Promise<PluginInfo>;
@@ -276,7 +277,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   setProjectEnabled: async (id, enabled, onlyThisProject = false) => {
     await call(commands.pluginSetProjectEnabled(id, enabled, onlyThisProject));
   },
-  previewInstall: (path) => call(commands.pluginPreviewInstall(path)),
+  previewInstall: (path, together = []) => call(commands.pluginPreviewInstall(path, [...together])),
   installSet: (packages) => call(commands.pluginInstallSet(packages)),
   installDir: (path, consent) => call(commands.pluginInstallDir(path, consent)),
   grant: (id, consent) => call(commands.pluginGrant(id, consent)),

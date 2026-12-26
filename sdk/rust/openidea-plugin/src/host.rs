@@ -1366,6 +1366,14 @@ mod imp {
     ) -> Result<String, Error> {
         wit::language_servers::request(project, server, method, params).map_err(error)
     }
+    pub fn plugin_api_call(
+        project: &ProjectRes,
+        api: &str,
+        method: &str,
+        params: Option<&str>,
+    ) -> Result<String, Error> {
+        wit::plugin_apis::call(project, api, method, params).map_err(error)
+    }
     pub fn lsp_notify(project: &ProjectRes, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
         wit::language_servers::notify(project, server, method, params).map_err(error)
     }
@@ -2124,6 +2132,14 @@ pub struct Project {
 }
 
 impl Project {
+    /// The project of a call that only lends its handle: the export's glue releases it.
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    pub fn __borrowed(project: &imp::ProjectRes) -> std::mem::ManuallyDrop<Self> {
+        // SAFETY: the handle outlives the call, and this copy never drops it.
+        std::mem::ManuallyDrop::new(Self { inner: unsafe { imp::ProjectRes::from_handle(project.handle()) } })
+    }
+
     /// Creates/replaces only this plugin's source. Requires database.sources and trust.
     pub fn upsert_data_source(&self, source: &PluginDataSource) -> Result<(), Error> {
         imp::database_upsert(&self.inner, source)
@@ -2227,6 +2243,17 @@ impl Project {
     /// The same for a notification: no answer is awaited.
     pub fn language_server_notify(&self, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
         imp::lsp_notify(&self.inner, server, method, params)
+    }
+
+    /// Calls `method` of `api`, exposed by another plugin (API 1.27), and returns its answer as
+    /// JSON. `params` is JSON. The API must be listed under `apis` in `[[depends]]` and granted
+    /// by the user, else [`Error::Denied`]; the project must be trusted.
+    ///
+    /// [`Error::NotFound`] when the plugin is missing, switched off or cannot run, or has no such
+    /// API, version or method: what a plugin with an optional dependency handles. The other
+    /// plugin's own error is passed on.
+    pub fn call_plugin_api(&self, api: &str, method: &str, params: Option<&str>) -> Result<String, Error> {
+        imp::plugin_api_call(&self.inner, api, method, params)
     }
 
     /// The Maven / Gradle dependency graph of `module` (a Maven `groupId:artifactId` or a

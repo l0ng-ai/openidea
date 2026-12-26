@@ -226,6 +226,28 @@ describe("implementationsLens", () => {
     expect(ipc.lspImplementations.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
+  it("asks nothing when its own file is saved, and asks again when another file changes", async () => {
+    editor();
+    await settle();
+    ipc.lspImplementations.mockClear();
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [ctx.path], removed: [] });
+    await settle();
+    expect(ipc.lspImplementations).not.toHaveBeenCalled();
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/p/Other.java"], removed: [] });
+    await settle();
+    expect(ipc.lspImplementations).toHaveBeenCalledOnce();
+  });
+
+  it("asks again when saved after the server withdrew its answer", async () => {
+    ipc.lspImplementations.mockResolvedValueOnce({ status: "error", error: { kind: "cancelled", message: "" } });
+    const view = editor();
+    await settle();
+    expect(titles(view)).toEqual([]);
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [ctx.path], removed: [] });
+    await settle();
+    expect(titles(view)).toContain("2 implementations");
+  });
+
   it("opens the gutter marker's chooser on click", async () => {
     const view = editor();
     await settle();

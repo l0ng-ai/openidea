@@ -147,6 +147,18 @@ Maven 模块会编译到 Maven 自己的输出目录（`target/classes`、`targe
 
 当 `switch` 语句中的 `default` 标签后面还有其他 case 标签时报告。对于箭头规则，**将 'default' 移为最后一个分支**（Alt+Enter）会把它移到 switch 的末尾。对于 `default:` 标签，仅当下一个标签之前的直接语句以 `break` 或 `yield` 语句结束、`default` 之前还有其他标签时其分支也以直接的 `break` 或 `yield` 语句结束，并且最后一个分支以 `break`、`return`、`throw`、`continue` 或 `yield` 结束时才提供修复，从而移动 `default` 不会改变实际执行的分支；移动的范围从 `default` 到下一个标签，包含其中的注释。switch 表达式、`when` 守卫、不完整的 switch 以及存在语法错误的 switch 不作检查。此检查只读取语法树。
 
+### 修饰符顺序错误
+
+报告不符合规范顺序的 Java 修饰符列表，例如 `static public final` 或 `public @Deprecated void`：关键字修饰符必须按 `public`、`protected`、`private`、`abstract`、`default`、`static`、`final`、`transient`、`volatile`、`synchronized`、`native`、`strictfp`、`transitive`、`sealed`、`non-sealed` 的顺序排列，`non-sealed` 视为一个修饰符。检查类、接口、枚举、record、注解类型、方法、字段、常量、构造方法、紧凑构造方法、局部变量、参数、资源和类型模式上的修饰符。修饰符之间有注释时不报告也不修复；不检查 `module-info` 中 `requires` 语句的修饰符。
+
+开启 **检查注解顺序**（默认开启）时，位于关键字修饰符之后的注解需要移到关键字之前，例如 `public @Deprecated void f()` 变为 `@Deprecated public void f()`。由于 OpenIDEA 无法解析 `@Target`，紧挨类型的注解永远不会被移动：`public @Nullable String f()` 保持不变，而 `static public @Nullable String f()` 这类列表只排序关键字修饰符（得到 `public static @Nullable String f()`）。关闭该选项后，注解保持原位，只排序关键字修饰符。
+
+**排序修饰符**（Alt+Enter）会原地重排修饰符记号，保留各修饰符位置之间的空白，文件的其他部分不变。此检查默认启用，级别为 INFORMATION，在编辑器中显示为提示（`none` 级别），Alt+Enter 仍会提供修复；在 **设置 › 编辑器 › 检查** 中提高级别后会高亮修饰符列表。此检查只读取语法树。
+
+### 'switch' 语句中的文本标签
+
+报告直接写在 `switch` 语句内部的语句标签，例如 `case 1: loop: for (...) { … }` 或 `case 1: case2: break;`，因为这通常是 `case` 标签的笔误或意外的跳转目标。只报告作为 `switch` 语句体直接子节点的语句标签：位于代码块或其他嵌套语句中的标签（如 `case 1: { inner: ... }`）不作提示。只检查旧式 `switch` 语句；箭头规则、switch 表达式、`when` 守卫、不完整的 switch 以及存在语法错误的 switch 不作检查。嵌套 `break label` 仍在使用的标签也会报告，与 JetBrains 一致。没有快速修复。此检查只读取语法树。
+
 ## 运行与测试
 
 | 对象                          | 运行方式                                                                                                             |
