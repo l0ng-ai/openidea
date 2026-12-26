@@ -5848,6 +5848,7 @@
   "Run the selected configuration and record where it allocates memory": "Run the selected configuration and record where it allocates memory",
   "Run the selected configuration and record where the objects still alive when it stops were allocated": "Run the selected configuration and record where the objects still alive when it stops were allocated",
   "Run with dotnet watch": "Run with dotnet watch",
+  "Run with elevated privileges": "Run with elevated privileges",
   "Run {bin} — equivalent to running arbitrary code on this machine": "Run {bin} — equivalent to running arbitrary code on this machine",
   "Run {command} to use EF Core migrations.": "Run {command} to use EF Core migrations.",
   "Run {length} Attempts": "Run {length} Attempts",
