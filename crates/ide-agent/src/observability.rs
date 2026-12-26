@@ -10,8 +10,8 @@
 use crate::model::{
     AgentCost, AgentEntry, AgentMemoryCatalog, AgentMemoryKind, AgentMemoryOp, AgentMemorySource, AgentPluginCatalog,
     AgentPluginEcosystem, AgentPluginRef, AgentSkillMode, AgentSkillSource, AgentSkillState, AgentStatus,
-    AgentSubagentStatus, AgentTask, AgentTokens, AgentToolAttribution, AgentToolCategory, AgentToolStatus,
-    AttributionConfidence, McpInvocationRecord, McpScope, McpServer,
+    AgentSubagentStatus, AgentTask, AgentTokens, AgentToolAttribution, AgentToolCategory, AgentToolDiff,
+    AgentToolStatus, AttributionConfidence, McpInvocationRecord, McpScope, McpServer,
 };
 use ide_core::IpcPath;
 use serde::{Deserialize, Serialize};
@@ -309,6 +309,35 @@ pub struct SubagentUsageSummary {
     pub turn_index: u32,
 }
 
+/// A file the agent changed in the selected scope, attributed to the agents that changed it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChangeProvenance {
+    pub path: IpcPath,
+    /// Relative to the task's working directory when inside it.
+    pub display_path: String,
+    pub added: u32,
+    pub removed: u32,
+    /// Completed tool calls that changed the file.
+    pub edits: u32,
+    /// 1-based turns that changed it, ascending.
+    pub turns: Vec<u32>,
+    /// Agent providers that changed it, in order of their first change.
+    pub providers: Vec<String>,
+    /// Subagents that changed it, in order of their first change.
+    pub subagent_ids: Vec<String>,
+    /// Some of its changes were seen in the working copy without an edit reporting them (a shell
+    /// command, a generator…): they belong to the turn, not to a known tool call.
+    pub outside_edit: bool,
+    /// The latest change: its main-conversation entry, or the subagent that made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub last_entry_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub last_subagent_id: Option<String>,
+}
+
 /// The tokens of the selected turns, summed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -392,6 +421,8 @@ pub struct SessionObservabilityReport {
     pub skills: Vec<SkillUsageRow>,
     pub memories: Vec<MemoryUsageRow>,
     pub plugins: Vec<PluginUsageRow>,
+    /// Files changed by completed tool calls, sorted by path.
+    pub changes: Vec<FileChangeProvenance>,
     pub waterfall: Vec<TraceSpan>,
     pub server_verified_ide_mcp_calls: u32,
 }
@@ -1124,15 +1155,18 @@ pub fn build_session_report(
 
     // 2. Assign every entry in `snapshot.entries` to its 1-based turn and extract subagent cards.
     let mut turns_meta: Vec<TurnUsageSummary> = Vec::new();
-    let mut subagent_turn: HashMap<String, u32> = HashMap::new();
+    // Top-level subagent id -> (turn, provider of the agent that started it).
+    let mut subagent_turn: HashMap<String, (u32, &str)> = HashMap::new();
     let mut subagent_cards: Vec<SubagentUsageSummary> = Vec::new();
     let mut prompt_skill_mentions: Vec<(u32, String)> = Vec::new();
     let mut all_calls: Vec<NormalizedCall> = Vec::new();
+    let mut raw_changes: Vec<RawFileChange<'_>> = Vec::new();
+    let provider_at = |idx: usize| provider_at(task, idx);
 
     let mut current_turn: u32 = 0;
     for (idx, entry) in snapshot.entries.iter().enumerate() {
         match entry {
-            AgentEntry::User { text, sent_ms, done_ms, steered, turn_tokens, .. } => {
+            AgentEntry::User { text, sent_ms, done_ms, steered, turn_tokens, turn_diffs, .. } => {
                 if !*steered {
                     current_turn += 1;
                     let duration_ms = match (sent_ms, done_ms) {
@@ -1159,6 +1193,18 @@ pub fn build_session_report(
                         added_lines: 0,
                         removed_lines: 0,
                     });
+                    if !turn_diffs.is_empty() {
+                        raw_changes.push(RawFileChange {
+                            turn_index: current_turn,
+                            // Pointed at the tool call after which each change was seen, below.
+                            entry_index: Some(idx as u32),
+                            subagent_id: None,
+                            provider: provider_at(idx),
+                            diffs: turn_diffs,
+                            at_ms: done_ms.or(*sent_ms),
+                            outside_edit: true,
+                        });
+                    }
                 }
                 // Only treat a leading `/skill` or `$skill` command token as a slash invocation
                 // (avoid false positives from literal mid-sentence mentions like "Explain /verify").
@@ -1174,7 +1220,7 @@ pub fn build_session_report(
             }
             AgentEntry::Subagent { id, title, description, status, tools, started_ms, ended_ms, .. } => {
                 let turn_no = current_turn.max(1);
-                subagent_turn.insert(id.clone(), turn_no);
+                subagent_turn.insert(id.clone(), (turn_no, provider_at(idx)));
                 let dur = ended_ms.filter(|e| *e >= *started_ms).map(|e| (e - *started_ms).round() as u64).unwrap_or(0);
                 subagent_cards.push(SubagentUsageSummary {
                     id: id.clone(),
@@ -1203,11 +1249,16 @@ pub fn build_session_report(
                 ..
             } => {
                 let turn_no = current_turn.max(1);
-                if let Some(turn) = turns_meta.get_mut(turn_no.saturating_sub(1) as usize) {
-                    for d in diffs {
-                        turn.added_lines += d.added;
-                        turn.removed_lines += d.removed;
-                    }
+                if *status == AgentToolStatus::Completed && !diffs.is_empty() {
+                    raw_changes.push(RawFileChange {
+                        turn_index: turn_no,
+                        entry_index: Some(idx as u32),
+                        subagent_id: None,
+                        provider: provider_at(idx),
+                        diffs,
+                        at_ms: ended_ms.or(*started_ms),
+                        outside_edit: false,
+                    });
                 }
                 let call = normalize_tool_call(
                     turn_no,
@@ -1256,12 +1307,12 @@ pub fn build_session_report(
             }
         }
     }
-    let resolve_subagent_turn = |sub_id: &str| -> Option<u32> {
+    let resolve_subagent_origin = |sub_id: &str| {
         let mut cur = sub_id;
         let mut seen = BTreeSet::new();
         while seen.insert(cur) {
-            if let Some(&t) = subagent_turn.get(cur) {
-                return Some(t);
+            if let Some(&origin) = subagent_turn.get(cur) {
+                return Some(origin);
             }
             if let Some(p) = subagent_parent.get(cur) {
                 cur = p.as_str();
@@ -1272,7 +1323,7 @@ pub fn build_session_report(
         None
     };
     for (id, title, status, tools, duration_ms) in nested_cards {
-        let Some(turn_no) = resolve_subagent_turn(&id) else {
+        let Some((turn_no, _)) = resolve_subagent_origin(&id) else {
             // Ancestor card was dropped during rollback: do not attribute orphaned subagent to a retained turn.
             continue;
         };
@@ -1290,7 +1341,7 @@ pub fn build_session_report(
     }
 
     for (sub_id, _parent, sub_entries) in &snapshot.subagents {
-        let Some(turn_no) = resolve_subagent_turn(sub_id) else {
+        let Some((turn_no, sub_provider)) = resolve_subagent_origin(sub_id) else {
             continue;
         };
         let mut sub_calls = 0u32;
@@ -1303,6 +1354,7 @@ pub fn build_session_report(
                 status,
                 locations,
                 output,
+                diffs,
                 started_ms,
                 ended_ms,
                 attribution,
@@ -1312,6 +1364,17 @@ pub fn build_session_report(
                 sub_calls += 1;
                 if *status == AgentToolStatus::Failed {
                     sub_fails += 1;
+                }
+                if *status == AgentToolStatus::Completed && !diffs.is_empty() {
+                    raw_changes.push(RawFileChange {
+                        turn_index: turn_no,
+                        entry_index: None,
+                        subagent_id: Some(sub_id),
+                        provider: sub_provider,
+                        diffs,
+                        at_ms: ended_ms.or(*started_ms),
+                        outside_edit: false,
+                    });
                 }
                 let call = normalize_tool_call(
                     turn_no,
@@ -1339,6 +1402,16 @@ pub fn build_session_report(
         if let Some(card) = subagent_cards.iter_mut().find(|c| &c.id == sub_id) {
             card.tool_calls = card.tool_calls.max(sub_calls);
             card.failures = sub_fails;
+        }
+    }
+
+    // A turn's line totals count the same changes as its files.
+    for change in &raw_changes {
+        if let Some(turn) = turns_meta.get_mut(change.turn_index.saturating_sub(1) as usize) {
+            for d in change.diffs {
+                turn.added_lines += d.added;
+                turn.removed_lines += d.removed;
+            }
         }
     }
 
@@ -1525,6 +1598,25 @@ pub fn build_session_report(
             ObservabilityScope::Subagent { id } => c.subagent_id.as_deref() == Some(id.as_str()),
         })
         .collect();
+
+    let tool_entries: HashMap<&str, u32> = snapshot
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, e)| match e {
+            AgentEntry::Tool { id, .. } => Some((id.as_str(), idx as u32)),
+            _ => None,
+        })
+        .collect();
+    let changes = build_file_changes(
+        raw_changes.iter().filter(|c| match &scope {
+            ObservabilityScope::Session => true,
+            ObservabilityScope::Turn { turn } => c.turn_index == *turn,
+            ObservabilityScope::Subagent { id } => c.subagent_id == Some(id.as_str()),
+        }),
+        &task.cwd.0,
+        &tool_entries,
+    );
 
     let scoped_prompt_skills: Vec<&(u32, String)> = prompt_skill_mentions
         .iter()
@@ -2036,9 +2128,103 @@ pub fn build_session_report(
         skills,
         memories,
         plugins,
+        changes,
         waterfall,
         server_verified_ide_mcp_calls,
     }
+}
+
+/// The agent that wrote entry `idx`: as in the conversation view, the first earlier agent whose
+/// segment ends after it, else the task's current one.
+pub(crate) fn provider_at(task: &AgentTask, idx: usize) -> &str {
+    task.previous_agents
+        .iter()
+        .find(|segment| idx < segment.end_entry as usize)
+        .map_or(task.provider.as_str(), |segment| segment.provider.as_str())
+}
+
+/// One completed tool call's diffs with who made them, before aggregation by file.
+struct RawFileChange<'a> {
+    turn_index: u32,
+    entry_index: Option<u32>,
+    subagent_id: Option<&'a str>,
+    provider: &'a str,
+    diffs: &'a [AgentToolDiff],
+    /// When the call ended (or started), to order main-conversation and subagent changes.
+    at_ms: Option<f64>,
+    /// A turn's working-copy changes that no edit reported ([`AgentEntry::User::turn_diffs`]).
+    outside_edit: bool,
+}
+
+/// `tool_entries` maps main-conversation tool call ids to their entries, to show where a change
+/// made outside an edit was first seen.
+fn build_file_changes<'a>(
+    changes: impl Iterator<Item = &'a RawFileChange<'a>>,
+    cwd: &Path,
+    tool_entries: &HashMap<&str, u32>,
+) -> Vec<FileChangeProvenance> {
+    let mut ordered: Vec<&RawFileChange<'_>> = changes.collect();
+    ordered.sort_by(|a, b| {
+        let time = |c: &RawFileChange<'_>| c.at_ms.unwrap_or(f64::NEG_INFINITY);
+        a.turn_index.cmp(&b.turn_index).then_with(|| time(a).total_cmp(&time(b)))
+    });
+    let cwd_key = lexical_path_key(cwd);
+    let mut by_path: BTreeMap<String, FileChangeProvenance> = BTreeMap::new();
+    for change in ordered {
+        // One call may report several hunks for the same file: count it once per file.
+        let mut counted: BTreeSet<String> = BTreeSet::new();
+        for diff in change.diffs {
+            let key = tool_location_key(&diff.path.0, cwd);
+            let row = by_path.entry(key.clone()).or_insert_with(|| {
+                let display_path = Path::new(&key)
+                    .strip_prefix(&cwd_key)
+                    .map_or_else(|_| key.clone(), |rel| rel.to_string_lossy().replace('\\', "/"));
+                FileChangeProvenance {
+                    path: diff.path.clone(),
+                    display_path,
+                    added: 0,
+                    removed: 0,
+                    edits: 0,
+                    turns: Vec::new(),
+                    providers: Vec::new(),
+                    subagent_ids: Vec::new(),
+                    outside_edit: false,
+                    last_entry_index: None,
+                    last_subagent_id: None,
+                }
+            });
+            row.added += diff.added;
+            row.removed += diff.removed;
+            if change.outside_edit {
+                row.outside_edit = true;
+            } else if counted.insert(key) {
+                row.edits += 1;
+            }
+            if !row.turns.contains(&change.turn_index) {
+                row.turns.push(change.turn_index);
+            }
+            if !row.providers.iter().any(|p| p == change.provider) {
+                row.providers.push(change.provider.to_owned());
+            }
+            if let Some(sub) = change.subagent_id
+                && !row.subagent_ids.iter().any(|s| s == sub)
+            {
+                row.subagent_ids.push(sub.to_owned());
+            }
+            row.last_entry_index = match &diff.after_tool_id {
+                Some(id) if change.outside_edit => tool_entries.get(id.as_str()).copied().or(change.entry_index),
+                _ => change.entry_index,
+            };
+            row.last_subagent_id = change.subagent_id.map(str::to_owned);
+        }
+    }
+    by_path
+        .into_values()
+        .map(|mut row| {
+            row.turns.sort_unstable();
+            row
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2957,7 +3143,7 @@ fn stable_hex_id(seed: &str, hex_len: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::{
         AgentCapabilities, AgentMemoryEntry, AgentPlugin, AgentPluginCapabilities, AgentPluginFormat,
@@ -2965,7 +3151,7 @@ mod tests {
         Isolation, McpTransport,
     };
 
-    fn sample_task(id: &str, provider: &str) -> AgentTask {
+    pub(crate) fn sample_task(id: &str, provider: &str) -> AgentTask {
         AgentTask {
             turn_ended: false,
             project_root: None,
@@ -4021,5 +4207,157 @@ mod tests {
         assert!(!otel_json.contains("LEAKED_KEY_12345"), "raw error line leaked into OTel export");
         assert!(otel_json.contains("execute_tool shell"));
         assert!(otel_json.contains("tool execution failed"));
+    }
+
+    /// An entry as a saved session holds it: fields the test doesn't name take their defaults.
+    pub(crate) fn saved_entry(json: serde_json::Value) -> AgentEntry {
+        serde_json::from_value(json).unwrap()
+    }
+
+    fn user_entry(text: &str, turn_diffs: serde_json::Value) -> AgentEntry {
+        saved_entry(serde_json::json!({ "type": "user", "text": text, "attachments": [], "turnDiffs": turn_diffs }))
+    }
+
+    fn edit_entry(id: &str, status: AgentToolStatus, at: f64, diffs: &[(&str, u32, u32)]) -> AgentEntry {
+        let diffs: Vec<_> = diffs
+            .iter()
+            .map(|(path, added, removed)| serde_json::json!({ "path": path, "added": added, "removed": removed }))
+            .collect();
+        saved_entry(serde_json::json!({
+            "type": "tool", "id": id, "title": format!("Edit {id}"), "kind": "edit", "status": status,
+            "locations": [], "diffs": diffs, "startedMs": at, "endedMs": at + 10.0,
+        }))
+    }
+
+    fn subagent_entry(id: &str, title: &str, started_ms: f64, ended_ms: f64) -> AgentEntry {
+        saved_entry(serde_json::json!({
+            "type": "subagent", "id": id, "title": title, "status": AgentSubagentStatus::Done, "tools": 1,
+            "startedMs": started_ms, "endedMs": ended_ms, "cancellable": false,
+        }))
+    }
+
+    #[test]
+    fn file_changes_attribute_each_file_to_its_agents_turns_and_subagents() {
+        use {edit_entry as edit, user_entry as user};
+        let mut task = sample_task("t_changes", "codex");
+        // Entries 0..3 were written by Claude before the task was handed to Codex.
+        task.previous_agents = Box::new(vec![crate::model::AgentSegment { provider: "claude".into(), end_entry: 3 }]);
+        let snap = TaskObservabilitySnapshot {
+            task,
+            entries: vec![
+                user("Turn one", serde_json::json!([])),
+                edit(
+                    "c1",
+                    AgentToolStatus::Completed,
+                    100.0,
+                    &[("/repo/src/lib.rs", 5, 1), ("/repo/src/lib.rs", 2, 0)],
+                ),
+                edit("c2", AgentToolStatus::Failed, 200.0, &[("/repo/src/main.rs", 9, 9)]),
+                // A file that changed in the working copy without an edit reporting it.
+                user(
+                    "Turn two",
+                    serde_json::json!([
+                        { "path": "/repo/gen/schema.rs", "added": 12, "removed": 0, "afterToolId": "c3" }
+                    ]),
+                ),
+                edit("c3", AgentToolStatus::Completed, 300.0, &[("src/lib.rs", 1, 1)]),
+                subagent_entry("sub_1", "refactor", 400.0, 600.0),
+            ],
+            subagents: vec![(
+                "sub_1".into(),
+                None,
+                vec![edit(
+                    "s1",
+                    AgentToolStatus::Completed,
+                    500.0,
+                    &[("/repo/src/lib.rs", 3, 0), ("/outside/x.rs", 1, 0)],
+                )],
+            )],
+            ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
+        };
+        let catalog = sample_catalog();
+
+        let session = build_session_report(&snap, &catalog, ObservabilityScope::Session);
+        let paths: Vec<&str> = session.changes.iter().map(|c| c.display_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["/outside/x.rs", "gen/schema.rs", "src/lib.rs"],
+            "failed edits are excluded; outside files keep their path"
+        );
+        let generated = &session.changes[1];
+        assert!(generated.outside_edit);
+        assert_eq!((generated.added, generated.edits, generated.turns.as_slice()), (12, 0, &[2][..]));
+        assert_eq!(generated.providers, ["codex"]);
+        assert_eq!(generated.last_entry_index, Some(4), "shown at the tool call after which it changed");
+        let lib = &session.changes[2];
+        assert!(!lib.outside_edit);
+        assert_eq!((lib.added, lib.removed), (11, 2));
+        assert_eq!(lib.edits, 3, "two hunks in one call count as one edit");
+        assert_eq!(lib.turns, [1, 2]);
+        assert_eq!(lib.providers, ["claude", "codex"]);
+        assert_eq!(lib.subagent_ids, ["sub_1"]);
+        assert_eq!((lib.last_entry_index, lib.last_subagent_id.as_deref()), (None, Some("sub_1")));
+
+        let turn_one = build_session_report(&snap, &catalog, ObservabilityScope::Turn { turn: 1 });
+        assert_eq!(turn_one.changes.len(), 1);
+        assert_eq!(turn_one.changes[0].providers, ["claude"]);
+        assert_eq!(turn_one.changes[0].last_entry_index, Some(1));
+
+        let totals: Vec<(u32, u32)> = session.turns.iter().map(|t| (t.added_lines, t.removed_lines)).collect();
+        assert_eq!(
+            totals,
+            [(5 + 2, 1), (1 + 12 + 3 + 1, 1)],
+            "turn totals count what the file list does: no failed edits, but working-copy and subagent changes"
+        );
+
+        let sub = build_session_report(&snap, &catalog, ObservabilityScope::Subagent { id: "sub_1".into() });
+        assert_eq!(sub.changes.len(), 2);
+        assert!(sub.changes.iter().all(|c| c.providers == ["codex"] && c.turns == [2]));
+    }
+
+    #[test]
+    fn a_file_edited_by_a_subagent_and_after_a_handoff_by_the_parent_credits_both() {
+        let edit = |id: &str, at: f64, added: u32| {
+            edit_entry(id, AgentToolStatus::Completed, at, &[("/repo/src/probe.rs", added, 0)])
+        };
+        let user = |text: &str| user_entry(text, serde_json::json!([]));
+        let mut task = sample_task("t_handoff", "codex");
+        // Claude ran turn one (entries 0..2) and delegated the edit; Codex took over for turn two.
+        task.previous_agents = Box::new(vec![crate::model::AgentSegment { provider: "claude".into(), end_entry: 2 }]);
+        let snap = TaskObservabilitySnapshot {
+            task,
+            entries: vec![
+                user("Harden the probe"),
+                subagent_entry("sub_claude", "probe", 100.0, 300.0),
+                user("Add a timeout"),
+                edit("parent", 1_000.0, 2),
+            ],
+            subagents: vec![("sub_claude".into(), None, vec![edit("child", 200.0, 7)])],
+            ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
+        };
+        let catalog = sample_catalog();
+
+        let session = build_session_report(&snap, &catalog, ObservabilityScope::Session);
+        let [probe] = session.changes.as_slice() else { panic!("one file: {:?}", session.changes) };
+        assert_eq!((probe.added, probe.edits, probe.turns.as_slice()), (9, 2, &[1, 2][..]));
+        assert_eq!(probe.providers, ["claude", "codex"], "the subagent counts for the agent that started it");
+        assert_eq!(probe.subagent_ids, ["sub_claude"]);
+        assert_eq!(
+            (probe.last_entry_index, probe.last_subagent_id.as_deref()),
+            (Some(3), None),
+            "Show goes to the parent's later edit, not the subagent"
+        );
+
+        let sub = build_session_report(&snap, &catalog, ObservabilityScope::Subagent { id: "sub_claude".into() });
+        let [only_sub] = sub.changes.as_slice() else { panic!("{:?}", sub.changes) };
+        assert_eq!((only_sub.added, only_sub.providers.as_slice()), (7, &["claude".to_owned()][..]));
+        assert_eq!(only_sub.last_subagent_id.as_deref(), Some("sub_claude"));
+
+        let turn_two = build_session_report(&snap, &catalog, ObservabilityScope::Turn { turn: 2 });
+        let [only_parent] = turn_two.changes.as_slice() else { panic!("{:?}", turn_two.changes) };
+        assert_eq!((only_parent.added, only_parent.providers.as_slice()), (2, &["codex".to_owned()][..]));
+        assert!(only_parent.subagent_ids.is_empty());
     }
 }

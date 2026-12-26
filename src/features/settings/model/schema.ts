@@ -526,11 +526,20 @@ function agentObservabilitySettings(v: unknown): Required<Required<AgentSettings
     const trimmed = k.trim();
     if (trimmed && typeof raw === "string" && !isSensitiveOtlpHeader(trimmed)) otlpHeaders[trimmed] = raw;
   }
+  const provenance: Record<string, { enabled: boolean; folder: string }> = {};
+  for (const [root, raw] of Object.entries(obj(a.provenance))) {
+    const entry = obj(raw);
+    provenance[root] = {
+      enabled: bool(entry.enabled, false),
+      folder: typeof entry.folder === "string" ? entry.folder : "",
+    };
+  }
   return {
     enabled: bool(a.enabled, d.enabled ?? true),
     deadWeightMinSessions: num(a.deadWeightMinSessions, d.deadWeightMinSessions ?? 3, { min: 1, max: 50 }, true),
     otlpEndpoint: typeof a.otlpEndpoint === "string" ? a.otlpEndpoint.trim() : (d.otlpEndpoint ?? ""),
     otlpHeaders,
+    provenance,
   };
 }
 

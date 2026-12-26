@@ -68,6 +68,7 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
     deadWeightMinSessions: 3,
     otlpEndpoint: "",
     otlpHeaders: {},
+    provenance: {},
   },
 };
 

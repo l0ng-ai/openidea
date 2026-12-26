@@ -348,6 +348,11 @@ export const commands = {
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rollback_changes", { task, paths, view })),
+	/**
+	 *  Writes `task`'s AI provenance into `folder` (absolute, or relative to the project root) as
+	 *  Markdown and JSON, replacing an earlier save of the same task; returns both files.
+	 */
+	agentSaveProvenance: (task: string, folder: string) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("agent_save_provenance", { task, folder })),
 	/**  Sends a queued message now, interrupting the current turn. */
 	agentSendQueuedNow: (task: string, queued: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_send_queued_now", { task, queued })),
 	/**  The agent's own session id for `task`, for resuming it in the agent's CLI. */
@@ -5630,6 +5635,11 @@ export type AgentObservabilitySettings_Deserialize = {
 	 *  load and refused if passed to `push_otlp_traces`.
 	 */
 	otlpHeaders?: { [key in string]: string },
+	/**
+	 *  AI provenance auto-save, keyed by project root. Kept in user settings so a repository
+	 *  can't choose where its sessions are written.
+	 */
+	provenance?: { [key in string]: ProvenanceAutoSave },
 };
 
 /**
@@ -5651,6 +5661,11 @@ export type AgentObservabilitySettings_Serialize = {
 	 *  load and refused if passed to `push_otlp_traces`.
 	 */
 	otlpHeaders: { [key in string]: string },
+	/**
+	 *  AI provenance auto-save, keyed by project root. Kept in user settings so a repository
+	 *  can't choose where its sessions are written.
+	 */
+	provenance: { [key in string]: ProvenanceAutoSave },
 };
 
 export type AgentPermissionOption = {
@@ -12976,6 +12991,59 @@ export type FieldValue = { kind: "label"; value: string } | { kind: "readonlyTex
 	options: string[],
 	selected: string,
 } };
+
+/**  A file the agent changed in the selected scope, attributed to the agents that changed it. */
+export type FileChangeProvenance = FileChangeProvenance_Serialize | FileChangeProvenance_Deserialize;
+
+/**  A file the agent changed in the selected scope, attributed to the agents that changed it. */
+export type FileChangeProvenance_Deserialize = {
+	path: IpcPath,
+	/**  Relative to the task's working directory when inside it. */
+	displayPath: string,
+	added: number,
+	removed: number,
+	/**  Completed tool calls that changed the file. */
+	edits: number,
+	/**  1-based turns that changed it, ascending. */
+	turns: number[],
+	/**  Agent providers that changed it, in order of their first change. */
+	providers: string[],
+	/**  Subagents that changed it, in order of their first change. */
+	subagentIds: string[],
+	/**
+	 *  Some of its changes were seen in the working copy without an edit reporting them (a shell
+	 *  command, a generator…): they belong to the turn, not to a known tool call.
+	 */
+	outsideEdit: boolean,
+	/**  The latest change: its main-conversation entry, or the subagent that made it. */
+	lastEntryIndex?: number | null,
+	lastSubagentId?: string | null,
+};
+
+/**  A file the agent changed in the selected scope, attributed to the agents that changed it. */
+export type FileChangeProvenance_Serialize = {
+	path: IpcPath,
+	/**  Relative to the task's working directory when inside it. */
+	displayPath: string,
+	added: number,
+	removed: number,
+	/**  Completed tool calls that changed the file. */
+	edits: number,
+	/**  1-based turns that changed it, ascending. */
+	turns: number[],
+	/**  Agent providers that changed it, in order of their first change. */
+	providers: string[],
+	/**  Subagents that changed it, in order of their first change. */
+	subagentIds: string[],
+	/**
+	 *  Some of its changes were seen in the working copy without an edit reporting them (a shell
+	 *  command, a generator…): they belong to the turn, not to a known tool call.
+	 */
+	outsideEdit: boolean,
+	/**  The latest change: its main-conversation entry, or the subagent that made it. */
+	lastEntryIndex?: number | null,
+	lastSubagentId?: string | null,
+};
 
 export type FileColor = {
 	/**
@@ -20307,6 +20375,13 @@ export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; mult
  */
 { kind: "netPermission"; host: string; sessionOnly: boolean };
 
+/**  Writes each agent session's AI provenance (Markdown and JSON) to `folder` after every turn. */
+export type ProvenanceAutoSave = {
+	enabled?: boolean,
+	/**  Absolute, or relative to the project root. */
+	folder?: string,
+};
+
 export type ProxyKind = "http" | "socks";
 
 export type ProxyMode = 
@@ -22361,6 +22436,8 @@ export type SessionObservabilityReport_Deserialize = {
 	skills: SkillUsageRow_Deserialize[],
 	memories: MemoryUsageRow_Deserialize[],
 	plugins: PluginUsageRow[],
+	/**  Files changed by completed tool calls, sorted by path. */
+	changes: FileChangeProvenance_Deserialize[],
 	waterfall: TraceSpan_Deserialize[],
 	serverVerifiedIdeMcpCalls: number,
 };
@@ -22380,6 +22457,8 @@ export type SessionObservabilityReport_Serialize = {
 	skills: SkillUsageRow_Serialize[],
 	memories: MemoryUsageRow_Serialize[],
 	plugins: PluginUsageRow[],
+	/**  Files changed by completed tool calls, sorted by path. */
+	changes: FileChangeProvenance_Serialize[],
 	waterfall: TraceSpan_Serialize[],
 	serverVerifiedIdeMcpCalls: number,
 };
