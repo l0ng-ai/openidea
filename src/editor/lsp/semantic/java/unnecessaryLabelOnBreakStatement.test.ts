@@ -563,7 +563,8 @@ describe("in the LSP extensions", () => {
   it("installs the inspection extension for Java files only", () => {
     const ctx = (language: string) => ({ doc: 1, path: "/p/a", language, uiMode: null, readOnly: false }) as never;
     const rust = lspExtensions(ctx("rust")).length;
-    expect(lspExtensions(ctx("java"))).toHaveLength(rust + 1);
+    // The unnecessary label and for-loop-to-while inspections are Java-only.
+    expect(lspExtensions(ctx("java"))).toHaveLength(rust + 2);
     expect(lspExtensions(ctx("kotlin"))).toHaveLength(rust);
   });
 });
