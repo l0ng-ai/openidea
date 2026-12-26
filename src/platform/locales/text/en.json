@@ -9756,5 +9756,9 @@
   "New file · {current}": "New file · {current}",
   "Allowing this version is equivalent to running arbitrary code on the remote host.": "Allowing this version is equivalent to running arbitrary code on the remote host.",
   "Allowing this version is equivalent to running arbitrary code on this machine.": "Allowing this version is equivalent to running arbitrary code on this machine.",
-  "Allow new version": "Allow new version"
+  "Allow new version": "Allow new version",
+  "APK built": "APK built",
+  "App Bundle built": "App Bundle built",
+  "Clean Project": "Clean Project",
+  "The project has no Android application module with a build variant.": "The project has no Android application module with a build variant."
 }

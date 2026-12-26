@@ -16499,5 +16499,9 @@
   "New file · {current}": "新文件 · {current}",
   "Allowing this version is equivalent to running arbitrary code on the remote host.": "允许此版本等同于在远程主机上运行任意代码。",
   "Allowing this version is equivalent to running arbitrary code on this machine.": "允许此版本等同于在此计算机上运行任意代码。",
-  "Allow new version": "允许新版本"
+  "Allow new version": "允许新版本",
+  "APK built": "APK 构建完成",
+  "App Bundle built": "App Bundle 构建完成",
+  "Clean Project": "清理项目",
+  "The project has no Android application module with a build variant.": "项目中没有带构建变体的 Android 应用模块。"
 }
