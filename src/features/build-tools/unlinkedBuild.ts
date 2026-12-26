@@ -34,7 +34,8 @@ async function load(path: string, dir: string) {
   const candidates = (end < 0 ? dirs : dirs.slice(0, end)).flatMap((d) =>
     SETTINGS_FILES.map((f) => (d ? `${root}/${d}/${f}` : `${root}/${f}`)),
   );
-  const kinds = await Promise.all(candidates.map((file) => call(commands.fsEntryKind(file))));
+  // A file that isn't there is an error.
+  const kinds = await Promise.all(candidates.map((file) => call(commands.fsEntryKind(file)).catch(() => null)));
   const settings = candidates.find((_, i) => kinds[i] === "file");
   if (settings) return linkGradleBuildFiles(root, [settings]);
   return linkGradleBuildFiles(root, [path]);

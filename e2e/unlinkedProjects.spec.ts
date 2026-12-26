@@ -20,7 +20,10 @@ test("offers to load an npm, a Python and a Gradle project outside the detected 
       h.build_model = () => model;
       h.gradle_link_projects = () => model;
       h.run_configs = () => [];
-      h.fs_entry_kind = () => null;
+      h.fs_entry_kind = ({ path }) => {
+        if (path === `${root}/tools/a/b/settings.gradle.kts`) return "file";
+        throw { kind: "notFound", message: "No such file or directory (os error 2)" };
+      };
       h.run_linkable_configs = () => ["some:config"];
       h.settings_get = () => ({});
       h.settings_set = () => ({});
@@ -60,5 +63,5 @@ test("offers to load an npm, a Python and a Gradle project outside the detected 
     });
   await expect
     .poll(() => ipcCalls(page, "gradle_link_projects"))
-    .toEqual([{ paths: [`${ROOT}/tools/a/b/c/build.gradle.kts`] }]);
+    .toEqual([{ paths: [`${ROOT}/tools/a/b/settings.gradle.kts`] }]);
 });
