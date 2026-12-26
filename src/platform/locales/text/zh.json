@@ -16503,6 +16503,7 @@
   "Next Agent Change": "代理的下一处更改",
   "Previous Agent Change": "代理的上一处更改",
   "Next File with Agent Changes": "下一个含代理更改的文件",
+  "Couldn't open the next file with agent changes": "无法打开下一个含代理更改的文件",
   "Previous File with Agent Changes": "上一个含代理更改的文件",
   "Agent changes": "代理更改",
   "{0} of {1} File": "{0} / {1} 个文件",

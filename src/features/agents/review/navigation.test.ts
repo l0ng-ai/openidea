@@ -3,6 +3,7 @@ import { codeFolding, foldEffect, foldedRanges } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentReviewFile, AgentReviewHunks, LineHunk } from "@/bindings";
+import { useEditorRegistry } from "@/editor/api";
 import { reviewExtension } from "./editor";
 import { reviewField, reviewHunks } from "./hunks";
 import { keepInEditor } from "./keep";
@@ -19,6 +20,7 @@ const backend = vi.hoisted(() => ({
 const workbench = vi.hoisted(() => ({
   openFile: vi.fn<(path: string) => Promise<void>>(),
   active: null as unknown,
+  notify: vi.fn<(n: { title: string }) => void>(),
 }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
@@ -29,6 +31,7 @@ vi.mock("@/platform/ipc", async (original) => ({
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   editorService: () => ({ openFile: workbench.openFile }),
+  notifications: () => ({ notify: workbench.notify }),
 }));
 vi.mock("@/editor/api", async (original) => ({
   ...(await original<typeof import("@/editor/api")>()),
@@ -102,6 +105,7 @@ beforeEach(() => {
   backend.agentReviewKeep.mockResolvedValue([]);
   backend.docAutosave.mockResolvedValue(true);
   backend.fsCanonicalize.mockImplementation(async (path) => path);
+  workbench.notify.mockReset();
   workbench.openFile.mockReset().mockImplementation(async (path) => {
     const view = views.get(path);
     if (view) workbench.active = { view, ctx: context(path) };
@@ -247,5 +251,103 @@ describe("after Keep and Undo", () => {
     await keepInEditor(view, context("/p/a.ts"));
     expect(caret(view)).toBe("8:0");
     expect(workbench.openFile).not.toHaveBeenCalled();
+  });
+});
+
+/** A call that answers when the test lets it. */
+function held<T>(mock: { mockImplementation: (f: () => Promise<T>) => unknown }) {
+  let release!: (value: T) => void;
+  mock.mockImplementation(() => new Promise<T>((resolve) => (release = resolve)));
+  return (value: T) => release(value);
+}
+const press = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+const click = () => window.dispatchEvent(new MouseEvent("pointerdown"));
+/** The user brings another file's editor to the front, by whatever means. */
+const switchTab = (path: string) =>
+  useEditorRegistry.setState({ active: { view: views.get(path) ?? mount(path), ctx: context(path) } });
+
+describe("a move gives way to the user", () => {
+  it.each([
+    [
+      "types",
+      (view: EditorView) => {
+        press();
+        view.dispatch({ changes: { from: view.state.doc.length, insert: "typed" }, userEvent: "input.type" });
+      },
+    ],
+    [
+      "puts the caret elsewhere",
+      (view: EditorView) => {
+        click();
+        at(view, 6);
+      },
+    ],
+    ["does anything", () => press()],
+    // Not by the user, but the place worked out before it is no longer that hunk.
+    [
+      "did not touch a document another pane changed",
+      (view: EditorView) => view.dispatch({ changes: { from: 0, insert: "new line\n" } }),
+    ],
+  ])("after Keep when the user %s meanwhile", async (_, act) => {
+    const view = await open();
+    at(view, 8);
+    const answer = held<unknown[]>(backend.agentReviewKeep);
+    const kept = keepInEditor(view, context("/p/a.ts"), reviewHunks(view.state)[0]);
+    await vi.advanceTimersByTimeAsync(10);
+    act(view);
+    const stays = caret(view);
+    answer([]);
+    await kept;
+    expect(caret(view)).toBe(stays);
+  });
+
+  it.each([
+    ["types", press],
+    ["switches to another tab", () => switchTab("/p/c.ts")],
+  ])("after Undo of the last hunk when the user %s while it is saved", async (_, act) => {
+    const view = await open(file("/p/a.ts"), file("/p/b.ts"));
+    const saved = held<boolean>(backend.docAutosave);
+    const undone = undoInEditor(view, context("/p/a.ts"), reviewHunks(view.state)[3]);
+    await vi.advanceTimersByTimeAsync(10);
+    act();
+    saved(true);
+    await undone;
+    expect(workbench.openFile).not.toHaveBeenCalled();
+  });
+
+  it("after Undo when the user acts while the hunks are being asked for", async () => {
+    const view = await open(file("/p/a.ts"), file("/p/b.ts"));
+    const asked = held<AgentReviewHunks>(backend.agentReviewHunks);
+    const undone = undoInEditor(view, context("/p/a.ts"), reviewHunks(view.state)[3]);
+    await vi.advanceTimersByTimeAsync(10);
+    click();
+    const text = view.state.doc.toString();
+    asked({ path: "/p/a.ts", revision: 7, pending: false, text, exact: true, hunks: HUNKS });
+    await undone;
+    expect(workbench.openFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["types", press],
+    ["clicks", click],
+    ["opens another file and comes back", () => (switchTab("/p/c.ts"), switchTab("/p/a.ts"))],
+  ])("in a file opened for a change when the user %s before it is drawn", async (_, act) => {
+    const view = await open(file("/p/a.ts"), file("/p/b.ts"));
+    workbench.openFile.mockImplementation(async () => {});
+    await goToFile(1);
+    act();
+    const other = mount("/p/b.ts");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(caret(other)).toBe("0:0");
+    expect(view).toBeDefined();
+  });
+
+  it("says that the next file did not open, not that the Keep failed", async () => {
+    const view = await open(file("/p/a.ts"), file("/p/b.ts"));
+    workbench.openFile.mockRejectedValue(new Error("denied"));
+    await keepInEditor(view, context("/p/a.ts"));
+    expect(workbench.notify.mock.calls.map(([n]) => n.title)).toEqual([
+      "Couldn't open the next file with agent changes",
+    ]);
   });
 });

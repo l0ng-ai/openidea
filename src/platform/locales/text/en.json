@@ -9760,6 +9760,7 @@
   "Next Agent Change": "Next Agent Change",
   "Previous Agent Change": "Previous Agent Change",
   "Next File with Agent Changes": "Next File with Agent Changes",
+  "Couldn't open the next file with agent changes": "Couldn't open the next file with agent changes",
   "Previous File with Agent Changes": "Previous File with Agent Changes",
   "Agent changes": "Agent changes",
   "{0} of {1} File": "{0} of {1} File",

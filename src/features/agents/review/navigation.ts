@@ -7,9 +7,10 @@ import { EditorSelection, type EditorState, type StateEffect } from "@codemirror
 import { EditorView } from "@codemirror/view";
 import { activeEditor } from "@/editor/api";
 import { NAVIGATE_EVENT } from "@/editor/core/model/navHistory";
-import { editorService } from "@/workbench/contributions";
+import { editorService, notifications } from "@/workbench/contributions";
 import { hunkAtCaret, reviewField, reviewHunks, type ReviewHunk } from "./hunks";
 import { queuePath, useReview } from "./store";
+import { watchUser, type Watch } from "./userActed";
 import { hunkWords } from "./words";
 
 /** An editor showing a file of the queue. */
@@ -51,17 +52,26 @@ function jump(view: EditorView, target: Target) {
 type End = "first" | "last";
 
 /** A file being opened for one of its hunks, which are not known until its review answer. */
-let arriving: { path: string; end: End; until: number } | null = null;
+let arriving: { path: string; end: End; watch: Watch; expiry: ReturnType<typeof setTimeout> } | null = null;
+
+function forget() {
+  if (!arriving) return;
+  clearTimeout(arriving.expiry);
+  arriving.watch.stop();
+  arriving = null;
+}
 
 /** Whether an editor of `path` is about to be moved: its place on screen is not to be held. */
-export const isArriving = (path: string) =>
-  !!arriving && arriving.path === queuePath(path) && Date.now() < arriving.until;
+export function isArriving(path: string) {
+  if (arriving && !arriving.watch.untouched()) forget();
+  return arriving?.path === queuePath(path);
+}
 
 export function arrive(view: EditorView, path: string) {
   const hunks = reviewHunks(view.state);
   if (!isArriving(path) || !hunks.length) return;
   const hunk = hunks[arriving!.end === "first" ? 0 : hunks.length - 1]!;
-  arriving = null;
+  forget();
   jump(view, targetOf(view.state, hunk));
 }
 
@@ -72,12 +82,13 @@ export function arriveKept(view: EditorView, path: string) {
 }
 
 async function openAt(path: string, end: End) {
-  const request = { path, end, until: Date.now() + 5000 };
+  forget();
+  const request = { path, end, watch: watchUser(path), expiry: setTimeout(forget, 5000) };
   arriving = request;
   try {
     await editorService().openFile(path, { focus: true });
   } catch (e) {
-    if (arriving === request) arriving = null;
+    if (arriving === request) forget();
     throw e;
   }
   // Shown already; one that is mounted later moves when it takes the focus.
@@ -133,29 +144,33 @@ export async function goToFile(direction: 1 | -1, editor: Reviewing | null = act
 
 /**
  * Where Keep or Undo of `hunk` (the whole file without one) leads, worked out before it, so the
- * hunk acted on counts and not the caret. `here` when it stays in this editor.
+ * hunk acted on counts and not the caret. `here` when it stays in this editor. The move is made
+ * only if the user has done nothing since; `stop` it in any case.
  */
 export function planAfter(view: EditorView, path: string, hunk?: ReviewHunk) {
   const hunks = reviewHunks(view.state);
   const index = hunk ? hunks.findIndex((h) => h.from === hunk.from && h.to === hunk.to) : -1;
   const next = index < 0 ? undefined : hunks[index + 1];
-  if (next) {
-    const target = targetOf(view.state, next);
-    return {
-      here: true,
-      /** `shift`: how much longer the text before the target has become. */
-      go: async (shift = 0) =>
-        jump(view, { pos: target.pos + shift, from: target.from + shift, to: target.to + shift }),
-    };
-  }
-  const file = adjacent(queuePath(path), 1);
+  const target = next && targetOf(view.state, next);
+  const file = next ? undefined : adjacent(queuePath(path), 1);
   // Only the files left to decide in this one, above the hunk, are the end of the queue's round.
-  const first = !file && index > 0 ? targetOf(view.state, hunks[0]!) : undefined;
+  const first = !next && !file && index > 0 ? targetOf(view.state, hunks[0]!) : undefined;
+  const watch = watchUser(path, view);
   return {
-    here: !!first,
-    go: async () => {
-      if (file) await openAt(file, "first");
+    here: !!(target ?? first),
+    accept: watch.accept,
+    restart: watch.restart,
+    stop: watch.stop,
+    /** `shift`: how much longer the text before the next hunk has become. */
+    go: async (shift = 0) => {
+      if (!watch.untouched()) return;
+      if (target) jump(view, { pos: target.pos + shift, from: target.from + shift, to: target.to + shift });
       else if (first) jump(view, first);
+      else if (file)
+        await openAt(file, "first").catch((e: unknown) => {
+          const body = (e as { message?: string }).message ?? String(e);
+          notifications().notify({ level: "warning", title: "Couldn't open the next file with agent changes", body });
+        });
     },
   };
 }

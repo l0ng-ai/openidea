@@ -28,6 +28,8 @@ export async function keepInEditor(view: EditorView, ctx: EditorDocContext, hunk
     view.dispatch({ effects: setReview.of(await call(commands.agentReviewHunks(queuePath(ctx.path)))) });
   } catch (e) {
     failed(e);
+  } finally {
+    after.stop();
   }
 }
 

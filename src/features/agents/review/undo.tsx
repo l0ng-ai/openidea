@@ -34,9 +34,12 @@ export async function undoInEditor(view: EditorView, ctx: EditorDocContext, hunk
   // Without the agent there was no file: only the backend can delete it.
   if (file.newFile) {
     const after = planAfter(view, ctx.path);
-    if (await undoFiles([file])) await after.go();
+    // Answering the confirmation is part of this Undo.
+    if (await undoFiles([file], false, after.restart)) await after.go();
+    after.stop();
     return;
   }
+  const after = planAfter(view, ctx.path, hunk);
   try {
     await whenSynced(view);
     const { doc } = view.state;
@@ -66,13 +69,14 @@ export async function undoInEditor(view: EditorView, ctx: EditorDocContext, hunk
       return;
     }
     const unsaved = useDocMeta.getState()[ctx.path]?.dirty;
-    const after = planAfter(view, ctx.path, hunk);
-    const revert = () =>
+    const revert = () => {
       view.dispatch({
         changes: chosen.map((h) => ({ from: h.from, to: h.to, insert: h.oldText })),
         annotations: isolateHistory.of("full"),
         userEvent: "input.rollback",
       });
+      after.accept();
+    };
     // Holding the caret's line would take back the move to the next hunk.
     if (after.here) {
       revert();
@@ -86,6 +90,8 @@ export async function undoInEditor(view: EditorView, ctx: EditorDocContext, hunk
     if (!after.here) await after.go();
   } catch (e) {
     failed(e);
+  } finally {
+    after.stop();
   }
 }
 
@@ -127,7 +133,11 @@ function Confirmation({ files }: { files: readonly AgentReviewFile[] }) {
  * Undoes whole files through the backend, as one operation that can be taken back. Deleting a
  * file, and undoing `all` of the queue, are confirmed first.
  */
-export async function undoFiles(files: readonly AgentReviewFile[], all = false): Promise<boolean> {
+export async function undoFiles(
+  files: readonly AgentReviewFile[],
+  all = false,
+  confirmedByUser?: () => void,
+): Promise<boolean> {
   if (!files.length || refused()) return false;
   if (all || files.some((f) => f.newFile)) {
     // Named by what it does: "Undo" beside "Cancel" reads as the same word in some languages.
@@ -140,6 +150,7 @@ export async function undoFiles(files: readonly AgentReviewFile[], all = false):
       focusCancel: true,
     });
     if (!confirmed) return false;
+    confirmedByUser?.();
   }
   try {
     await whenAllSynced();
