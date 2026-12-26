@@ -631,6 +631,24 @@ it("carries the array push with one element inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the missorted modifiers inspection and its options over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="MissortedModifiers" enabled="true" level="INFORMATION" enabled_by_default="true">' +
+    '<option name="m_requireAnnotationsFirst" value="false" />' +
+    '<option name="typeUseWithType" value="true" />' +
+    "</inspection_tool></profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-missorted-modifiers": {
+      enabled: true,
+      severity: "none",
+      options: { m_requireAnnotationsFirst: false },
+    },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the text label in switch statement inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +

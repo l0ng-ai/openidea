@@ -211,6 +211,16 @@ describe("inspections tree", () => {
       "builtin:html-empty-self-closing-tag",
     ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
+    expect(find(tree, "group:Java")!.children.map((n) => n.id)).toEqual([
+      JAVA_SERIAL_VERSION_INSPECTION,
+      "builtin:java-unnecessary-label-on-break-statement",
+      "builtin:java-for-loop-replaceable-by-while",
+      "builtin:java-unnecessary-block-statement",
+      "builtin:java-multiple-variables-in-declaration",
+      "builtin:java-default-not-last-case-in-switch",
+      "builtin:java-missorted-modifiers",
+      "builtin:java-text-label-in-switch-statement",
+    ]);
     // A server of several languages appears under each, as the same inspection.
     expect(find(tree, "JavaScript/lsp:typescript-language-server")!.description).toContain("TypeScript, JavaScript");
   });

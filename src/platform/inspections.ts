@@ -266,6 +266,10 @@ export const JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION = "builtin:java-m
 export const JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_PRODUCER = "java-default-not-last-case-in-switch";
 export const JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_INSPECTION = "builtin:java-default-not-last-case-in-switch";
 
+/** Producer key of the missorted modifiers inspection's diagnostics. */
+export const JAVA_MISSORTED_MODIFIERS_PRODUCER = "java-missorted-modifiers";
+export const JAVA_MISSORTED_MODIFIERS_INSPECTION = "builtin:java-missorted-modifiers";
+
 /** Producer key of the text label in switch statement inspection's diagnostics. */
 export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_PRODUCER = "java-text-label-in-switch-statement";
 export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION = "builtin:java-text-label-in-switch-statement";
@@ -1344,6 +1348,18 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports 'array_push()' calls that add a single element to an array, since '$array[] = $value' does the same without the overhead of calling a function. Only a call that is a whole expression statement with exactly two arguments and no spread or named arguments is reported: the first argument must be a writable variable, property or subscript and the second a single element. Calls whose return value is used, calls with more or fewer elements, calls with a relative namespace name (such as 'Foo\\array_push'), method calls, non-writable targets, calls with comments inside and incomplete code are left alone. Alt+Enter offers 'Replace with array append' to rewrite the call as '$array[] = $value'. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: JAVA_MISSORTED_MODIFIERS_INSPECTION,
+    suppressId: "MissortedModifiers",
+    producer: JAVA_MISSORTED_MODIFIERS_PRODUCER,
+    name: "Missorted modifiers",
+    group: "Java",
+    description:
+      "Reports Java modifier lists that are not in JetBrains' canonical order, such as 'static public final' or 'public @Deprecated void', and offers 'Sort modifiers' to rewrite them as 'public static final' or '@Deprecated public void'. Keyword modifiers follow the order public, protected, private, abstract, default, static, final, transient, volatile, synchronized, native, strictfp, transitive, sealed, non-sealed. With 'Check annotation order' on (the default), annotations after keyword modifiers are moved before them only when they are not directly before a type, so 'public @Deprecated void f()' is fixed to '@Deprecated public void f()' while 'public @Nullable String f()' is left alone; a type-adjacent annotation list still has its keyword modifiers sorted. With the option off, annotations stay in place and only keyword modifiers are sorted. A comment between modifiers keeps the list from being reported or fixed, and module 'requires' modifiers are not checked. The inspection is on by default at JetBrains' INFORMATION level, which OpenIDEA shows with the 'none' (hint) level; Alt+Enter offers the fix. The check reads only the syntax tree.",
+    // As in JetBrains, INFORMATION means no highlighting by default (`none` maps to the hint severity).
+    defaultLevel: "none",
+    options: [{ key: "m_requireAnnotationsFirst", label: "Check annotation order", default: true }],
   },
   {
     id: JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION,
