@@ -936,8 +936,8 @@ export interface EditorBannerContribution {
   id: string;
   /** Lower first. */
   order?: number;
-  /** A React hook (may read stores), called for each open text editor's file. */
-  useBanner(path: string): EditorBanner | null;
+  /** A React hook (may read stores), called for each open text editor's file and tab. */
+  useBanner(path: string, tabId?: string): EditorBanner | null;
 }
 
 export const useEditorBanners = create<{ banners: Map<string, EditorBannerContribution> }>(() => ({

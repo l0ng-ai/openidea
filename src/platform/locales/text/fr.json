@@ -5732,6 +5732,8 @@
   "Version control": "Contrôle de version",
   "Recent repository URLs": "URL de dépôts récentes",
   "No recent repository URLs": "Aucune URL de dépôt récente",
+  "These annotations come from a shallow clone and may show the wrong commit and author.": "Ces annotations proviennent d'un clone superficiel et peuvent indiquer un commit et un auteur incorrects.",
+  "Fetch Full History": "Récupérer l'historique complet",
   "Shallow clone with a history truncated to": "Clone superficiel avec un historique tronqué à",
   "Clone depth": "Profondeur du clone",
   "commits": "commits",

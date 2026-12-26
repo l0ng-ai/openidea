@@ -1,0 +1,71 @@
+/* A fixed height: the panel must be measured before its content renders. */
+.panel {
+  height: var(--h-header);
+  background: var(--bg-editor);
+}
+.bar {
+  container-type: inline-size;
+  height: 100%;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 100%;
+  padding: 0 var(--space-2);
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+  color: var(--fg-secondary);
+  white-space: nowrap;
+}
+.count {
+  font-variant-numeric: tabular-nums;
+}
+.short {
+  display: none;
+}
+.separator {
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--space-1);
+  background: var(--border);
+}
+.spacer {
+  flex: 1;
+}
+.row [aria-disabled="true"] {
+  opacity: 0.5;
+}
+.key {
+  margin-left: var(--space-1);
+  font: inherit;
+  opacity: 0.8;
+}
+.more {
+  display: none;
+}
+@container (max-width: 719.98px) {
+  .all {
+    display: none;
+  }
+  .more {
+    display: inline-flex;
+  }
+}
+@container (max-width: 479.98px) {
+  .long,
+  .undoFile,
+  .key {
+    display: none;
+  }
+  .short {
+    display: inline;
+  }
+  .row {
+    gap: var(--space-0-5);
+    padding: 0 var(--space-1);
+  }
+  .separator {
+    margin: 0 2px;
+  }
+}

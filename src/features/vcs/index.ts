@@ -82,6 +82,7 @@ import { installDraftRevision, provideCommit } from "./commitSelection";
 import { activate as activateConflictBanner } from "./conflictBanner";
 import { registerWorktreeIncludeEditor } from "./worktreeInclude";
 import { activate as activateConflictMarkers } from "./conflictMarkers";
+import { activate as activateShallowBanner } from "./shallowBanner";
 import { MergeRebaseWidget } from "./MergeRebaseWidget";
 import { installFileConfirmations } from "./confirmations";
 import { installIgnoredAdditions } from "./ignoredAdditions";
@@ -240,6 +241,7 @@ function registerGitContributions(): () => void {
     registerOverlay({ id: "vcs.branches", component: BranchesPopupHost }),
     registerOverlay({ id: "vcs.syncCommits", component: SyncCommitsPopupHost }),
     activateConflictBanner(),
+    activateShallowBanner(),
     trackCommitWindow(),
     registerVcsToolWindow(),
     installVcsArgContext(),
