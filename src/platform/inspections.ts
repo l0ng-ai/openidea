@@ -397,6 +397,10 @@ export const PYTHON_COMPARISON_WITH_NONE_PRODUCER = "python-comparison-with-none
 export const PYTHON_COMPARISON_WITH_NONE_INSPECTION = "builtin:python-comparison-with-none";
 export const PYTHON_LIST_CREATION_PRODUCER = "python-list-creation";
 export const PYTHON_LIST_CREATION_INSPECTION = "builtin:python-list-creation";
+export const PYTHON_INCORRECT_DOCSTRING_PRODUCER = "python-incorrect-docstring";
+export const PYTHON_INCORRECT_DOCSTRING_INSPECTION = "builtin:python-incorrect-docstring";
+export const PYTHON_NESTED_DECORATORS_PRODUCER = "python-nested-decorators";
+export const PYTHON_NESTED_DECORATORS_INSPECTION = "builtin:python-nested-decorators";
 export const PYTHON_DICT_CREATION_PRODUCER = "python-dict-creation";
 export const PYTHON_DICT_CREATION_INSPECTION = "builtin:python-dict-creation";
 
@@ -960,6 +964,26 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_INCORRECT_DOCSTRING_INSPECTION,
+    suppressId: "PyIncorrectDocstring",
+    producer: PYTHON_INCORRECT_DOCSTRING_PRODUCER,
+    name: "Incorrect docstring",
+    group: "Python",
+    description:
+      "Reports function parameters that have no entry in a structured docstring and docstring parameter entries that are not function parameters. reStructuredText (:param x: and its aliases), Epytext (@param x:), Google (Args:, Arguments:, Parameters:) and NumPy (Parameters, Other Parameters) docstrings are recognised. Functions without a docstring or with a plain docstring, module and class docstrings, and a first parameter named self or cls are left alone. Alt+Enter adds a missing parameter entry or removes an unexpected one in the docstring's format. This is a syntax-only check.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_NESTED_DECORATORS_INSPECTION,
+    suppressId: "PyNestedDecorators",
+    producer: PYTHON_NESTED_DECORATORS_PRODUCER,
+    name: "Problematic nesting of decorators",
+    group: "Python",
+    description:
+      "Reports a decorator placed above '@classmethod' or '@staticmethod' that receives the descriptor they return instead of a plain callable. The outer decorators known to handle the descriptor ('final', 'no_type_check', 'overload', 'override', 'type_check_only', 'singledispatchmethod', 'field_validator', 'model_validator', 'validator', 'cache_page', 'retry') are not reported, and only the outermost affected decorator is reported. Only plain 'classmethod' and 'staticmethod' references are treated as the inner decorator, matched by the decorator's last name component without resolving aliases. Alt+Enter removes the reported decorator's line.",
     defaultLevel: "weakWarning",
   },
   {
