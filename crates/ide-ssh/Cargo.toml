@@ -15,6 +15,7 @@ tokio.workspace = true
 tracing.workspace = true
 base64.workspace = true
 parking_lot.workspace = true
+zeroize = "1"
 dirs.workspace = true
 uuid.workspace = true
 keyring.workspace = true

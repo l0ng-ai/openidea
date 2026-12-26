@@ -378,7 +378,7 @@ function stagedDownloads(id: string) {
     download: async () => void (await resolveSet([])),
     stage: async (optional: string[]): Promise<StagedSet> => {
       const { set, dirs } = await resolveSet(optional);
-      return { set, previews: await Promise.all(dirs.map((dir) => backend.previewInstall(dir))) };
+      return { set, previews: await Promise.all(dirs.map((dir) => backend.previewInstall(dir, dirs))) };
     },
     folder: (p: { id: string; version: string }) => folders.get(`${p.id}@${p.version}`)!,
     release: async () => {

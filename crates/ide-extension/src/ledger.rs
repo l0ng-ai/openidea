@@ -10,10 +10,13 @@
 //! - `process:<program>` grants record the program's absolute path and file
 //!   hash at grant time. Calls use that path, never a `PATH` lookup, and fail
 //!   when the file changed (re-confirmation needed).
+//! - `plugin:<api>` grants record what the API could do when it was granted: one that
+//!   can do more since (the plugin exposing it was updated) must be granted again.
 //! - `java.agent` grants record the agent jar's path and hash the same way;
 //!   a launch adds the agent only while the jar still has that hash.
 
 use crate::capability::{Capability, Risk};
+use crate::plugin_api::ApiTerms;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -74,6 +77,9 @@ pub struct Grant {
     /// Explicit global executable choices, retained for the next re-approval.
     #[serde(default)]
     pub program_choices: BTreeMap<String, PathBuf>,
+    /// API id → what the user agreed to for its `plugin:<api>` grant.
+    #[serde(default)]
+    pub apis: BTreeMap<String, ApiTerms>,
     /// Migrated from 0.1: capabilities not granted yet are asked for on first
     /// use instead of blocking the plugin from loading.
     #[serde(default)]
@@ -83,6 +89,18 @@ pub struct Grant {
 impl Grant {
     pub fn has(&self, cap: &Capability) -> bool {
         self.granted.iter().filter_map(|s| s.parse::<Capability>().ok()).any(|g| g.covers(cap))
+    }
+
+    /// [`has`](Self::has), and for `plugin:<api>` that the grant covers the API as it is now
+    /// (`apis`: API id → its terms).
+    pub fn allows(&self, cap: &Capability, apis: &BTreeMap<String, ApiTerms>) -> bool {
+        self.has(cap)
+            && match cap {
+                Capability::PluginApi(id) => {
+                    self.apis.get(id).zip(apis.get(id)).is_some_and(|(agreed, now)| agreed.cover(now))
+                }
+                _ => true,
+            }
     }
 }
 
@@ -95,6 +113,8 @@ pub struct Request<'a> {
     pub package_hash: &'a str,
     pub required: Vec<Capability>,
     pub optional: Vec<Capability>,
+    /// API id → its terms now, for the `plugin:<api>` ones among them.
+    pub apis: BTreeMap<String, ApiTerms>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,7 +246,7 @@ impl Ledger {
         if !grant.confirmed {
             return (Decision::NeedsConfirmation { new: req.required.clone(), first_time: true }, changed);
         }
-        let new: Vec<Capability> = req.required.iter().filter(|c| !grant.has(c)).cloned().collect();
+        let new: Vec<Capability> = req.required.iter().filter(|c| !grant.allows(c, &req.apis)).cloned().collect();
         if !new.is_empty() && !grant.ask_on_use {
             return (Decision::NeedsConfirmation { new, first_time: false }, changed);
         }
@@ -236,7 +256,8 @@ impl Ledger {
             grant.package_hash = req.package_hash.to_owned();
             changed = true;
         }
-        let granted = req.required.iter().chain(&req.optional).filter(|c| grant.has(c)).cloned().collect();
+        let granted =
+            req.required.iter().chain(&req.optional).filter(|c| grant.allows(c, &req.apis)).cloned().collect();
         (Decision::Allowed { granted, pending: new }, changed)
     }
 
@@ -259,6 +280,11 @@ impl Ledger {
         grant.ask_on_use = false;
         for cap in req.required.iter().chain(accepted_optional) {
             grant.granted.insert(cap.to_string());
+            if let Capability::PluginApi(id) = cap
+                && let Some(terms) = req.apis.get(id)
+            {
+                grant.apis.insert(id.clone(), terms.clone());
+            }
         }
         for cap in &req.optional {
             let s = cap.to_string();
@@ -280,7 +306,18 @@ impl Ledger {
             grant.declined.remove(&s);
             grant.granted.insert(s)
         } else {
+            if matches!(cap, Capability::PluginApi(_)) {
+                // An answer: it is not asked for again.
+                grant.declined.insert(s);
+            }
             revoke_capability(grant, cap)
+        }
+    }
+
+    /// Records what the user agreed to for a `plugin:<api>` grant.
+    pub fn set_api_terms(&mut self, subject: &Subject, api: &str, terms: ApiTerms) {
+        if let Some(grant) = self.grants.get_mut(subject) {
+            grant.apis.insert(api.to_owned(), terms);
         }
     }
 
@@ -425,6 +462,9 @@ fn revoke_capability(grant: &mut Grant, cap: &Capability) -> bool {
     }
     if matches!(cap, Capability::NetSetting { .. }) {
         grant.setting_hosts.remove(&s);
+    }
+    if let Capability::PluginApi(id) = cap {
+        grant.apis.remove(id);
     }
     if let Capability::Process(_) | Capability::JavaAgent = cap {
         grant.binaries.remove(&s);
@@ -581,7 +621,37 @@ mod tests {
             package_hash: hash,
             required: caps(required),
             optional: caps(optional),
+            apis: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn an_api_is_asked_for_again_only_when_it_can_do_more() {
+        let api = |risk, uses: &[&str]| ApiTerms { risk, uses: uses.iter().map(|u| (*u).to_owned()).collect() };
+        let with = |required: &[&str], optional: &[&str], terms| Request {
+            apis: BTreeMap::from([("acme.orm.entities".to_owned(), terms)]),
+            ..req("1.0.0", "h", required, optional)
+        };
+        let cap = caps(&["plugin:acme.orm.entities"]);
+        let agreed = api(Risk::Medium, &["project.read", "net:x.org"]);
+        let mut l = Ledger::in_memory();
+        l.confirm(&with(&["plugin:acme.orm.entities"], &[], agreed.clone()), &[], BTreeMap::new());
+        for same_or_less in [agreed, api(Risk::Low, &["project.read"])] {
+            let r = with(&["plugin:acme.orm.entities"], &[], same_or_less);
+            assert_eq!(l.decide(&r), Decision::Allowed { granted: cap.clone(), pending: vec![] });
+        }
+        for more in [api(Risk::High, &["project.read"]), api(Risk::Medium, &["project.read", "vcs.read"])] {
+            let r = with(&["plugin:acme.orm.entities"], &[], more.clone());
+            assert_eq!(l.decide(&r), Decision::NeedsConfirmation { new: cap.clone(), first_time: false });
+            // An optional one is only lost.
+            let r = with(&[], &["plugin:acme.orm.entities"], more);
+            assert_eq!(l.decide(&r), Decision::Allowed { granted: vec![], pending: vec![] });
+        }
+
+        let subject = Subject::Installed("p".into());
+        l.set(&subject, &cap[0], false);
+        let grant = l.get(&subject).unwrap();
+        assert!(grant.apis.is_empty() && grant.declined.contains("plugin:acme.orm.entities"));
     }
 
     #[test]
