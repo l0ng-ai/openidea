@@ -123,6 +123,7 @@ import { ASYNC_PREVIEW_LENGTH, largePreview, previewMarkupWeight } from "./previ
 import { createPreviewWorker } from "./previewWorker";
 import { markTableMath, hasPreviewMathMarkup as hasMathMarkup } from "./tableMath";
 import { syncBalancedTableColumns } from "./tableAutoBalance";
+import { syncTableColumnWidths, useTableColumnResize } from "./tableColumnWidths";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
 
 const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
@@ -729,6 +730,7 @@ function MarkdownPreview({
   const editorSelection = useLiveMarkdown((s) => s[path]?.editorSelection ?? "");
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const breaks = useMarkdownSoftLineBreaks() === "break";
+  const previewPaneRef = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLDivElement>(null);
   const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(path, ref, fontSize, fontZoom, () =>
     ref.current?.focus(),
@@ -934,6 +936,7 @@ function MarkdownPreview({
       const open = toggled.current.get(i);
       if (open !== undefined) d.open = open;
     });
+    syncTableColumnWidths(root, filePath);
     syncBalancedTableColumns(root);
     blocks.current = blocksOf(root, renderedSource);
     invalidatePreviewIndex(root);
@@ -947,7 +950,14 @@ function MarkdownPreview({
         );
       }
     };
-  }, [markup, renderedSource, renderedBreaks, rendered.ready, slot, renderSvg, hasMath, path]);
+  }, [markup, renderedSource, renderedBreaks, rendered.ready, slot, renderSvg, hasMath, path, filePath]);
+
+  const { handleRef: tableColHandleRef, handleProps: tableColHandleProps } = useTableColumnResize(
+    previewPaneRef,
+    ref,
+    filePath,
+    markup,
+  );
 
   useLayoutEffect(() => {
     const root = ref.current;
@@ -1851,7 +1861,7 @@ function MarkdownPreview({
       }}
     >
       <PreviewFind root={ref} shown={shown} previewOnly={!sync} />
-      <div className={styles.previewPane}>
+      <div ref={previewPaneRef} className={styles.previewPane}>
         <div
           ref={ref}
           className={clsx(styles.preview, hideNativeScrollbar, shown && selectableText)}
@@ -1907,6 +1917,7 @@ function MarkdownPreview({
             </Button>
           </div>
         )}
+        <div ref={tableColHandleRef} {...tableColHandleProps} />
         <Scrollbar target={ref} contentHeight={contentHeight} />
         <MarkdownFontZoomIndicator indicator={zoomIndicator} />
       </div>
