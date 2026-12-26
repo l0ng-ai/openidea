@@ -1199,6 +1199,8 @@ async fn full_protocol_flow() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(h.manager.sessions(None).is_empty(), "session removed after termination");
+    let console = h.manager.console(&h.owner.key, id).expect("the console outlives the session");
+    assert_eq!((console.exit_code, console.ended), (Some(3), true));
     assert!(h.commands().contains(&"disconnect".to_owned()));
     let terminated =
         h.events.lock().iter().filter(|e| matches!(e, IdeEvent::Debug { event: DebugEvent::Terminated, .. })).count();
