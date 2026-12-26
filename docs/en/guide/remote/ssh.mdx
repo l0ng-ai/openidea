@@ -48,6 +48,11 @@ If a server requires a public key **and then a password**, select **Key pair** o
 agent**. After the key is accepted, the desktop asks for the server password in a separate dialog on the same SSH
 connection. This password is not the key's passphrase and is not saved; reconnecting asks for it again.
 
+To reach the host through a proxy, set **Proxy** to **HTTP** or **SOCKS5** and fill in **Proxy host** and **Port:**.
+With a **Proxy login**, tick **Save proxy password** to keep its password in the credential store; otherwise OpenIDEA
+asks for it once per session. The proxy resolves the host name. With **OpenSSH config and authentication agent**, the
+proxy is used for the first connection (the host, or its first `ProxyJump`) and takes the place of `ProxyCommand`.
+
 Saved passwords and passphrases go to the macOS Keychain, Windows Credential Manager or the Secret Service on Linux,
 never to a settings file. The **+**, **−** and copy buttons above the list add, remove and duplicate configurations.
 
