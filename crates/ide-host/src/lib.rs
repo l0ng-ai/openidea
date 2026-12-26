@@ -1348,6 +1348,7 @@ mod tests {
                         port: None,
                         stderr: Arc::default(),
                         program_output: None,
+                        elevated: None,
                     })
                 })
             }
@@ -1386,6 +1387,7 @@ mod tests {
             cwd: Some(cwd.into()),
             env: Default::default(),
             extra_json: None,
+            elevated: false,
         };
 
         let other_id = ops::debug::debug_start(&host, "other", launch_cfg(&root_b)).await.unwrap();
@@ -1437,6 +1439,7 @@ mod tests {
                         port: None,
                         stderr: Arc::default(),
                         program_output: None,
+                        elevated: None,
                     })
                 })
             }
@@ -1479,6 +1482,7 @@ mod tests {
             cwd: Some(root.clone().into()),
             env: Default::default(),
             extra_json: Some(serde_json::json!({ "cargo": { "args": ["build", "--bin", "slowbuild"] } }).to_string()),
+            elevated: false,
         };
         let start = tokio::spawn({
             let host = host.clone();
@@ -1533,6 +1537,7 @@ mod tests {
                         port: None,
                         stderr: Arc::default(),
                         program_output: None,
+                        elevated: None,
                     })
                 })
             }
@@ -1558,6 +1563,7 @@ mod tests {
             cwd: Some(root.clone().into()),
             env: Default::default(),
             extra_json: None,
+            elevated: false,
         };
         let id = ops::debug::debug_start(&host, "main", cfg).await.unwrap();
         assert_eq!(
