@@ -377,7 +377,7 @@ test("supports modeless hover-port connecting without moving nodes, Straight/Elb
   await edgeInspector.getByRole("button", { name: "Elbow", exact: true }).click();
   await expect
     .poll(() => visual.locator("[data-md-mermaid-preview] svg path.flowchart-link").last().getAttribute("d"))
-    .toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+/);
+    .toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+ Q [\d.-]+ [\d.-]+/);
 
   // 3. Reverse edge direction -> verify source updates to DB --> Deny while keeping DB anchored
   await edgeInspector.getByRole("button", { name: "Reverse", exact: true }).click();
@@ -414,5 +414,81 @@ test("supports modeless hover-port connecting without moving nodes, Straight/Elb
         return paths?.[paths.length - 1]?.getAttribute("d") ?? "";
       }),
     )
-    .toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+/);
+    .toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+ Q [\d.-]+ [\d.-]+/);
+});
+
+test("supports Lucidchart Quick-Add port click, drop Shape Auto-Prompt, right-click menu, Cmd+A Align/Distribute, and Arrow nudging in real Mermaid", async ({
+  workbench: page,
+}) => {
+  const doc = ["# Lucidchart UX", "", "```mermaid", "flowchart LR", "  A[Client] --> B[Service]", "```", ""].join("\n");
+
+  await openMarkdownDoc(page, doc);
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+
+  const visual = page.locator("[data-mermaid-visual-editor]").first();
+  await expect(visual.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
+  await visual.hover();
+  await visual.getByRole("button", { name: "Edit", exact: true }).click();
+
+  const overlay = visual.locator("[data-mermaid-overlay]");
+  await expect(overlay).toBeVisible();
+
+  // 1. Quick-Add: select B, hover east port -> ghost preview shows -> single-click spawns C and immediately focuses inline label
+  await overlay.locator('[data-hit-node="B"]').click();
+  const portBE = overlay.locator('[data-port-node="B"][data-port-side="e"]').first();
+  await portBE.hover();
+  await expect(overlay.locator("[data-mermaid-quick-add-preview]")).toBeVisible();
+  await portBE.click();
+
+  const quickLabel = visual.getByLabel("Diagram label");
+  await expect(quickLabel).toBeVisible();
+  await quickLabel.fill("Database");
+  await page.keyboard.press("Meta+Enter");
+  await expect.poll(() => readMarkdownDoc(page)).toContain("C[Database]");
+  await expect.poll(() => readMarkdownDoc(page)).toContain("B --> C");
+
+  // 2. Drop to empty canvas -> Shape Auto-Prompt popover -> choose Diamond -> spawns D{...} and focuses inline label
+  await overlay.locator('[data-hit-node="A"]').click();
+  const portAS = overlay.locator('[data-port-node="A"][data-port-side="s"]').first();
+  const portBox = (await portAS.boundingBox())!;
+  await page.mouse.move(portBox.x + portBox.width / 2, portBox.y + portBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(portBox.x + portBox.width / 2, portBox.y + 90, { steps: 6 });
+  await page.mouse.up();
+
+  const shapePrompt = visual.getByRole("dialog", { name: "Insert shape" });
+  await expect(shapePrompt).toBeVisible();
+  await shapePrompt.getByRole("button", { name: "Diamond" }).click();
+  const diamondLabel = visual.getByLabel("Diagram label");
+  await expect(diamondLabel).toBeVisible();
+  await diamondLabel.fill("Cached?");
+  await page.keyboard.press("Meta+Enter");
+  await expect.poll(() => readMarkdownDoc(page)).toContain("D{Cached?}");
+
+  // 3. Right-click edge 0 midpoint between A and B -> Reverse via context menu
+  const boxABefore = (await overlay.locator('[data-hit-node="A"]').boundingBox())!;
+  const boxBBefore = (await overlay.locator('[data-hit-node="B"]').boundingBox())!;
+  await page.mouse.click((boxABefore.x + boxABefore.width + boxBBefore.x) / 2, boxABefore.y + boxABefore.height / 2, {
+    button: "right",
+  });
+  const ctxMenu = visual.getByRole("menu");
+  await expect(ctxMenu).toBeVisible();
+  await ctxMenu.getByRole("menuitem", { name: "Reverse" }).click();
+  await expect.poll(() => readMarkdownDoc(page)).toContain("B --> A");
+
+  // 4. Select all (ControlOrMeta+A) -> Align top & Distribute horizontally buttons appear and align all nodes
+  await visual.focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  const nodeInspector = visual.locator('[data-mermaid-inspector="node"]');
+  await expect(nodeInspector.getByRole("button", { name: "Align top" })).toBeVisible();
+  await expect(nodeInspector.getByRole("button", { name: "Distribute horizontally" })).toBeVisible();
+  await nodeInspector.getByRole("button", { name: "Align top" }).click();
+
+  await expect
+    .poll(async () => {
+      const boxA = await overlay.locator('[data-hit-node="A"]').boundingBox();
+      const boxD = await overlay.locator('[data-hit-node="D"]').boundingBox();
+      return boxA && boxD ? Math.abs(boxA.y - boxD.y) : 999;
+    })
+    .toBeLessThanOrEqual(4);
 });

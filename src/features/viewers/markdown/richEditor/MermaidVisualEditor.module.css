@@ -305,6 +305,10 @@
   pointer-events: none;
 }
 
+.portGroup {
+  cursor: crosshair;
+}
+
 .portHitArea {
   fill: transparent;
   stroke: none;
@@ -315,10 +319,10 @@
   fill: var(--bg-popup);
   stroke: var(--accent);
   stroke-width: 1.75;
-  cursor: crosshair;
+  pointer-events: none;
 }
 
-.portHandle:hover,
+.portGroup:hover .portHandle,
 .portHandleSnapped {
   fill: var(--accent);
   stroke: var(--bg-popup);
@@ -343,8 +347,86 @@
   cursor: move;
 }
 
+.bendHandleX {
+  cursor: ew-resize;
+}
+
+.bendHandleY {
+  cursor: ns-resize;
+}
+
 .bendHandle:hover {
   fill: var(--accent);
+}
+
+.quickAddGhost {
+  pointer-events: none;
+}
+
+.quickAddGhostLine {
+  fill: none;
+  stroke: color-mix(in srgb, var(--accent) 55%, transparent);
+  stroke-width: 1.75;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+
+.quickAddGhostNode {
+  fill: color-mix(in srgb, var(--accent) 10%, transparent);
+  stroke: color-mix(in srgb, var(--accent) 55%, transparent);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+  pointer-events: none;
+}
+
+.shapePrompt {
+  position: absolute;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-floating-toolbar, var(--bg-popup));
+  box-shadow: var(--shadow-popup);
+  transform: translate(-50%, -50%);
+}
+
+.contextMenu {
+  position: absolute;
+  z-index: 14;
+  display: flex;
+  flex-direction: column;
+  min-width: 144px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-popup);
+  box-shadow: var(--shadow-popup);
+}
+
+.contextMenuItem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.contextMenuItem:hover {
+  background: var(--bg-hover);
+}
+
+.contextMenuItemDanger {
+  color: var(--danger);
 }
 
 .connectPreview {

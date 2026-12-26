@@ -361,7 +361,7 @@ describe("MermaidVisualEditor in Live Preview", () => {
     await waitFor(() => expect(view.state.doc.toString()).not.toContain("%% openidea-layout:"));
     expect(screen.getByText("Auto layout")).toBeInTheDocument();
 
-    // 4. Drag port from node A to empty canvas spawns connected child node C
+    // 4. Drag port from node A to empty canvas opens Lucidchart Shape Auto-Prompt -> pick Rectangle -> spawns connected child node C
     fireEvent.pointerDown(overlay.querySelector('[data-hit-node="A"]')!, { button: 0, clientX: 80, clientY: 80 });
     fireEvent.pointerUp(overlay, { button: 0, clientX: 80, clientY: 80 });
     const portA = await waitFor(() => {
@@ -372,6 +372,8 @@ describe("MermaidVisualEditor in Live Preview", () => {
     fireEvent.pointerDown(portA, { button: 0, clientX: 120, clientY: 80 });
     fireEvent.pointerMove(overlay, { button: 0, clientX: 420, clientY: 160 });
     fireEvent.pointerUp(overlay, { button: 0, clientX: 420, clientY: 160 });
+    const promptDialog = await waitFor(() => screen.getByRole("dialog", { name: "Insert shape" }));
+    fireEvent.click(within(promptDialog).getByRole("button", { name: "Rectangle" }));
     await waitFor(() => {
       expect(view.state.doc.toString()).toContain("C[New node]");
       expect(view.state.doc.toString()).toContain("A --> C");
@@ -580,6 +582,117 @@ describe("MermaidVisualEditor in Live Preview", () => {
     await waitFor(() => {
       expect(screen.queryByLabelText("Diagram label")).toBeNull();
       expect(view.state.doc.toString()).toContain("B[Edge API]");
+    });
+  });
+
+  it("supports Lucidchart Phases A-C: Quick-Add port click, drop Shape Auto-Prompt, Type-to-Edit, Smart Line attach, right-click menu, Arrow nudge, Alt+drag duplicate, Cmd+A, and Align/Distribute", async () => {
+    const doc = ["```mermaid", "flowchart LR", "  A[Start] --> B[Middle]", "  C[End]", "```", ""].join("\n");
+    const { view, rendered } = mountDoc(doc);
+
+    await waitFor(() => expect(rendered.container.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    const overlay = await waitFor(() => {
+      const el = rendered.container.querySelector<SVGSVGElement>("[data-mermaid-overlay]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    mockSvgBounds(overlay);
+    const rootEl = rendered.container.querySelector<HTMLElement>("[data-mermaid-visual-editor]")!;
+
+    // 1. Phase A — Type-to-Edit: select A and press "G" -> immediately opens inline editor seeded with "G"
+    const hitA = overlay.querySelector<SVGRectElement>('[data-hit-node="A"]')!;
+    fireEvent.pointerDown(hitA, { button: 0, clientX: 80, clientY: 80 });
+    fireEvent.pointerUp(hitA, { button: 0, clientX: 80, clientY: 80 });
+    fireEvent.keyDown(rootEl, { key: "G" });
+    const typeInput = await waitFor(() => screen.getByLabelText("Diagram label"));
+    expect(typeInput).toHaveValue("G");
+    fireEvent.change(typeInput, { target: { value: "Gateway" } });
+    fireEvent.keyDown(typeInput, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(view.state.doc.toString()).toContain("A[Gateway]"));
+
+    // 2. Phase A — Quick-Add: hover A's south port -> shows ghost preview; single-click -> spawns connected node D & focuses inline label
+    const portAS = await waitFor(() => {
+      const p = overlay.querySelector<SVGCircleElement>('[data-port-node="A"][data-port-side="s"]');
+      expect(p).not.toBeNull();
+      return p!;
+    });
+    fireEvent.pointerEnter(portAS.parentElement!);
+    await waitFor(() => expect(overlay.querySelector("[data-mermaid-quick-add-preview]")).not.toBeNull());
+    fireEvent.pointerDown(portAS, { button: 0, clientX: 80, clientY: 100 });
+    fireEvent.pointerUp(portAS, { button: 0, clientX: 80, clientY: 100 });
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toContain("D[New node]");
+      expect(view.state.doc.toString()).toContain("A --> D");
+    });
+    const quickInput = await waitFor(() => screen.getByLabelText("Diagram label"));
+    fireEvent.change(quickInput, { target: { value: "Audit" } });
+    fireEvent.keyDown(quickInput, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(view.state.doc.toString()).toContain("D[Audit]"));
+
+    // 3. Phase B — Smart Line vs Pinned Port: drag B's east port to C's interior center -> omits toPort (Smart Line)
+    const hitB = overlay.querySelector<SVGRectElement>('[data-hit-node="B"]')!;
+    fireEvent.pointerDown(hitB, { button: 0, clientX: 220, clientY: 80 });
+    fireEvent.pointerUp(hitB, { button: 0, clientX: 220, clientY: 80 });
+    const [vbX, vbY, vbW, vbH] = (overlay.getAttribute("viewBox") ?? "0 0 500 200").split(/\s+/).map(Number);
+    const toClient = (sx: number, sy: number) => ({
+      clientX: ((sx - vbX!) / vbW!) * 500,
+      clientY: ((sy - vbY!) / vbH!) * 200,
+    });
+    const portBE = await waitFor(() =>
+      overlay.querySelector<SVGCircleElement>('[data-port-node="B"][data-port-side="e"]')!,
+    );
+    fireEvent.pointerDown(portBE, { button: 0, ...toClient(260, 80) });
+    fireEvent.pointerMove(overlay, toClient(360, 80));
+    fireEvent.pointerUp(overlay, toClient(360, 80));
+    await waitFor(() => {
+      const text = view.state.doc.toString();
+      expect(text).toContain("B --> C");
+      expect(text).not.toContain('"toPort"');
+    });
+
+    // 4. Phase B — Right-click context menu on edge 0 -> Reverse flips A --> B to B --> A
+    const edge0 = overlay.querySelector<SVGPathElement>('[data-hit-edge="0"]')!;
+    fireEvent.contextMenu(edge0, toClient(150, 80));
+    const menu = await waitFor(() => screen.getByRole("menu"));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Reverse" }));
+    await waitFor(() => expect(view.state.doc.toString()).toContain("B --> A"));
+
+    // 5. Phase C — Arrow / Shift+Arrow nudge + Cmd+A select all + Multi-select Align & Distribute
+    fireEvent.keyDown(rootEl, { key: "a", metaKey: true });
+    const nodeInspector = await waitFor(() => rendered.container.querySelector('[data-mermaid-inspector="node"]')!);
+    expect(within(nodeInspector as HTMLElement).getByRole("button", { name: "Align top" })).toBeInTheDocument();
+    expect(
+      within(nodeInspector as HTMLElement).getByRole("button", { name: "Distribute horizontally" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(nodeInspector as HTMLElement).getByRole("button", { name: "Align top" }));
+    await waitFor(() => {
+      // Node D (which was spawned below A) now aligns to the same top Y=80 as A, B, C
+      expect(view.state.doc.toString()).toContain('"D":[80,80]');
+    });
+
+    // Nudge all selected nodes right by +8px with ArrowRight, then down by +1px with Shift+ArrowDown
+    fireEvent.keyDown(rootEl, { key: "ArrowRight" });
+    await waitFor(() => expect(view.state.doc.toString()).toContain('"A":[88,80]'));
+    fireEvent.keyDown(rootEl, { key: "ArrowDown", shiftKey: true });
+    await waitFor(() => expect(view.state.doc.toString()).toContain('"A":[88,81]'));
+
+    // 6. Phase C — Option/Alt+drag while A, B, C, D are all selected duplicates the entire group + internal edges at the drop offset
+    const hitC = overlay.querySelector<SVGRectElement>('[data-hit-node="C"]')!;
+    const [vbX2, vbY2, vbW2, vbH2] = (overlay.getAttribute("viewBox") ?? "0 0 500 200").split(/\s+/).map(Number);
+    const toClient2 = (sx: number, sy: number) => ({
+      clientX: ((sx - vbX2!) / vbW2!) * 500,
+      clientY: ((sy - vbY2!) / vbH2!) * 200,
+    });
+    fireEvent.pointerDown(hitC, { button: 0, altKey: true, ...toClient2(368, 81) });
+    fireEvent.pointerMove(overlay, toClient2(368, 141));
+    fireEvent.pointerUp(overlay, toClient2(368, 141));
+    await waitFor(() => {
+      const text = view.state.doc.toString();
+      expect(text).toContain("E[Gateway]");
+      expect(text).toContain("G[End]");
+      expect(text).toContain("F --> G");
     });
   });
 });

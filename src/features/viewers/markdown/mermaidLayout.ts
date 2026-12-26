@@ -50,6 +50,7 @@ export interface SvgEdgeGeometry {
   pathD: string;
   pathTransform?: string;
   route: EdgeRouteStyle;
+  elbowAxis?: "x" | "y" | "both";
   fromPort?: EdgePortSide;
   toPort?: EdgePortSide;
   element: SVGPathElement;
@@ -308,6 +309,41 @@ export interface RoutedEdgeResult {
   control: SvgPoint;
   mid: SvgPoint;
   points: SvgPoint[];
+  elbowAxis?: "x" | "y" | "both";
+}
+
+/** Builds an SVG path for an orthogonal polyline with smooth quadratic corner fillets (Lucidchart/Mermaid elbow look). */
+export function buildRoundedPolylinePath(pts: readonly SvgPoint[], radius = 8): string {
+  if (pts.length === 0) return "";
+  const first = pts[0]!;
+  if (pts.length === 1) return `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
+  const segs: string[] = [`M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1]!;
+    const curr = pts[i]!;
+    const next = pts[i + 1]!;
+    const dx1 = curr.x - prev.x;
+    const dy1 = curr.y - prev.y;
+    const dx2 = next.x - curr.x;
+    const dy2 = next.y - curr.y;
+    const len1 = Math.hypot(dx1, dy1);
+    const len2 = Math.hypot(dx2, dy2);
+    const cross = Math.abs(dx1 * dy2 - dy1 * dx2);
+    if (len1 < 1 || len2 < 1 || cross < 0.5 || radius <= 0) {
+      segs.push(`L ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`);
+      continue;
+    }
+    const r = Math.min(radius, len1 / 2, len2 / 2);
+    const inX = curr.x - (dx1 / len1) * r;
+    const inY = curr.y - (dy1 / len1) * r;
+    const outX = curr.x + (dx2 / len2) * r;
+    const outY = curr.y + (dy2 / len2) * r;
+    segs.push(`L ${inX.toFixed(1)} ${inY.toFixed(1)}`);
+    segs.push(`Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${outX.toFixed(1)} ${outY.toFixed(1)}`);
+  }
+  const last = pts[pts.length - 1]!;
+  segs.push(`L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`);
+  return segs.join(" ");
 }
 
 export function buildRoutedEdgePath(
@@ -350,19 +386,23 @@ export function buildRoutedEdgePath(
     const stub = 24;
     let pts: SvgPoint[];
     let control: SvgPoint;
+    let elbowAxis: "x" | "y" | "both";
     if (fromHoriz && toHoriz) {
       const midX = customBend ? customBend.x : (start.x + end.x) / 2;
       const midY = (start.y + end.y) / 2;
       pts = [start, { x: midX, y: start.y }, { x: midX, y: end.y }, end];
       control = { x: midX, y: midY };
+      elbowAxis = "x";
     } else if (!fromHoriz && !toHoriz) {
       const midY = customBend ? customBend.y : (start.y + end.y) / 2;
       const midX = (start.x + end.x) / 2;
       pts = [start, { x: start.x, y: midY }, { x: end.x, y: midY }, end];
       control = { x: midX, y: midY };
+      elbowAxis = "y";
     } else if (fromHoriz) {
       const directCorner = { x: end.x, y: start.y };
       const entersOutward = (directCorner.x - start.x) * nFrom.x >= 0 && (directCorner.y - end.y) * nTo.y >= 0;
+      elbowAxis = "both";
       if (customBend) {
         pts = [
           start,
@@ -385,6 +425,7 @@ export function buildRoutedEdgePath(
     } else {
       const directCorner = { x: start.x, y: end.y };
       const entersOutward = (directCorner.y - start.y) * nFrom.y >= 0 && (directCorner.x - end.x) * nTo.x >= 0;
+      elbowAxis = "both";
       if (customBend) {
         pts = [
           start,
@@ -405,8 +446,8 @@ export function buildRoutedEdgePath(
         control = p2;
       }
     }
-    const d = pts.map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
-    return { d, start, end, control, mid: control, points: pts };
+    const d = buildRoundedPolylinePath(pts, 8);
+    return { d, start, end, control, mid: control, points: pts, elbowAxis };
   }
 
   // Curved (quadratic Bézier)
@@ -793,6 +834,7 @@ export function extractSvgGeometry(svg: SVGSVGElement, source: string): SvgDiagr
     let mid: SvgPoint;
     let pathD = rawD;
     let pathTransform: string | undefined;
+    let elbowAxis: "x" | "y" | "both" | undefined;
 
     if (customEdgeLayout && fromBox && toBox) {
       const routed = buildRoutedEdgePath(fromBox, toBox, customEdgeLayout, from === to);
@@ -801,6 +843,7 @@ export function extractSvgGeometry(svg: SVGSVGElement, source: string): SvgDiagr
       control = routed.control;
       mid = routed.mid;
       pathD = routed.d;
+      elbowAxis = routed.elbowAxis;
     } else {
       const [pathTx, pathTy] = getCumulativeTranslate(path, svg);
       if (Math.abs(pathTx) > 0.05 || Math.abs(pathTy) > 0.05) {
@@ -847,6 +890,7 @@ export function extractSvgGeometry(svg: SVGSVGElement, source: string): SvgDiagr
       pathD,
       ...(pathTransform ? { pathTransform } : {}),
       route,
+      ...(elbowAxis ? { elbowAxis } : {}),
       fromPort: customEdgeLayout?.fromPort,
       toPort: customEdgeLayout?.toPort,
       element: path,
@@ -935,4 +979,186 @@ export function computeSnapGuides(
   if (bestGuideX) guides.push(bestGuideX);
   if (bestGuideY) guides.push(bestGuideY);
   return { dx: deltaX + bestDx, dy: deltaY + bestDy, guides };
+}
+
+// ---------------------------------------------------------------------------
+// Lucidchart-style Quick-Add placement & Multi-Select Align / Distribute math
+// ---------------------------------------------------------------------------
+
+export interface QuickAddPreview {
+  box: SvgRect;
+  start: SvgPoint;
+  end: SvgPoint;
+  toSide: EdgePortSide;
+}
+
+export function oppositePortSide(side: EdgePortSide): EdgePortSide {
+  switch (side) {
+    case "n":
+      return "s";
+    case "e":
+      return "w";
+    case "s":
+      return "n";
+    case "w":
+      return "e";
+  }
+}
+
+function rectsOverlap(a: SvgRect, b: SvgRect, margin = 12): boolean {
+  return (
+    a.x - margin < b.x + b.width &&
+    a.x + a.width + margin > b.x &&
+    a.y - margin < b.y + b.height &&
+    a.y + a.height + margin > b.y
+  );
+}
+
+/**
+ * Computes a collision-free Lucidchart Quick-Add ghost node position along `side`
+ * from `sourceNode`, branching perpendicularly if space is already occupied.
+ */
+export function computeQuickAddPreview(
+  sourceNode: SvgNodeGeometry,
+  side: EdgePortSide,
+  allNodes: readonly SvgNodeGeometry[],
+): QuickAddPreview {
+  const width = Math.max(96, Math.min(140, Math.round(sourceNode.box.width)));
+  const height = Math.max(38, Math.min(54, Math.round(sourceNode.box.height)));
+  const gapX = 72;
+  const gapY = 56;
+  const horiz = side === "e" || side === "w";
+
+  const baseCx =
+    side === "e"
+      ? sourceNode.box.x + sourceNode.box.width + gapX + width / 2
+      : side === "w"
+        ? sourceNode.box.x - gapX - width / 2
+        : sourceNode.box.cx;
+  const baseCy =
+    side === "s"
+      ? sourceNode.box.y + sourceNode.box.height + gapY + height / 2
+      : side === "n"
+        ? sourceNode.box.y - gapY - height / 2
+        : sourceNode.box.cy;
+
+  const makeBox = (cx: number, cy: number): SvgRect => ({
+    x: cx - width / 2,
+    y: cy - height / 2,
+    width,
+    height,
+    cx,
+    cy,
+  });
+
+  const branchStep = horiz ? height + 32 : width + 32;
+  const offsets = [0, 1, -1, 2, -2, 3, -3, 4, -4];
+  let chosen = makeBox(baseCx, baseCy);
+  for (const mult of offsets) {
+    const cand = horiz ? makeBox(baseCx, baseCy + mult * branchStep) : makeBox(baseCx + mult * branchStep, baseCy);
+    if (!allNodes.some((n) => rectsOverlap(cand, n.box, 10))) {
+      chosen = cand;
+      break;
+    }
+  }
+
+  const toSide = oppositePortSide(side);
+  return {
+    box: chosen,
+    start: portPointOfBox(sourceNode.box, side),
+    end: portPointOfBox(chosen, toSide),
+    toSide,
+  };
+}
+
+export type AlignKind = "left" | "centerH" | "right" | "top" | "middleV" | "bottom";
+export type DistributeAxis = "horizontal" | "vertical";
+
+/** Computes target center coordinates `[cx, cy]` aligning 2+ selected nodes along the requested edge or axis. */
+export function computeAlignedPositions(
+  selectedNodes: readonly SvgNodeGeometry[],
+  kind: AlignKind,
+): Record<string, [number, number]> {
+  if (selectedNodes.length < 2) return {};
+  const minX = Math.min(...selectedNodes.map((n) => n.box.x));
+  const maxX = Math.max(...selectedNodes.map((n) => n.box.x + n.box.width));
+  const minY = Math.min(...selectedNodes.map((n) => n.box.y));
+  const maxY = Math.max(...selectedNodes.map((n) => n.box.y + n.box.height));
+  const midX = (minX + maxX) / 2;
+  const midY = (minY + maxY) / 2;
+
+  const out: Record<string, [number, number]> = {};
+  for (const n of selectedNodes) {
+    let cx = n.box.cx;
+    let cy = n.box.cy;
+    switch (kind) {
+      case "left":
+        cx = minX + n.box.width / 2;
+        break;
+      case "centerH":
+        cx = midX;
+        break;
+      case "right":
+        cx = maxX - n.box.width / 2;
+        break;
+      case "top":
+        cy = minY + n.box.height / 2;
+        break;
+      case "middleV":
+        cy = midY;
+        break;
+      case "bottom":
+        cy = maxY - n.box.height / 2;
+        break;
+    }
+    out[n.id] = [Math.round(cx), Math.round(cy)];
+  }
+  return out;
+}
+
+/** Computes target center coordinates `[cx, cy]` evenly distributing 3+ selected nodes along `axis`. */
+export function computeDistributedPositions(
+  selectedNodes: readonly SvgNodeGeometry[],
+  axis: DistributeAxis,
+): Record<string, [number, number]> {
+  if (selectedNodes.length < 3) return {};
+  const sorted = [...selectedNodes].sort((a, b) => (axis === "horizontal" ? a.box.cx - b.box.cx : a.box.cy - b.box.cy));
+  const first = sorted[0]!;
+  const last = sorted[sorted.length - 1]!;
+  const out: Record<string, [number, number]> = {};
+
+  if (axis === "horizontal") {
+    const totalSpan = last.box.x + last.box.width - first.box.x;
+    const totalSizes = sorted.reduce((sum, n) => sum + n.box.width, 0);
+    const gap = (totalSpan - totalSizes) / (sorted.length - 1);
+    if (gap >= 0) {
+      let cursor = first.box.x;
+      for (const n of sorted) {
+        out[n.id] = [Math.round(cursor + n.box.width / 2), Math.round(n.box.cy)];
+        cursor += n.box.width + gap;
+      }
+    } else {
+      const step = (last.box.cx - first.box.cx) / (sorted.length - 1);
+      sorted.forEach((n, idx) => {
+        out[n.id] = [Math.round(first.box.cx + idx * step), Math.round(n.box.cy)];
+      });
+    }
+  } else {
+    const totalSpan = last.box.y + last.box.height - first.box.y;
+    const totalSizes = sorted.reduce((sum, n) => sum + n.box.height, 0);
+    const gap = (totalSpan - totalSizes) / (sorted.length - 1);
+    if (gap >= 0) {
+      let cursor = first.box.y;
+      for (const n of sorted) {
+        out[n.id] = [Math.round(n.box.cx), Math.round(cursor + n.box.height / 2)];
+        cursor += n.box.height + gap;
+      }
+    } else {
+      const step = (last.box.cy - first.box.cy) / (sorted.length - 1);
+      sorted.forEach((n, idx) => {
+        out[n.id] = [Math.round(n.box.cx), Math.round(first.box.cy + idx * step)];
+      });
+    }
+  }
+  return out;
 }

@@ -1,13 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyMermaidLayoutToSvg,
+  buildRoundedPolylinePath,
   buildRoutedEdgePath,
+  computeAlignedPositions,
+  computeDistributedPositions,
+  computeQuickAddPreview,
   computeSnapGuides,
   extractSvgGeometry,
   extractSvgNodeId,
   nearestPortSide,
   parseViewBox,
   portPointOfBox,
+  type SvgNodeGeometry,
 } from "./mermaidLayout";
 import { renderMermaidIn, renderMermaidSvg, resetMermaidForTests } from "./mermaid";
 import { renderMarkdown } from "./render";
@@ -206,9 +211,26 @@ describe("mermaid.ts integration with %% openidea-layout:", () => {
     expect(
       buildRoutedEdgePath(fromBox, toBox, { route: "curved", bend: [160, 30], fromPort: "e", toPort: "w" }, false).d,
     ).toBe("M 100.0 60.0 Q 160.0 30.0 220.0 120.0");
+    const elbowResult = buildRoutedEdgePath(
+      fromBox,
+      toBox,
+      { route: "elbow", bend: [175, 85], fromPort: "e", toPort: "w" },
+      false,
+    );
+    expect(elbowResult.d).toBe(
+      "M 100.0 60.0 L 167.0 60.0 Q 175.0 60.0 175.0 68.0 L 175.0 112.0 Q 175.0 120.0 183.0 120.0 L 220.0 120.0",
+    );
+    expect(elbowResult.elbowAxis).toBe("x");
     expect(
-      buildRoutedEdgePath(fromBox, toBox, { route: "elbow", bend: [175, 85], fromPort: "e", toPort: "w" }, false).d,
-    ).toBe("M 100.0 60.0 L 175.0 60.0 L 175.0 120.0 L 220.0 120.0");
+      buildRoundedPolylinePath(
+        [
+          { x: 0, y: 0 },
+          { x: 40, y: 0 },
+          { x: 40, y: 40 },
+        ],
+        8,
+      ),
+    ).toBe("M 0.0 0.0 L 32.0 0.0 Q 40.0 0.0 40.0 8.0 L 40.0 40.0");
 
     // Apply elbow + explicit ports to SVG and verify both DOM path and extracted geometry match
     const svg = parseSvgEl(buildFlowchartSvg());
@@ -219,11 +241,12 @@ describe("mermaid.ts integration with %% openidea-layout:", () => {
     ].join("\n");
     applyMermaidLayoutToSvg(svg, source);
     const pathD = svg.querySelector("path.flowchart-link")?.getAttribute("d") ?? "";
-    expect(pathD).toMatch(/^M 60\.0 80\.0 L .* L 260\.0 40\.0$/);
+    expect(pathD).toMatch(/^M 60\.0 80\.0 L .* Q .* L 260\.0 40\.0$/);
 
     const geom = extractSvgGeometry(svg, source);
     expect(geom?.edges[0]).toMatchObject({
       route: "elbow",
+      elbowAxis: "y",
       fromPort: "s",
       toPort: "n",
       pathD,
@@ -260,5 +283,43 @@ describe("mermaid.ts integration with %% openidea-layout:", () => {
     expect(nodeB.getAttribute("transform")).toBe("translate(260, 60)");
     const geom = extractSvgGeometry(svg, source);
     expect(geom.nodes.find((n) => n.id === "B")?.box).toMatchObject({ cx: 260, cy: 60 });
+  });
+
+  it("computes collision-free Lucidchart Quick-Add previews and multi-select Align / Distribute positions", () => {
+    const mkNode = (id: string, x: number, y: number, w = 100, h = 40): SvgNodeGeometry => ({
+      id,
+      box: { x, y, width: w, height: h, cx: x + w / 2, cy: y + h / 2 },
+      baseTranslate: [x + w / 2, y + h / 2],
+      element: document.createElementNS("http://www.w3.org/2000/svg", "g") as SVGGElement,
+    });
+
+    const a = mkNode("A", 20, 40);
+    const blocker = mkNode("B", 192, 40);
+    // East of A is occupied by B -> Quick-Add branches vertically instead of overlapping B
+    const branched = computeQuickAddPreview(a, "e", [a, blocker]);
+    expect(branched.box.cx).toBe(242);
+    expect(branched.box.cy).not.toBe(60);
+
+    // Align 3 uneven nodes
+    const n1 = mkNode("N1", 20, 40, 80, 40);
+    const n2 = mkNode("N2", 140, 100, 100, 40);
+    const n3 = mkNode("N3", 380, 70, 80, 40);
+    expect(computeAlignedPositions([n1, n2, n3], "top")).toEqual({
+      N1: [60, 60],
+      N2: [190, 60],
+      N3: [420, 60],
+    });
+    expect(computeAlignedPositions([n1, n2], "left")).toEqual({
+      N1: [60, 60],
+      N2: [70, 120],
+    });
+
+    // Distribute 3 nodes horizontally with equal edge-to-edge gap:
+    // totalSpan = (380 + 80) - 20 = 440, totalWidths = 260 -> gap = 90 -> N2.x = 20 + 80 + 90 = 190 -> N2.cx = 240
+    expect(computeDistributedPositions([n1, n2, n3], "horizontal")).toEqual({
+      N1: [60, 60],
+      N2: [240, 120],
+      N3: [420, 90],
+    });
   });
 });
