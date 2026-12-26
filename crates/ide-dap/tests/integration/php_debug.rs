@@ -49,6 +49,7 @@ fn listen_config(port: u16, served: &Path, local: &Path) -> LaunchConfig {
         cwd: Some(local.to_path_buf().into()),
         env: BTreeMap::new(),
         extra_json: Some(serde_json::json!({ "port": port, "pathMappings": mapping }).to_string()),
+        elevated: false,
     }
 }
 

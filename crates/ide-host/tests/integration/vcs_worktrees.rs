@@ -303,6 +303,99 @@ fn map(f: &Fixture, worktree: &std::path::Path) {
     assert!(f.project.repos().roots().contains(&worktree.to_path_buf()));
 }
 
+/// The roots `vcs_roots` lists, each with whether it is unavailable and whether it was deleted.
+async fn listed(f: &Fixture) -> Vec<(PathBuf, bool, bool)> {
+    let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
+    roots.into_iter().map(|r| (r.root.into_path_buf(), r.unavailable, r.deleted)).collect()
+}
+
+/// Worktrees removed where the project's watcher can't see it are marked deleted in the first answer
+/// after it, and are available again when they are created again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removed_worktrees_are_marked_deleted_until_created_again() {
+    let f = Fixture::new().await;
+    let base = f.root.parent().unwrap().to_path_buf();
+    let main = base.join("external-main");
+    external_repo(&main);
+    let linked = ["wt-a", "wt-b", "wt-c"].map(|name| base.join(name));
+    for wt in &linked {
+        git(&main, &["worktree", "add", "--detach", wt.to_str().unwrap()]);
+    }
+    f.project
+        .settings
+        .set(ide_workspace::settings::SettingsScope::Project, "vcs.mappings.added", serde_json::json!(linked))
+        .unwrap();
+    f.project.refresh_repositories();
+    let [a, b, c] = linked;
+    let roots = |gone| {
+        [(f.root.clone(), false, false), (a.clone(), gone, gone), (b.clone(), gone, gone), (c.clone(), false, false)]
+    };
+    assert_eq!(listed(&f).await, roots(false));
+
+    std::fs::write(a.join("file.txt"), "changed\n").unwrap();
+    git(&main, &["worktree", "remove", "--force", a.to_str().unwrap()]);
+    std::fs::remove_dir_all(&b).unwrap();
+    git(&main, &["worktree", "prune", "--expire=now"]);
+    assert_eq!(listed(&f).await, roots(true));
+
+    for wt in [&a, &b] {
+        git(&main, &["worktree", "add", "--detach", wt.to_str().unwrap()]);
+    }
+    assert_eq!(listed(&f).await, roots(false));
+}
+
+/// Neither `git worktree remove` nor deleting the folder of a worktree found in the project is ever
+/// a warning, until the watcher's scan drops it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleted_worktrees_of_the_project_are_never_warned_about() {
+    let f = Fixture::new().await;
+    let (removed, deleted) = (f.root.join("worktrees/removed"), f.root.join("worktrees/deleted"));
+    for wt in [&removed, &deleted] {
+        git(&f.root, &["worktree", "add", "--detach", wt.to_str().unwrap()]);
+    }
+    f.project.refresh_repositories();
+    assert_eq!(listed(&f).await.len(), 3);
+
+    git(&f.root, &["worktree", "remove", removed.to_str().unwrap()]);
+    std::fs::remove_dir_all(&deleted).unwrap();
+    for _ in 0..20 {
+        let roots = listed(&f).await;
+        assert!(roots.iter().all(|(_, unavailable, deleted)| unavailable == deleted), "{roots:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A mapped worktree whose folder is gone may have been moved without Git, so its mapping needs a
+/// look: it is reported until Git no longer registers it, or as long as nothing else is left.
+// Windows can't rename a folder whose repository the Git metadata watch holds open.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mapped_worktree_moved_without_git_is_reported() {
+    use ide_workspace::settings::SettingsScope;
+    let f = Fixture::new().await;
+    let base = f.root.parent().unwrap().to_path_buf();
+    let (main, linked, moved) = (base.join("external-main"), base.join("feature-x"), base.join("feature-y"));
+    external_repo(&main);
+    git(&main, &["worktree", "add", "-b", "feature-x", linked.to_str().unwrap()]);
+    let added = serde_json::json!(["../feature-x"]);
+    f.project.settings.set(SettingsScope::Project, "vcs.mappings.added", added).unwrap();
+    f.project.refresh_repositories();
+    let roots = |unavailable, deleted| [(f.root.clone(), false, false), (linked.clone(), unavailable, deleted)];
+
+    std::fs::rename(&linked, &moved).unwrap();
+    assert_eq!(listed(&f).await, roots(true, false));
+    std::fs::rename(&moved, &linked).unwrap();
+    assert_eq!(listed(&f).await, roots(false, false));
+
+    std::fs::remove_dir_all(&linked).unwrap();
+    git(&main, &["worktree", "prune", "--expire=now"]);
+    assert_eq!(listed(&f).await, roots(true, true));
+    // Nothing else is left to show.
+    std::fs::rename(f.root.join(".git"), f.root.join("git-away")).unwrap();
+    assert_eq!(listed(&f).await, [(f.root.clone(), true, false), (linked, true, false)]);
+}
+
 /// A worktree removed while the project's watcher couldn't see it stays in `vcs_roots` as
 /// unavailable until Retry looks for the repositories again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

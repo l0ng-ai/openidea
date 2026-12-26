@@ -743,12 +743,16 @@ async fn start_inner(
             return Err(IdeError::invalid("This Tomcat configuration is already running"));
         }
         let (root, cache) = (root.clone(), project.cache_dir.clone());
-        config = tokio::task::spawn_blocking(move || {
-            ide_run::tomcat::prepare(&root, &cache, &mut config)?;
-            Ok::<_, IdeError>(config)
+        let note;
+        (config, note) = tokio::task::spawn_blocking(move || {
+            let note = ide_run::tomcat::prepare(&root, &cache, &mut config)?;
+            Ok::<_, IdeError>((config, note))
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
+        if let Some(note) = note {
+            on_output(OutputChunk::System { text: format!("{note}\n") });
+        }
     }
     // An Android App configuration builds with Gradle before its process starts: this reads the
     // console from here on, so whatever runs Gradle below reports its errors.

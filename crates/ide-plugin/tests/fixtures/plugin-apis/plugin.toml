@@ -1,0 +1,19 @@
+id = "test.apis"
+name = "Plugin APIs fixture"
+version = "0.1.0"
+engines.openidea = "^1.27"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+required = ["storage"]
+
+[[exports]]
+id = "test.apis.notes"
+version = "1.0"
+description = "Notes the user took in this project"
+methods = ["echo", "read"]
+uses = ["storage"]
+
+[[contributes.commands]]
+id = "call"
+title = "Call an API"

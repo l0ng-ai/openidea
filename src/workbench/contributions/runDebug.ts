@@ -16,6 +16,7 @@ export interface ExecutorLaunch {
   /**
    * For an Application or Spring Boot configuration: gives the command to start once the module is
    * built and the classpath and JDK are resolved. The IDE starts it itself then, not through Gradle.
+   * For any other one: once its before-launch tasks have finished.
    * Throwing stops the launch with that message.
    */
   resolved?(launch: RunConfig): Promise<RunConfig>;
@@ -93,9 +94,18 @@ export interface RunConfigTypeField {
   options?: ReadonlyArray<{ value: string; label: string; detail?: string }>;
   /**
    * A `select`'s further options, read when the form shows it and when its value changes
-   * (installed JDKs, build modules); `value` is the current one.
+   * (installed JDKs, build modules); `value` is the current one. With `probeOptions`, read once
+   * with `""` when the form shows it and again when the project or settings change.
    */
   loadOptions?(value: string): Promise<ReadonlyArray<{ value: string; label: string; detail?: string }>>;
+  /**
+   * Adds options for the chosen `value` without repeating `loadOptions` (e.g. probing an
+   * interpreter path detection doesn't list). `detected` is what `loadOptions` returned.
+   */
+  probeOptions?(
+    value: string,
+    detected: ReadonlyArray<{ value: string; label: string; detail?: string }>,
+  ): Promise<ReadonlyArray<{ value: string; label: string; detail?: string }>>;
   /** Values offered while typing (e.g. the scripts of detected configurations). */
   suggestions?(configs: readonly RunConfig[], params: Readonly<Record<string, string>>): string[];
   required?: boolean;

@@ -89,6 +89,9 @@ pub enum Capability {
     RunOutput,
     /// Query running IDE language servers for symbol types, definitions, references and outlines (API 1.21).
     CodeSemantics,
+    /// Call an API another plugin exposes (API 1.27). Never declared directly: it comes from
+    /// `apis` in `[[depends]]`. Its risk is what that plugin's export says, not [`risk`](Self::risk).
+    PluginApi(String),
 }
 
 /// How a grant is presented (plan 4.2).
@@ -142,7 +145,9 @@ impl Capability {
             | Self::Lsp(_)
             | Self::FsRead(_)
             | Self::FsWrite(_)
-            | Self::JavaAgent => Risk::High,
+            | Self::JavaAgent
+            // Whatever the other plugin does for its callers: unknown from here.
+            | Self::PluginApi(_) => Risk::High,
         }
     }
 
@@ -207,6 +212,7 @@ impl Capability {
             Self::CodeSemantics => {
                 "Query language server symbol definitions, types, references and outlines in trusted projects".into()
             }
+            Self::PluginApi(api) => format!("Use the {api} API of another plugin"),
         }
     }
 
@@ -411,6 +417,7 @@ impl fmt::Display for Capability {
             Self::AgentsLimits => f.write_str("agents.limits"),
             Self::RunOutput => f.write_str("run.output"),
             Self::CodeSemantics => f.write_str("code.semantics"),
+            Self::PluginApi(api) => write!(f, "plugin:{api}"),
         }
     }
 }
@@ -480,6 +487,16 @@ impl FromStr for Capability {
                 "url.handle" => {
                     valid_url_handler_host(arg).map(Self::UrlHandle).map_err(|_| format!("invalid host in {s:?}"))
                 }
+                "plugin" => {
+                    let id = arg.split('.').all(|part| {
+                        !part.is_empty()
+                            && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
+                    });
+                    if !id || !arg.contains('.') {
+                        return Err(format!("{s:?}: use the API's id, \"<plugin id>.<name>\""));
+                    }
+                    Ok(Self::PluginApi(arg.to_owned()))
+                }
                 _ => Err(format!("unknown capability {s:?}")),
             };
         }
@@ -543,6 +560,19 @@ pub struct CapabilityInfo {
     /// `reason` translated by the plugin's `locales/<tag>.json`, by language tag.
     #[serde(default)]
     pub reason_locales: std::collections::BTreeMap<String, String>,
+    /// The API a `plugin:<api>` capability gives access to.
+    #[serde(default)]
+    pub api: Option<CapabilityApi>,
+}
+
+/// An API another plugin exposes, as shown to the user who grants it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityApi {
+    /// The name of the plugin exposing it.
+    pub plugin: String,
+    /// That plugin's words on what the API gives access to.
+    pub description: String,
 }
 
 impl CapabilityInfo {
@@ -555,6 +585,7 @@ impl CapabilityInfo {
             granted,
             reason: None,
             reason_locales: Default::default(),
+            api: None,
         }
     }
 }
@@ -584,6 +615,7 @@ mod tests {
             "java.agent",
             "url.handle:slack.com",
             "url.handle:*.slack.com",
+            "plugin:acme.orm.entities",
         ] {
             assert_eq!(s.parse::<Capability>().unwrap().to_string(), s);
         }
@@ -598,6 +630,9 @@ mod tests {
         }
         assert_eq!("project-read".parse::<Capability>().unwrap(), Capability::ProjectRead);
         assert!("net:".parse::<Capability>().is_err());
+        for bad in ["plugin:", "plugin:entities", "plugin:acme..x", "plugin:Acme.x", "plugin:acme.*"] {
+            assert!(bad.parse::<Capability>().is_err(), "{bad}");
+        }
         assert!("net:a b".parse::<Capability>().is_err());
         assert!("process:./evil".parse::<Capability>().is_err());
         assert!("lsp:".parse::<Capability>().is_err());

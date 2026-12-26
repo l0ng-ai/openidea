@@ -1,7 +1,8 @@
 /**
- * Django template load inspection: tags and filters used without `{% load %}` when a library in
- * a project app's `templatetags` folder defines them, with a quick fix that inserts
- * `{% load <library> %}` after `{% extends %}` or at the top of the template.
+ * Django template load inspection: tags and filters used without `{% load %}` when a project
+ * app's `templatetags` library or a bundled Django library defines them, with a quick fix that
+ * inserts `{% load <library> %}` after `{% extends %}` or at the top of the template. Libraries
+ * the settings list in `TEMPLATES['OPTIONS']['builtins']` count as loaded.
  */
 import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
@@ -24,7 +25,15 @@ import {
   subscribeInspectionProfile,
 } from "@/platform/inspections";
 import { onIdeEvent } from "@/platform/ipc";
-import { forgetTemplateLibraries, templateLibraries, type TemplateLibrary } from "./templatetags";
+import { isSettings } from "./settings";
+import {
+  DJANGO_BUNDLED_LIBRARIES,
+  forgetTemplateLibraries,
+  matchesLibrary,
+  projectBuiltinModules,
+  templateLibraries,
+  type TemplateLibrary,
+} from "./templatetags";
 import { DJANGO_BUILTIN_FILTERS, DJANGO_BUILTIN_TAGS, parseTemplateUsage, type TemplateUsage } from "./templateUsage";
 
 /** Larger templates are not parsed after each edit. */
@@ -37,21 +46,47 @@ export interface UnloadedUse {
   name: string;
   from: number;
   to: number;
-  /** Project libraries that define the name. */
+  /** Project and bundled libraries that define the name. */
   libraries: string[];
 }
 
-/** Uses in `usage` that no preceding load makes available but a project library defines. */
+interface LibraryNames {
+  name: string;
+  tags: Set<string>;
+  filters: Set<string>;
+}
+
+/** Project and bundled libraries by name; a project library's names join a same-named bundled library's. */
+function libraryNames(libraries: readonly TemplateLibrary[]): LibraryNames[] {
+  const byName = new Map<string, LibraryNames>();
+  const add = (name: string, tags: Iterable<string>, filters: Iterable<string>) => {
+    let library = byName.get(name);
+    if (!library) {
+      library = { name, tags: new Set(), filters: new Set() };
+      byName.set(name, library);
+    }
+    for (const tag of tags) library.tags.add(tag);
+    for (const filter of filters) library.filters.add(filter);
+  };
+  for (const library of libraries) add(library.name, library.tags, library.filters);
+  for (const library of DJANGO_BUNDLED_LIBRARIES) add(library.name, library.tags, library.filters);
+  return [...byName.values()];
+}
+
+/**
+ * Uses in `usage` that no preceding load makes available but a project or bundled library
+ * defines; `builtins` are the modules the settings load into every template.
+ */
 export function unresolvedTemplateUses(
   usage: TemplateUsage,
   libraries: readonly TemplateLibrary[],
   enabled: { tag: boolean; filter: boolean } = { tag: true, filter: true },
+  builtins: readonly string[] = [],
 ): UnloadedUse[] {
+  const sources = libraryNames(libraries);
   const loadedNames = new Set<string>();
-  const loadedLibraries = new Set<string>();
+  const loadedLibraries = new Set<string>(builtins);
   const out: UnloadedUse[] = [];
-  const matches = (token: string, library: TemplateLibrary) =>
-    token === library.name || token.endsWith(`.${library.name}`);
   for (const event of usage.events) {
     if (event.kind === "load") {
       if (event.library !== null) for (const name of event.tokens) loadedNames.add(name);
@@ -61,11 +96,12 @@ export function unresolvedTemplateUses(
     if (!enabled[event.kind]) continue;
     if (event.kind === "tag" ? DJANGO_BUILTIN_TAGS.has(event.name) : DJANGO_BUILTIN_FILTERS.has(event.name)) continue;
     if (loadedNames.has(event.name)) continue;
-    const candidates = libraries.filter((library) =>
+    const candidates = sources.filter((library) =>
       (event.kind === "tag" ? library.tags : library.filters).has(event.name),
     );
     if (!candidates.length) continue;
-    if (candidates.some((library) => [...loadedLibraries].some((token) => matches(token, library)))) continue;
+    if (candidates.some((library) => [...loadedLibraries].some((token) => matchesLibrary(token, library.name))))
+      continue;
     const names: string[] = [];
     for (const library of candidates) if (!names.includes(library.name)) names.push(library.name);
     out.push({ kind: event.kind, name: event.name, from: event.from, to: event.to, libraries: names });
@@ -83,7 +119,8 @@ export function loadInsertion(doc: Text, eol: string, library: string): { from: 
     const after = doc.sliceString(extendsTag.to, line.to);
     if (/^[ \t]*$/.test(after)) {
       if (line.number < doc.lines) return { from: doc.line(line.number + 1).from, insert };
-      return { from: doc.length, insert };
+      // The extends tag is the last line without a line break: put the load on a new line after it.
+      return { from: doc.length, insert: `${eol}{% load ${library} %}` };
     }
     return { from: extendsTag.to, insert };
   }
@@ -147,9 +184,9 @@ export function templateLoadInspectionExtension(ctx: EditorDocContext): Extensio
           return enabled.filter && !DJANGO_BUILTIN_FILTERS.has(event.name);
         });
         if (hasUse) {
-          const libraries = await templateLibraries();
+          const [libraries, builtins] = await Promise.all([templateLibraries(), projectBuiltinModules()]);
           if (destroyed || current !== generation || view.state.doc !== doc) return;
-          if (libraries.length) found = unresolvedTemplateUses(usage, libraries, enabled);
+          found = unresolvedTemplateUses(usage, libraries, enabled, builtins);
         }
       }
       if (destroyed || current !== generation || view.state.doc !== doc) return;
@@ -178,8 +215,8 @@ export function templateLoadInspectionExtension(ctx: EditorDocContext): Extensio
     };
 
     offFs = onIdeEvent("fsChanged", (event) => {
-      const changed = [...event.created, ...event.modified, ...event.removed];
-      if (!changed.some((p) => TEMPLATETAGS_PATH.test(String(p)))) return;
+      const changed = [...event.created, ...event.modified, ...event.removed].map(String);
+      if (!changed.some((path) => TEMPLATETAGS_PATH.test(path) || isSettings(path))) return;
       forgetTemplateLibraries();
       schedule(DELAY_MS);
     });

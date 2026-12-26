@@ -222,12 +222,12 @@ async fn a_linked_build_in_a_hidden_folder_counts_while_its_pom_is_there() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unrelated_build_leaves_a_separate_nested_server_running() {
     let build = BUILDS[0];
-    let (_temp, root, host, analyzer) = open_with(build, &["a", "tools/src/demo"]).await;
+    let (_temp, root, host, analyzer) = open_with(build, &["a", "tools/src/main/demo"]).await;
     // Not a root marker, so the build inside it keeps a server of its own.
     java_build(&root.join("tools"), ("pom-local.xml", "<project/>"));
     link(&host, "tools/pom-local.xml").await;
     eventually("the shared start", || starts(&analyzer).contains(&root)).await;
-    let demo = root.join("tools/src/demo");
+    let demo = root.join("tools/src/main/demo");
     open_file(&host, &demo.join("Main.java")).await;
     eventually("the nested start", || starts(&analyzer).contains(&demo)).await;
     java_build(&root.join("new"), build);

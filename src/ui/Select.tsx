@@ -18,6 +18,7 @@ import { SearchField } from "./Input";
 import { useFormFactor } from "@/platform/formFactor";
 import { HighlightedText } from "./HighlightedText";
 import { fuzzyMatch } from "./match";
+import { layoutAlternative } from "@/platform/keyboardLayout";
 import { useWidestItems, type TextWidth } from "./useWidestItems";
 import styles from "./Select.module.css";
 
@@ -198,40 +199,47 @@ export function SelectListbox<V extends string = string>({
   const matching =
     searchable && query.trim()
       ? (() => {
-          const q = query.trim().toLowerCase();
+          const typedQuery = query.trim();
+          const q = typedQuery.toLowerCase();
           const tokens = q.split(/\s+/).filter(Boolean);
+          const alternate = layoutAlternative(typedQuery);
+          const alternateTokens = alternate ? alternate.toLowerCase().split(/\s+/).filter(Boolean) : null;
           /** 0: every token is a substring, 1: some only as a loose subsequence, null: no match. */
-          const rank = (o: SelectOption<V>) => {
+          const rankWith = (o: SelectOption<V>, wanted: string[]) => {
             const label = labelOf(o).toLowerCase();
             // The loose subsequence is for the name alone: over a long description or the
             // provider name it matches almost anything (#9327).
             const rest = `${detailOf(o) ?? ""} ${o.keywords ?? ""}`.toLowerCase();
             let loose = false;
-            for (const tok of tokens) {
+            for (const tok of wanted) {
               if (label.includes(tok) || rest.includes(tok)) continue;
               if (!containsOrFuzzy(label, tok)) return null;
               loose = true;
             }
             return loose ? 1 : 0;
           };
+          const rank = (o: SelectOption<V>) => {
+            const direct = rankWith(o, tokens);
+            if (direct !== null || !alternateTokens) return direct;
+            const layout = rankWith(o, alternateTokens);
+            return layout === null ? null : layout + 2;
+          };
           // Keep section headers visible as long as at least one of their
           // items matches, so the provider grouping survives filtering.
           const out: SelectOption<V>[] = [];
           let section: SelectOption<V> | null = null;
-          let bucket: SelectOption<V>[] = [];
-          let loose: SelectOption<V>[] = [];
+          let buckets: SelectOption<V>[][] = [[], [], [], []];
           let sectionMatched = false;
           const flush = () => {
-            // Within a section, whole-substring matches come before loose ones (#10304).
-            bucket.push(...loose);
+            // Within a section, typed whole-substring and loose matches come before layout ones (#10304).
+            const matched = buckets.flat();
             if (section && sectionMatched) {
-              out.push(section, ...bucket);
-            } else if (!section && bucket.length) {
-              out.push(...bucket);
+              out.push(section, ...matched);
+            } else if (!section && matched.length) {
+              out.push(...matched);
             }
             section = null;
-            bucket = [];
-            loose = [];
+            buckets = [[], [], [], []];
             sectionMatched = false;
           };
           for (const o of options) {
@@ -241,7 +249,7 @@ export function SelectListbox<V extends string = string>({
             } else {
               const r = rank(o);
               if (r === null) continue;
-              (r === 0 ? bucket : loose).push(o);
+              buckets[r]!.push(o);
               sectionMatched = true;
             }
           }

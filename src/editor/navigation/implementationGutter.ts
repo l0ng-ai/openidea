@@ -35,6 +35,7 @@ import {
   nextRequestId,
   onIdeEvent,
   type ClassInheritance,
+  type EventOf,
   type DocId,
   type GotoKind,
   type HierarchyItem,
@@ -68,6 +69,7 @@ import {
   classLocation,
   declarationKey,
   forgetInheritanceGraph,
+  isPythonFile,
   invalidatePythonImports,
   updateInheritanceGraphForChanged,
   methodInOutline,
@@ -140,6 +142,17 @@ export function affectsMarkers(paths: readonly string[]): boolean {
 }
 
 /**
+ * The only file an `fsChanged` wrote, null with several of them or a removal. For an open
+ * document it is a save, which leaves its text as it was, or an outside change, which also
+ * reaches it as an edit. `created` counts: macOS reports the save of a recently created or
+ * atomically replaced file so.
+ */
+export function onlyWritten(e: Pick<EventOf<"fsChanged">, "created" | "modified" | "removed">): string | null {
+  const [path, ...others] = new Set([...e.created, ...e.modified]);
+  return path && !others.length && !e.removed.length ? path : null;
+}
+
+/**
  * The Python inheritance graph of the open project, shared by every document and kept
  * across edits: it is a whole-project index answer, not a per-document one, so scanning
  * it again for each edit would walk every Python file again. Dropped when other files
@@ -151,13 +164,18 @@ export function watchChanges() {
   watching = true;
   onIdeEvent("fsChanged", (e) => {
     if (!affectsMarkers([...e.created, ...e.modified, ...e.removed])) return;
+    const written = onlyWritten(e);
+    // Python answers come from the graph, which has the edited classes only once they are saved.
+    const saved = written && !isPythonFile(written) ? docMarkers.get(written) : undefined;
+    const current = saved?.changes === changes;
     changes++;
+    if (saved && current) saved.changes = changes;
     forgetClosedFileAnswers();
     // A save of open documents patches their entries instead of refetching the whole graph.
     updateInheritanceGraphForChanged([...e.created, ...e.modified, ...e.removed]);
     // A class added, moved or removed changes the targets and tooltips of the open
     // documents: re-render them instead of waiting for an edit or a settling server.
-    for (const plugin of live) plugin.refreshSoon();
+    for (const plugin of live) if (viewStale(plugin.view)) plugin.refreshSoon();
   });
   // Answers (outlines too) given while a server was starting or importing may be incomplete.
   const refreshCaches = () => {
@@ -188,7 +206,7 @@ export function markersOf(path: string, doc: Text): DocMarkers {
   const library = isLibrarySource({ path, virtual: false });
   if (!entry || entry.doc !== doc || entry.library !== library)
     entry = { doc, library, cache: emptyCache(), outline: null, changes };
-  else if (entry.changes !== changes) entry = { ...entry, cache: emptyCache(), changes };
+  else if (entry.changes !== changes || entry.cache.incomplete) entry = { ...entry, cache: emptyCache(), changes };
   docMarkers.delete(path);
   docMarkers.set(path, entry);
   if (docMarkers.size > MAX_CACHED_DOCS) docMarkers.delete(docMarkers.keys().next().value!);
@@ -237,7 +255,13 @@ export async function outlinedMarkers(
 
 function markersStale(path: string, doc: Text): boolean {
   const entry = docMarkers.get(path);
-  return !entry || entry.doc !== doc || entry.changes !== changes;
+  return !entry || entry.doc !== doc || entry.changes !== changes || !!entry.cache.incomplete;
+}
+
+/** Whether the answers kept for `view`'s document are out of date. */
+export function viewStale(view: EditorView): boolean {
+  const ctx = docOf(view);
+  return !ctx || markersStale(ctx.path, view.state.doc);
 }
 
 /** Records that other files may have changed (tests). */
@@ -286,6 +310,8 @@ export interface MarkerCache {
   unsupported: Set<MarkerGroup>;
   /** Go-to kinds (Rust's ↑ markers) the server cannot answer: each is remembered apart from the other. */
   unsupportedGotos: Set<GotoKind>;
+  /** A request was withdrawn or failed: a save or a focus runs the pass again. */
+  incomplete?: boolean;
 }
 
 export const emptyCache = (): MarkerCache => ({
@@ -354,6 +380,7 @@ export async function fillMarkers(
       } catch (e) {
         if (deps.wanted?.() === false) return;
         if (isCancelled(e)) throw e;
+        cache.incomplete ||= !isUnavailable(e);
         // With a fallback the candidates stay: the graph may still answer them.
         if (!fallback) {
           if (isUnavailable(e)) cache.unsupported.add("inheritors");
@@ -424,8 +451,9 @@ export async function fillMarkers(
   const supers = await Promise.all(
     up.map((c) =>
       superMethodTargets(path, c.owner!, c.symbol, deps.supers).catch((e) => {
-        if (isCancelled(e)) return null;
-        throw e;
+        if (!isCancelled(e)) throw e;
+        cache.incomplete ||= deps.wanted?.() !== false;
+        return null;
       }),
     ),
   );
@@ -465,6 +493,7 @@ export async function fillMarkers(
     } catch (e) {
       if (isCancelled(e)) throw e;
       if (isUnavailable(e)) cache.unsupported.add("supers");
+      else cache.incomplete = true;
       implicit.length = 0;
     }
   }
@@ -486,6 +515,7 @@ export async function fillMarkers(
       } catch (e) {
         if (isCancelled(e)) throw e;
         if (isUnavailable(e)) cache.unsupportedGotos.add(kind);
+        else cache.incomplete = true;
       }
     }
   }
@@ -942,7 +972,7 @@ class MarkersPlugin {
   private hierarchyRequests = new Set<RequestId>();
   private offSettings: () => void;
 
-  constructor(private view: EditorView) {
+  constructor(readonly view: EditorView) {
     live.add(this);
     watchChanges();
     view.scrollDOM.addEventListener("scroll", this.onScroll, { passive: true });
@@ -992,10 +1022,7 @@ class MarkersPlugin {
     else if (u.startState.field(localAppearanceField, false) !== u.state.field(localAppearanceField, false))
       this.refresh();
     // Other files may have changed meanwhile (a new implementation).
-    else if (u.focusChanged && u.view.hasFocus) {
-      const ctx = docOf(u.view);
-      if (ctx && markersStale(ctx.path, u.view.state.doc)) this.refresh();
-    }
+    else if (u.focusChanged && u.view.hasFocus && viewStale(u.view)) this.refresh();
   }
 
   private cancelRequest() {
@@ -1059,6 +1086,7 @@ class MarkersPlugin {
       }
     } catch (e) {
       if (stale()) return;
+      entry.cache.incomplete = true;
       if (isUnavailable(e)) gutterBackoff.mark(ctx.doc);
       else if (!isCancelled(e)) console.debug("[lineMarkers]", e);
     }

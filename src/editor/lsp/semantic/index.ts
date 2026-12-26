@@ -473,6 +473,7 @@ const semanticPlugin = ViewPlugin.fromClass(
         doc,
         windows,
         this.rainbow ? (name) => `cm-sem-rainbow-${rainbowIndex(name)}` : undefined,
+        editorPrefs().docstringFormat,
       );
       for (const w of windows) {
         const touches = (r: { from: number; to: number }) => r.from <= w.to && r.to >= w.from;

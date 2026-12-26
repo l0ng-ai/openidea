@@ -49,6 +49,7 @@ export const LOCALES = {
   es: { name: "Español (Spanish)", tag: "es-MX" },
   tr: { name: "Türkçe (Turkish)", tag: "tr-TR" },
   ru: { name: "Русский (Russian)", tag: "ru" },
+  it: { name: "Italiano (Italian)", tag: "it" },
 } as const;
 export type Locale = keyof typeof LOCALES;
 export const SUPPORTED_LOCALES = Object.keys(LOCALES) as Locale[];

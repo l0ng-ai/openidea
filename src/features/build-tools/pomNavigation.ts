@@ -38,6 +38,7 @@ import {
 import { gutterIconMarkup } from "@/ui";
 import { editorService } from "@/workbench/contributions";
 import styles from "./PomNavigation.module.css";
+import { useBuild } from "./store";
 
 /** The `${property}` reference covering `at`, if any (clicking the `$` counts). */
 export function propertyRefAt(text: string, at: number): { from: number; to: number } | null {
@@ -193,11 +194,19 @@ function managedGutter(ctx: EditorDocContext): Extension {
           const offSettings = onIdeEvent("settingsChanged", (event) => {
             if (event.key.startsWith("languages.java.")) this.schedule(300);
           });
+          // Whose repository supplies the versions depends on the Maven project the model puts the POM in.
+          let maven = useBuild.getState().model?.maven;
+          const offBuild = useBuild.subscribe((state) => {
+            if (state.model?.maven === maven) return;
+            maven = state.model?.maven;
+            this.schedule(300);
+          });
           this.off = () => {
             offEditor();
             offFiles();
             offRoots();
             offSettings();
+            offBuild();
           };
         }
 

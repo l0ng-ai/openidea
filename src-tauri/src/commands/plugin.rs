@@ -7,10 +7,11 @@ use crate::state::AppState;
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult};
 use ide_extension::ActivationEvent;
+use ide_extension::install_set::InstallSet;
 use ide_host::plugins::intellij::{self, InstalledIntellijTheme, IntellijThemeSource};
 use ide_host::plugins::{
-    ActiveTheme, CatalogPlugin, Consent, EventKind, HostWorkspace, InstallPreview, PackageFile, PluginEvent,
-    PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
+    ActiveTheme, CatalogPlugin, Consent, ConsentedPackage, EventKind, HostWorkspace, InstallPreview, PackageFile,
+    PluginEvent, PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
 };
 use ide_plugin::Limits;
 use parking_lot::Mutex;
@@ -43,7 +44,7 @@ impl Subscribers {
     }
 
     /// Sends `event` to `client`, or without one to every window `allowed` accepts. A modeless
-    /// dialog revealed from a background event opens in one window: `preferred` (the last
+    /// dialog revealed from a background event, or a permission dialog, opens in one window: `preferred` (the last
     /// focused) when it can take it, else the first that can; with none subscribed yet it
     /// waits for the next window.
     fn deliver(
@@ -65,7 +66,7 @@ impl Subscribers {
                 }
             }
             // The host only allows a declared modeless dialog to be revealed without a window.
-            None if matches!(event, PluginEvent::RevealView { .. }) => {
+            None if matches!(event, PluginEvent::RevealView { .. } | PluginEvent::ConsentRequested { .. }) => {
                 let mut labels: Vec<String> = self.channels.keys().filter(|l| allowed(l)).cloned().collect();
                 if let Some(first) = preferred.and_then(|p| labels.iter().position(|l| l == p)) {
                     labels[..=first].rotate_right(1);
@@ -311,13 +312,22 @@ pub async fn plugin_set_project_enabled(
     .await
 }
 
-/// Validates the package in `path` for the install page (nothing is copied).
+/// Validates the package in `path` for the install page (nothing is copied). `together`: the
+/// packages installed together with it, whose APIs it may call.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_preview_install(state: State<'_, AppState>, path: PathBuf) -> IdeResult<InstallPreview> {
+pub async fn plugin_preview_install(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    together: Vec<PathBuf>,
+) -> IdeResult<InstallPreview> {
     let host = state.plugins.clone();
-    blocking(move || host.preview_install(&path)).await
+    blocking(move || {
+        let together: Vec<&Path> = together.iter().map(PathBuf::as_path).collect();
+        host.preview_install_with(&path, &together)
+    })
+    .await
 }
 
 /// Installs the plugin package in `path` (a folder with `plugin.toml`) with
@@ -328,6 +338,18 @@ pub async fn plugin_preview_install(state: State<'_, AppState>, path: PathBuf) -
 pub async fn plugin_install_dir(state: State<'_, AppState>, path: PathBuf, consent: Consent) -> IdeResult<PluginInfo> {
     let host = state.plugins.clone();
     blocking(move || host.install_from_dir(&path, &consent)).await
+}
+
+/// Installs `packages` in order, or none of them: a plugin after the plugins it depends on.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_install_set(
+    state: State<'_, AppState>,
+    packages: Vec<ConsentedPackage>,
+) -> IdeResult<Vec<PluginInfo>> {
+    let host = state.plugins.clone();
+    blocking(move || host.install_set(&packages)).await
 }
 
 /// Confirms a plugin waiting for consent (project plugins, new capabilities).
@@ -639,13 +661,30 @@ pub fn plugin_set_market_url(state: State<'_, AppState>, url: Option<String>) {
     state.plugins.set_market_url(url);
 }
 
-/// Downloads and checks a marketplace plugin; returns the folder for the install page.
+/// What installing a marketplace plugin brings along, with the optional dependencies in `optional`.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_market_download(state: State<'_, AppState>, id: String) -> IdeResult<PathBuf> {
+pub async fn plugin_market_install_set(
+    state: State<'_, AppState>,
+    id: String,
+    optional: Vec<String>,
+) -> IdeResult<InstallSet> {
     let host = state.plugins.clone();
-    blocking(move || host.download_market_plugin(&id)).await
+    blocking(move || host.market_install_set(&id, &optional)).await
+}
+
+/// Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_market_download(
+    state: State<'_, AppState>,
+    id: String,
+    version: Option<String>,
+) -> IdeResult<PathBuf> {
+    let host = state.plugins.clone();
+    blocking(move || host.download_market_version(&id, version.as_deref())).await
 }
 
 /// Downloads the marketplace's newer version of the installed plugin `id` without installing it:
@@ -907,11 +946,13 @@ ide_command::desktop_domain!(
     plugin_forget_net_setting,
     plugin_grant,
     plugin_install_dir,
+    plugin_install_set,
     plugin_installed_intellij_themes,
     plugin_list,
     plugin_log_tab_spawn,
     plugin_market,
     plugin_market_download,
+    plugin_market_install_set,
     plugin_market_screenshots,
     plugin_market_url,
     plugin_net_setting_host,
@@ -975,6 +1016,20 @@ mod tests {
         assert_eq!(second.try_iter().count(), 0);
 
         subscribers.deliver(Some("second"), event.clone(), &|_| true, None);
+        assert_eq!(second.try_iter().collect::<Vec<_>>(), [event]);
+        assert_eq!(first.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn a_permission_dialog_opens_in_one_window() {
+        let mut subscribers = Subscribers::default();
+        let (first_channel, first) = recording_channel();
+        subscribers.subscribe("main", first_channel);
+        let (second_channel, second) = recording_channel();
+        subscribers.subscribe("second", second_channel);
+
+        let event = PluginEvent::ConsentRequested { plugin_id: "acme.reader".into(), capabilities: Vec::new() };
+        subscribers.deliver(None, event.clone(), &|_| true, Some("second"));
         assert_eq!(second.try_iter().collect::<Vec<_>>(), [event]);
         assert_eq!(first.try_iter().count(), 0);
     }

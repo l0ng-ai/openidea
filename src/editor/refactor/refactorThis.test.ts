@@ -185,6 +185,7 @@ describe("catalog", () => {
     expect(c("Inline method/variable/parameter", "refactor.inline")).toBe("inline");
     expect(c("Introduce parameter", "refactor")).toBe("extractParameter");
     expect(c("To method object", "refactor.rewrite")).toBeNull();
+    expect(c("Convert local variable to field", "refactor.rewrite")).toBe("extractField");
   });
 
   it("maps java-analyzer's localized extract kinds by the stable suffix", () => {
@@ -671,6 +672,58 @@ describe("Refactor menu actions", () => {
     } finally {
       dispose();
     }
+  });
+
+  it("runs pylsp-rope's Convert local variable to field and renames the field, not self", async () => {
+    const text = "class A:\n    def f(self):\n        price = 10\n        return price * 2";
+    const v = editor(text, "python", "price");
+    const from = text.indexOf("price");
+    const use = text.lastIndexOf("price");
+    v.dispatch({ selection: { anchor: from, head: from + 5 } });
+    query = answer([action("Convert local variable to field", "refactor.rewrite")]);
+    onApply = () =>
+      v.dispatch({
+        changes: [
+          { from, to: from + 5, insert: "self.price" },
+          { from: use, to: use + 5, insert: "self.price" },
+        ],
+      });
+    await runRefactoring(v, "extractField");
+    expect(lspExecuteCodeAction).toHaveBeenCalledOnce();
+    expect(v.state.doc.toString()).toBe(
+      "class A:\n    def f(self):\n        self.price = 10\n        return self.price * 2",
+    );
+    await vi.waitFor(() => expect(inplaceSession(v.state)).not.toBeNull());
+    const session = inplaceSession(v.state)!;
+    expect(session.oldName).toBe("price");
+    const spans = [session.primary, ...session.others];
+    expect(spans.map((s) => v.state.sliceDoc(s.from, s.to))).toEqual(["price", "price"]);
+  });
+
+  it("starts the rename on the field after rope converts a single local variable", async () => {
+    const text = "class A:\n    def f(self):\n        price = 10";
+    const v = editor(text, "python", "price");
+    const from = text.indexOf("price");
+    v.dispatch({ selection: { anchor: from, head: from + 5 } });
+    query = answer([action("Convert local variable to field", "refactor.rewrite")]);
+    onApply = () => v.dispatch({ changes: [{ from, to: from + 5, insert: "self.price" }] });
+    await runRefactoring(v, "extractField");
+    expect(lspExecuteCodeAction).toHaveBeenCalledOnce();
+    expect(v.state.doc.toString()).toBe("class A:\n    def f(self):\n        self.price = 10");
+    await vi.waitFor(() => expect(inplaceSession(v.state)).not.toBeNull());
+    const session = inplaceSession(v.state)!;
+    expect(session.oldName).toBe("price");
+    expect(session.others).toHaveLength(0);
+    expect(v.state.sliceDoc(session.primary.from, session.primary.to)).toBe("price");
+  });
+
+  it("offers pylsp-rope's Convert local variable to field as Introduce Field in Refactor This", async () => {
+    prepare = ok({ start: { line: 0, col: 0 }, end: { line: 0, col: 1 } });
+    query = answer([action("Convert local variable to field", "refactor.rewrite")]);
+    const v = editor("class A:\n    def f(self):\n        price = 10\n        return price * 2", "python");
+    await refactorThis(v, vi.fn());
+    expect(labels()).toContain("Introduce Field…");
+    expect(labels()).not.toContain("Convert local variable to field");
   });
 
   it("with only a caret, choose the expression first (highlighted while choosing) and ask the server for it", async () => {

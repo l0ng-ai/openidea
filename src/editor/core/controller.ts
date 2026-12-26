@@ -1020,13 +1020,10 @@ export class EditorController implements SlotHost {
       this.restoredViews.delete(model.path);
       slot.restoreView(restored);
     } else if (!from) {
-      // A file that lost its tab comes back where it was; the entry is spent,
-      // so a second reopen starts at the top.
+      // A file that lost its tab comes back where it was, every time it reopens
+      // (like IDEA's per-file editor history); closing refreshes the record.
       const closed = this.closedViews.get(model.path);
-      if (closed) {
-        this.closedViews.delete(model.path);
-        slot.restoreView(closed);
-      }
+      if (closed) slot.restoreView(closed);
     }
     this.restoredTabs.delete(tabId);
     const active = this.activeTabOf();

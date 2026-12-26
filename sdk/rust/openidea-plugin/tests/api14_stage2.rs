@@ -47,6 +47,37 @@ fn workbench_wrappers_enforce_grants_and_editor_ranges_need_no_grant() {
 }
 
 #[test]
+fn editor_notices_replace_and_clear_per_file_or_everywhere() {
+    let mock = MockHost::install().with_capabilities(&[]);
+    let mut notice = openidea_plugin::EditorNotice {
+        level: "info".into(),
+        text: "First".into(),
+        icon: None,
+        actions: vec![openidea_plugin::CardAction {
+            icon: None,
+            label: "Sync".into(),
+            command: "sync".into(),
+            tooltip: None,
+            argument: None,
+        }],
+    };
+    assert!(matches!(host::set_editor_notice("a", "id", &notice), Err(Error::Denied(_))));
+    assert!(matches!(host::clear_editor_notice(None, "id"), Err(Error::Denied(_))));
+    let mock = mock.with_capabilities(&["project.read"]);
+    assert!(host::set_editor_notice("a", "id", &notice).is_err());
+    mock.set_declared_commands(&["sync"]);
+    host::set_editor_notice("a", "id", &notice).unwrap();
+    notice.text = "Next".into();
+    host::set_editor_notice("a", "id", &notice).unwrap();
+    assert_eq!(mock.editor_notices().values().next(), Some(&notice));
+    host::set_editor_notice("b", "id", &notice).unwrap();
+    host::clear_editor_notice(Some("a"), "id").unwrap();
+    assert_eq!(mock.editor_notices().len(), 1);
+    host::clear_editor_notice(None, "id").unwrap();
+    assert!(mock.editor_notices().is_empty());
+}
+
+#[test]
 fn decorations_replace_clear_validate_styles_badges_paths_and_limits() {
     let mock = MockHost::install();
     let item = |style: &str| Decoration {

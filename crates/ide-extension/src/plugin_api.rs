@@ -4,12 +4,29 @@
 use crate::capability::{Capability, Risk};
 use crate::manifest::validate_item_id;
 use crate::plugin_point::owns_id;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_METHODS: usize = 64;
 /// The longest `description`, in characters.
 const MAX_DESCRIPTION: usize = 500;
+
+/// What an API can do for its callers: what the user agreed to when granting it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiTerms {
+    pub risk: Risk,
+    /// The capabilities the exposing plugin may use while it answers.
+    #[serde(default)]
+    pub uses: BTreeSet<String>,
+}
+
+impl ApiTerms {
+    /// Whether an approval of `self` still covers the API as it is `now`.
+    pub fn cover(&self, now: &ApiTerms) -> bool {
+        now.risk <= self.risk && now.uses.is_subset(&self.uses)
+    }
+}
 
 /// `[[exports]]`: an API other plugins may call.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -39,6 +56,18 @@ impl ExportDecl {
 
     fn uses_risk(&self) -> Risk {
         self.uses.iter().map(Capability::risk).max().unwrap_or(Risk::Low)
+    }
+
+    pub fn terms(&self) -> ApiTerms {
+        ApiTerms { risk: self.risk(), uses: self.uses.iter().map(ToString::to_string).collect() }
+    }
+
+    /// Whether the API's version satisfies a caller's `requirement`.
+    pub fn satisfies(&self, requirement: &str) -> bool {
+        semver::VersionReq::parse(requirement)
+            .ok()
+            .zip(self.api_version())
+            .is_some_and(|(wanted, version)| wanted.matches(&version))
     }
 
     /// `version` as a full semantic version.

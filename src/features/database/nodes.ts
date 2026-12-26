@@ -18,7 +18,7 @@ import type {
 import type { DbObjectRef } from "./objects";
 import type { TableRef } from "./tableInput";
 
-export type Group = "columns" | "keys" | "foreignKeys" | "indexes" | "checks" | "triggers";
+export type Group = "columns" | "partitions" | "keys" | "foreignKeys" | "indexes" | "checks" | "triggers";
 
 /** Schema folders; routines can optionally be separated into procedures and functions. */
 export type Folder =

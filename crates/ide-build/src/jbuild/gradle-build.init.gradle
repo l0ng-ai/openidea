@@ -73,7 +73,7 @@ gradle.projectsEvaluated {
             def included = gradle.includedBuilds.collect { it.name }
             def projects = root.allprojects.findAll { !javaSets(it).isEmpty() }.collect { p ->
                 def problems = included.isEmpty() ? [] : ["it is a composite build (${included.join(', ')})".toString()]
-                def others = p.tasks.withType(AbstractCompile).findAll {
+                def others = p.tasks.withType(AbstractCompile).toList().findAll {
                     !(it instanceof JavaCompile) && it.name ==~ /(?i)compile.*(Kotlin|Groovy|Scala|Aspectj).*/
                 }.collect { "${it.class.name.replace('_Decorated', '')}@${it.name}".toString() }
                 def setModel = { String name ->

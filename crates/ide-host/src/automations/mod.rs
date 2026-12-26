@@ -2511,6 +2511,12 @@ impl AutomationService {
         }
         {
             let cfg_dir = host.config_dir.clone();
+            mgr.set_review_setting_hook(move || {
+                ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agents.review_edits
+            });
+        }
+        {
+            let cfg_dir = host.config_dir.clone();
             let proj_root = canon.clone();
             mgr.set_security_hook(Arc::new(move || {
                 ide_workspace::SettingsStore::load(&cfg_dir, Some(&proj_root)).effective().agent_security

@@ -227,3 +227,15 @@ export async function isDeclaredCatalogFile(path: string, root: string): Promise
     rootSettings !== null && catalogFiles(scanSettings(rootSettings), root).some((file) => ipcPath(file) === target)
   );
 }
+
+/** Also true when a build further out imports the file, say from its `buildSrc` or a build it includes. */
+export async function isImportedCatalogFile(path: string, root: string): Promise<boolean> {
+  if (await isDeclaredCatalogFile(path, root)) return true;
+  const target = ipcPath(path);
+  for (let dir = dirname(path); ; dir = dirname(dir)) {
+    // oxlint-disable-next-line no-await-in-loop -- the nearest build first
+    const text = await readSettings(dir);
+    if (text !== null && catalogFiles(scanSettings(text), dir).some((file) => ipcPath(file) === target)) return true;
+    if (dir === root || dirname(dir).length >= dir.length) return false;
+  }
+}

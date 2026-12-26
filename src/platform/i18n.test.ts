@@ -101,6 +101,8 @@ describe("t / locales", () => {
     expect(resolveLocale("es_MX")).toBe("es");
     expect(resolveLocale("ru-RU")).toBe("ru");
     expect(resolveLocale("ru_RU")).toBe("ru");
+    expect(resolveLocale("it-IT")).toBe("it");
+    expect(resolveLocale("it_IT")).toBe("it");
     expect(resolveLocale("xx")).toBe("en");
     expect(resolveLocale(undefined)).toBe(resolveLocale(navigator.language));
   });

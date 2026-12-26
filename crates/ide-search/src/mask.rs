@@ -82,14 +82,14 @@ pub struct FileMask {
 }
 
 impl FileMask {
-    /// Every entry may hold several comma-separated masks; a leading `!`
+    /// Every entry may hold several comma-separated masks (`*.{ts,tsx}` is one); a leading `!`
     /// moves a mask to the opposite list.
     pub fn new(include: &[String], exclude: &[String]) -> IdeResult<Self> {
         let mut inc = Lists::default();
         let mut exc = Lists::default();
         let mut dirs = Lists::default();
         for (entries, is_include_list) in [(include, true), (exclude, false)] {
-            for mask in entries.iter().flat_map(|e| e.split(',')) {
+            for mask in entries.iter().flat_map(|e| split_masks(e)) {
                 let mask = mask.trim();
                 let (negated, mask) = match mask.strip_prefix('!') {
                     Some(rest) => (true, rest.trim()),
@@ -125,7 +125,7 @@ impl FileMask {
     /// compiling the globs.
     pub fn has_include_entries(include: &[String], exclude: &[String]) -> bool {
         for (entries, is_include_list) in [(include, true), (exclude, false)] {
-            for mask in entries.iter().flat_map(|e| e.split(',')) {
+            for mask in entries.iter().flat_map(|e| split_masks(e)) {
                 let mask = mask.trim();
                 let (negated, mask) = match mask.strip_prefix('!') {
                     Some(rest) => (true, rest.trim()),
@@ -168,6 +168,28 @@ impl FileMask {
     }
 }
 
+/// Splits an entry at its commas, except those that belong to a mask: in `{ts,tsx}`, in a
+/// character class or after a backslash.
+fn split_masks(entry: &str) -> impl Iterator<Item = &str> {
+    let (mut depth, mut in_class, mut escaped) = (0usize, false, false);
+    entry.split(move |c| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        match c {
+            '\\' => escaped = true,
+            ']' => in_class = false,
+            _ if in_class => {}
+            '[' => in_class = true,
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' => return depth == 0,
+            _ => {}
+        }
+        false
+    })
+}
+
 struct Lists {
     name: GlobSetBuilder,
     path: GlobSetBuilder,
@@ -188,6 +210,7 @@ impl Lists {
         let glob = GlobBuilder::new(mask)
             .literal_separator(true)
             .backslash_escape(true)
+            .empty_alternates(true)
             .case_insensitive(cfg!(any(target_os = "macos", target_os = "windows")))
             .build()
             .map_err(|e| IdeError::invalid(format!("Invalid file mask `{mask}`: {}", e.kind())))?;
@@ -222,6 +245,37 @@ mod tests {
         assert!(m.matches("Main.java"));
         assert!(!m.matches("src/MainTest.kt"));
         assert!(!m.matches("src/main.rs"));
+    }
+
+    #[test]
+    fn brace_masks() {
+        let m = mask(&["*.{ts,tsx}, !*.{test,spec}.ts"], &[]);
+        assert!(m.matches("src/a.ts"));
+        assert!(m.matches("src/a.tsx"));
+        assert!(!m.matches("src/a.test.ts"));
+        assert!(!m.matches("src/a.js"));
+
+        let m = mask(&["{src,lib}/**/*.{c,h}pp, *.md"], &["{lib,src}/gen/**"]);
+        assert!(m.matches("lib/x/a.hpp"));
+        assert!(m.matches("README.md"));
+        assert!(!m.matches("test/a.cpp"));
+        assert!(!m.matches("src/gen/a.cpp"));
+        assert!(m.excludes_dir("src/gen"));
+
+        let m = mask(&["*.ts{,x}"], &[]);
+        assert!(m.matches("a.ts"));
+        assert!(m.matches("a.tsx"));
+        assert!(!m.matches("a.tsv"));
+    }
+
+    #[test]
+    fn literal_braces_do_not_join_masks() {
+        for entry in [r"a\{b, *.rs", "a[{]b, *.rs"] {
+            let m = mask(&[entry], &[]);
+            assert!(m.matches("a{b"), "{entry}");
+            assert!(m.matches("main.rs"), "{entry}");
+        }
+        assert!(FileMask::new(&["*.{ts, *.rs".into()], &[]).is_err());
     }
 
     #[test]

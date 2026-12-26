@@ -1,11 +1,15 @@
 //! `.py` ↔ `.pyi` pairing for the stub gutter markers and Navigate › Stub / Implementation:
 //! which file holds a module's stub (or implementation), and which declarations match.
 
-use ide_core::{OutlineItem, Range, SymbolKind};
+use ide_core::{LanguageId, OutlineItem, Range, SymbolKind};
+use ide_language::Syntax;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 /// A declaration of the document and its counterpart in the other file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -171,6 +175,41 @@ fn walk(items: &[OutlineItem], prefix: &str, f: &mut impl FnMut(String, &Outline
     }
 }
 
+/// Counterpart outlines kept for the stub gutter: the open document's tree is cached in
+/// `SyntaxCache`, the counterpart's text is parsed once per language, path and content.
+const MAX_CACHED_OUTLINES: usize = 32;
+
+type OutlineKey = (LanguageId, PathBuf, usize, u64);
+
+static OUTLINES: LazyLock<Mutex<HashMap<OutlineKey, Vec<OutlineItem>>>> = LazyLock::new(Default::default);
+
+/// Language, path, length and hash of `text`: what a cached counterpart outline is valid for.
+fn outline_key(language: &LanguageId, path: &Path, text: &str) -> OutlineKey {
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    text.hash(&mut hasher);
+    (language.clone(), path.to_path_buf(), text.len(), hasher.finish())
+}
+
+/// `parse` once per key; the outline is reused while the path and text are unchanged.
+fn cached_outline(key: OutlineKey, parse: impl FnOnce() -> Vec<OutlineItem>) -> Vec<OutlineItem> {
+    if let Some(items) = OUTLINES.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return items.clone();
+    }
+    let items = parse();
+    let mut cache = OUTLINES.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= MAX_CACHED_OUTLINES && !cache.contains_key(&key) {
+        cache.clear();
+    }
+    cache.insert(key, items.clone());
+    items
+}
+
+/// The outline of a counterpart file, parsed once per language, path and text.
+pub(crate) fn outline_cached(syntax: &Syntax, language: &LanguageId, path: &Path, text: &str) -> Vec<OutlineItem> {
+    cached_outline(outline_key(language, path, text), || syntax.outline(language, text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,6 +278,50 @@ mod tests {
         let names: Vec<(&str, u32, u32)> =
             links.iter().map(|l| (l.name.as_str(), l.range.start.line, l.target.start.line)).collect();
         assert_eq!(names, [("f", 0, 2), ("C", 4, 5), ("C.__init__", 5, 6), ("C.m", 6, 7)]);
+    }
+
+    #[test]
+    fn counterpart_outlines_are_cached_by_path_and_content() {
+        let lang = LanguageId::new("python");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.pyi");
+        let pyi = "def f(a: int) -> int: ...\n";
+        let parses = std::cell::Cell::new(0);
+        let cached = |path: &Path, text: &str| {
+            cached_outline(outline_key(&lang, path, text), || {
+                parses.set(parses.get() + 1);
+                outline(text)
+            })
+        };
+        let first = cached(&path, pyi);
+        assert_eq!(first, outline(pyi));
+        assert_eq!(parses.get(), 1);
+        assert_eq!(cached(&path, pyi), first);
+        assert_eq!(parses.get(), 1, "the same path and text reuse the outline");
+        assert_eq!(cached_outline(outline_key(&lang, &path, pyi), Vec::new), first);
+
+        let sibling = dir.path().join("n.pyi");
+        assert_eq!(cached(&sibling, pyi), first);
+        assert_eq!(parses.get(), 2, "another path is another entry");
+        let changed = "def f(a: str) -> str: ...\n";
+        assert_ne!(cached(&path, changed), first);
+        assert_eq!(parses.get(), 3, "changed text parses again");
+
+        // `outline_cached` parses through the same cache.
+        let syntax = Syntax::new();
+        assert_eq!(outline_cached(&syntax, &lang, &path, changed), outline(changed));
+        assert_eq!(
+            cached_outline(outline_key(&lang, &path, changed), Vec::new),
+            outline(changed),
+            "outline_cached stored the key cached_outline looks up"
+        );
+
+        // The cache is bounded: past the limit it is cleared rather than grown.
+        for i in 0..=MAX_CACHED_OUTLINES {
+            cached(&dir.path().join(format!("{i}.pyi")), "def g() -> None: ...\n");
+        }
+        let entries = OUTLINES.lock().unwrap_or_else(|e| e.into_inner()).len();
+        assert!(entries <= MAX_CACHED_OUTLINES, "{entries} cached outlines");
     }
 
     #[test]

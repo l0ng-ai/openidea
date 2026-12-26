@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -8,6 +8,12 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 vi.mock("../DiffEditor", () => ({ DiffEditor: () => <div /> }));
 
+const auxiliary = vi.hoisted(() => ({ window: null as { kind: "diff"; parent: string } | null }));
+vi.mock("@/platform/auxWindow", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  auxiliaryWindow: () => auxiliary.window,
+}));
+
 import type { FileStatus } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
@@ -15,6 +21,8 @@ import { ChangesTree } from "../CommitView";
 import { useChangelists, initialChangelists, DEFAULT_LIST_ID } from "../changelists";
 import { installCommitMessages, useCommit } from "../commitStore";
 import { loadCommitInclusion } from "../commitInclusionStorage";
+import { currentPlan } from "../commitSelection";
+import { applyEntries, changedEntries, effectiveEntries } from "../inclusionSync";
 import { useVcs } from "../store";
 
 const change = (name: string): FileStatus => ({
@@ -79,6 +87,54 @@ describe("Commit inclusion across restarts", () => {
       .reverse()
       .forEach((dispose) => dispose());
     cleanup();
+  });
+
+  describe("with a diff window", () => {
+    const included = () => currentPlan().included.map((f) => f.relPath);
+    /** The window `run` acts in, started from what is saved. */
+    const inWindow = <R,>(window: typeof auxiliary.window, run: () => R): R => {
+      disposers.pop()!();
+      auxiliary.window = window;
+      resetCommitState();
+      disposers.push(installCommitMessages());
+      return run();
+    };
+    const diff = { kind: "diff", parent: "main" } as const;
+    beforeEach(() => {
+      const state = initialChangelists();
+      useChangelists.setState({
+        root: "/p",
+        state: {
+          ...state,
+          lists: [...state.lists, { id: "f", name: "Feature", comment: "" }],
+          files: { ...Object.fromEntries(files.map((f) => [f.relPath, DEFAULT_LIST_ID])), "b.ts": "f" },
+        },
+      });
+      onTestFinished(() => void (auxiliary.window = null));
+    });
+
+    it("keeps another changelist's files included once that list is active", () => {
+      const sent = effectiveEntries();
+      inWindow(diff, () => applyEntries(sent));
+      const { state } = useChangelists.getState();
+      useChangelists.setState({ state: { ...state, active: "f" } });
+      expect(inWindow(null, included)).toEqual(["b.ts"]);
+    });
+
+    it("commits and saves what is unticked there", () => {
+      const sent = effectiveEntries();
+      const edited = inWindow(diff, () => {
+        applyEntries(sent);
+        const before = useCommit.getState();
+        useCommit.setState({ checks: new Map(before.checks).set("/p/a.ts", "none") });
+        return changedEntries(before, useCommit.getState());
+      });
+      localStorage.clear();
+      const rest = ["c.ts", "d.ts", "e.ts"];
+      inWindow(null, () => applyEntries(edited));
+      expect(included()).toEqual(rest);
+      expect(inWindow(null, included)).toEqual(rest);
+    });
   });
 
   it("restores unchecked files and block selection before the next status arrives", () => {

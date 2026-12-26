@@ -25,7 +25,7 @@ export function t4OutputPath(template: string, text: string): string {
 
 /** Whether `t4` still has to be installed; the IDE then offers it (it asks before installing). */
 async function missingTool(): Promise<boolean> {
-  const tool = (await call(commands.toolsList()).catch(() => [])).find((t) => t.name === T4_TOOL);
+  const tool = (await call(commands.toolsList([T4_TOOL])).catch(() => [])).find((t) => t.name === T4_TOOL);
   return tool?.status === "missing";
 }
 

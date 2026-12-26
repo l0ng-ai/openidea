@@ -10,6 +10,7 @@ use ide_language::{PytestModule, Syntax, resolve_fixture, visible_fixtures};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
@@ -87,7 +88,7 @@ type Layer = (PathBuf, Arc<PytestModule>);
 /// `pytest_plugins` modules are found in, installed plugins and pytest's own modules.
 struct Scope {
     search: Vec<PathBuf>,
-    tail: Vec<PathBuf>,
+    tail: Arc<Vec<PathBuf>>,
 }
 
 impl Scope {
@@ -97,16 +98,7 @@ impl Scope {
         search.extend(packages.iter().cloned());
         // `pytest_plugins = ["pytester"]` names pytest's own optional plugins by their short name.
         search.extend(packages.iter().map(|p| p.join("_pytest")));
-        let mut tail = Vec::new();
-        for packages in &packages {
-            tail.extend(
-                entry_point_modules(packages).iter().filter_map(|m| module_file(m, std::slice::from_ref(packages))),
-            );
-        }
-        for packages in &packages {
-            tail.extend(builtin_modules(&packages.join("_pytest")));
-        }
-        Self { search, tail }
+        Self { search, tail: tail_for(&packages) }
     }
 
     /// The modules `path` sees, nearest first, `own` being its own: its `conftest.py` files up to
@@ -699,6 +691,88 @@ fn builtin_modules(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The plugin and pytest modules of `roots` (`site-packages` folders): entry points resolved to
+/// files, then pytest's own modules.
+fn build_tail(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut tail = Vec::new();
+    for root in roots {
+        tail.extend(entry_point_modules(root).iter().filter_map(|m| module_file(m, std::slice::from_ref(root))));
+    }
+    for root in roots {
+        tail.extend(builtin_modules(&root.join("_pytest")));
+    }
+    tail
+}
+
+/// A folder's modification time and entry names: a new or removed `.dist-info`, module or
+/// `_pytest` subpackage changes it even when the clock has not ticked.
+type DirStamp = (Option<SystemTime>, Vec<OsString>);
+
+fn dir_stamp(dir: &Path) -> DirStamp {
+    let modified = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+    let mut entries: Vec<OsString> =
+        std::fs::read_dir(dir).map(|entries| entries.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+    entries.sort();
+    (modified, entries)
+}
+
+/// The folders `build_tail` reads: each site-packages root, its `_pytest` folder and `_pytest`'s
+/// subpackages (except `__pycache__`, whose time changes when pytest runs).
+type TailStamp = Vec<DirStamp>;
+
+fn tail_stamp(roots: &[PathBuf]) -> TailStamp {
+    let mut stamp = Vec::new();
+    for root in roots {
+        let pytest = root.join("_pytest");
+        let pytest_stamp = dir_stamp(&pytest);
+        let subdirs: Vec<PathBuf> = pytest_stamp
+            .1
+            .iter()
+            .filter(|name| name.to_str() != Some("__pycache__"))
+            .map(|name| pytest.join(name))
+            .filter(|dir| dir.is_dir())
+            .collect();
+        stamp.push(dir_stamp(root));
+        stamp.push(pytest_stamp);
+        stamp.extend(subdirs.iter().map(|dir| dir_stamp(dir)));
+    }
+    stamp
+}
+
+struct CachedTail {
+    stamp: TailStamp,
+    tail: Arc<Vec<PathBuf>>,
+}
+
+/// Bounds memory for long sessions that touch many projects.
+const MAX_TAIL_CACHE: usize = 32;
+
+static TAIL_CACHE: LazyLock<Mutex<HashMap<Vec<PathBuf>, CachedTail>>> = LazyLock::new(Default::default);
+
+/// `build_tail(roots)`, reused while the folders it was read from are unchanged. Returns whether
+/// the cache answered.
+fn cached_tail(roots: &[PathBuf]) -> (Arc<Vec<PathBuf>>, bool) {
+    let stamp = tail_stamp(roots);
+    if let Ok(cache) = TAIL_CACHE.lock()
+        && let Some(cached) = cache.get(roots)
+        && cached.stamp == stamp
+    {
+        return (cached.tail.clone(), true);
+    }
+    let tail = Arc::new(build_tail(roots));
+    if let Ok(mut cache) = TAIL_CACHE.lock() {
+        if cache.len() >= MAX_TAIL_CACHE && !cache.contains_key(roots) {
+            cache.clear();
+        }
+        cache.insert(roots.to_vec(), CachedTail { stamp, tail: tail.clone() });
+    }
+    (tail, false)
+}
+
+fn tail_for(roots: &[PathBuf]) -> Arc<Vec<PathBuf>> {
+    cached_tail(roots).0
+}
+
 /// A parsed file and the modification time and length it was read at.
 type Cached = (SystemTime, u64, Arc<PytestModule>);
 
@@ -814,5 +888,102 @@ mod tests {
         assert_eq!(module_file("pkg.fixtures", &search), Some(dir.path().join("pkg/fixtures.py")));
         assert_eq!(module_file("pkg.sub", &search), Some(dir.path().join("pkg/sub/__init__.py")));
         assert_eq!(module_file("pkg.none", &search), None);
+    }
+
+    fn write_file(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn fake_site_packages(dir: &Path) -> PathBuf {
+        let site = dir.join("site-packages");
+        write_file(&site.join("pytest_mock-3.0.dist-info/entry_points.txt"), "[pytest11]\nmock = pytest_mock\n");
+        write_file(&site.join("pytest_mock.py"), "");
+        write_file(&site.join("_pytest/fixtures.py"), "");
+        site
+    }
+
+    #[test]
+    fn caches_the_plugin_and_pytest_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let site = fake_site_packages(dir.path());
+        let roots = [site.clone()];
+
+        let (first, hit) = cached_tail(&roots);
+        assert!(!hit);
+        assert_eq!(*first, [site.join("pytest_mock.py"), site.join("_pytest/fixtures.py")]);
+
+        // The unchanged folders answer from the cache: same shared tail, no rescan.
+        let (second, hit) = cached_tail(&roots);
+        assert!(hit);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn package_and_pytest_changes_invalidate_the_cached_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let site = fake_site_packages(dir.path());
+        let roots = [site.clone()];
+
+        let (initial, hit) = cached_tail(&roots);
+        assert!(!hit);
+        assert!(initial.contains(&site.join("pytest_mock.py")));
+
+        // A newly installed plugin's dist-info entry point.
+        write_file(
+            &site.join("pytest_asyncio-0.23.dist-info/entry_points.txt"),
+            "[pytest11]\nasyncio = pytest_asyncio.plugin\n",
+        );
+        write_file(&site.join("pytest_asyncio/plugin.py"), "");
+        let (added, hit) = cached_tail(&roots);
+        assert!(!hit);
+        assert!(!Arc::ptr_eq(&initial, &added));
+        assert!(added.contains(&site.join("pytest_asyncio/plugin.py")));
+        assert!(added.contains(&site.join("pytest_mock.py")));
+
+        // A removed distribution.
+        std::fs::remove_dir_all(site.join("pytest_mock-3.0.dist-info")).unwrap();
+        let (removed, hit) = cached_tail(&roots);
+        assert!(!hit);
+        assert!(!removed.contains(&site.join("pytest_mock.py")));
+        assert!(removed.contains(&site.join("pytest_asyncio/plugin.py")));
+
+        // A pytest upgrade: a new module in `_pytest`.
+        write_file(&site.join("_pytest/new_plugin.py"), "");
+        let (upgraded, hit) = cached_tail(&roots);
+        assert!(!hit);
+        assert!(upgraded.contains(&site.join("_pytest/new_plugin.py")));
+
+        // A new module in a `_pytest` subpackage: the subpackage's folder changes, not `_pytest`'s.
+        write_file(&site.join("_pytest/sub/base.py"), "");
+        let (sub_base, hit) = cached_tail(&roots);
+        assert!(!hit);
+        assert!(sub_base.contains(&site.join("_pytest/sub/base.py")));
+        write_file(&site.join("_pytest/sub/ext.py"), "");
+        let (sub_ext, hit) = cached_tail(&roots);
+        assert!(!hit);
+        assert!(sub_ext.contains(&site.join("_pytest/sub/ext.py")));
+    }
+
+    #[test]
+    fn tails_of_different_site_packages_stay_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = fake_site_packages(&dir.path().join("a"));
+        let b = fake_site_packages(&dir.path().join("b"));
+        write_file(
+            &b.join("pytest_asyncio-0.23.dist-info/entry_points.txt"),
+            "[pytest11]\nasyncio = pytest_asyncio.plugin\n",
+        );
+        write_file(&b.join("pytest_asyncio/plugin.py"), "");
+
+        let (tail_a, hit_a) = cached_tail(std::slice::from_ref(&a));
+        let (tail_b, hit_b) = cached_tail(std::slice::from_ref(&b));
+        assert!(!hit_a && !hit_b);
+        assert!(!tail_a.contains(&b.join("pytest_asyncio/plugin.py")));
+        assert!(tail_b.contains(&b.join("pytest_asyncio/plugin.py")));
+
+        assert!(cached_tail(std::slice::from_ref(&a)).1);
+        assert!(cached_tail(std::slice::from_ref(&b)).1);
     }
 }

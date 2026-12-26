@@ -149,7 +149,8 @@ fn closed_matches(
 }
 
 /// Every file of `query`'s scope with a match (no match limit), sorted, each
-/// keeping the `skip` positions `listed` gives it.
+/// keeping the `skip` positions `listed` gives it. A file found under two names
+/// (a content root that is a symlink) is there once, or it would be edited twice.
 fn scope_targets(
     project: &crate::project::Project,
     syntax: &ide_language::Syntax,
@@ -162,12 +163,21 @@ fn scope_targets(
     query.exclude.extend(project.search_excludes_for(&project.root, &query.scope));
     let found = std::sync::Mutex::new(Vec::new());
     super::search_project(project, syntax, &query, cancel, &|file| found.lock().unwrap().push(file.path))?;
-    let mut skip: std::collections::HashMap<_, _> = listed.into_iter().map(|t| (t.path, t.skip)).collect();
+    let real = |path: &Path| ide_core::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let mut skip = std::collections::HashMap::<PathBuf, Vec<Pos>>::new();
+    for target in listed {
+        skip.entry(real(&target.path.0)).or_default().extend(target.skip.unwrap_or_default());
+    }
     let mut paths = found.into_inner().unwrap();
     paths.sort();
+    let mut seen = std::collections::HashSet::new();
     Ok(paths
         .into_iter()
-        .map(|path| ReplaceTarget { skip: skip.remove(&path).flatten(), path, only: None, found: None })
+        .filter_map(|path| {
+            let file = real(&path.0);
+            let skip = skip.remove(&file);
+            seen.insert(file).then_some(ReplaceTarget { path, only: None, skip, found: None })
+        })
         .collect())
 }
 

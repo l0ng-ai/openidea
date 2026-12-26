@@ -5,8 +5,8 @@ test("Generate fits its actions and keeps keyboard filtering at a narrow width",
   const editor = await openFromTree(page, "build.gradle.kts");
   await stubDesktop(page);
   await page.evaluate(() => {
-    window.__ipc.handlers.lsp_code_actions = () =>
-      [
+    window.__ipc.handlers.lsp_code_action_query = () => ({
+      actions: [
         ["Generate Constructor", "refactor"],
         ["Generate Getter", "refactor"],
         ["Generate Setter", "refactor"],
@@ -21,7 +21,9 @@ test("Generate fits its actions and keeps keyboard filtering at a narrow width",
         command: { command: "fixture.generate", arguments: [] },
         data: null,
         server: "kotlin",
-      }));
+      })),
+      advertisedKinds: null,
+    });
     window.__ipc.handlers.lsp_resolve_command = () => null;
     window.__ipc.handlers.lsp_execute_code_action = () => [];
   });

@@ -2,7 +2,7 @@
 
 use ide_core::{Diagnostic, IdeEvent, SharedSink};
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -85,10 +85,74 @@ impl BuildProblems {
     }
 }
 
+/// Files the Build window's builds reported on. The value says whether that still holds while the
+/// file's module is unchanged: a successful Build Project reported it.
+#[derive(Default)]
+pub(crate) struct ReportedFiles(Mutex<HashMap<PathBuf, bool>>);
+
+impl ReportedFiles {
+    pub(crate) fn insert(&self, path: PathBuf, holds: bool) {
+        self.0.lock().insert(path, holds);
+    }
+
+    /// Adds `paths`, the files the frontend knows of, without changing the ones already here.
+    pub(crate) fn merge(&self, paths: Vec<PathBuf>) {
+        let mut files = self.0.lock();
+        for path in paths {
+            files.entry(path).or_default();
+        }
+    }
+
+    /// Every file reported on.
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.0.lock().keys().cloned().collect()
+    }
+
+    /// Clears the problems of every file except those in `unchanged` that still hold, and returns
+    /// these.
+    pub(crate) fn clear_except(&self, unchanged: &HashSet<PathBuf>, source: &str, sink: &SharedSink) -> Vec<PathBuf> {
+        let mut files = self.0.lock();
+        files.retain(|path, holds| {
+            let keep = *holds && unchanged.contains(path);
+            if !keep {
+                emit(sink, source, path, Vec::new());
+            }
+            keep
+        });
+        files.keys().cloned().collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn only_what_a_successful_project_build_reported_is_kept() {
+        let events: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let seen = events.clone();
+        let sink: SharedSink = Arc::new(move |e: IdeEvent| {
+            if let IdeEvent::Diagnostics { path, .. } = e {
+                seen.lock().push(path.to_path_buf());
+            }
+        });
+        let [a, b, c] = ["/p/A.java", "/p/B.java", "/p/C.java"].map(PathBuf::from);
+        let files = ReportedFiles::default();
+        files.insert(a.clone(), true);
+        files.insert(b.clone(), false);
+        files.merge(vec![a.clone(), c.clone()]);
+        let cleared = |unchanged: &[&PathBuf]| {
+            files.clear_except(&unchanged.iter().map(|p| (*p).clone()).collect(), "build", &sink);
+            let mut paths = std::mem::take(&mut *events.lock());
+            paths.sort();
+            paths
+        };
+        assert_eq!(cleared(&[&a, &b, &c]), [b, c]);
+        assert_eq!(cleared(&[&a]), Vec::<PathBuf>::new());
+        assert_eq!(cleared(&[]), [a]);
+        assert_eq!(cleared(&[]), Vec::<PathBuf>::new());
+    }
 
     #[test]
     fn only_the_latest_build_reports() {

@@ -44,4 +44,17 @@ pub trait ProjectViewProvider {
         settings: &str,
         ctx: &Invocation<'_>,
     ) -> Option<Vec<ProjectionNode>>;
+
+    /// Paths of folders shown as their contents, such as a module's `src` (API 1.27). A path may
+    /// name a folder merged into a compacted child, or `parent` itself when it is a project root.
+    fn inline_folders(
+        &mut self,
+        _view_id: &str,
+        _parent: &NativeNode,
+        _children: &[NativeNode],
+        _settings: &str,
+        _ctx: &Invocation<'_>,
+    ) -> Vec<String> {
+        Vec::new()
+    }
 }

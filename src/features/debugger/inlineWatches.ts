@@ -1,18 +1,16 @@
 /** IDEA's inline watches: expressions evaluated at every stop and shown at the end of an editor line. */
 import { create } from "zustand";
-import { Facet, type ChangeDesc, type Text } from "@codemirror/state";
+import { Facet } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { editorsFor } from "@/editor/api";
 import { movedPath } from "@/platform/fileOps";
 import type { FileMove, StackFrame, Variable } from "@/platform/ipc";
-import { mapLines } from "./breakpoints/model";
+import { sanitizeLineMark, type LineMark } from "@/platform/lineMark";
 import { activeSession, evaluate, useDebug } from "./state";
 
-export interface InlineWatch {
+export interface InlineWatch extends LineMark {
   id: string;
   path: string;
-  /** 0-based. */
-  line: number;
   expression: string;
 }
 
@@ -68,7 +66,11 @@ export function loadInlineWatches(root: string | null) {
   } catch {
     // Unreadable: start without inline watches.
   }
-  useInlineWatches.setState({ root, watches: Array.isArray(stored) ? stored.filter(isWatch) : [] });
+  const watches = (Array.isArray(stored) ? stored : []).filter(isWatch).map((w) => {
+    const { id, path, line, expression } = w;
+    return { id, path, line, expression, ...sanitizeLineMark(w) };
+  });
+  useInlineWatches.setState({ root, watches });
 }
 
 export const inlineWatchesOf = (path: string) => useInlineWatches.getState().watches.filter((w) => w.path === path);
@@ -108,11 +110,10 @@ export function placeOfFrame(frame: StackFrame | undefined): WatchPlace | undefi
   return { path: frame.path, line: shown ?? frame.line };
 }
 
-/** The file's watches follow their lines through an edit; several can share a line. */
-export function mapInlineWatches(path: string, oldDoc: Text, changes: ChangeDesc, newDoc: Text) {
-  const { watches } = useInlineWatches.getState();
-  const next = watches.map((w) => (w.path === path ? mapLines([w], oldDoc, changes, newDoc)[0]! : w));
-  if (next.some((w, i) => w !== watches[i])) setWatches(next);
+/** Puts back the file's watches after they were moved to other lines, in the order they have. */
+export function replaceInlineWatches(path: string, moved: readonly InlineWatch[]) {
+  const byId = new Map(moved.map((w) => [w.id, w]));
+  setWatches(useInlineWatches.getState().watches.map((w) => (w.path === path && byId.get(w.id)) || w));
 }
 
 /** Files were renamed or moved: their inline watches follow. */

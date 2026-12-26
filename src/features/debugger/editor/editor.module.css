@@ -29,6 +29,12 @@
   border: 1.5px solid var(--danger);
 }
 
+/* Where a dragged breakpoint lands. */
+.drop::before {
+  background: var(--danger);
+  opacity: 0.5;
+}
+
 /* Mute Breakpoints (expui breakpointMuted). */
 .muted::before {
   border-radius: 0;

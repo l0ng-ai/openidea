@@ -115,9 +115,19 @@ describe("mergeSymbols", () => {
     expect(splitSymbolQuery("Category::getTypeList")).toEqual({ container: "Category", name: "getTypeList" });
     expect(splitSymbolQuery("app.Category.getTypeList")).toEqual({ container: "Category", name: "getTypeList" });
     expect(splitSymbolQuery("Foo#bar")).toEqual({ container: "Foo", name: "bar" });
+    expect(splitSymbolQuery("order/order/index")).toEqual({ container: "order", name: "index" });
+    expect(splitSymbolQuery("order.Order/index")).toEqual({ container: "Order", name: "index" });
+    expect(splitSymbolQuery("\\app\\order\\Order::index")).toEqual({ container: "Order", name: "index" });
+    expect(splitSymbolQuery("App\\Models\\User")).toEqual({ container: "Models", name: "User" });
+    expect(splitSymbolQuery("/users")).toEqual({ container: null, name: "/users" });
     expect(splitSymbolQuery("Category::")).toEqual({ container: "Category", name: "" });
     expect(splitSymbolQuery("order")).toEqual({ container: null, name: "order" });
     expect(splitSymbolQuery(".env")).toEqual({ container: null, name: ".env" });
+  });
+
+  it("keeps a language server symbol whose own name has a slash", () => {
+    const lsp = [ws("build/app", "function", "/p/Makefile", 2), ws("app", "function", "/p/a.kt", 1, "Other")];
+    expect(mergeSymbols([], lsp, "build/app", opts).items.map((i) => i.name)).toEqual(["build/app"]);
   });
 
   it("puts exact LSP hits before fuzzy index hits", () => {

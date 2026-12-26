@@ -177,10 +177,10 @@ const TABLE_COMMANDS: Array<[TableCommand, string, string, string[]]> = [
   ["relatedRows", "db.goToRelatedRows", "Go to Related Rows", ["foreign key", "referenced", "referencing"]],
 ];
 
-/** The editor and rows a menu passed (focus has moved to the menu), else the focused grid's. */
-function tableTarget(arg: unknown): TableCommandTarget {
+/** The editor and rows a menu passed (focus has moved to the menu), else those of the grid focused in `ctx`. */
+function tableTarget({ arg, ctx }: ActionContext): TableCommandTarget {
   if (arg && typeof arg === "object" && "rows" in arg) return arg as TableCommandTarget;
-  return { rows: activeCellGrid()?.selectedRows() ?? [], editor: null };
+  return { rows: activeCellGrid(ctx)?.selectedRows() ?? [], editor: null };
 }
 
 /** The Database window, on the stripe by default only while the project has data sources. */
@@ -653,7 +653,7 @@ export function activate(): () => void {
         category: "Tools",
         keywords: ["table editor", "where", "filter", "data editor"],
         when: "dbTableEditorFocus",
-        enabled: () => !!focusedTableEditor()?.editFilter,
+        enabled: ({ ctx }) => !!focusedTableEditor(ctx)?.editFilter,
         run: () => activeTableEditor()?.editFilter?.("where"),
       },
       {
@@ -662,7 +662,7 @@ export function activate(): () => void {
         category: "Tools",
         keywords: ["table editor", "order by", "sort", "data editor"],
         when: "dbTableEditorFocus",
-        enabled: () => !!focusedTableEditor()?.editFilter,
+        enabled: ({ ctx }) => !!focusedTableEditor(ctx)?.editFilter,
         run: () => activeTableEditor()?.editFilter?.("order"),
       },
       {
@@ -687,13 +687,13 @@ export function activate(): () => void {
         category: "Tools",
         keywords: ["table editor", "data editor", ...keywords],
         keyWhen: "dbTableEditorFocus",
-        enabled: ({ arg }: ActionContext) => {
-          const { rows, editor } = tableTarget(arg);
-          const handler = (editor ?? focusedTableEditor())?.commands?.[command];
+        enabled: (c: ActionContext) => {
+          const { rows, editor } = tableTarget(c);
+          const handler = (editor ?? focusedTableEditor(c.ctx))?.commands?.[command];
           return !!handler && handler.enabled(rows);
         },
-        run: ({ arg }: ActionContext) => {
-          const { rows, editor } = tableTarget(arg);
+        run: (c: ActionContext) => {
+          const { rows, editor } = tableTarget(c);
           const handler = (editor ?? activeTableEditor())?.commands?.[command];
           if (handler?.enabled(rows)) handler.run(rows);
         },

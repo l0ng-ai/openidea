@@ -17,14 +17,15 @@ import type {
 import { executeAction } from "@/platform/actions";
 import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { projectSession } from "@/platform/projectSession";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolbar, type MenuItem } from "@/ui";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { notifications } from "@/workbench/contributions";
 import type { RevisionComparison } from "@/workbench/gitActions";
-import { ask } from "@/workbench/messages";
+import { ask, confirm } from "@/workbench/messages";
 import { diffInput, openVcsDiff, vcsDiffInFront, type DiffData, type DiffSide } from "./diffInput";
-import { confirmDialog, openDialog, promptText } from "./dialogs";
+import { openDialog, promptText } from "./dialogs";
 import { KIND_COLOR, fileCount } from "./model";
 import {
   completedText,
@@ -196,6 +197,8 @@ export function operationControls(op: InProgress): Array<"continue" | "skip" | "
 
 export function controlLabel(op: InProgress, control: "continue" | "skip" | "abort"): string {
   if (control === "skip") return "Skip Commit";
+  // Spelled out for the text catalog: no action has this title.
+  if (op === "am" && control === "abort") return "Abort Patch Application";
   return `${control === "continue" ? "Continue" : "Abort"} ${OP_NOUN[op]}`;
 }
 
@@ -288,6 +291,28 @@ function noneInProgress(op: InProgress): string {
   }
 }
 
+function abortQuestion(op: InProgress, name: string): string {
+  switch (op) {
+    case "rebase":
+      return tx`Abort rebase in ${name}?`;
+    case "merge":
+      return tx`Abort merge in ${name}?`;
+    case "cherry-pick":
+      return tx`Abort cherry-pick in ${name}?`;
+    case "revert":
+      return tx`Abort revert in ${name}?`;
+    case "am":
+      return tx`Abort patch application in ${name}?`;
+  }
+}
+
+/** `git rebase --abort` resets every tracked file; the others keep unstaged edits to files they did not change. */
+function abortLoses(op: InProgress): string {
+  return op === "rebase"
+    ? tx("Resolved conflicts and all other uncommitted changes to tracked files will be lost.")
+    : tx("Conflict resolutions and any other staged changes will be lost.");
+}
+
 const applyReviews = new Set<string>();
 type ReviewedApplyOperation = Extract<GitOperation, { op: "continueReviewedApply" }>;
 const applyRetryDrafts = new Map<string, ReviewedApplyOperation>();
@@ -378,9 +403,9 @@ export async function controlOperation(
   repo = currentRepoRoot(),
   draft?: ApplyCommitDraft,
 ) {
-  const project = useProject.getState().project;
+  const session = projectSession();
   await refreshNow();
-  if (useProject.getState().project !== project) return;
+  if (session !== projectSession()) return;
   repo ??= currentRepoRoot();
   if (!repo) return notInProgress(expected);
   const op = operationInRepo(repo);
@@ -397,34 +422,53 @@ export async function controlOperation(
   }
   const abortScope = control === "abort" && op === "rebase" ? await pausedBranchRebase(repo) : undefined;
   let rollback = false;
-  if (control === "abort" && op === "rebase") {
-    if (abortScope?.completedRoots.length) {
-      const repository = repoName(repo);
-      const completed = abortScope.completedRoots.map(repoName).join(", ");
-      const choice = await ask({
-        title: "Abort Rebase",
-        body: tx`Abort rebase in ${repository}? You can also roll back the completed rebase in ${completed}.`,
-        icon: "warning",
-        buttons: [
-          { id: "rollback", label: "Abort and Roll Back", primary: true },
-          { id: "abort", label: "Abort" },
-          { id: "cancel", label: "Cancel" },
-        ],
-      });
-      if (choice.button !== "abort" && choice.button !== "rollback") return;
-      rollback = choice.button === "rollback";
-    } else {
-      const proceed = await confirmDialog({
-        title: "Abort Rebase",
-        message: tx`Abort rebase in ${repoName(repo)}?`,
-        okLabel: "Abort",
-        danger: true,
-      });
-      if (!proceed) return;
+  if (control === "abort") {
+    const lost = abortLoses(op);
+    // The answer is for the operation shown: close the dialog once that one ends or another replaces it.
+    const changed = new AbortController();
+    const asked = useVcs.getState().heads[repo];
+    const target = repo;
+    const unsubscribe = useVcs.subscribe(({ operations, heads }) => {
+      const now = heads[target];
+      if (operations[target] !== op || now?.head !== asked?.head || now?.headCommit !== asked?.headCommit)
+        changed.abort();
+    });
+    try {
+      if (abortScope?.completedRoots.length) {
+        const repository = repoName(repo);
+        const completed = abortScope.completedRoots.map(repoName).join(", ");
+        const choice = await ask({
+          title: "Abort Rebase",
+          body: `${tx`Abort rebase in ${repository}? You can also roll back the completed rebase in ${completed}.`}\n\n${lost}`,
+          icon: "warning",
+          focusCancel: true,
+          signal: changed.signal,
+          buttons: [
+            { id: "rollback", label: "Abort and Roll Back", primary: true },
+            { id: "abort", label: "Abort" },
+            { id: "cancel", label: "Cancel" },
+          ],
+        });
+        if (choice.button !== "abort" && choice.button !== "rollback") return;
+        rollback = choice.button === "rollback";
+      } else {
+        const proceed = await confirm({
+          title: controlLabel(op, "abort"),
+          message: `${abortQuestion(op, repoName(repo))}\n\n${lost}`,
+          ok: "Abort",
+          icon: "warning",
+          focusCancel: true,
+          signal: changed.signal,
+        });
+        if (!proceed) return;
+      }
+      await refreshNow();
+      if (session !== projectSession() || (abortScope && !abortScope.active())) return;
+      if (operationInRepo(repo) !== op) return notInProgress(op);
+      if (changed.signal.aborted) return;
+    } finally {
+      unsubscribe();
     }
-    await refreshNow();
-    if (useProject.getState().project !== project || (abortScope && !abortScope.active())) return;
-    if (operationInRepo(repo) !== op) return notInProgress(op);
   }
   const progress = {
     continue: {
@@ -480,7 +524,7 @@ export async function controlOperation(
     );
     if (
       finished &&
-      useProject.getState().project === project &&
+      session === projectSession() &&
       (control !== "continue" || applyRetryDrafts.get(repo) === reviewed?.operation)
     )
       applyRetryDrafts.delete(repo);

@@ -68,6 +68,7 @@ const NEVER: &[&[&str]] = &[
     &["agents", "defaults"],
     &["agents", "customModels"],
     &["agents", "newTaskApprovals"],
+    &["agents", "reviewEdits"],
     &["agents", "mcpServers"],
     &["agents", "skills"],
     &["agents", "memory"],
@@ -77,6 +78,7 @@ const NEVER: &[&[&str]] = &[
     &["toolDownloads", "githubMirror"],
     &["notifications", "systemNotifications"],
     &["notifications", "flashTaskbarOnAgentRequest"],
+    &["notifications", "showAgentTasksOnAppIcon"],
     &["projectStructure"],
     &["plugins"],
 ];

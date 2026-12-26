@@ -37,7 +37,7 @@ pub use model::{CompilerConfig, ProjectModel, ReactorModel, ResourceRoot, Source
 use crate::compile::fingerprint;
 use crate::compile::{
     BuildEvent, BuildKind, BuildMessage, BuildPlan, BuildStep, BuildSystem, LaunchFingerprint, gradle_build_step,
-    maven_build_step, maven_reactor_dir, reactor_projects_of,
+    maven_build_step, maven_reactor_dir, offer_local_parents, reactor_projects_of,
 };
 use crate::process;
 use crate::{BuildModel, maven};
@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, TryLockError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn subdir(root: &Path, rel: &str) -> PathBuf {
     root.join(rel).components().collect()
@@ -76,6 +76,9 @@ pub struct JavaBuildService {
     installed_jdks: Option<fn() -> Vec<PathBuf>>,
 }
 
+/// A source set that takes longer is logged with what it spent the time on.
+const SLOW_SET: Duration = Duration::from_secs(3);
+
 impl JavaBuildService {
     pub fn new(installed_jdks: fn() -> Vec<PathBuf>) -> Self {
         Self { installed_jdks: Some(installed_jdks), ..Self::default() }
@@ -93,6 +96,8 @@ impl JavaBuildService {
         on_event: &(dyn Fn(BuildEvent) + Sync),
         messages: &mut Vec<BuildMessage>,
     ) -> IdeResult<IncrementalOutcome> {
+        let started = Instant::now();
+        let (mut javac_time, mut rounds) = (Duration::ZERO, 0);
         if set.clean {
             remove_classes(&set.output, &set.resource_classes);
             let _ = std::fs::remove_dir_all(&set.generated_dir);
@@ -132,7 +137,7 @@ impl JavaBuildService {
         let mut upstream_names = BTreeSet::new();
         let mut upstream_all = false;
         for (entry, up_state_file) in &set.upstream_states {
-            let state = incremental::load_state(up_state_file);
+            let state = incremental::ApiLog::load(up_state_file);
             let generation = state.as_ref().map_or(0, |s| s.generation);
             upstream.insert(entry.clone(), generation);
             let recorded = previous.as_ref().and_then(|p| p.upstream.get(entry)).copied();
@@ -399,6 +404,7 @@ impl JavaBuildService {
             let mut written: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
             let mut generated_now: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
             let mut imports: HashMap<PathBuf, Vec<String>> = HashMap::new();
+            let asked = Instant::now();
             let result =
                 server.as_ref().expect("started").compile(options, &files, set.encoding, cancel, |reply| match reply {
                     Reply::Output { path, source } => written.push((path.clone(), source.clone())),
@@ -424,6 +430,8 @@ impl JavaBuildService {
                     }
                     Reply::Done { .. } => {}
                 });
+            javac_time += asked.elapsed();
+            rounds += 1;
             if !matches!(result, Ok(true)) {
                 for (path, _) in &written {
                     let _ = std::fs::remove_file(path);
@@ -569,6 +577,20 @@ impl JavaBuildService {
         written_classes.sort();
         written_classes.dedup();
         written_classes.retain(|path| path.is_file());
+        let took = started.elapsed();
+        if took >= SLOW_SET {
+            tracing::info!(
+                module = set.module_name,
+                set = set.set_name,
+                files = compiled.len(),
+                rounds,
+                upstream = set.upstream_states.len(),
+                libraries = set.libraries.len(),
+                javac_ms = javac_time.as_millis(),
+                total_ms = took.as_millis(),
+                "java build: slow source set"
+            );
+        }
         Ok(IncrementalOutcome {
             failed: false,
             compiled_files: compiled.len(),
@@ -1951,7 +1973,10 @@ impl JavaBuild<'_> {
                     linked_inputs.push(file);
                     linked_inputs.extend(workspace.iter().map(|l| l.pom.clone()));
                 }
-                let step = model::maven_step(self.root, top, self.jar, &out, Some(&model_file), &args);
+                let mut step = model::maven_step(self.root, top, self.jar, &out, Some(&model_file), &args);
+                for step in std::iter::once(&mut step).chain(&mut without_linked) {
+                    offer_local_parents(m, top, step)?;
+                }
                 let fingerprint = model::prepare_fingerprint(
                     self.root,
                     &reactor,
@@ -2002,6 +2027,7 @@ impl JavaBuild<'_> {
             on_event(event);
         };
         let mut result = crate::compile::run_sharing_outputs(self.root, &plan, cancel, &on_event)?;
+        let mut used_open_parent = crate::compile::used_open_parent(&plan.steps[0]);
         // Why the recorded model keeps the linked projects' installed jars, said again on reuse.
         let fallback = dir.join("fallback.txt");
         let _ = std::fs::remove_file(&fallback);
@@ -2018,6 +2044,7 @@ impl JavaBuild<'_> {
             let plan = BuildPlan { system: top.system(), title: String::new(), steps: vec![step] };
             console.lock().unwrap().clear();
             result = crate::compile::run_sharing_outputs(self.root, &plan, cancel, &on_event)?;
+            used_open_parent |= crate::compile::used_open_parent(&plan.steps[0]);
             if result.success {
                 std::fs::write(&fallback, text)?;
             }
@@ -2026,7 +2053,7 @@ impl JavaBuild<'_> {
             return Ok(Err(crate::sync::error_headline(console.into_inner().unwrap())));
         }
         let reactor_model = model::read_model(&model_file)?;
-        if let Some(fingerprint) = fingerprint {
+        if let Some(fingerprint) = fingerprint.filter(|_| !used_open_parent) {
             model::save_record(dir, &model::PrepareRecord { fingerprint, model: reactor_model.clone() })?;
         }
         if matches!(top, Reactor::Maven(_)) {
@@ -2086,7 +2113,11 @@ impl JavaBuild<'_> {
                 if changed.iter().any(|(_, test, _)| *test) {
                     extra.push(MAVEN_TEST_RESOURCES.into());
                 }
-                model::maven_step(self.root, top, self.jar, &out, None, &extra)
+                let mut step = model::maven_step(self.root, top, self.jar, &out, None, &extra);
+                if let Some(m) = &self.model.maven {
+                    offer_local_parents(m, top, &mut step)?;
+                }
+                step
             }
             Reactor::Gradle(g) => {
                 let mut tasks = vec!["-q".to_owned()];

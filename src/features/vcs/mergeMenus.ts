@@ -1,5 +1,8 @@
 /** Action-backed context menus and drop-downs of the merge editor. */
 import type { EditorView } from "@codemirror/view";
+import { optimizeSnapshotImports } from "@/editor/lsp/actions";
+import { formatAsFile } from "@/editor/lsp/format";
+import { shortcutLabel } from "@/platform/keymap";
 import { showContextMenu, type MenuItem } from "@/ui";
 import type { MergeSide } from "./mergeModel";
 
@@ -15,6 +18,7 @@ function selectUnderPointer(view: EditorView, e: React.MouseEvent) {
 export function showResultMenu(e: React.MouseEvent, view: EditorView) {
   e.preventDefault();
   selectUnderPointer(view, e);
+  const path = view.state.facet(formatAsFile);
   showContextMenu(e.nativeEvent, [
     { kind: "action", action: "merge.resolveAutomatically" },
     { kind: "action", action: "merge.ignore" },
@@ -23,6 +27,14 @@ export function showResultMenu(e: React.MouseEvent, view: EditorView) {
     { kind: "action", action: "merge.copy" },
     { kind: "action", action: "merge.paste" },
     { kind: "action", action: "merge.selectAll" },
+    { kind: "separator" },
+    {
+      // Not the action's row: the open menu has the focus, and the action looks for a focused diff pane.
+      label: "Optimize Imports",
+      shortcut: shortcutLabel("code.optimizeImports"),
+      disabled: path === null,
+      run: () => path !== null && void optimizeSnapshotImports(view, path),
+    },
     { kind: "separator" },
     { kind: "action", action: "editor.toggleSoftWrap" },
   ]);

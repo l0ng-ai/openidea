@@ -1,4 +1,7 @@
-/** Jinja2: template names in tags and rendering calls, and imported macros, complete and navigate. */
+/**
+ * Jinja2: template names in tags and rendering calls, imported macros and template locals complete;
+ * the first two navigate.
+ */
 import { registerEditorContribution, registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
 import { onIndexListChanged } from "@/platform/indexState";
@@ -7,6 +10,7 @@ import { useProject } from "@/platform/project";
 import { macroCompletionExtension, macroNavigation } from "./macros";
 import { forgetTemplates, isTemplateSource, templateCompletionExtension, templateNavigation } from "./templates";
 import { jinjaTemplateInspectionExtension } from "./templateInspections";
+import { variableCompletionExtension } from "./variables";
 
 export function activate(): () => void {
   const disposers = [
@@ -33,6 +37,7 @@ export function activate(): () => void {
     }),
     onIndexListChanged(forgetTemplates),
     useProject.subscribe((s, prev) => s.project?.root !== prev.project?.root && forgetTemplates()),
+    registerEditorContribution({ id: "jinja.variables", extensions: variableCompletionExtension }),
   ];
   return () => {
     for (const dispose of disposers.reverse()) dispose();

@@ -120,6 +120,7 @@ async fn breakpoints_stepping_and_variables_in_a_real_godot() {
         cwd: Some(dir.clone().into()),
         env: BTreeMap::new(),
         extra_json: Some(serde_json::json!({ "project": dir, "scene": "main" }).to_string()),
+        elevated: false,
     };
     let id = manager
         .start_with(config, SessionOwner::new("main", sink), |_| Some(godot.clone()))

@@ -5,10 +5,10 @@
  */
 import { Change, Chunk, type DiffConfig } from "@codemirror/merge";
 import type { ChangeDesc, Text } from "@codemirror/state";
-import { compareTexts, type ComparisonPolicy, type LineFragment } from "./comparison";
-import { DiffTooBigError } from "./comparison/lcs";
-import { findMovedBlocks, type MovedBlock } from "./comparison/moves";
-import { stripSpaces } from "./comparison/text";
+import { compareTexts, type ComparisonPolicy, type LineFragment } from "@/editor/comparison";
+import { DiffTooBigError } from "@/editor/comparison/lcs";
+import { findMovedBlocks, type MovedBlock } from "@/editor/comparison/moves";
+import { stripSpaces } from "@/editor/comparison/text";
 
 export type DiffMode = "split" | "unified";
 export type IgnorePolicy = "none" | "trim" | "whitespace" | "whitespaceAndLines";

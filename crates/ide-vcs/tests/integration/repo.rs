@@ -2242,6 +2242,31 @@ fn pending_changes_show_what_the_commit_would_hold_without_touching_the_index() 
 }
 
 #[test]
+fn partial_staging_quotes_the_whole_prefixed_path() {
+    let fx = Fixture::new();
+    let names = [
+        "my dir/file name.txt",
+        #[cfg(unix)]
+        "quoted\t\"file\".txt",
+    ];
+    let base = "one\ntwo\nthree\n";
+    let edited = "ONE\ntwo\nTHREE\n";
+    for name in names {
+        fx.write(name, base);
+    }
+    fx.commit_all("base");
+    let repo = fx.repo();
+    for name in names {
+        fx.write(name, edited);
+        let patch = build_partial_patch(name, base, edited, &[0]);
+        repo.stage_patch(&patch, &|_| Ok(encoding_rs::UTF_8)).unwrap();
+        let staged = repo.file_at(&fx.path(name), Some(":0"), encoding_rs::UTF_8).unwrap().unwrap();
+        assert_eq!(staged, "ONE\ntwo\nthree\n");
+        assert_eq!(std::fs::read_to_string(fx.path(name)).unwrap(), edited);
+    }
+}
+
+#[test]
 fn partial_staging_with_built_patch() {
     let fx = Fixture::new();
     let base = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\n";

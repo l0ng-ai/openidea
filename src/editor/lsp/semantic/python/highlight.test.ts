@@ -3,8 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { completedSyntaxTree } from "@/test/syntax";
 import { findLanguageDescription, loadSupport } from "../../../core/cm/languages";
-import { pythonSyntaxRanges, pythonFallbackRanges, pythonSymbolKinds } from "./highlight";
-import { semanticRanges } from "../index";
+import { pythonSyntaxRanges, pythonFallbackRanges, pythonSymbolKinds, pythonRangesIn } from "./highlight";
+import { languageSemantics, rainbowIndex, semanticRanges } from "../index";
+import type { SemanticRange } from "../languages";
 
 async function parse(source: string) {
   const support = await loadSupport(findLanguageDescription("Python", "demo.py")!);
@@ -17,7 +18,13 @@ describe("Python PyCharm categories", () => {
     "does not color zero-width recovery nodes in %j",
     async (source) => {
       const { tree, doc } = await parse(source);
-      const ranges = [...pythonSyntaxRanges(tree, doc), ...pythonFallbackRanges(tree, doc)];
+      const windowed = pythonRangesIn(tree, doc, [{ from: 0, to: doc.length }]);
+      const ranges = [
+        ...pythonSyntaxRanges(tree, doc),
+        ...pythonFallbackRanges(tree, doc),
+        ...windowed.syntax,
+        ...windowed.fallback,
+      ];
       expect(ranges.filter((range) => range.from >= range.to)).toEqual([]);
     },
   );
@@ -436,5 +443,156 @@ if True:
   it.each(["rest", "epytext", "google", "numpy"])("handles long unfinished %s fields", async (format) => {
     const source = `"""Description.\n:param ${" ".repeat(2000)}unfinished\nArgs:\nParameters\n----------\nx${" ".repeat(2000)}unfinished\n"""`;
     expect(await markup(format, source)).not.toContainEqual(["unfinished", "cm-sem-python-docstring-keyword"]);
+  });
+});
+
+const WINDOW_SOURCE = `"""Module doc.
+
+:param module: ignored
+"""
+from typing import Final, TypeVar
+
+MAX_COUNT: Final = 10
+T = TypeVar("T")
+type Alias[U] = list[U]
+
+
+def top(a, b=1, *args, **kwargs):
+    """Top docstring.
+
+    Args:
+        a: first
+    """
+    local = a + b + MAX_COUNT
+    limit = T
+    label = f"value {local}"
+    raw = b"bytes\\n"
+    items = [i * 2 for i in range(4)]
+    fn = lambda x, y=local: x + y
+    fn_label = fn.label
+    with context() as handle:
+        total = handle
+    return helper(local) + len(items) + fn(1)
+
+
+def helper(value):
+    return value
+
+
+class Box[T]:
+    """Box docstring."""
+    CACHE: Final = {}
+    plain = 1
+
+    def __init__(self, value):
+        self.value = value
+        self.size = len(value)
+
+    @property
+    def label(self) -> str:
+        return str(self.value)
+
+    def first(self) -> T:
+        return self.value
+
+    def read(self, key, unused_key):
+        match key:
+            case {"name": name}:
+                return name
+            case [first, *rest]:
+                return first
+            case _:
+                return Box.CACHE
+
+    @staticmethod
+    def make(kind, flag):
+        @decorated
+        def inner(item):
+            return item + kind
+        return inner
+
+
+def unused_all(unused_param):
+    return 3
+`;
+
+function restricted(ranges: SemanticRange[], windows: ReadonlyArray<{ from: number; to: number }>) {
+  return ranges.filter((range) => windows.some((w) => range.from <= w.to && range.to >= w.from));
+}
+
+describe("Python windowed parse-tree ranges", () => {
+  it("counts a lambda's parameter as used when the lambda is a default value", async () => {
+    const source = "def show(rows, star=lambda name: '*' + name, other=lambda left: 1):\n    return star(rows)\n";
+    const { doc, tree } = await parse(source);
+    const unused = (ranges: SemanticRange[]) =>
+      ranges
+        .filter((range) => range.className?.includes("cm-sem-unused"))
+        .map((range) => doc.sliceString(range.from, range.to));
+    expect(unused(pythonFallbackRanges(tree, doc))).toEqual(["other", "left"]);
+    expect(unused(pythonRangesIn(tree, doc, [{ from: 0, to: doc.length }]).fallback)).toEqual(["other", "left"]);
+  });
+
+  it("matches the whole-document passes restricted to the windows", async () => {
+    const { doc, tree } = await parse(WINDOW_SOURCE);
+    const lines = WINDOW_SOURCE.split("\n");
+    const lineOf = (needle: string) => {
+      const index = lines.findIndex((line) => line.includes(needle));
+      if (index < 0) throw new Error(`missing source line: ${needle}`);
+      return index + 1;
+    };
+    const win = (start: string, end = start) => ({
+      from: doc.line(lineOf(start)).from,
+      to: doc.line(lineOf(end)).to,
+    });
+    const lineEdge = { from: doc.line(1).from, to: doc.line(1).to };
+    const lastEdge = { from: doc.line(doc.lines).from, to: doc.line(doc.lines).to };
+    const wholeDoc = { from: 0, to: doc.length };
+    const windowSets: Array<Array<{ from: number; to: number }>> = [
+      [lineEdge],
+      [lastEdge],
+      [wholeDoc],
+      [win(":param module: ignored")],
+      [win("from typing import", "T = TypeVar")],
+      [win("MAX_COUNT: Final", "type Alias[U] = list[U]")],
+      [win("top(a", "return helper(local)")],
+      [win("local = a + b + MAX_COUNT", 'label = f"value {local}"')],
+      [win("items = [", "return helper(local)")],
+      [win("fn = lambda", "fn_label = fn.label")],
+      [win("with context() as handle", "total = handle")],
+      [win("class Box[T]:", "plain = 1")],
+      [win("@property", "return str(self.value)")],
+      [win("def first(self) -> T:", "return self.value")],
+      [win("match key:", "return Box.CACHE")],
+      [win("@staticmethod", "return inner")],
+      [win("def unused_all", "return 3")],
+      [win("def helper(value):", "return value"), win("return Box.CACHE")],
+      [win('"""Module doc.', ":param module: ignored"), win("@property")],
+    ];
+    const rainbows: Array<((name: string) => string) | undefined> = [
+      undefined,
+      (name) => `cm-sem-rainbow-${rainbowIndex(name)}`,
+    ];
+    const symbols = pythonSymbolKinds(tree, doc);
+    for (const format of ["rest", "epytext", "google", "numpy", "plain"]) {
+      const wholeSyntax = pythonSyntaxRanges(tree, doc, symbols, format);
+      for (const rainbow of rainbows) {
+        const wholeFallback = pythonFallbackRanges(tree, doc, rainbow, symbols);
+        for (const windows of windowSets) {
+          const result = pythonRangesIn(tree, doc, windows, rainbow, format);
+          expect(result.syntax, `${format} syntax ${JSON.stringify(windows)}`).toEqual(
+            restricted(wholeSyntax, windows),
+          );
+          expect(result.fallback, `${format} fallback ${JSON.stringify(windows)}`).toEqual(
+            restricted(wholeFallback, windows),
+          );
+        }
+      }
+    }
+  });
+
+  it("is registered with a forward reach for decorator and docstring dependencies", () => {
+    const python = languageSemantics("python")!;
+    expect(python.rangesIn).toBeTypeOf("function");
+    expect(python.rangesReach).toBeGreaterThan(0);
   });
 });

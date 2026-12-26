@@ -141,6 +141,59 @@ pub fn is_shims_dir(dir: &Path) -> bool {
     managers().iter().any(|m| m.shims() == dir)
 }
 
+/// Selects the Java of mise's shims, ahead of every mise config file.
+pub const MISE_JAVA_VERSION: &str = "MISE_JAVA_VERSION";
+
+/// The [`MISE_JAVA_VERSION`] that keeps `java_home`, given to Maven or Gradle started in `dir`:
+/// a mise shim replaces `JAVA_HOME` with the one of the Java mise selects. Leaving Java out with
+/// `MISE_DISABLE_TOOLS` would break a build that runs `java` through its shim. `var` looks up the
+/// child's environment. `None` for another `program`, without mise or a JDK there, or when the
+/// variable is set already.
+pub fn shim_java_version(
+    program: &str,
+    java_home: &OsStr,
+    dir: &Path,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Option<String> {
+    if !crate::output_encoding::is_maven_or_gradle(program) || var(MISE_JAVA_VERSION).is_some() {
+        return None;
+    }
+    let jdk = dir.join(java_home);
+    if !jdk.join("bin").join(if cfg!(windows) { "java.exe" } else { "java" }).is_file() {
+        return None;
+    }
+    let home = var("HOME").or_else(|| var("USERPROFILE")).map(PathBuf::from);
+    if !managers_with(var, home.as_deref()).iter().any(|m| m.name == MISE && dir.join(&m.dir).is_dir()) {
+        return None;
+    }
+    let path = plain_path(&jdk)?.to_str()?.to_owned();
+    // Several mise releases refuse a backslash here.
+    Some(format!("path:{}", if cfg!(windows) { path.replace('\\', "/") } else { path }))
+}
+
+/// `dir` by a path mise takes in a `MISE_*_VERSION`, which it splits at white space and where it
+/// refuses quotes and the like: a link to it, or its 8.3 form on Windows.
+fn plain_path(dir: &Path) -> Option<PathBuf> {
+    let allowed = if cfg!(windows) { r"/\:._+-~@" } else { "/:._+-~@" };
+    let plain = |path: &Path| path.to_string_lossy().chars().all(|c| c.is_alphanumeric() || allowed.contains(c));
+    if plain(dir) {
+        return Some(dir.to_owned());
+    }
+    #[cfg(windows)]
+    let short = crate::process::short_path(dir)?;
+    #[cfg(unix)]
+    let short = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        dir.hash(&mut hash);
+        let link = crate::private_temp::dir("jdks").ok()?.join(format!("{:016x}", hash.finish()));
+        // Another launch can have made it.
+        let _ = std::os::unix::fs::symlink(dir, &link);
+        std::fs::read_link(&link).is_ok_and(|target| target == dir).then_some(link)?
+    };
+    plain(&short).then_some(short)
+}
+
 /// Whether `dirs` reach the manager's own executable. A shim is a stub that re-execs it (`mise`
 /// prints "failed to execute mise: program not found" without it), so a `PATH` that doesn't is
 /// worse with the shims on it than without: every tool call in the child fails.

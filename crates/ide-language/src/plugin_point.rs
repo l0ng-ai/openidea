@@ -105,7 +105,8 @@ impl PluginLanguages {
             .map(|(_, plugin, cfg)| {
                 let mut cfg = cfg.clone();
                 cfg.language_servers.retain_mut(|s| {
-                    s.pinned = pin(plugin, &s.command);
+                    s.pinned =
+                        pin(plugin, &s.command).map(|binary| crate::ServerPin { plugin: plugin.clone(), binary });
                     s.pinned.is_some()
                 });
                 let debugger_pin = cfg.debugger.as_ref().and_then(|d| pin(plugin, &d.command));
@@ -148,7 +149,7 @@ impl PluginLanguages {
             .filter_map(|(_, plugin, server, languages)| {
                 let pin = policy.as_ref().and_then(|p| p(plugin, &Capability::Process(server.command.clone())))?;
                 let mut server = server.clone();
-                server.pinned = Some(pin);
+                server.pinned = Some(crate::ServerPin { plugin: plugin.clone(), binary: pin });
                 Some((server, languages.clone()))
             })
             .collect()
@@ -430,7 +431,7 @@ mod tests {
             (plugin == "acme.sol" && *cap == Capability::Process("solc".into())).then(|| granted.clone())
         }));
         let cfg = project.get(&LanguageId::new("solidity")).unwrap();
-        assert_eq!(cfg.language_servers[0].pinned.as_ref(), Some(&pin));
+        assert_eq!(cfg.language_servers[0].pinned.as_ref().map(|p| &p.binary), Some(&pin));
         assert!(cfg.debugger.is_none(), "soldbg was not granted");
 
         drop(_sol);
@@ -529,7 +530,7 @@ mod tests {
         let yaml_servers = project.get(&yaml).unwrap().language_servers.clone();
         assert!(yaml_servers.iter().all(|s| s.command != "acme-yaml"), "the definition's own server wins on clashes");
         let meta = yaml_servers.iter().find(|s| s.name == "meta").unwrap();
-        assert_eq!(meta.pinned.as_ref(), Some(&pin), "the granted command is pinned");
+        assert_eq!(meta.pinned.as_ref().map(|p| &p.binary), Some(&pin), "the granted command is pinned");
         assert!(project.get(&LanguageId::new("toml")).unwrap().language_servers.iter().any(|s| s.name == "meta"));
 
         // Enabled toggle: disabled plugins contribute nothing.

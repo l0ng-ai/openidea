@@ -520,7 +520,9 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         // so one of the server would stand for a prompt of this machine.
         | IdeEvent::Askpass { .. }
         | IdeEvent::AskpassDone { .. } => false,
-        IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. } => trusted,
+        IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. } | IdeEvent::PluginServerLaunchFailed { .. } => {
+            trusted
+        }
         // Without a path it opens a URL in this machine's browser.
         IdeEvent::LspShowDocument { path, .. } => trusted || path.is_some(),
         IdeEvent::DbSourcesChanged
@@ -981,6 +983,9 @@ mod tests {
         ] {
             assert!(!client_accepts(&event, false), "{event:?}");
         }
+        let failed = IdeEvent::PluginServerLaunchFailed { plugin_id: "toy".into(), program: "toylsp".into() };
+        assert!(!client_accepts(&failed, false));
+        assert!(client_accepts(&failed, true));
         // Even for a trusted remote project, desktop-owned events stay blocked while remote MCP prompts pass.
         assert!(client_accepts(&IdeEvent::McpRequest { id: 1, request: confirm }, true));
         assert!(client_accepts(&IdeEvent::McpRequestClosed { id: 1 }, true));

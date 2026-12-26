@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from "react";
-import { Icon, T } from "@/ui";
+import { Icon, IconButton, T } from "@/ui";
 import { useEditorBanners, type EditorBanner, type EditorBannerContribution } from "@/workbench/contributions";
 import { useDocMeta } from "../model/document";
 import styles from "./EditorArea.module.css";
@@ -93,34 +93,52 @@ export function VirtualBanner({
   );
 }
 
-function Banner({ icon, level, actions, children }: Omit<EditorBanner, "text"> & { children: ReactNode }) {
-  const warning = level === "warning";
+function Banner({
+  icon,
+  level,
+  actions,
+  source,
+  dismiss,
+  children,
+}: Omit<EditorBanner, "text"> & { children: ReactNode }) {
+  const tone = level === "error" ? styles.errorBanner : level === "warning" ? styles.warningBanner : "";
   return (
-    <div className={`${styles.banner} ${warning ? styles.warningBanner : ""}`} role="status">
+    <div className={`${styles.banner} ${tone}`} role="status">
       <span className={styles.bannerMessage}>
-        <Icon name={icon ?? (warning ? "warning" : "info")} size={16} className={styles.bannerIcon} />
-        <span className={styles.bannerText}>{children}</span>
+        <Icon name={icon ?? level ?? "info"} size={16} className={styles.bannerIcon} />
+        <span className={styles.bannerText}>
+          {source && <bdi className={styles.bannerDetail}>{source} · </bdi>}
+          {children}
+        </span>
       </span>
-      {!!actions?.length && (
+      {(!!actions?.length || dismiss) && (
         <div className={styles.bannerActions}>
-          {actions.map(({ label, run }) => (
-            <button key={label} type="button" className={styles.bannerLink} onClick={run}>
-              <T>{label}</T>
+          {actions?.map(({ id, label, run, tooltip, icon }) => (
+            <button key={id ?? label} type="button" className={styles.bannerLink} title={tooltip} onClick={run}>
+              {icon && <Icon name={icon} size={14} />}
+              {source ? label : <T>{label}</T>}
             </button>
           ))}
+          {dismiss && <IconButton icon="close" size="small" title={tx("Dismiss")} onClick={dismiss} />}
         </div>
       )}
     </div>
   );
 }
 
-function ContributedBanner({ banner, path }: { banner: EditorBannerContribution; path: string }) {
-  const notice = banner.useBanner(path);
-  return notice ? (
-    <Banner icon={notice.icon} level={notice.level} actions={notice.actions}>
-      <T>{notice.text}</T>
-    </Banner>
-  ) : null;
+function ContributedBanner({
+  banner,
+  path,
+  tabId,
+}: {
+  banner: EditorBannerContribution;
+  path: string;
+  tabId?: string;
+}) {
+  const notice = banner.useBanner(path, tabId);
+  if (!notice) return null;
+  const { text, ...props } = notice;
+  return <Banner {...props}>{notice.source ? text : <T>{text}</T>}</Banner>;
 }
 
 /** Decompiled-stub notice for a java-analyzer materialized cache file. */
@@ -131,7 +149,7 @@ function MaterializedLibraryBanner({ path }: { path: string }) {
 }
 
 /** Banners features contribute for `path` (`registerEditorBanner`), in order. */
-export function EditorBanners({ path }: { path: string }) {
+export function EditorBanners({ path, tabId }: { path: string; tabId?: string }) {
   const map = useEditorBanners((s) => s.banners);
   const banners = useMemo(
     () => [...map.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id)),
@@ -141,7 +159,7 @@ export function EditorBanners({ path }: { path: string }) {
     <>
       <MaterializedLibraryBanner path={path} />
       {banners.map((b) => (
-        <ContributedBanner key={b.id} banner={b} path={path} />
+        <ContributedBanner key={b.id} banner={b} path={path} tabId={tabId} />
       ))}
     </>
   );

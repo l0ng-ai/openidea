@@ -232,6 +232,7 @@ describe("services tree host", () => {
       keyFile: "",
       saveSecret: false,
       startDirectory: "",
+      proxy: { kind: "none", host: "", port: null, login: "" },
     };
     const bare: SshConfigValid = { ...box, id: "ssh2", name: "", host: "bare", port: null, user: "", auth: "openSsh" };
     const password: SshConfigValid = { ...box, id: "ssh3", host: "vault", user: "root", port: null, auth: "password" };

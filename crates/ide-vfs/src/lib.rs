@@ -9,6 +9,7 @@ mod ops;
 mod packages;
 mod private;
 mod rules;
+mod walk_rules;
 mod watch;
 
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -40,9 +41,10 @@ pub use encoding::{
     encode_properties_ascii, save_file, save_file_strict, save_properties_text, sync, sync_file, write_atomic,
     write_atomic_private, write_atomic_strict, write_atomic_unsynced,
 };
-pub use packages::find_package_dir;
+pub use packages::{archive_top_folders, find_package_dir};
 pub use private::create_private_dir;
 pub use rules::{ExcludeMatcher, GitignoreStack};
+pub use walk_rules::{Folder, WalkRules};
 #[cfg(windows)]
 pub use watch::RecursiveWatchSet;
 pub use watch::{WatchMode, WatchScope, Watcher};

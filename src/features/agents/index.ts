@@ -8,6 +8,7 @@ import { onPhoneReconnect } from "@/phone/session";
 import { phoneServes } from "@/phone/route";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { registerEditorContribution } from "@/editor/api";
 import { projectLocation, useRemote } from "@/platform/remote";
 import { tx } from "@/platform/i18n";
 import { clearContext, setContext } from "@/platform/context";
@@ -52,7 +53,7 @@ import {
   swarmKey,
   TASK_DRAG,
   TOOL_WINDOW,
-  isInterrupted,
+  waitingTasks,
 } from "./model";
 import { collectBatchTasks } from "./compareModel";
 import {
@@ -72,6 +73,8 @@ import { openWorkspaceObservability, openSessionUsage, type TurnUsageTarget } fr
 import { hasSelection, trackEditorCopies } from "./references";
 import { activateAgentDiffReview } from "./AgentDiffReview";
 import { registerSelectionButton } from "./selectionButton";
+import { registerReviewActions } from "./review/actions";
+import { reviewExtension } from "./review/editor";
 import { sendToAgent } from "./terminalAgent";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
@@ -123,6 +126,7 @@ import { sortTasksBy } from "./storeOrganize";
 import { installReadAloud } from "./readAloud";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
+import { watchAppBadge } from "./appBadge";
 import { watchTaskbarFlash } from "./taskbarFlash";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
 import { auxiliaryWindow } from "@/platform/auxWindow";
@@ -223,6 +227,7 @@ export function activate(): () => void {
     registerActions(copyAgentReferenceActions),
     registerCopyAgentReference(),
     watchTaskbarFlash(),
+    watchAppBadge(),
     registerAgentContextSource({
       id: "changes",
       title: "Changes",
@@ -280,11 +285,7 @@ export function activate(): () => void {
       plainTitle: true,
       headerActions: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsHeaderActions)),
       useBadge: () => {
-        const n = useAgents(
-          (s) =>
-            [...s.tasks.values()].filter((t) => t.status === "needsInput" || isInterrupted(t) || s.unread.has(t.id))
-              .length,
-        );
+        const n = useAgents((s) => waitingTasks(s.tasks.values(), s.unread).length);
         return n || null;
       },
     }),
@@ -492,6 +493,8 @@ export function activate(): () => void {
     }),
     registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
     registerSelectionButton(),
+    registerEditorContribution({ id: "agents.review", extensions: reviewExtension }),
+    registerReviewActions(),
     registerMenuGroup({
       id: "agents.send",
       menus: ["editor", "editorTab", "projectView"],

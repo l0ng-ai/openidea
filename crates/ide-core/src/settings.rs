@@ -18,6 +18,9 @@ pub struct Settings {
     pub general: GeneralSettings,
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
+    /// The active keymap of this operating system (see [`keymap_for_host_os`]).
+    #[serde(deserialize_with = "keymap_for_host_os")]
+    #[specta(type = String)]
     pub keymap: String,
     pub files: FileSettings,
     /// Per-action keybinding overrides on top of the `keymap` preset: action id →
@@ -165,6 +168,11 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = NewTaskApprovals)]
     pub new_task_approvals: NewTaskApprovals,
+    /// Highlight an agent's edits in the editor, to undo them piece by piece, in the modes
+    /// that edit files without asking but ask before commands. User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = bool)]
+    pub review_edits: bool,
     /// How long an in-flight turn hit by a transient network outage waits and probes for
     /// connectivity before degrading to a manual Resume prompt.
     #[serde(deserialize_with = "or_default")]
@@ -257,6 +265,7 @@ impl Default for AgentSettings {
             while_running: WhileRunning::Queue,
             attach_open_file: true,
             new_task_approvals: NewTaskApprovals::Bypass,
+            review_edits: false,
             network_retry_window: NetworkRetryWindow::Hour1,
             resume_interrupted: ResumeInterruptedPolicy::Ask,
             confirm_terminate_on_close: true,
@@ -1324,6 +1333,36 @@ fn default_keymap() -> &'static str {
     if cfg!(target_os = "macos") { "intellij-macos" } else { "intellij-windows" }
 }
 
+/// The operating systems the settings file keeps an active keymap for.
+pub const KEYMAP_OS: [&str; 3] = ["macos", "windows", "linux"];
+
+/// This system's entry in the `keymap` table.
+pub const HOST_KEYMAP_OS: &str = if cfg!(target_os = "macos") {
+    "macos"
+} else if cfg!(target_os = "windows") {
+    "windows"
+} else {
+    "linux"
+};
+
+/// The file holds one id for every system, or an id per system (`keymap = { macos = "custom.x" }`),
+/// so that a synced file doesn't switch the keymap of the others. A system without an entry has
+/// its default.
+fn keymap_for_host_os<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Id(String),
+        PerOs(BTreeMap<String, String>),
+    }
+    Ok(match Value::deserialize(d)? {
+        Value::Id(id) => id,
+        Value::PerOs(mut ids) => {
+            ids.remove(HOST_KEYMAP_OS).filter(|id| !id.trim().is_empty()).unwrap_or_else(|| default_keymap().into())
+        }
+    })
+}
+
 /// A named set of files: `file:src//*.ts && !file:*.test.ts` (project-relative path patterns
 /// joined with `||`, `&&`, `!` and parentheses).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -1509,6 +1548,9 @@ pub struct NotificationSettings {
     /// Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused.
     #[serde(default = "default_true")]
     pub flash_taskbar_on_agent_request: bool,
+    /// Show the number of agent tasks waiting for the user on the app's icon (macOS: the Dock icon).
+    #[serde(default = "default_true")]
+    pub show_agent_tasks_on_app_icon: bool,
     /// Terminal command completions (#3712): `off` | `longRunning` | `all`.
     pub terminal_completion: String,
     /// `longRunning`: the run time a finished command must reach, in seconds.
@@ -1539,6 +1581,7 @@ impl Default for NotificationSettings {
             sound: false,
             system_notifications: true,
             flash_taskbar_on_agent_request: true,
+            show_agent_tasks_on_app_icon: true,
             terminal_completion: default_terminal_completion(),
             terminal_threshold_seconds: default_terminal_threshold_seconds(),
             groups: BTreeMap::new(),
@@ -1874,7 +1917,11 @@ pub struct EditorSettings {
     #[serde(deserialize_with = "code_insight_limit_mb")]
     #[specta(type = u8)]
     pub max_code_insight_file_size_mb: u8,
+    /// In pixels.
     pub line_height: f32,
+    /// Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+    /// `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+    pub line_spacing: f32,
     pub tab_size: u32,
     pub insert_spaces: bool,
     pub soft_wrap: bool,
@@ -1950,6 +1997,7 @@ impl Default for EditorSettings {
             font_size: 13.0,
             max_code_insight_file_size_mb: DEFAULT_CODE_INSIGHT_LIMIT_MB,
             line_height: 22.0,
+            line_spacing: 0.0,
             tab_size: 4,
             insert_spaces: true,
             soft_wrap: true,
@@ -3125,6 +3173,13 @@ mod tests {
     }
 
     #[test]
+    fn editor_line_spacing_survives_a_save_and_defaults_to_pixels() {
+        let saved: Settings = serde_json::from_str(r#"{"editor":{"lineHeight":27,"lineSpacing":1.5}}"#).unwrap();
+        assert_eq!(serde_json::to_value(&saved).unwrap()["editor"]["lineSpacing"], 1.5);
+        assert_eq!(Settings::default().editor.line_spacing, 0.0);
+    }
+
+    #[test]
     fn php_formatter_choice_defaults_to_auto_and_an_unknown_one_keeps_the_other_php_settings() {
         let old: Settings =
             serde_json::from_str(r#"{"languages":{"php":{"phpstanConfig":"build/phpstan.neon"}}}"#).unwrap();
@@ -3697,6 +3752,16 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"editor":{"fontWeight":300,"boldFontWeight":600}}"#).unwrap();
         assert_eq!((s.editor.font_weight, s.editor.bold_font_weight), (300, 600));
         assert_eq!(s.editor.font_size, 13.0);
+    }
+
+    #[test]
+    fn keymap_per_os_table_resolves_to_the_host_os_entry() {
+        let table = serde_json::json!({ "keymap": { HOST_KEYMAP_OS: "custom.x", "other": "custom.y" } });
+        assert_eq!(serde_json::from_value::<Settings>(table).unwrap().keymap, "custom.x");
+        let without = serde_json::json!({ "keymap": { "other": "custom.y" } });
+        assert_eq!(serde_json::from_value::<Settings>(without).unwrap().keymap, default_keymap());
+        let plain = serde_json::json!({ "keymap": "eclipse-windows" });
+        assert_eq!(serde_json::from_value::<Settings>(plain).unwrap().keymap, "eclipse-windows");
     }
 
     #[test]

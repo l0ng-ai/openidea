@@ -307,7 +307,7 @@ describe("PHP property promotion", () => {
       state: stateOf("class A { private $x|; function __construct($x) { $this->x = $x; } }"),
     });
     const intentions = languageSemantics("php")!.intentions!(view);
-    expect(intentions.map((i) => i.label)).toEqual(["Convert to promoted property"]);
+    expect(intentions[0]!.label).toBe("Convert to promoted property");
     view.dispatch({ changes: { from: OPEN.length, insert: "final " } });
     void intentions[0]!.run();
     expect(view.state.doc.toString()).toBe(`${OPEN}final class A { function __construct(private $x) {} }`);

@@ -48,6 +48,7 @@ fn config(adapter: &str, program: Option<PathBuf>, cwd: &Path, extra: Value) -> 
         cwd: Some(cwd.into()),
         env: BTreeMap::new(),
         extra_json: Some(extra.to_string()),
+        elevated: false,
     }
 }
 

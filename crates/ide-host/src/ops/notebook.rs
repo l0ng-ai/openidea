@@ -198,6 +198,7 @@ pub async fn notebook_debug_start(
         port: None,
         stderr: Default::default(),
         program_output: None,
+        elevated: None,
     };
     let owner = ide_dap::SessionOwner::new(host.owner_window(window), host.window_sink(window));
     let arguments = serde_json::json!({ "justMyCode": just_my_code });

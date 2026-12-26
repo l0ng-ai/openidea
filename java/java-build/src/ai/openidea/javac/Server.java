@@ -383,9 +383,14 @@ public final class Server {
         private volatile boolean opaque;
         /** The class path was a class loader: javac looked for annotation processors in it. */
         private volatile boolean loaded;
+        private final StandardJavaFileManager standard;
+        /** Set at the first listing: the options, with the class path, come after the constructor. */
+        private PackageFolders folders;
+        private boolean started;
 
-        Recording(JavaFileManager manager, long id) {
+        Recording(StandardJavaFileManager manager, long id) {
             super(manager);
+            this.standard = manager;
             this.id = id;
         }
 
@@ -395,8 +400,16 @@ public final class Server {
             if (location == StandardLocation.CLASS_PATH) {
                 listed.add(packageName);
                 if (recurse) opaque = true;
+                PackageFolders folders = folders();
+                if (folders != null) return folders.list(packageName, kinds, recurse);
             }
             return super.list(location, packageName, kinds, recurse);
+        }
+
+        private synchronized PackageFolders folders() throws IOException {
+            if (!started) folders = PackageFolders.of(standard);
+            started = true;
+            return folders;
         }
 
         @Override

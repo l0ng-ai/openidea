@@ -1188,7 +1188,46 @@ function languageQuotes(language: string | undefined): { quotes: string[]; prefi
   return { quotes: [...quotes, ...extra], prefixes };
 }
 
-export function prefsExtension(o: PrefsOptions): Extension {
+/**
+ * The pairing of `prefsExtension` (Smart Keys brackets and quotes with their input handlers),
+ * shared with notebook code cells, which do not get the full prefs extension.
+ */
+export function pairingExtension(o: {
+  prefs: EditorExtras;
+  language: string | undefined;
+  readOnly: boolean;
+}): Extension[] {
+  const k = o.prefs.smartKeys;
+  const out: Extension[] = [];
+  // Pairing: closeBrackets() reads the brackets list from language data; ours comes first.
+  const quotes = k.pairQuotes ? languageQuotes(o.language) : null;
+  const brackets = [...(k.pairBrackets ? ["(", "[", "{"] : []), ...(quotes?.quotes ?? [])];
+  const pairing = { brackets, ...(quotes?.prefixes ? { stringPrefixes: quotes.prefixes } : {}) };
+  out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
+  // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
+  if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
+  // Before the pairing of `${`, which would keep the quotes.
+  if (k.templateStringOnBrace && !o.readOnly)
+    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
+  if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
+  // Ahead of the handlers that wrap or replace the selection.
+  if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
+    out.push(Prec.highest(replaceQuotes({ quote: k.pairQuotes, text: k.surroundSelection })));
+  if (!k.surroundSelection) out.push(Prec.highest(noSurround));
+  else if (!o.readOnly) out.push(surroundWithAngles);
+  // Before the closing quote handler, which would step over the pair's second quote.
+  if (k.pairQuotes && !o.readOnly) out.push(attributeQuotes(o.language));
+  if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
+  if (k.pairQuotes && !o.readOnly && o.language)
+    out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
+  if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
+  if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
+  return out;
+}
+
+export function prefsExtension(o: PrefsOptions): Extension[] {
   const { prefs } = o;
   const g = prefs.general;
   const k = prefs.smartKeys;
@@ -1239,31 +1278,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly && (k.reformatOnPaste === "indentBlock" || k.reformatOnPaste === "indentEachLine"))
     out.push(pasteReindentFilter(k.reformatOnPaste, o.language));
 
-  // Pairing: closeBrackets() reads the brackets list from language data; ours comes first.
-  const quotes = k.pairQuotes ? languageQuotes(o.language) : null;
-  const brackets = [...(k.pairBrackets ? ["(", "[", "{"] : []), ...(quotes?.quotes ?? [])];
-  const pairing = { brackets, ...(quotes?.prefixes ? { stringPrefixes: quotes.prefixes } : {}) };
-  out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
-  // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
-  if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
-  // Before the pairing of `${`, which would keep the quotes.
-  if (k.templateStringOnBrace && !o.readOnly)
-    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
-  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
-  if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
-  // Ahead of the handlers that wrap or replace the selection.
-  if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
-    out.push(Prec.highest(replaceQuotes({ quote: k.pairQuotes, text: k.surroundSelection })));
-  if (!k.surroundSelection) out.push(Prec.highest(noSurround));
-  else if (!o.readOnly) out.push(surroundWithAngles);
-  // Before the closing quote handler, which would step over the pair's second quote.
-  if (k.pairQuotes && !o.readOnly) out.push(attributeQuotes(o.language));
-  if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
-  if (k.pairQuotes && !o.readOnly && o.language)
-    out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
-  if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
-  if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
-  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
+  // Pairing and quote handling, also shared with notebook code cells.
+  out.push(...pairingExtension({ prefs, language: o.language, readOnly: o.readOnly }));
   if (k.tabOutOfPair) out.push(tabOut);
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));
   // After the input handlers that only watch typing: a macro being recorded must see the `>`.

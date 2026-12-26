@@ -737,4 +737,32 @@ describe("untouched blocks in Live Preview", () => {
     });
     expect(view.state.doc.toString()).toBe("1. a\n\n```\ncode\n```\n\n```\nopen\n```\n\nafter");
   });
+
+  it("decorates short and long table cell tokens in Live Preview and updates live on edits", () => {
+    const source = [
+      "| Column | Type | Link |",
+      "| --- | --- | --- |",
+      "| `time` | `datetime` | [PR-42](https://example.com/pr/42) |",
+      "| `path` | `packages/checkout-api/src/handlers/inventory/ReservationController.ts` | [See `string` docs](https://example.com) |",
+      "| `cmd` | `git fetch origin && git rebase` | plain |",
+      "",
+    ].join("\n");
+
+    const { view, rendered } = mountBackedEditor(source);
+
+    const nowrapTexts = () => [...rendered.container.querySelectorAll("[data-md-nowrap]")].map((el) => el.textContent);
+    const breakableTexts = () =>
+      [...rendered.container.querySelectorAll("[data-md-breakable]")].map((el) => el.textContent);
+
+    expect(nowrapTexts()).toEqual(["time", "datetime", "PR-42", "path", "string", "cmd"]);
+    expect(breakableTexts()).toEqual(["packages/checkout-api/src/handlers/inventory/ReservationController.ts"]);
+    // Decorations do not mutate or dirty the backing Markdown document.
+    expect(view.state.doc.toString()).toBe(source);
+
+    // Extending `datetime` past the breakable threshold transitions its decoration live.
+    append("datetime", "_with_full_utc_offset_nanoseconds");
+    expect(nowrapTexts()).not.toContain("datetime_with_full_utc_offset_nanoseconds");
+    expect(breakableTexts()).toContain("datetime_with_full_utc_offset_nanoseconds");
+    expect(view.state.doc.toString()).toContain("`datetime_with_full_utc_offset_nanoseconds`");
+  });
 });

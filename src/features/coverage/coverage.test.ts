@@ -106,7 +106,7 @@ describe("coverageSupports", () => {
     expect(coverageSupports(cfg("java", ["-cp", "${classpath}", "a.Main"], { kind: "application" }))).toBe(true);
     expect(coverageSupports(cfg("/jdk/bin/java", ["a.Main"], { kind: "spring-boot" }))).toBe(true);
     expect(coverageSupports(cfg("java", ["a.Main"], { kind: "application", isTest: true }))).toBe(false);
-    expect(coverageSupports(cfg("java", ["-jar", "app.jar"], { kind: "jar-application" }))).toBe(false);
+    expect(coverageSupports(cfg("java", ["-jar", "app.jar"], { kind: "jar-application" }))).toBe(true);
     expect(coverageSupports(cfg("xcodebuild", ["test", "-scheme", "App"], { kind: "xcode-test" }))).toBe(true);
     expect(coverageSupports(cfg("xcodebuild", ["build", "-scheme", "App"], { kind: "xcode" }))).toBe(false);
   });

@@ -177,6 +177,17 @@ fn runs_on_save(tool: ExternalFormatter, run_on_save: bool, takes_over: bool, fo
         || ((matches!(tool, ExternalFormatter::Black | ExternalFormatter::Dprint) || takes_over) && format_on_save)
 }
 
+/// On save, the language server formats in place of the external tool selected for the file (if
+/// any): Format on save runs it, as does that tool's own Run on save. Without a replaced tool it
+/// follows Format on save only.
+fn lsp_runs_on_save(replaced: Option<ExternalFormatter>, settings: &LanguagesSettings, format_on_save: bool) -> bool {
+    match replaced {
+        // The server now formats in the tool's place, so Format on save keeps running.
+        Some(tool) => runs_on_save(tool, settings.formatter(tool).run_on_save, true, format_on_save),
+        None => format_on_save,
+    }
+}
+
 /// The project configures `tool`. Every formatter needs an arm. dprint is chosen before this check
 /// (`dprint_project`), so it never reaches it.
 fn project_configured(tool: ExternalFormatter, file: &Path) -> bool {
@@ -1154,6 +1165,7 @@ async fn provider_edits(
         selected = external_tool(options.tool, language.as_ref(), &snap.path, &settings.languages)?;
     }
     let mut takes_over = false;
+    let mut replaced: Option<ExternalFormatter> = None;
     // Black is selected only when configured or preferred: the Ruff server's formatting doesn't replace it.
     if let Some(tool) = selected
         && options.tool.is_none()
@@ -1171,11 +1183,12 @@ async fn provider_edits(
                 None => project.lsp.can_format_text(&snap.path, &snap.language).await,
             }
         {
+            replaced = Some(tool);
             selected = None;
         }
     }
     let Some(selected) = selected else {
-        if options.on_save && !settings.editor.format_on_save {
+        if options.on_save && !lsp_runs_on_save(replaced, &settings.languages, settings.editor.format_on_save) {
             return Ok(None);
         }
         let edits = match doc {
@@ -1871,6 +1884,23 @@ mod tests {
         // Selected by the settings, not taking over: only its own Run on save.
         assert!(!runs_on_save(Prettier, false, false, true));
         assert!(runs_on_save(Prettier, true, false, false));
+    }
+
+    #[test]
+    fn lsp_format_on_save_follows_the_replaced_formatters_run_on_save() {
+        let mut settings = LanguagesSettings::default();
+        // Both settings off: saving applies no edits through the language server.
+        assert!(!lsp_runs_on_save(Some(Ruff), &settings, false));
+        // The Ruff formatter page's Format on save runs formatting through the Ruff server.
+        settings.ruff.run_on_save = true;
+        assert!(lsp_runs_on_save(Some(Ruff), &settings, false));
+        // The editor's Format on save keeps running when Ruff's own toggle is off.
+        settings.ruff.run_on_save = false;
+        assert!(lsp_runs_on_save(Some(Ruff), &settings, true));
+        // A language with no external formatter follows Format on save only.
+        settings.ruff.run_on_save = true;
+        assert!(!lsp_runs_on_save(None, &settings, false));
+        assert!(lsp_runs_on_save(None, &settings, true));
     }
 
     #[test]

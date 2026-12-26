@@ -146,6 +146,18 @@ fn version_parsing() {
 }
 
 #[test]
+fn only_the_named_tools_are_checked() {
+    let env = Env::new();
+    let all = env.tools().list(&langs());
+    let some = env.tools().list_named(&["vtsls".into(), "no-such-tool".into(), "ty".into()], &langs());
+    assert_eq!(some.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["ty", "vtsls"]);
+    for tool in &some {
+        assert_eq!(serde_json::to_value(tool).unwrap(), serde_json::to_value(find(&all, &tool.name)).unwrap());
+    }
+    assert!(env.tools().list_named(&[], &langs()).is_empty());
+}
+
+#[test]
 fn everything_missing_on_an_empty_system() {
     let env = Env::new();
     let list = env.tools().list(&langs());

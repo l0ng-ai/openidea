@@ -1070,6 +1070,7 @@ debugAdapter = "debugpy"
         extra_json: Some(
             serde_json::json!({ "__openideaPluginRun": { "config": ungranted, "program": program } }).to_string(),
         ),
+        elevated: false,
     };
 
     let malformed = ide_run::RunConfig { kind: "plugin:run-form-test".into(), ..ungranted.clone() };

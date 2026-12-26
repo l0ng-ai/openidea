@@ -156,12 +156,14 @@ impl TrustStore {
     /// OpenIDEA process (e.g. desktop revoking trust while `--scheduler` or `--daemon` runs)
     /// take effect immediately before scheduled execution.
     pub fn reload(&self) -> IdeResult<()> {
+        // Held over the read: a decision made meanwhile must not be replaced by the file
+        // as it was before it.
+        let mut state = self.state.lock();
         let loaded = match std::fs::read(&self.file) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| IdeError::invalid(e.to_string())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TrustDecisions::default()),
             Err(e) => Err(e.into()),
         };
-        let mut state = self.state.lock();
         let res = loaded.as_ref().map(|_| ()).map_err(Clone::clone);
         *state = loaded;
         res

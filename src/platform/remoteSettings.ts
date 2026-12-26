@@ -5,6 +5,20 @@
 export type SshAuthValid = "password" | "keyPair" | "openSsh";
 export type AutoUploadValid = "never" | "onExplicitSave" | "always";
 
+export type SshProxyKindValid = "none" | "http" | "socks";
+
+/** The proxy an SSH connection goes through; its password is saved under {@link sshProxySecretKey}. */
+export interface SshProxyValid {
+  kind: SshProxyKindValid;
+  host: string;
+  port: number | null;
+  /** Empty: no authentication. */
+  login: string;
+}
+
+/** Where the password of an SSH configuration's proxy is saved. */
+export const sshProxySecretKey = (configId: string) => `ssh-proxy:${configId}`;
+
 export interface SshConfigValid {
   id: string;
   name: string;
@@ -16,6 +30,7 @@ export interface SshConfigValid {
   saveSecret: boolean;
   /** Folder a new SSH session starts in; empty: the home directory. */
   startDirectory: string;
+  proxy: SshProxyValid;
 }
 
 export interface DeploymentMappingValid {
@@ -105,6 +120,7 @@ export const DEFAULT_SSH_CONFIG: SshConfigValid = {
   keyFile: "",
   saveSecret: false,
   startDirectory: "",
+  proxy: { kind: "none", host: "", port: null, login: "" },
 };
 
 export const DEFAULT_DEPLOYMENT_SERVER: DeploymentServerValid = {
@@ -183,6 +199,16 @@ function withIds<T extends { id: string }>(raw: unknown, prefix: string, item: (
   return out;
 }
 
+function validateSshProxy(raw: unknown): SshProxyValid {
+  const o = obj(raw);
+  return {
+    kind: oneOf(o.kind, ["none", "http", "socks"] as const, "none"),
+    host: text(o.host, ""),
+    port: port(o.port),
+    login: text(o.login, ""),
+  };
+}
+
 export function validateSshConfigs(raw: unknown): SshConfigValid[] {
   const d = DEFAULT_SSH_CONFIG;
   return withIds(raw, "ssh", (o) => ({
@@ -195,6 +221,7 @@ export function validateSshConfigs(raw: unknown): SshConfigValid[] {
     keyFile: text(o.keyFile, ""),
     saveSecret: bool(o.saveSecret, d.saveSecret),
     startDirectory: text(o.startDirectory, ""),
+    proxy: validateSshProxy(o.proxy),
   }));
 }
 

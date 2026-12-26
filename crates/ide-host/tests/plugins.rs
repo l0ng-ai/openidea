@@ -172,6 +172,9 @@ impl PluginWorkspace for TestWorkspace {
                 release.recv_timeout(Duration::from_secs(10)).expect("release blocked event read");
             }
         }
+        if path.ends_with("stalled.txt") {
+            std::thread::sleep(Duration::from_millis(900));
+        }
         self.documents.text_of(path)
     }
     fn buffer_dirty(&self, path: &Path) -> bool {
@@ -1778,19 +1781,23 @@ async fn granted_agents_start_task_fork_reuses_fork_validation() {
     host.close_project_detached("main");
 }
 
+fn install_decorations_for_api(f: &Fixture, version: &str) {
+    let pkg = f._tmp.path().join("decorations-old");
+    copy_dir(&sample("decorations"), &pkg);
+    let path = pkg.join("plugin.toml");
+    let mut manifest: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+    assert_ne!(manifest["engines"]["openidea"].as_str(), Some(version));
+    manifest["engines"]["openidea"] = version.into();
+    std::fs::write(path, toml::to_string(&manifest).unwrap()).unwrap();
+    f.install(&pkg);
+}
+
 /// API 1.26: up to 8 actions on a card (those past 3 go to its More Actions menu). A plugin for
 /// an older API keeps the limit of 4.
 #[test]
 fn api26_allows_eight_actions_per_decoration() {
     let f = fixture(Limits::default());
-    let pkg = f._tmp.path().join("decorations-old");
-    copy_dir(&sample("decorations"), &pkg);
-    let manifest = pkg.join("plugin.toml");
-    let text = std::fs::read_to_string(&manifest).unwrap();
-    let old = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
-    assert_ne!(old, text);
-    std::fs::write(&manifest, old).unwrap();
-    f.install(&pkg);
+    install_decorations_for_api(&f, "^1.25");
     let err = f.run("decorations", "actionable-bad", Some("5 src/notes.txt")).unwrap_err();
     assert!(err.contains("more than 4 actions per decoration is new in plugin API 1.26"), "{err}");
     assert!(f.host.decoration_sets().get("decorations").is_none_or(|s| s.is_empty()), "nothing is stored");
@@ -1925,6 +1932,16 @@ fn wall_clock_timeout_traps() {
     assert!(err.contains("timed out after 200ms"), "{err}");
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(f.host.info_of("misbehave").unwrap().stats.crashes, 1);
+}
+
+/// The host being slow to answer a lookup is not the plugin's fault: it keeps its instance.
+#[test]
+fn a_stalled_host_lookup_does_not_time_the_plugin_out() {
+    let f = fixture(Limits { timeout: Duration::from_millis(500), ..Limits::default() });
+    f.install(&misbehave_pkg());
+    std::fs::write(f.project.join("stalled.txt"), "text").unwrap();
+    assert_eq!(f.run("misbehave", "read", Some("stalled.txt")).unwrap().as_deref(), Some("text"));
+    assert_eq!(f.host.info_of("misbehave").unwrap().stats.crashes, 0);
 }
 
 #[test]
@@ -2569,8 +2586,8 @@ fn replaced_binaries_are_refused() {
 /// every project; its server starts only while `process:` is granted, from
 /// the approved file.
 #[cfg(unix)]
-#[test]
-fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
+#[tokio::test]
+async fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
     use ide_core::LanguageId;
     use ide_language::LanguageRegistry;
     use std::os::unix::fs::PermissionsExt;
@@ -2585,7 +2602,7 @@ fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
 
     let registry = LanguageRegistry::load(None).unwrap();
     registry.attach_plugins(f.host.language_store().clone());
-    let project = registry.fork();
+    let project = Arc::new(registry.fork());
     let toy = LanguageId::new("toy");
     assert_eq!(project.detect(Path::new("/p/a.toy"), None), LanguageId::plain_text());
 
@@ -2604,11 +2621,42 @@ fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
     // Granted: the server is pinned to the approved file.
     f.host.set_capability("language-toy", "process:toylsp", true).unwrap();
     let server = project.get(&toy).unwrap().language_servers[0].clone();
-    let pin = server.pinned.expect("pinned");
+    let pin = server.pinned.expect("pinned").binary;
     assert_eq!(pin.verify().unwrap(), ide_core::canonicalize(bin.join("toylsp")).unwrap());
     // Replaced afterwards: refused when it would start.
     std::fs::write(bin.join("toylsp"), "#!/bin/sh\necho replaced\n").unwrap();
     assert!(pin.verify().unwrap_err().contains("changed since it was approved"));
+
+    // A blocked server offers a review without starting the replacement.
+    // Reconfiguration after approval must use the new pin on the existing route.
+    let marker = tmp.path().join("started");
+    std::fs::write(bin.join("toylsp"), "#!/bin/sh\necho ready > started\n").unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let sink = Arc::new(move |event| {
+        if let ide_core::IdeEvent::PluginServerLaunchFailed { plugin_id, program } = event {
+            let _ = tx.send((plugin_id, program));
+        }
+    });
+    let lsp = ide_lsp::LspManager::new(tmp.path().into(), project.clone(), sink);
+    lsp.did_open(ide_core::DocId::next(), &tmp.path().join("a.toy"), &toy, 1, "text");
+    let notice = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(notice, ("language-toy".into(), "toylsp".into()));
+    assert!(!marker.exists());
+    let Some(ide_host::plugins::PluginProgram::Changed { revision, .. }) =
+        f.host.inspect_program("language-toy", "toylsp", None).unwrap()
+    else {
+        panic!("expected replacement")
+    };
+    f.host.reapprove_program("language-toy", "toylsp", None, &revision).unwrap();
+    lsp.reconfigure().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    lsp.shutdown_all().await;
 
     // Revoked, then disabled.
     f.host.set_capability("language-toy", "process:toylsp", false).unwrap();
@@ -3525,7 +3573,39 @@ fn checkstyle_approves_a_late_install_in_the_running_command() {
     assert_eq!(ledger.check_binary(&subject, &ide_extension::Capability::Process("checkstyle".into())).unwrap(), path);
     assert_eq!(run().unwrap().as_deref(), Some("0 problems"));
     std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+    // A save has a window but is not a user command. It cannot ask for a new pin.
+    f.take_events();
+    let java = f.project.join("src/A.java");
+    f.host.post_events(Some("main"), vec![WorkbenchEvent::FileSaved(to_ipc(&java))]);
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(3));
+    assert!(f.host.wait_events(Duration::from_secs(10)));
+    assert!(!f.take_events().iter().any(|(_, event)| matches!(event, PluginEvent::PromptRequested { .. })));
+
+    let review = |allow: bool, replace: bool| {
+        std::thread::scope(|scope| {
+            let command = scope.spawn(run);
+            let (id, prompt) = prompt_in_window(&f, "main");
+            if replace {
+                std::fs::write(&exe, "#!/bin/sh\n# latest\necho '<checkstyle/>'\n").unwrap();
+            }
+            assert!(f.host.answer_prompt(&id, allow.then(|| vec!["allow".into()])));
+            let ide_plugin::Prompt::ProgramChanged { change } = prompt else { panic!("wrong prompt") };
+            assert_eq!(change.path, path.to_str().unwrap());
+            assert_eq!(change.capability, "process:checkstyle");
+            assert!(!change.project);
+            assert!(change.approved_ms.is_some() && change.previous_size.is_some());
+            command.join().unwrap()
+        })
+    };
+    assert!(review(false, false).unwrap_err().contains("changed since it was approved"));
     assert!(run().unwrap_err().contains("changed since it was approved"));
+    std::fs::write(&exe, "#!/bin/sh\n# another version\nexit 0\n").unwrap();
+    assert!(review(true, true).unwrap_err().contains("changed since it was approved"));
+    assert!(f.host.program_for("test.checkstyle", "checkstyle").is_err());
+    assert_eq!(review(true, false).unwrap().as_deref(), Some("0 problems"));
+    assert_eq!(run().unwrap().as_deref(), Some("0 problems"));
+    let saved = ide_extension::ledger::Ledger::load(&f.plugins_dir);
+    assert_eq!(saved.check_binary(&subject, &ide_extension::Capability::Process("checkstyle".into())).unwrap(), path);
 }
 
 /// Checkstyle: a save runs the approved `checkstyle` and publishes
@@ -8348,6 +8428,66 @@ fn api14_oauth_wait_excludes_the_call_budget_and_closes_after_redirect() {
 
 #[cfg(unix)]
 #[test]
+fn settings_reapproves_only_the_reviewed_file_in_its_original_scope() {
+    use ide_extension::ledger::{Ledger, Subject};
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture(Limits::default());
+    let id = "test.checkstyle";
+    let program = "checkstyle";
+    let cap = "process:checkstyle";
+    f.install(&sample("checkstyle"));
+    let global = f.project.join("custom-checkstyle");
+    let project = f.project.join("project-checkstyle");
+    let root = Some(f.project.as_path());
+    for (scope, file) in [(None, &global), (root, &project)] {
+        std::fs::write(file, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        f.host.choose_program(id, cap, scope, Some(file)).unwrap();
+        assert!(matches!(f.host.inspect_program(id, program, scope).unwrap(), Some(PluginProgram::Ready { .. })));
+        std::fs::write(file, "#!/bin/sh\nexit 1\n").unwrap();
+    }
+    let changed = |scope, file: &Path| {
+        let Some(PluginProgram::Changed { path, revision, .. }) = f.host.inspect_program(id, program, scope).unwrap()
+        else {
+            panic!("expected a changed executable")
+        };
+        assert_eq!(path.as_ref(), file);
+        revision
+    };
+    let global_revision = changed(None, &global);
+    let project_revision = changed(root, &project);
+    assert!(f.host.reapprove_program(id, program, root, &global_revision).is_err());
+    assert!(f.host.reapprove_program(id, program, Some(&f.plugins_dir), &project_revision).is_err());
+    assert!(f.host.program_for_project(id, program, root).is_err());
+    f.host.reapprove_program(id, program, root, &project_revision).unwrap();
+    assert_eq!(f.host.program_for_project(id, program, root).unwrap(), project);
+    assert!(f.host.program_for(id, program).is_err());
+
+    // A second replacement invalidates the dialog, even at the same path.
+    std::fs::write(&global, "#!/bin/sh\nexit 2\n").unwrap();
+    assert!(f.host.reapprove_program(id, program, None, &global_revision).is_err());
+    assert!(f.host.program_for(id, program).is_err());
+    f.host.reapprove_program(id, program, None, &changed(None, &global)).unwrap();
+    let ledger = Ledger::load(&f.plugins_dir);
+    let subject = Subject::Installed(id.into());
+    let process = ide_extension::Capability::Process(program.into());
+    assert_eq!(ledger.program_choice(&subject, &process), Some(global.as_path()));
+    assert_eq!(ledger.check_binary(&subject, &process).unwrap(), global);
+    assert_eq!(ledger.check_binary_in_project(&subject, &process, root).unwrap(), project);
+
+    std::fs::remove_file(&project).unwrap();
+    assert!(matches!(f.host.inspect_program(id, program, root).unwrap(), Some(PluginProgram::Unavailable { .. })));
+    assert!(f.host.reapprove_program(id, program, root, &project_revision).is_err());
+    std::fs::write(&global, "#!/bin/sh\nexit 3\n").unwrap();
+    let pending = changed(None, &global);
+    f.host.set_capability(id, cap, false).unwrap();
+    assert!(f.host.reapprove_program(id, program, None, &pending).is_err());
+    assert!(f.host.inspect_program(id, program, None).unwrap().is_none());
+    assert!(f.host.program_for(id, program).is_err());
+}
+
+#[cfg(unix)]
+#[test]
 fn api14_executable_choices_are_pinned_per_project_and_reset_revalidates() {
     use std::os::unix::fs::PermissionsExt;
     let f = fixture(Limits::default());
@@ -8822,6 +8962,71 @@ fn ungranted_actionable_decoration_is_denied_not_trapped() {
     assert_eq!(info.stats.errors, 0, "a missing grant is not the plugin failing");
 }
 
+#[test]
+fn editor_notices_follow_files_and_do_not_collide_with_range_decorations() {
+    let f = fixture(Limits::default());
+    f.install(&sample("decorations"));
+    let run = |command, path| f.run("decorations", command, path).unwrap();
+    let sets = || f.host.decoration_sets().remove("decorations").unwrap_or_default();
+    let a = Some("src/notes.txt");
+    let b = Some("other.txt");
+    std::fs::write(f.project.join("other.txt"), "other").unwrap();
+    assert!(f.run("decorations", "notice", Some("../escape")).is_err());
+    run("publish", a);
+    run("notice", a);
+    run("notice", b);
+    assert_eq!(sets().len(), 3);
+    run("clear", None);
+    assert_eq!(sets().len(), 2);
+    f.take_events();
+    run("clear-notice", a);
+    let current = sets();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].path.0, f.project.join("other.txt"));
+    let notice = current[0].notice.as_ref().unwrap();
+    assert_eq!(notice.source, "Decoration example");
+    assert_eq!(notice.content.actions[0].command, "continue");
+    assert_eq!(notice.content.actions[0].argument.as_deref(), b);
+    assert!(
+        f.take_events().iter().any(|(window, e)| window.is_none()
+            && matches!(e, PluginEvent::DecorationsChanged { sets, .. } if sets == &current))
+    );
+    run("notice", a);
+    run("clear-notice", None);
+    assert!(sets().is_empty());
+    run("notice", a);
+    f.host.reload("decorations").unwrap();
+    assert!(sets().is_empty());
+    run("notice", a);
+    f.host.set_enabled("decorations", false).unwrap();
+    assert!(sets().is_empty());
+    f.host.set_enabled("decorations", true).unwrap();
+    run("notice", a);
+    f.host.uninstall("decorations").unwrap();
+    assert!(sets().is_empty());
+}
+
+#[test]
+fn editor_notices_require_api_1_27_and_project_read() {
+    let old = fixture(Limits::default());
+    install_decorations_for_api(&old, "^1.26");
+    let denied = fixture(Limits::default());
+    let pkg = denied._tmp.path().join("notice-gate");
+    copy_dir(&sample("decorations"), &pkg);
+    let path = pkg.join("plugin.toml");
+    let mut manifest: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+    manifest["capabilities"]["required"] = toml::Value::Array(Vec::new());
+    std::fs::write(path, toml::to_string(&manifest).unwrap()).unwrap();
+    denied.install(&pkg);
+    for (f, expected) in [(old, "new in plugin API 1.27"), (denied, "project.read")] {
+        for cmd in ["notice", "clear-notice"] {
+            let err = f.run("decorations", cmd, Some("src/notes.txt")).unwrap_err();
+            assert!(err.contains(expected), "{err}");
+        }
+        assert!(f.host.decoration_sets().is_empty());
+    }
+}
+
 /// API 1.21: with the grant the actionable set reaches storage and `DecorationsChanged`
 /// carries the actions, each naming a command the plugin declares.
 #[test]
@@ -8931,13 +9136,7 @@ fn actionable_decoration_bounds_are_enforced() {
 #[test]
 fn actionable_decoration_requires_api_1_21() {
     let f = fixture(Limits::default());
-    let pkg = f._tmp.path().join("decorations-117");
-    copy_dir(&sample("decorations"), &pkg);
-    let manifest = pkg.join("plugin.toml");
-    let text = std::fs::read_to_string(&manifest).unwrap();
-    let text = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.17\"");
-    std::fs::write(&manifest, text).unwrap();
-    f.install(&pkg);
+    install_decorations_for_api(&f, "^1.17");
     let err = f.run("decorations", "actionable", Some("src/notes.txt")).unwrap_err();
     assert!(err.contains("set engines.openidea"), "{err}");
     assert!(err.contains("1.21"), "{err}");
@@ -9036,13 +9235,7 @@ fn font_decoration_size_bounds_are_enforced() {
 #[test]
 fn font_decorations_require_api_1_26() {
     let f = fixture(Limits::default());
-    let pkg = f._tmp.path().join("decorations-125");
-    copy_dir(&sample("decorations"), &pkg);
-    let manifest = pkg.join("plugin.toml");
-    let text = std::fs::read_to_string(&manifest).unwrap();
-    let text = text.replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
-    std::fs::write(&manifest, text).unwrap();
-    f.install(&pkg);
+    install_decorations_for_api(&f, "^1.25");
     let err = f.run("decorations", "fonts", Some("src/notes.txt")).unwrap_err();
     assert!(err.contains("set engines.openidea"), "{err}");
     assert!(err.contains("1.26"), "{err}");

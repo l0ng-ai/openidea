@@ -17,7 +17,7 @@ export interface DocMeta {
   /** "Reload with Encoding" can re-decode this document's source bytes. */
   canReloadEncoding: boolean;
   banner: Banner;
-  indent: { tabSize: number; insertSpaces: boolean };
+  indent: { tabSize: number; insertSpaces: boolean; indentSize?: number };
 }
 
 /** Reactive per-path document metadata (tabs, status bar, banners). */

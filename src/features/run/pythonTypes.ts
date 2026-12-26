@@ -44,31 +44,52 @@ export function chooseInterpreter(choice: string, params: Readonly<Record<string
   return { ...rest, interpreter: choice, command: choice };
 }
 
+const projectPython = () => useProject.getState().settings?.languages?.python;
+
+/** A local path would not run on a run target's project interpreter. */
+const isRunTargetInterpreter = () => !!projectPython()?.interpreter?.trim().startsWith("target:");
+
+type InterpreterOption = { value: string; label: string; detail?: string };
+
+const interpreterPathKey = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "");
+
+/** Detected interpreters (those removed on All Interpreters left out). */
+async function detectedInterpreterOptions(): Promise<InterpreterOption[]> {
+  const python = projectPython();
+  const hidden = new Set((python?.hiddenInterpreters ?? []).map(interpreterPathKey));
+  const sdks = await call(commands.sdkDetect("python"));
+  return sdks
+    .filter((sdk) => !hidden.has(interpreterPathKey(String(sdk.path))))
+    .map((sdk) => ({ value: String(sdk.path), label: sdk.name || String(sdk.path), detail: String(sdk.path) }));
+}
+
+/**
+ * The chosen interpreter when `detected` doesn't list it: by its name if it still runs, else
+ * marked as not found. Nothing for the Project default, Custom command, or an already listed one.
+ */
+async function probeInterpreterOption(
+  chosen: string,
+  detected: ReadonlyArray<{ value: string }>,
+): Promise<InterpreterOption[]> {
+  if (isRunTargetInterpreter() || !chosen || chosen === CUSTOM_INTERPRETER) return [];
+  if (detected.some((o) => o.value === chosen)) return [];
+  const sdk = await call(commands.sdkPythonInterpreter(chosen)).catch(() => null);
+  return [
+    sdk
+      ? { value: chosen, label: sdk.name || chosen, detail: chosen }
+      : { value: chosen, label: tx`${chosen} (not found)`, detail: tx("The interpreter does not exist") },
+  ];
+}
+
 /**
  * The detected interpreters (those removed on All Interpreters left out), and the chosen one
  * when detection doesn't list it: by its name if it still runs, else marked as not found.
  * None when the project interpreter is a run target's: a local path would not run there.
  */
-export async function interpreterOptions(
-  chosen: string,
-): Promise<Array<{ value: string; label: string; detail?: string }>> {
-  const python = useProject.getState().settings?.languages?.python;
-  if (python?.interpreter?.trim().startsWith("target:")) return [];
-  const key = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "");
-  const hidden = new Set((python?.hiddenInterpreters ?? []).map(key));
-  const sdks = await call(commands.sdkDetect("python"));
-  const out = sdks
-    .filter((sdk) => !hidden.has(key(String(sdk.path))))
-    .map((sdk) => ({ value: String(sdk.path), label: sdk.name || String(sdk.path), detail: String(sdk.path) }));
-  if (chosen && chosen !== CUSTOM_INTERPRETER && !out.some((o) => o.value === chosen)) {
-    const sdk = await call(commands.sdkPythonInterpreter(chosen)).catch(() => null);
-    out.push(
-      sdk
-        ? { value: chosen, label: sdk.name || chosen, detail: chosen }
-        : { value: chosen, label: tx`${chosen} (not found)`, detail: tx("The interpreter does not exist") },
-    );
-  }
-  return out;
+export async function interpreterOptions(chosen: string): Promise<InterpreterOption[]> {
+  if (isRunTargetInterpreter()) return [];
+  const out = await detectedInterpreterOptions();
+  return [...out, ...(await probeInterpreterOption(chosen, out))];
 }
 
 /** PyCharm's Python Interpreter: Project default, a detected interpreter, or a command of its own. */
@@ -81,6 +102,7 @@ export const interpreterField: RunConfigTypeField = {
     { value: CUSTOM_INTERPRETER, label: "Custom command" },
   ],
   loadOptions: interpreterOptions,
+  probeOptions: probeInterpreterOption,
   value: interpreterChoice,
   set: chooseInterpreter,
 };
@@ -201,6 +223,7 @@ export const unittestType: RunConfigTypeContribution = {
       hint: "Modules, classes or tests (tests.test_models.ModelTests.test_save), a file, or discover -s <folder>; empty discovers every test",
     },
     { key: "options", label: "Options", mono: true, placeholder: "e.g. -f --locals" },
+    interpreterField,
     {
       key: "command",
       label: "Command",
@@ -208,6 +231,7 @@ export const unittestType: RunConfigTypeContribution = {
       placeholder: "python3",
       required: true,
       hint: "e.g. python3, .venv/bin/python, uv, poetry",
+      visible: customCommandVisible,
     },
     {
       key: "runnerArgs",
@@ -269,6 +293,7 @@ export const doctestType: RunConfigTypeContribution = {
       hint: "Files, or a class or function in one: calc.py::Stock.take",
     },
     { key: "options", label: "Options", mono: true, placeholder: "e.g. -o ELLIPSIS -o NORMALIZE_WHITESPACE" },
+    interpreterField,
     {
       key: "command",
       label: "Command",
@@ -276,6 +301,7 @@ export const doctestType: RunConfigTypeContribution = {
       placeholder: "python3",
       required: true,
       hint: "e.g. python3, .venv/bin/python, uv, poetry",
+      visible: customCommandVisible,
     },
     {
       key: "runnerArgs",

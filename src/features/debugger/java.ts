@@ -135,7 +135,7 @@ export async function jvmAttachDebuggerReady(
   reason?: string,
 ): Promise<boolean> {
   if (!reason && !(await moduleHasKotlinSources(module ? join(root, module) : root))) return true;
-  const tools = await call(commands.toolsList()).catch(() => []);
+  const tools = await call(commands.toolsList([KOTLIN_ADAPTER, KOTLIN_LSP])).catch(() => []);
   const missing = (name: string) => tools.find((t) => t.name === name)?.status === "missing";
   if (!missing(KOTLIN_ADAPTER) || !missing(KOTLIN_LSP)) return true;
   notifications().notify({

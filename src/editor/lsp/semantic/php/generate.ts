@@ -11,7 +11,7 @@ import { showHint } from "../../hint";
 import { chooseMembers } from "../../memberChooser";
 import type { GenerateEntry } from "../languages";
 
-interface PhpProperty {
+export interface PhpProperty {
   /** Without the `$`. */
   name: string;
   /** The declared type as written (`?string`, `int|null`), or null. */
@@ -19,9 +19,13 @@ interface PhpProperty {
   readonly: boolean;
   /** Declared as a constructor parameter (`private string $x`). */
   promoted: boolean;
+  /** The property's declaration, or the parameter that declares it. */
+  node: SyntaxNode;
+  /** Its name in the declaration. */
+  variable: SyntaxNode;
 }
 
-interface PhpClass {
+export interface PhpClass {
   node: SyntaxNode;
   name: string;
   body: SyntaxNode;
@@ -72,6 +76,8 @@ export function phpClassAt(view: EditorView, pos = view.state.selection.main.hea
             type,
             readonly: allReadonly || !!m.getChild("readonly"),
             promoted: false,
+            node: m,
+            variable: name,
           });
       }
     } else if (m.name === "MethodDeclaration") {
@@ -89,6 +95,8 @@ export function phpClassAt(view: EditorView, pos = view.state.selection.main.hea
             type: typeFrom < 0 ? null : typeOf(typeFrom, variable.from),
             readonly: allReadonly || !!p.getChild("readonly"),
             promoted: true,
+            node: p,
+            variable,
           });
         }
     }
@@ -124,7 +132,7 @@ type Block = (indent: string, unit: string) => string;
 const method =
   (head: string, body: readonly string[]): Block =>
   (indent, unit) =>
-    [`${indent}${head}`, `${indent}{`, ...body.map((l) => `${indent}${unit}${l}`), `${indent}}`].join("\n");
+    [`${indent}${head}`, `${indent}{`, ...body.map((l) => (l ? `${indent}${unit}${l}` : "")), `${indent}}`].join("\n");
 
 const constructorBlock = (fields: readonly PhpProperty[]): Block =>
   method(
@@ -139,6 +147,31 @@ const setterBlock = (p: PhpProperty): Block =>
   method(`public function ${setterName(p)}(${p.type ? `${p.type} ` : ""}$${p.name}): void`, [
     `$this->${p.name} = $${p.name};`,
   ]);
+
+const fluentSetterBlock = (p: PhpProperty): Block =>
+  method(`public function ${setterName(p)}(${p.type ? `${p.type} ` : ""}$${p.name}): self`, [
+    `$this->${p.name} = $${p.name};`,
+    "",
+    "return $this;",
+  ]);
+
+export type PhpAccessor = "getter" | "setter" | "fluentSetter";
+
+const ACCESSORS = { getter: getterBlock, setter: setterBlock, fluentSetter: fluentSetterBlock };
+
+/** Whether `cls` can still get `accessor` for `p`. */
+export function lacksAccessor(cls: PhpClass, p: PhpProperty, accessor: PhpAccessor): boolean {
+  if (accessor === "getter") return !cls.methods.has(getterName(p).toLowerCase());
+  return !p.readonly && !cls.methods.has(setterName(p).toLowerCase());
+}
+
+export function addAccessors(view: EditorView, cls: PhpClass, p: PhpProperty, accessors: readonly PhpAccessor[]) {
+  insertBlocks(
+    view,
+    cls,
+    accessors.map((accessor) => ACCESSORS[accessor](p)),
+  );
+}
 
 interface MagicMethod {
   name: string;

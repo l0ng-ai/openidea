@@ -59,6 +59,7 @@ export const VENDORS: readonly DbVendor[] = [
     icon: "db-sqlserver",
     scheme: "sqlserver",
   },
+  { id: "mongodb", label: "MongoDB", driver: "mongodb", port: 27017, icon: "db-mongodb", scheme: "mongodb" },
   { id: "mysql", label: "MySQL", driver: "mysql", port: 3306, icon: "db-mysql", scheme: "mysql" },
   { id: "neon", label: "Neon", driver: "postgres", port: 5432, icon: "db-neon", scheme: "postgresql", ssl: "require" },
   {
@@ -111,17 +112,7 @@ export const VENDORS: readonly DbVendor[] = [
   { id: "yugabytedb", label: "YugabyteDB", driver: "postgres", port: 5433, icon: "db-yugabyte", scheme: "postgresql" },
 ];
 
-/** Shown when a data source file has one; not offered by New ▸ Data Source yet. */
-const MONGODB: DbVendor = {
-  id: "mongodb",
-  label: "MongoDB",
-  driver: "mongodb",
-  port: 27017,
-  icon: "toolwindow-database",
-  scheme: "mongodb",
-};
-
-const BY_ID = new Map([...VENDORS, MONGODB].map((v) => [v.id, v]));
+const BY_ID = new Map(VENDORS.map((v) => [v.id, v]));
 
 /** The type of a data source: its preset, else its driver's own entry. */
 export function vendorOf(s: Pick<DataSource, "vendor" | "driver">): DbVendor {
@@ -142,6 +133,8 @@ export function vendorPreset(v: DbVendor): Partial<DataSource> {
     preset.database = "default";
     preset.ssl = "disable";
   }
+  // Off unless asked for, as in a MongoDB URL; the driver has no "prefer".
+  if (v.driver === "mongodb") preset.ssl = "disable";
   if (v.driver === "snowflake") {
     // The account identifier has no useful default; key pairs are what Snowflake recommends.
     preset.host = "";
@@ -188,6 +181,8 @@ const SCHEMES: Record<string, string> = {
   sqlserver: "sqlServer",
   mssql: "sqlServer",
   snowflake: "snowflake",
+  mongodb: "mongodb",
+  "mongodb+srv": "mongodb",
 };
 
 export const vendorOfScheme = (scheme: string): DbVendor | undefined => BY_ID.get(SCHEMES[scheme.toLowerCase()] ?? "");
@@ -226,5 +221,6 @@ export function sourceUrl(s: DataSource): string {
     const secure = s.ssl != null && s.ssl !== "disable" && s.ssl !== "prefer";
     return `${secure ? "https" : "http"}://${host}:${s.port ?? (secure ? 8443 : 8123)}${db}`;
   }
+  if (v.driver === "mongodb") return `mongodb://${host}${port ? `:${port}` : ""}${db}`;
   return `jdbc:${v.scheme}://${host}${port ? `:${port}` : ""}${db}`;
 }

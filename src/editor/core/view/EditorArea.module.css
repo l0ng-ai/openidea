@@ -234,6 +234,10 @@
 :global(:root[data-compact]) .banner {
   padding-block: var(--space-1-5);
 }
+.errorBanner {
+  background: var(--bg-feedback-error);
+  border-bottom-color: var(--border-feedback-error);
+}
 .warningBanner {
   background: var(--bg-feedback-warning);
   border-bottom-color: var(--border-feedback-warning);
@@ -259,6 +263,7 @@
 }
 .bannerActions {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-1) var(--space-4);
@@ -266,6 +271,9 @@
   margin-inline-start: auto;
 }
 .bannerLink {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   min-width: 0;
   max-width: 100%;
   padding: 0;

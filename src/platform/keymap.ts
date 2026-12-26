@@ -877,7 +877,9 @@ function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   // keep their shortcuts.
   const editor = el?.closest(".cm-editor");
   if (editor && !editor.hasAttribute("data-editor-text-field")) return ctx;
-  if (!isPlainTextField(node) && !ctx.popupOpen && !(editor && ctx.diffEditorFocus)) return ctx;
+  // A dialog beside the workbench (`Dialog`'s `modeless="window"`) opens no popup layer.
+  const ownWindow = el?.closest("[data-modeless-window]");
+  if (!isPlainTextField(node) && !ctx.popupOpen && !ownWindow && !(editor && ctx.diffEditorFocus)) return ctx;
   return {
     ...ctx,
     editorTextFocus: false,

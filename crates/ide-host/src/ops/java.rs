@@ -477,7 +477,7 @@ impl ServiceBuild<'_> {
 }
 
 fn load_launch_model(scope: &workspace::Scope) -> BuildModel {
-    with_profiles(load(&scope.root, &scope.cache, &scope.settings), &scope.cache)
+    with_profiles(load(scope), &scope.cache)
 }
 
 fn is_maven_module(root: &Path, model: &BuildModel, module: &Path) -> bool {
@@ -1887,8 +1887,8 @@ mod tests {
         let mut settings = Settings::default();
         settings.languages.java.maven.local_repository = tmp.path().join("m2").to_string_lossy().into_owned();
 
-        let classpath =
-            groovy_classpath(&root, &tmp.path().join("cache"), &settings, (&root, &globset::GlobSet::empty()));
+        let scope = workspace::Scope::alone(root.clone(), tmp.path().join("cache"), settings);
+        let classpath = groovy_classpath(&scope, (&root, &globset::GlobSet::empty()));
         assert_eq!(classpath.len(), 1, "{classpath:?}");
         assert!(same_entry(&classpath[0], &jar.to_string_lossy(), cfg!(windows)), "{classpath:?}");
     }
@@ -2560,9 +2560,10 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
     if !valid {
         return Ok(None);
     }
-    let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
     host.blocking(move || {
-        let model = load(&root, &cache, &settings);
+        let scope = workspace::window_scope(&project);
+        let model = load(&scope);
+        let workspace::Scope { root, cache, settings, .. } = scope;
         let libraries = library_roots(&root, &model, &cache, &settings);
         // `a.Paths.V1` is `a/Paths/V1.class` in any library, else, `Paths` looking like a class, its
         // member `a/Paths$V1.class`.
@@ -2646,13 +2647,9 @@ fn library_groups(
 /// The classpath groovy-language-server compiles the project's scripts against: the jars and
 /// class folders of its libraries, from the build model last loaded or synced (no build runs).
 /// The JDK is the server's own, and source archives hold no classes.
-pub(crate) fn groovy_classpath(
-    root: &Path,
-    cache: &Path,
-    settings: &Settings,
-    excludes: (&Path, &globset::GlobSet),
-) -> Vec<String> {
-    let model = load(root, cache, settings);
+pub(crate) fn groovy_classpath(scope: &workspace::Scope, excludes: (&Path, &globset::GlobSet)) -> Vec<String> {
+    let workspace::Scope { root, cache, settings, .. } = scope;
+    let model = load(scope);
     let mut seen = std::collections::HashSet::new();
     library_groups(root, &model, cache, settings, excludes)
         .into_iter()

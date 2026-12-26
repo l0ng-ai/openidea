@@ -113,12 +113,26 @@ it("allows an explicitly selected default server after an unresolved import", as
 
 it("keeps the local Docker PATH off SSH run targets while preserving user overrides", async () => {
   const c = await imported();
+  docker.endpointOf.mockReturnValue({ kind: "tcp", host: "box" });
   backend.dockerRunEnv.mockResolvedValue({ status: "ok", data: { PATH: "C:\\Docker", DOCKER_HOST: "tcp://box" } });
   const remote = { ...c, target: "ssh-box" };
   expect((await dockerfileType.prepareLaunch!(remote)).env).toEqual({ DOCKER_HOST: "tcp://box" });
   expect((await dockerfileType.prepareLaunch!({ ...remote, env: { PATH: "/custom" } })).env.PATH).toBe("/custom");
   expect((await dockerfileType.prepareLaunch!(c)).env.PATH).toBe("C:\\Docker");
 });
+
+it.each([{ kind: "default" }, { kind: "socket", path: "/home/me/docker.sock" }, { kind: "context", name: "desktop" }])(
+  "uses the Docker of an SSH run target instead of this machine's $kind connection",
+  async (endpoint) => {
+    const c = await imported();
+    docker.endpointOf.mockReturnValue(endpoint);
+    backend.dockerRunEnv.mockResolvedValue({ status: "ok", data: { DOCKER_HOST: "unix:///home/me/docker.sock" } });
+    const remote = { ...c, target: "ssh-box", env: { TAG: "1" } };
+    expect((await dockerfileType.prepareLaunch!(remote)).env).toEqual({ TAG: "1" });
+    expect(backend.dockerRunEnv).not.toHaveBeenCalled();
+    expect((await dockerfileType.prepareLaunch!(c)).env.DOCKER_HOST).toBe("unix:///home/me/docker.sock");
+  },
+);
 
 it("imports a build-only Dockerfile configuration without docker run or a tracked container", async () => {
   const buildOnly: RunConfig = {

@@ -194,6 +194,9 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
 }
 
 fn main() {
+    if let Some(code) = ide_core::elevated::run_helper() {
+        std::process::exit(code);
+    }
     #[cfg(windows)]
     if let Some(code) = ide_run::run_interrupt_helper() {
         std::process::exit(code);

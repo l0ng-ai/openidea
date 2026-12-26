@@ -9,6 +9,7 @@
 //! behind by replaced/removed entries is reclaimed by compaction inside `insert`/`remove`
 //! once it dominates the table, and by `shrink`.
 
+use crate::lookup::NameTable;
 use ide_core::{Range, SymbolKind, TypeFlavor};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -277,6 +278,12 @@ impl HotFiles {
     #[inline]
     pub(crate) fn rel(&self, slot: u32) -> &str {
         self.rows[slot as usize].rel(&self.text)
+    }
+
+    /// The file name of a live slot.
+    #[inline]
+    pub(crate) fn name(&self, slot: u32) -> &str {
+        self.rows[slot as usize].name(&self.text)
     }
 
     fn set(&mut self, slot: u32, row: FileRow) {
@@ -768,21 +775,13 @@ pub(crate) struct CompactedSyms {
     starts: Vec<u32>,
 }
 
-/// The slots of one exact basename: one file needs no list allocation.
-enum NameSlots {
-    One(u32),
-    Many(Vec<u32>),
-}
-
 #[derive(Default)]
 pub(crate) struct IndexData {
     pub files: Vec<Option<FileEntry>>,
     by_path: HashMap<Arc<Path>, u32>,
     /// Exact UTF-8 basename → live file slots, kept in sync by `insert`/`remove`/`load_bulk`
     /// so basename queries (`SKILL.md`, `files_named`, `files_with_names`) run in O(matches).
-    /// The name itself is read from the file's hot row; a list is kept only for names
-    /// several files share.
-    by_name: HashMap<Box<str>, NameSlots>,
+    by_name: NameTable,
     /// Every folder holding an indexed file at any depth, keyed by its `rel` with a
     /// trailing `/`: its absolute path, the number of files below it, and its row in
     /// [`HotDirs`].
@@ -852,50 +851,7 @@ impl IndexData {
     }
 
     pub(crate) fn slots_named(&self, name: &str) -> &[u32] {
-        match self.by_name.get(name) {
-            Some(NameSlots::One(slot)) => std::slice::from_ref(slot),
-            Some(NameSlots::Many(slots)) => slots,
-            None => &[],
-        }
-    }
-
-    fn add_name(&mut self, name: &str, slot: u32) {
-        match self.by_name.get_mut(name) {
-            Some(NameSlots::One(first)) => {
-                let first = *first;
-                self.by_name.insert(name.into(), NameSlots::Many(vec![first, slot]));
-            }
-            Some(NameSlots::Many(slots)) => slots.push(slot),
-            None => {
-                self.by_name.insert(name.into(), NameSlots::One(slot));
-            }
-        }
-    }
-
-    fn remove_name(&mut self, name: &str, slot: u32) {
-        match self.by_name.get_mut(name) {
-            Some(NameSlots::One(one)) => {
-                if *one == slot {
-                    self.by_name.remove(name);
-                }
-            }
-            Some(NameSlots::Many(slots)) => {
-                if let Some(pos) = slots.iter().position(|&s| s == slot) {
-                    slots.swap_remove(pos);
-                }
-                match slots.as_slice() {
-                    [one] => {
-                        let one = *one;
-                        self.by_name.insert(name.into(), NameSlots::One(one));
-                    }
-                    [] => {
-                        self.by_name.remove(name);
-                    }
-                    [_, ..] => {}
-                }
-            }
-            None => {}
-        }
+        self.by_name.slots(name, &self.hot)
     }
 
     /// Reserves the flat tables for a bulk warm-start hydration.
@@ -927,7 +883,7 @@ impl IndexData {
     ) {
         self.files = Vec::with_capacity(entries.len());
         self.by_path = HashMap::with_capacity(entries.len());
-        self.by_name = HashMap::new();
+        self.by_name = NameTable::default();
         self.hot = HotFiles::default();
         self.dirs_hot = HotDirs::default();
         self.syms = SymTable { text, ..Default::default() };
@@ -964,7 +920,7 @@ impl IndexData {
                 },
             );
             self.by_path.insert(f.entry.path.clone(), slot as u32);
-            self.add_name(f.name(), slot as u32);
+            self.by_name.add(slot as u32, &self.hot);
             self.files.push(Some(f.entry));
         }
         self.file_count = self.files.len() as u32;
@@ -1097,13 +1053,14 @@ impl IndexData {
                 self.syms.free(old_row.sym_start, old_len);
                 self.syms.push(&symbols)
             };
-            let old_rel = old_row.rel(&self.hot.text).to_owned();
-            let old_name = (rel_name(&old_rel) != f.name()).then(|| rel_name(&old_rel).to_owned());
+            let renamed = old_row.name(&self.hot.text) != f.name();
             self.symbol_count = self.symbol_count - old_len + sym_len;
+            if renamed {
+                self.by_name.remove(slot, &self.hot);
+            }
             self.hot.update(slot, &f, (sym_start, sym_len), sym_mask);
-            if let Some(prev) = old_name {
-                self.remove_name(&prev, slot);
-                self.add_name(f.name(), slot);
+            if renamed {
+                self.by_name.add(slot, &self.hot);
             }
             self.files[slot as usize] = Some(f.entry);
             self.mutation_gen = self.mutation_gen.wrapping_add(1);
@@ -1137,7 +1094,7 @@ impl IndexData {
                 ignored: f.ignored,
             },
         );
-        self.add_name(f.name(), slot);
+        self.by_name.add(slot, &self.hot);
         self.files[slot as usize] = Some(f.entry);
         if let Some(e) = &self.files[slot as usize] {
             for (rel, abs) in ancestors(self.hot.rows[slot as usize].rel(&self.hot.text), &e.path) {
@@ -1170,7 +1127,7 @@ impl IndexData {
             let row = &self.hot.rows[slot as usize];
             (row.sym_start, row.sym_len)
         };
-        self.remove_name(rel_name(&rel), slot);
+        self.by_name.remove(slot, &self.hot);
         self.free.push(slot);
         self.hot.remove(slot);
         self.syms.free(sym_start, sym_len);
@@ -1336,12 +1293,7 @@ impl IndexData {
     }
 
     pub(crate) fn shrink_by_name(&mut self) {
-        for slots in self.by_name.values_mut() {
-            if let NameSlots::Many(slots) = slots {
-                slots.shrink_to_fit();
-            }
-        }
-        self.by_name.shrink_to_fit();
+        self.by_name.shrink();
     }
 
     /// Releases spare capacity (after large deletions).
@@ -1475,6 +1427,8 @@ mod tests {
             }
         }
         assert_eq!(d.by_name.len(), expected_by_name.len(), "by_name keys match live files");
+        let shared = expected_by_name.values().filter(|slots| slots.len() > 1).count();
+        assert_eq!(d.by_name.lists(), shared, "only a name of several files holds a list");
         for (name, mut want) in expected_by_name {
             let mut got = d.slots_named(name).to_vec();
             want.sort();
@@ -1536,6 +1490,106 @@ mod tests {
 
         d.remove(Path::new("/r/pkg-b/SKILL.md"));
         assert!(d.slots_named("SKILL.md").is_empty());
+        assert_consistent(&d);
+    }
+
+    #[test]
+    fn files_of_one_name_keep_the_order_removals_leave() {
+        let mut d = IndexData::default();
+        for path in ["a/x.rs", "b/x.rs", "c/x.rs"] {
+            insert(&mut d, path, 0);
+        }
+        assert_eq!(d.slots_named("x.rs"), [0, 1, 2]);
+        assert!(d.remove(Path::new("/r/a/x.rs")).is_some());
+        assert_eq!(d.slots_named("x.rs"), [2, 1]);
+        assert!(d.remove(Path::new("/r/c/x.rs")).is_some());
+        assert_eq!(d.slots_named("x.rs"), [1]);
+        insert(&mut d, "d/x.rs", 0);
+        assert_eq!(d.slots_named("x.rs"), [1, 2]);
+        assert_consistent(&d);
+    }
+
+    #[test]
+    fn a_file_replaced_under_another_name_moves_in_the_name_table() {
+        let mut d = IndexData::default();
+        insert(&mut d, "a/x.rs", 0);
+        insert(&mut d, "b/x.rs", 0);
+        let path = PathBuf::from("/r/a/x.rs");
+        let (e, s) = NewFile::new(path.clone(), "a/y.rs".to_owned(), FileRecord::default());
+        d.insert(e, s);
+        assert_eq!(d.slots_named("x.rs"), [1]);
+        assert_eq!(d.slots_named("y.rs"), [0]);
+        assert_eq!(d.by_name.len(), 2);
+        assert!(d.remove(&path).is_some());
+        assert!(d.slots_named("y.rs").is_empty());
+        assert_consistent(&d);
+    }
+
+    #[test]
+    fn every_name_resolves_after_the_file_arena_compacts() {
+        let mut d = IndexData::default();
+        for path in ["a/x.rs", "a/only.rs", "b/x.rs", "b/other.rs", "c/é.rs"] {
+            insert(&mut d, path, 0);
+        }
+        assert!(d.remove(Path::new("/r/a/x.rs")).is_some());
+        d.hot.compact();
+        assert_eq!(d.slots_named("x.rs"), [2]);
+        assert_eq!(d.slots_named("only.rs"), [1]);
+        assert_eq!(d.slots_named("other.rs"), [3]);
+        assert_eq!(d.slots_named("é.rs"), [4]);
+        d.shrink();
+        assert_consistent(&d);
+    }
+
+    #[test]
+    fn shared_and_single_names_resolve_as_their_tables_grow_and_shrink() {
+        let mut d = IndexData::default();
+        for (folder, name) in [("a", "f"), ("b", "f"), ("c", "only")] {
+            for i in 0..200 {
+                insert(&mut d, &format!("{folder}/{name}{i}.rs"), 0);
+            }
+        }
+        let resolves = |d: &IndexData, i: u32| {
+            assert_eq!(d.slots_named(&format!("f{i}.rs")), [i, 200 + i]);
+            assert_eq!(d.slots_named(&format!("only{i}.rs")), [400 + i]);
+        };
+        (0..200).for_each(|i| resolves(&d, i));
+        assert_consistent(&d);
+        for i in 20..200 {
+            for path in [format!("/r/a/f{i}.rs"), format!("/r/b/f{i}.rs"), format!("/r/c/only{i}.rs")] {
+                assert!(d.remove(Path::new(&path)).is_some());
+            }
+            assert!(d.slots_named(&format!("f{i}.rs")).is_empty());
+        }
+        d.shrink();
+        assert!(d.by_name.buckets() < 100, "{} buckets after a shrink", d.by_name.buckets());
+        (0..20).for_each(|i| resolves(&d, i));
+        assert_consistent(&d);
+    }
+
+    #[test]
+    fn a_name_left_with_one_file_holds_no_list() {
+        let mut d = IndexData::default();
+        for folder in ["a", "b"] {
+            for i in 0..200 {
+                insert(&mut d, &format!("{folder}/f{i}.rs"), 0);
+            }
+        }
+        // Leaves no room in the table of single names, so it grows as names come back to it.
+        d.shrink();
+        assert_eq!(d.by_name.lists(), 200);
+        for i in 0..200 {
+            assert!(d.remove(Path::new(&format!("/r/a/f{i}.rs"))).is_some());
+        }
+        assert_eq!(d.by_name.lists(), 0);
+        let resolves = |d: &IndexData| {
+            (0..200).for_each(|i| assert_eq!(d.slots_named(&format!("f{i}.rs")), [200 + i]));
+        };
+        resolves(&d);
+        d.shrink();
+        resolves(&d);
+        insert(&mut d, "c/f0.rs", 0);
+        assert_eq!(d.by_name.lists(), 1);
         assert_consistent(&d);
     }
 
@@ -1758,7 +1812,7 @@ mod tests {
         let root = Path::new("/r");
         let store = crate::store::Store::open(cache.path(), root, "fp").unwrap();
         let filter = crate::filter::PathFilter::new(root, &Vec::new().into(), &[]);
-        assert_eq!(store.save_snapshot(d, &filter, std::time::SystemTime::now()), Ok(None));
+        assert!(store.save_snapshot(d, &filter, std::time::SystemTime::now()).is_ok());
         let snapshot = store.load_snapshot().expect("snapshot");
         let files = (0..snapshot.len()).map(|i| (snapshot.file_entry(i, root), i)).collect();
         let mut loaded = IndexData::default();

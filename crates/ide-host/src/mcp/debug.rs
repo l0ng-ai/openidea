@@ -7,8 +7,8 @@
 //!
 //! Breakpoint edits and debug starts go through the project window, so the editor owns the
 //! same breakpoints the agent sees and the IDE's own Debug action builds the DAP launch.
-//! Program output goes to the Debug tool window; unlike JetBrains these tools do not return an
-//! output file.
+//! Program output goes to the Debug tool window; `xdebug_get_console_output` returns its end, also
+//! after the session stopped.
 
 use super::page::{OFFSET, Page};
 use super::run::configs::{
@@ -20,7 +20,7 @@ use crate::ops;
 use futures::future::BoxFuture;
 use ide_core::event::McpUiRequest;
 use ide_core::{DebugSessionId, IdeError, IdeResult};
-use ide_dap::{Breakpoint, SessionInfo, StackFrame, StepKind, Variable};
+use ide_dap::{Breakpoint, SessionConsole, SessionInfo, StackFrame, StepKind, Variable};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -32,6 +32,11 @@ use std::time::{Duration, Instant};
 const MAX_TREE_DEPTH: usize = 5;
 const MAX_CHILDREN: usize = 50;
 const MAX_VALUE_NODES: usize = 1_000;
+/// Console lines returned by default, and with a session that stopped while starting.
+const CONSOLE_LINES: usize = 200;
+const STOPPED_CONSOLE_LINES: usize = 50;
+/// Bounds the console text of one answer, whatever the length of its lines.
+const MAX_CONSOLE_CHARS: usize = 40_000;
 /// Serializes MCP breakpoint edits: read-modify-write of the window's whole list must not race.
 static BREAKPOINT_EDITS: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
@@ -40,6 +45,7 @@ pub fn tools() -> Vec<Tool> {
         get_debugger_status(),
         start_debugger_session(),
         control_session(),
+        get_console_output(),
         list_breakpoints(),
         set_breakpoint(),
         remove_breakpoint(),
@@ -212,7 +218,8 @@ the configuration reports `supportsDynamicLaunchOverrides=true`, as other config
 empty string keeps the configured value; a whitespace-only string clears it for this launch.\n\
 In OpenIDEA the user is asked first, then the IDE's own Debug action starts the configuration: the same launch, \
 before-launch tasks and Debug tool window as when you press Debug. This needs a project window (it does not work \
-for a background project without one). Program output goes to the Debug console, not into this tool's result.",
+for a background project without one). If the program has already stopped, the result has its `exitCode` and the \
+end of its console output (`output`); otherwise read the output with `xdebug_get_console_output`.",
         |call| async move {
             call.needs_window()?;
             let target =
@@ -268,13 +275,21 @@ for a background project without one). Program output goes to the Debug console,
             }
             let all = sessions(&call)?;
             let started = session_of(&all, id);
-            Output::json(json!({
+            let status = session_status(&call, id);
+            let mut result = json!({
                 "sessionId": started.map(|s| public_id(&all, s)),
                 "id": id.0,
                 "name": started.map(|s| s.name.as_str()).unwrap_or(config.name.as_str()),
-                "status": session_status(&call, id),
+                "status": status,
                 "runConfigurationName": config.name,
-            }))
+            });
+            if status == "stopped"
+                && let Some(result) = result.as_object_mut()
+                && let Some(console) = ops::debug::debug_console(&call.host(), call.window(), id)
+            {
+                result.extend(console_value(&console, STOPPED_CONSOLE_LINES));
+            }
+            Output::json(result)
         },
     )
     .write()
@@ -405,6 +420,77 @@ WAIT_FOR_PAUSE or DRAIN_EVENTS"
         "clearEventsAfterRead",
         ParamType::Boolean,
         "Accepted for compatibility; events are always cleared.",
+    ))
+}
+
+// ------------------------------------------------------------------ console
+
+/// The last `lines` lines of `console` and how its session ended.
+fn console_value(console: &SessionConsole, lines: usize) -> Map<String, Value> {
+    let text = console.output.trim_end_matches('\n');
+    let by_lines = text.rmatch_indices('\n').nth(lines.saturating_sub(1)).map_or(0, |(at, _)| at + 1);
+    let by_chars = text.char_indices().rev().nth(MAX_CONSOLE_CHARS - 1).map_or(0, |(at, _)| at);
+    let from = if lines == 0 { text.len() } else { by_lines.max(by_chars) };
+    let mut out = Map::new();
+    out.insert("exitCode".into(), console.exit_code.into());
+    out.insert("output".into(), text[from..].into());
+    out.insert("truncated".into(), (console.truncated || from > 0).into());
+    out
+}
+
+/// The session whose console is asked for. Unlike [`resolve_session`] it also finds sessions that
+/// stopped; without an id it is the only live session, else the one started last.
+fn resolve_console(
+    live: &[SessionInfo],
+    kept: &[(DebugSessionId, String)],
+    raw: Option<&str>,
+) -> IdeResult<DebugSessionId> {
+    let raw = raw.map(str::trim).filter(|s| !s.is_empty());
+    if raw.is_none() && live.is_empty() {
+        return kept.last().map(|(id, _)| *id).ok_or_else(|| {
+            IdeError::not_found("no debug session has started; start one with xdebug_start_debugger_session")
+        });
+    }
+    let found = resolve_session(live, raw);
+    let Some(raw) = raw.filter(|_| found.is_err()) else { return found };
+    kept.iter()
+        .rev()
+        .find(|(id, name)| *name == raw || id.0.to_string() == raw || format!("{name}#{}", id.0) == raw)
+        .map(|(id, _)| *id)
+        .ok_or_else(|| found.err().unwrap_or_else(IdeError::cancelled))
+}
+
+fn get_console_output() -> Tool {
+    Tool::new(
+        "xdebug_get_console_output",
+        "Returns the end of a debug session's console: the program's stdout and stderr and the debugger's own \
+messages, with the session's `status`, `exitCode` once the program exited, and `truncated` when earlier output is \
+left out. It also works after the session stopped, so call it to see why a program failed or exited. The last \
+sessions are kept until the IDE closes.",
+        |call| async move {
+            let live = sessions(&call)?;
+            let kept = ops::debug::debug_consoles(&call.host(), call.window());
+            let id = resolve_console(&live, &kept, call.opt_str("sessionId")?.as_deref())?;
+            let console = ops::debug::debug_console(&call.host(), call.window(), id)
+                .ok_or_else(|| IdeError::not_found("this session's console is no longer kept"))?;
+            let lines = call.opt_i64("maxLinesCount")?.map_or(CONSOLE_LINES, |n| n.max(0) as usize);
+            let mut result = console_value(&console, lines);
+            result.insert("id".into(), id.0.into());
+            result.insert("name".into(), console.name.clone().into());
+            result.insert("status".into(), session_status(&call, id).into());
+            Output::json(Value::Object(result))
+        },
+    )
+    .param(Param::optional(
+        "sessionId",
+        ParamType::String,
+        "Session id, also of a stopped session (`id` of xdebug_start_debugger_session). Default: the only active \
+session, or the last one started when none is active.",
+    ))
+    .param(Param::optional(
+        "maxLinesCount",
+        ParamType::Integer,
+        "Lines to return at most, from the end (default 200)",
     ))
 }
 
@@ -1111,6 +1197,36 @@ the old and new values and whether the change was applied; re-read the value to 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_console_answer_keeps_the_last_lines() {
+        let console = SessionConsole { output: "one\ntwo\nthree\n".into(), exit_code: Some(1), ..Default::default() };
+        let all = console_value(&console, 3);
+        assert_eq!((&all["output"], &all["truncated"]), (&json!("one\ntwo\nthree"), &json!(false)));
+        let last = console_value(&console, 1);
+        assert_eq!(
+            (&last["output"], &last["truncated"], &last["exitCode"]),
+            (&json!("three"), &json!(true), &json!(1))
+        );
+        assert_eq!(console_value(&console, 0)["output"], "");
+        let long = SessionConsole { output: "é".repeat(MAX_CONSOLE_CHARS + 5), ..Default::default() };
+        assert_eq!(console_value(&long, 10)["output"].as_str().unwrap().chars().count(), MAX_CONSOLE_CHARS);
+    }
+
+    #[test]
+    fn a_stopped_sessions_console_is_found_by_name_and_id() {
+        let live = [SessionInfo { id: DebugSessionId(3), name: "App".into(), adapter: "a".into(), parent: None }];
+        let kept = [(1, "Job"), (2, "Job"), (3, "App")].map(|(id, name)| (DebugSessionId(id), name.to_owned()));
+        let find = |live: &[SessionInfo], raw| resolve_console(live, &kept, raw).ok().map(|id| id.0);
+        assert_eq!(find(&live, None), Some(3));
+        assert_eq!(find(&live, Some("Job")), Some(2), "the last one of the name");
+        assert_eq!(find(&live, Some("Job#1")), Some(1));
+        assert_eq!(find(&live, Some("1")), Some(1));
+        assert_eq!(find(&live, Some("Other")), None);
+        assert_eq!(find(&[], None), Some(3), "none is active: the last one started");
+        assert!(resolve_console(&[], &[], None).is_err());
+    }
+
     use ide_core::DebugSessionId;
 
     fn info(id: u32, name: &str) -> SessionInfo {

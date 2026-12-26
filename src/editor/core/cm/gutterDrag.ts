@@ -5,6 +5,7 @@
  */
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
+import { GUTTER_DRAGGABLE } from "@/editor/api";
 
 /** The lines from `start` to `end` (1-based, either order), the head at the far line boundary. */
 export function lineRangeSelection(state: EditorState, start: number, end: number): EditorSelection {
@@ -39,6 +40,7 @@ export const gutterLineDrag = ViewPlugin.fromClass(
 
     onMouseDown = (e: MouseEvent) => {
       if (e.button !== 0 || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || !inLineSelectArea(e.target)) return;
+      if ((e.target as HTMLElement).closest(`.${GUTTER_DRAGGABLE}`)) return;
       this.stop?.();
       const start = this.lineAt(e.clientY);
       let dragging = false;

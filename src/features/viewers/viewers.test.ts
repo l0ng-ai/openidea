@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { _setActiveEditor, editorContributions, type EditorDocContext, type TextEditorHandle } from "@/editor/api";
-import { getAction } from "@/platform/actions";
+import {
+  _addEditor,
+  _removeEditor,
+  _setActiveEditor,
+  editorContributions,
+  type EditorDocContext,
+  type TextEditorHandle,
+} from "@/editor/api";
+import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import type { ProjectInfo, Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import {
@@ -13,6 +21,9 @@ import {
   useTextEditorWrappers,
 } from "@/workbench/contributions";
 import { activate as activateViewers } from "./index";
+import { setMarkdownMode, useMarkdownModes } from "./markdown/modes";
+import { rstModes } from "./rst/RstLayoutActions";
+import { svgModes } from "./svg/SvgEditor";
 import {
   BINARY_KIND,
   IMAGE_KIND,
@@ -333,4 +344,51 @@ it("reopens image, media and hex tabs with the project", () => {
   } finally {
     off();
   }
+});
+
+describe("tab-strip layout actions on an inactive split", () => {
+  it("switches Markdown, SVG, and reStructuredText tab layouts by explicit tabId while textEditorActive is false", async () => {
+    const off = activateViewers();
+    const mdxHandle = { tabId: "tab-mdx", ctx: { path: "/p/guide.mdx" } } as unknown as TextEditorHandle;
+    _addEditor(mdxHandle);
+    _setActiveEditor(null);
+    setContext("textEditorActive", false);
+    setContext("markdownDraftTab", null);
+    setMarkdownMode("tab-md", "preview");
+    svgModes.set("tab-svg", "preview");
+    rstModes.set("tab-rst", "preview");
+    try {
+      // Untargeted actions (Find Action / keybindings) stay disabled while a non-text tab (e.g. Agent) is active.
+      expect(isActionEnabled(getAction("markdown.livePreview")!)).toBe(false);
+      expect(isActionEnabled(getAction("markdown.editorOnly")!)).toBe(false);
+      expect(await executeAction("markdown.livePreview")).toBe(false);
+
+      // Tab-strip buttons pass an explicit `tabId` and must work even when another split owns focus.
+      expect(await executeAction("markdown.livePreview", "tab-md")).toBe(true);
+      expect(useMarkdownModes.getState().byTab["tab-md"]).toBe("live");
+
+      expect(await executeAction("markdown.editorOnly", "tab-md")).toBe(true);
+      expect(useMarkdownModes.getState().byTab["tab-md"]).toBe("editor");
+
+      expect(await executeAction("markdown.editorAndPreview", "tab-svg")).toBe(true);
+      expect(svgModes.useModes.getState().byTab["tab-svg"]).toBe("split");
+
+      expect(await executeAction("markdown.editorOnly", "tab-rst")).toBe(true);
+      expect(rstModes.useModes.getState().byTab["tab-rst"]).toBe("editor");
+
+      // MDX tabs and SVG/RST tabs still reject Live Preview even with an explicit tabId.
+      expect(await executeAction("markdown.livePreview", "tab-mdx")).toBe(false);
+      expect(await executeAction("markdown.livePreview", "tab-svg")).toBe(false);
+      expect(await executeAction("markdown.livePreview", "tab-rst")).toBe(false);
+
+      // Untargeted draft tabs still work when markdownDraftTab is set.
+      setContext("markdownDraftTab", "draft-1");
+      expect(isActionEnabled(getAction("markdown.livePreview")!)).toBe(true);
+    } finally {
+      _removeEditor(mdxHandle);
+      setContext("markdownDraftTab", null);
+      setContext("textEditorActive", false);
+      off();
+    }
+  });
 });

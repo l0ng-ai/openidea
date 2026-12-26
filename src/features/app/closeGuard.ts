@@ -86,7 +86,8 @@ export function dirtyCount(): number {
 
 /**
  * Side-effect-free: whether this window holds unsaved text or custom documents (notebooks
- * included), unsent inline review comments, an unsaved Automation prompt or unsent Agent images.
+ * included), unsent inline review comments (on an agent's changes too), an unsaved Automation
+ * prompt or unsent Agent images.
  * Hibernation leaves such a tab awake.
  */
 export function hasUnsavedChanges(): boolean {
@@ -95,7 +96,10 @@ export function hasUnsavedChanges(): boolean {
   if (hasReviewDrafts()) return true;
   const ctx = getContext();
   return (
-    ctx.unsavedAutomationPrompt === true || ctx.unsavedGitHubReviewComment === true || ctx.unsentAgentImages === true
+    ctx.unsavedAutomationPrompt === true ||
+    ctx.unsavedGitHubReviewComment === true ||
+    ctx.unsentAgentImages === true ||
+    ctx.unsentAgentComments === true
   );
 }
 
@@ -322,7 +326,8 @@ const defaultDeps: CloseDeps = {
     await maybeEditorService()?.saveAll(opts);
   },
   confirmDiscardAutomationPrompt: async () => maybeAgentsService()?.confirmDiscardAutomationPrompt?.() ?? true,
-  confirmReviewDrafts: async () => !hasReviewDrafts() || confirmDiscardComments(),
+  confirmReviewDrafts: async () =>
+    (!hasReviewDrafts() && getContext().unsentAgentComments !== true) || confirmDiscardComments(),
   prepareClose: async () => maybeEditorService()?.prepareClose?.(),
   disableConfirmExit: async () => {
     const r = await commands.settingsSet("global", "general.confirmExit", "false");

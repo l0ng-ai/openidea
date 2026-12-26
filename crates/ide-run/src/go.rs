@@ -21,6 +21,9 @@ pub fn plan(root: &Path, config: &RunConfig) -> IdeResult<Option<Plan>> {
     let get = |key: &str| p.get(key).map(String::as_str).unwrap_or("");
     let module = root.join(if get("module").is_empty() { "." } else { get("module") });
     let mut build = config.clone();
+    // Only the program runs elevated: the compiler does not need UAC and a build
+    // prompt would precede every run.
+    build.extras.elevated = false;
     build.cwd = Some(module.clone().into());
     let test = get("goKind") == "test";
     if get("scope") == "directory" {

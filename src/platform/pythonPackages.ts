@@ -1,6 +1,7 @@
 /** The packages of a Python interpreter, and which of them have a newer release. */
 import { useCallback, useEffect, useState } from "react";
 import { call, commands, nextRequestId, type PythonPackage } from "./ipc";
+import { cancelRequest } from "./textSearch";
 
 export function usePythonPackages(python: string | null) {
   const [tick, setTick] = useState(0);
@@ -15,10 +16,13 @@ export function usePythonPackages(python: string | null) {
   useEffect(() => {
     if (!python) return;
     let live = true;
+    const listRequest = nextRequestId();
+    let list: number | undefined = listRequest;
     let check: number | undefined;
     const key = `${python}#${tick}`;
-    call(commands.sdkPythonPackages(python, false, nextRequestId()))
+    call(commands.sdkPythonPackages(python, false, listRequest))
       .then((packages) => {
+        list = undefined;
         if (!live) return;
         setResult({ key, python, packages, error: null });
         // The list shows first: this asks the package index, which can take a while.
@@ -32,12 +36,14 @@ export function usePythonPackages(python: string | null) {
           )
           .finally(() => (check = undefined));
       })
-      .catch(
-        (e: unknown) => live && setResult({ key, python, packages: null, error: String((e as Error)?.message ?? e) }),
-      );
+      .catch((e: unknown) => {
+        list = undefined;
+        if (live) setResult({ key, python, packages: null, error: String((e as Error)?.message ?? e) });
+      });
     return () => {
       live = false;
-      if (check !== undefined) void commands.cancelRequest(check);
+      if (list !== undefined) cancelRequest(list);
+      if (check !== undefined) cancelRequest(check);
     };
   }, [python, tick]);
   const reload = useCallback(() => setTick((t) => t + 1), []);

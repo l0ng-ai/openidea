@@ -19,6 +19,8 @@ IDE 默认的插件市场是最新 OpenIDEA release 附带的 `plugins-index.jso
 3. OpenIDEA 的 `plugins-index.yml` 工作流在一小时内把它合并进 release 的 `plugins-index.json`。
 4. IDE 每天读取一次索引（也可以在 **设置 › 插件** 的齿轮菜单中点 **重新扫描插件** 立即读取），并为每个插件提供它能加载的最新版本。
 
+索引会列出每个包的 `[[depends]]`，因此插件会与它所需的插件一起安装：安装页面分别列出每个插件的权限；只要其中一个缺失或安装失败，就不会安装任何插件。
+
 ## 上架插件
 
 <Steps>

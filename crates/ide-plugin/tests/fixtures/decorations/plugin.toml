@@ -4,13 +4,21 @@ version = "0.1.0"
 description = "Minimal plugin API 1.21 example: line-end labels with Markdown hover cards, their own colors and hover-card actions."
 authors = ["OpenIDEA contributors"]
 license = "Apache-2.0"
-engines.openidea = "^1.26"
+engines.openidea = "^1.27"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 
 [capabilities]
 required = ["project.read"]
 optional = ["events"]
+
+[[contributes.commands]]
+id = "notice"
+title = "Decorations: Show Editor Notice"
+
+[[contributes.commands]]
+id = "clear-notice"
+title = "Decorations: Clear Editor Notice"
 
 [[contributes.commands]]
 id = "publish"

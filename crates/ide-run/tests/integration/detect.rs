@@ -344,6 +344,28 @@ fn builds_nested_in_a_folder_of_repositories() {
     assert_eq!(c.iter().filter(|c| c.kind == "spring-boot").count(), 1);
 }
 
+/// A root `package.json` with scripts only, and the projects in `src/api` and `src/web`.
+#[test]
+fn projects_grouped_in_src_below_a_root_package_json() {
+    let dir = project(&[
+        ("package.json", r#"{"scripts":{"dev":"node dev.mjs"}}"#),
+        ("src/api/settings.gradle.kts", "rootProject.name = \"api\"\n"),
+        (
+            "src/api/build.gradle.kts",
+            "plugins {\n    java\n    id(\"org.springframework.boot\") version \"4.0.0\"\n}\n",
+        ),
+        ("src/api/src/main/java/org/dromara/DromaraApplication.java", BOOT_MAIN),
+        ("src/web/angular.json", "{}"),
+        ("src/web/package.json", r#"{"scripts":{"start":"ng serve"}}"#),
+    ]);
+    let c = detect(dir.path());
+    assert!(ids(&c).contains(&"npm:dev"));
+    let app = find(&c, "application:src/api:org.dromara.DromaraApplication");
+    assert_eq!((app.kind.as_str(), app.extras.module.as_deref()), ("spring-boot", Some("src/api")));
+    assert_eq!(find(&c, "gradle:bootRun:src/api").cwd.as_deref(), Some(Path::new("src/api")));
+    assert_eq!(find(&c, "npm:src/web:start").cwd.as_deref(), Some(Path::new("src/web")));
+}
+
 /// RuoYi-AI opened from the folder above it (`ites-agent/ruoyi-ai`), or two folders above:
 /// its application class builds the `SpringApplication` itself.
 #[test]

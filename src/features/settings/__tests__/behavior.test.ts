@@ -300,6 +300,7 @@ describe("appearance & behavior settings", () => {
       sound: false,
       systemNotifications: true,
       flashTaskbarOnAgentRequest: true,
+      showAgentTasksOnAppIcon: true,
       terminalCompletion: "longRunning",
       terminalThresholdSeconds: 10,
       groups: { vcs: { display: "balloon", log: false } },

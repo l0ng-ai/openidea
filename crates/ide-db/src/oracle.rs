@@ -545,8 +545,23 @@ fn cell(row: &mut oracledb::Row, i: usize, ty: &DbType, mode: Cells) -> Option<S
     if ty == oracledb::DB_TYPE_CLOB || ty == oracledb::DB_TYPE_NCLOB {
         return row.take::<Option<Lob>>(i).ok().flatten().and_then(|mut lob| character_lob(&mut lob, cap));
     }
-    if ty == oracledb::DB_TYPE_BLOB || ty == oracledb::DB_TYPE_BFILE {
-        return row.take::<Option<Lob>>(i).ok().flatten().and_then(|mut lob| byte_lob(&mut lob, cap)).map(|v| hex(&v));
+    if ty.is_binary_type() || ty == oracledb::DB_TYPE_BFILE {
+        // Without LOB locators the driver reports BLOB columns as LONG RAW and returns bytes.
+        if let Ok(value) = row.get::<Option<Vec<u8>>>(i) {
+            return value.map(|mut bytes| {
+                bytes.truncate(cap as usize);
+                hex(&bytes)
+            });
+        }
+        if ty == oracledb::DB_TYPE_BLOB || ty == oracledb::DB_TYPE_BFILE {
+            return row
+                .take::<Option<Lob>>(i)
+                .ok()
+                .flatten()
+                .and_then(|mut lob| byte_lob(&mut lob, cap))
+                .map(|v| hex(&v));
+        }
+        return None;
     }
     if ty == oracledb::DB_TYPE_DATE
         || ty == oracledb::DB_TYPE_TIMESTAMP
@@ -878,6 +893,15 @@ mod tests {
         let rows = pool.rows("SELECT 1 FROM DUAL", 1).await.expect("query through the pool");
         assert_eq!(rows.first().and_then(|r| r.first().cloned().flatten()).as_deref(), Some("1"));
         pass("query", "SELECT 1 FROM DUAL returned 1", &secrets);
+
+        // Binary RAW values are hex even when their bytes happen to be valid UTF-8.
+        let raws = pool
+            .rows("SELECT utl_raw.cast_to_raw('hello') AS r, hextoraw('00FF') AS h FROM DUAL", 1)
+            .await
+            .expect("RAW values");
+        assert_eq!(raws[0][0].as_deref(), Some("0x68656C6C6F"));
+        assert_eq!(raws[0][1].as_deref(), Some("0x00FF"));
+        pass("RAW cells", "RAW values shown as 0x… hex in the grid", &secrets);
 
         // The result grid reads later pages by skipping rows client-side.
         let page = pool

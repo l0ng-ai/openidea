@@ -544,7 +544,7 @@ async fn a_trusted_file_opens_nothing_beyond_its_language_features() {
     assert!(ops::sdk::sdk_python_effective(&f.host, "main", None).await.is_err());
     // Language servers are installed for the IDE, as from the Welcome screen.
     assert!(f.host.authorize("main", TrustClass::OutsideProject).is_ok());
-    assert!(ops::tools::tools_list(&f.host, "main").await.is_ok());
+    assert!(ops::tools::tools_list(&f.host, "main", None).await.is_ok());
     assert!(ops::tools::tools_catalog(&f.host, "main").is_ok());
 
     for path in [PathBuf::from("page.html"), f.dir.clone(), f.file("missing.html")] {

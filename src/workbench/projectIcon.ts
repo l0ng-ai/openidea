@@ -2,13 +2,16 @@
  * IDEA's custom project icon: an image in the project's config folder shown instead of the
  * coloured initials (title bar project widget, Welcome screen and recent project lists).
  * Read from `.openidea/` (Change Project Icon… writes there) and then from IntelliJ's `.idea/`,
- * `icon_dark.*` first in a dark theme; SVG before PNG.
+ * `icon_dark.*` first in a dark theme; SVG before PNG. A remote project's
+ * files are read and written over the connection of the window it is open in; everywhere else it
+ * shows the icon it had when last open.
  */
 import { useEffect, useSyncExternalStore } from "react";
 import { toBase64 } from "@/platform/base64";
 import { readDesktopFile, writeDesktopBase64 } from "@/platform/desktopFiles";
-import { callDesktop } from "@/platform/ipc";
-import { parseRemoteLocation } from "@/platform/remote";
+import { hostSupports } from "@/platform/hostCommands";
+import { call, callDesktop, commands, isErrorKind } from "@/platform/ipc";
+import { parseRemoteLocation, remoteIconKey, remoteLocation, useRemote } from "@/platform/remote";
 import { subscribeTheme } from "@/platform/themeWatch";
 
 const FOLDERS = [".openidea", ".idea"];
@@ -21,6 +24,57 @@ function childPath(root: string, ...parts: string[]): string {
 }
 
 const dark = () => typeof document !== "undefined" && document.documentElement.dataset.theme === "dark";
+
+/** Where `root`'s files are: a folder of this computer or of this window's remote host; null for any other remote project. */
+function projectFolder(root: string): { path: string; remote: boolean } | null {
+  if (!parseRemoteLocation(root)) return { path: root, remote: false };
+  const session = useRemote.getState().session;
+  return session && hostSupports("fs_read_image") && remoteLocation(session.target, session.root) === root
+    ? { path: session.root, remote: true }
+    : null;
+}
+
+/** The remote connections whose server can write an icon. */
+const writable = new WeakSet<object>();
+
+/**
+ * Asks the server whether it can write an icon: a session lists this computer's commands, which an
+ * older server may lack. An empty path names no file, so a server that has the command only fails.
+ */
+async function checkWritable(session: object): Promise<void> {
+  if (!hostSupports("fs_replace_file_bytes") || !hostSupports("fs_delete")) return;
+  await call(commands.fsReplaceFileBytes("", "")).catch((e: unknown) => {
+    // Lacking the command is one of these, and so is a lost connection.
+    if (!isErrorKind(e, "unavailable") && !isErrorKind(e, "protocol")) writable.add(session);
+  });
+}
+
+/** Whether `root`'s icon can be changed from this window. */
+export function canChangeProjectIcon(root: string): boolean {
+  const folder = projectFolder(root);
+  return !!folder && (!folder.remote || writable.has(useRemote.getState().session!));
+}
+
+/** The size limit of `fs_read_image` (64 MiB) as base64. */
+const MAX_ICON_LENGTH = Math.ceil((64 * 1024 * 1024) / 3) * 4 + 100;
+
+/** An image read on a remote host, which isn't trusted to answer with one: anything else could make the page load it. */
+async function readRemoteIcon(path: string): Promise<string | null> {
+  const url = await call(commands.fsReadImage(path));
+  return /^data:image\/(svg\+xml|png);base64,/.test(url) && url.length <= MAX_ICON_LENGTH ? url : null;
+}
+
+/** Icons are small; a larger image is not worth its share of localStorage. */
+const MAX_SEEN_LENGTH = 200_000;
+
+function rememberIcon(root: string, url: string | null) {
+  try {
+    if (url && url.length <= MAX_SEEN_LENGTH) localStorage.setItem(remoteIconKey(root), url);
+    else localStorage.removeItem(remoteIconKey(root));
+  } catch {
+    // Storage is full: the project keeps its initials while it is not open.
+  }
+}
 
 /** The files that may hold `root`'s icon, most preferred first. */
 export function projectIconCandidates(root: string, darkTheme: boolean): string[] {
@@ -48,15 +102,25 @@ function subscribe(listener: () => void): () => void {
 }
 
 async function load(root: string, darkTheme: boolean, key: string) {
-  for (const path of projectIconCandidates(root, darkTheme)) {
+  const folder = projectFolder(root);
+  let unreadable = false;
+  for (const path of folder ? projectIconCandidates(folder.path, darkTheme) : []) {
     // oxlint-disable-next-line no-await-in-loop -- candidates are ordered by preference; the first readable icon wins
-    const url = await callDesktop<string>("fs_read_image", { path }).catch(() => null);
+    const url = await (folder!.remote ? readRemoteIcon(path) : callDesktop<string>("fs_read_image", { path })).catch(
+      (e: unknown) => {
+        unreadable ||= !isErrorKind(e, "notFound");
+        return null;
+      },
+    );
     if (url) {
+      if (folder!.remote) rememberIcon(root, url);
       icons.set(key, { url, path });
       emit();
       return;
     }
   }
+  // A lost connection says nothing about the icon: keep the one seen last.
+  if (folder?.remote && !unreadable) rememberIcon(root, null);
   icons.set(key, null);
   emit();
 }
@@ -64,22 +128,29 @@ async function load(root: string, darkTheme: boolean, key: string) {
 /** `root`'s icon if it has one (a data URL), else null; loads on first use. */
 export function useProjectIcon(root: string | null | undefined): string | null {
   useSyncExternalStore(subscribe, () => version);
-  const local = !!root && !parseRemoteLocation(root);
+  const session = useRemote((s) => s.session);
+  const reachable = !!root && projectFolder(root) !== null;
   const key = `${root}|${dark() ? "dark" : "light"}`;
-  const known = local ? icons.get(key) : null;
+  const known = reachable ? icons.get(key) : null;
   // Not looked up yet, or dropped by a change: (re)load it.
-  const unknown = local && !icons.has(key);
+  const unknown = reachable && !icons.has(key);
   useEffect(() => {
     if (!unknown || icons.has(key)) return;
     icons.set(key, undefined);
     void load(root!, key.endsWith("|dark"), key);
   }, [unknown, root, key]);
-  return known?.url ?? null;
+  const remote = reachable && !!parseRemoteLocation(root);
+  useEffect(() => {
+    if (remote && session) void checkWritable(session);
+  }, [remote, session]);
+  return known?.url ?? (root && parseRemoteLocation(root) ? localStorage.getItem(remoteIconKey(root)) : null);
 }
 
 /** Whether `root` shows an icon set by Change Project Icon… (which Reset Project Icon removes). */
 export function hasCustomProjectIcon(root: string): boolean {
-  const own = childPath(root, ".openidea", "");
+  const folder = projectFolder(root);
+  if (!folder) return false;
+  const own = childPath(folder.path, ".openidea", "");
   return [...icons].some(([key, icon]) => key.startsWith(`${root}|`) && !!icon?.path.startsWith(own));
 }
 
@@ -91,17 +162,26 @@ export async function setProjectIcon(root: string, file: string | null): Promise
   const ext = file?.toLowerCase().split(".").pop();
   if (file && !PROJECT_ICON_EXTENSIONS.includes(ext as (typeof PROJECT_ICON_EXTENSIONS)[number]))
     throw new Error("A project icon is an SVG or PNG image");
+  const folder = projectFolder(root);
+  if (!folder || !canChangeProjectIcon(root)) throw new Error("The project's icon can't be changed from this window");
   // Written before the old icons go: that can fail, and `file` can be one of them.
-  const target = file && childPath(root, ".openidea", `icon.${ext}`);
+  const target = file && childPath(folder.path, ".openidea", `icon.${ext}`);
   if (target) {
     const picked = await readDesktopFile(file, Infinity);
-    await writeDesktopBase64(target, toBase64(new Uint8Array(await picked!.arrayBuffer())));
+    const data = toBase64(new Uint8Array(await picked!.arrayBuffer()));
+    if (folder.remote) await call(commands.fsReplaceFileBytes(target, data));
+    else await writeDesktopBase64(target, data);
   }
   await Promise.all(
     PROJECT_ICON_EXTENSIONS.flatMap((e) => [`icon.${e}`, `icon_dark.${e}`])
-      .map((name) => childPath(root, ".openidea", name))
+      .map((name) => childPath(folder.path, ".openidea", name))
       .filter((path) => path !== target)
-      .map((path) => callDesktop("fs_delete", { path, permanently: true }).catch(() => undefined)),
+      .map((path) =>
+        (folder.remote
+          ? call(commands.fsDelete(path, true))
+          : callDesktop("fs_delete", { path, permanently: true })
+        ).catch(() => undefined),
+      ),
   );
   for (const key of [...icons.keys()]) if (key.startsWith(`${root}|`)) icons.delete(key);
   emit();

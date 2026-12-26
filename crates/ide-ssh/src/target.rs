@@ -5,6 +5,7 @@ use ide_core::remote_settings::{SshAuth, SshConfiguration};
 use ide_core::{IdeError, IdeResult};
 
 use crate::algorithms::AlgorithmConfig;
+use crate::proxy::Proxy;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -24,11 +25,22 @@ pub struct SshTarget {
     pub auth: SshAuth,
     /// Private key for [`SshAuth::KeyPair`]; `~/` is the home directory.
     pub key_file: String,
+    /// The proxy the first connection goes through (the target, or its first jump host). It takes the
+    /// place of a `ProxyCommand` of `~/.ssh/config`.
+    pub proxy: Option<Proxy>,
 }
 
 impl From<&SshConfiguration> for SshTarget {
+    /// The proxy comes without its password, which is not part of the settings.
     fn from(c: &SshConfiguration) -> Self {
-        Self { host: c.host.clone(), port: c.port, user: c.user.clone(), auth: c.auth, key_file: c.key_file.clone() }
+        Self {
+            host: c.host.clone(),
+            port: c.port,
+            user: c.user.clone(),
+            auth: c.auth,
+            key_file: c.key_file.clone(),
+            proxy: Proxy::from_settings(&c.proxy),
+        }
     }
 }
 

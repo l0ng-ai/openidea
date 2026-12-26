@@ -148,6 +148,7 @@ const UNTRANSLATED = new Set<string>([
   "SSH",
   "WSL",
   "example.com",
+  "proxy.example.com",
   // The WebDAV settings username placeholder.
   "user@example.com",
   "java",
@@ -261,6 +262,7 @@ const UNTRANSLATED = new Set<string>([
   "GOROOT",
   "HEAD",
   "HTTP",
+  "SOCKS5",
   "JAR",
   "JDK",
   "JDK 1.4.x",

@@ -373,18 +373,26 @@ function optionsMenu(): MenuItem {
   };
 }
 
-const setBlame = StateEffect.define<BlameLine[]>();
+const setBlame = StateEffect.define<LoadedBlame>();
 /** The file's current revision (IDEA's FileAnnotation.getCurrentRevision): the last commit to it. */
 const setCurrentRevision = StateEffect.define<string | null>();
+const closeNotice = StateEffect.define<null>();
 
-interface BlameState {
+interface LoadedBlame {
   lines: BlameLine[];
+  /** The repository was a shallow clone when these lines were asked for. */
+  shallow: boolean;
+}
+
+interface BlameState extends LoadedBlame {
+  /** The notice about `shallow` was closed for these annotations. */
+  noticeClosed?: boolean;
   markers: RangeSet<GutterMarker>;
   labels: Map<string, BlameLabels>;
   current?: string | null;
 }
 
-function build(lines: BlameLine[], doc: Text): BlameState {
+function build({ lines, shallow }: LoadedBlame, doc: Text): BlameState {
   const bgs = backgrounds(lines);
   const { names } = useAnnotateNames.getState();
   const labels = new Map<string, BlameLabels>();
@@ -403,7 +411,7 @@ function build(lines: BlameLine[], doc: Text): BlameState {
     }
     out.push(new BlameMarker(line, label, bgs.get(line.commit) ?? "").range(doc.line(i + 1).from));
   }
-  return { lines, markers: RangeSet.of(out), labels };
+  return { lines, shallow, markers: RangeSet.of(out), labels };
 }
 
 /** Marks the lines last changed by `current`; the doc may have changed since `st` was built. */
@@ -418,10 +426,12 @@ function markCurrent(st: BlameState, current: string | null | undefined): BlameS
 }
 
 const blameField = StateField.define<BlameState>({
-  create: () => ({ lines: [], markers: RangeSet.empty, labels: new Map() }),
+  create: () => ({ lines: [], shallow: false, markers: RangeSet.empty, labels: new Map() }),
   update(value, tr) {
     for (const e of tr.effects) {
-      if (e.is(setBlame)) return markCurrent(build(e.value, tr.state.doc), value.current);
+      if (e.is(setBlame))
+        return { ...markCurrent(build(e.value, tr.state.doc), value.current), noticeClosed: value.noticeClosed };
+      if (e.is(closeNotice)) return { ...value, noticeClosed: true };
       if (e.is(setCurrentRevision)) return markCurrent(value, e.value);
     }
     return tr.docChanged ? { ...value, markers: value.markers.map(tr.changes) } : value;
@@ -470,6 +480,28 @@ interface BlameSource {
   revision?: string;
 }
 
+/** The views with a notice that their annotations come from a shallow clone. */
+export const useShallowAnnotations = create<{ views: ReadonlySet<EditorView> }>(() => ({ views: new Set() }));
+
+function updateNotice(view: EditorView, annotated = true) {
+  const { shallow, noticeClosed } = view.state.field(blameField, false) ?? {};
+  const shown = annotated && !!shallow && !noticeClosed;
+  const views = new Set(useShallowAnnotations.getState().views);
+  if (shown ? views.has(view) : !views.delete(view)) return;
+  if (shown) views.add(view);
+  useShallowAnnotations.setState({ views });
+}
+
+/** Closes the notice until the annotations of `view` are shown anew. */
+export function closeShallowNotice(view: EditorView) {
+  view.dispatch({ effects: closeNotice.of(null) });
+  updateNotice(view);
+}
+
+function isShallow(path: string): boolean {
+  return !!useVcs.getState().heads[repoOf(path) ?? ""]?.shallow;
+}
+
 class BlameRefresher implements PluginValue {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private generation = 0;
@@ -482,7 +514,18 @@ class BlameRefresher implements PluginValue {
     private readonly source: BlameSource,
   ) {
     this.live = source.text === undefined && source.revision === undefined;
+    let { shallow } = view.state.field(blameField);
+    updateNotice(view);
+    // Fetching the full history moves no HEAD, but finds the commits behind the clone's boundary.
+    const followHistory = () => {
+      if (isShallow(source.path) === shallow) return;
+      shallow = !shallow;
+      this.schedule(0);
+      void this.loadCurrentRevision();
+    };
     this.off = [
+      () => updateNotice(view, false),
+      useVcs.subscribe(followHistory),
       onWorkflowSettingsChange(
         (s) => s.vcs.git.annotate,
         () => this.schedule(0),
@@ -508,7 +551,9 @@ class BlameRefresher implements PluginValue {
         }),
       );
     }
-    void this.loadCurrentRevision();
+    // The history may have been fetched before the lines came, or while a hidden tab had no view.
+    if (isShallow(source.path) !== shallow) followHistory();
+    else void this.loadCurrentRevision();
   }
 
   update(u: ViewUpdate) {
@@ -523,10 +568,12 @@ class BlameRefresher implements PluginValue {
 
   private async refresh(generation: number) {
     const { path, text, revision } = this.source;
+    const shallow = isShallow(path);
     const lines = await call(commands.vcsBlame(path, text ?? null, revision ?? null)).catch(() => null);
     if (!lines || generation !== this.generation || !annotationsShown(this.view)) return;
     closeBlamePopup(this.view);
-    this.view.dispatch({ effects: setBlame.of(lines) });
+    this.view.dispatch({ effects: setBlame.of({ lines, shallow }) });
+    updateNotice(this.view);
   }
 
   /** Loaded after the gutter paints: `git log -1 -- <path>` can take a while in a long history. */
@@ -581,9 +628,17 @@ const blameTheme = EditorView.baseTheme({
 
 export const blameCompartment = new Compartment();
 
+// A preview can be replaced while its initial blame is still in flight.
+const blameRequest = ViewPlugin.define(() => ({
+  generation: 0,
+  destroy() {
+    ++this.generation;
+  },
+}));
+
 /** Placeholder included in every editor so annotations can be toggled. */
 export function blameSlot(): Extension {
-  return blameCompartment.of([]);
+  return [blameCompartment.of([]), blameRequest];
 }
 
 function lineAt(view: EditorView, from: number): BlameLine | undefined {
@@ -632,11 +687,11 @@ class BlameInteraction implements PluginValue {
   }
 }
 
-function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
+function blameExtension(blame: LoadedBlame, source: BlameSource): Extension {
   const { path } = source;
   const refresher = ViewPlugin.define((view) => new BlameRefresher(view, source));
   return [
-    blameField.init((state) => build(lines, state.doc)),
+    blameField.init((state) => build(blame, state.doc)),
     Prec.high(
       gutter({
         class: "cm-vcs-blame",
@@ -742,9 +797,9 @@ export function annotationsShown(view: EditorView): boolean {
   return !!view.state.field(blameField, false);
 }
 
-function setAnnotations(view: EditorView, lines: BlameLine[] | null, source: BlameSource) {
-  if (!lines) closeBlamePopup(view);
-  view.dispatch({ effects: blameCompartment.reconfigure(lines ? blameExtension(lines, source) : []) });
+function setAnnotations(view: EditorView, blame: LoadedBlame | null, source: BlameSource) {
+  if (!blame) closeBlamePopup(view);
+  view.dispatch({ effects: blameCompartment.reconfigure(blame ? blameExtension(blame, source) : []) });
 }
 
 /**
@@ -768,12 +823,16 @@ async function ignoreCommit(path: string, commit: string, refresh: () => void) {
 /** Toggles annotations in `view`; `text` blames that content instead of the file on
  * disk, `revision` the history it is blamed on (default HEAD). */
 export async function toggleAnnotations(view: EditorView, path: string, text?: string, revision?: string) {
+  const request = view.plugin(blameRequest);
+  const generation = request ? ++request.generation : undefined;
   if (annotationsShown(view)) {
     setAnnotations(view, null, { path });
     return;
   }
   try {
+    const shallow = isShallow(path);
     const lines = await call(commands.vcsBlame(path, text ?? null, revision ?? null));
+    if (generation !== request?.generation) return;
     // A file Git has no commit of (unversioned, ignored, added) would get an empty column.
     if (revision === undefined && lines.every(isUncommitted)) {
       notifications().notify({
@@ -784,8 +843,9 @@ export async function toggleAnnotations(view: EditorView, path: string, text?: s
       });
       return;
     }
-    setAnnotations(view, lines, { path, text, revision });
+    setAnnotations(view, { lines, shallow }, { path, text, revision });
   } catch (e) {
+    if (generation !== request?.generation) return;
     notifications().notify({
       group: "vcs",
       level: "error",

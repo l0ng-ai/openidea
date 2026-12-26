@@ -737,6 +737,36 @@ describe("VCS status ownership", () => {
     expect(second.operations).toBe(first.operations);
   });
 
+  it("looks for a deleted worktree again when the window is focused", async () => {
+    const worktree = { ...roots[0]!, root: "/wt", branchRoot: "/wt" };
+    useProject.setState({ project: git });
+    vi.mocked(commands.vcsRoots).mockResolvedValue(ok([...roots, { ...worktree, unavailable: true, deleted: true }]));
+    await refreshNow();
+    expect(useVcs.getState()).toMatchObject({ unavailableRoots: ["/wt"], deletedRoots: ["/wt"] });
+
+    vi.mocked(commands.vcsRoots).mockResolvedValue(ok([...roots, worktree]));
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(useVcs.getState().roots).toEqual([git.root, "/wt"]));
+    expect(useVcs.getState()).toMatchObject({ unavailableRoots: [], deletedRoots: [] });
+  });
+
+  it("asks about the changed files only while a deleted worktree is remembered", async () => {
+    const worktree = { ...roots[0]!, root: "/wt", branchRoot: "/wt" };
+    useProject.setState({ project: git });
+    vi.mocked(commands.vcsRoots).mockResolvedValue(ok([...roots, { ...worktree, unavailable: true, deleted: true }]));
+    await refreshNow();
+    const paths = vi.spyOn(commands, "vcsStatusPaths").mockResolvedValue(ok([modified]));
+    vi.mocked(commands.vcsStatus).mockClear();
+
+    await refreshPathsNow([modified.path]);
+    expect(paths).toHaveBeenCalledOnce();
+    expect(commands.vcsStatus).not.toHaveBeenCalled();
+
+    // Unless one of them is in the worktree: it may be back.
+    await refreshPathsNow(["/wt/README.md"]);
+    expect(commands.vcsStatus).toHaveBeenCalledOnce();
+  });
+
   it("recovers an unavailable sibling repository when refreshPathsNow receives an fsChanged batch", async () => {
     const sibling = "/a/sibling";
     const siblingStatus: FileStatus = { ...modified, path: `${sibling}/src/edited.ts` };

@@ -1,8 +1,25 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index a16387f..c241c88 100644
+index a16387f..877ce1e 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -3134,6 +3134,20 @@ class DocView {
+@@ -3103,7 +3103,16 @@ class DocView {
+             // selection from the one it displays (issue #218). This tries
+             // to detect that situation.
+             let track = browser.chrome || browser.ios ? { node: observer.selectionRange.focusNode, written: false } : undefined;
++            // Moving the focus node itself, or a node around it, into another parent (a mark that now
++            // starts at the text before the caret) confuses Chrome the same way: the next typed
++            // character lands before the previous one. Not in a composition, which setting the selection ends.
++            let parents = [];
++            for (let node = !composition && track && track.node; node && node != this.tile.dom; node = node.parentNode)
++                parents.push(node, node.parentNode);
+             this.tile.sync(track);
++            for (let i = 0; i < parents.length; i += 2)
++                if (parents[i].parentNode != parents[i + 1])
++                    track.written = true;
+             if (track && (track.written || observer.selectionRange.focusNode != track.node || !this.tile.dom.contains(track.node)))
+                 this.forceSelection = true;
+             this.tile.dom.style.height = "";
+@@ -3134,6 +3143,20 @@ class DocView {
              hasSelection(dom, view.observer.selectionRange) && !(activeElt && dom.contains(activeElt));
          if (!(focused || fromPointer || selectionNotFocus))
              return;
@@ -23,7 +40,7 @@ index a16387f..c241c88 100644
          if (view.inputState.androidSelection > -1) {
              view.inputState.androidSelectionNeedsFlush = true;
              return;
-@@ -4131,7 +4145,7 @@ class DOMReader {
+@@ -4131,7 +4154,7 @@ class DOMReader {
                      if (tile && !tile.parent)
                          break;
                      this.findPointAtEnd(cur);
@@ -32,7 +49,7 @@ index a16387f..c241c88 100644
                          this.lineBreak();
                      }
                  }
-@@ -4878,6 +4892,8 @@ function dragScrollSpeed(dist) {
+@@ -4878,6 +4901,8 @@ function dragScrollSpeed(dist) {
  function dist(a, b) {
      return Math.max(Math.abs(a.clientX - b.clientX), Math.abs(a.clientY - b.clientY));
  }
@@ -41,7 +58,7 @@ index a16387f..c241c88 100644
  class MouseSelection {
      constructor(view, startEvent, style, mustSelect) {
          this.view = view;
-@@ -4886,12 +4902,26 @@ class MouseSelection {
+@@ -4886,12 +4911,26 @@ class MouseSelection {
          this.mustSelect = mustSelect;
          this.scrollSpeed = { x: 0, y: 0 };
          this.scrolling = -1;
@@ -68,7 +85,7 @@ index a16387f..c241c88 100644
          this.extend = startEvent.shiftKey;
          this.multiple = view.state.facet(state.EditorState.allowMultipleSelections) && addsSelectionRange(view, startEvent);
          this.dragging = isInPrimarySelection(view, startEvent) && getClickType(startEvent) == 1 ? null : false;
-@@ -4907,7 +4937,15 @@ class MouseSelection {
+@@ -4907,7 +4946,15 @@ class MouseSelection {
              return this.destroy();
          if (this.dragging || this.dragging == null && dist(this.startEvent, event) < 10)
              return;
@@ -85,7 +102,7 @@ index a16387f..c241c88 100644
          let sx = 0, sy = 0;
          let left = 0, top = 0, right = this.view.win.innerWidth, bottom = this.view.win.innerHeight;
          if (this.scrollParents.x)
-@@ -4926,18 +4964,61 @@ class MouseSelection {
+@@ -4926,18 +4973,61 @@ class MouseSelection {
          this.setScrollSpeed(sx, sy);
      }
      up(event) {
@@ -148,7 +165,7 @@ index a16387f..c241c88 100644
      }
      setScrollSpeed(sx, sy) {
          this.scrollSpeed = { x: sx, y: sy };
-@@ -6641,9 +6722,9 @@ class ViewState {
+@@ -6641,9 +6731,9 @@ class ViewState {
          let { top } = this.heightMap.lineAt(from, QueryType.ByPos, this.heightOracle, 0, 0);
          let { bottom } = this.heightMap.lineAt(to, QueryType.ByPos, this.heightOracle, 0, 0);
          let { visibleTop, visibleBottom } = this;
@@ -160,7 +177,7 @@ index a16387f..c241c88 100644
              (top > visibleTop - 2 * 1000 /* VP.Margin */ && bottom < visibleBottom + 2 * 1000 /* VP.Margin */);
      }
      mapLineGaps(gaps, changes) {
-@@ -6664,6 +6745,12 @@ class ViewState {
+@@ -6664,6 +6754,12 @@ class ViewState {
      // the artifacts this might produce from the user.
      ensureLineGaps(current, mayMeasure) {
          let wrapping = this.heightOracle.lineWrapping;
@@ -173,7 +190,7 @@ index a16387f..c241c88 100644
          let margin = wrapping ? 10000 /* LG.MarginWrap */ : 2000 /* LG.Margin */, halfMargin = margin >> 1, doubleMargin = margin << 1;
          // The non-wrapping logic won't work at all in predominantly right-to-left text.
          if (this.defaultTextDirection != exports.Direction.LTR && !wrapping)
-@@ -6699,6 +6786,14 @@ class ViewState {
+@@ -6699,6 +6795,14 @@ class ViewState {
              }
              gaps.push(gap);
          };
@@ -188,7 +205,7 @@ index a16387f..c241c88 100644
          let checkLine = (line) => {
              if (line.length < doubleMargin || line.type != exports.BlockType.Text)
                  return;
-@@ -6735,11 +6830,10 @@ class ViewState {
+@@ -6735,11 +6839,10 @@ class ViewState {
                      }
                  let pxLeft = this.pixelViewport.left + horizOffset, pxRight = this.pixelViewport.right + horizOffset;
                  let left, right;
@@ -204,7 +221,7 @@ index a16387f..c241c88 100644
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -8826,7 +8920,12 @@ class EditorView {
+@@ -8826,7 +8929,12 @@ class EditorView {
      */
      focus() {
          this.observer.ignore(() => {
@@ -217,7 +234,7 @@ index a16387f..c241c88 100644
              this.docView.updateSelection();
          });
      }
-@@ -9840,7 +9939,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
+@@ -9840,7 +9948,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
@@ -228,7 +245,7 @@ index a16387f..c241c88 100644
                      backgroundColor: "Highlight !important"
                  }
              } : {}
-@@ -11670,7 +11771,8 @@ const gutterView = ViewPlugin.fromClass(class {
+@@ -11670,7 +11780,8 @@ const gutterView = ViewPlugin.fromClass(class {
              // faster.
              let vpA = this.prevViewport, vpB = update.view.viewport;
              let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);
@@ -239,10 +256,27 @@ index a16387f..c241c88 100644
          if (update.geometryChanged) {
              let min = (this.view.contentHeight / this.view.scaleY) + "px";
 diff --git a/dist/index.js b/dist/index.js
-index 66dd7d5..5c73788 100644
+index 66dd7d5..158a9b3 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -3130,6 +3130,20 @@ class DocView {
+@@ -3099,7 +3099,16 @@ class DocView {
+             // selection from the one it displays (issue #218). This tries
+             // to detect that situation.
+             let track = browser.chrome || browser.ios ? { node: observer.selectionRange.focusNode, written: false } : undefined;
++            // Moving the focus node itself, or a node around it, into another parent (a mark that now
++            // starts at the text before the caret) confuses Chrome the same way: the next typed
++            // character lands before the previous one. Not in a composition, which setting the selection ends.
++            let parents = [];
++            for (let node = !composition && track && track.node; node && node != this.tile.dom; node = node.parentNode)
++                parents.push(node, node.parentNode);
+             this.tile.sync(track);
++            for (let i = 0; i < parents.length; i += 2)
++                if (parents[i].parentNode != parents[i + 1])
++                    track.written = true;
+             if (track && (track.written || observer.selectionRange.focusNode != track.node || !this.tile.dom.contains(track.node)))
+                 this.forceSelection = true;
+             this.tile.dom.style.height = "";
+@@ -3130,6 +3139,20 @@ class DocView {
              hasSelection(dom, view.observer.selectionRange) && !(activeElt && dom.contains(activeElt));
          if (!(focused || fromPointer || selectionNotFocus))
              return;
@@ -263,7 +297,7 @@ index 66dd7d5..5c73788 100644
          if (view.inputState.androidSelection > -1) {
              view.inputState.androidSelectionNeedsFlush = true;
              return;
-@@ -4127,7 +4141,7 @@ class DOMReader {
+@@ -4127,7 +4150,7 @@ class DOMReader {
                      if (tile && !tile.parent)
                          break;
                      this.findPointAtEnd(cur);
@@ -272,7 +306,7 @@ index 66dd7d5..5c73788 100644
                          this.lineBreak();
                      }
                  }
-@@ -4874,6 +4888,8 @@ function dragScrollSpeed(dist) {
+@@ -4874,6 +4897,8 @@ function dragScrollSpeed(dist) {
  function dist(a, b) {
      return Math.max(Math.abs(a.clientX - b.clientX), Math.abs(a.clientY - b.clientY));
  }
@@ -281,7 +315,7 @@ index 66dd7d5..5c73788 100644
  class MouseSelection {
      constructor(view, startEvent, style, mustSelect) {
          this.view = view;
-@@ -4882,12 +4898,26 @@ class MouseSelection {
+@@ -4882,12 +4907,26 @@ class MouseSelection {
          this.mustSelect = mustSelect;
          this.scrollSpeed = { x: 0, y: 0 };
          this.scrolling = -1;
@@ -308,7 +342,7 @@ index 66dd7d5..5c73788 100644
          this.extend = startEvent.shiftKey;
          this.multiple = view.state.facet(EditorState.allowMultipleSelections) && addsSelectionRange(view, startEvent);
          this.dragging = isInPrimarySelection(view, startEvent) && getClickType(startEvent) == 1 ? null : false;
-@@ -4903,7 +4933,15 @@ class MouseSelection {
+@@ -4903,7 +4942,15 @@ class MouseSelection {
              return this.destroy();
          if (this.dragging || this.dragging == null && dist(this.startEvent, event) < 10)
              return;
@@ -325,7 +359,7 @@ index 66dd7d5..5c73788 100644
          let sx = 0, sy = 0;
          let left = 0, top = 0, right = this.view.win.innerWidth, bottom = this.view.win.innerHeight;
          if (this.scrollParents.x)
-@@ -4922,18 +4960,61 @@ class MouseSelection {
+@@ -4922,18 +4969,61 @@ class MouseSelection {
          this.setScrollSpeed(sx, sy);
      }
      up(event) {
@@ -388,7 +422,7 @@ index 66dd7d5..5c73788 100644
      }
      setScrollSpeed(sx, sy) {
          this.scrollSpeed = { x: sx, y: sy };
-@@ -6636,9 +6717,9 @@ class ViewState {
+@@ -6636,9 +6726,9 @@ class ViewState {
          let { top } = this.heightMap.lineAt(from, QueryType.ByPos, this.heightOracle, 0, 0);
          let { bottom } = this.heightMap.lineAt(to, QueryType.ByPos, this.heightOracle, 0, 0);
          let { visibleTop, visibleBottom } = this;
@@ -400,7 +434,7 @@ index 66dd7d5..5c73788 100644
              (top > visibleTop - 2 * 1000 /* VP.Margin */ && bottom < visibleBottom + 2 * 1000 /* VP.Margin */);
      }
      mapLineGaps(gaps, changes) {
-@@ -6659,6 +6740,12 @@ class ViewState {
+@@ -6659,6 +6749,12 @@ class ViewState {
      // the artifacts this might produce from the user.
      ensureLineGaps(current, mayMeasure) {
          let wrapping = this.heightOracle.lineWrapping;
@@ -413,7 +447,7 @@ index 66dd7d5..5c73788 100644
          let margin = wrapping ? 10000 /* LG.MarginWrap */ : 2000 /* LG.Margin */, halfMargin = margin >> 1, doubleMargin = margin << 1;
          // The non-wrapping logic won't work at all in predominantly right-to-left text.
          if (this.defaultTextDirection != Direction.LTR && !wrapping)
-@@ -6694,6 +6781,14 @@ class ViewState {
+@@ -6694,6 +6790,14 @@ class ViewState {
              }
              gaps.push(gap);
          };
@@ -428,7 +462,7 @@ index 66dd7d5..5c73788 100644
          let checkLine = (line) => {
              if (line.length < doubleMargin || line.type != BlockType.Text)
                  return;
-@@ -6730,11 +6825,10 @@ class ViewState {
+@@ -6730,11 +6834,10 @@ class ViewState {
                      }
                  let pxLeft = this.pixelViewport.left + horizOffset, pxRight = this.pixelViewport.right + horizOffset;
                  let left, right;
@@ -444,7 +478,7 @@ index 66dd7d5..5c73788 100644
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -8821,7 +8915,12 @@ class EditorView {
+@@ -8821,7 +8924,12 @@ class EditorView {
      */
      focus() {
          this.observer.ignore(() => {
@@ -457,7 +491,7 @@ index 66dd7d5..5c73788 100644
              this.docView.updateSelection();
          });
      }
-@@ -9835,7 +9934,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
+@@ -9835,7 +9943,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
@@ -468,7 +502,7 @@ index 66dd7d5..5c73788 100644
                      backgroundColor: "Highlight !important"
                  }
              } : {}
-@@ -11665,7 +11766,8 @@ const gutterView = /*@__PURE__*/ViewPlugin.fromClass(class {
+@@ -11665,7 +11775,8 @@ const gutterView = /*@__PURE__*/ViewPlugin.fromClass(class {
              // faster.
              let vpA = this.prevViewport, vpB = update.view.viewport;
              let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);

@@ -64,10 +64,12 @@ import {
   findStyles,
   markWidgetStyles,
   overviewStyles,
+  textCursorFor,
 } from "@/editor/core/cm/theme";
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
+import { usePlatform } from "@/platform/platformInfo";
 import { getDiffInsights, hasInnerFragments } from "./diffOptions";
 
 /** IDEA's change types (TextDiffType): both sides have text, only the new side, only the old side. */
@@ -702,6 +704,8 @@ export function viewerBase(opts: {
       : [search({ top: true }), keymap.of([...searchKeymap, ...editorBaseKeymap])],
     embeddedEditorKeys,
     syntaxHighlighting(openideaHighlightStyle),
+    // Before the theme, whose `cursor` it replaces.
+    textCursorFor(usePlatform.getState().os),
     viewerTheme,
     changedLines,
     EditorState.readOnly.of(opts.readOnly),

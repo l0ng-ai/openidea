@@ -1,0 +1,51 @@
+.preview {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-editor, var(--bg-app));
+  font-family: var(--openidea-editor-font, var(--font-mono));
+  font-weight: var(--fw-code);
+  font-size: var(--openidea-editor-font-size, var(--fs-code));
+  line-height: var(--openidea-editor-line-height, var(--lh-code));
+  color: var(--fg-editor, var(--fg));
+}
+.previewEditor {
+  position: absolute;
+  inset: 0;
+}
+/* ⌘F in the preview: the editor's find bar above the file, in the UI's font. */
+.previewFinding {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.previewFinding > .previewEditor {
+  position: relative;
+  inset: auto;
+  flex: 1;
+  min-height: 0;
+}
+.previewFind {
+  flex: none;
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+  font-weight: normal;
+  line-height: normal;
+  color: var(--fg);
+}
+.previewHidden {
+  visibility: hidden;
+}
+.previewEmpty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* A message, not code: the UI's colours, as before. */
+  background: var(--bg-app);
+  color: var(--fg-faint);
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+}

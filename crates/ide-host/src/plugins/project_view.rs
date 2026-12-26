@@ -61,7 +61,14 @@ fn valid_request(parent: &ProjectViewNativeNode, children: &[ProjectViewNativeNo
         && native_bytes(parent) + children.iter().map(native_bytes).sum::<usize>() <= MAX_BYTES
 }
 
-fn valid_result(nodes: &[ProjectViewProjectionNode]) -> bool {
+fn valid_result(parent: &ProjectViewNativeNode, nodes: &[ProjectViewProjectionNode]) -> bool {
+    let below_parent = |path: &str| {
+        let p = Path::new(path);
+        path.len() <= MAX_PATH
+            && !path.contains('\0')
+            && p.starts_with(&parent.path)
+            && p.components().all(|c| !matches!(c, Component::ParentDir))
+    };
     let mut bytes = 0;
     for node in nodes {
         let (id, parent) = match node {
@@ -77,6 +84,13 @@ fn valid_result(nodes: &[ProjectViewProjectionNode]) -> bool {
                 }
                 bytes += label.len() + icon.as_ref().map_or(0, String::len);
                 (id, parent)
+            }
+            ProjectViewProjectionNode::InlineFolder { path } => {
+                bytes += path.len();
+                if !below_parent(path) || bytes > MAX_BYTES {
+                    return false;
+                }
+                continue;
             }
         };
         let parent_bytes = parent.as_ref().map_or(0, String::len);
@@ -154,7 +168,7 @@ impl PluginHost {
         if !eligible() || cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        Ok(result.filter(|nodes| valid_result(nodes)))
+        Ok(result.filter(|nodes| valid_result(&input.parent, nodes)))
     }
 }
 
@@ -180,6 +194,12 @@ mod tests {
         let traversal = native(parent.join("../main.go"), ProjectViewNodeKind::File);
         assert!(!valid_request(&directory, &[traversal], "{}"));
         assert!(!valid_request(&directory, &[], "[]"));
+
+        let inline =
+            |path: PathBuf| ProjectViewProjectionNode::InlineFolder { path: ide_core::ipc_path::to_ipc(&path) };
+        assert!(valid_result(&directory, &[inline(parent.clone()), inline(parent.join("main"))]));
+        assert!(!valid_result(&directory, &[inline(tmp.path().to_owned())]));
+        assert!(!valid_result(&directory, &[inline(parent.join("../other"))]));
     }
 
     #[test]

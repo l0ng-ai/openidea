@@ -7,15 +7,18 @@
 //! `publishDiagnostics` for the file after it was opened, then a short quiet
 //! period so follow-up publishes (syntax first, semantics later) are caught.
 
+use crate::caps::SyncKind;
 use crate::convert;
 use crate::server::Server;
 use crate::text::DocText;
 use crate::{LspManager, Outcome, Target, scope};
 use futures::StreamExt;
 use ide_core::error::ErrorKind;
+use ide_core::real_path::resolve_real;
 use ide_core::{CancellationToken, Diagnostic, DocId, IdeError, IdeResult, LanguageId};
 use lsp_types as lsp;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -46,6 +49,12 @@ fn snapshot_file_name_artifact(path: &Path, language: &LanguageId, doc: &DocText
         d.message.strip_prefix("The public type ").and_then(|m| m.strip_suffix(" must be defined in its own file"))
     });
     named == Some(stem)
+}
+
+/// The class java-analyzer reports as declared more than once, in the languages it speaks.
+fn duplicate_class(d: &lsp::Diagnostic) -> Option<&str> {
+    let code = matches!(&d.code, Some(lsp::NumberOrString::String(code)) if code == "duplicate-class");
+    ["duplicate class: ", "重复的类："].iter().find_map(|p| d.message.strip_prefix(p)).filter(|_| code)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -245,12 +254,14 @@ impl LspManager {
         }
     }
 
-    /// Checks a snapshot without publishing to Problems or changing the live document.
+    /// Checks a snapshot without publishing to Problems or changing the live document. `on_disk`:
+    /// it is what `path` has on disk.
     pub async fn snapshot_diagnostics(
         &self,
         path: &Path,
         language: &LanguageId,
         text: &str,
+        on_disk: bool,
         cancel: &CancellationToken,
     ) -> IdeResult<Vec<Diagnostic>> {
         let snapshot = scope::snapshot_path(path, "diagnostics")?;
@@ -259,17 +270,37 @@ impl LspManager {
             r = self.snapshot_targets(path, &snapshot, language, "snapshot diagnostics", diagnoses) => r?,
             () = cancel.cancelled() => return Err(IdeError::cancelled()),
         };
+        // As documents have them.
+        let plain = ide_text::normalize_line_endings(text);
         let doc = Arc::new(DocText::new(text));
         let mut result = Outcome::<Vec<_>>::new();
         let opts = InspectOptions { timeout: Duration::from_secs(2), ..Default::default() };
         let reports = targets.iter().map(|t| async {
-            let mut opened = scope::TransientFiles::empty(self, t);
-            let raw = if t.caps().has("diagnosticProvider") {
-                opened.hold(&snapshot, language, text);
-                self.pull_diagnostics(t, &opened.files[0].1, cancel, opts.timeout).await
+            let pulls = t.caps().has("diagnosticProvider");
+            let java_analyzer = pulls && crate::java_project::is_java_analyzer_server(&t.server);
+            let own = if pulls {
+                self.own_diagnostics(t, path, language, &plain, on_disk, opts.timeout, cancel).await
             } else {
-                let receiver = opened.hold_for_diagnostics(&snapshot, language, text);
-                wait_for_snapshot_publish(receiver, opts, cancel).await
+                None
+            };
+            let raw = match own {
+                Some(own) if !java_analyzer => own,
+                own => {
+                    let versions = self.versions_of(path);
+                    let mut opened = scope::TransientFiles::empty(self, t);
+                    let copy = if pulls {
+                        opened.hold(&snapshot, language, text);
+                        self.pull_diagnostics(t, &opened.files[0].1, cancel, opts.timeout).await
+                    } else {
+                        let receiver = opened.hold_for_diagnostics(&snapshot, language, text);
+                        wait_for_snapshot_publish(receiver, opts, cancel).await
+                    };
+                    if java_analyzer {
+                        self.java_diagnostics(t, path, own, copy, versions, opts.timeout, cancel).await
+                    } else {
+                        copy
+                    }
+                }
             };
             raw.map(|items| {
                 let conv = convert::Conv::new(t.enc(), |_| Some(doc.clone()));
@@ -289,6 +320,146 @@ impl LspManager {
             return Err(IdeError::cancelled());
         }
         result.finish(Vec::new())
+    }
+
+    /// What a server that answers for the text it has now finds in a snapshot under the file's own
+    /// name. `None` unless that text is the snapshot's: an editor shows it, or the closed file has
+    /// it on disk. A copy under another name is a second file to the server, which reports what
+    /// the copy declares as declared twice and its types as different from the file's.
+    #[allow(clippy::too_many_arguments)]
+    async fn own_diagnostics(
+        &self,
+        t: &Target,
+        path: &Path,
+        language: &LanguageId,
+        text: &str,
+        on_disk: bool,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Option<IdeResult<Vec<lsp::Diagnostic>>> {
+        // While a diff has the file swapped, the server has a revision's text.
+        if self.is_swapped(path) {
+            return None;
+        }
+        let version = self.served_version(t, path, text)?;
+        // A server that takes no changes still has the text the document was opened with.
+        if version.is_some() && t.caps().sync == SyncKind::None {
+            return None;
+        }
+        let mut opened = scope::TransientFiles::empty(self, t);
+        if version.is_none() && !(on_disk && opened.hold_alone(path, language, text)) {
+            return None;
+        }
+        let raw = self.pull_diagnostics(t, &crate::uri::path_to_uri(path), cancel, timeout).await;
+        // An editor may have opened, changed or closed the file meanwhile.
+        let taken = version.is_none() && !t.server.suppresses_diagnostics(path);
+        let same = !taken && !self.is_swapped(path) && self.served_version(t, path, text) == Some(version);
+        same.then_some(raw)
+    }
+
+    /// java-analyzer's findings for a snapshot of `path`, from the file itself (`own`) when it has
+    /// the snapshot's text and from the snapshot's `copy`. Of two files declaring a class it
+    /// reports only one, without naming the other. The copy is always the one reported: that
+    /// shows a duplicate it reports in the other file, but also the file the copy stands in for.
+    #[allow(clippy::too_many_arguments)]
+    async fn java_diagnostics(
+        &self,
+        t: &Target,
+        path: &Path,
+        own: Option<IdeResult<Vec<lsp::Diagnostic>>>,
+        copy: IdeResult<Vec<lsp::Diagnostic>>,
+        versions: HashMap<DocId, i32>,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<lsp::Diagnostic>> {
+        let deadline = Instant::now() + timeout;
+        let own = own.and_then(Result::ok);
+        let from_copy = own.is_none();
+        let mut items = own.unwrap_or_default();
+        // A hint alone would pass for a file without problems.
+        let minor = [lsp::DiagnosticSeverity::HINT, lsp::DiagnosticSeverity::INFORMATION];
+        if copy.is_err() && items.iter().any(|d| d.severity.is_none_or(|s| !minor.contains(&s))) {
+            return Ok(items);
+        }
+        let mut dropped = Vec::new();
+        let mut classes: HashSet<String> = items.iter().filter_map(duplicate_class).map(str::to_owned).collect();
+        for d in copy? {
+            let keep = match duplicate_class(&d) {
+                Some(class) if classes.insert(class.to_owned()) => {
+                    self.another_file_declares(t, path, class, deadline, cancel).await
+                }
+                // Also a class reported again: this text declares it twice, whatever other files do.
+                _ => from_copy,
+            };
+            if keep {
+                items.push(d);
+            } else if from_copy {
+                dropped.push(d);
+            }
+        }
+        // Dropped for what the file declares now, not when the copy was checked.
+        if self.versions_of(path) != versions {
+            items.extend(dropped);
+        }
+        Ok(items)
+    }
+
+    fn versions_of(&self, path: &Path) -> HashMap<DocId, i32> {
+        let docs = self.docs.lock();
+        docs.iter().filter(|(_, d)| d.path == path || d.canonical == path).map(|(id, d)| (*id, d.version)).collect()
+    }
+
+    /// Whether the Java class `class`, reported as a duplicate in a copy of `path`, is one without
+    /// `path`: another file of the same compilation declares it, or `path` doesn't. Only
+    /// java-analyzer knows what is compiled together: one of the files must be reported for it.
+    /// True when the server can't tell.
+    async fn another_file_declares(
+        &self,
+        t: &Target,
+        path: &Path,
+        class: &str,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> bool {
+        // java-analyzer answers with the best 128 matches.
+        const TOO_MANY: usize = 100;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let name = class.rsplit('.').next().unwrap_or(class);
+        if !t.caps().has("workspaceSymbolProvider") {
+            return true;
+        }
+        let Ok(mut symbols) = self.target_symbols(t, name, cancel, left()).await else { return true };
+        symbols.retain(|s| s.name == name && s.kind.is_type_like());
+        if symbols.len() >= TOO_MANY {
+            return true;
+        }
+        let mut files: Vec<PathBuf> = symbols
+            .into_iter()
+            .filter(|s| match s.container.as_deref() {
+                Some(package) if !package.is_empty() => class == format!("{package}.{name}"),
+                _ => class == name,
+            })
+            .map(|s| PathBuf::from(s.location.path))
+            // A copy is neither on disk nor open in an editor.
+            .filter(|f| f.exists() || self.text_for_path(f).is_some())
+            .collect();
+        let (all, real) = (files.len(), resolve_real(path));
+        files.retain(|f| resolve_real(f) != real);
+        if files.len() == all {
+            return true;
+        }
+        if files.is_empty() {
+            return false;
+        }
+        files.push(path.to_owned());
+        for file in files {
+            let uri = crate::uri::path_to_uri(&file);
+            match self.pull_diagnostics(t, &uri, cancel, left()).await {
+                Ok(items) if !items.iter().any(|d| duplicate_class(d) == Some(class)) => {}
+                _ => return true,
+            }
+        }
+        false
     }
 
     /// Fresh diagnostics of the open document `doc`, whose text the caller just synced

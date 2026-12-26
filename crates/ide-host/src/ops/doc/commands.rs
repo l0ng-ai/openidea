@@ -7,8 +7,9 @@ use ide_language::{FoldRange, SyntaxHighlights};
 use ide_text::LineEnding;
 use ide_workspace::settings::SettingsScope;
 use ide_workspace::{DocumentEncoding, DocumentInfo, DocumentLanguage, FileDefaults, HistoryEntry};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// Opens a read-only virtual document (see `lsp_virtual_document`) as an
 /// editor buffer, so syntax features and language-server requests work in it.
@@ -274,14 +275,55 @@ pub async fn text_highlights(host: &Host, window: &str, path: PathBuf, text: Str
     .await
 }
 
+/// PythonFacts parsed for a document version; the Python inspections all ask for the same
+/// document's facts after each edit, so one parse serves every request for that version.
+const MAX_CACHED_PYTHON_FACTS: usize = 32;
+type PythonFactsKey = (DocId, u32);
+static PYTHON_FACTS: LazyLock<Mutex<HashMap<PythonFactsKey, ide_language::PythonFacts>>> =
+    LazyLock::new(Default::default);
+
+/// Facts for `doc` at its current version, parsed only on a cache miss. The lock is held across
+/// the version read and the parse so the burst of requests after one edit is single-flight: one
+/// parses and the rest hit the cache. No caller holds the documents lock while taking this one.
+fn cached_python_facts(
+    doc: DocId,
+    cache: &Mutex<HashMap<PythonFactsKey, ide_language::PythonFacts>>,
+    version: impl FnOnce() -> IdeResult<u32>,
+    parse: impl FnOnce() -> IdeResult<(u32, ide_language::PythonFacts)>,
+) -> IdeResult<ide_language::PythonFacts> {
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let current = version()?;
+    if let Some(facts) = cache.get(&(doc, current)) {
+        return Ok(facts.clone());
+    }
+    let (actual, facts) = parse()?;
+    let key = (doc, actual);
+    if cache.len() >= MAX_CACHED_PYTHON_FACTS && !cache.contains_key(&key) {
+        cache.clear();
+    }
+    cache.insert(key, facts.clone());
+    Ok(facts)
+}
+
 /// Python class facts for the inheritance inspections: tree-sitter, no language server.
 #[command(trust = always)]
 pub async fn doc_python_facts(host: &Host, window: &str, doc: DocId) -> IdeResult<ide_language::PythonFacts> {
     // Base names as written, a method's parameters, decorator semantics and its body shape.
     let project = host.project(window)?;
     let syntax = host.syntax();
-    let snap = project.documents.text_snapshot(doc)?;
-    blocking(move || Ok(syntax.python_facts(&snap.language, &snap.text))).await
+    blocking(move || {
+        cached_python_facts(
+            doc,
+            &PYTHON_FACTS,
+            || project.documents.version(doc),
+            || {
+                let snap = project.documents.text_snapshot(doc)?;
+                let facts = syntax.python_facts(&snap.language, &snap.text);
+                Ok((snap.version, facts))
+            },
+        )
+    })
+    .await
 }
 
 /// Rearrange Code: the edits that put the document's class members in arrangement order (Python,
@@ -367,3 +409,136 @@ ide_command::domain!(
     history_list,
     text_highlights,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ide_core::IdeError;
+    use std::cell::Cell;
+
+    fn facts_with(n: u32) -> ide_language::PythonFacts {
+        ide_language::PythonFacts {
+            suppressions: vec![ide_language::PythonSuppression {
+                ids: vec![format!("id{n}")],
+                range: Range::default(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn same_document_and_version_is_parsed_once() {
+        let cache = Mutex::new(HashMap::new());
+        let doc = DocId(7);
+        let versions = Cell::new(0);
+        let parses = Cell::new(0);
+        let first = cached_python_facts(
+            doc,
+            &cache,
+            || {
+                versions.set(versions.get() + 1);
+                Ok(1)
+            },
+            || {
+                parses.set(parses.get() + 1);
+                Ok((1, facts_with(1)))
+            },
+        )
+        .unwrap();
+        let second = cached_python_facts(
+            doc,
+            &cache,
+            || {
+                versions.set(versions.get() + 1);
+                Ok(1)
+            },
+            || {
+                parses.set(parses.get() + 1);
+                Ok((1, facts_with(1)))
+            },
+        )
+        .unwrap();
+        assert_eq!(first, facts_with(1));
+        assert_eq!(second, first);
+        assert_eq!(parses.get(), 1);
+        assert_eq!(versions.get(), 2);
+    }
+
+    #[test]
+    fn edited_version_is_parsed_again() {
+        let cache = Mutex::new(HashMap::new());
+        let doc = DocId(7);
+        let first = cached_python_facts(doc, &cache, || Ok(1), || Ok((1, facts_with(1)))).unwrap();
+        let edited = cached_python_facts(doc, &cache, || Ok(2), || Ok((2, facts_with(2)))).unwrap();
+        assert_eq!(first, facts_with(1));
+        assert_eq!(edited, facts_with(2));
+        // The older version is still a cache hit of its own.
+        let cached = cached_python_facts(doc, &cache, || Ok(1), || panic!("must not parse")).unwrap();
+        assert_eq!(cached, facts_with(1));
+    }
+
+    #[test]
+    fn different_documents_do_not_share_entries() {
+        let cache = Mutex::new(HashMap::new());
+        let first = cached_python_facts(DocId(7), &cache, || Ok(1), || Ok((1, facts_with(1)))).unwrap();
+        let second = cached_python_facts(DocId(8), &cache, || Ok(1), || Ok((1, facts_with(2)))).unwrap();
+        assert_eq!(first, facts_with(1));
+        assert_eq!(second, facts_with(2));
+        assert_eq!(cache.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn errors_are_propagated_and_not_cached() {
+        let cache = Mutex::new(HashMap::new());
+        let doc = DocId(7);
+        let error = cached_python_facts(doc, &cache, || Err(IdeError::invalid("missing")), || panic!("must not parse"))
+            .unwrap_err();
+        assert_eq!(error.message, "missing");
+        let parses = Cell::new(0);
+        let error = cached_python_facts(
+            doc,
+            &cache,
+            || Ok(1),
+            || {
+                parses.set(parses.get() + 1);
+                Err(IdeError::internal("parse failed"))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.message, "parse failed");
+        assert!(cache.lock().unwrap().is_empty());
+        let facts = cached_python_facts(
+            doc,
+            &cache,
+            || Ok(1),
+            || {
+                parses.set(parses.get() + 1);
+                Ok((1, facts_with(1)))
+            },
+        )
+        .unwrap();
+        assert_eq!(facts, facts_with(1));
+        assert_eq!(parses.get(), 2);
+    }
+
+    #[test]
+    fn cache_size_is_bounded() {
+        let cache = Mutex::new(HashMap::new());
+        let doc = DocId(7);
+        for version in 1..=(MAX_CACHED_PYTHON_FACTS as u32 + 5) {
+            let facts = cached_python_facts(
+                doc,
+                &cache,
+                || Ok(version),
+                || Ok((version, ide_language::PythonFacts::default())),
+            )
+            .unwrap();
+            assert_eq!(facts, ide_language::PythonFacts::default());
+        }
+        let cache = cache.lock().unwrap();
+        assert!(cache.len() <= MAX_CACHED_PYTHON_FACTS);
+        assert_eq!(cache.len(), 5);
+        assert!(!cache.contains_key(&(doc, 1)));
+        assert!(cache.contains_key(&(doc, MAX_CACHED_PYTHON_FACTS as u32 + 5)));
+    }
+}

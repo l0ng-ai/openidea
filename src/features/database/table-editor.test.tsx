@@ -6,7 +6,7 @@ import { executeAction, getAction, isActionEnabled, registerAction } from "@/pla
 import { activate } from "./index";
 import { installKeyboardDispatcher, shortcutLabel, useKeymap } from "@/platform/keymap";
 import { activeCellGrid, installCellActions } from "./cellActions";
-import { clearContext, getContext, setContext } from "@/platform/context";
+import { clearContext, getContext, setContext, type ContextKeys } from "@/platform/context";
 import { ContextMenuHost, useContextMenuStore } from "@/ui";
 import { TableEditor, _resetTableViewStates } from "./TableEditor";
 import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
@@ -266,6 +266,41 @@ describe("table editor capabilities", () => {
       unregister();
       deactivate();
       useKeymap.setState({ overrides: previous });
+    }
+  });
+
+  it("enables its actions for the context it had focus in, while Find Action's field has the focus", async () => {
+    const uninstallFocus = installTableEditorFocus();
+    const deactivate = activate();
+    try {
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(
+          <>
+            <TableEditor input={tableInput("source", "app", "users")} />
+            <div role="dialog">
+              <input aria-label="Search actions" />
+            </div>
+          </>,
+        );
+      });
+      const enabled = (ctx: ContextKeys) =>
+        ["db.reloadPage", "db.exportData", "db.editFilterCriteria"].map((id) => isActionEnabled(getAction(id)!, ctx));
+      const grid = await screen.findByRole("grid");
+      act(() => grid.focus());
+      fireEvent.keyDown(grid, { key: "a", metaKey: true });
+      const opened = { ...getContext(), projectOpen: true };
+      act(() => screen.getByRole("textbox", { name: "Search actions" }).focus());
+
+      expect(enabled(opened)).toEqual([true, true, true]);
+      expect(enabled({ ...getContext() })).toEqual([false, false, false]);
+      // Whole rows have no column reference to copy.
+      expect(isActionEnabled(getAction("db.copyReference")!, opened)).toBe(false);
+      view.unmount();
+      expect(enabled(opened)).toEqual([false, false, false]);
+    } finally {
+      deactivate();
+      uninstallFocus();
     }
   });
 

@@ -32,11 +32,15 @@ impl PluginHost {
 
     /// Downloads the marketplace's newer version of the installed plugin `id` and keeps it,
     /// checked against the index, for the next start. `None` when the marketplace offers no
-    /// update of `id`. An update already downloaded is not downloaded again.
+    /// update of `id`, or one that needs other plugins installed or updated with it: that takes
+    /// the install page. An update already downloaded is not downloaded again.
     pub fn download_plugin_update(&self, id: &str) -> IdeResult<Option<DownloadedPluginUpdate>> {
         let Some(offer) = self.market_plugins().into_iter().find(|p| p.entry.id == id && p.is_update()) else {
             return Ok(None);
         };
+        if self.market_install_set(id, &[])?.plugins.len() != 1 {
+            return Ok(None);
+        }
         let _lock = UPDATES_LOCK.lock();
         if let Some(kept) = self.downloaded_update(id)
             && kept.version == offer.entry.version

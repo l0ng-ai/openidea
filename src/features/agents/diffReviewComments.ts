@@ -7,6 +7,7 @@ import type { ChangeDesc, Text } from "@codemirror/state";
 import { create } from "zustand";
 import type { DiffData } from "@/features/vcs/diffInput";
 import type { DiffPaneSide } from "@/features/vcs/diffViewerProviders";
+import { setContext } from "@/platform/context";
 import { createCommentDraft, type CommentDraft } from "@/workbench/review/commentDraft";
 import type { LineRange } from "@/workbench/review/reviewGutter";
 import { mentionOf, referenceOf, type FileRef, type ReferenceRoots } from "./composerModel";
@@ -66,6 +67,8 @@ export interface AgentDiffComment {
   start: number;
   /** 0-based inclusive end line. */
   end: number;
+  /** The text of the lines, which finds them again after the file changed. */
+  code: string | null;
   body: string;
   /** True when placed on base/removed lines (left side of a two-sided diff, or a deleted file). */
   onBase: boolean;
@@ -82,6 +85,7 @@ export interface AgentDiffDraft {
   path: string;
   side: DiffPaneSide;
   range: LineRange;
+  code: string | null;
   onBase: boolean;
   commit: string | null;
   baseScope: AgentDiffBaseScope | null;
@@ -125,6 +129,19 @@ export const useAgentDiffComments = create<AgentDiffCommentsState>(() => ({
   editing: new Map(),
   revision: 0,
 }));
+
+const hasText = (field: CommentDraft) => field.getState().busy || !!field.getState().text.trim();
+
+/** Closing the window asks first while there are comments it would lose. */
+function syncUnsentContext() {
+  const { comments, drafts } = useAgentDiffComments.getState();
+  setContext(
+    "unsentAgentComments",
+    comments.size > 0 || [...drafts.values()].some((task) => [...task.values()].some((d) => hasText(d.field))),
+  );
+}
+
+useAgentDiffComments.subscribe(syncUnsentContext);
 
 export function taskDiffComments(taskId: string): readonly AgentDiffComment[] {
   return useAgentDiffComments.getState().comments.get(taskId) ?? EMPTY_COMMENTS;
@@ -180,6 +197,7 @@ export function addAgentDiffComment(input: {
   side: DiffPaneSide;
   start: number;
   end: number;
+  code?: string | null;
   body: string;
   onBase: boolean;
   commit: string | null;
@@ -196,6 +214,7 @@ export function addAgentDiffComment(input: {
     side: input.side,
     start,
     end,
+    code: input.code ?? null,
     body: trimmed,
     onBase: input.onBase,
     commit: input.commit,
@@ -287,6 +306,7 @@ export function openAgentDiffDraft(input: {
   path: string;
   side: DiffPaneSide;
   range: LineRange;
+  code?: string | null;
   onBase: boolean;
   commit: string | null;
   baseScope?: AgentDiffBaseScope | null;
@@ -307,11 +327,13 @@ export function openAgentDiffDraft(input: {
     path: input.path,
     side: input.side,
     range,
+    code: input.code ?? null,
     onBase: input.onBase,
     commit: input.commit,
     baseScope,
     field: createCommentDraft(),
   };
+  draft.field.subscribe(syncUnsentContext);
   if (input.focusViewId !== undefined) markCommentFocus(draft.key, input.focusViewId);
   useAgentDiffComments.setState((s) => {
     const drafts = new Map(s.drafts);
@@ -337,7 +359,12 @@ export function removeAgentDiffDraft(taskId: string, key: string): void {
   });
 }
 
-export function updateAgentDiffDraftRange(taskId: string, key: string, range: LineRange): void {
+export function updateAgentDiffDraftRange(
+  taskId: string,
+  key: string,
+  range: LineRange,
+  code: string | null = null,
+): void {
   useAgentDiffComments.setState((s) => {
     const taskDrafts = s.drafts.get(taskId);
     const draft = taskDrafts?.get(key);
@@ -355,7 +382,7 @@ export function updateAgentDiffDraftRange(taskId: string, key: string, range: Li
     if (conflict) return s;
     const drafts = new Map(s.drafts);
     const next = new Map(taskDrafts);
-    next.set(key, { ...draft, range: { start, end } });
+    next.set(key, { ...draft, range: { start, end }, code });
     drafts.set(taskId, next);
     return { drafts, revision: s.revision + 1 };
   });
@@ -417,6 +444,22 @@ export function mapLineRange(oldDoc: Text, newDoc: Text, changes: ChangeDesc, ra
   return { start, end };
 }
 
+/** The text of `range`; null when `doc` is too short for it. */
+export const codeAt = (doc: Text, { start, end }: LineRange) =>
+  end < doc.lines ? doc.sliceString(doc.line(start + 1).from, doc.line(end + 1).to) : null;
+
+/** The lines of `doc` nearest to `range` that read `code`, else `range`. */
+export function findLines(doc: Text, range: LineRange, code: string): LineRange {
+  if (codeAt(doc, range) === code) return range;
+  const length = range.end - range.start;
+  let nearest: number | null = null;
+  for (let start = 0; start + length < doc.lines; start++) {
+    if (nearest !== null && Math.abs(start - range.start) >= Math.abs(nearest - range.start)) continue;
+    if (codeAt(doc, { start, end: start + length }) === code) nearest = start;
+  }
+  return nearest === null ? range : { start: nearest, end: nearest + length };
+}
+
 /**
  * Updates queued working-tree comments & drafts on `(taskId, path, side)` across a live doc edit.
  * Returns `true` when the store state changed (and subscribers were notified).
@@ -429,6 +472,36 @@ export function mapAgentDiffCommentsForEdit(
   newDoc: Text,
   changes: ChangeDesc,
 ): boolean {
+  return moveAgentDiffComments(taskId, path, side, (range) => {
+    const next = mapLineRange(oldDoc, newDoc, changes, range);
+    return { range: next, code: codeAt(newDoc, next) };
+  });
+}
+
+/**
+ * Finds the lines of working-tree comments & drafts again in `doc`, which may have changed while no
+ * diff showed it. Rewritten lines keep their numbers.
+ */
+export function findAgentDiffComments(
+  taskId: string,
+  path: string,
+  side: DiffPaneSide,
+  doc: Text,
+  { onBase, baseScope }: Pick<AgentDiffComment, "onBase" | "baseScope">,
+): void {
+  moveAgentDiffComments(taskId, path, side, (range, item) =>
+    item.code && item.onBase === onBase && matchesDiffScope(item, path, null, baseScope)
+      ? { range: findLines(doc, range, item.code), code: item.code }
+      : { range, code: item.code },
+  );
+}
+
+function moveAgentDiffComments(
+  taskId: string,
+  path: string,
+  side: DiffPaneSide,
+  move: (range: LineRange, item: AgentDiffComment | AgentDiffDraft) => { range: LineRange; code: string | null },
+): boolean {
   let didChange = false;
   useAgentDiffComments.setState((s) => {
     const list = s.comments.get(taskId);
@@ -439,10 +512,10 @@ export function mapAgentDiffCommentsForEdit(
     if (list?.length) {
       const mapped = list.map((c) => {
         if (c.path !== path || c.commit !== null || c.side !== side) return c;
-        const nextRange = mapLineRange(oldDoc, newDoc, changes, { start: c.start, end: c.end });
-        if (nextRange.start === c.start && nextRange.end === c.end) return c;
+        const { range: nextRange, code } = move({ start: c.start, end: c.end }, c);
+        if (nextRange.start === c.start && nextRange.end === c.end && code === c.code) return c;
         changed = true;
-        return { ...c, start: nextRange.start, end: nextRange.end };
+        return { ...c, start: nextRange.start, end: nextRange.end, code };
       });
       if (changed) {
         nextComments = new Map(s.comments);
@@ -456,10 +529,10 @@ export function mapAgentDiffCommentsForEdit(
       const mappedDrafts = new Map(taskDrafts);
       for (const [k, d] of taskDrafts) {
         if (d.path !== path || d.commit !== null || d.side !== side) continue;
-        const nextRange = mapLineRange(oldDoc, newDoc, changes, d.range);
-        if (nextRange.start === d.range.start && nextRange.end === d.range.end) continue;
+        const { range: nextRange, code } = move(d.range, d);
+        if (nextRange.start === d.range.start && nextRange.end === d.range.end && code === d.code) continue;
         draftsChanged = true;
-        mappedDrafts.set(k, { ...d, range: nextRange });
+        mappedDrafts.set(k, { ...d, range: nextRange, code });
       }
       if (draftsChanged) {
         changed = true;

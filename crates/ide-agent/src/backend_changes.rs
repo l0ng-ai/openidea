@@ -273,7 +273,7 @@ pub(crate) fn task_start(wc: &dyn Backend) -> IdeResult<CheckoutSnapshot> {
     let untracked = untracked(&files);
     let mut before = stamped(files);
     before.extend(missing.into_iter().map(|rel| (format!("{MISSING}{rel}"), None)));
-    Ok(CheckoutSnapshot { base: Some(wc.root().to_path_buf()), before, untracked })
+    Ok(CheckoutSnapshot { base: Some(wc.root().to_path_buf()), before, untracked, unknown: BTreeSet::new() })
 }
 
 /// The content of `path` as committed; `None` when it isn't (new, or unversioned).
@@ -569,7 +569,7 @@ pub(crate) fn capture_turn_snapshot(wc: &dyn Backend, cancel: Option<&Cancellati
     Ok(TurnSnapshot {
         head: None,
         heads: BTreeMap::new(),
-        snapshot: CheckoutSnapshot { base: Some(wc.root().to_path_buf()), before, untracked },
+        snapshot: CheckoutSnapshot { base: Some(wc.root().to_path_buf()), before, untracked, unknown: BTreeSet::new() },
         missing,
         linked,
         baseline_before,

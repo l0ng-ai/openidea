@@ -29,6 +29,7 @@ describe("agent chat settings", () => {
       whileRunning: "queue",
       attachOpenFile: true,
       newTaskApprovals: "bypass",
+      reviewEdits: false,
       networkRetryWindow: "1h",
       resumeInterrupted: "ask",
       confirmTerminateOnClose: true,
@@ -161,6 +162,8 @@ describe("agent chat settings", () => {
       customModels: { codex: ["relay/glm-6"], claude: [] },
     });
     expect(validateSettings({ agents: { newTaskApprovals: "never" } }).agents.newTaskApprovals).toBe("bypass");
+    expect(validateSettings({ agents: { reviewEdits: true } }).agents.reviewEdits).toBe(true);
+    expect(validateSettings({ agents: { reviewEdits: "yes" } }).agents.reviewEdits).toBe(false);
     expect(validateSettings({ agents: { networkRetryWindow: "99h" } }).agents.networkRetryWindow).toBe("1h");
     expect(validateSettings({ agents: { resumeInterrupted: "always" } }).agents.resumeInterrupted).toBe("ask");
     expect(validateSettings({ agents: { idleReleaseMinutes: 0 } }).agents.idleReleaseMinutes).toBe(0);

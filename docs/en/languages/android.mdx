@@ -76,6 +76,16 @@ The choice is saved per project (setting `languages.android.buildVariants`, keye
 
 The selected variant also decides which Gradle task the IDE runs. An Android App run assembles it (for example `:app:assembleFreeDebug`). Running a test from a file under `src/test` uses the variant's unit test task (`testFreeDebugUnitTest`), and one under `src/androidTest` its connected test task (`connectedFreeDebugAndroidTest`), on the chosen device.
 
+### Build an APK or App Bundle
+
+**Build › Android** appears in the menu bar for projects with Android modules:
+
+- **Build APK** assembles the selected variant of every application module.
+- **Build App Bundle** builds its `.aab` instead.
+- **Clean Project** runs Gradle's `clean`.
+
+The Gradle output appears in the Run tool window. When the build succeeds, a notification lists the files and can show them in the file manager. A module with a changed build folder has no files listed.
+
 ### Code insight
 
 Kotlin files use `kotlin-lsp` by default, and Java files `java-analyzer` or `jdtls`; setup, fallbacks and memory settings are in [Java and Kotlin](/en/languages/java). `AndroidManifest.xml`, layouts and `.gradle` scripts get syntax highlighting. Android Lint is not part of OpenIDEA yet.

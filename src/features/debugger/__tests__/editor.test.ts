@@ -23,6 +23,8 @@ import {
   type DebugSession,
 } from "../state";
 import { clearObjectMarks, markObject, unmarkObject } from "../objectMarks";
+import { gutterLineDrag } from "@/editor/core/cm/gutterDrag";
+import { usePlatform } from "@/platform/platformInfo";
 import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
 import { getContext } from "@/platform/context";
 import { completedSyntaxState } from "@/test/syntax";
@@ -255,6 +257,93 @@ describe("breakpoint gutter clicks", () => {
     expect(breakpointsOf(ctx.path)[0]!.enabled).toBe(false);
     click(view, { button: 1 });
     expect(breakpointsOf(ctx.path)[0]!.enabled).toBe(true);
+  });
+});
+
+describe("dragging a breakpoint", () => {
+  const ROW = 14; // jsdom measures nothing: CodeMirror's default line height
+  const cellOf = (view: EditorView, line: number) =>
+    [...view.dom.querySelectorAll(".cm-lineNumbers .cm-gutterElement:not([style*='hidden'])")][line]!;
+  const mouse = (target: Element, type: string, line: number, init: MouseEventInit = {}) =>
+    target.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, clientY: line * ROW + 5, ...init }),
+    );
+  const drag = (view: EditorView, from: number, to: number, init: MouseEventInit = {}) => {
+    mouse(cellOf(view, from), "mousedown", from);
+    mouse(cellOf(view, to), "mousemove", to, init);
+    const ghost = view.dom.querySelector(`.${styles.drop}`)?.textContent ?? null;
+    mouse(cellOf(view, to), "mouseup", to, init);
+    return ghost;
+  };
+  const setup = async (doc: string, ...lines: number[]) => {
+    localStorage.clear();
+    loadBreakpoints("/proj");
+    const view = makeView(doc, gutterLineDrag);
+    for (const line of lines) toggleBreakpoint(ctx.path, line);
+    await flush();
+    return view;
+  };
+  const lines = () => breakpointsOf(ctx.path).map((b) => b.line);
+
+  it("moves it with its properties and shows where it lands", async () => {
+    const view = await setup("a\nb\nc\nd", 0);
+    const { id } = breakpointsOf(ctx.path)[0]!;
+    updateBreakpoint(ctx.path, id, { condition: "x > 1", logExpression: "x", hitCondition: "3", suspend: false });
+    expect(drag(view, 0, 2)).toBe("3");
+    expect(breakpointsOf(ctx.path)).toEqual([
+      expect.objectContaining({
+        id,
+        line: 2,
+        condition: "x > 1",
+        logExpression: "x",
+        hitCondition: "3",
+        suspend: false,
+      }),
+    ]);
+    await flush();
+    expect(view.dom.querySelector(`.${styles.drop}`)).toBeNull();
+    // The press started on the breakpoint: no lines were selected.
+    expect(view.state.selection.main.empty).toBe(true);
+  });
+
+  it("copies it while the copy key is held", async () => {
+    const view = await setup("a\nb\nc", 0);
+    updateBreakpoint(ctx.path, breakpointsOf(ctx.path)[0]!.id, { condition: "x > 1" });
+    const mac = usePlatform.getState().os === "macos";
+    drag(view, 0, 2, mac ? { altKey: true } : { ctrlKey: true });
+    const [first, second] = breakpointsOf(ctx.path);
+    expect([first, second]).toEqual([
+      expect.objectContaining({ line: 0, condition: "x > 1" }),
+      expect.objectContaining({ line: 2, condition: "x > 1" }),
+    ]);
+    expect(first!.id).not.toBe(second!.id);
+  });
+
+  it("stays where it was over a blank line, another breakpoint or outside the gutter", async () => {
+    const view = await setup("a\n\nc\nd", 0, 2);
+    expect(drag(view, 0, 1)).toBeNull();
+    expect(drag(view, 0, 2)).toBeNull();
+    mouse(cellOf(view, 0), "mousedown", 0);
+    mouse(view.contentDOM, "mousemove", 3);
+    mouse(view.contentDOM, "mouseup", 3);
+    expect(lines()).toEqual([0, 2]);
+  });
+
+  it("stays where it was after Escape", async () => {
+    const view = await setup("a\nb\nc", 0);
+    mouse(cellOf(view, 0), "mousedown", 0);
+    mouse(cellOf(view, 2), "mousemove", 2);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(view.dom.querySelector(`.${styles.drop}`)).toBeNull();
+    mouse(cellOf(view, 2), "mouseup", 2);
+    expect(lines()).toEqual([0]);
+  });
+
+  it("leaves a drag from a line without a breakpoint to the line selection", async () => {
+    const view = await setup("a\nb\nc", 0);
+    drag(view, 1, 2);
+    expect(lines()).toEqual([0]);
+    expect(view.state.selection.main.empty).toBe(false);
   });
 });
 

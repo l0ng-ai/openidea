@@ -114,9 +114,13 @@ const oracleSchema = (user: string) => {
   return /^".+"$/.test(name) ? name.slice(1, -1) : name.toUpperCase();
 };
 
+/** MongoDB data sources can only be browsed so far: no console, table data, DDL or changes. */
+export const runsSql = (driver: DbDriver | undefined) => driver !== "mongodb";
+
 /** `user` is the data source's: Oracle renames a view only in the connected user's own schema. */
 export const canRename = (driver: DbDriver, o: DbObjectRef, user = "") =>
   driver !== "jdbc" &&
+  runsSql(driver) &&
   (o.kind === "table" ||
     o.kind === "column" ||
     (o.kind === "view" && driver !== "sqlite" && (driver !== "oracle" || o.schema === oracleSchema(user))) ||
@@ -163,11 +167,12 @@ export interface DropOptions {
 
 export const canDrop = (driver: DbDriver, o: DbObjectRef) =>
   driver !== "jdbc" &&
+  runsSql(driver) &&
   (driver === "clickhouse"
     ? ["table", "view", "materializedView", "column", "schema"].includes(o.kind)
     : !(o.kind === "schema" && driver === "sqlite") && exists(driver, o));
 
-export const canModifyTable = (driver: DbDriver) => driver !== "clickhouse" && driver !== "jdbc";
+export const canModifyTable = (driver: DbDriver) => driver !== "clickhouse" && driver !== "jdbc" && runsSql(driver);
 
 /** IDEA's Confirm Drop preview. */
 export function dropSql(driver: DbDriver, o: DbObjectRef, opts: DropOptions): string {

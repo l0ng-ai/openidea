@@ -3,7 +3,6 @@ import { commands, type DataSource_Serialize, type DbSkippedSource, type Project
 import { useProject } from "@/platform/project";
 import { provideNotificationService } from "@/workbench/contributions";
 import { loadSources, useDatabase } from "./store";
-import { VENDORS, vendorOf } from "./vendors";
 
 const ok = <T>(data: T) => ({ status: "ok" as const, data });
 const orders = { id: "pg", name: "Orders", driver: "postgres" } as DataSource_Serialize;
@@ -45,9 +44,4 @@ it("names the data sources a newer version wrote once, and lists the others", as
   await loadSources();
   await flush();
   expect(notices).toHaveLength(2);
-});
-
-it("shows a MongoDB source without offering the type", () => {
-  expect(vendorOf({ driver: "mongodb", vendor: "" }).label).toBe("MongoDB");
-  expect(VENDORS.some((v) => v.driver === "mongodb")).toBe(false);
 });

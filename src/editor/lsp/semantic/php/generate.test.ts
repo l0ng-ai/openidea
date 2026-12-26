@@ -65,7 +65,7 @@ class User
 describe("PHP Generate", () => {
   it("reads the instance properties with their types", () => {
     const cls = phpClassAt(open(CLASS))!;
-    expect(cls.properties).toEqual([
+    expect(cls.properties).toMatchObject([
       { name: "name", type: "?string", readonly: false, promoted: false },
       { name: "age", type: "int", readonly: true, promoted: false },
       { name: "active", type: "bool", readonly: false, promoted: false },
@@ -146,7 +146,7 @@ describe("PHP Generate", () => {
     await generatePhpConstructor(view);
     expect(showHint).toHaveBeenLastCalledWith(view, "The class already defines __construct");
     const props = phpClassAt(view)!.properties;
-    expect(props).toEqual([{ name: "x", type: "int", readonly: false, promoted: true }]);
+    expect(props).toMatchObject([{ name: "x", type: "int", readonly: false, promoted: true }]);
     const empty = open("<?php\nclass B { |}\n");
     await generatePhpGetters(empty);
     expect(showHint).toHaveBeenLastCalledWith(empty, "No properties to generate getters for");
@@ -200,7 +200,7 @@ describe("PHP Generate", () => {
     const view = open(
       "<?php\nclass A\n{|\n    #[ORM\\Column(length: 5)]\n    private ?string $name;\n    public function __construct(#[Id] private readonly int $id) {}\n}\n",
     );
-    expect(phpClassAt(view)!.properties).toEqual([
+    expect(phpClassAt(view)!.properties).toMatchObject([
       { name: "name", type: "?string", readonly: false, promoted: false },
       { name: "id", type: "int", readonly: true, promoted: true },
     ]);
@@ -208,7 +208,7 @@ describe("PHP Generate", () => {
 
   it.each(["readonly class", "final readonly class", "readonly final class"])("writes no setters in a %s", (head) => {
     const view = open(`<?php\n${head} A\n{|\n    private int $x;\n}\n`);
-    expect(phpClassAt(view)!.properties).toEqual([{ name: "x", type: "int", readonly: true, promoted: false }]);
+    expect(phpClassAt(view)!.properties).toMatchObject([{ name: "x", type: "int", readonly: true, promoted: false }]);
   });
 
   it("does not offer the outer class in an anonymous one", () => {

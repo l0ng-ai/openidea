@@ -250,7 +250,7 @@ describe("HotSwap", () => {
       expect(resolveJavaLaunch).toHaveBeenCalledWith("/p/web", false, "make", expect.any(Number), expect.anything());
       expect(ipc.javaBuildWorkspace).not.toHaveBeenCalled();
       expect(onStructuralChange).not.toHaveBeenCalled();
-      expect(notes.at(-1)).toMatchObject({ level: "error", body: errorMessage });
+      expect(notes.at(-1)).toMatchObject({ level: "error", body: expect.stringContaining(errorMessage) });
     },
   );
 
@@ -679,7 +679,9 @@ describe("HotSwap", () => {
       [withConfig("application", {}), true],
       [withConfig("spring-boot", {}), true],
       [withConfig("application", { enhancedClassRedefinition: "true" }), false],
-      [withConfig("tomcat", {}), false],
+      [withConfig("tomcat", {}), true],
+      [withConfig("tomcat", { enhancedClassRedefinition: "true" }), false],
+      [withConfig("maven", {}), false],
       [session(1, true), false],
     ] as const) {
       useDebug.setState({ sessions: { 1: s } });

@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { afterEach, describe, expect, it } from "vitest";
+import { usePlatform } from "@/platform/platformInfo";
+import { baseExtensions } from "./setup";
 import { WINDOWS_TEXT_CURSOR, textCursorFor } from "./theme";
+
+const views: EditorView[] = [];
+afterEach(() => views.splice(0).forEach((v) => v.destroy()));
 
 describe("the editor's I-beam on Windows (#8458)", () => {
   it("is drawn, not left to the system's inverted pointer", () => {
@@ -21,5 +28,30 @@ describe("the editor's I-beam on Windows (#8458)", () => {
   it("is used by the Windows editor only", () => {
     expect(textCursorFor("windows")).not.toEqual([]);
     for (const os of ["macos", "linux", "web"]) expect(textCursorFor(os)).toEqual([]);
+  });
+
+  it("wins over the editor theme's own pointer", () => {
+    const os = usePlatform.getState().os;
+    try {
+      usePlatform.setState({ os: "windows" });
+      const view = new EditorView({
+        state: EditorState.create({
+          extensions: baseExtensions({
+            ctx: { doc: 1, path: "/a.txt", language: "plaintext", uiMode: null, readOnly: false },
+            settings: undefined,
+            info: null as never,
+            indent: { tabSize: 4, insertSpaces: true },
+            language: null,
+            docLength: 0,
+            contributions: [],
+          }),
+        }),
+        parent: document.body,
+      });
+      views.push(view);
+      expect(getComputedStyle(view.contentDOM).cursor).toContain("url(");
+    } finally {
+      usePlatform.setState({ os });
+    }
   });
 });

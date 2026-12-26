@@ -1,10 +1,12 @@
 /** The line-number gutter's context menu, IDEA's EditorGutterPopupMenu. */
+import type { EditorView } from "@codemirror/view";
 import { executeAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { menuGroupItems } from "@/workbench/contributions";
 import type { MenuItem } from "@/ui";
+import { compartments, wrapExtension } from "./cm/setup";
 import type { EditorSlot } from "./model/slot";
 import type { LocalAppearanceKey } from "./cm/prefs";
 
@@ -102,13 +104,38 @@ function appearanceItems(): MenuItem[] {
 const openSettings = (page: string) => () => void executeAction("file.settings", page);
 
 export function gutterMenuItems(slot: EditorSlot, line: number): MenuItem[] {
-  const model = slot.model;
+  return gutterItems(slot.model.path, slot.view, line, slot.model);
+}
+
+export function previewGutterMenuItems(path: string, view: EditorView, line: number): MenuItem[] {
+  return gutterItems(path, view, line);
+}
+
+function gutterItems(path: string, view: EditorView | null, line: number, model?: EditorSlot["model"]): MenuItem[] {
+  const wrapped = model?.softWrapOn() ?? view?.lineWrapping;
+  const toggleWrap = () => {
+    if (model) model.toggleSoftWrap();
+    else view?.dispatch({ effects: compartments.wrap.reconfigure(wrapExtension(editorSettings(), path, !wrapped)) });
+  };
   return [
     // Contributed groups (Annotate with Git Blame, bookmarks), each followed by a separator.
-    ...menuGroupItems("editorGutter", { paths: [model.path], text: slot.currentState().doc.toString(), line }),
-    { label: "Soft-Wrap", checked: model.softWrapOn(), run: () => model.toggleSoftWrap() },
+    ...menuGroupItems("editorGutter", {
+      paths: [path],
+      text: view?.state.doc.toString(),
+      line,
+      gutterView: view ?? undefined,
+    }),
+    { label: "Soft-Wrap", checked: wrapped, run: toggleWrap },
     { label: "Configure Soft Wraps…", run: openSettings("editor.general") },
-    { label: "Render Documentation Comments", checked: model.renderedDocsOn(), run: () => model.toggleRenderedDocs() },
+    ...(model
+      ? [
+          {
+            label: "Render Documentation Comments",
+            checked: model.renderedDocsOn(),
+            run: () => model.toggleRenderedDocs(),
+          },
+        ]
+      : []),
     { kind: "separator" },
     { label: "Appearance", submenu: appearanceItems() },
     { label: "Configure Gutter Icons…", run: openSettings("editor.general.gutterIcons") },

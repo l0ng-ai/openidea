@@ -268,7 +268,7 @@ fn locate_without_root_package(
     })
 }
 
-fn read_kotlin_package(path: &Path) -> String {
+pub(crate) fn read_kotlin_package(path: &Path) -> String {
     std::fs::read(path).map(|text| kotlin_package(&String::from_utf8_lossy(&text))).unwrap_or_default()
 }
 

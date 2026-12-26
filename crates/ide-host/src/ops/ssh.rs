@@ -11,8 +11,13 @@ use ide_ssh::secrets::LegacyPasswordAction;
 
 /// Test Connection: connects with `config` as edited (not necessarily saved).
 #[command(trust = always)]
-pub async fn ssh_test(host: &Host, config: SshConfiguration, secret: Option<String>) -> IdeResult<String> {
-    host.ssh.test(&config, secret).await
+pub async fn ssh_test(
+    host: &Host,
+    config: SshConfiguration,
+    secret: Option<String>,
+    proxy_password: Option<String>,
+) -> IdeResult<String> {
+    host.ssh.test(&config, secret, proxy_password).await
 }
 
 /// Remembers the password / passphrase of configuration `id` (`None` forgets it).

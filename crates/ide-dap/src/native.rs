@@ -128,6 +128,7 @@ mod tests {
             cwd: Some(std::path::PathBuf::from("/").into()),
             env: BTreeMap::from([("A".into(), "1".into())]),
             extra_json: Some(json!({"env": ["A=1"], "sourceMap": [["/src", "/real/src"]]}).to_string()),
+            elevated: false,
         }
     }
 

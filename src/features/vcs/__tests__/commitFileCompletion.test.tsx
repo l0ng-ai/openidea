@@ -131,6 +131,22 @@ describe("Commit message file-name completion (#10539)", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ["fix()", "fix"],
+    ["fix[]", "fix"],
+    ["fix{}", "fix"],
+    ["fix(x)", "fixx)"],
+    ["fix(]", "fix]"],
+  ])("handles Backspace inside %s in the commit message (#14140)", (message, expected) => {
+    render(<CommitMessageField runner={runnerOf()} />);
+    const view = viewOf();
+    typeDoc(view, message, 4);
+    fireEvent.keyDown(view.contentDOM, { key: "Backspace", code: "Backspace" });
+    expect(view.state.doc.toString()).toBe(expected);
+    expect(view.state.selection.main.head).toBe(3);
+    expect(useCommit.getState().message).toBe(expected);
+  });
+
   it("automatically offers filename prefixes at five characters without taking Enter", async () => {
     render(<CommitMessageField runner={runnerOf()} />);
     const view = viewOf();

@@ -915,7 +915,7 @@ const PaneContent = memo(function PaneContent({
           (virtual ? (
             <VirtualBanner path={tab.input.path!} decompiled={virtual.decompiled} description={virtual.description} />
           ) : (
-            <EditorBanners path={tab.input.path} />
+            <EditorBanners path={tab.input.path} tabId={tab.id} />
           ))}
         {!wrapper?.findBarInSource && findBar}
         {crumbs && (

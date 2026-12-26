@@ -82,6 +82,63 @@ async fn changed_clean_document_reloads_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_file_gets_the_changes_of_an_open_one() {
+    use crate::ops::fs::{KnownText, TextDiff, fs_diff_texts, fs_stamps};
+    let f = Fixture::new();
+    let diff = async |text: &str, disk: Option<&[u8]>| {
+        match disk {
+            Some(bytes) => std::fs::write(&f.path, bytes).unwrap(),
+            None => std::fs::remove_file(&f.path).unwrap(),
+        }
+        let files = vec![KnownText { path: f.path.clone(), text: text.into() }];
+        fs_diff_texts(&f.host, "main", files).await.unwrap().remove(0)
+    };
+    let rewritten = |name: &str, at: usize| {
+        (0..300).map(|i| if i == at { "run()\n".into() } else { format!("{name}{i}()\n") }).collect::<String>()
+    };
+    for (old, new) in [
+        ("a()\nb()\nc()\na()\n".to_owned(), "c()\nb()\nd()\nd()\n".to_owned()),
+        ("a\n}\n\nb\n}\n".into(), "a\n}\n\nnew\n}\n\nb\n}\n".into()),
+        (rewritten("old", 125), rewritten("new", 126)),
+        ("one\r\ntwo\r\n".into(), "zero\r\none\r\ntwo\r\n".into()),
+        ("one\ntwo\n".into(), String::new()),
+    ] {
+        std::fs::write(&f.path, &old).unwrap();
+        let doc = f.open(&f.path).await.id;
+        f.sync().await;
+        let text = f.project.documents.snapshot(doc).unwrap().text;
+        f.events.lock().clear();
+        let got = diff(&text, Some(new.as_bytes())).await;
+        if new.len() == old.len() {
+            // As in `rearrange_returns_utf16_edits_that_put_methods_in_order`: the scan skips a file of
+            // the same length and timestamp.
+            let file = std::fs::File::options().write(true).open(&f.path).unwrap();
+            file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2)).unwrap();
+        }
+        f.sync().await;
+        let events = f.document_events();
+        let [IdeEvent::DocPatched { changes, .. }] = events.as_slice() else { panic!("{events:?}") };
+        assert_eq!(got, TextDiff::Changes(changes.clone()), "{old:?}");
+    }
+
+    assert_eq!(diff("same\n", Some(b"same\n")).await, TextDiff::Changes(vec![]));
+    let whole = TextChange { from: 0, to: 0, insert: "new\n".into() };
+    assert_eq!(diff("", Some(b"new\n")).await, TextDiff::Changes(vec![whole]));
+    assert_eq!(diff("one\n", Some(b"\x00\x01\x02binary\x00")).await, TextDiff::NoText);
+    let large = vec![b'x'; ide_vfs::LARGE_FILE_THRESHOLD as usize + 1];
+    assert_eq!(diff("one\n", Some(&large)).await, TextDiff::NoText);
+
+    let stamp = async || fs_stamps(&f.host, vec![f.path.clone()]).await.unwrap().remove(0);
+    let before = stamp().await;
+    assert!(before.is_some());
+    assert_eq!(stamp().await, before);
+    std::fs::write(&f.path, "one\n").unwrap();
+    assert_ne!(stamp().await, before);
+    assert_eq!(diff("one\n", None).await, TextDiff::Unread);
+    assert_eq!(stamp().await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unchanged_document_has_no_patch_or_event() {
     let f = Fixture::new();
     let original = f.open(&f.path).await;

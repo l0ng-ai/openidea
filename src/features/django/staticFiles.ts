@@ -40,7 +40,7 @@ function walk(node: SyntaxNode, visit: (node: SyntaxNode) => void) {
 }
 
 /** Quoted first arguments of `{% static … %}` tags, outside comments and verbatim blocks. */
-function staticRefs(text: string): StaticReference[] {
+export function staticRefs(text: string): StaticReference[] {
   const out: StaticReference[] = [];
   walk(djangoTemplateParser.parse(text).topNode, (node) => {
     if (node.name !== "Tag") return;
@@ -496,7 +496,17 @@ export function djangoStaticCompletionExtension(doc: EditorDocContext): Extensio
     : [];
 }
 
-async function staticFileExists(path: string): Promise<boolean> {
+/** Whether the folder at `path` exists. */
+export async function staticFolderExists(path: string): Promise<boolean> {
+  const slash = path.lastIndexOf("/");
+  if (slash <= 0) return false;
+  const entries = await call(commands.fsReadDir(path.slice(0, slash))).catch(() => []);
+  const name = path.slice(slash + 1);
+  return entries.some((entry) => entry.name === name && (entry.kind === "dir" || entry.targetKind === "dir"));
+}
+
+/** Whether the file at `path` exists (a folder of the same name does not count). */
+export async function staticFileExists(path: string): Promise<boolean> {
   const slash = path.lastIndexOf("/");
   if (slash <= 0) return false;
   const dir = path.slice(0, slash);
@@ -506,7 +516,8 @@ async function staticFileExists(path: string): Promise<boolean> {
   return entries.some((entry) => entry.name === name && entry.kind !== "dir" && entry.targetKind !== "dir");
 }
 
-function relativeStaticPath(name: string): string | null {
+/** A `{% static %}` name as a path relative to a static root, or null for empty, trailing-slash and `..` names. */
+export function relativeStaticPath(name: string): string | null {
   const portable = name.replace(/\\/g, "/").replace(/^\/+/, "");
   if (!portable || portable.endsWith("/")) return null;
   const parts = portable.split("/").filter((part) => part !== "" && part !== ".");

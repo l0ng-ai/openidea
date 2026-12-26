@@ -45,9 +45,6 @@
   max-width: 100%;
   gap: var(--space-1) var(--space-4);
 }
-.inlineLabel::after {
-  content: ":";
-}
 .inlineNumber {
   width: 64px;
 }

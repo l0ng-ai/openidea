@@ -36,6 +36,13 @@ export function buildToolRecovery(message: string) {
     };
     return { body: message, actions: [settings] };
   }
+  if (message.startsWith("The Java language server stopped because it reached its memory limit")) {
+    const settings = {
+      label: tx("Java Settings…"),
+      run: () => void executeAction("file.settings", "languages.java"),
+    };
+    return { body: message, actions: [settings] };
+  }
   // After a Gradle sync (`ide-host` `android_env`): the SDK, its platform-tools or a compile platform is missing.
   if (message.startsWith("The Android SDK")) {
     const settings = {

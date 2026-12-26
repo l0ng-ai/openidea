@@ -11,6 +11,13 @@ import type { SyntaxNode } from "@lezer/common";
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import { EditorView, type Command } from "@codemirror/view";
 import { DOC_PAIRED_ELEMENTS } from "./docCommentTags";
+import {
+  JAVA_DOC_TEMPLATE_NAMES,
+  javaDocTemplate,
+  javaDocTemplateUser,
+  renderJavaDocTemplate,
+} from "@/platform/javaDocTemplates";
+import { useProject } from "@/platform/project";
 
 /** `@param` / `@return` lines for the PHP function declared in `text` (the code below the `/**`). */
 export function phpDocTags(text: string): string[] {
@@ -180,53 +187,159 @@ function declaresParams(list: string): boolean {
   );
 }
 
-/** `@param` / `@return` / `@throws` lines for the Java declaration in `text` (the code below the `/**`). */
-export function javaDocTags(text: string): string[] {
+interface JavaDocDeclaration {
+  kind: "class" | "constructor" | "method" | "field";
+  recordComponents: string[];
+  typeParams: string[];
+  params: string[];
+  returnType: string;
+  throws: string[];
+  overriding: boolean;
+}
+
+function javaDeclarationInfo(text: string): { declaration: string; overriding: boolean } {
+  let s = text.trimStart();
+  let overriding = false;
+  for (;;) {
+    const annotation = /^@(?!interface\b)[\p{ID_Continue}$.]+\s*/u.exec(s);
+    if (annotation) {
+      if (/^@Override\b/.test(annotation[0])) overriding = true;
+      s = s.slice(annotation[0].length);
+      if (s.startsWith("(")) {
+        const end = closing(s, 0);
+        if (end < 0) return { declaration: "", overriding };
+        s = s.slice(end);
+      }
+      s = s.trimStart();
+      continue;
+    }
+    const modifier = JAVA_MODIFIERS.exec(s);
+    if (!modifier) return { declaration: s, overriding };
+    s = s.slice(modifier[0].length);
+  }
+}
+
+function javaDocDeclaration(text: string): JavaDocDeclaration | null {
+  const { declaration, overriding } = javaDeclarationInfo(text);
   // The empty comments are the ones `withoutLiterals` keeps; one in front already documents the code.
-  const s = javaDeclaration(text).replace(/(?!^)\/\*\*\//g, " ");
+  const s = declaration.replace(/(?!^)\/\*\*\//g, " ");
   const type = /^(class|interface|record|enum|@interface)\s+[\p{ID_Continue}$]+\s*/u.exec(s);
   if (type) {
     let rest = s.slice(type[0].length);
-    const tags: string[] = [];
-    let generics: string[] = [];
+    let typeParameters: string[] = [];
     if (rest.startsWith("<")) {
       const end = closing(rest, 0);
-      if (end < 0) return [];
-      generics = typeParams(rest.slice(0, end));
+      if (end < 0) return null;
+      typeParameters = typeParams(rest.slice(0, end));
       rest = rest.slice(end).trimStart();
     }
+    let recordComponents: string[] = [];
     // A record's components come first, as IDEA lists them.
     if (type[1] === "record" && rest.startsWith("(")) {
       const end = closing(rest, 0);
-      if (end > 0) tags.push(...paramNames(rest.slice(0, end)).map((n) => `@param ${n}`));
+      if (end > 0) recordComponents = paramNames(rest.slice(0, end));
     }
-    return [...tags, ...generics.map((g) => `@param <${g}>`)];
+    return {
+      kind: "class",
+      recordComponents,
+      typeParams: typeParameters,
+      params: [],
+      returnType: "void",
+      throws: [],
+      overriding: false,
+    };
   }
   let rest = s;
-  let generics: string[] = [];
+  let typeParameters: string[] = [];
   if (rest.startsWith("<")) {
     const end = closing(rest, 0);
-    if (end < 0) return [];
-    generics = typeParams(rest.slice(0, end));
+    if (end < 0) return null;
+    typeParameters = typeParams(rest.slice(0, end));
     rest = rest.slice(end).trimStart();
   }
   const open = rest.indexOf("(");
-  if (open < 0) return [];
+  if (open < 0)
+    return {
+      kind: "field",
+      recordComponents: [],
+      typeParams: [],
+      params: [],
+      returnType: "void",
+      throws: [],
+      overriding: false,
+    };
   const head = rest.slice(0, open).trim();
   // `Type name` for a method, a lone `Name` for a constructor; anything else is not a declaration.
   const m = /^(?:([\p{ID_Continue}$.]+(?:\s*<.*>)?(?:\s*\[\s*\])*)\s+)?([\p{ID_Continue}$]+)$/u.exec(head);
-  if (!m || /^(return|throw|new|else|case|yield|assert)$/.test(m[1] ?? "")) return [];
+  if (!m || /^(return|throw|new|else|case|yield|assert)$/.test(m[1] ?? "")) return null;
   const end = closing(rest, open);
-  if (end < 0) return [];
-  const returnType = m[1];
+  if (end < 0) return null;
+  const returnType = m[1] ?? "";
   const params = rest.slice(open, end);
-  if (!returnType && !declaresParams(params)) return [];
-  const tags = paramNames(params).map((n) => `@param ${n}`);
-  tags.push(...generics.map((g) => `@param <${g}>`));
-  if (returnType && returnType !== "void") tags.push("@return");
+  if (!returnType && !declaresParams(params)) return null;
   const throws = /^\s*throws\s+([\p{ID_Continue}$.,\s<>]+?)\s*(?:\{|;|$)/u.exec(rest.slice(end));
-  if (throws) tags.push(...splitTopLevel(throws[1]!, true).map((t) => `@throws ${t.trim()}`));
+  return {
+    kind: returnType ? "method" : "constructor",
+    recordComponents: [],
+    typeParams: typeParameters,
+    params: paramNames(params),
+    returnType: returnType || "void",
+    throws: throws ? splitTopLevel(throws[1]!, true).map((t) => t.trim()) : [],
+    overriding: returnType ? overriding : false,
+  };
+}
+
+/** `@param` / `@return` / `@throws` lines for the Java declaration in `text` (the code below the `/**`). */
+export function javaDocTags(text: string): string[] {
+  const declaration = javaDocDeclaration(text);
+  if (!declaration || declaration.kind === "field") return [];
+  if (declaration.kind === "class") {
+    return [
+      ...declaration.recordComponents.map((name) => `@param ${name}`),
+      ...declaration.typeParams.map((name) => `@param <${name}>`),
+    ];
+  }
+  const tags = [
+    ...declaration.params.map((name) => `@param ${name}`),
+    ...declaration.typeParams.map((name) => `@param <${name}>`),
+  ];
+  if (declaration.kind === "method" && declaration.returnType !== "void") tags.push("@return");
+  tags.push(...declaration.throws.map((name) => `@throws ${name}`));
   return tags;
+}
+
+/** The comment body lines for `/**` + Enter, following the editable JavaDoc code templates. */
+export function javaDocCommentLines(text: string): string[] {
+  const declaration = javaDocDeclaration(text);
+  if (!declaration) return [];
+  const templateName =
+    declaration.kind === "class"
+      ? JAVA_DOC_TEMPLATE_NAMES.class
+      : declaration.kind === "field"
+        ? JAVA_DOC_TEMPLATE_NAMES.field
+        : declaration.kind === "constructor"
+          ? JAVA_DOC_TEMPLATE_NAMES.constructor
+          : declaration.overriding
+            ? JAVA_DOC_TEMPLATE_NAMES.overridingMethod
+            : JAVA_DOC_TEMPLATE_NAMES.method;
+  const template = javaDocTemplate(templateName);
+  if (template === undefined) return [];
+  const now = new Date();
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const project = useProject.getState().project;
+  return renderJavaDocTemplate(template, {
+    RECORD_COMPONENTS: declaration.recordComponents,
+    TYPE_PARAMS: declaration.typeParams,
+    PARAMS: declaration.params,
+    PARAMS_INHERITED: [],
+    THROWS: declaration.throws,
+    RETURN_TYPE: declaration.returnType,
+    USER: javaDocTemplateUser(),
+    PROJECT_NAME: project?.name ?? "",
+    DATE: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+    TIME: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
+    YEAR: String(now.getFullYear()),
+  });
 }
 
 function splitTopLevel(params: string, angles = false): string[] {
@@ -656,18 +769,23 @@ export function enterInDocComment(language: string | undefined): Command {
     const indent = /^[ \t]*/.exec(before)![0];
     const br = state.lineBreak;
     const code = codeBelow(state, line);
+    const javaLines = language === "java" ? javaDocCommentLines(code) : null;
     const tags =
-      language === "php"
-        ? phpDocTags(code)
-        : language === "java"
-          ? javaDocTags(code)
+      javaLines !== null
+        ? []
+        : language === "php"
+          ? phpDocTags(code)
           : /^(java|type)script(react)?$/.test(language ?? "")
             ? jsDocTags(code, language!.startsWith("javascript"))
             : /^(c|cpp|objective-c|objective-cpp)$/.test(language ?? "")
               ? cDocTags(code)
               : [];
     const summary = `${br}${indent} * `;
-    const insert = summary + tags.map((t) => `${br}${indent} * ${t}`).join("") + `${br}${indent} */`;
+    const body =
+      javaLines !== null
+        ? javaLines.map((line) => (line ? `${br}${indent} ${line}` : `${br}${indent} *`)).join("")
+        : tags.map((t) => `${br}${indent} * ${t}`).join("");
+    const insert = summary + body + `${br}${indent} */`;
     view.dispatch(
       state.update({
         changes: { from: r.head, insert },

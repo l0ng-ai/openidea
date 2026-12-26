@@ -61,7 +61,9 @@ pub async fn build_once(
         BuildEvent::Step { command, .. } => sink.lock().push_str(&format!("$ {command}\n")),
         _ => {}
     });
-    let build = crate::ops::build::build_run(&host, call.window(), kind, target, None, request, Vec::new(), channel);
+    // One call may build several targets: none clears what another reported.
+    let clear = target.is_none().then(Vec::new);
+    let build = crate::ops::build::run_menu_build(&host, call.window(), kind, target, None, request, clear, channel);
     tokio::pin!(build);
     let remaining = deadline.saturating_duration_since(Instant::now());
     tokio::select! {

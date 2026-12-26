@@ -47,8 +47,7 @@ pub(crate) fn block_history(
         return Ok(BlockHistory { head_lines: None, head: None, revisions: Vec::new() });
     };
     let range = format!("-L{},{}:{rel}", start + 1, end + 1);
-    let [c, utf8] = cli::UTF8_LOG_OUTPUT;
-    let args = [c, utf8, "log", "--no-color", "--no-ext-diff", "--no-textconv", FORMAT, &range, "HEAD"];
+    let args = log_args(&[], std::slice::from_ref(&range), "HEAD");
     let out = cli::run_cancellable(r.root(), &args, cancel)?;
     // The newest row's block can't stand in for HEAD's: a merge row has none.
     // Normalise line endings so HEAD's block matches the editor and `line_hunks`.
@@ -504,8 +503,10 @@ fn parse_record(record: &[u8], encoding: TextEncoding) -> Option<BlockRevision> 
     };
     let mut in_hunk = false;
     for line in patch.lines() {
-        if let Some(path) = line.strip_prefix("+++ ") {
-            revision.path = unquote(path).trim_start_matches("b/").to_owned();
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if !in_hunk && let Some(path) = line.strip_prefix("+++ ") {
+            revision.path = unquote_path(path.as_bytes()).unwrap_or_else(|| path.to_owned());
         } else if let Some(ranges) = line.strip_prefix("@@ ") {
             in_hunk = true;
             let mut parts = ranges.split_whitespace();
@@ -535,28 +536,6 @@ fn hunk_start(side: &str) -> u32 {
 fn push_line(block: &mut String, line: &str) {
     block.push_str(line);
     block.push('\n');
-}
-
-/// A C-quoted path (`"b/a \"b\".txt"`), as git writes unusual names.
-fn unquote(path: &str) -> String {
-    let Some(inner) = path.strip_prefix('"').and_then(|p| p.strip_suffix('"')) else {
-        return path.to_owned();
-    };
-    let mut out = String::new();
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('t') => out.push('\t'),
-            Some('n') => out.push('\n'),
-            Some(other) => out.push(other),
-            None => {}
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -623,13 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn unquotes_c_quoted_paths() {
-        assert_eq!(unquote(r#""b/a \"q\"\tb.txt""#), "b/a \"q\"\tb.txt");
-        assert_eq!(unquote("b/plain.txt"), "b/plain.txt");
-    }
-
-    #[test]
-    fn reads_spot_paths_as_git_writes_them() {
+    fn reads_paths_as_git_writes_them() {
         assert_eq!(unquote_path(b"b/src/a.txt").as_deref(), Some("src/a.txt"));
         // A space makes git end the name with a tab.
         assert_eq!(unquote_path(b"b/\xc3\xbc c.txt\t").as_deref(), Some("\u{fc} c.txt"));

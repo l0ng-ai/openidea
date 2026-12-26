@@ -1,7 +1,9 @@
 /**
  * Django template usage: `{% load %}` tags, custom tag uses, filter uses and the `{% extends %}`
  * tag, read from the template parser's tree in document order. Built-in tags are left out of
- * tag events; built-in filters are included in filter events and left to the inspection to skip.
+ * tag events (block tags of bundled libraries, such as `blocktrans` and `cache`, are not
+ * built-ins and are included); built-in filters are included in filter events and left to the
+ * inspection to skip.
  */
 import type { SyntaxNode } from "@lezer/common";
 import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
@@ -185,16 +187,16 @@ export function parseTemplateUsage(text: string): TemplateUsage {
         filterTagEvents(text, node, tagName, events);
         return;
       }
-      if (node.name === "Tag") {
-        if (name === "load") {
-          const load = loadUsage(text, node, tagName);
-          if (load) events.push(load);
-          return;
-        }
-        if (name === "extends" && !extendsTag) extendsTag = { from: node.from, to: node.to };
-        if (name && !DJANGO_BUILTIN_TAGS.has(name)) {
-          events.push({ kind: "tag", name, from: tagName.from, to: tagName.to });
-        }
+      if (node.name === "Tag" && name === "load") {
+        const load = loadUsage(text, node, tagName);
+        if (load) events.push(load);
+        return;
+      }
+      if (node.name === "Tag" && name === "extends" && !extendsTag) {
+        extendsTag = { from: node.from, to: node.to };
+      }
+      if (name && !DJANGO_BUILTIN_TAGS.has(name)) {
+        events.push({ kind: "tag", name, from: tagName.from, to: tagName.to });
       }
     }
     for (let child = node.firstChild; child; child = child.nextSibling) visit(child);

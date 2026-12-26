@@ -7,6 +7,7 @@ import type { LanguageSemantics } from "../languages";
 import { registerLanguageSemantics } from "../languages";
 import {
   pythonFallbackRanges,
+  pythonRangesIn,
   pythonSymbolClasses,
   pythonSymbolKinds,
   pythonSyntaxRanges,
@@ -66,6 +67,9 @@ const pythonSemantics: LanguageSemantics = {
     pythonSyntaxRanges(tree, doc, symbols as Map<string, PythonSymbolKind>, format),
   fallbackRanges: (tree, doc, rainbow, symbols) =>
     pythonFallbackRanges(tree, doc, rainbow, symbols as Map<string, PythonSymbolKind>),
+  rangesIn: (tree, doc, windows, rainbow, format) => pythonRangesIn(tree, doc, windows, rainbow, format),
+  // Decorators and the first statement of a body can sit some text before the node they classify.
+  rangesReach: 300,
   tokenClasses({ type, modifiers, kind, classes }) {
     if (modifiers.includes("static")) classes.push("cm-sem-python-static");
     if (type === "method") classes.push("cm-sem-python-method-call");

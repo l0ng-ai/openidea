@@ -16,7 +16,8 @@ export interface LanguageChoice {
 }
 
 export interface ToolsBackend {
-  list(): Promise<ToolInfo[]>;
+  /** The status of every tool, or of `names` only, which waits for no other tool. */
+  list(names?: string[]): Promise<ToolInfo[]>;
   /** Static language and tool list, without probing installed executables. */
   catalog(): Promise<ToolCatalogEntry[]>;
   install(name: string, request: RequestId, onEvent: (e: InstallEvent) => void): Promise<ToolInfo>;
@@ -37,7 +38,7 @@ export interface ToolsBackend {
 }
 
 export const tauriToolsBackend: ToolsBackend = {
-  list: () => call(commands.toolsList()),
+  list: (names) => call(commands.toolsList(names ?? null)),
   catalog: () => call(commands.toolsCatalog()),
   install: (name, request, onEvent) => {
     const channel = new Channel<InstallEvent>();
@@ -186,8 +187,8 @@ export class MemoryToolsBackend implements ToolsBackend {
     this.stepMs = stepMs;
   }
 
-  async list() {
-    return this.tools.map((t) => ({ ...t }));
+  async list(names?: string[]) {
+    return this.tools.filter((t) => !names || names.includes(t.name)).map((t) => ({ ...t }));
   }
 
   async catalog(): Promise<ToolCatalogEntry[]> {

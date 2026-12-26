@@ -286,3 +286,62 @@ test("a card with more than four actions shows three and a More Actions menu wit
   await expect(menu).toBeVisible();
   await evidence(page, "overflow-menu-dark");
 });
+
+test("file notices use the editor window's command and fit in narrow splits", async ({ workbench: page }) => {
+  await openCardFile(page);
+  const set: DecorationSet = {
+    ...decorationSet([]),
+    items: [],
+    notice: {
+      source: "Build tools",
+      token: "scope-1",
+      content: {
+        text: "This file is outside the sync scope.",
+        level: "warning",
+        icon: null,
+        actions: [{ ...CONTINUE, label: "Resync file", tooltip: null, argument: PATH }, RUN],
+      },
+    },
+  };
+  await evidence(page, "notice-light-before");
+  await publish(page, set, true);
+  const notices = page.getByRole("status").filter({ hasText: "outside the sync scope" });
+  const sync = notices.getByRole("button", { name: "Resync file" });
+  await expect(sync).toBeVisible();
+  const run = notices.getByRole("button", { name: "Run" });
+  const glyph = (await run.locator("svg").boundingBox())!;
+  const button = (await run.boundingBox())!;
+  expect(Math.abs(glyph.y + glyph.height / 2 - button.y - button.height / 2)).toBeLessThan(1);
+  await evidence(page, "notice-light");
+  await sync.press("Enter");
+  await expect
+    .poll(() => ipcCalls(page, "plugin_run_command"))
+    .toMatchObject([{ pluginId: PLUGIN, commandId: "continue", arg: PATH, editor: { path: PATH } }]);
+  await page.locator(".cm-content").focus();
+  await page.evaluate(async () => {
+    const theme = "/src/workbench/theme.ts";
+    await (await import(/* @vite-ignore */ theme)).setTheme("dark");
+    const actions = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ actions)).executeAction("editor.splitRight");
+    window.__ipc.handlers.plugin_dismiss_editor_notice = () => null;
+  });
+  await page.setViewportSize({ width: 760, height: 720 });
+  await expect(notices).toHaveCount(2);
+  for (const panel of await notices.all()) {
+    await expect(panel.getByRole("button", { name: "Dismiss" })).toBeVisible();
+    expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+  await evidence(page, "notice-dark-split");
+  await notices.last().getByRole("button", { name: "Dismiss" }).press("Enter");
+  await expect
+    .poll(() => ipcCalls(page, "plugin_dismiss_editor_notice"))
+    .toEqual([{ pluginId: PLUGIN, token: "scope-1" }]);
+  // Replay the host's empty snapshot after dismissal in one split.
+  await page.evaluate(async (plugin) => {
+    const decorations = "/src/features/plugins/decorations.ts";
+    (await import(/* @vite-ignore */ decorations)).setPluginDecorations(plugin, []);
+  }, PLUGIN);
+  await expect(notices).toHaveCount(0);
+  await expect(page.locator(".cm-content")).toHaveCount(2);
+  await evidence(page, "notice-dark-split-dismissed");
+});

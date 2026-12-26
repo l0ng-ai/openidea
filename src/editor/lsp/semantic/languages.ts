@@ -60,13 +60,14 @@ export interface LanguageSemantics {
    * `syntaxRanges` and `fallbackRanges` (without symbols), at least those of the nodes overlapping `windows`
    * (sorted line ranges), for a language whose ranges each depend only on their node, its line and the text up to
    * `rangesReach` before it: equal there to the whole-tree passes, so an edit recomputes the lines it touches
-   * instead of the whole file.
+   * instead of the whole file. `format` is `editor.docstringFormat`.
    */
   rangesIn?(
     tree: Tree,
     doc: Text,
     windows: ReadonlyArray<{ from: number; to: number }>,
     rainbow?: (name: string) => string,
+    format?: string,
   ): { syntax: SemanticRange[]; fallback: SemanticRange[] };
   /** With `rangesIn`: how far past an edit (in UTF-16 units) the edited text can change a range. */
   rangesReach?: number;

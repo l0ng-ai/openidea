@@ -34,6 +34,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
 import type { ContributedDefinition } from "@/editor/api";
+import { useBuild } from "./store";
 import {
   inArtifactElement,
   inModuleEntry,
@@ -259,6 +260,21 @@ describe("POM go to declaration", () => {
     view.dispatch({ changes: { from: 0, insert: " " } });
     await vi.waitFor(() => expect(ipc.cancelRequest).toHaveBeenCalledWith(7));
     finish({ status: "ok", data: [] });
+  });
+
+  it("asks again for the gutter when the Maven model changes, which can move the POM to another project", async () => {
+    vi.useFakeTimers();
+    ipc.mavenManagedDeclarations.mockResolvedValue({ status: "ok", data: [] });
+    view = new EditorView({ state: state(pom) });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ipc.mavenManagedDeclarations).toHaveBeenCalledTimes(1);
+    useBuild.setState({ loading: true });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ipc.mavenManagedDeclarations).toHaveBeenCalledTimes(1);
+    useBuild.setState({ model: { maven: { projects: [] } } } as never);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ipc.mavenManagedDeclarations).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
   });
 
   it("says so when nothing resolves, without navigating", async () => {

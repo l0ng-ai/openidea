@@ -10,10 +10,13 @@
 //! - `process:<program>` grants record the program's absolute path and file
 //!   hash at grant time. Calls use that path, never a `PATH` lookup, and fail
 //!   when the file changed (re-confirmation needed).
+//! - `plugin:<api>` grants record what the API could do when it was granted: one that
+//!   can do more since (the plugin exposing it was updated) must be granted again.
 //! - `java.agent` grants record the agent jar's path and hash the same way;
 //!   a launch adds the agent only while the jar still has that hash.
 
 use crate::capability::{Capability, Risk};
+use crate::plugin_api::ApiTerms;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -38,6 +41,23 @@ pub struct BinaryGrant {
     pub path: PathBuf,
     /// blake3 of the file when granted.
     pub hash: String,
+    /// Display only. Grants written before executable reviews lack these details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<BinaryInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryInfo {
+    pub size: u64,
+    pub modified_ms: Option<u64>,
+    pub approved_ms: u64,
+}
+
+impl BinaryGrant {
+    pub fn same_file(&self, other: &Self) -> bool {
+        self.path == other.path && self.hash == other.hash
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +94,9 @@ pub struct Grant {
     /// Explicit global executable choices, retained for the next re-approval.
     #[serde(default)]
     pub program_choices: BTreeMap<String, PathBuf>,
+    /// API id → what the user agreed to for its `plugin:<api>` grant.
+    #[serde(default)]
+    pub apis: BTreeMap<String, ApiTerms>,
     /// Migrated from 0.1: capabilities not granted yet are asked for on first
     /// use instead of blocking the plugin from loading.
     #[serde(default)]
@@ -83,6 +106,18 @@ pub struct Grant {
 impl Grant {
     pub fn has(&self, cap: &Capability) -> bool {
         self.granted.iter().filter_map(|s| s.parse::<Capability>().ok()).any(|g| g.covers(cap))
+    }
+
+    /// [`has`](Self::has), and for `plugin:<api>` that the grant covers the API as it is now
+    /// (`apis`: API id → its terms).
+    pub fn allows(&self, cap: &Capability, apis: &BTreeMap<String, ApiTerms>) -> bool {
+        self.has(cap)
+            && match cap {
+                Capability::PluginApi(id) => {
+                    self.apis.get(id).zip(apis.get(id)).is_some_and(|(agreed, now)| agreed.cover(now))
+                }
+                _ => true,
+            }
     }
 }
 
@@ -95,6 +130,8 @@ pub struct Request<'a> {
     pub package_hash: &'a str,
     pub required: Vec<Capability>,
     pub optional: Vec<Capability>,
+    /// API id → its terms now, for the `plugin:<api>` ones among them.
+    pub apis: BTreeMap<String, ApiTerms>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,7 +263,7 @@ impl Ledger {
         if !grant.confirmed {
             return (Decision::NeedsConfirmation { new: req.required.clone(), first_time: true }, changed);
         }
-        let new: Vec<Capability> = req.required.iter().filter(|c| !grant.has(c)).cloned().collect();
+        let new: Vec<Capability> = req.required.iter().filter(|c| !grant.allows(c, &req.apis)).cloned().collect();
         if !new.is_empty() && !grant.ask_on_use {
             return (Decision::NeedsConfirmation { new, first_time: false }, changed);
         }
@@ -236,7 +273,8 @@ impl Ledger {
             grant.package_hash = req.package_hash.to_owned();
             changed = true;
         }
-        let granted = req.required.iter().chain(&req.optional).filter(|c| grant.has(c)).cloned().collect();
+        let granted =
+            req.required.iter().chain(&req.optional).filter(|c| grant.allows(c, &req.apis)).cloned().collect();
         (Decision::Allowed { granted, pending: new }, changed)
     }
 
@@ -259,6 +297,11 @@ impl Ledger {
         grant.ask_on_use = false;
         for cap in req.required.iter().chain(accepted_optional) {
             grant.granted.insert(cap.to_string());
+            if let Capability::PluginApi(id) = cap
+                && let Some(terms) = req.apis.get(id)
+            {
+                grant.apis.insert(id.clone(), terms.clone());
+            }
         }
         for cap in &req.optional {
             let s = cap.to_string();
@@ -280,7 +323,18 @@ impl Ledger {
             grant.declined.remove(&s);
             grant.granted.insert(s)
         } else {
+            if matches!(cap, Capability::PluginApi(_)) {
+                // An answer: it is not asked for again.
+                grant.declined.insert(s);
+            }
             revoke_capability(grant, cap)
+        }
+    }
+
+    /// Records what the user agreed to for a `plugin:<api>` grant.
+    pub fn set_api_terms(&mut self, subject: &Subject, api: &str, terms: ApiTerms) {
+        if let Some(grant) = self.grants.get_mut(subject) {
+            grant.apis.insert(api.to_owned(), terms);
         }
     }
 
@@ -426,6 +480,9 @@ fn revoke_capability(grant: &mut Grant, cap: &Capability) -> bool {
     if matches!(cap, Capability::NetSetting { .. }) {
         grant.setting_hosts.remove(&s);
     }
+    if let Capability::PluginApi(id) = cap {
+        grant.apis.remove(id);
+    }
     if let Capability::Process(_) | Capability::JavaAgent = cap {
         grant.binaries.remove(&s);
         for binaries in grant.project_binaries.values_mut() {
@@ -457,8 +514,17 @@ pub fn approve_program(path: &Path) -> Result<BinaryGrant, String> {
         return Err("choose an absolute executable file".into());
     }
     let path = canonical_dir(path);
-    let hash = file_hash(&path).map_err(|e| e.to_string())?;
-    Ok(BinaryGrant { path, hash })
+    let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    let hash = hash_file(file).map_err(|e| e.to_string())?;
+    let millis =
+        |time: std::time::SystemTime| time.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
+    let info = Some(BinaryInfo {
+        size: metadata.len(),
+        modified_ms: metadata.modified().ok().and_then(millis),
+        approved_ms: millis(std::time::SystemTime::now()).ok_or("invalid system clock")?,
+    });
+    Ok(BinaryGrant { path, hash, info })
 }
 
 /// Resolves a `process:` program to an absolute path once, at grant time:
@@ -525,8 +591,12 @@ fn is_executable(p: &Path) -> bool {
 
 /// blake3 of a file, hex.
 pub fn file_hash(path: &Path) -> std::io::Result<String> {
+    hash_file(std::fs::File::open(path)?)
+}
+
+fn hash_file(file: std::fs::File) -> std::io::Result<String> {
     let mut hasher = blake3::Hasher::new();
-    hasher.update_reader(std::fs::File::open(path)?)?;
+    hasher.update_reader(file)?;
     Ok(hasher.finalize().to_hex().to_string())
 }
 
@@ -581,7 +651,37 @@ mod tests {
             package_hash: hash,
             required: caps(required),
             optional: caps(optional),
+            apis: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn an_api_is_asked_for_again_only_when_it_can_do_more() {
+        let api = |risk, uses: &[&str]| ApiTerms { risk, uses: uses.iter().map(|u| (*u).to_owned()).collect() };
+        let with = |required: &[&str], optional: &[&str], terms| Request {
+            apis: BTreeMap::from([("acme.orm.entities".to_owned(), terms)]),
+            ..req("1.0.0", "h", required, optional)
+        };
+        let cap = caps(&["plugin:acme.orm.entities"]);
+        let agreed = api(Risk::Medium, &["project.read", "net:x.org"]);
+        let mut l = Ledger::in_memory();
+        l.confirm(&with(&["plugin:acme.orm.entities"], &[], agreed.clone()), &[], BTreeMap::new());
+        for same_or_less in [agreed, api(Risk::Low, &["project.read"])] {
+            let r = with(&["plugin:acme.orm.entities"], &[], same_or_less);
+            assert_eq!(l.decide(&r), Decision::Allowed { granted: cap.clone(), pending: vec![] });
+        }
+        for more in [api(Risk::High, &["project.read"]), api(Risk::Medium, &["project.read", "vcs.read"])] {
+            let r = with(&["plugin:acme.orm.entities"], &[], more.clone());
+            assert_eq!(l.decide(&r), Decision::NeedsConfirmation { new: cap.clone(), first_time: false });
+            // An optional one is only lost.
+            let r = with(&[], &["plugin:acme.orm.entities"], more);
+            assert_eq!(l.decide(&r), Decision::Allowed { granted: vec![], pending: vec![] });
+        }
+
+        let subject = Subject::Installed("p".into());
+        l.set(&subject, &cap[0], false);
+        let grant = l.get(&subject).unwrap();
+        assert!(grant.apis.is_empty() && grant.declined.contains("plugin:acme.orm.entities"));
     }
 
     #[test]
@@ -760,7 +860,7 @@ mod tests {
         let mut l = Ledger::in_memory();
         let r = req("1.0.0", "h", &["process:tool"], &[]);
         let cap: Capability = "process:tool".parse().unwrap();
-        let bin = BinaryGrant { path: resolved.clone(), hash: file_hash(&resolved).unwrap() };
+        let bin = BinaryGrant { info: None, path: resolved.clone(), hash: file_hash(&resolved).unwrap() };
         l.confirm(&r, &[], [(cap.to_string(), bin)].into());
         assert_eq!(l.check_binary(&r.subject, &cap).unwrap(), resolved);
         std::fs::write(&tool, "#!/bin/sh\necho evil\n").unwrap();
@@ -796,7 +896,7 @@ mod tests {
         let mut l = Ledger::in_memory();
         let r = req("1.0.0", "h", &["process:cargo"], &[]);
         let cap: Capability = "process:cargo".parse().unwrap();
-        let bin = BinaryGrant { path: resolved.clone(), hash: file_hash(&resolved).unwrap() };
+        let bin = BinaryGrant { info: None, path: resolved.clone(), hash: file_hash(&resolved).unwrap() };
         l.confirm(&r, &[], [(cap.to_string(), bin)].into());
         assert_eq!(l.check_binary(&r.subject, &cap).unwrap(), resolved);
         std::fs::write(&target, "#!/bin/sh\necho evil\n").unwrap();
@@ -808,7 +908,7 @@ mod tests {
         let mut l = Ledger::in_memory();
         let r = req("1.0.0", "h", &[], &["java.agent"]);
         let cap = Capability::JavaAgent;
-        let jar = BinaryGrant { path: "/plugins/p/agent.jar".into(), hash: "abc".into() };
+        let jar = BinaryGrant { info: None, path: "/plugins/p/agent.jar".into(), hash: "abc".into() };
         l.confirm(&r, std::slice::from_ref(&cap), [(cap.to_string(), jar.clone())].into());
         assert_eq!(l.pinned_binary(&r.subject, &cap), Some(jar.clone()));
         l.set(&r.subject, &cap, false);
@@ -825,7 +925,7 @@ mod tests {
         let setting_cap: Capability = "net:setting:server".parse().unwrap();
         let java_agent = Capability::JavaAgent;
         let r = req("1.0.0", "h1", &["project.read"], &["net:ask", "net:setting:server", "java.agent"]);
-        let jar = BinaryGrant { path: "/plugins/p/agent.jar".into(), hash: "abc".into() };
+        let jar = BinaryGrant { info: None, path: "/plugins/p/agent.jar".into(), hash: "abc".into() };
         l.confirm(
             &r,
             &[net_ask.clone(), setting_cap.clone(), java_agent.clone()],
