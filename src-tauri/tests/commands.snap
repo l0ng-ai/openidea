@@ -10,6 +10,7 @@ account_sign_in                              always             desktop      bin
 account_sign_out                             always             desktop      bindings async
 active_tasks                                 always             project_host bindings sync
 agent_accept_changes                         trusted            project_host bindings async
+agent_all_tasks                              always             project_host bindings sync
 agent_answer_question                        trusted            project_host bindings async
 agent_archive                                always             project_host bindings sync
 agent_automation_delete                      trusted            project_host bindings async
@@ -137,6 +138,7 @@ agent_stage_attachment                       trusted            project_host bin
 agent_statusline                             trusted            project_host bindings async
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
+agent_subscribe_all                          always             project_host bindings sync
 agent_subscribe_mobile                       always             project_host bindings async
 agent_swap_accepted_changes                  trusted            project_host bindings async
 agent_swarm_available                        always             project_host bindings sync
@@ -156,6 +158,7 @@ agent_unaccept_changes                       trusted            project_host bin
 agent_unarchive                              always             project_host bindings sync
 agent_unqueue                                always             project_host bindings sync
 agent_unsubscribe                            always             project_host bindings sync
+agent_unsubscribe_all                        always             project_host bindings sync
 agent_workspace_observability                always             project_host bindings async
 analysis_locate_duplicates                   always             project_host bindings async
 android_debug_start                          trusted            desktop      bindings async

@@ -616,6 +616,7 @@ impl Host {
         self.mcp_agent_runs.forget_window(window);
         self.debugger.forget_breakpoints(self.owner_window(window));
         self.external_logs.write().remove(self.owner_window(window));
+        self.automations.unsubscribe_all(window);
         let owner = self.owner_window(window);
         let (project, requests) = {
             // A request registering after the drain must not resolve the old project.
@@ -695,6 +696,11 @@ impl Host {
         let mut terminals = self.terminals.detach_key(project.views.key());
         terminals.extend(self.terminals.detach_key(self.owner_window(window)));
         let root = (!project.light).then(|| project.root.clone());
+        if !project.light {
+            // While the manager's sinks (each cross-project subscription's stream) are still
+            // attached: the `Unsubscribed` event for this root reaches every subscribed window.
+            self.automations.project_closed_for_all(self, &project.root, &project.agents);
+        }
         let shutdown_agents = if !project.light
             && self.automations.retain_on_window_close(self, &project.root, &project.agents, agent_reason)
         {

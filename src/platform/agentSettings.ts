@@ -1,9 +1,12 @@
 /** Settings › Agents, with defaults filled in (mirrors `ide-core::settings` defaults). */
 import { useMemo } from "react";
 import type { AgentSettings } from "@/bindings";
-import { useProject } from "./project";
+import { useProject } from "@/platform/project";
 
-type ResolvedAgentSettings = Required<AgentSettings>;
+export type ResolvedAgentSettings = Required<AgentSettings> & {
+  navigation: Required<Required<AgentSettings>["navigation"]>;
+  panel: Required<Required<AgentSettings>["panel"]>;
+};
 
 /** Settings › Agents › General: default and bounds for `agents.idleReleaseMinutes` (0 = never release on idle). */
 export const DEFAULT_AGENT_IDLE_RELEASE_MINUTES = 5;
@@ -70,9 +73,15 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
     otlpEndpoint: "",
     otlpHeaders: {},
   },
+  navigation: {
+    click: "window",
+  },
+  panel: {
+    scope: "all",
+  },
 };
 
-function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
+export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
   const set = Object.fromEntries(Object.entries(s ?? {}).filter(([, v]) => v !== undefined && v !== null));
   return {
     ...DEFAULT_AGENT_SETTINGS,
@@ -84,6 +93,18 @@ function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgen
     observability: {
       ...DEFAULT_AGENT_SETTINGS.observability,
       ...Object.fromEntries(Object.entries(s?.observability ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    navigation: {
+      ...DEFAULT_AGENT_SETTINGS.navigation,
+      ...Object.fromEntries(Object.entries(s?.navigation ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+      // A setting from a future version, or hand-edited: the default is safer than breaking.
+      click: s?.navigation?.click === "project" ? "project" : "window",
+    },
+    panel: {
+      ...DEFAULT_AGENT_SETTINGS.panel,
+      ...Object.fromEntries(Object.entries(s?.panel ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+      // A setting from a future version, or hand-edited: the default is safer than breaking.
+      scope: s?.panel?.scope === "current" ? "current" : "all",
     },
   };
 }

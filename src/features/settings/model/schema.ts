@@ -561,6 +561,22 @@ function agentSwarmSettings(v: unknown): Required<Required<AgentSettings>["swarm
   return { machines, memberModels, memberEfforts };
 }
 
+function agentNavigationSettings(v: unknown): Required<Required<AgentSettings>["navigation"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.navigation;
+  return {
+    click: oneOf(a.click, ["window", "project"] as const, d.click ?? "window"),
+  };
+}
+
+function agentPanelSettings(v: unknown): Required<Required<AgentSettings>["panel"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.panel;
+  return {
+    scope: oneOf(a.scope, ["current", "all"] as const, d.scope ?? "all"),
+  };
+}
+
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
   typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : d;
 const num = (v: unknown, d: number, { min, max }: { min: number; max: number }, int = false) => {
@@ -772,6 +788,8 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       automations: agentAutomationSettings(agents.automations),
       swarm: agentSwarmSettings(agents.swarm),
       observability: agentObservabilitySettings(agents.observability),
+      navigation: agentNavigationSettings(agents.navigation),
+      panel: agentPanelSettings(agents.panel),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),

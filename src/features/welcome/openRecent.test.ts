@@ -109,7 +109,8 @@ describe("openRecent", () => {
     useProject.setState({ lightEdit: true });
     openWindow.mockResolvedValue({ status: "ok", data: { kind: "focused", label: "project-1" } });
     expect(await openRecent({ path: "/p/local", name: "local" })).toBe(true);
-    expect(openWindow).toHaveBeenCalledWith("/p/local", false, [], false);
+    // A recent project carries no task, so the task-bound launch field stays null.
+    expect(openWindow).toHaveBeenCalledWith("/p/local", false, [], false, null);
     expect(openProject).not.toHaveBeenCalled();
     expect(useProject.getState().lightEdit).toBe(true);
   });

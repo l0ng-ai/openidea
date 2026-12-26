@@ -93,6 +93,9 @@ pub struct Launch {
     /// Get from VCS windows: the repository URL to fill in.
     #[serde(default)]
     pub clone_url: Option<String>,
+    /// The agent task whose conversation the window should show (`agents.openTaskInWorktreeWindow`).
+    #[serde(default)]
+    pub task: Option<String>,
 }
 
 /// What a lightweight editor window shows: a file, with optional caret / selection (0-based), or
@@ -1810,7 +1813,7 @@ pub fn open_recent_project(app: &AppHandle, path: &Path, join_tabs: bool) -> Ide
         }
         return Ok(());
     }
-    match open_project_window(app, path, false, Vec::new(), None) {
+    match open_project_window(app, path, false, Vec::new(), None, None) {
         Ok(OpenOutcome::Focused { .. } | OpenOutcome::Opened { .. }) => Ok(()),
         Ok(OpenOutcome::Current) => {
             let root = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -1833,6 +1836,7 @@ pub fn open_project_window(
     new_window: bool,
     files: Vec<PathBuf>,
     tab_anchor: Option<&str>,
+    task: Option<String>,
 ) -> IdeResult<OpenOutcome> {
     // Before touching the share: a stat on `\\wsl.localhost` is what makes it slow.
     if let Some(remote) = wsl_launch(path) {
@@ -1841,6 +1845,10 @@ pub fn open_project_window(
     let root = ide_core::canonicalize(path).map_err(|e| IdeError::not_found(format!("{}: {e}", path.display())))?;
     tracing::info!("open_project_window {} new_window={new_window} tab_anchor={tab_anchor:?}", root.display());
     if let Some(w) = find_project_window(app, &root) {
+        if let Some(task) = task {
+            app.state::<WindowsState>().set_launch(w.label(), Launch { task: Some(task), ..Default::default() });
+            let _ = app.emit_to(w.label(), LAUNCH_EVENT, ());
+        }
         let anchor = tab_anchor.map(str::to_owned).or_else(|| {
             crate::window_groups::open_in_tab_enabled(app)
                 .then(|| crate::window_groups::merge_anchor(app, Some(w.label())).map(|a| a.label().to_owned()))
@@ -1868,7 +1876,17 @@ pub fn open_project_window(
         return Ok(OpenOutcome::Current);
     }
     let placement = tab_anchor.map_or(TabPlacement::Auto, TabPlacement::Anchor);
-    let window = create_window_with(app, Some(root), files, placement)?;
+    let window = create_window_for(
+        app,
+        None,
+        Launch {
+            project: Some(root.into()),
+            files: files.into_iter().map(Into::into).collect(),
+            task,
+            ..Default::default()
+        },
+        placement,
+    )?;
     Ok(OpenOutcome::Opened { label: window.label().to_owned() })
 }
 

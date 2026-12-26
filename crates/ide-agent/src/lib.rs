@@ -2199,6 +2199,13 @@ impl AgentManager {
         self.shared.sinks.read().keys().cloned().collect()
     }
 
+    /// Every task, without registering a sink: a read-only snapshot for cross-project views.
+    pub fn list_tasks(&self) -> Vec<AgentTask> {
+        let mut tasks: Vec<AgentTask> = self.tasks.read().values().map(|t| t.state.lock().snapshot()).collect();
+        tasks.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+        tasks
+    }
+
     pub fn has_live_work(&self) -> bool {
         self.tasks.read().values().any(|task| {
             let state = task.state.lock();
@@ -7271,6 +7278,12 @@ impl AgentManager {
     /// Stops sending events to UI sinks (project closing).
     pub fn detach_sinks(&self) {
         self.shared.sinks.write().clear();
+    }
+
+    /// Removes one view's sink (a shared manager serves several windows; only `subscriber`
+    /// goes, the other windows keep their events).
+    pub fn detach_sink(&self, subscriber: &str) {
+        self.shared.sinks.write().remove(subscriber);
     }
 
     /// Stops sending events to UI sinks while keeping internal host subscribers (`__`-prefixed,

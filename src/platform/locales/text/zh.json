@@ -16529,5 +16529,20 @@
   "Keep All": "全部保留",
   "Undo File": "撤销此文件",
   "Keep File": "保留此文件",
-  "More Agent Review Actions": "更多代理审查操作"
+  "More Agent Review Actions": "更多代理审查操作",
+  "Task Switcher": "任务切换器",
+  "Type to filter tasks": "输入以筛选任务",
+  "No tasks yet": "尚无任务",
+  "Open in This Window": "在此窗口中打开",
+  "Another project": "另一个项目",
+  "Open in another window": "在另一个窗口中打开",
+  "Open this task in its project window": "在其项目窗口中打开此任务",
+  "Open Worktree in New Window": "在新窗口中打开工作树",
+  "Could not open the worktree window": "无法打开工作树窗口",
+  "Could not open the project": "无法打开项目",
+  "Could not open the task": "无法打开任务",
+  "The task's project opened, but its conversation is not available yet. Try opening it again.": "任务的项目已打开，但对话尚不可用。请重试。",
+  "Workers": "工作进程",
+  "Agents panel lists tasks from": "智能体面板列出的任务来自",
+  "Panel": "面板"
 }
