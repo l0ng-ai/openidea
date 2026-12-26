@@ -29,6 +29,8 @@ const MAX_DEPTH: usize = 8;
 const MAX_CANDIDATES: usize = 10;
 /// Class-hierarchy query results kept per [`PythonLibraries`].
 const MAX_CLASS_QUERIES: usize = 64;
+/// Exporter lookups kept per [`ModuleIndex`] while the symbol pass builds.
+const MAX_CACHED_NAME_LOOKUPS: usize = 64;
 
 /// An import that binds a name: `from module import name`, or `import module` without `name`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -187,12 +189,15 @@ impl PythonLibraryIndex {
 struct ModuleIndex {
     sources: Vec<Source>,
     index: PythonLibraryIndex,
+    /// Name → the modules exporting it, as looked up while the symbol pass builds; cleared when
+    /// full so repeated lookups of a name need not re-read its files.
+    exporters: Mutex<HashMap<String, Vec<u32>>>,
 }
 
 impl ModuleIndex {
     fn from_sources(sources: Vec<Source>) -> Self {
         let index = PythonLibraryIndex::module_index(&sources);
-        Self { sources, index }
+        Self { sources, index, exporters: Mutex::new(HashMap::new()) }
     }
 
     /// The candidates of the finished index, without waiting for the symbol pass: `name` is looked
@@ -205,7 +210,24 @@ impl ModuleIndex {
         syntax: &Syntax,
         cancel: &CancellationToken,
     ) -> Option<Vec<PythonImportCandidate>> {
-        let exporters = PythonLibraryIndex::exporters(&self.sources, name, syntax, cancel)?;
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let cached = self.exporters.lock().get(name).cloned();
+        let exporters = match cached {
+            Some(exporters) => exporters,
+            None => {
+                let exporters = PythonLibraryIndex::exporters(&self.sources, name, syntax, cancel)?;
+                let mut cache = self.exporters.lock();
+                if !cache.contains_key(name) {
+                    if cache.len() >= MAX_CACHED_NAME_LOOKUPS {
+                        cache.clear();
+                    }
+                    cache.insert(name.to_owned(), exporters.clone());
+                }
+                exporters
+            }
+        };
         Some(self.index.candidates_with(name, &exporters))
     }
 }
@@ -814,6 +836,33 @@ mod tests {
         let found = describe(partial.candidates("tqdm", &Syntax::new(), &CancellationToken::new()).unwrap());
         assert_eq!(found, ["import tqdm", "from tqdm import tqdm", "from tqdm.std import tqdm"]);
         assert_eq!(found, candidates(&scan(&roots), "tqdm"));
+    }
+
+    #[test]
+    fn exporter_lookups_are_cached_while_the_symbol_pass_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pkg.py");
+        write(dir.path(), "pkg.py", "def Widget(): pass\n");
+        let modules = ModuleIndex::from_sources(vec![Source {
+            module: "pkg".into(),
+            file: Some(path.clone()),
+            namespace: false,
+        }]);
+        let (syntax, cancel) = (Syntax::new(), CancellationToken::new());
+        let first = describe(modules.candidates("Widget", &syntax, &cancel).unwrap());
+        assert_eq!(first, ["from pkg import Widget"]);
+
+        // The second lookup answers from the cache, even though the file is gone now.
+        fs::remove_file(&path).unwrap();
+        assert_eq!(describe(modules.candidates("Widget", &syntax, &cancel).unwrap()), first);
+
+        // Other names are still looked up on disk.
+        assert!(modules.candidates("Other", &syntax, &cancel).unwrap().is_empty());
+
+        // A cancelled request does not answer from the cache either.
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(modules.candidates("Widget", &syntax, &cancelled).is_none());
     }
 
     #[test]
