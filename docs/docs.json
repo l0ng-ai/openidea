@@ -2,7 +2,7 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "mint",
   "name": "OpenIDEA",
-  "description": "The IDE you know, rebuilt in Rust.",
+  "description": "An open-source IDE with a workspace for running coding agents in parallel, built in Rust.",
   "colors": {
     "primary": "#3871E1",
     "light": "#8FB3FF",

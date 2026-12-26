@@ -37,8 +37,8 @@
     "category": "DeveloperTool",
     "copyright": "Copyright © 2026 OpenIDEA contributors",
     "license": "Apache-2.0",
-    "shortDescription": "An open-source IDE inspired by IntelliJ IDEA",
-    "longDescription": "OpenIDEA is an open-source IDE inspired by IntelliJ IDEA. Not affiliated with JetBrains.",
+    "shortDescription": "An open-source IDE with parallel coding agents",
+    "longDescription": "OpenIDEA is an open-source IDE with a workspace for running coding agents in parallel. Not affiliated with JetBrains.",
     "macOS": {
       "entitlements": "./Entitlements.plist",
       "minimumSystemVersion": "11.0"

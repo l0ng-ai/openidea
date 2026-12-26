@@ -1,6 +1,6 @@
 ---
 name: OpenIDEA
-description: The IDE you know, rebuilt in Rust.
+description: An open-source IDE with a workspace for running coding agents in parallel.
 colors:
   workbench-blue: "#3871e1"
   link-blue: "#2f5eb9"

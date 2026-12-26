@@ -8,7 +8,7 @@
   "app.about.platform": "Plateforme",
   "app.about.runtime": "Environnement d'exécution",
   "app.about.showConfig": "Ouvrir le dossier de configuration",
-  "app.about.tagline": "Un IDE open source inspiré d'IntelliJ IDEA",
+  "app.about.tagline": "Un IDE open source avec des agents de codage en parallèle",
   "app.about.thirdParty": "Inclut des icônes de la plateforme IntelliJ (Apache-2.0).",
   "app.about.title": "À propos d'OpenIDEA",
   "app.about.version": "Version",

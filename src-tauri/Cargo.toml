@@ -1,6 +1,6 @@
 [package]
 name = "openidea"
-description = "OpenIDEA desktop shell: an open-source IDE inspired by IntelliJ IDEA"
+description = "OpenIDEA desktop shell: an open-source IDE with parallel coding agents"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
