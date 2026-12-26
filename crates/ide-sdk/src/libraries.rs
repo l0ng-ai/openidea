@@ -852,9 +852,11 @@ pub(crate) fn python_library_paths(out: &str, folders: &[PathBuf]) -> Vec<PathBu
     sysconfig.into_iter().chain(outside_folders(sys_path, folders)).collect()
 }
 
-/// `sys.path` of `python`, from the same cached probe `python_libraries` uses; `None` when it
-/// cannot run or was cancelled.
+/// `sys.path` of `python`; `None` when it cannot run or was cancelled. Always asks the interpreter,
+/// for the module roots too: an editable install adds a `.pth` entry without changing any file the
+/// cached probe is stamped with.
 pub fn python_sys_path(python: &Path, cancel: &CancellationToken) -> Option<Vec<PathBuf>> {
+    PYTHON_PROBE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(python);
     let out = python_probe_output(python, cancel)?;
     Some(python_probe_paths(&out).0)
 }
@@ -2334,6 +2336,24 @@ mod python_tests {
         std::fs::write(&cfg, "home = /usr/bin\nversion = 3.13.0\n").unwrap();
         assert_eq!(python_libraries(&venv_python, None, &[]).unwrap().name, "Python 3.13 (.venv)");
         assert_eq!(calls(&venv_log), 2);
+    }
+
+    /// Show Paths lists what an install just added to `sys.path`.
+    #[cfg(unix)]
+    #[test]
+    fn python_sys_path_asks_the_interpreter_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let bin = base.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = base.join("calls.log");
+        let list = base.join("sys-path.json");
+        std::fs::write(&list, "[\"/one\"]\n").unwrap();
+        let python = fake_python(&bin, &log, &format!("echo '[]'; cat '{}'; echo 'Python 3.12.3'", list.display()));
+        let cancel = CancellationToken::new();
+        assert_eq!(python_sys_path(&python, &cancel).unwrap(), [PathBuf::from("/one")]);
+        std::fs::write(&list, "[\"/one\", \"/editable\"]\n").unwrap();
+        assert_eq!(python_sys_path(&python, &cancel).unwrap(), [PathBuf::from("/one"), PathBuf::from("/editable")]);
     }
 
     #[test]
