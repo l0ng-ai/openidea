@@ -447,3 +447,31 @@ it("carries the unnecessary stop statement inspection over", () => {
   });
   expect(result.unmapped).toEqual([]);
 });
+
+it("carries the multiple variables in one declaration inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="MultipleVariablesInDeclarationInspection" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-multiple-variables-in-declaration": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the multiple variables in one declaration options over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="MultipleVariablesInDeclarationInspection" enabled="true" level="INFORMATION" enabled_by_default="true">' +
+    '<option name="ignoreForLoopDeclarations" value="false" />' +
+    "</inspection_tool></profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-multiple-variables-in-declaration": {
+      enabled: true,
+      severity: "none",
+      options: { ignoreForLoopDeclarations: false },
+    },
+  });
+  expect(result.unmapped).toEqual([]);
+});

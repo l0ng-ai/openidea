@@ -250,6 +250,10 @@ export const JAVA_SERIAL_VERSION_INSPECTION = "java:missing-serial-version";
 export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_PRODUCER = "java-unnecessary-label-on-break-statement";
 export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_INSPECTION = "builtin:java-unnecessary-label-on-break-statement";
 
+/** Producer key of the multiple variables in one declaration inspection's diagnostics. */
+export const JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_PRODUCER = "java-multiple-variables-in-declaration";
+export const JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION = "builtin:java-multiple-variables-in-declaration";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -1115,6 +1119,25 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description: "Reports missing whitespaces before and after comparison operators in Django templates.",
     defaultLevel: "warning",
+  },
+  // Deliberately no defaultLevel: the inspection reports warnings and information by case, and
+  // applyProfile keeps each diagnostic's raw severity when no level is set.
+  {
+    id: JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION,
+    suppressId: "MultipleVariablesInDeclaration",
+    producer: JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_PRODUCER,
+    name: "Multiple variables in one declaration",
+    group: "Java",
+    description:
+      "Reports a local variable declaration or field that declares two or more variables at once, such as 'int a = 1, b = 2;'. Enum constants, enhanced 'for' declarations and try-with-resources declarations are left alone. With \"Ignore 'for' loop declarations\" on (the default), a 'for' loop initializer is reported as information instead of a warning. With \"Only warn on different array dimensions in a single declaration\" on, a declaration whose variables differ in array dimensions is a warning and one whose variables share the same dimensions is information, and the message names the array dimensions. A warning highlights the first variable's name and information highlights the whole declaration. Alt+Enter offers 'Split into separate declarations': modifiers, annotations and comments between declarators are kept, C-style array brackets move into the type, and a 'for' initializer keeps its first variable in the header (its last when a later variable's initializer refers to an earlier variable) and moves the others before the loop, wrapping a loop that is not already in a block. The inspection reads only the syntax tree.",
+    options: [
+      { key: "ignoreForLoopDeclarations", label: "Ignore 'for' loop declarations", default: true },
+      {
+        key: "onlyWarnArrayDimensions",
+        label: "Only warn on different array dimensions in a single declaration",
+        default: false,
+      },
+    ],
   },
 ];
 

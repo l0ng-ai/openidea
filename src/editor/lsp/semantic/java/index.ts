@@ -6,6 +6,10 @@ import { javaBreakStringIntentions } from "./breakString";
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import { javaEscapeRanges } from "./escapes";
+import {
+  javaMultipleVariablesInDeclarationFixes,
+  javaMultipleVariablesInDeclarationIntentions,
+} from "./multipleVariablesInDeclaration";
 import { reassignedAt } from "./reassigned";
 import { javaTextBlockIntentions } from "./textBlock";
 import {
@@ -129,8 +133,12 @@ const javaSemantics: LanguageSemantics = {
     ...javaCopyStringIntentions(view),
     ...numberLiteralIntentions(view, "java"),
     ...javaUnnecessaryLabelOnBreakStatementIntentions(view),
+    ...javaMultipleVariablesInDeclarationIntentions(view),
   ],
-  quickFixes: (view, from, to) => [...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to)],
+  quickFixes: (view, from, to) => [
+    ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
+    ...javaMultipleVariablesInDeclarationFixes(view, from, to),
+  ],
 };
 
 registerLanguageSemantics("java", javaSemantics);
