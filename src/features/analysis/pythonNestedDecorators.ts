@@ -62,7 +62,7 @@ export interface NestedDecoratorsFinding {
   removeTo: number;
 }
 
-interface DecoratorInfo {
+export interface DecoratorInfo {
   from: number;
   exprFrom: number;
   exprTo: number;
@@ -84,7 +84,7 @@ function hasError(node: SyntaxNode): boolean {
 }
 
 /** The expression of a `Decorator` node, ignoring `@` and a trailing comment, or null on syntax errors. */
-function decoratorInfo(node: SyntaxNode, doc: Text): DecoratorInfo | null {
+export function decoratorInfo(node: SyntaxNode, doc: Text): DecoratorInfo | null {
   if (hasError(node)) return null;
   let exprFrom = -1;
   let exprTo = -1;
@@ -101,7 +101,7 @@ function decoratorInfo(node: SyntaxNode, doc: Text): DecoratorInfo | null {
 }
 
 /** Whether a decorated definition's signature (not its body) contains parser errors. */
-function signatureHasError(definition: SyntaxNode): boolean {
+export function signatureHasError(definition: SyntaxNode): boolean {
   if (definition.type.isError) return true;
   for (let child = definition.firstChild; child; child = child.nextSibling) {
     if (child.name === "Body") {
@@ -115,7 +115,11 @@ function signatureHasError(definition: SyntaxNode): boolean {
 }
 
 /** Whole lines from the decorator's line through the line its expression ends on, including indentation. */
-function removalRange(doc: Text, decoratorFrom: number, exprTo: number): { removeFrom: number; removeTo: number } {
+export function removalRange(
+  doc: Text,
+  decoratorFrom: number,
+  exprTo: number,
+): { removeFrom: number; removeTo: number } {
   const first = doc.lineAt(decoratorFrom);
   const last = doc.lineAt(exprTo);
   return {
