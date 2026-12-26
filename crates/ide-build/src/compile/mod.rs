@@ -337,10 +337,13 @@ pub fn plan(
         None => None,
     };
     let dir = module_dir.clone().unwrap_or_else(|| root.to_path_buf());
-    let direct_system = detect_dir(&dir, model, root, auto_discover_maven);
     let has_gradle = !model.gradle.is_empty();
     let has_maven = model.maven.as_ref().is_some_and(|m| !m.projects.is_empty());
     let has_sbt = !model.sbt.is_empty();
+    // A root `package.json` that only holds scripts compiles nothing: the builds below it do.
+    let scripts_only = module_dir.is_none() && (has_gradle || has_maven || has_sbt) && !has(&dir, &["tsconfig.json"]);
+    let direct_system = detect_dir(&dir, model, root, auto_discover_maven)
+        .filter(|system| !(scripts_only && *system == BuildSystem::TypeScript));
     // A folder of sibling projects has no build file itself; build every discovered project in it.
     let system = direct_system
         .or(has_gradle.then_some(BuildSystem::Gradle))
@@ -3767,6 +3770,13 @@ mod tests {
         assert_eq!(all.steps.len(), 2);
         assert_eq!(all.steps[0].cwd, mixed.join("gradle-app"));
         assert_eq!(all.steps[1].cwd, mixed.join("maven-app"));
+        // A root package.json with scripts only doesn't hide them; one with TypeScript sources is the build.
+        write(&mixed, "package.json", r#"{"scripts":{"dev":"node dev.mjs"}}"#);
+        let all = plan(&mixed, &mixed_model, BuildKind::Build, None, None, None, &CancellationToken::new()).unwrap();
+        assert_eq!(all.steps.len(), 2);
+        write(&mixed, "tsconfig.json", "{}");
+        let ts = plan(&mixed, &mixed_model, BuildKind::Build, None, None, None, &CancellationToken::new()).unwrap();
+        assert_eq!(ts.system, BuildSystem::TypeScript);
     }
 
     #[test]
