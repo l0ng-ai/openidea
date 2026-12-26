@@ -662,6 +662,13 @@ export function markVisible(task: string): () => void {
 }
 
 let generation = 0;
+
+/** The current project's subscription generation: every `disconnect`/`connect` pair bumps
+ * it, so an in-flight wait can tell that its project's store was reset meanwhile. */
+export function projectGeneration(): number {
+  return generation;
+}
+
 let draftGeneration = 0;
 const modelFlights = new Map<string, { launch: string; generation: number; draftGeneration: number | null }>();
 

@@ -9786,5 +9786,18 @@
   "Keep All": "Keep All",
   "Undo File": "Undo File",
   "Keep File": "Keep File",
-  "More Agent Review Actions": "More Agent Review Actions"
+  "More Agent Review Actions": "More Agent Review Actions",
+  "Task Switcher": "Task Switcher",
+  "Type to filter tasks": "Type to filter tasks",
+  "No tasks yet": "No tasks yet",
+  "Open in This Window": "Open in This Window",
+  "Navigate": "Navigate",
+  "Another project": "Another project",
+  "Open in another window": "Open in another window",
+  "Open this task in its project window": "Open this task in its project window",
+  "Open Worktree in New Window": "Open Worktree in New Window",
+  "Could not open the worktree window": "Could not open the worktree window",
+  "Could not open the project": "Could not open the project",
+  "Could not open the task": "Could not open the task",
+  "The task's project opened, but its conversation is not available yet. Try opening it again.": "The task's project opened, but its conversation is not available yet. Try opening it again."
 }

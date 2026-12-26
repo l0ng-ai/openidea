@@ -233,6 +233,31 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentObservabilitySettings)]
     pub observability: AgentObservabilitySettings,
+    /// Clicking a task of another project (`[agents.navigation]`): focus its window, or
+    /// switch this window's project to it. User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentNavigationSettings)]
+    pub navigation: AgentNavigationSettings,
+}
+
+/// What clicking another project's task does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentNavigationClick {
+    /// Focus (or open) the window bound to the task's project.
+    #[default]
+    Window,
+    /// Switch this window's project to the task's.
+    Project,
+}
+
+/// Clicking a task of another project (`[agents.navigation]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentNavigationSettings {
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentNavigationClick)]
+    pub click: AgentNavigationClick,
 }
 
 impl Default for AgentSettings {
@@ -280,6 +305,7 @@ impl Default for AgentSettings {
             automations: AgentAutomationSettings::default(),
             swarm: AgentSwarmSettings::default(),
             observability: AgentObservabilitySettings::default(),
+            navigation: AgentNavigationSettings::default(),
         }
     }
 }
@@ -3665,6 +3691,37 @@ mod tests {
     }
 
     #[test]
+    fn diff_viewer_mode_defaults_split_and_round_trips() {
+        // The reference's default layout is split (DEFAULT_DIFF_OPTIONS,
+        // diffOptions.ts:41); an older settings file without the key reads
+        // that default too (serde default).
+        let old: Settings = serde_json::from_str(r#"{"vcs":{"limitHistory":true}}"#).unwrap();
+        assert_eq!(old.vcs.diff.viewer_mode, "split");
+        assert_eq!(old.vcs.diff.ignore_whitespace, "none", "the ignore default is none (diffOptions.ts:43)");
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["vcs"]["diff"]["viewerMode"], "split");
+        assert_eq!(json["vcs"]["diff"]["ignoreWhitespace"], "none");
+        for mode in ["split", "unified"] {
+            let mut settings = Settings::default();
+            settings.vcs.diff.viewer_mode = mode.into();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["vcs"]["diff"]["viewerMode"], mode);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.vcs.diff.viewer_mode, mode);
+        }
+        // The ignore policy round-trips its four spellings (IGNORE_OPTIONS,
+        // diffOptions.ts:33-38).
+        for ignore in ["none", "trim", "whitespace", "whitespaceAndLines"] {
+            let mut settings = Settings::default();
+            settings.vcs.diff.ignore_whitespace = ignore.into();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["vcs"]["diff"]["ignoreWhitespace"], ignore);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.vcs.diff.ignore_whitespace, ignore);
+        }
+    }
+
+    #[test]
     fn claude_status_line_default_and_round_trip() {
         let mut settings: Settings = serde_json::from_str(r#"{"agents":{"showCost":true}}"#).unwrap();
         assert!(!settings.agents.show_claude_status_line);
@@ -4174,6 +4231,20 @@ mod go_module_tests {
                 .unwrap();
         assert!(!configured.modules.auto_vendor);
         assert_eq!(configured.modules.env["GOPRIVATE"], "example.com/private");
+    }
+}
+
+#[cfg(test)]
+mod navigation_settings_tests {
+    use super::*;
+
+    #[test]
+    fn navigation_click_defaults_to_window_and_reads_the_kebab_value() {
+        let default: Settings = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(default.agents.navigation.click, AgentNavigationClick::Window);
+        let project: Settings = serde_json::from_str(r#"{"agents":{"navigation":{"click":"project"}}}"#).unwrap();
+        assert_eq!(project.agents.navigation.click, AgentNavigationClick::Project);
+        assert_eq!(serde_json::to_value(AgentNavigationClick::Project).unwrap(), "project");
     }
 }
 

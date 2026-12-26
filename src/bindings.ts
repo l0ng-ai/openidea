@@ -36,6 +36,13 @@ export const commands = {
 	 *  local checkout, uncommitted; files the checkout changed itself are left alone and reported.
 	 */
 	agentAcceptChanges: (task: string, paths: string[] | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_accept_changes", { task, paths })),
+	/**
+	 *  Every task of every open project, newest first, for the global task switcher. Read-only:
+	 *  task summaries only, no sink, so it is trusted like `agent_subscribe`. Windows on the same
+	 *  agent-owned worktree share one manager, so tasks are deduplicated by id. `window` only
+	 *  scopes the caller's identity; every open project is listed.
+	 */
+	agentAllTasks: () => typedError<AgentTask_Serialize[], IdeError>(__TAURI_INVOKE("agent_all_tasks")),
 	/**  Answers a non-blocking question, without cancelling the current turn. */
 	agentAnswerQuestion: (task: string, question: string, answer: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_answer_question", { task, question, answer })),
 	agentArchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_archive", { task })),
@@ -4215,7 +4222,7 @@ export const commands = {
 	 *  or focused window joins this window's tab group directly without flashing as
 	 *  a separate window.
 	 */
-	windowOpenProject: (path: string, newWindow: boolean, files: string[], inTab: boolean) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_project", { path, newWindow, files, inTab })),
+	windowOpenProject: (path: string, newWindow: boolean, files: string[], inTab: boolean, task: string | null) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_project", { path, newWindow, files, inTab, task })),
 	/**  Projects open in project windows, in window order (title bar project widget). */
 	windowOpenProjects: () => typedError<OpenProject[], IdeError>(__TAURI_INVOKE("window_open_projects")),
 	/**
@@ -4291,6 +4298,8 @@ export const commands = {
 	editor: EditorLaunch_Serialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl: string | null,
+	/**  The agent task whose conversation the window should show (`agents.openTaskInWorktreeWindow`). */
+	task: string | null,
 } | null>("window_take_launch"),
 	/**
 	 *  Local bootstrap snapshot for a `settings-<parent>` window, avoiding a sequential
@@ -5621,6 +5630,26 @@ export type AgentModelPricing = {
 	tiers?: { [key in string]: AgentTokenPricing },
 };
 
+/**  What clicking another project's task does. */
+export type AgentNavigationClick = 
+/**  Focus (or open) the window bound to the task's project. */
+"window" | 
+/**  Switch this window's project to the task's. */
+"project";
+
+/**  Clicking a task of another project (`[agents.navigation]`). */
+export type AgentNavigationSettings = AgentNavigationSettings_Serialize | AgentNavigationSettings_Deserialize;
+
+/**  Clicking a task of another project (`[agents.navigation]`). */
+export type AgentNavigationSettings_Deserialize = {
+	click?: AgentNavigationClick,
+};
+
+/**  Clicking a task of another project (`[agents.navigation]`). */
+export type AgentNavigationSettings_Serialize = {
+	click: AgentNavigationClick,
+};
+
 /**
  *  Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
  *  and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
@@ -6533,6 +6562,11 @@ export type AgentSettings_Deserialize = {
 	swarm?: AgentSwarmSettings_Deserialize,
 	/**  Agent execution observability, dead-weight thresholds, and opt-in OTLP export (`[agents.observability]`). */
 	observability?: AgentObservabilitySettings_Deserialize,
+	/**
+	 *  Clicking a task of another project (`[agents.navigation]`): focus its window, or
+	 *  switch this window's project to it. User settings only.
+	 */
+	navigation?: AgentNavigationSettings_Deserialize,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -6652,6 +6686,11 @@ export type AgentSettings_Serialize = {
 	swarm: AgentSwarmSettings_Serialize,
 	/**  Agent execution observability, dead-weight thresholds, and opt-in OTLP export (`[agents.observability]`). */
 	observability: AgentObservabilitySettings_Serialize,
+	/**
+	 *  Clicking a task of another project (`[agents.navigation]`): focus its window, or
+	 *  switch this window's project to it. User settings only.
+	 */
+	navigation: AgentNavigationSettings_Serialize,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -11709,6 +11748,26 @@ export type DiffSide_Serialize =
 /**  A Local History revision. */
 ({ type: "history"; id: string; label: string }) & { editable?: never; labelDetail?: never; path?: never; rev?: never; text?: never };
 
+/**
+ *  Settings › Version Control › Diff Viewer: the diff tab's options the
+ *  reference keeps client-side (localStorage openidea.vcs.diffOptions,
+ *  diffOptions.ts:66-72); the port's settings store is the counterpart.
+ */
+export type DiffViewerSettings = {
+	/**
+	 *  `split` | `unified`: side-by-side or single-column layout
+	 *  (DiffMode, diffOptions.ts:9). The reference's default is split
+	 *  (DEFAULT_DIFF_OPTIONS, diffOptions.ts:41).
+	 */
+	viewerMode?: string,
+	/**
+	 *  `none` | `trim` | `whitespace` | `whitespaceAndLines`: the ignore
+	 *  policy (IgnorePolicy, diffOptions.ts:14); the reference's default is
+	 *  none (diffOptions.ts:43).
+	 */
+	ignoreWhitespace?: string,
+};
+
 export type DirectoryCompareEntry = {
 	path: string,
 	status: DirectoryCompareStatus,
@@ -16719,6 +16778,8 @@ export type Launch_Deserialize = {
 	editor?: EditorLaunch_Deserialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl?: string | null,
+	/**  The agent task whose conversation the window should show (`agents.openTaskInWorktreeWindow`). */
+	task?: string | null,
 };
 
 /**  What a freshly opened window should do once its frontend is up. */
@@ -16752,6 +16813,8 @@ export type Launch_Serialize = {
 	editor: EditorLaunch_Serialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl: string | null,
+	/**  The agent task whose conversation the window should show (`agents.openTaskInWorktreeWindow`). */
+	task: string | null,
 };
 
 export type LegacyPasswordAction = "check" | "retry" | "removePlaintext";
@@ -25614,6 +25677,8 @@ export type VcsSettings = {
 	/**  Stop file history (Show History) after `history_limit` commits. */
 	limitHistory?: boolean,
 	historyLimit?: number,
+	/**  The diff viewer's layout and options. */
+	diff?: DiffViewerSettings,
 	git?: GitSettings,
 	commit?: CommitSettings,
 	confirmation?: VcsConfirmationSettings,

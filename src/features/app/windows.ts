@@ -156,11 +156,18 @@ export async function openPaths(
  * `window_open_project`. When that may create a window, the trust question is asked here
  * first (IntelliJ IDEA asks before the project frame opens): the new window would otherwise
  * show its Welcome screen under the question. A WSL folder opens as a remote project, whose
- * window asks about the distribution's folder itself.
+ * window asks about the distribution's folder itself. `task`: the agent task whose
+ * conversation the window should show (`agents.openTaskInWorktreeWindow`).
  */
-async function openProjectWindow(path: string, newWindow: boolean, files: readonly string[] = [], inTab = false) {
+async function openProjectWindow(
+  path: string,
+  newWindow: boolean,
+  files: readonly string[] = [],
+  inTab = false,
+  task: string | null = null,
+) {
   if (newWindow && !(await commands.wslResolve(path).catch(() => null))) await confirmProjectTrust(path, "local");
-  return call(commands.windowOpenProject(path, newWindow, [...files], inTab));
+  return call(commands.windowOpenProject(path, newWindow, [...files], inTab, task));
 }
 
 /** The phone has one window: a project opens in it, as a recent project does there. */
@@ -187,12 +194,14 @@ async function openOnPhone(path: string, files: readonly string[]): Promise<void
 /**
  * Opens `path`, focusing the window that already has it. `newWindow`: always a
  * new window; otherwise this window unless it already has a project or LightEdit
- * session. `files` then open in the project's editor.
+ * session. `files` then open in the project's editor. `task`: the agent task whose
+ * conversation the new window should show (agents.openTaskInWorktreeWindow).
  */
 export async function openProjectInWindow(
   path: string,
   newWindow: boolean,
   files: readonly string[] = [],
+  task: string | null = null,
   failed = openFailed,
 ) {
   if (import.meta.env.VITE_OPENIDEA_PHONE) return openOnPhone(path, files);
@@ -207,7 +216,7 @@ export async function openProjectInWindow(
     if (opened) return;
   }
   try {
-    const outcome = await openProjectWindow(path, inNew, files);
+    const outcome = await openProjectWindow(path, inNew, files, false, task);
     if (outcome.kind === "current" && (await openHere(path, failed))) await openInEditor(files);
   } catch (e) {
     failed(path, e);
@@ -228,7 +237,7 @@ export async function openProjectWithPolicy(
   if (import.meta.env.VITE_OPENIDEA_PHONE) return openOnPhone(path, files);
   if (desktopOnly()) return;
   const { project: current, lightEdit } = useProject.getState();
-  if (!current && !lightEdit) return openProjectInWindow(path, override === "new", files, failed);
+  if (!current && !lightEdit) return openProjectInWindow(path, override === "new", files, null, failed);
   if (!isRemoteWindow() && current?.root === path) return openInEditor(files);
   if (!isRemoteWindow() && current?.workspace?.projects.includes(path)) {
     await executeAction("project.reveal", path);
@@ -236,7 +245,7 @@ export async function openProjectWithPolicy(
   }
   const mode = override ?? (await chooseProjectWindow(basename(path)));
   if (!mode) return;
-  if (mode === "new") return openProjectInWindow(path, true, files, failed);
+  if (mode === "new") return openProjectInWindow(path, true, files, null, failed);
   if (mode === "attach") {
     await attachProject(path, files, failed);
     return;
@@ -247,7 +256,7 @@ export async function openProjectWithPolicy(
   }
   try {
     // A window that already has the project is focused instead.
-    const outcome = await call(commands.windowOpenProject(path, false, [...files], false));
+    const outcome = await call(commands.windowOpenProject(path, false, [...files], false, null));
     if (outcome.kind === "current" && (await openHere(path, failed))) await openInEditor(files);
   } catch {
     if (await openHere(path, failed)) await openInEditor(files);
@@ -406,9 +415,44 @@ async function consumePendingLaunch(): Promise<void> {
       await connectRemote(target, path).catch((e) => openFailed(path, e));
     }
     if (launch.diff && !launch.diffBeforeFiles) await openCliDiff(launch.diff);
+    const launchedTask = (launch as { task?: string | null }).task;
+    if (launchedTask) await showLaunchedTask(launchedTask);
   } finally {
     await call(commands.windowCompleteLaunch());
   }
+}
+
+/**
+ * A task-bound launch (`agents.openTaskInWorktreeWindow`): once the window's agents store has
+ * the task, its conversation opens as the focused session tab. Until the backend shares the
+ * owning project's tasks with a worktree window, the wait times out quietly.
+ */
+async function showLaunchedTask(task: string): Promise<void> {
+  const { openTask, useAgents } = await import("@/features/agents/store");
+  await new Promise<void>((resolve) => {
+    let opened = false;
+    const stop = useAgents.subscribe((state) => {
+      if (opened || !state.loaded || state.error) return;
+      if (!state.tasks.has(task)) return;
+      opened = true;
+      stop();
+      clearTimeout(timer);
+      openTask(task);
+      resolve();
+    });
+    const timer = setTimeout(() => {
+      stop();
+      resolve();
+    }, 30_000);
+    const state = useAgents.getState();
+    if (state.loaded && !state.error && state.tasks.has(task)) {
+      opened = true;
+      stop();
+      clearTimeout(timer);
+      openTask(task);
+      resolve();
+    }
+  });
 }
 
 /**
