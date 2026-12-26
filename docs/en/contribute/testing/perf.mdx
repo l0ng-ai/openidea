@@ -3,7 +3,7 @@ title: "Performance tests"
 description: "Measuring UI interaction latency, frames and leaks with pnpm perf, backend benchmarks with pnpm perf:rust, C# and Unity timings with pnpm perf:csharp, the budgets in perf/budgets.json, and the external IDE comparison in perf/compare."
 ---
 
-There are four performance tools, all run locally (CI doesn't run them):
+There are four performance tools. `pnpm perf` also runs in CI as the `Perf guard` check on pull requests and the merge queue (see [CI guard](#ci-guard)); the other tools run locally:
 
 | Tool                    | Measures                                                                                        | Checked against                                        |
 | ----------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
@@ -28,13 +28,30 @@ pnpm perf -- --only typing --trace           # Chrome trace of the last run in t
 pnpm perf -- --only typing --profile --unminified   # CPU profile and top functions
 ```
 
-Other options: `--warmup <n>` (default 1), `--headed`, `--no-build` (reuse the last build), `--channel <browser>` (default `chromium`, or `OPENIDEA_PERF_CHANNEL`), `--fail-on-regression`.
+Other options: `--warmup <n>` (default 1), `--headed`, `--no-build` (reuse the last build), `--channel <browser>` (default `chromium`, or `OPENIDEA_PERF_CHANNEL`), `--fail-on-regression`, `--guard`, `--baseline <file>`, `--allow-regressions`.
 
 `--runs` must be a positive integer, `--warmup` a nonnegative integer, and `--cpu` a finite number of at least 1. Empty or unknown `--only` entries fail before building or launching a browser. Every declared selected scenario must return exactly one result; missing budgeted metrics and nonfinite metrics fail even when CPU throttling disables timing-budget enforcement. Unminified profiling builds intentionally omit bundle-size checks.
 
 Every attempted repetition, including warmups, is retained in `target/perf/report.json` with status, metrics and failure reason. Markdown shows valid/planned and attempted counts. Missing or nonfinite repetitions are not filtered out of medians; invalid warmups also fail the scenario. Build, browser and cleanup failures replace the previous report with a fresh failure.
 
 UI builds and individual trials have five-minute wall-clock deadlines independent of renderer animation frames. Browser startup is bounded to 30 seconds; context/HTTP cleanup to five seconds, with bounded forced browser termination. The owned Playwright browser server adds a local WebSocket command hop; in-page timing clocks are unchanged.
+
+### CI guard
+
+`.github/workflows/perf.yml` runs the `Perf guard` job on pull requests that touch the frontend harness or app sources (and in the merge queue). It checks out the base commit and the PR head, measures both on the same runner (`--runs 3 --warmup 1`), and copies the head's `perf/` harness and guard config over the base source so both sides use identical scenarios and definitions.
+
+The guard compares only the metrics listed under `perf/budgets.json` › `ci.metrics` (startup interaction, typing, scrolling, idle and tab/project-close retention). Each metric has a relative `tolerance` (default `ci.tolerance`) and an absolute `floor` (default `ci.floor`); it fails when `head > base × (1 + tolerance)` **and** `head − base > floor`. Absolute budgets are not enforced in CI because shared runners are slower and noisier than a developer machine.
+
+The report (base, head, change, allowed bound, verdict) is written to the job summary and uploaded as the `perf-report` artifact with both sides' `report.json` / `report.md`. A missing or nonfinite guarded metric fails the job and cannot be waived. If an increase is intended, a maintainer adds the `perf-reviewed` label to the PR and re-runs the job: regressions stay visible as `REGRESSED` in the report and the job passes. The label is read from the PR when the job runs, so contributors cannot apply it themselves.
+
+Reproduce locally by measuring the base commit and saving its baseline, then measuring the change against it:
+
+```sh
+pnpm perf -- --guard --save-baseline   # on the base commit
+pnpm perf -- --guard                   # on the change, compares against target/perf/baseline-1x.json
+```
+
+`--guard` selects the guarded scenarios from `budgets.json` (it cannot be combined with `--only`), reports absolute budget misses as informational, and needs an existing baseline unless `--save-baseline` writes one. `--baseline <file>` reads a different baseline file; `--allow-regressions` keeps the report's regressions visible and exits successfully (the workflow passes it when `perf-reviewed` is present).
 
 Scenarios (`perf/scenarios.ts`): `typing`, `typingLarge`, `typingAngular`, `completion`, `consoleOutput`, `terminalTui`, `keyRepeat`, `scroll`, `gitLog`, `gitLogScrollbar`, `resizePanels`, `startup`, `startupInteractive`, `feedback`, `idle`, `tabsMemory`, `projectClose`, `tabs`, `agentTabs`, `popups`, `toolWindows`, `projectTree`, `leaks`. Bundle size (`bundle.initialJsKb`, `bundle.initialCssKb`) is checked except with `--unminified`.
 
@@ -129,7 +146,8 @@ Raw attempts, warmups, results and partial timeout timings remain in `target/eva
 
 - `ui`: `<scenario>.<metric>` → bound, compared with the median of the measured runs; enforced at CPU 1x only;
 - `rust`: Criterion bench id → mean in microseconds;
-- `regressionTolerance` (0.2) and `regressionFloor` (1): how much worse than the baseline a metric may get, relative and absolute, before it counts as regressed.
+- `regressionTolerance` (0.2) and `regressionFloor` (1): how much worse than the baseline a metric may get, relative and absolute, before it counts as regressed;
+- `ci`: the metrics guarded in CI (`ci.metrics`, with `ci.tolerance` / `ci.floor` defaults and per-metric overrides), compared against a same-runner base measurement.
 
 Each metric gets a verdict:
 

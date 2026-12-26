@@ -1,0 +1,153 @@
+name: Perf
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PERF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+  PERF_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+
+jobs:
+  # Measures the guarded interaction scenarios on the base commit and the pull request head on the
+  # same runner and fails when a metric in perf/budgets.json › ci regresses beyond tolerance + floor.
+  # Absolute budgets stay local (pnpm perf): shared runners are slower and noisier than a dev machine.
+  guard:
+    name: Perf guard
+    timeout-minutes: 30
+    runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-24.04' }}
+    steps:
+      - name: Which changes
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          run=true
+          if [ "$EVENT" = "pull_request" ]; then
+            files=$(mktemp)
+            gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+              --jq '.[] | .filename, (.previous_filename // empty)' > "$files"
+            if ! grep -Eq '^(src/|perf/|patches/|public/|index\.html$|vite\.config\.ts$|package\.json$|pnpm-(lock|workspace)\.yaml$|tsconfig[^/]*\.json$|\.github/workflows/perf\.yml$)' "$files"; then
+              run=false
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.changes.outputs.run == 'true'
+        with:
+          ref: ${{ env.PERF_HEAD_SHA }}
+          path: head
+          fetch-depth: 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.changes.outputs.run == 'true'
+        with:
+          ref: ${{ env.PERF_BASE_SHA }}
+          path: base
+          fetch-depth: 1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.changes.outputs.run == 'true'
+        with: { version: 11 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.changes.outputs.run == 'true'
+        with:
+          node-version: 22
+          # The checkout lives in head/, not the workspace root.
+          cache-dependency-path: head/pnpm-lock.yaml
+          cache: ${{ runner.environment != 'self-hosted' && 'pnpm' || '' }}
+          package-manager-cache: ${{ runner.environment != 'self-hosted' }}
+      - name: Install head dependencies
+        if: steps.changes.outputs.run == 'true'
+        working-directory: head
+        run: pnpm install --frozen-lockfile
+      - name: Install base dependencies
+        if: steps.changes.outputs.run == 'true'
+        working-directory: base
+        run: |
+          set -euo pipefail
+          # The build resolves packages from node_modules; reuse the head install when the manifests match.
+          if cmp -s package.json ../head/package.json && cmp -s pnpm-lock.yaml ../head/pnpm-lock.yaml && cmp -s pnpm-workspace.yaml ../head/pnpm-workspace.yaml; then
+            ln -s ../head/node_modules node_modules
+          else
+            pnpm install --frozen-lockfile
+          fi
+      - name: Install Chromium
+        if: steps.changes.outputs.run == 'true'
+        working-directory: head
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Measure base
+        if: steps.changes.outputs.run == 'true'
+        working-directory: base
+        run: |
+          set -euo pipefail
+          # Measure the base app source with the head harness and guard config, so both sides use
+          # identical scenarios, probes and definitions.
+          rm -rf perf
+          cp -R ../head/perf perf
+          node perf/run.ts --guard --save-baseline --runs 3 --warmup 1
+
+      - name: Check review label
+        id: review
+        if: steps.changes.outputs.run == 'true' && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name' | grep -qx 'perf-reviewed'; then
+            echo "reviewed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "reviewed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Measure head
+        if: steps.changes.outputs.run == 'true'
+        working-directory: head
+        env:
+          REVIEWED: ${{ steps.review.outputs.reviewed }}
+        run: |
+          set -euo pipefail
+          args=(--guard --baseline ../base/target/perf/baseline-1x.json --runs 3 --warmup 1)
+          if [ "$REVIEWED" = "true" ]; then
+            args+=(--allow-regressions)
+          fi
+          node perf/run.ts "${args[@]}"
+
+      - name: Publish report
+        if: always() && steps.changes.outputs.run == 'true'
+        run: |
+          {
+            echo "Base \`$PERF_BASE_SHA\` → head \`$PERF_HEAD_SHA\`"
+            echo ""
+            if [ -f head/target/perf/report.md ]; then
+              cat head/target/perf/report.md
+            else
+              echo "No performance report was written; see the failed step log."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.changes.outputs.run == 'true'
+        with:
+          name: perf-report
+          path: |
+            head/target/perf/report.json
+            head/target/perf/report.md
+            base/target/perf/report.json
+            base/target/perf/report.md
+            base/target/perf/baseline-1x.json
+          if-no-files-found: ignore
+          retention-days: 7
