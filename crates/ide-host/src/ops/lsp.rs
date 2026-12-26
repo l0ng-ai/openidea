@@ -2195,6 +2195,21 @@ pub async fn lsp_code_actions(
     let range = project.lsp.injected_request_range(target, range);
     let result = project.lsp.code_actions(target, range, only.clone()).await;
     let result = with_ruff_organize_imports(host, window, doc, &only, result, CancellationToken::new()).await;
+    let actions = with_plugin_code_actions(host, window, &project, doc, range, &only, result).await?;
+    prepare_actions(project, doc, version, actions).await
+}
+
+/// The plugin code actions for `range`, merged with the servers' answer; `only` filters the
+/// plugin actions too. Plugin actions still answer when no server offers any.
+async fn with_plugin_code_actions(
+    host: &Host,
+    window: &str,
+    project: &crate::Project,
+    doc: DocId,
+    range: Range,
+    only: &[String],
+    result: IdeResult<Vec<CodeAction>>,
+) -> IdeResult<Vec<CodeAction>> {
     let plugin_actions = match plugin_providers(host, window, doc, ProviderKind::CodeActions) {
         Some((plugins, d)) => plugin_call(move || plugins.provide_code_actions(&d, range)).await.unwrap_or_default(),
         None => Vec::new(),
@@ -2202,20 +2217,19 @@ pub async fn lsp_code_actions(
     let path = project.documents.identity(doc)?.0;
     let plugin_actions: Vec<CodeAction> = plugin_actions
         .into_iter()
-        .map(|(plugin, a)| plugin_code_action_in(&plugin, &plugin_edit_roots(&project, &path), a))
+        .map(|(plugin, a)| plugin_code_action_in(&plugin, &plugin_edit_roots(project, &path), a))
         .filter(|a| {
             only.is_empty()
                 || a.kind.as_ref().is_some_and(|k| only.iter().any(|o| k == o || k.starts_with(&format!("{o}."))))
         })
         .collect();
-    let actions = if plugin_actions.is_empty() {
-        result?
+    if plugin_actions.is_empty() {
+        result
     } else {
         let mut out = provider_server(result)?;
         out.extend(plugin_actions);
-        out
-    };
-    prepare_actions(project, doc, version, actions).await
+        Ok(out)
+    }
 }
 
 const ORGANIZE_IMPORTS: &str = "source.organizeImports";
@@ -2431,8 +2445,15 @@ pub async fn lsp_code_action_query(
             Ok(query) => (Ok(query.actions), query.advertised_kinds),
             Err(e) => (Err(e), None),
         };
-        let actions = with_ruff_organize_imports(host, window, doc, &only, actions, cancel).await?;
-        let actions = prepare_actions(project, doc, version, actions).await?;
+        let actions = with_ruff_organize_imports(host, window, doc, &only, actions, cancel.clone()).await;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let actions = with_plugin_code_actions(host, window, &project, doc, range, &only, actions).await;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let actions = prepare_actions(project, doc, version, actions?).await?;
         Ok(CodeActionQuery { actions, advertised_kinds })
     }
     .await;
