@@ -14,7 +14,7 @@ mod tsc_watch;
 mod up_to_date;
 
 pub use android::AndroidSources;
-pub use fingerprint::{LaunchFingerprint, launch_fingerprint, menu_fingerprint};
+pub use fingerprint::{LaunchFingerprint, builds_outside, launch_fingerprint, menu_fingerprint};
 pub use launch_resources::process_launch_resources;
 pub use modules::record_module_build;
 pub use single::{
@@ -28,7 +28,7 @@ pub use structure::{
     structure_war_plan, structure_web_artifacts,
 };
 pub use tsc_watch::{tsc_watch, tsc_watch_roots};
-pub use up_to_date::{class_files_stamp, menu_up_to_date, record_menu_build};
+pub use up_to_date::{class_files_stamp, forget_menu_builds, menu_up_to_date, record_menu_build};
 
 use crate::process::{self, Stream};
 use crate::{BuildModel, maven};

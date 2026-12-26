@@ -9425,7 +9425,6 @@
   "Recent Find Usages": "Ricerche di utilizzi recenti",
   "Recent Locations": "Posizioni recenti",
   "Recent Projects": "Progetti recenti",
-  "Recent Projects…": "Progetti recenti…",
   "Recent Replacements": "Sostituzioni recenti",
   "Recent Searches": "Ricerche recenti",
   "Recent calls p95 {toFixed} ms; {crashes} crashes, {slowCalls} editor results too late, reclaimed {reclaims}× when idle": "Chiamate recenti p95 {toFixed} ms; {crashes} arresti anomali, {slowCalls} risultati per l'editor in ritardo, recuperato {reclaims}× durante l'inattività",
