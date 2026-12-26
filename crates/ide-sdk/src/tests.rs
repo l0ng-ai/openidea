@@ -4981,7 +4981,7 @@ fn requirements_are_judged_by_pep_440_and_pep_508() {
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
-    let found = crate::python::Environment { installed, env };
+    let found = crate::python::Environment { installed, env, site_dirs: Vec::new() };
     let old = |v: &str| Some(crate::python::Unsatisfied { installed: Some(v.into()) });
     let missing = Some(crate::python::Unsatisfied { installed: None });
     let cases: [(&str, Option<crate::python::Unsatisfied>); 13] = [
