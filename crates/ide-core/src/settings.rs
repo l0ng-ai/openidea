@@ -1548,6 +1548,9 @@ pub struct NotificationSettings {
     /// Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused.
     #[serde(default = "default_true")]
     pub flash_taskbar_on_agent_request: bool,
+    /// Show the number of agent tasks waiting for the user on the app's icon (macOS: the Dock icon).
+    #[serde(default = "default_true")]
+    pub show_agent_tasks_on_app_icon: bool,
     /// Terminal command completions (#3712): `off` | `longRunning` | `all`.
     pub terminal_completion: String,
     /// `longRunning`: the run time a finished command must reach, in seconds.
@@ -1578,6 +1581,7 @@ impl Default for NotificationSettings {
             sound: false,
             system_notifications: true,
             flash_taskbar_on_agent_request: true,
+            show_agent_tasks_on_app_icon: true,
             terminal_completion: default_terminal_completion(),
             terminal_threshold_seconds: default_terminal_threshold_seconds(),
             groups: BTreeMap::new(),

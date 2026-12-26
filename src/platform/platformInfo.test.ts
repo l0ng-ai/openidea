@@ -18,6 +18,16 @@ it.each([
   expect(usePlatform.getState()).toMatchObject({ os: platform, windowsBuildNumber, version: "0.1.39" });
 });
 
+it.each([
+  ["macos", true],
+  ["windows", false],
+  ["linux", false],
+] as const)("knows whether the app's icon shows a number on %s", async (platform, appBadge) => {
+  appInfo.mockResolvedValue({ platform, windowsBuildNumber: null, version: "0.1.64", wayland: false });
+  await loadPlatformInfo();
+  expect(usePlatform.getState().appBadge).toBe(appBadge);
+});
+
 it("loads the WebKitGTK release on Linux", async () => {
   appInfo.mockResolvedValue({
     platform: "linux",
