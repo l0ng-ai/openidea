@@ -266,6 +266,10 @@ export const JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION = "builtin:java-m
 export const JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_PRODUCER = "java-default-not-last-case-in-switch";
 export const JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_INSPECTION = "builtin:java-default-not-last-case-in-switch";
 
+/** Producer key of the text label in switch statement inspection's diagnostics. */
+export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_PRODUCER = "java-text-label-in-switch-statement";
+export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION = "builtin:java-text-label-in-switch-statement";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -1332,6 +1336,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports 'array_push()' calls that add a single element to an array, since '$array[] = $value' does the same without the overhead of calling a function. Only a call that is a whole expression statement with exactly two arguments and no spread or named arguments is reported: the first argument must be a writable variable, property or subscript and the second a single element. Calls whose return value is used, calls with more or fewer elements, calls with a relative namespace name (such as 'Foo\\array_push'), method calls, non-writable targets, calls with comments inside and incomplete code are left alone. Alt+Enter offers 'Replace with array append' to rewrite the call as '$array[] = $value'. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION,
+    suppressId: "TextLabelInSwitchStatement",
+    producer: JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_PRODUCER,
+    name: "Text label in 'switch' statement",
+    group: "Java",
+    description:
+      "Reports a statement label written directly inside a 'switch' statement, such as 'case 1: loop: for (...)' or 'case 1: case2: break;', since it is often a typo for a 'case' label or an accidental jump target. Labels nested inside a block or another statement ('case 1: { inner: ... }') are not reported. Only classic 'switch' statements are checked; arrow rules, switch expressions, guard clauses, incomplete switches and switches with syntax errors are left alone. A label that a nested 'break label' uses is reported too, as in JetBrains. There is no quick fix. The inspection reads only the syntax tree.",
+    defaultLevel: "warning",
   },
 ];
 

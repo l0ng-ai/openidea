@@ -13,6 +13,7 @@ import {
   HTML_EXTRA_CLOSING_TAG_INSPECTION,
   HTML_REQUIRED_TITLE_ELEMENT_INSPECTION,
   JAVA_SERIAL_VERSION_INSPECTION,
+  JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION,
   JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION,
   JS_ARROW_FUNCTION_BRACES_INSPECTION,
   JS_OPERATOR_ASSIGNMENT_INSPECTION,
@@ -44,6 +45,8 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["PyPackageRequirementsInspection", PYTHON_REQUIREMENTS_INSPECTION],
   ["SerializableHasSerialVersionUIDField", JAVA_SERIAL_VERSION_INSPECTION],
   ["ForLoopReplaceableByWhile", JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION],
+  // The short name does not end in "Inspection", so the `${suppressId}Inspection` mapping below misses it.
+  ["TextLabelInSwitchStatement", JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION],
   // Its suppressId is UnnecessaryCodeBlock while the profile names the class UnnecessaryBlockStatementInspection
   // (shortName UnnecessaryBlockStatement), so the `${suppressId}Inspection` mapping below does not match it.
   ["UnnecessaryBlockStatementInspection", JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION],

@@ -42,6 +42,7 @@ import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { unnecessaryBlockStatementExtension } from "./semantic/java/unnecessaryBlockStatement";
 import { multipleVariablesInDeclarationExtension } from "./semantic/java/multipleVariablesInDeclaration";
 import { defaultNotLastCaseInSwitchExtension } from "./semantic/java/defaultNotLastCaseInSwitch";
+import { textLabelInSwitchStatementExtension } from "./semantic/java/textLabelInSwitchStatement";
 import { unnecessaryLabelOnBreakStatementExtension } from "./semantic/java/unnecessaryLabelOnBreakStatement";
 import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctionBraces";
 import { forLoopReplaceableByWhileExtension } from "./semantic/java/forLoopReplaceableByWhile";
@@ -140,6 +141,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
           unnecessaryBlockStatementExtension(),
           multipleVariablesInDeclarationExtension(),
           defaultNotLastCaseInSwitchExtension(),
+          textLabelInSwitchStatementExtension(),
         ]
       : []),
     ...(ctx.language === "php"
