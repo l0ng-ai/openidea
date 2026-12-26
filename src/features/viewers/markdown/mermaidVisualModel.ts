@@ -333,8 +333,24 @@ function stripOptionalQuotes(label: string): string {
   return t;
 }
 
+export function mermaidLabelToEditableText(label: string): string {
+  return label
+    .replace(/\r\n?/g, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/\\n/g, "\n");
+}
+
+export function editableTextToMermaidLabel(text: string): string {
+  const normalized = text.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return "";
+  return normalized
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("<br/>");
+}
+
 export function formatFlowchartLabel(label: string, shape: FlowchartNodeShape): string {
-  const trimmed = label.trim();
+  const trimmed = editableTextToMermaidLabel(label);
   const [open, close] = SHAPE_DELIMITERS[shape];
   // Quote labels containing delimiters, arrows, pipes, or leading/trailing syntax chars.
   const needsQuotes =
@@ -513,7 +529,7 @@ export function formatFlowchartEdgeOperator(
         op = "-->";
     }
   }
-  const trimmed = label.trim();
+  const trimmed = editableTextToMermaidLabel(label);
   if (!trimmed || lineStyle === "invisible") return op;
   const safe = trimmed.includes("|") ? `"${trimmed.replace(/"/g, '\\"')}"` : trimmed;
   return `${op}|${safe}|`;
@@ -1387,7 +1403,7 @@ export function renameFlowchartSubgraph(source: string, subgraphId: string, newT
   if (!sg) return source;
   const lines = source.split("\n");
   const lead = lines[sg.startLine]!.match(/^(\s*)/)?.[1] ?? "  ";
-  const safeTitle = newTitle.trim() || sg.id;
+  const safeTitle = editableTextToMermaidLabel(newTitle) || sg.id;
   lines[sg.startLine] = `${lead}subgraph ${sg.id} ["${safeTitle.replace(/"/g, '\\"')}"]`;
   return lines.join("\n");
 }

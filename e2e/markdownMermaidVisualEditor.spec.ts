@@ -78,14 +78,24 @@ test("flowchart Phase 1 & Phase 2 visual editing in Live Preview and layout sync
   await nodeInspector.getByRole("button", { name: "Dashed", exact: true }).click();
   await expect.poll(() => readMarkdownDoc(page)).toContain("stroke-dasharray:5 5");
 
-  // Double-click Auth node -> inline rename
+  // Double-click Auth node -> press Enter to insert a newline, commit with Meta+Enter -> encodes <br/>
   await overlay.locator('[data-hit-node="Auth"]').dblclick();
   const labelInput = preview.getByLabel("Diagram label");
   await expect(labelInput).toBeVisible();
   await labelInput.fill("Token Guard");
   await labelInput.press("Enter");
-  await expect.poll(() => readMarkdownDoc(page)).toContain("Auth{Token Guard}");
+  await labelInput.type("JWT & RBAC");
+  await expect(labelInput).toHaveValue("Token Guard\nJWT & RBAC");
+  await labelInput.press("Meta+Enter");
+  await expect.poll(() => readMarkdownDoc(page)).toContain('Auth{"Token Guard<br/>JWT & RBAC"}');
   await expect.poll(() => readMarkdownDoc(page)).toContain("%% keep author note");
+
+  // Reopen Auth node -> <br/> restores cleanly to multi-line text, Escape cancels without mutating
+  await overlay.locator('[data-hit-node="Auth"]').dblclick();
+  const reopenedInput = preview.getByLabel("Diagram label");
+  await expect(reopenedInput).toHaveValue("Token Guard\nJWT & RBAC");
+  await reopenedInput.press("Escape");
+  await expect(reopenedInput).toHaveCount(0);
 
   // Select edge 0 -> Thick + Both + Green + Label
   await overlay.locator('[data-hit-edge="0"]').click({ force: true });

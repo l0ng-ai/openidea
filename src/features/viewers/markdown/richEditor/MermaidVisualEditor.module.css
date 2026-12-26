@@ -359,15 +359,19 @@
 }
 
 .inlineLabelInput {
-  min-width: 120px;
-  max-width: 260px;
-  height: 24px;
-  padding: 0 var(--space-1-5);
+  display: block;
+  min-width: 140px;
+  max-width: 320px;
+  min-height: 24px;
+  padding: var(--space-1) var(--space-1-5);
   border: none;
+  resize: none;
   background: var(--bg-input);
   color: var(--fg-strong);
   font-family: var(--font-ui);
   font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
   border-radius: var(--radius-small);
 }
 

@@ -264,12 +264,21 @@ describe("MermaidVisualEditor in Live Preview", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dashed" }));
     await waitFor(() => expect(view.state.doc.toString()).toContain("stroke-dasharray:5 5"));
 
-    // Double-click node A -> inline rename
+    // Double-click node A -> multi-line inline rename (Enter adds a newline; Cmd+Enter commits <br/>)
     fireEvent.doubleClick(overlay.querySelector('[data-hit-node="A"]')!);
-    const labelInput = await waitFor(() => screen.getByLabelText("Diagram label"));
-    fireEvent.change(labelInput, { target: { value: "Gateway" } });
-    fireEvent.submit(labelInput.closest("form")!);
-    await waitFor(() => expect(view.state.doc.toString()).toContain("A{Gateway}"));
+    const labelInput = await waitFor(() => screen.getByLabelText<HTMLTextAreaElement>("Diagram label"));
+    expect(labelInput.tagName).toBe("TEXTAREA");
+    fireEvent.change(labelInput, { target: { value: "Gateway\nJWT Auth" } });
+    expect(labelInput.rows).toBe(2);
+    fireEvent.keyDown(labelInput, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(view.state.doc.toString()).toContain('A{"Gateway<br/>JWT Auth"}'));
+
+    // Reopening the inline editor converts <br/> back into editable lines
+    fireEvent.doubleClick(overlay.querySelector('[data-hit-node="A"]')!);
+    const reopened = await waitFor(() => screen.getByLabelText<HTMLTextAreaElement>("Diagram label"));
+    expect(reopened.value).toBe("Gateway\nJWT Auth");
+    fireEvent.keyDown(reopened, { key: "Escape" });
+    expect(screen.queryByLabelText("Diagram label")).toBeNull();
 
     // Untouched comment survives every surgical mutation!
     expect(view.state.doc.toString()).toContain("%% keep comment");

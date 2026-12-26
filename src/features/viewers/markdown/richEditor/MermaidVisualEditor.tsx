@@ -51,6 +51,7 @@ import {
   detectMermaidDiagramKind,
   duplicateFlowchartNodes,
   hasMermaidLayout,
+  mermaidLabelToEditableText,
   moveNodeToSubgraph,
   parseFallbackItems,
   parseFlowchart,
@@ -320,7 +321,7 @@ export function MermaidVisualEditor({
   const inlineSvgHostRef = useRef<HTMLDivElement>(null);
   const expandedSvgHostRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragSession | null>(null);
-  const inlineInputRef = useRef<HTMLInputElement>(null);
+  const inlineInputRef = useRef<HTMLTextAreaElement>(null);
   const expandedCloseFocusRef = useRef<HTMLDivElement>(null);
 
   // Keep SVG markup object reference stable so React never remounts `<svg>` across debounce/error states.
@@ -384,7 +385,7 @@ export function MermaidVisualEditor({
       const ng = g?.nodes.find((n) => n.id === nodeId);
       const xPct = ng && g && g.viewBox.width > 0 ? ((ng.box.cx - g.viewBox.x) / g.viewBox.width) * 100 : 50;
       const yPct = ng && g && g.viewBox.height > 0 ? ((ng.box.cy - g.viewBox.y) / g.viewBox.height) * 100 : 50;
-      const initial = node?.label ?? nodeId;
+      const initial = mermaidLabelToEditableText(node?.label ?? nodeId);
       setInlineLabel({ kind: "node", id: nodeId, xPct, yPct, initial });
       setInlineLabelDraft(initial);
     },
@@ -403,7 +404,7 @@ export function MermaidVisualEditor({
         eg && geometry && geometry.viewBox.height > 0
           ? ((eg.mid.y - geometry.viewBox.y) / geometry.viewBox.height) * 100
           : 50;
-      const initial = edge?.label ?? "";
+      const initial = mermaidLabelToEditableText(edge?.label ?? "");
       setInlineLabel({ kind: "edge", index: edgeIndex, xPct, yPct, initial });
       setInlineLabelDraft(initial);
     },
@@ -422,7 +423,7 @@ export function MermaidVisualEditor({
         sgg && geometry && geometry.viewBox.height > 0
           ? ((sgg.box.y + 12 - geometry.viewBox.y) / geometry.viewBox.height) * 100
           : 20;
-      const initial = sg?.title ?? subgraphId;
+      const initial = mermaidLabelToEditableText(sg?.title ?? subgraphId);
       setInlineLabel({ kind: "subgraph", id: subgraphId, xPct, yPct, initial });
       setInlineLabelDraft(initial);
     },
@@ -1718,7 +1719,7 @@ export function MermaidVisualEditor({
               </svg>
             )}
 
-            {/* Inline double-click label editor */}
+            {/* Inline double-click multi-line label editor (Enter = newline, Cmd/Ctrl+Enter or blur = commit, Esc = cancel) */}
             {inlineLabel && (
               <form
                 className={styles.inlineLabelForm}
@@ -1728,19 +1729,22 @@ export function MermaidVisualEditor({
                   commitInlineLabel();
                 }}
               >
-                <input
+                <textarea
                   ref={inlineInputRef}
-                  type="text"
                   className={styles.inlineLabelInput}
                   aria-label={tx("Diagram label")}
+                  rows={Math.max(1, Math.min(8, inlineLabelDraft.split("\n").length))}
                   value={inlineLabelDraft}
                   onChange={(e) => setInlineLabelDraft(e.target.value)}
                   onBlur={commitInlineLabel}
                   onKeyDown={(e) => {
+                    e.stopPropagation();
                     if (e.key === "Escape") {
                       e.preventDefault();
-                      e.stopPropagation();
                       setInlineLabel(null);
+                    } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                      e.preventDefault();
+                      commitInlineLabel();
                     }
                   }}
                 />

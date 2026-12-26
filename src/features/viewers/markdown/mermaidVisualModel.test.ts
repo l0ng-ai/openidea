@@ -10,7 +10,9 @@ import {
   deleteStructuredItem,
   detectMermaidDiagramKind,
   duplicateFlowchartNodes,
+  editableTextToMermaidLabel,
   hasMermaidLayout,
+  mermaidLabelToEditableText,
   moveNodeToSubgraph,
   parseFallbackItems,
   parseFlowchart,
@@ -206,6 +208,16 @@ describe("flowchart parser and surgical Phase 1 & 2 rewriter", () => {
     next = renameFlowchartNode(next, "A", "API [v2] (prod)");
     expect(next).toContain('A["API [v2] (prod)"] --> B[Finish]');
     expect(parseFlowchart(next)!.nodes[0]!.label).toBe("API [v2] (prod)");
+
+    // Multiline node, edge, and subgraph labels serialize with <br/> and round-trip back to newlines
+    const multiNode = renameFlowchartNode(original, "A", "Auth Middleware\nJWT + RBAC");
+    expect(multiNode).toContain('A["Auth Middleware<br/>JWT + RBAC"] --> B[Finish]');
+    expect(mermaidLabelToEditableText(parseFlowchart(multiNode)!.nodes[0]!.label)).toBe("Auth Middleware\nJWT + RBAC");
+    expect(editableTextToMermaidLabel("Line 1\r\nLine 2  \n")).toBe("Line 1<br/>Line 2");
+    expect(mermaidLabelToEditableText("One<br>Two<br />Three\\nFour")).toBe("One\nTwo\nThree\nFour");
+
+    const multiEdge = renameFlowchartEdge(original, 0, "Yes\nCached");
+    expect(multiEdge).toContain("A[Start] -->|Yes<br/>Cached| B[Finish]");
 
     // Cycle through every single shape and verify parse round-trip
     for (const shape of FLOWCHART_SHAPES) {
