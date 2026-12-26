@@ -16315,5 +16315,6 @@
   "Assignment can be replaced with augmented assignment": "赋值可以替换为增强赋值",
   "Reports an assignment that repeats its target on one side of a binary expression with a literal on the other, such as 'x = x + 1', and offers to replace it with the augmented assignment 'x += 1'. Works for +, -, *, /, //, %, **, &, |, ^, << and >>; the target must be a plain variable name, and for +, *, | and & it may also be the right operand. The literal must be a number, a string (including prefixed strings and plain f-strings without placeholders), True, False or None, since the check reads only the syntax tree and x += y can mutate a list in place where x = x + y creates a new one. Collection literals, negative numbers, strings with interpolations, parenthesized expressions, attributes and subscripts, annotated and chained assignments, assignments with a line continuation, and incomplete code are left alone. The inspection is off by default, as in PyCharm.": "报告在二元表达式一侧重复赋值目标、另一侧为字面量的赋值语句（如 'x = x + 1'），并提供将其替换为增强赋值 'x += 1' 的修复。支持 +、-、*、/、//、%、**、&、|、^、<< 和 >>；目标必须是普通变量名，对 +、*、| 和 & 还可以位于右侧。另一个操作数必须是数字、字符串（包括带前缀的字符串和不含占位符的普通 f-string）、True、False 或 None，因为该检查只读取语法树，而 x += y 可能会原地修改列表，x = x + y 则会创建新列表。集合字面量、负数、含插值的字符串、带括号的表达式、属性和下标、带注解和链式赋值、含续行符的赋值以及不完整的代码均不作提示。该检查与 PyCharm 一样默认关闭。",
   "Assignment can be replaced with an augmented assignment": "赋值可以替换为增强赋值",
-  "Replace assignment with augmented assignment": "将赋值替换为增强赋值"
+  "Replace assignment with augmented assignment": "将赋值替换为增强赋值",
+  "Join subsequent variable declarations": "合并后续变量声明"
 }
