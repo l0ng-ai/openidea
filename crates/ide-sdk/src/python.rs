@@ -1061,7 +1061,14 @@ env = {
     "python_version": ".".join(platform.python_version_tuple()[:2]),
     "sys_platform": sys.platform,
 }
-site_dirs = [p for p in sys.path if p and os.path.isdir(p)]
+# A site-packages folder that isn't there yet appears with the first package installed into it.
+expected = []
+try:
+    import site
+    expected = site.getsitepackages() + ([site.getusersitepackages()] if site.ENABLE_USER_SITE else [])
+except Exception:
+    pass
+site_dirs = [p for p in sys.path if p and os.path.isdir(p)] + expected
 print(json.dumps({"installed": installed, "env": env, "site_dirs": site_dirs}))
 "#;
 
@@ -1150,12 +1157,17 @@ fn cached_environment(
             return Ok(Arc::clone(&cached.environment));
         }
     }
+    let started = SystemTime::now();
     let environment = Arc::new(run()?);
     let mut dirs: Vec<(PathBuf, Option<SystemTime>)> = Vec::new();
     for dir in &environment.site_dirs {
         if !dirs.iter().any(|(seen, _)| seen == dir) {
             dirs.push((dir.clone(), dir_modified(dir)));
         }
+    }
+    // A package installed while the interpreter listed them may be missing from the list.
+    if dirs.iter().any(|(_, modified)| modified.is_some_and(|at| at >= started)) {
+        return Ok(environment);
     }
     let mut cache = ENVIRONMENT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= ENVIRONMENT_CACHE_LIMIT && !cache.contains_key(python) {
@@ -1407,6 +1419,35 @@ mod environment_tests {
         let changed = cached_environment(&python, &cancel, || probe("2.33")).unwrap();
         assert_eq!(runs.get(), 3);
         assert_eq!(changed.installed.get("requests").map(String::as_str), Some("2.33"));
+    }
+
+    #[test]
+    fn a_package_installed_during_the_run_is_not_missed_afterwards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_home, python, site) = fake_venv(tmp.path());
+        let user_site = tmp.path().join("user-site");
+        let dirs = vec![site.clone(), user_site.clone()];
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+        let probe = |install: Option<&Path>| -> IdeResult<Environment> {
+            runs.set(runs.get() + 1);
+            if let Some(dir) = install {
+                std::thread::sleep(Duration::from_millis(50));
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            Ok(environment(&[], dirs.clone()))
+        };
+
+        cached_environment(&python, &cancel, || probe(Some(&site.join("requests-2.32.dist-info")))).unwrap();
+        cached_environment(&python, &cancel, || probe(None)).unwrap();
+        assert_eq!(runs.get(), 2, "the first list may lack the package");
+        cached_environment(&python, &cancel, || probe(None)).unwrap();
+        assert_eq!(runs.get(), 2);
+
+        // The first package of a folder that wasn't there.
+        std::fs::create_dir(&user_site).unwrap();
+        cached_environment(&python, &cancel, || probe(None)).unwrap();
+        assert_eq!(runs.get(), 3);
     }
 
     #[test]
