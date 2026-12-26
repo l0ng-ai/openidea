@@ -439,7 +439,7 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.rollback": ["Meta+Alt+Z"],
   // The agent's change at the caret (keyWhen).
   "agents.review.undoChange": ["Alt+Shift+Backspace"],
-  "agents.review.keepChange": ["Alt+Shift+K"],
+  "agents.review.keepChange": [],
   "agents.review.keepFile": [],
   "vcs.addToVcs": ["Meta+Alt+A"],
   "vcs.showDiff": ["Meta+D"],

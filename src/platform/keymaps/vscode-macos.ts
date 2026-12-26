@@ -465,7 +465,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.rollback": [],
   // The agent's change at the caret (keyWhen).
   "agents.review.undoChange": ["Alt+Shift+Backspace"],
-  "agents.review.keepChange": ["Alt+Shift+K"],
+  "agents.review.keepChange": [],
   "agents.review.keepFile": [],
   "vcs.addToVcs": [],
   "vcs.showDiff": [],
