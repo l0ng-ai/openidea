@@ -225,6 +225,11 @@ pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
     if key == "terminal" || key.starts_with("terminal.") {
         super::term::apply_output_rate(host, window);
     }
+    if "agents.reviewEdits".starts_with(key) {
+        // Before the reply: what an agent writes from here on follows the new choice. Turns
+        // under way compare the disk by the old one first.
+        host.projects().iter().for_each(|p| p.agents.review_setting_changed());
+    }
     if "languages.typescript.watchProblems".starts_with(key)
         && let Some(watch) = host.project(window).ok().and_then(|p| p.tsc_watch.clone())
     {

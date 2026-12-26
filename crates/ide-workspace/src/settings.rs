@@ -88,6 +88,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "defaults"],
     &["agents", "customModels"],
     &["agents", "newTaskApprovals"],
+    &["agents", "reviewEdits"],
     &["agents", "observability"],
     &["agents", "resumeInterrupted"],
     &["agents", "confirmTerminateOnClose"],
@@ -2969,6 +2970,21 @@ mod tests {
         );
         let s = settings.set(SettingsScope::Global, "languages.markdown.mdxExecution", json!("trusted")).unwrap();
         assert_eq!(s.languages.markdown.mdx_execution, MdxExecutionPolicy::Trusted);
+    }
+
+    #[test]
+    fn review_edits_is_off_and_only_the_users_to_turn_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, project) = (tmp.path().join("cfg"), tmp.path().join("project"));
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::create_dir_all(&cfg).unwrap();
+        // Settings written before the key existed.
+        std::fs::write(cfg.join("settings.toml"), "[agents]\nnewTaskApprovals = \"ask\"\n").unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nreviewEdits = true\n").unwrap();
+        let settings = SettingsStore::load(&cfg, Some(&project));
+        assert!(!settings.effective().agents.review_edits);
+        assert!(settings.set(SettingsScope::Project, "agents.reviewEdits", json!(true)).is_err());
+        assert!(settings.set(SettingsScope::Global, "agents.reviewEdits", json!(true)).unwrap().agents.review_edits);
     }
 
     #[test]

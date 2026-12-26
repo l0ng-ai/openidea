@@ -23,7 +23,10 @@ use ide_agent::{
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
-use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
+use ide_core::{
+    CancellationToken, FileEdit, IdeError, IdeEvent, IdeResult, IpcPath, Pos, Range, RequestId, SharedSink, TaskId,
+    TextEdit, WorkspaceEdit,
+};
 use ide_tools::InstallEvent;
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -1123,6 +1126,87 @@ pub fn agent_unqueue(host: &Host, window: &str, task: String, queued: String) ->
 pub async fn agent_send_queued_now(host: &Host, window: &str, task: String, queued: String) -> IdeResult<()> {
     host.require_trust(window)?;
     host.project(window)?.agents.send_queued_now(&task, &queued).await
+}
+
+#[command(trust = trusted)]
+pub async fn agent_review_files(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::review::AgentReviewFile>> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.review_files())).await
+}
+
+#[command(trust = trusted)]
+pub async fn agent_review_hunks(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<ide_agent::review::AgentReviewHunks> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.review_hunks(&path)).await
+}
+
+/// The range of all of `text`.
+fn whole(text: &str) -> Range {
+    let last = text.rsplit('\n').next().unwrap_or_default();
+    let line = text.matches('\n').count();
+    Range::new(Pos::new(0, 0), Pos::new(line as u32, last.encode_utf16().count() as u32))
+}
+
+/// Accepts pending hunks as they are shown; returns the files that had changed since.
+#[command(trust = trusted)]
+pub async fn agent_review_keep(
+    host: &Host,
+    window: &str,
+    targets: Vec<ide_agent::review::AgentReviewKeep>,
+) -> IdeResult<Vec<IpcPath>> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.review_keep(&targets))).await
+}
+
+/// Returns the files' pending hunks to the text before the agent, as one undoable edit: all
+/// of the files or none.
+#[command(trust = trusted)]
+pub async fn agent_review_undo_files(
+    host: &Host,
+    window: &str,
+    targets: Vec<ide_agent::review::AgentReviewTarget>,
+) -> IdeResult<Option<u32>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    host.blocking(move || {
+        let plan = project.agents.review_undo_plan(&targets)?;
+        let mut edit = WorkspaceEdit {
+            files: plan
+                .iter()
+                .map(|file| match &file.base {
+                    Some(base) => FileEdit::Edit {
+                        path: file.path.clone().into(),
+                        version: None,
+                        edits: vec![TextEdit { range: whole(&file.text), new_text: base.clone() }],
+                    },
+                    None => FileEdit::Delete { path: file.path.clone().into(), recursive: false },
+                })
+                .collect(),
+            ..Default::default()
+        };
+        // Fingerprinted before the comparison, so that a write in between fails the edit.
+        project.documents.prepare_workspace_edit(&mut edit)?;
+        for file in &plan {
+            if project.documents.current_text(&file.path)? != file.text {
+                let message = format!("{} has changed; review it again", file.path.display());
+                return Err(IdeError::new(ErrorKind::OutOfSync, message));
+            }
+        }
+        let paths: Vec<&std::path::Path> = plan.iter().map(|file| file.path.as_path()).collect();
+        project.record_before_refactoring(&paths, "Undo agent changes");
+        project.agents.review_check_paths(&plan)?;
+        let id = project.documents.apply_workspace_edit_quietly(&edit)?;
+        project.agents.review_undone(&plan);
+        Ok(id)
+    })
+    .await
 }
 
 /// Changes a session setting (model, mode, thinking effort…).
@@ -4540,6 +4624,10 @@ ide_command::domain!(
     agent_set_auto_resume_once,
     agent_set_command,
     agent_shell,
+    agent_review_files,
+    agent_review_hunks,
+    agent_review_undo_files,
+    agent_review_keep,
     agent_set_config,
     agent_set_env,
     agent_set_mcp_overrides,
