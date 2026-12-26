@@ -22577,6 +22577,7 @@ export type Settings_Deserialize = {
 	general?: GeneralSettings,
 	appearance?: AppearanceSettings_Deserialize,
 	editor?: EditorSettings_Deserialize,
+	/**  The active keymap of this operating system (see [`keymap_for_host_os`]). */
 	keymap?: string,
 	files?: FileSettings,
 	/**
@@ -22671,6 +22672,7 @@ export type Settings_Serialize = {
 	general: GeneralSettings,
 	appearance: AppearanceSettings_Serialize,
 	editor: EditorSettings_Serialize,
+	/**  The active keymap of this operating system (see [`keymap_for_host_os`]). */
 	keymap: string,
 	files: FileSettings,
 	/**
