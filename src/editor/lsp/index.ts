@@ -44,6 +44,7 @@ import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctio
 import { operatorAssignmentExtension } from "./semantic/javascript/operatorAssignment";
 import { shorthandPropertyExtension } from "./semantic/javascript/shorthandProperty";
 import { stringConcatenationExtension } from "./semantic/javascript/stringConcatenation";
+import { phpUnnecessaryStopStatementExtension } from "./semantic/php/unnecessaryStopStatement";
 import { autoImportExtension } from "./autoImport";
 import { importPopupExtension } from "./importPopup";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
@@ -126,6 +127,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
         ]
       : []),
     ...(ctx.language === "java" ? [unnecessaryLabelOnBreakStatementExtension()] : []),
+    ...(ctx.language === "php" ? [phpUnnecessaryStopStatementExtension()] : []),
     autoImportExtension(),
     ...(ctx.language === "python" ? [importPopupExtension()] : []),
     jsxAttrValueExtension(ctx.language),
