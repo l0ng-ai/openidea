@@ -628,7 +628,8 @@ test("moving to a change shows its changed word in a paragraph taller than the w
   await page.keyboard.press("Alt+Shift+PageDown");
   await expectOnScreen(page, "закрыт");
   // The last change of the file: the next file opens at its paragraph.
-  await page.keyboard.press("Alt+Shift+K");
+  // By its button: the macOS keymaps give Keep no shortcut.
+  await page.locator(".cm-openidea-reviewActions button", { hasText: "Keep" }).last().click();
   await expectOnScreen(page, "вновь и вновь");
   await expect(bar(page)).toContainText("1 of 2");
   // Back through the queue: the file opened before is shown at its remaining change.

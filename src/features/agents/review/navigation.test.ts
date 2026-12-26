@@ -189,6 +189,20 @@ describe("moving between the changes", () => {
     expect(caret(view)).toBe("1:4");
   });
 
+  // jsdom has no layout: the review's parts are given the height they take in a browser.
+  it("keeps the line at the caret in place when the last change leaves the queue", async () => {
+    const view = await open();
+    const shown = () => !!view.state.field(reviewField, false);
+    view.coordsAtPos = () => ({ top: shown() ? 300 : 169, bottom: 320, left: 0, right: 0 });
+    // The bar takes from the top of the pane.
+    view.scrollDOM.getBoundingClientRect = () => ({ top: shown() ? 141 : 100, bottom: 600 }) as DOMRect;
+    Object.defineProperty(view.scrollDOM, "scrollTop", { value: 1000, writable: true });
+    receiveReview([]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(shown()).toBe(false);
+    expect(view.scrollDOM.scrollTop).toBe(1000 - 131);
+  });
+
   it("opens a folded block that hides the change", async () => {
     const view = await open();
     at(view, 0);

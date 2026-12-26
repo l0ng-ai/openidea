@@ -344,7 +344,7 @@ const geometry = ViewPlugin.fromClass(
 const wanted = () => useReview.getState().files.size > 0 || !!useProject.getState().settings?.agents?.reviewEdits;
 
 /** Puts `parts` into the editor while they are wanted: with review off it does no work. */
-function whileWanted(parts: Extension): Extension {
+function whileWanted(path: string, parts: Extension): Extension {
   const installed = new Compartment();
   const follow = ViewPlugin.define((view) => {
     let on = view.state.facet(reviewContext) !== null;
@@ -355,7 +355,11 @@ function whileWanted(parts: Extension): Extension {
       clearTimeout(timer);
       timer = setTimeout(() => {
         on = wanted();
-        view.dispatch({ effects: installed.reconfigure(on ? parts : []) });
+        const apply = () => view.dispatch({ effects: installed.reconfigure(on ? parts : []) });
+        // The bar, removed lines and buttons come and go with the parts. A file about to be
+        // moved to its change has no place to keep.
+        if (isArriving(path)) apply();
+        else holdingCaretLine(view, apply);
       });
     };
     const unqueue = useReview.subscribe(check);
@@ -375,7 +379,7 @@ function whileWanted(parts: Extension): Extension {
 export function reviewExtension(ctx: EditorDocContext): Extension {
   // Library classes are not in the checkout, and the phone has no review.
   if (ctx.virtual || useFormFactor.getState().formFactor === "phone") return [];
-  return whileWanted([
+  return whileWanted(ctx.path, [
     reviewContext.of(ctx),
     reviewActions.of({
       undo: (view, hunk) => void undoInEditor(view, ctx, view.state.field(reviewField).hunks[hunk]),
