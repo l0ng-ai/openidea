@@ -164,6 +164,9 @@ function findingOf(call: SyntaxNode, doc: Text): ArrayPushSingleElement | null {
   if (!isArrayPushCallee(callee, doc) || hasCommentOrError(call)) return null;
   const args = argumentsOf(call);
   if (!args || !isAppendableTarget(args.array)) return null;
+  // `and`, `or` and `xor` bind looser than `=`: `$a[] = $x and $y` would append `$x`.
+  const operator = args.value.name === "BinaryExpression" ? args.value.getChild("LogicOp") : null;
+  if (operator && /^(?:and|or|xor)$/i.test(doc.sliceString(operator.from, operator.to))) return null;
   const arrayText = doc.sliceString(args.array.from, args.array.to);
   const valueText = doc.sliceString(args.value.from, args.value.to);
   const insert = `${arrayText}[] = ${valueText}`;

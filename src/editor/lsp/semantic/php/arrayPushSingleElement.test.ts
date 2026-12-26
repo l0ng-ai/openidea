@@ -182,6 +182,8 @@ describe("arrayPushSingleElements", () => {
     ["a parenthesized call", "(array_push($a, $v));"],
     ["a return value in a ternary", "$x = $c ? array_push($a, $v) : 0;"],
     ["a return value in a yield", "function g() { yield array_push($a, $v); }"],
+    ["a value with 'and'", "array_push($a, $x and $y);"],
+    ["a value with 'xor'", "array_push($a, $x XOR $y);"],
     ["more than one element", "array_push($a, $v, $w);"],
     ["no arguments", "array_push();"],
     ["only the array", "array_push($a);"],
