@@ -845,6 +845,7 @@ export function installHibernationGuard(): () => void {
     "pullRequestDraft",
     "unsavedAutomationPrompt",
     "unsentAgentImages",
+    "unsentAgentComments",
     "unsavedReviewDrafts",
     "unsavedGitHubReviewComment",
     "popupOpen",
