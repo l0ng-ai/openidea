@@ -76,3 +76,15 @@ describe("TransientDoc", () => {
     expect(restore && restore.apply(viewAfter).toString()).toBe("Yabcdef");
   });
 });
+
+describe("a preedit that replaced a selection", () => {
+  it("is over once the replaced text is back", () => {
+    const transient = new TransientDoc();
+    const replaced = compose(transient, base(), "abcdef", { from: 0, to: 3, insert: "n" }, true);
+    const restored = compose(transient, replaced.state, "abcdef", { from: 0, to: 1, insert: "abc" }, true);
+    expect(restored.state.doc.toString()).toBe("abcdef");
+    expect(transient.active).toBe(false);
+    const edited = compose(transient, restored.state, "abcdef", { from: 1, insert: "X" }, false);
+    expect(applied(edited.edit, "abcdef")).toBe("aXbcdef");
+  });
+});

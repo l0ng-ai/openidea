@@ -26,7 +26,9 @@ export class TransientDoc {
     if (!tr.docChanged) return null;
     if (tr.annotation(transientChange)) {
       const next = this.changes ? this.changes.compose(tr.changes) : tr.changes;
-      this.changes = next.empty ? null : next;
+      // Putting back what a preedit replaced leaves a change over equal text: edits inside it
+      // could not be mapped to the model.
+      this.changes = next.empty || tr.newDoc.eq(model) ? null : next;
       return null;
     }
     const transient = this.changes;
@@ -37,7 +39,8 @@ export class TransientDoc {
     // Carry the temporary changes over the edit, unless the edit touched the preedit itself
     // (boundary insertions and replacements make a plain OT mapping lose or move preedit text).
     let next = transient.map(edit, true);
-    if (!next.apply(modelAfter).eq(tr.newDoc)) {
+    if (modelAfter.eq(tr.newDoc)) next = ChangeSet.empty(modelAfter.length);
+    else if (!next.apply(modelAfter).eq(tr.newDoc)) {
       const diff = minimalChanges(modelAfter.toString(), tr.newDoc.toString());
       next = diff.length ? ChangeSet.of(diff, modelAfter.length) : ChangeSet.empty(modelAfter.length);
     }
