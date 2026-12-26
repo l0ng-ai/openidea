@@ -302,6 +302,17 @@ it("carries the extends tag position inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the Django comparison whitespace inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="DjangoRelationInspection" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:django-comparison-whitespace": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the unresolved static reference inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +

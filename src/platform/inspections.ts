@@ -352,6 +352,10 @@ export const DJANGO_END_BLOCK_NAMES_INSPECTION = "builtin:django-end-block-names
 /** Django template `{% extends %}` tags that are not the first tag in the template (`features/django/templateSyntaxInspections.ts`). */
 export const DJANGO_EXTENDS_TAG_POSITION_PRODUCER = "django-extends-tag-position";
 export const DJANGO_EXTENDS_TAG_POSITION_INSPECTION = "builtin:django-extends-tag-position";
+
+/** Django template comparison operators without whitespace before or after (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_COMPARISON_WHITESPACE_PRODUCER = "django-comparison-whitespace";
+export const DJANGO_COMPARISON_WHITESPACE_INSPECTION = "builtin:django-comparison-whitespace";
 /** Django template `{% static %}` paths that match no file in the project's static roots (`features/django/staticReferenceInspections.ts`). */
 export const DJANGO_UNRESOLVED_STATIC_REFERENCE_PRODUCER = "django-unresolved-static-reference";
 export const DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION = "builtin:django-unresolved-static-reference";
@@ -1031,6 +1035,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     name: "Misplaced {% extends %} tag",
     group: "Django",
     description: "Reports {% extends %} tags that are not the first tag in a template.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_COMPARISON_WHITESPACE_INSPECTION,
+    suppressId: "DjangoRelation",
+    producer: DJANGO_COMPARISON_WHITESPACE_PRODUCER,
+    name: "Invalid comparison expression in Django template",
+    group: "Django",
+    description: "Reports missing whitespaces before and after comparison operators in Django templates.",
     defaultLevel: "warning",
   },
 ];

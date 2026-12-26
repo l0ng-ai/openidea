@@ -9589,5 +9589,10 @@
   "Downloading…": "Downloading…",
   "Extends tag must be first tag in template": "Extends tag must be first tag in template",
   "Misplaced {% extends %} tag": "Misplaced {% extends %} tag",
-  "Reports {% extends %} tags that are not the first tag in a template.": "Reports {% extends %} tags that are not the first tag in a template."
+  "Reports {% extends %} tags that are not the first tag in a template.": "Reports {% extends %} tags that are not the first tag in a template.",
+  "Whitespace expected before and after comparison operator": "Whitespace expected before and after comparison operator",
+  "Whitespace expected before comparison operator": "Whitespace expected before comparison operator",
+  "Whitespace expected after comparison operator": "Whitespace expected after comparison operator",
+  "Invalid comparison expression in Django template": "Invalid comparison expression in Django template",
+  "Reports missing whitespaces before and after comparison operators in Django templates.": "Reports missing whitespaces before and after comparison operators in Django templates."
 }

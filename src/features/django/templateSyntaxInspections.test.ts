@@ -8,6 +8,7 @@ import {
   analyzeTemplateSyntax,
   brokenLineCommentProblems,
   closeTagProblems,
+  comparisonWhitespaceProblems,
   duplicatedBlockProblems,
   endBlockNameProblems,
   extendsPositionProblems,
@@ -360,13 +361,73 @@ describe("extendsPositionProblems", () => {
   });
 });
 
+describe("comparisonWhitespaceProblems", () => {
+  it("reports operators without whitespace on both sides or on one side", () => {
+    const both = "{% if my_var==1 %}";
+    expect(comparisonWhitespaceProblems(both)).toEqual([{ kind: "both", ...range(both, "==") }]);
+    const after = "{% if a ==b %}";
+    expect(comparisonWhitespaceProblems(after)).toEqual([{ kind: "after", ...range(after, "==") }]);
+    const before = "{% if a== b %}";
+    expect(comparisonWhitespaceProblems(before)).toEqual([{ kind: "before", ...range(before, "==") }]);
+    expect(comparisonWhitespaceProblems("{% if a == b %}")).toEqual([]);
+  });
+
+  it("accepts tabs and newlines around operators", () => {
+    expect(comparisonWhitespaceProblems("{% if a\t==\tb %}")).toEqual([]);
+    expect(comparisonWhitespaceProblems("{% if a\n==\nb %}")).toEqual([]);
+    const split = "{% if a==\nb %}";
+    expect(comparisonWhitespaceProblems(split)).toEqual([{ kind: "before", ...range(split, "==") }]);
+  });
+
+  it("reports each comparison operator", () => {
+    for (const operator of ["==", "!=", "<=", ">=", "<", ">"]) {
+      const text = `{% if a${operator}b %}`;
+      expect(comparisonWhitespaceProblems(text)).toEqual([{ kind: "both", ...range(text, operator) }]);
+    }
+  });
+
+  it("reports every operator in a tag, in elif and in later tags in source order", () => {
+    const text = "{% if a==b and c!=d %}{% elif e>=f %}{% endif %}";
+    expect(comparisonWhitespaceProblems(text)).toEqual([
+      { kind: "both", ...range(text, "==") },
+      { kind: "both", ...range(text, "!=") },
+      { kind: "both", ...range(text, ">=") },
+    ]);
+    const later = "{% if a == b %}\n{% if c<=d %}{% endif %}";
+    expect(comparisonWhitespaceProblems(later)).toEqual([{ kind: "both", ...range(later, "<=") }]);
+  });
+
+  it("leaves strings, filters, assignments and keywords alone", () => {
+    expect(comparisonWhitespaceProblems('{% if x == "a==b" %}')).toEqual([]);
+    expect(comparisonWhitespaceProblems('{% if x == "==" %}')).toEqual([]);
+    expect(comparisonWhitespaceProblems("{% with x=1 %}")).toEqual([]);
+    expect(comparisonWhitespaceProblems("{% if a in b %}")).toEqual([]);
+    expect(comparisonWhitespaceProblems("{% if a is b %}")).toEqual([]);
+    const filtered = "{% if a|length==b|length %}";
+    expect(comparisonWhitespaceProblems(filtered)).toEqual([{ kind: "both", ...range(filtered, "==") }]);
+  });
+
+  it("skips variables, comments, raw blocks, incomplete and whitespace-control tags", () => {
+    expect(comparisonWhitespaceProblems("{{ a==b }}")).toEqual([]);
+    const skipped = [
+      "{% comment %}{% if a==b %}{% endcomment %}",
+      "{% verbatim %}{% if a==b %}{% endverbatim %}",
+      "{# {% if a==b %} #}",
+    ].join("\n");
+    expect(comparisonWhitespaceProblems(skipped)).toEqual([]);
+    expect(comparisonWhitespaceProblems("{% if a==b")).toEqual([]);
+    expect(comparisonWhitespaceProblems("{%- if a==b -%}")).toEqual([]);
+  });
+});
+
 describe("analyzeTemplateSyntax", () => {
-  it("returns close tags, comments, duplicated blocks, end block names and extends position", () => {
+  it("returns the problems of every check", () => {
     const text = [
       "{% block a %}{% endblock b %}",
       "{% block a %}{% endblock b %}",
       '{% load my_custom_tags %}{% extends "base.html" %}',
       "{# broken",
+      "{% if c==d %}{% endif %}",
     ].join("\n");
     const found = analyzeTemplateSyntax(text);
     expect(found.closeTags).toEqual([]);
@@ -383,6 +444,7 @@ describe("analyzeTemplateSyntax", () => {
       },
     ]);
     expect(found.extendsPosition).toEqual([range(text, '{% extends "base.html" %}')]);
+    expect(found.comparisonWhitespace).toEqual([{ kind: "both", ...range(text, "==") }]);
   });
 });
 
@@ -491,6 +553,48 @@ describe("the template structure inspections in the editor", () => {
         message: "End partialdef name doesn't match",
         range: { start: { line: 2, col: 0 }, end: { line: 2, col: 25 } },
       },
+    ]);
+  });
+
+  it("warns about comparison operators without whitespace around them", async () => {
+    mount("{% if my_var==1 %}{% endif %}");
+    await reported();
+    expect(diagnosticsFor(PATH)).toMatchObject([
+      {
+        severity: "warning",
+        source: "Django",
+        message: "Whitespace expected before and after comparison operator",
+        range: { start: { line: 0, col: 12 }, end: { line: 0, col: 14 } },
+      },
+    ]);
+  });
+
+  it("accepts comparison operators with whitespace around them", async () => {
+    mount("{% if a == b %}{% endif %}");
+    await wait(450);
+    expect(diagnosticsFor(PATH)).toEqual([]);
+  });
+
+  it("turns the comparison whitespace inspection off separately", async () => {
+    const inspections = (overrides: object) => ({
+      profile: "default",
+      default: overrides,
+      project: {},
+      ideProfiles: {},
+      projectProfiles: {},
+    });
+    useProject.setState({
+      settings: { inspections: inspections({ "builtin:django-comparison-whitespace": { enabled: false } }) } as never,
+    });
+    mount("{% if a==b %}{% endif %}\n{# broken");
+    await reported();
+    expect(diagnosticsFor(PATH)).toMatchObject([{ message: "Start comment {# without ending #}" }]);
+
+    useProject.setState({ settings: null });
+    await reported(2);
+    expect(diagnosticsFor(PATH)).toMatchObject([
+      { message: "Start comment {# without ending #}" },
+      { message: "Whitespace expected before and after comparison operator" },
     ]);
   });
 

@@ -16334,5 +16334,10 @@
   "Downloading…": "正在下载…",
   "Extends tag must be first tag in template": "extends 标签必须是模板中的第一个标签",
   "Misplaced {% extends %} tag": "位置错误的 {% extends %} 标签",
-  "Reports {% extends %} tags that are not the first tag in a template.": "报告不是模板中第一个标签的 {% extends %} 标签。"
+  "Reports {% extends %} tags that are not the first tag in a template.": "报告不是模板中第一个标签的 {% extends %} 标签。",
+  "Whitespace expected before and after comparison operator": "比较运算符前后需要空格",
+  "Whitespace expected before comparison operator": "比较运算符前需要空格",
+  "Whitespace expected after comparison operator": "比较运算符后需要空格",
+  "Invalid comparison expression in Django template": "Django 模板中无效的比较表达式",
+  "Reports missing whitespaces before and after comparison operators in Django templates.": "报告 Django 模板中比较运算符前后缺少空格的情况。"
 }
