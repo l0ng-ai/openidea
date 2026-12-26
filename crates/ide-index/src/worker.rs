@@ -1429,24 +1429,39 @@ impl Shared {
         }
         // Sniff the head first: a binary file is classified from its first
         // `BINARY_SNIFF` bytes alone, so it is never read whole or hashed.
+        // The language comes from the same bytes, so files whose language has no
+        // symbols are never read whole or hashed either.
         let mut bytes = Vec::with_capacity(f.size as usize);
-        let read = std::fs::File::open(&f.path).and_then(|mut file| {
-            (&mut file).take(BINARY_SNIFF as u64).read_to_end(&mut bytes)?;
-            if bytes.contains(&0) {
-                return Ok(true);
-            }
-            file.read_to_end(&mut bytes).map(|_| false)
-        });
-        let binary = match read {
-            Ok(binary) => binary,
+        let mut file = match std::fs::File::open(&f.path) {
+            Ok(file) => file,
             Err(e) => {
                 tracing::debug!("index: cannot read {}: {e}", f.path.display());
                 return Extracted::New(rec, Extraction::ReadFailed);
             }
         };
-        if binary {
+        if let Err(e) = (&mut file).take(BINARY_SNIFF as u64).read_to_end(&mut bytes) {
+            tracing::debug!("index: cannot read {}: {e}", f.path.display());
+            return Extracted::New(rec, Extraction::ReadFailed);
+        }
+        if bytes.contains(&0) {
             self.parsed.fetch_add(1, Ordering::Relaxed);
             return Extracted::New(rec, Extraction::Binary);
+        }
+        // `BINARY_SNIFF` lies well past `first_line`'s 256-byte cap, so a character
+        // cut at the head's end cannot change the detected first line.
+        let lang = {
+            let head = String::from_utf8_lossy(&bytes);
+            self.languages.detect(&f.path, Some(first_line(&head)))
+        };
+        if !self.syntax.has_symbols(&lang) {
+            // Like binary and ignored records, keep the default zero hash: no
+            // symbols were stored to look up by content.
+            self.parsed.fetch_add(1, Ordering::Relaxed);
+            return Extracted::New(rec, Extraction::Unsupported);
+        }
+        if let Err(e) = file.read_to_end(&mut bytes) {
+            tracing::debug!("index: cannot read {}: {e}", f.path.display());
+            return Extracted::New(rec, Extraction::ReadFailed);
         }
         rec.hash = *blake3::hash(&bytes).as_bytes();
         if prev_hash == Some(rec.hash) {
@@ -1454,25 +1469,21 @@ impl Shared {
         }
         self.parsed.fetch_add(1, Ordering::Relaxed);
         let text = String::from_utf8_lossy(&bytes);
-        let lang = self.languages.detect(&f.path, Some(first_line(&text)));
-        if self.syntax.has_symbols(&lang) {
-            rec.symbols = self
-                .syntax
-                .tags(&lang, &text)
-                .into_iter()
-                .map(|t| StoredSymbol {
-                    name: t.name,
-                    kind: t.kind,
-                    container: t.container,
-                    range: t.range,
-                    definition: t.definition,
-                    bases: t.bases,
-                    flavor: t.flavor,
-                })
-                .collect();
-            return Extracted::New(rec, Extraction::Symbols);
-        }
-        Extracted::New(rec, Extraction::Unsupported)
+        rec.symbols = self
+            .syntax
+            .tags(&lang, &text)
+            .into_iter()
+            .map(|t| StoredSymbol {
+                name: t.name,
+                kind: t.kind,
+                container: t.container,
+                range: t.range,
+                definition: t.definition,
+                bases: t.bases,
+                flavor: t.flavor,
+            })
+            .collect();
+        Extracted::New(rec, Extraction::Symbols)
     }
 
     fn prune_excluded(&self, filter: &PathFilter) {
