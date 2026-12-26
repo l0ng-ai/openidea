@@ -13,7 +13,9 @@ import {
   JAVA_MISSORTED_MODIFIERS_INSPECTION,
   HTML_EXTRA_CLOSING_TAG_INSPECTION,
   HTML_REQUIRED_TITLE_ELEMENT_INSPECTION,
+  HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION,
   JAVA_SERIAL_VERSION_INSPECTION,
+  JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION,
   JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION,
   JS_ARROW_FUNCTION_BRACES_INSPECTION,
   JS_OPERATOR_ASSIGNMENT_INSPECTION,
@@ -26,6 +28,7 @@ import {
   PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION,
   PROPERTIES_TRAILING_SPACES_INSPECTION,
   PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION,
+  PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION,
   PHP_ISSET_NESTED_ACCESS_INSPECTION,
   PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION,
   PYTHON_REQUIREMENTS_INSPECTION,
@@ -47,6 +50,8 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["ForLoopReplaceableByWhile", JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION],
   // JetBrains profiles store the shortName, while the auto-map below only generates `MissortedModifiersInspection`.
   ["MissortedModifiers", JAVA_MISSORTED_MODIFIERS_INSPECTION],
+  // The short name does not end in "Inspection", so the `${suppressId}Inspection` mapping below misses it.
+  ["TextLabelInSwitchStatement", JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION],
   // Its suppressId is UnnecessaryCodeBlock while the profile names the class UnnecessaryBlockStatementInspection
   // (shortName UnnecessaryBlockStatement), so the `${suppressId}Inspection` mapping below does not match it.
   ["UnnecessaryBlockStatementInspection", JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION],
@@ -68,8 +73,12 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["TrailingSpacesInProperty", PROPERTIES_TRAILING_SPACES_INSPECTION],
   ["HtmlExtraClosingTag", HTML_EXTRA_CLOSING_TAG_INSPECTION],
   ["HtmlRequiredTitleElement", HTML_REQUIRED_TITLE_ELEMENT_INSPECTION],
+  // This short name does not end in "Inspection", so the `${suppressId}Inspection` mapping below misses it.
+  ["CheckEmptyScriptTag", HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION],
   // The short name already ends in "Inspection": the suppressId rule below would append a second one.
   ["PhpUnnecessaryDoubleQuotesInspection", PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION],
+  // Its short name already ends in "Inspection", which the `${suppressId}Inspection` mapping below would double.
+  ["PhpUnnecessaryElseBranchInspection", PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION],
   // XML's short name does not end in "Inspection", so the built-in mapping below cannot find it.
   ["CheckTagEmptyBody", XML_EMPTY_TAG_BODY_INSPECTION],
   // PhpStorm's `# noinspection` id for this check already ends in "Inspection".

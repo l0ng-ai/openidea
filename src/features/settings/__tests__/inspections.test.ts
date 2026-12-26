@@ -95,6 +95,7 @@ describe("PHPStan inspections", () => {
       "builtin:php-unnecessary-double-quotes",
       "builtin:php-isset-nested-access",
       "builtin:php-array-push-single-element",
+      "builtin:php-unnecessary-else-branch",
     ]);
     const phpstan = find(tree, "PHP/builtin:phpstan")!;
     expect(phpstan.children.map((n) => [n.id, n.name])).toEqual([
@@ -203,6 +204,12 @@ describe("inspections tree", () => {
       "builtin:js-arrow-function-braces",
       "builtin:js-string-concatenation-template",
     ]);
+    expect(find(tree, "group:HTML")!.children.map((n) => n.id)).toEqual([
+      "builtin:html-required-alt-attribute",
+      "builtin:html-extra-closing-tag",
+      "builtin:html-required-title-element",
+      "builtin:html-empty-self-closing-tag",
+    ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
     expect(find(tree, "group:Java")!.children.map((n) => n.id)).toEqual([
       JAVA_SERIAL_VERSION_INSPECTION,
@@ -212,6 +219,7 @@ describe("inspections tree", () => {
       "builtin:java-multiple-variables-in-declaration",
       "builtin:java-default-not-last-case-in-switch",
       "builtin:java-missorted-modifiers",
+      "builtin:java-text-label-in-switch-statement",
     ]);
     // A server of several languages appears under each, as the same inspection.
     expect(find(tree, "JavaScript/lsp:typescript-language-server")!.description).toContain("TypeScript, JavaScript");

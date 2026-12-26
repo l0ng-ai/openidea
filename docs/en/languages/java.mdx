@@ -155,6 +155,10 @@ With **Check annotation order** on (the default), annotations after keyword modi
 
 **Sort modifiers** (Alt+Enter) reorders the modifier tokens in place, keeping the whitespace between modifier positions so the rest of the file is unchanged. The inspection is on by default at the INFORMATION level, shown as a hint (the `none` level), and Alt+Enter still offers the fix; raise the level in **Settings › Editor › Inspections** to highlight the modifier list. The check reads only the syntax tree.
 
+### Text label in 'switch' statement
+
+Reports a statement label written directly inside a `switch` statement, such as `case 1: loop: for (...) { … }` or `case 1: case2: break;`, since it is often a typo for a `case` label or an accidental jump target. Only statements that are direct children of the `switch` body are reported: a label inside a block or another nested statement, such as `case 1: { inner: ... }`, is left alone. Classic `switch` statements are checked only: arrow rules, switch expressions, `when` guards, incomplete switches and switches with syntax errors are not. A label that a nested `break label` still uses is reported too, as in JetBrains. There is no quick fix. The check reads only the syntax tree.
+
 ## Run and test
 
 | What                              | How it runs                                                                                                                      |
