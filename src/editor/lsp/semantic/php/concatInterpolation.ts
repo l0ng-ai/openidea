@@ -179,13 +179,21 @@ function literalText(quote: "'" | '"', body: string): string | null {
   return out;
 }
 
-/** A double-quoted interpolated string for the pieces, bracing variables where simple syntax would misread. */
-function renderInterpolation(pieces: readonly Piece[]): string {
+/** Text ending in an octal, hexadecimal or Unicode escape that more characters would continue. */
+const OPEN_ESCAPE = /(?:^|[^\\])(?:\\\\)*\\(?:[0-7]{1,2}|x[0-9A-Fa-f]?|u(?:\{[0-9A-Fa-f]*)?)$/;
+
+/**
+ * A double-quoted interpolated string for the pieces, bracing variables where simple syntax would
+ * misread, or null when joining two literals would make a longer escape (`"\1" . '2'`).
+ */
+function renderInterpolation(pieces: readonly Piece[]): string | null {
   const merged: Piece[] = [];
   for (const piece of pieces) {
     const last = merged[merged.length - 1];
-    if (piece.kind === "text" && last && last.kind === "text") last.value += piece.value;
-    else merged.push(piece.kind === "text" ? { kind: "text", value: piece.value } : piece);
+    if (piece.kind === "text" && last && last.kind === "text") {
+      if (OPEN_ESCAPE.test(last.value) && /^[0-9A-Fa-f{}]/.test(piece.value)) return null;
+      last.value += piece.value;
+    } else merged.push(piece.kind === "text" ? { kind: "text", value: piece.value } : piece);
   }
   let out = '"';
   for (let i = 0; i < merged.length; i++) {
@@ -231,6 +239,7 @@ export function concatenationToInterpolationChanges(state: EditorState, pos: num
     if (value) pieces.push({ kind: "text", value });
   }
   const insert = renderInterpolation(pieces);
+  if (insert === null) return null;
   return [{ from: chain.from, to: chain.to, insert }];
 }
 

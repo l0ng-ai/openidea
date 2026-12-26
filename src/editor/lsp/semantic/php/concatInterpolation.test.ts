@@ -229,6 +229,18 @@ function evalPhp(expr: string, vars: Record<string, string>): string {
 }
 
 describe("PHP concatenation and string interpolation", () => {
+  it.each([
+    [String.raw`"\1" . '2'`, null],
+    [String.raw`"\x" . '0'`, null],
+    [String.raw`"\x4" . '1' . $a`, null],
+    [String.raw`"\u" . '{41}'`, null],
+    [String.raw`"\x41" . '2'`, String.raw`"\x412"`],
+    [String.raw`"\\1" . '2'`, String.raw`"\\12"`],
+    [String.raw`"\1" . $a . '2'`, String.raw`"\1{$a}2"`],
+  ])("never joins two literals into a longer escape: %s", (expr, expected) => {
+    expect(forwardExpr(expr)).toBe(expected);
+  });
+
   it("converts concatenation to string interpolation", () => {
     expect(forwardExpr(`'Hello ' . $name`)).toBe(`"Hello $name"`);
     expect(forwardExpr(`$a . ' b'`)).toBe(`"$a b"`);
