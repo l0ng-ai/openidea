@@ -9710,5 +9710,13 @@
   "Convert concatenation to string interpolation": "Convert concatenation to string interpolation",
   "Convert string interpolation to concatenation": "Convert string interpolation to concatenation",
   "Call an API of the {plugin} plugin, which answers with its own permissions": "Call an API of the {plugin} plugin, which answers with its own permissions",
-  "{plugin} describes it as:": "{plugin} describes it as:"
+  "{plugin} describes it as:": "{plugin} describes it as:",
+  "{size} bytes · modified {time}": "{size} bytes · modified {time}",
+  "{name} · {capability} ({scope})": "{name} · {capability} ({scope})",
+  "Approved on {approved}": "Approved on {approved}",
+  "Previous file · {previous}": "Previous file · {previous}",
+  "New file · {current}": "New file · {current}",
+  "Allowing this version is equivalent to running arbitrary code on the remote host.": "Allowing this version is equivalent to running arbitrary code on the remote host.",
+  "Allowing this version is equivalent to running arbitrary code on this machine.": "Allowing this version is equivalent to running arbitrary code on this machine.",
+  "Allow new version": "Allow new version"
 }

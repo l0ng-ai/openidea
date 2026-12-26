@@ -1,4 +1,4 @@
-import type { Prompt } from "@/bindings";
+import type { ProgramChange, Prompt } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { isRemoteWindow } from "@/platform/remote";
 import { ask, confirm } from "@/workbench/messages";
@@ -22,10 +22,49 @@ export function confirmProgram(name: string, selected: string | null, signal?: A
   });
 }
 
+export async function confirmProgramChange(name: string, change: ProgramChange, signal?: AbortSignal) {
+  const date = (ms: number | null) => (ms === null ? tx("Unknown") : new Date(ms).toLocaleString());
+  const describe = (bytes: number | null, modified: number | null) => {
+    if (bytes === null) return tx("Unknown");
+    const size = bytes.toLocaleString();
+    const time = date(modified);
+    return tx`${size} bytes · modified ${time}`;
+  };
+  const { path, capability } = change;
+  const scope = change.project ? tx("Project") : tx("Global");
+  const approved = date(change.approvedMs);
+  const previous = describe(change.previousSize, change.previousModifiedMs);
+  const current = describe(change.size, change.modifiedMs);
+  const answer = await ask({
+    title: tx("Approve plugin executable"),
+    body: [
+      tx`${name} · ${capability} (${scope})`,
+      tx`${path} changed since you approved it.`,
+      "",
+      tx`Approved on ${approved}`,
+      tx`Previous file · ${previous}`,
+      tx`New file · ${current}`,
+      "",
+      isRemoteWindow()
+        ? tx("Allowing this version is equivalent to running arbitrary code on the remote host.")
+        : tx("Allowing this version is equivalent to running arbitrary code on this machine."),
+    ].join("\n"),
+    buttons: [
+      { id: "allow", label: tx("Allow new version"), primary: true },
+      { id: "cancel", label: tx("Deny") },
+    ],
+    focusCancel: true,
+    icon: "warning",
+    signal,
+    verbatim: true,
+  });
+  return answer.button === "allow";
+}
+
 /** Resolves with the host's answer key, or null when refused. */
 export async function askPluginPermission(
   pluginId: string,
-  prompt: Extract<Prompt, { kind: "netPermission" | "programPermission" }>,
+  prompt: Extract<Prompt, { kind: "netPermission" | "programPermission" | "programChanged" }>,
   signal: AbortSignal,
 ): Promise<string[] | null> {
   if (document.visibilityState === "hidden") return null;
@@ -39,6 +78,9 @@ export async function askPluginPermission(
   if (signal.aborted) controller.abort();
   const name = usePlugins.getState().plugins.find((p) => p.id === pluginId)?.name ?? pluginId;
   try {
+    if (prompt.kind === "programChanged") {
+      return (await confirmProgramChange(name, prompt.change, controller.signal)) ? ["allow"] : null;
+    }
     if (prompt.kind === "programPermission") {
       return (await confirmProgram(name, prompt.path, controller.signal)) ? ["allow"] : null;
     }

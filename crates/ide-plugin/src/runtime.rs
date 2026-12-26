@@ -412,6 +412,7 @@ pub trait HostApi: Send + Sync {
         cwd: Option<String>,
         cancel: &CancellationToken,
         timeout: Duration,
+        review: Option<&crate::ProcessReview<'_>>,
     ) -> Result<String, HostError>;
     /// Writes only to an owned, live terminal.
     fn write_terminal(
@@ -837,6 +838,7 @@ pub trait HostApi: Send + Sync {
         timeout: Duration,
     ) -> Result<ProcessOutput, HostError>;
     /// Runs `cmd` with configurable capture options (API 1.15).
+    #[allow(clippy::too_many_arguments)]
     fn run_process_with_options(
         &self,
         cmd: ProcessCommand,
@@ -845,6 +847,7 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
         timeout: Duration,
         options: Option<crate::types::ProcessOptions>,
+        review: Option<&crate::ProcessReview<'_>>,
     ) -> Result<ProcessOutput, HostError>;
     /// Read the current OS input source for this window, if the desktop can supply it.
     fn current_input_method(&self, _client: &str) -> Result<Option<crate::InputMethodSnapshot>, HostError> {
@@ -888,6 +891,7 @@ pub trait HostApi: Send + Sync {
         cwd: Option<&Path>,
         client: Option<&str>,
         options: Option<crate::types::ProcessOptions>,
+        review: Option<&crate::ProcessReview<'_>>,
     ) -> Result<u64, HostError>;
     /// What process `id` printed since the last call, each stream at most
     /// `max` bytes (the rest waits for the next call), and its status once it
@@ -945,11 +949,19 @@ pub trait HostApi: Send + Sync {
         program: &str,
         args: Vec<String>,
         cwd: Option<&Path>,
+        review: Option<&crate::ProcessReview<'_>>,
     ) -> Result<(), HostError>;
     fn open_location(&self, client: Option<&str>, path: &Path, line: u32, column: u32) -> Result<(), HostError>;
     /// Opens a log tab `key` in `client`'s window following `log` (already
     /// checked against the plugin's grants and limits).
-    fn open_log_tab(&self, client: &str, key: String, title: String, log: ServiceLog) -> Result<(), HostError>;
+    fn open_log_tab(
+        &self,
+        client: &str,
+        key: String,
+        title: String,
+        log: ServiceLog,
+        review: Option<&crate::ProcessReview<'_>>,
+    ) -> Result<(), HostError>;
     /// Opens or focuses a plugin web tab in `client`'s window (API 1.23).
     fn open_web_tab(&self, client: &str, tab: crate::WebTab) -> Result<(), HostError>;
     /// Updates an open web tab's title, icon, params, or trailing badge (API 1.23).
