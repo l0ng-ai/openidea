@@ -80,6 +80,7 @@ beforeEach(() => {
   mocks.refresh.mockResolvedValue(ok(SNAPSHOT));
   mocks.effective.mockResolvedValue(ok(null));
   mocks.packages.mockResolvedValue(ok([]));
+  mocks.cancel.mockResolvedValue(ok(null));
 });
 afterEach(() => {
   cleanup();
