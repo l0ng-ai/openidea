@@ -26,6 +26,7 @@ import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
 import { htmlRequiredAltAttributeExtension } from "./htmlRequiredAltAttribute";
 import { htmlExtraClosingTagExtension } from "./htmlExtraClosingTag";
+import { htmlEmptySelfClosingTagExtension } from "./htmlEmptySelfClosingTag";
 import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
 import { pythonAugmentAssignmentExtension } from "./pythonAugmentAssignment";
 import { pythonDefaultArgumentExtension } from "./pythonDefaultArgument";
@@ -274,6 +275,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.html-required-title-element",
       extensions: htmlRequiredTitleElementExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.html-empty-self-closing-tag",
+      extensions: htmlEmptySelfClosingTagExtension,
     }),
     registerEditorContribution({
       id: "analysis.xml-empty-tag-body",
