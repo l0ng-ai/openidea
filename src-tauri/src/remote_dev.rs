@@ -93,8 +93,8 @@ pub(crate) const PROBE_MARK: &str = "__OPENIDEA_PROBE__";
 
 /// What an unsupported remote operation's error names: the project kind the window actually
 /// targets, not one particular kind. `remote_download_local` and `remote_import_local` transfer
-/// files over the SSH session, so windows without one (WSL, dev containers, P2P) cannot serve
-/// them yet.
+/// files over the SSH session, so windows without one (dev containers, P2P) cannot serve them yet;
+/// into a WSL project, files are copied directly.
 fn unsupported_transfer_error(action: &str, target: &RemoteTarget) -> IdeError {
     let (article, kind) = match target {
         RemoteTarget::DevContainer { .. } => ("a", "dev container"),
@@ -2864,8 +2864,12 @@ pub async fn remote_import_local(
         // WSL files are reachable through `\\wsl.localhost\<distro>` (or a mounted drive), so
         // the desktop can copy a dropped Windows file straight into the distribution.
         if let Some(destination) = local_import_destination(&to, &c.target) {
-            let from = from.clone();
-            tokio::task::spawn_blocking(move || ide_workspace::file_ops::copy(&from, &destination))
+            let (from, cancel) = (from.clone(), cancel.clone());
+            let mut before = move |_: &std::path::Path| match cancel.is_cancelled() {
+                true => Err(IdeError::cancelled()),
+                false => Ok(()),
+            };
+            tokio::task::spawn_blocking(move || ide_workspace::file_ops::copy_with(&from, &destination, &mut before))
                 .await
                 .map_err(|e| IdeError::internal(format!("WSL import task failed: {e}")))??;
             return Ok(Vec::new());
