@@ -2089,7 +2089,7 @@ impl LspManager {
             && code == Some(jdtls::OUT_OF_MEMORY_EXIT)
             && self.first_message(&server.name, jdtls::OUT_OF_MEMORY)
         {
-            self.sink.emit(IdeEvent::Notify {
+            self.sink.emit(ide_core::IdeEvent::Notify {
                 level: ide_core::event::NotifyLevel::Error,
                 title: "Java language server ran out of memory".into(),
                 body: Some(jdtls::OUT_OF_MEMORY.into()),
