@@ -3,8 +3,8 @@ use super::pytest_fixtures::{
     fixture_usages, rename_fixture,
 };
 use super::python_stubs::{
-    PythonStubLinks, counterpart_candidates, interpreter_site_packages, match_declarations, module_name, site_packages,
-    stub_path,
+    PythonStubLinks, counterpart_candidates, interpreter_site_packages, match_declarations, module_name,
+    outline_cached, site_packages, stub_path,
 };
 use super::string_keys::{StringKeys, string_keys};
 use super::{blocking, library_files};
@@ -806,7 +806,9 @@ pub async fn nav_python_stubs(host: &Host, window: &str, doc: DocId) -> IdeResul
         };
         let links = other
             .map(|other| {
-                match_declarations(&syntax.outline(&snap.language, &snap.text), &syntax.outline(&snap.language, &other))
+                let doc_outline = project.syntax.outline(doc, &snap.language, snap.version, &snap.text);
+                let other_outline = outline_cached(&syntax, &snap.language, &counterpart, &other);
+                match_declarations(&doc_outline, &other_outline)
             })
             .unwrap_or_default();
         Ok(PythonStubLinks { counterpart: Some(IpcPath::from(counterpart)), links, candidates: watched })

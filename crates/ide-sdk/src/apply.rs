@@ -1565,6 +1565,23 @@ pub fn configure_java_analyzer_libraries(cfg: &mut LanguageServerConfig, root: &
     }
 }
 
+/// Has java-analyzer not look for projects in `folders` (absolute), besides those its own options
+/// name. An empty list is sent too: leaving it out would keep the previous one.
+pub fn configure_java_analyzer_exclusions(cfg: &mut LanguageServerConfig, folders: Vec<PathBuf>) {
+    const KEY: &str = "excludedFolders";
+    if cfg.name != "java-analyzer" || cfg.settings.as_ref().is_some_and(|s| !s.is_object()) {
+        return;
+    }
+    let own = cfg.settings.as_ref().and_then(|s| s.get(KEY)).cloned().or_else(|| {
+        let options = serde_json::to_value(cfg.initialization_options.as_ref()?).ok()?;
+        options.get(KEY).cloned()
+    });
+    let mut all = own.and_then(|own| own.as_array().cloned()).unwrap_or_default();
+    all.extend(folders.into_iter().map(|folder| json!(folder)));
+    let settings = cfg.settings.get_or_insert_with(|| json!({}));
+    settings[KEY] = Value::Array(all);
+}
+
 /// Folders below `root` with a Maven or Gradle build file. java-analyzer gives a library only to
 /// the module a request names (a parent's submodules don't inherit it), so each one is named.
 fn build_module_dirs(root: &Path) -> Vec<PathBuf> {

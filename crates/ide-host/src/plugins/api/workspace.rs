@@ -519,7 +519,7 @@ impl PluginWorkspace for HostWorkspace {
         let project = HostWorkspace::project_covering(self, root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
         let settings = project.settings.effective();
-        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let model = crate::ops::build::load(&crate::ops::build::workspace::window_scope(&project));
         Ok(crate::plugins::build_graph::discover_artifacts(&project.root, &model, &settings))
     }
 
