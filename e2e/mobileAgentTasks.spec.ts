@@ -78,7 +78,14 @@ async function openAgents(page: Page, theme: "light" | "dark" = "light", initial
     }),
     task("release", "Release checks", null, { status: "running", swarm: { swarmId: "s", member: "coordinator" } }),
     member,
-    task("guide", "Refresh API guide", null, { provider: "copilot", status: "ready" }),
+    task("guide", "Refresh API guide", null, {
+      provider: "copilot",
+      status: "ready",
+      promptSuggestions: [
+        "按这个版本改 README.md",
+        "Update the examples in every section of the guide, then check the links",
+      ],
+    }),
     task("past", "Older task", null, { status: "archived" }),
   ];
   const entries: Record<string, AgentEntry[]> = {
@@ -617,3 +624,50 @@ test("mobile prose inputs enable autocorrect and predictive text while search fi
   await expect(answer).toHaveAttribute("writingsuggestions", "true");
   await expect(answer).toHaveAttribute("enterkeyhint", "send");
 });
+
+for (const theme of ["light", "dark"] as const) {
+  test(`a prompt suggestion is used by a tap or by Space in ${theme}`, async ({ page }, testInfo) => {
+    await openAgents(page, theme);
+    await page.getByRole("button", { name: /Refresh API guide/ }).tap();
+    const composer = page.locator("[data-phone-detail] [data-agent-composer]");
+    const input = composer.locator(".cm-content");
+    const use = composer.getByRole("button", { name: "Use suggestion" });
+    const next = composer.getByRole("button", { name: "Next suggestion" });
+    await expect(use).toBeVisible();
+    for (const button of [use, next]) {
+      // Polled: the page is still sliding in.
+      await expect
+        .poll(async () => {
+          const { width, height } = await hitSize(button);
+          return Math.min(width, height);
+        })
+        .toBeGreaterThanOrEqual(44);
+    }
+    await composer.screenshot({ path: testInfo.outputPath("suggestion.png"), animations: "disabled" });
+
+    // Tapping the buttons leaves the box unfocused, so no keyboard comes up.
+    await next.tap();
+    await expect(next).toHaveText("2/2");
+    await composer.screenshot({ path: testInfo.outputPath("suggestion-long.png"), animations: "disabled" });
+    await use.tap();
+    await expect(input).toHaveText(/^Update the examples in every section/);
+    await expect(input).not.toBeFocused();
+    await expect(use).toBeHidden();
+    await composer.screenshot({ path: testInfo.outputPath("suggestion-used.png"), animations: "disabled" });
+
+    // The text itself focuses the box; Space there uses the suggestion, and is a space afterwards.
+    await input.tap();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await next.tap();
+    await expect(input).toBeFocused();
+    await expect(next).toHaveText("1/2");
+    await composer.screenshot({ path: testInfo.outputPath("suggestion-focused.png"), animations: "disabled" });
+    await page.keyboard.press("Space");
+    await expect(input).toHaveText("按这个版本改 README.md");
+    await page.keyboard.press("Space");
+    await page.keyboard.insertText("now");
+    await expect(input).toHaveText("按这个版本改 README.md now");
+    expect(await ipcCalls(page, "agent_prompt")).toEqual([]);
+  });
+}

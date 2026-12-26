@@ -125,6 +125,42 @@
   font-size: var(--fs-tiny, 11px);
   font-variant-numeric: tabular-nums;
 }
+/* Touch: real buttons in place of the key hint. The text under the finger still focuses the box. */
+.ghostTouch {
+  color: var(--fg-faint);
+  pointer-events: none;
+}
+.ghostButton {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: var(--space-2);
+  min-width: 36px;
+  height: 24px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+  pointer-events: auto;
+}
+.ghostButton:active {
+  background: var(--bg-toolbar-pressed, color-mix(in srgb, var(--fg-strong) 12%, transparent));
+}
+/* A fingertip-sized target inside the text's own padding: the scroller would clip anything beyond it. */
+.ghostButton::after {
+  content: "";
+  position: absolute;
+  inset: -2px -4px -18px;
+}
+.field :global(.cm-content):has(.ghostTouch) {
+  padding-bottom: 18px;
+}
 .field :global(.cm-cursor) {
   border-left-color: var(--fg-strong);
 }

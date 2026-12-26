@@ -7557,6 +7557,8 @@
   "Usage: {task}": "Usage: {task}",
   "Usages of {symbol}": "Usages of {symbol}",
   "Use": "Use",
+  "Use suggestion": "Use suggestion",
+  "Next suggestion": "Next suggestion",
   "Use \"{id}\"": "Use \"{id}\"",
   "Use Build Variant": "Use Build Variant",
   "Use Call Hierarchy ({call}), Type Hierarchy ({type}) or Method Hierarchy ({method}) on a symbol to see its hierarchy here": "Use Call Hierarchy ({call}), Type Hierarchy ({type}) or Method Hierarchy ({method}) on a symbol to see its hierarchy here",
