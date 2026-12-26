@@ -101,3 +101,41 @@ async fn a_request_that_needs_a_crashed_jdtls_reports_why_it_crashed() {
     assert!(error.message.contains("'python' is not recognized"), "{}", error.message);
     mgr.shutdown_all().await;
 }
+
+/// jdtls runs with `-XX:+ExitOnOutOfMemoryError`: it exits with code 3 instead of staying up
+/// without answering, and starts again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jdtls_out_of_memory_says_so_once_and_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let script = root.join("fake-jdtls");
+    std::fs::write(&script, "#!/bin/sh\necho start >> \"$0.log\"\nexit 3\n").unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let server: LanguageServerConfig =
+        toml::from_str(&format!("name = \"jdtls\"\ncommand = {:?}", script.to_string_lossy())).unwrap();
+    let lang: LanguageConfig = toml::from_str("id = \"java\"\nname = \"Java\"\nextensions = [\"java\"]").unwrap();
+    let lang = LanguageConfig { language_servers: vec![server], ..lang };
+    let registry = Arc::new(LanguageRegistry::from_configs(vec![lang]));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let events = events.clone();
+        Arc::new(move |e: IdeEvent| events.lock().push(e))
+    };
+    let mgr = LspManager::with_launcher(root.clone(), registry, sink, Arc::new(ProcessLauncher));
+    let path = root.join("A.java");
+    std::fs::write(&path, "class A {}\n").unwrap();
+    mgr.did_open(DocId::next(), &path, &LanguageId::new("java"), 1, "class A {}\n");
+
+    let starts = || std::fs::read_to_string(root.join("fake-jdtls.log")).unwrap_or_default().lines().count();
+    for _ in 0..1000 {
+        if starts() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(starts() >= 2, "restarted");
+    let notices = events.lock().iter().filter(|e| matches!(e, IdeEvent::Notify { .. })).count();
+    assert_eq!(notices, 1);
+    mgr.shutdown_all().await;
+}
