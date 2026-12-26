@@ -448,7 +448,7 @@ fn classpaths(
     let provided = include_provided && scope == "runtime";
     let mut classpaths: Vec<String> = targets
         .iter()
-        .map(|target| target_classpath(root, model, target, scope, provided, &probe))
+        .map(|target| target_classpath(root, model, target, scope, provided, &probe, cancel))
         .collect::<IdeResult<_>>()?;
     // Maven's runtime scope leaves provided dependencies out, as an embedded servlet container
     // declared `provided` in a war project. The compile scope has them, so append what it adds.
@@ -515,7 +515,10 @@ fn run_probe(
 ) -> IdeResult<String> {
     let top = &targets[0].top;
     // Each module writes its own result. Concurrent probes for different scopes need distinct files.
-    let probe = format!("target/ide-{scope}-cp.txt");
+    let probe = match top.pom_args() {
+        Some(_) => format!("target/ide-{scope}-{}-cp.txt", top.reactor_cache_key()),
+        None => format!("target/ide-{scope}-cp.txt"),
+    };
     let mut args = vec!["-B", "-Dstyle.color=never", maven::LOCAL_REPO_TRACKING_ARG];
     args.extend(top.pom_args().into_iter().flatten());
     args.extend(top.options.iter().map(String::as_str));
@@ -569,6 +572,41 @@ fn run_probe(
     Ok(probe)
 }
 
+// Maven can configure a different output directory in each POM. Ask the selected
+// project rather than using a sibling pom.xml's target/classes during delegated builds.
+fn alternate_output_dir(
+    root: &Path,
+    model: &maven::MavenModel,
+    top: &maven::MavenProject,
+    project: &maven::MavenProject,
+    expression: &str,
+    cancel: &CancellationToken,
+) -> IdeResult<PathBuf> {
+    let output = tempfile::NamedTempFile::new()?;
+    let pom = root.join(&project.pom);
+    let dir = subdir(root, &project.dir);
+    let goal = maven::plugin_goal(
+        "help:evaluate",
+        maven::local_repository_for(&top.options).as_deref(),
+        maven::maven_version(&top.command),
+    );
+    let property = format!("-Dexpression={expression}");
+    let destination = format!("-Doutput={}", output.path().display());
+    let mut args = vec!["-B", "-q", "-f", pom.to_str().ok_or_else(|| IdeError::invalid("Invalid Maven POM path"))?];
+    args.extend(top.options.iter().map(String::as_str));
+    args.extend([goal.as_str(), property.as_str(), destination.as_str()]);
+    let mut step = maven_build_step(&top.command, &args, &dir);
+    step.env = top.env.clone();
+    offer_local_parents(model, top, &mut step)?;
+    let result = process::run_bounded(&step.program, &step.args, &step.cwd, &step.env, cancel, |_, _| {})?;
+    let value = fs::read_to_string(output.path())?;
+    let path = PathBuf::from(value.trim());
+    if !result.success || !path.is_absolute() {
+        return Err(IdeError::internal(format!("Cannot resolve {expression} in {}", pom.display())));
+    }
+    Ok(path)
+}
+
 /// The classpath of `target` after a probe: its reactor class directories, then
 /// the dependencies Maven wrote to the module's probe file.
 fn target_classpath(
@@ -578,20 +616,22 @@ fn target_classpath(
     scope: &str,
     include_provided: bool,
     probe: &str,
+    cancel: &CancellationToken,
 ) -> IdeResult<String> {
     let mut entries: Vec<String> = Vec::new();
-    // The module's own classes first: the file almost always uses classes next to it.
-    let own: &[&str] = if target.test { &["target/test-classes", "target/classes"] } else { &["target/classes"] };
-    for out in own {
-        let path = target.module.join(out);
-        if path.is_dir() {
-            entries.push(path.to_string_lossy().into_owned());
+    let alternate = target.top.pom_args().is_some();
+    if !alternate {
+        // The module's own classes come first.
+        let own: &[&str] = if target.test { &["target/test-classes", "target/classes"] } else { &["target/classes"] };
+        for out in own {
+            let path = target.module.join(out);
+            if path.is_dir() {
+                entries.push(path.to_string_lossy().into_owned());
+            }
         }
     }
     if let Some(m) = &model.maven {
-        // Upstream reactor modules first: their freshly built classes shadow
-        // installed snapshots of the same artifacts. A runtime classpath leaves the
-        // `provided` ones out, as `dependency:build-classpath` would, unless asked to keep them.
+        // Reactor classes shadow installed artifacts. Runtime scope leaves provided dependencies out.
         let projects = if scope == "runtime" && !include_provided {
             maven_classpath_projects(root, m, &target.module, target.test)
         } else {
@@ -599,12 +639,23 @@ fn target_classpath(
         };
         for project in projects {
             let dir = subdir(root, &project.dir);
-            if dir == target.module {
+            if !alternate && dir == target.module {
                 continue;
+            }
+            if alternate && target.test && dir == target.module {
+                let path =
+                    alternate_output_dir(root, m, &target.top, project, "project.build.testOutputDirectory", cancel)?;
+                if path.is_dir() {
+                    entries.push(path.to_string_lossy().into_owned());
+                }
             }
             // A dependency's tests are not exported with its main artifact. Any explicitly
             // declared test artifact is supplied by Maven's resolved classpath below.
-            let path = dir.join("target/classes");
+            let path = if alternate {
+                alternate_output_dir(root, m, &target.top, project, "project.build.outputDirectory", cancel)?
+            } else {
+                dir.join("target/classes")
+            };
             if path.is_dir() {
                 entries.push(path.to_string_lossy().into_owned());
             }

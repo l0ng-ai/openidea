@@ -1,4 +1,6 @@
 {
+  "Maven POM": "Maven POM 文件",
+  "Use the module's default POM": "使用模块的默认 POM",
   "Cargo": "Cargo",
   "Cargo command": "Cargo 命令",
   "Passed after -- for cargo test.": "执行 cargo test 时在 -- 后传入。",

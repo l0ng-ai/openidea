@@ -1,4 +1,6 @@
 {
+  "Maven POM": "Maven POM",
+  "Use the module's default POM": "Use the module's default POM",
   "Cargo": "Cargo",
   "Cargo command": "Cargo command",
   "Test arguments": "Test arguments",

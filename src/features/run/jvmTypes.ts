@@ -5,14 +5,14 @@
  * (`spring-boot:run`, tests, `bootRun`) rather than to the build tool's own JVM.
  */
 import { call, commands, type RunConfig } from "@/platform/ipc";
-import { CLASSPATH, parseJavaArgs, TEST_CLASSPATH } from "@/platform/javaLaunch";
+import { CLASSPATH, mavenPomModule, parseJavaArgs, TEST_CLASSPATH } from "@/platform/javaLaunch";
 import { hostOs } from "@/platform/remote";
 import { basename, useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import type { RunConfigTypeContribution, RunConfigTypeField } from "@/workbench/contributions";
 import { formatArgs, parseArgs } from "./configs";
 import { commandName } from "./commandName";
-import { isGradleTestTask } from "@/platform/buildModel";
+import { isGradleTestTask, useBuildModel } from "@/platform/buildModel";
 import { updatePolicyDefaults, updatePolicyFields } from "./updatePolicies";
 
 /** Whether this window's commands run on Windows: the remote server's OS in a remote window, else the desktop's. */
@@ -115,6 +115,36 @@ const moduleField: RunConfigTypeField = {
   control: "select",
   options: [{ value: "", label: "Find by main class" }],
   loadOptions: async () => buildModuleOptions(),
+  set: (module, params) => {
+    const next: Record<string, string> = { ...params, module };
+    delete next.mavenPom;
+    return next;
+  },
+};
+
+function alternateMavenPoms() {
+  return (useBuildModel.getState().model?.maven?.projects ?? [])
+    .filter((p) => /^pom-.+\.xml$/i.test(basename(p.pom)))
+    .map((p) => ({ value: p.pom, label: basename(p.pom), detail: p.dir || undefined }));
+}
+
+const mavenPomField: RunConfigTypeField = {
+  key: "mavenPom",
+  label: "Maven POM",
+  control: "select",
+  options: [{ value: "", label: "Use the module's default POM" }],
+  visible: (params) => !!params.mavenPom || alternateMavenPoms().length > 0,
+  loadOptions: async () => alternateMavenPoms(),
+  set: (pom, params) => {
+    const next = { ...params };
+    if (pom) {
+      next.mavenPom = pom;
+      next.module = mavenPomModule(pom) || ROOT_MODULE;
+    } else {
+      delete next.mavenPom;
+    }
+    return next;
+  },
 };
 
 /** The build's modules as select options (`.` for the project root). */
@@ -151,6 +181,7 @@ function jvmApplicationType(spring: boolean): RunConfigTypeContribution {
       jreField,
       enhancedRedefinitionField,
       moduleField,
+      mavenPomField,
       shortenCommandLineField,
       {
         key: "classpath",
