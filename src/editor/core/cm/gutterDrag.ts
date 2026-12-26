@@ -6,6 +6,9 @@
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 
+/** On a gutter element whose marker is dragged itself: a press there selects no lines. */
+export const GUTTER_DRAGGABLE = "cm-openidea-gutterDraggable";
+
 /** The lines from `start` to `end` (1-based, either order), the head at the far line boundary. */
 export function lineRangeSelection(state: EditorState, start: number, end: number): EditorSelection {
   const doc = state.doc;
@@ -39,6 +42,7 @@ export const gutterLineDrag = ViewPlugin.fromClass(
 
     onMouseDown = (e: MouseEvent) => {
       if (e.button !== 0 || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || !inLineSelectArea(e.target)) return;
+      if ((e.target as HTMLElement).closest(`.${GUTTER_DRAGGABLE}`)) return;
       this.stop?.();
       const start = this.lineAt(e.clientY);
       let dragging = false;
