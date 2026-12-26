@@ -628,7 +628,7 @@ fn django_server_and_tests_from_shared_run_files() {
 }
 
 #[test]
-fn workspace_run_manager_skips_templates_and_temporary_configurations() {
+fn workspace_run_manager_skips_templates_and_imports_temporary_configurations() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "web/package.json", r#"{ "name": "web", "scripts": { "dev": "vite", "test": "vitest" } }"#);
     write(dir.path(), "web/pnpm-lock.yaml", "");
@@ -745,8 +745,25 @@ fn workspace_run_manager_skips_templates_and_temporary_configurations() {
     let names: Vec<&str> = r.imported.iter().map(|c| c.config.name.as_str()).collect();
     assert_eq!(
         names,
-        ["App", "Unit", "Case", "Path params", "Custom", "Unittests in tests", "Doctests", "Unittest case", "dev"]
+        [
+            "build",
+            "App",
+            "Unit",
+            "Case",
+            "Path params",
+            "Custom",
+            "Unittests in tests",
+            "Doctests",
+            "Unittest case",
+            "dev"
+        ]
     );
+
+    // The temporary `build` IDEA wrote is imported now, with its package dir.
+    let build = get(&r, "build");
+    assert_eq!((build.kind.as_str(), build.command.as_str()), ("npm", "pnpm"));
+    assert_eq!(build.args, s(&["run", "build"]));
+    assert_eq!(cwd(build), Some(PathBuf::from("web")));
 
     let app = get(&r, "App");
     // `$USER_HOME$` is this machine's: the configuration goes to run.local.toml.
@@ -799,7 +816,7 @@ fn workspace_run_manager_skips_templates_and_temporary_configurations() {
         ]
     );
     assert_eq!(ignored(&r, "dev"), ["scripts"]);
-    // Neither the template nor the temporary `build` is listed as skipped.
+    // Only the template is absent: it is not skipped, just filtered out before parsing.
     assert_eq!(r.skipped.len(), 1);
 }
 
@@ -1026,12 +1043,20 @@ fn sources_are_offered_when_their_files_exist() {
     write(
         dir.path(),
         ".idea/workspace.xml",
+        &workspace(r#"<configuration default="true" type="PythonConfigurationType" factoryName="Python" />"#),
+    );
+    assert!(available(dir.path()).is_empty());
+    // A temporary configuration is imported too, even without any project to run.
+    write(
+        dir.path(),
+        ".idea/workspace.xml",
         &workspace(
             r#"<configuration default="true" type="PythonConfigurationType" factoryName="Python" />
     <configuration name="once" type="js.build_tools.npm" temporary="true" />"#,
         ),
     );
-    assert!(available(dir.path()).is_empty());
+    assert_eq!(available(dir.path()), [RunImportSource::Jetbrains]);
+    assert_eq!(reason(&import_from(dir.path(), &[]), "once"), &SkipReason::NothingToRun);
     write(dir.path(), ".idea/workspace.xml", &workspace(r#"<configuration name="App" type="JUnit" />"#));
     assert_eq!(available(dir.path()), [RunImportSource::Jetbrains]);
     write(dir.path(), ".vscode/launch.json", "{}");
