@@ -65,6 +65,15 @@ describe("Swap 'if' statements", () => {
     expect(swapped("if (a) a(); el|se if (b) b();")).toBe("if (b) b(); else if (a) a();");
   });
 
+  it("isn't offered when the else would move to an if inside the branch", () => {
+    expect(swapped("if (a) a(); el|se if (b) if (c) c();")).toBeNull();
+    expect(swapped("if (a) a(); el|se if (b) for (;;) if (c) c();")).toBeNull();
+    expect(swapped("if (a) a(); el|se if (b) if (c) c(); else d();")).toBe(
+      "if (b) if (c) c(); else d(); else if (a) a();",
+    );
+    expect(swapped("if (a) a(); el|se if (b) { if (c) c(); }")).toBe("if (b) { if (c) c(); } else if (a) a();");
+  });
+
   it("swaps blocks with single statements", () => {
     expect(swapped("if (a) { a(); } el|se if (b) b();")).toBe("if (b) b(); else if (a) { a(); }");
     expect(swapped("if (a) a(); el|se if (b) { b(); }")).toBe("if (b) { b(); } else if (a) a();");

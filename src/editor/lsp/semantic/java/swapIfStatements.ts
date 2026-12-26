@@ -46,6 +46,13 @@ function partsOf(
   return { condition, then };
 }
 
+/** Whether an `else` after `statement` would belong to an `if` that ends it: `if (a) b();`. */
+function takesElse(statement: SyntaxNode): boolean {
+  if (statement.name === "IfStatement" && !statement.getChild("else")) return true;
+  const last = statement.lastChild;
+  return statement.name.endsWith("Statement") && !!last && last.name.endsWith("Statement") && takesElse(last);
+}
+
 /**
  * Changes that swap the outer condition and then-branch of the `else if` whose `else` is at `pos`
  * with the inner condition and then-branch; null when `pos` is not on such an `else`.
@@ -73,6 +80,7 @@ export function swapIfStatementsChange(state: EditorState, pos: number): ChangeS
   const { condition: nestedCondition, then: nestedThen } = nestedParts;
   if (outerCondition.to > outerThen.from || outerThen.to > nestedCondition.from || nestedCondition.to > nestedThen.from)
     return null;
+  if (takesElse(nestedThen)) return null;
 
   const outerConditionText = state.sliceDoc(outerCondition.from, outerCondition.to);
   const nestedConditionText = state.sliceDoc(nestedCondition.from, nestedCondition.to);
