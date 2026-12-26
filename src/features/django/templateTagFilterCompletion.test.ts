@@ -3,7 +3,7 @@ import { EditorState } from "@codemirror/state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditorDocContext } from "@/editor/api";
 import { commands } from "@/platform/ipc";
-import { forgetTemplateLibraries } from "./templatetags";
+import { DJANGO_BUNDLED_LIBRARIES, forgetTemplateLibraries } from "./templatetags";
 import { djangoTemplateTagFilterCompletionExtension, templateTagFilterCompletion } from "./templateTagFilterCompletion";
 import { DJANGO_BUILTIN_FILTERS, DJANGO_BUILTIN_TAGS } from "./templateUsage";
 
@@ -252,6 +252,21 @@ describe("templateTagFilterCompletion: bundled libraries", () => {
       type: "function",
       typeText: "humanize",
     });
+  });
+
+  it("offers every bundled library from the shared table and matches dotted loads", async () => {
+    const libraries = await complete("{% load <caret> %}");
+    expect(libraries?.options.map((option) => option.label)).toEqual(
+      DJANGO_BUNDLED_LIBRARIES.map((library) => library.name),
+    );
+    const dotted = await complete("{% load django.contrib.humanize.templatetags.humanize %}{{ value|int<caret> }}");
+    expect(dotted?.options.find((option) => option.label === "intcomma")).toMatchObject({
+      type: "function",
+      typeText: "humanize",
+    });
+    expect(
+      await matching("{% load django.contrib.humanize.templatetags.humanize %}{{ value|int<caret> }}", "int"),
+    ).toEqual(["intcomma", "intword"]);
   });
 });
 

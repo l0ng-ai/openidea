@@ -16178,8 +16178,6 @@
   "Convert list comprehension to for loop": "将列表推导式转换为 for 循环",
   "Unresolved Django template tag": "未解析的 Django 模板标签",
   "Unresolved Django template filter": "未解析的 Django 模板过滤器",
-  "Reports tags used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "报告 Django 模板中使用了项目应用 templatetags 库中定义、但未通过 {% load %} 加载的标签。按 Alt+Enter 可选择“从 <library> 加载”，在 {% extends %} 之后或模板顶部插入加载标签。",
-  "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "报告 Django 模板中使用了项目应用 templatetags 库中定义、但未通过 {% load %} 加载的过滤器。按 Alt+Enter 可选择“从 <library> 加载”，在 {% extends %} 之后或模板顶部插入加载标签。",
   "Unresolved tag '{name}'": "未解析的标签 '{name}'",
   "Unresolved filter '{name}'": "未解析的过滤器 '{name}'",
   "Load from {library}": "从 {library} 加载",
@@ -16342,5 +16340,7 @@
   "Whitespace expected before comparison operator": "比较运算符前需要空格",
   "Whitespace expected after comparison operator": "比较运算符后需要空格",
   "Invalid comparison expression in Django template": "Django 模板中无效的比较表达式",
-  "Reports missing whitespaces before and after comparison operators in Django templates.": "报告 Django 模板中比较运算符前后缺少空格的情况。"
+  "Reports missing whitespaces before and after comparison operators in Django templates.": "报告 Django 模板中比较运算符前后缺少空格的情况。",
+  "Reports tags used in a Django template without a {% load %} of a project app's templatetags library or one of Django's bundled libraries that defines them. Libraries listed in the TEMPLATES settings' builtins option count as loaded. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "报告 Django 模板中使用了未通过 {% load %} 加载、但由项目应用的 templatetags 库或 Django 自带库之一定义的标签。TEMPLATES 设置的 builtins 选项中列出的库视为已加载。按 Alt+Enter 可选择“从 <library> 加载”，在 {% extends %} 之后或模板顶部插入加载标签。",
+  "Reports filters used in a Django template without a {% load %} of a project app's templatetags library or one of Django's bundled libraries that defines them. Libraries listed in the TEMPLATES settings' builtins option count as loaded. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "报告 Django 模板中使用了未通过 {% load %} 加载、但由项目应用的 templatetags 库或 Django 自带库之一定义的过滤器。TEMPLATES 设置的 builtins 选项中列出的库视为已加载。按 Alt+Enter 可选择“从 <library> 加载”，在 {% extends %} 之后或模板顶部插入加载标签。"
 }

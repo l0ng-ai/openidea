@@ -324,6 +324,20 @@ it("carries the unresolved static reference inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the unloaded Django tag and filter inspections over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="DjangoUnresolvedTagInspection" enabled="true" level="WARNING" enabled_by_default="true" />' +
+    '<inspection_tool class="DjangoUnresolvedFilterInspection" enabled="false" level="WARNING" enabled_by_default="false" />' +
+    "</profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:django-unloaded-tag": { enabled: true, severity: "warning" },
+    "builtin:django-unloaded-filter": { enabled: false, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the comparison with None inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +

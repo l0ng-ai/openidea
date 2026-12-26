@@ -9432,8 +9432,6 @@
   "Convert list comprehension to for loop": "Convert list comprehension to for loop",
   "Unresolved Django template tag": "Unresolved Django template tag",
   "Unresolved Django template filter": "Unresolved Django template filter",
-  "Reports tags used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "Reports tags used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
-  "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
   "Unresolved tag '{name}'": "Unresolved tag '{name}'",
   "Unresolved filter '{name}'": "Unresolved filter '{name}'",
   "Load from {library}": "Load from {library}",
@@ -9597,5 +9595,7 @@
   "Whitespace expected before comparison operator": "Whitespace expected before comparison operator",
   "Whitespace expected after comparison operator": "Whitespace expected after comparison operator",
   "Invalid comparison expression in Django template": "Invalid comparison expression in Django template",
-  "Reports missing whitespaces before and after comparison operators in Django templates.": "Reports missing whitespaces before and after comparison operators in Django templates."
+  "Reports missing whitespaces before and after comparison operators in Django templates.": "Reports missing whitespaces before and after comparison operators in Django templates.",
+  "Reports tags used in a Django template without a {% load %} of a project app's templatetags library or one of Django's bundled libraries that defines them. Libraries listed in the TEMPLATES settings' builtins option count as loaded. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "Reports tags used in a Django template without a {% load %} of a project app's templatetags library or one of Django's bundled libraries that defines them. Libraries listed in the TEMPLATES settings' builtins option count as loaded. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
+  "Reports filters used in a Django template without a {% load %} of a project app's templatetags library or one of Django's bundled libraries that defines them. Libraries listed in the TEMPLATES settings' builtins option count as loaded. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.": "Reports filters used in a Django template without a {% load %} of a project app's templatetags library or one of Django's bundled libraries that defines them. Libraries listed in the TEMPLATES settings' builtins option count as loaded. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template."
 }
