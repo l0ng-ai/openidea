@@ -156,6 +156,22 @@ describe("Tomcat Local", () => {
     cleanup();
   });
 
+  it("offers Enhanced class redefinition", () => {
+    const seen: (string | undefined)[] = [];
+    function Form() {
+      const [config, setConfig] = useState(newConfigOfType(tomcatType, []));
+      seen.push(config.params?.enhancedClassRedefinition);
+      return <TomcatSettings config={config} onChange={setConfig} />;
+    }
+    render(<Form />);
+    const option = screen.getByRole("checkbox", { name: "Enhanced class redefinition" }) as HTMLInputElement;
+    expect(option.checked).toBe(false);
+    fireEvent.click(option);
+    expect(option.checked).toBe(true);
+    expect(seen.at(-1)).toBe("true");
+    cleanup();
+  });
+
   it("saves the artifact Build next to build tool steps", () => {
     const config = newConfigOfType(tomcatType, []);
     const beforeLaunch = [

@@ -1587,7 +1587,7 @@ pub fn patch_catalina_properties(props: &str, extra_jars: &[String]) -> String {
     out
 }
 
-pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<()> {
+pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<Option<String>> {
     // Batch scripts and their environment variables require ordinary Windows paths.
     let home = ide_core::canonicalize(root.join(
         config.extras.params.get("tomcatHome").ok_or_else(|| invalid("Choose a Tomcat installation directory"))?,
@@ -1693,11 +1693,22 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
         config.env.insert("JRE_HOME".into(), java);
     }
     let vm = config.extras.params.get("vmOptions").cloned().unwrap_or_default();
+    let mut note = None;
     let mut opts = config.env.get("CATALINA_OPTS").cloned().unwrap_or_default();
     opts.push_str(&format!(" {vm} -Dcom.sun.management.jmxremote.port={jmx} -Dcom.sun.management.jmxremote.rmi.port={jmx} -Dcom.sun.management.jmxremote.host=127.0.0.1 -Djava.rmi.server.hostname=127.0.0.1 -Dcom.sun.management.jmxremote.authenticate=false -Dcom.sun.management.jmxremote.ssl=false"));
     if debug {
         if wants_attach_listener(&opts, cfg!(windows)) {
             opts.push_str(" -XX:+StartAttachListener");
+        }
+        if config.extras.params.get("enhancedClassRedefinition").is_some_and(|v| v == "true")
+            && !opts.contains(crate::java_hotswap::OPTION)
+        {
+            // catalina starts JRE_HOME's java, set above to the configuration's JRE or the project JDK.
+            let java = config.env.get("JRE_HOME").map(|home| Path::new(home).join("bin/java"));
+            match crate::java_hotswap::enhanced_redefinition(java.as_deref()) {
+                Ok(option) => opts.push_str(&format!(" {option}")),
+                Err(reason) => note = Some(reason),
+            }
         }
         let jdwp_port = parse_optional_port(&config.extras.params, "debugPort", "Debug port")?.unwrap_or(0);
         opts.push_str(&format!(" -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:{jdwp_port}"));
@@ -1769,7 +1780,7 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
         },
     );
     config.extras.emulate_terminal = false;
-    Ok(())
+    Ok(note)
 }
 
 pub fn update(root: &Path, cache: &Path, config: &RunConfig, mode: &str) -> IdeResult<()> {
@@ -2710,6 +2721,15 @@ mod tests {
     }
     /// `CATALINA_OPTS` of a prepared Tomcat configuration (`debug` or run) with the given user options.
     fn prepared_opts(debug: bool, vm_options: &str, catalina_opts: Option<&str>) -> String {
+        prepared(debug, vm_options, catalina_opts, &[]).0
+    }
+    /// The same, with more parameters, and the note of `prepare`.
+    fn prepared(
+        debug: bool,
+        vm_options: &str,
+        catalina_opts: Option<&str>,
+        params: &[(&str, &str)],
+    ) -> (String, Option<String>) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let home = root.join("home");
@@ -2732,14 +2752,17 @@ mod tests {
             ("contextPath", "/app"),
             ("tomcatDebug", if debug { "true" } else { "false" }),
             ("vmOptions", vm_options),
-        ] {
+        ]
+        .into_iter()
+        .chain(params.iter().copied())
+        {
             c.extras.params.insert(k.into(), v.into());
         }
         if let Some(opts) = catalina_opts {
             c.env.insert("CATALINA_OPTS".into(), opts.into());
         }
-        prepare(root, &root.join("cache"), &mut c).unwrap();
-        c.env["CATALINA_OPTS"].clone()
+        let note = prepare(root, &root.join("cache"), &mut c).unwrap();
+        (c.env["CATALINA_OPTS"].clone(), note)
     }
     #[test]
     fn starts_the_attach_listener_right_before_the_debug_agent() {
@@ -2750,6 +2773,33 @@ mod tests {
             "{opts}"
         );
         assert!(!prepared_opts(false, "-Xmx256m", None).contains("StartAttachListener"));
+    }
+    #[test]
+    fn enhanced_redefinition_needs_debug_and_jetbrains_runtime() {
+        use crate::java_hotswap::OPTION;
+        let jdk = |implementor: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            fs::create_dir_all(dir.path().join("bin")).unwrap();
+            fs::write(dir.path().join("bin/java"), "").unwrap();
+            fs::write(dir.path().join("release"), format!("IMPLEMENTOR=\"{implementor}\"\n")).unwrap();
+            dir
+        };
+        let (jbr, temurin) = (jdk("JetBrains s.r.o."), jdk("Eclipse Adoptium"));
+        let run = |debug: bool, jre: Option<&Path>, vm: &str| {
+            let jre = jre.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let (opts, note) =
+                prepared(debug, vm, None, &[("enhancedClassRedefinition", "true"), ("jre", jre.as_str())]);
+            (opts.matches(OPTION).count(), note)
+        };
+        assert_eq!(run(true, Some(jbr.path()), ""), (1, None));
+        assert_eq!(run(true, Some(jbr.path()), OPTION), (1, None), "already among the VM options");
+        assert_eq!(run(false, Some(jbr.path()), ""), (0, None), "Run is unchanged");
+        let (count, note) = run(true, Some(temurin.path()), "");
+        assert_eq!(count, 0);
+        assert!(note.unwrap().contains("is not a JetBrains Runtime"));
+        let (count, note) = run(true, None, "");
+        assert_eq!(count, 0);
+        assert!(note.unwrap().contains("is unknown"));
     }
     #[test]
     fn no_attach_listener_for_windows() {
