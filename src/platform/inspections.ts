@@ -468,6 +468,10 @@ export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt
 export const YAML_RECURSIVE_ALIAS_PRODUCER = "yaml-recursive-alias";
 export const YAML_RECURSIVE_ALIAS_INSPECTION = "builtin:yaml-recursive-alias";
 
+/** JetBrains' YAML "Suspicious type mismatch" inspection (`features/analysis/yamlIncompatibleTypes.ts`). */
+export const YAML_INCOMPATIBLE_TYPES_PRODUCER = "yaml-incompatible-types";
+export const YAML_INCOMPATIBLE_TYPES_INSPECTION = "builtin:yaml-incompatible-types";
+
 /** PhpStorm's traditional array literal inspection (`editor/lsp/semantic/php/traditionalArrayLiteral.ts`). */
 export const PHP_TRADITIONAL_ARRAY_LITERAL_PRODUCER = "php-traditional-array-literal";
 export const PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION = "builtin:php-traditional-array-literal";
@@ -1332,6 +1336,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports 'array_push()' calls that add a single element to an array, since '$array[] = $value' does the same without the overhead of calling a function. Only a call that is a whole expression statement with exactly two arguments and no spread or named arguments is reported: the first argument must be a writable variable, property or subscript and the second a single element. Calls whose return value is used, calls with more or fewer elements, calls with a relative namespace name (such as 'Foo\\array_push'), method calls, non-writable targets, calls with comments inside and incomplete code are left alone. Alt+Enter offers 'Replace with array append' to rewrite the call as '$array[] = $value'. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: YAML_INCOMPATIBLE_TYPES_INSPECTION,
+    suppressId: "YAMLIncompatibleTypes",
+    producer: YAML_INCOMPATIBLE_TYPES_PRODUCER,
+    name: "Suspicious type mismatch",
+    group: "YAML",
+    description:
+      "Reports a YAML scalar inside a sequence whose estimated type differs from the most popular type of the scalars at the same key path in that sequence. Unquoted true/false and the case variants of on/off/yes/no are booleans; unquoted numeric forms (base 2, 8, 10 and 16, sexagesimal, comma-grouped, and decimal or hexadecimal floating point) are numbers; quoted scalars are strings; explicit tags such as !!int, !!float and !!str force a type. Alt+Enter offers 'Wrap with quotes', and when another unquoted sibling exists 'Wrap all scalars in sequence with quotes', reusing the first quoted sibling's quote style (double quotes by default) and escaping quotes and backslashes. Files covered by a JSON schema reported by the language server or by the project's JSON Schema mappings are skipped; scalars outside a sequence, collection values, aliases and block scalars are left alone. The check reads only the syntax tree.",
+    defaultLevel: "warning",
   },
 ];
 

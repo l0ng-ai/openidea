@@ -204,6 +204,10 @@ describe("inspections tree", () => {
       "builtin:js-string-concatenation-template",
     ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
+    expect(find(tree, "group:YAML")!.children.map((n) => n.id)).toEqual([
+      "builtin:yaml-recursive-alias",
+      "builtin:yaml-incompatible-types",
+    ]);
     // A server of several languages appears under each, as the same inspection.
     expect(find(tree, "JavaScript/lsp:typescript-language-server")!.description).toContain("TypeScript, JavaScript");
   });

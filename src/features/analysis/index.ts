@@ -45,6 +45,7 @@ import { pythonNestedDecoratorsExtension } from "./pythonNestedDecorators";
 import { pythonDecoratorOutsideClassExtension } from "./pythonDecoratorOutsideClass";
 import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
 import { yamlRecursiveAliasExtension } from "./yamlRecursiveAlias";
+import { yamlIncompatibleTypesExtension } from "./yamlIncompatibleTypes";
 import { propertiesTrailingSpacesExtension } from "./propertiesTrailingSpaces";
 import { xmlEmptyTagBodyExtension } from "./xmlEmptyTagBody";
 import { defaultScope } from "./scope";
@@ -257,6 +258,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.yaml-recursive-alias",
       extensions: yamlRecursiveAliasExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.yaml-incompatible-types",
+      extensions: yamlIncompatibleTypesExtension,
     }),
     registerEditorContribution({
       id: "analysis.properties-trailing-spaces",
