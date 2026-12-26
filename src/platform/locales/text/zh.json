@@ -16331,5 +16331,8 @@
   "No version suits both plugins: {a} requires {wantsA}, and {b} requires {wantsB}.": "没有同时适合两个插件的版本：{a} 需要 {wantsA}，{b} 需要 {wantsB}。",
   "These plugins require each other, so none of them can start: {ring}.": "这些插件相互依赖，因此都无法启动：{ring}。",
   "It requires too many other plugins.": "它需要的其他插件过多。",
-  "Downloading…": "正在下载…"
+  "Downloading…": "正在下载…",
+  "Extends tag must be first tag in template": "extends 标签必须是模板中的第一个标签",
+  "Misplaced {% extends %} tag": "位置错误的 {% extends %} 标签",
+  "Reports {% extends %} tags that are not the first tag in a template.": "报告不是模板中第一个标签的 {% extends %} 标签。"
 }

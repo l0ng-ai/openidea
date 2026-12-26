@@ -1,7 +1,8 @@
 /**
  * Django template structure inspections: block tags whose opening and closing tags do not
  * match, one-line `{# … #}` comments with a missing `{#` or `#}`, duplicated `{% block %}`
- * names, and `{% endblock %}` / `{% endpartialdef %}` names that differ from their block.
+ * names, `{% endblock %}` / `{% endpartialdef %}` names that differ from their block, and
+ * `{% extends %}` tags that are not the first tag of the template.
  * Comments and the raw content of `{% comment %}` / `{% verbatim %}` are skipped, and
  * unknown custom tags are left alone.
  */
@@ -20,6 +21,8 @@ import {
   DJANGO_DUPLICATED_BLOCK_NAMES_PRODUCER,
   DJANGO_END_BLOCK_NAMES_INSPECTION,
   DJANGO_END_BLOCK_NAMES_PRODUCER,
+  DJANGO_EXTENDS_TAG_POSITION_INSPECTION,
+  DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
   inspectionProfile,
   subscribeInspectionProfile,
 } from "@/platform/inspections";
@@ -73,11 +76,18 @@ export interface EndBlockNameProblem {
   to: number;
 }
 
+export interface ExtendsPositionProblem {
+  /** Offsets of the whole `{% extends … %}` tag. */
+  from: number;
+  to: number;
+}
+
 export interface TemplateSyntaxProblems {
   closeTags: CloseTagProblem[];
   comments: BrokenCommentProblem[];
   duplicatedBlocks: DuplicatedBlockProblem[];
   endBlockNames: EndBlockNameProblem[];
+  extendsPosition: ExtendsPositionProblem[];
 }
 
 interface TagToken {
@@ -344,6 +354,20 @@ function endBlockNameProblemsFrom(tokens: readonly TemplateToken[]): EndBlockNam
   return problems.sort((a, b) => a.from - b.from);
 }
 
+function extendsPositionProblemsFrom(tokens: readonly TemplateToken[]): ExtendsPositionProblem[] {
+  let firstTagSeen = false;
+  const problems: ExtendsPositionProblem[] = [];
+  for (const token of tokens) {
+    if (token.kind !== "tag" || !token.name) continue;
+    if (!firstTagSeen) {
+      firstTagSeen = true;
+      if (token.name === "extends") continue;
+    }
+    if (token.name === "extends") problems.push({ from: token.from, to: token.to });
+  }
+  return problems;
+}
+
 function commentProblemsFrom(tokens: readonly TemplateToken[]): BrokenCommentProblem[] {
   const problems: BrokenCommentProblem[] = [];
   for (const token of tokens) {
@@ -361,6 +385,7 @@ export function analyzeTemplateSyntax(text: string): TemplateSyntaxProblems {
     comments: commentProblemsFrom(tokens),
     duplicatedBlocks: duplicatedBlockProblemsFrom(tokens),
     endBlockNames: endBlockNameProblemsFrom(tokens),
+    extendsPosition: extendsPositionProblemsFrom(tokens),
   };
 }
 
@@ -382,6 +407,11 @@ export function duplicatedBlockProblems(text: string): DuplicatedBlockProblem[] 
 /** `{% endblock name %}` and `{% endpartialdef name %}` tags in `text` whose name differs from their opening tag. */
 export function endBlockNameProblems(text: string): EndBlockNameProblem[] {
   return endBlockNameProblemsFrom(scanTemplate(text));
+}
+
+/** `{% extends %}` tags in `text` that are not the first tag of the template. */
+export function extendsPositionProblems(text: string): ExtendsPositionProblem[] {
+  return extendsPositionProblemsFrom(scanTemplate(text));
 }
 
 function closeTagMessage(problem: CloseTagProblem): string {
@@ -411,6 +441,7 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
       DJANGO_BROKEN_LINE_COMMENT_PRODUCER,
       DJANGO_DUPLICATED_BLOCK_NAMES_PRODUCER,
       DJANGO_END_BLOCK_NAMES_PRODUCER,
+      DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
     ].map((producer) => holdFileDiagnostics(path, producer));
     let timer: ReturnType<typeof setTimeout> | undefined;
     let destroyed = false;
@@ -467,6 +498,17 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
           code: null,
         })),
       );
+      setFileDiagnostics(
+        path,
+        DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
+        found.extendsPosition.map((problem) => ({
+          range: offsetsToRange(doc, problem.from, problem.to),
+          severity: "warning",
+          message: tx("Extends tag must be first tag in template"),
+          source: "Django",
+          code: null,
+        })),
+      );
     };
 
     const check = () => {
@@ -477,14 +519,25 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
       const brokenComment = profile[DJANGO_BROKEN_LINE_COMMENT_INSPECTION]?.enabled !== false;
       const duplicatedBlocks = profile[DJANGO_DUPLICATED_BLOCK_NAMES_INSPECTION]?.enabled !== false;
       const endBlockNames = profile[DJANGO_END_BLOCK_NAMES_INSPECTION]?.enabled !== false;
-      let found: TemplateSyntaxProblems = { closeTags: [], comments: [], duplicatedBlocks: [], endBlockNames: [] };
-      if ((closeTag || brokenComment || duplicatedBlocks || endBlockNames) && doc.length <= MAX_LENGTH) {
+      const extendsPosition = profile[DJANGO_EXTENDS_TAG_POSITION_INSPECTION]?.enabled !== false;
+      let found: TemplateSyntaxProblems = {
+        closeTags: [],
+        comments: [],
+        duplicatedBlocks: [],
+        endBlockNames: [],
+        extendsPosition: [],
+      };
+      if (
+        (closeTag || brokenComment || duplicatedBlocks || endBlockNames || extendsPosition) &&
+        doc.length <= MAX_LENGTH
+      ) {
         const all = analyzeTemplateSyntax(doc.toString());
         found = {
           closeTags: closeTag ? all.closeTags : [],
           comments: brokenComment ? all.comments : [],
           duplicatedBlocks: duplicatedBlocks ? all.duplicatedBlocks : [],
           endBlockNames: endBlockNames ? all.endBlockNames : [],
+          extendsPosition: extendsPosition ? all.extendsPosition : [],
         };
       }
       if (destroyed || current !== generation || view.state.doc !== doc) return;
@@ -494,10 +547,22 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
 
     const value = {
       /** What the last check found; none from an edit until the next one. */
-      found: { closeTags: [], comments: [], duplicatedBlocks: [], endBlockNames: [] } as TemplateSyntaxProblems,
+      found: {
+        closeTags: [],
+        comments: [],
+        duplicatedBlocks: [],
+        endBlockNames: [],
+        extendsPosition: [],
+      } as TemplateSyntaxProblems,
       update: (u: { docChanged: boolean }) => {
         if (!u.docChanged) return;
-        value.found = { closeTags: [], comments: [], duplicatedBlocks: [], endBlockNames: [] };
+        value.found = {
+          closeTags: [],
+          comments: [],
+          duplicatedBlocks: [],
+          endBlockNames: [],
+          extendsPosition: [],
+        };
         schedule(DELAY_MS);
       },
       destroy: () => {

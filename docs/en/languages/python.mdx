@@ -406,6 +406,7 @@ Warnings:
 - Block tags with no matching end tag or with a mismatched or stray end tag, and one-line comments with an unpaired `{#` or `#}`, are highlighted as warnings.
 - A `{% block %}` name used more than once in a template, and an `{% endblock %}` or `{% endpartialdef %}` name that does not match its opening tag, are highlighted as warnings.
 - A quoted `{% static 'path' %}` reference that matches no file in the project's static folders is highlighted as a warning.
+- An `{% extends %}` tag that is not the first tag in the template, such as one after a `{% load %}` tag, is highlighted as a warning.
 
 An HTML file elsewhere with Django tags shows a banner that switches it to Django Template or keeps it as HTML; either choice is the file's **Override File Type**.
 

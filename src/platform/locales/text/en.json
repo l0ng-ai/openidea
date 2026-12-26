@@ -9586,5 +9586,8 @@
   "No version suits both plugins: {a} requires {wantsA}, and {b} requires {wantsB}.": "No version suits both plugins: {a} requires {wantsA}, and {b} requires {wantsB}.",
   "These plugins require each other, so none of them can start: {ring}.": "These plugins require each other, so none of them can start: {ring}.",
   "It requires too many other plugins.": "It requires too many other plugins.",
-  "Downloading…": "Downloading…"
+  "Downloading…": "Downloading…",
+  "Extends tag must be first tag in template": "Extends tag must be first tag in template",
+  "Misplaced {% extends %} tag": "Misplaced {% extends %} tag",
+  "Reports {% extends %} tags that are not the first tag in a template.": "Reports {% extends %} tags that are not the first tag in a template."
 }

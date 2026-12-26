@@ -291,6 +291,17 @@ it("carries the Django block name inspections over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the extends tag position inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="ExtendsTagPositionInspection" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:django-extends-tag-position": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the unresolved static reference inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
