@@ -215,11 +215,8 @@ pub fn load_or_create_key(file: &Path) -> std::io::Result<SecretKey> {
     Ok(key)
 }
 
-/// The default pairing relay (`https://122.51.164.233`): also the default value of the
-/// `mobile.relayUrls` setting, so an unconfigured setup pairs through it.
-pub const OPENIDEA_RELAY: &str = "https://122.51.164.233";
-
-/// Optional custom relay URL overriding the default relay map (`OPENIDEA_IROH_RELAY_URL`).
+/// Deprecated: a relay URL replacing the default relay map (`OPENIDEA_IROH_RELAY_URL`). The
+/// `mobile.relayUrls` setting is the source of truth; this is read only while that setting is empty.
 pub const RELAY_URL_ENV: &str = "OPENIDEA_IROH_RELAY_URL";
 
 /// Parses the configured relay URLs (`Tools › Mobile Pairing`, separated by commas or
@@ -237,13 +234,6 @@ pub fn parse_relays(value: &str) -> Vec<RelayUrl> {
             }
         })
         .collect()
-}
-
-/// Parses configured relay URLs and falls back to [`OPENIDEA_RELAY`] when nothing usable is set,
-/// so desktop, `openidea-server`, and the phone app stay consistent on empty or invalid config.
-pub fn configured_relays(value: &str) -> Vec<RelayUrl> {
-    let relays = parse_relays(value);
-    if relays.is_empty() { vec![OPENIDEA_RELAY.parse().expect("OpenIDEA relay URL")] } else { relays }
 }
 
 fn pairing_relays(mode: RelayMode, configured: &[RelayUrl]) -> RelayMode {
@@ -267,19 +257,29 @@ pub fn endpoint_builder(key: SecretKey, relays: &[RelayUrl]) -> iroh::endpoint::
 
 fn configured_endpoint_builder(key: SecretKey, relays: &[RelayUrl]) -> Result<iroh::endpoint::Builder, PairError> {
     let mut builder = endpoint_builder(key, relays);
-    if let Ok(raw) = std::env::var(RELAY_URL_ENV)
-        && !raw.trim().is_empty()
-    {
-        let url: RelayUrl =
-            raw.trim().parse().map_err(|e| PairError::Connect(format!("invalid {RELAY_URL_ENV} {raw:?}: {e}")))?;
+    if let Some(url) = deprecated_env_relay(relays, std::env::var(RELAY_URL_ENV).ok().as_deref())? {
         builder = builder.relay_mode(RelayMode::Custom(iroh::RelayMap::from(url)));
     }
     Ok(builder)
 }
 
+/// The relay from the deprecated [`RELAY_URL_ENV`], used only when no relay is configured in
+/// settings; a configured relay wins and the variable is ignored with a warning.
+fn deprecated_env_relay(configured: &[RelayUrl], raw: Option<&str>) -> Result<Option<RelayUrl>, PairError> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    if !configured.is_empty() {
+        tracing::warn!("{RELAY_URL_ENV} is deprecated and ignored: `mobile.relayUrls` is set");
+        return Ok(None);
+    }
+    tracing::warn!("{RELAY_URL_ENV} is deprecated: set `mobile.relayUrls` (Tools › Mobile Pairing) instead");
+    raw.parse().map(Some).map_err(|e| PairError::Connect(format!("invalid {RELAY_URL_ENV} {raw:?}: {e}")))
+}
+
 /// The host/desktop's listening endpoint: its key from `key_file`, relays and address lookup,
-/// accepting paired phones and desktops over the configured `relays` (the setting's value,
-/// whose default is [`OPENIDEA_RELAY`]).
+/// accepting paired phones and desktops over iroh's default relays plus the configured `relays`
+/// (the `mobile.relayUrls` setting, empty by default).
 pub async fn bind_desktop(key_file: &Path, relays: &[RelayUrl]) -> Result<Endpoint, PairError> {
     let key = load_or_create_key(key_file)?;
     let make_builder = || -> Result<iroh::endpoint::Builder, PairError> {

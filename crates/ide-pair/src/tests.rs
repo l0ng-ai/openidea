@@ -14,16 +14,12 @@ fn empty_relays_leave_the_production_relay_map_untouched() {
 }
 
 #[test]
-fn configured_relays_are_added_and_the_default_one_is_not_implied() {
+fn configured_relays_are_added_to_the_production_relays() {
     let default = RelayMode::Default.relay_map();
-    let builtin: RelayUrl = OPENIDEA_RELAY.parse().unwrap();
-    assert!(!default.urls::<Vec<_>>().contains(&builtin));
-
     let configured = parse_relays("https://relay.example.net, not-a-url,, https://relay2.example:3340");
     assert_eq!(configured.len(), 2);
     let map = pairing_relays(RelayMode::Default, &configured).relay_map();
     assert_eq!(map.len(), default.len() + 2);
-    assert!(map.get(&builtin).is_none());
     for url in &configured {
         assert!(map.get(url).is_some());
     }
@@ -37,12 +33,22 @@ fn parse_relays_takes_commas_and_whitespace() {
 }
 
 #[test]
-fn configured_relays_falls_back_to_builtin_when_empty_or_invalid() {
-    let builtin: RelayUrl = OPENIDEA_RELAY.parse().unwrap();
-    assert_eq!(configured_relays(""), vec![builtin.clone()]);
-    assert_eq!(configured_relays("  , not-a-url "), vec![builtin]);
-    let custom = configured_relays("https://relay.example.net");
-    assert_eq!(custom, vec!["https://relay.example.net".parse::<RelayUrl>().unwrap()]);
+fn no_relay_is_built_in_when_none_is_configured() {
+    assert!(parse_relays("").is_empty());
+    assert!(parse_relays("  , not-a-url ").is_empty());
+}
+
+#[test]
+fn the_deprecated_relay_variable_only_applies_while_settings_have_no_relay() {
+    let configured = parse_relays("https://relay.example.net");
+    assert_eq!(deprecated_env_relay(&[], None).unwrap(), None);
+    assert_eq!(deprecated_env_relay(&[], Some("  ")).unwrap(), None);
+    assert_eq!(
+        deprecated_env_relay(&[], Some(" https://env.example ")).unwrap(),
+        Some("https://env.example".parse::<RelayUrl>().unwrap())
+    );
+    assert_eq!(deprecated_env_relay(&configured, Some("https://env.example")).unwrap(), None);
+    assert!(deprecated_env_relay(&[], Some("not-a-url")).is_err());
 }
 
 async fn endpoint(alpns: Vec<Vec<u8>>) -> Endpoint {

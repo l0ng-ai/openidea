@@ -1347,7 +1347,7 @@ export const TOOLS_PAGES: PageSpec[] = [
             key: "mobile.relayUrls",
             label: "Relay URLs",
             placeholder: "https://relay.example:3340",
-            hint: "Relay servers that phones and this computer pair through, separated by commas. Defaults to the built-in relay (https://122.51.164.233); run your own relay to cut latency or when the built-in one is unreachable. The server and the phone read their own configuration. Takes effect after a restart.",
+            hint: "Extra relay servers that phones and this computer pair through, separated by commas. Empty by default: only iroh's public relays are used. Add your own relay to cut latency or when those are unreachable. The server and the phone read their own configuration. Takes effect after a restart.",
           },
         ],
       },
