@@ -4688,6 +4688,8 @@
   "Shelf": "Raf",
   "Shell integration": "Kabuk entegrasyonu",
   "Shell path": "Kabuk yolu",
+  "These annotations come from a shallow clone and may show the wrong commit and author.": "Bu açıklamalar sığ bir klondan geliyor ve yanlış commit ve yazar gösterebilir.",
+  "Fetch Full History": "Tüm Geçmişi Getir",
   "Shallow clone with a history truncated to": "Geçmişi şu sayıya kısaltılmış sığ klonlama:",
   "Shelve Changes": "Değişiklikleri Rafa Kaldır",
   "Shelve Changes…": "Değişiklikleri Rafa Kaldır…",
