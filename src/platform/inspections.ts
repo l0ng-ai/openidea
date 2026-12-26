@@ -433,6 +433,10 @@ export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argume
 export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
 export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
 
+/** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
+export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
+export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -690,6 +694,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "SQL",
     description:
       "Reports tables, columns and aliases in query consoles that the data source's schema does not contain.",
+  },
+  {
+    id: HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION,
+    suppressId: "HtmlRequiredAltAttribute",
+    producer: HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER,
+    name: "Missing required 'alt' attribute",
+    group: "HTML",
+    description:
+      "Reports an HTML area, img, applet or input[type=image] element that has no alt attribute. Custom elements (tag names with a hyphen), input elements whose type is missing or is not image, and files in other languages are left alone. Alt+Enter inserts an empty alt attribute before the end of the tag, reusing the quote style of the tag's existing attributes. The check reads only the syntax tree.",
+    defaultLevel: "warning",
   },
   {
     id: HTTP_JSON_BODY_INSPECTION,
