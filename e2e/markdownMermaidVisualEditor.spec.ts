@@ -249,3 +249,62 @@ test("structured sequenceDiagram editing and graceful fallback for pie and mindm
   await mindPreview.getByRole("button", { name: "Zoom in", exact: true }).click();
   await expect(mindPreview.getByRole("button", { name: "Reset zoom", exact: true })).toHaveText("115%");
 });
+
+test("starter templates work from toolbar Insert Diagram, empty mermaid block, Expanded Canvas, and all 14 render cleanly on Mermaid v12", async ({
+  workbench: page,
+}) => {
+  await openMarkdownDoc(page, "# Templates\n\n```mermaid\n```\n");
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+
+  // 1) Empty mermaid fence shows zero-state starter bar -> pick Sequence Diagram chip
+  const emptyStarter = page.locator("[data-mermaid-empty-starter]");
+  await expect(emptyStarter).toBeVisible();
+  await emptyStarter.getByRole("button", { name: "Sequence Diagram", exact: true }).click();
+  await expect.poll(() => readMarkdownDoc(page)).toContain("sequenceDiagram");
+  const firstVisual = page.locator("[data-mermaid-visual-editor]").first();
+  await expect(firstVisual.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
+  await expect(firstVisual).toHaveAttribute("data-edit-mode", "inline");
+
+  // 2) Expanded Focus Canvas Templates picker -> replace with Gantt Roadmap, then Undo restores sequenceDiagram
+  await firstVisual.getByRole("button", { name: "Expand diagram", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Mermaid visual editor" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Templates", exact: true }).click();
+  const expSearch = dialog.getByLabel("Filter diagram templates");
+  await expSearch.fill("gantt");
+  await expSearch.press("Enter");
+  await expect.poll(() => readMarkdownDoc(page)).toContain("title Release Plan");
+  await expect(dialog.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
+
+  await dialog.focus();
+  await page.keyboard.press("Meta+z");
+  await expect.poll(() => readMarkdownDoc(page)).toContain("sequenceDiagram");
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+
+  // 3) Toolbar Insert Diagram searchable popover -> insert Subgraph Architecture
+  await page.getByRole("heading", { name: "Templates" }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Insert Diagram", exact: true }).click();
+  const tbSearch = page.getByLabel("Filter diagram templates");
+  await tbSearch.fill("subgraph");
+  await tbSearch.press("Enter");
+  await expect.poll(() => readMarkdownDoc(page)).toContain('subgraph edge ["Edge Tier"]');
+
+  // 4) Every single one of the 14 curated templates renders cleanly via real Mermaid 12.1.0 with zero errors!
+  const failures = await page.evaluate(async () => {
+    const templatesModule = "/src/features/viewers/markdown/mermaidTemplates.ts";
+    const mermaidModule = "/src/features/viewers/markdown/mermaid.ts";
+    const { MERMAID_TEMPLATES } = await import(/* @vite-ignore */ templatesModule);
+    const { renderMermaidSvg } = await import(/* @vite-ignore */ mermaidModule);
+    const failed: string[] = [];
+    for (const tpl of MERMAID_TEMPLATES) {
+      const res = await renderMermaidSvg(tpl.source);
+      if (!res || "error" in res || !res.svg.includes("<svg")) {
+        failed.push(`${tpl.id}: ${res && "error" in res ? res.error : "empty"}`);
+      }
+    }
+    return failed;
+  });
+  expect(failures).toEqual([]);
+});
