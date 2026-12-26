@@ -4,6 +4,7 @@
 //! per project (`maven.json`, `gradle.json` in the cache directory) and merged
 //! into the static model by [`crate::load`]; a changed build file marks them stale.
 
+use crate::compile;
 use crate::gradle::{self, GradleModel, GradleTask, ReportedProject, parse_reported_projects};
 use crate::maven::{self, MavenDependency, MavenModel, MavenPlugin, MavenProject};
 use crate::process::{self, Output};
@@ -1046,7 +1047,8 @@ pub fn sync_maven_skipping(
         maven::ProfileActivation::new(root, &options.maven_settings, &options.profiles, options.jdk_version);
     let linked = &options.maven_settings.linked_projects;
     let poms = maven::project_poms(root, linked, options.maven_settings.auto_discover, skip_dir);
-    let mut model = maven::load_from_poms(root, maven::default_local_repo(), &activation, linked, poms);
+    let mut model =
+        maven::load_from_poms(root, maven::default_local_repo(), &activation, &options.maven_settings, poms);
     let unlinked = maven::UnlinkedProjects::from_model(&model, &options.maven_settings);
     unlinked.filter(&mut model);
     let mut cache = MavenCache {
@@ -1103,7 +1105,11 @@ pub fn sync_maven_skipping(
         let effective = effective_pom(n);
         // Where the build resolves its jars, and therefore where the plugin goals are read from.
         let repo = maven::local_repository_for(&options.maven_options);
-        let (command, args) = (&command(top), args(n, top, repo.as_deref()));
+        let command = &command(top);
+        let mut step = compile::maven_build_step(command, &[], &root.join(&top.dir));
+        (step.args, step.env) = (args(n, top, repo.as_deref()), options.env.clone());
+        compile::offer_local_parents(&model, top, &mut step)?;
+        let args = step.args;
         // Read at the project's turn, before its run: a change while it runs belongs to the next sync.
         let own = maven::reactor_projects(&model, top);
         let reactor =
@@ -2009,19 +2015,23 @@ printf '@openidea-model\t%s\n' '{app}'
 
     #[test]
     fn inherited_pom_changes_invalidate_the_child_cache() {
+        parent_changes_invalidate_the_child_cache("shared/pom.xml", "<relativePath>../shared/pom.xml</relativePath>");
+        parent_changes_invalidate_the_child_cache("pom.xml", "<relativePath/>");
+    }
+
+    fn parent_changes_invalidate_the_child_cache(parent: &str, relative: &str) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("app");
-        let shared = tmp.path().join("shared");
         let cache = tmp.path().join("cache");
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&shared).unwrap();
-        let parent = shared.join("pom.xml");
+        std::fs::create_dir_all(tmp.path().join("shared")).unwrap();
+        let parent = tmp.path().join(parent);
         let write_version = |version: &str| {
             std::fs::write(
                 &parent,
                 format!(
                     "<project><groupId>g</groupId><artifactId>parent</artifactId><version>1</version>\
-                 <properties><lib.version>{version}</lib.version></properties></project>"
+                 <packaging>pom</packaging><properties><lib.version>{version}</lib.version></properties></project>"
                 ),
             )
             .unwrap();
@@ -2030,9 +2040,10 @@ printf '@openidea-model\t%s\n' '{app}'
         std::fs::write(
             root.join("pom.xml"),
             r#"<project><parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version>
-            <relativePath>../shared/pom.xml</relativePath></parent><artifactId>child</artifactId>
+            RELATIVE</parent><artifactId>child</artifactId>
             <dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId>
-            <version>${lib.version}</version></dependency></dependencies></project>"#,
+            <version>${lib.version}</version></dependency></dependencies></project>"#
+                .replace("RELATIVE", relative),
         )
         .unwrap();
         let load = || maven::load_with_repo(&root, None);

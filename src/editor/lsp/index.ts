@@ -42,6 +42,8 @@ import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { unnecessaryBlockStatementExtension } from "./semantic/java/unnecessaryBlockStatement";
 import { multipleVariablesInDeclarationExtension } from "./semantic/java/multipleVariablesInDeclaration";
 import { defaultNotLastCaseInSwitchExtension } from "./semantic/java/defaultNotLastCaseInSwitch";
+import { missortedModifiersExtension } from "./semantic/java/missortedModifiers";
+import { textLabelInSwitchStatementExtension } from "./semantic/java/textLabelInSwitchStatement";
 import { unnecessaryLabelOnBreakStatementExtension } from "./semantic/java/unnecessaryLabelOnBreakStatement";
 import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctionBraces";
 import { forLoopReplaceableByWhileExtension } from "./semantic/java/forLoopReplaceableByWhile";
@@ -50,6 +52,7 @@ import { shorthandPropertyExtension } from "./semantic/javascript/shorthandPrope
 import { stringConcatenationExtension } from "./semantic/javascript/stringConcatenation";
 import { traditionalArrayLiteralExtension } from "./semantic/php/traditionalArrayLiteral";
 import { phpUnnecessaryDoubleQuotesExtension } from "./semantic/php/unnecessaryDoubleQuotes";
+import { phpUnnecessaryElseBranchExtension } from "./semantic/php/unnecessaryElseBranch";
 import { phpIssetNestedAccessExtension } from "./semantic/php/issetNestedAccess";
 import { arrayPushSingleElementExtension } from "./semantic/php/arrayPushSingleElement";
 import { phpUnnecessaryStopStatementExtension } from "./semantic/php/unnecessaryStopStatement";
@@ -140,6 +143,8 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
           unnecessaryBlockStatementExtension(),
           multipleVariablesInDeclarationExtension(),
           defaultNotLastCaseInSwitchExtension(),
+          missortedModifiersExtension(),
+          textLabelInSwitchStatementExtension(),
         ]
       : []),
     ...(ctx.language === "php"
@@ -147,6 +152,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
           phpUnnecessaryStopStatementExtension(),
           traditionalArrayLiteralExtension(),
           phpUnnecessaryDoubleQuotesExtension(),
+          phpUnnecessaryElseBranchExtension(),
           phpIssetNestedAccessExtension(),
           arrayPushSingleElementExtension(),
         ]

@@ -104,6 +104,29 @@ describe("Spring mappings (Java)", () => {
     expect(JAVA.slice(ctrl!.offset).startsWith("UserController {")).toBe(true);
   });
 
+  it("preserves explicit trailing slashes on Spring request mappings", () => {
+    const [items, docs] = springControllers(`
+@RestController
+@RequestMapping("/api")
+class ItemController {
+    @GetMapping("items/") String list() { return ""; }
+    @GetMapping("/") String root() { return ""; }
+    @GetMapping String index() { return ""; }
+    @GetMapping("items") String plain() { return ""; }
+}
+@RestController
+@RequestMapping("/docs/")
+class DocsController {
+    @GetMapping String docs() { return ""; }
+}`);
+    expect(items!.endpoints.map((e) => e.paths[0])).toEqual(["/api/items/", "/api/", "/api", "/api/items"]);
+    expect(docs!.paths).toEqual(["/docs/"]);
+    expect(docs!.endpoints[0]!.paths).toEqual(["/docs/"]);
+    expect(renderRequest(byMethod(items!.endpoints, "list"), { host: "http://localhost" })).toContain(
+      "GET http://localhost/api/items/\n",
+    );
+  });
+
   it("combines class and method paths, resolving constants of the file", () => {
     expect(byMethod(eps, "list").paths).toEqual(["/api/users"]);
     expect(byMethod(eps, "get").paths).toEqual(["/api/users/{id}"]);

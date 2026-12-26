@@ -56,12 +56,14 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 const GRAPH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Prints the interpreter's library folders as two JSON lines: `[stdlib, platstdlib, purelib,
-/// platlib]`, then `sys.path`. On Debian and Ubuntu the system interpreter's `purelib` is the
-/// usually empty `/usr/local/lib/python3.X/dist-packages`; the packages apt installs, and the
-/// user's site-packages, are only on `sys.path` (#6042).
+/// platlib]`, then `sys.path`, and its version as `python --version` prints it (`Python 3.12.3`).
+/// On Debian and Ubuntu the system interpreter's `purelib` is the usually empty
+/// `/usr/local/lib/python3.X/dist-packages`; the packages apt installs, and the user's
+/// site-packages, are only on `sys.path` (#6042).
 const PYTHON_PATHS: &str = "import json,sys,sysconfig;p=sysconfig.get_paths();\
 print(json.dumps([p.get(k) for k in ('stdlib','platstdlib','purelib','platlib')]));\
-print(json.dumps([x for x in sys.path if isinstance(x,str) and x]))";
+print(json.dumps([x for x in sys.path if isinstance(x,str) and x]));\
+print('Python %d.%d.%d' % sys.version_info[:3])";
 
 pub(crate) const JAVA_MANIFESTS: &[&str] =
     &["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"];
@@ -758,8 +760,30 @@ fn python_libraries_cancellable(
     if cancel.is_cancelled() {
         return None;
     }
-    let name = crate::discover::python_sdk(python, "system", root).map(|s| s.name).unwrap_or_else(|| "Python".into());
+    let name = match python_probe_version(&out) {
+        Some(version) => crate::discover::python_sdk_from_version(python, "system", root, version).name,
+        // An unexpected interpreter prints no usable version: ask it with `--version`,
+        // which also falls back to `pyvenv.cfg`.
+        None => crate::discover::python_sdk(python, "system", root).map(|s| s.name).unwrap_or_else(|| "Python".into()),
+    };
     group(name, "python", library_roots(python_library_paths(&out, folders)))
+}
+
+/// The version [`PYTHON_PATHS`] printed (`3.12.3`), the same text `python --version` prints after
+/// `Python `. The last valid version line wins, so hook output cannot shadow it; `None` lets the
+/// caller probe `--version` instead.
+pub(crate) fn python_probe_version(out: &str) -> Option<String> {
+    out.lines()
+        .rev()
+        .filter_map(|l| l.trim().strip_prefix("Python "))
+        .map(str::trim)
+        .find(|v| is_python_version(v))
+        .map(str::to_owned)
+}
+
+fn is_python_version(version: &str) -> bool {
+    version.split('.').count() == 3
+        && version.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The paths [`PYTHON_PATHS`] printed: the `sysconfig` folders, then the `sys.path` ones outside
@@ -1086,13 +1110,10 @@ pub(crate) fn jdk_library(jdk: &crate::java::Jdk) -> Option<LibraryGroup> {
     let src = ["lib/src.zip", "src.zip"].iter().map(|r| jdk.home.join(r)).find(|p| p.is_file());
     let roots = match src {
         Some(src) => {
-            let mut modules: Vec<LibraryRoot> = ide_vfs::read_dir(&ide_vfs::archive_root(&src), &[])
-                .unwrap_or_default()
+            let modules: Vec<LibraryRoot> = ide_vfs::archive_top_folders(&src)
                 .into_iter()
-                .filter(|e| e.kind == ide_vfs::EntryKind::Dir)
-                .map(|e| LibraryRoot { name: e.name.clone(), path: ide_vfs::archive_entry_path(&src, &e.name).into() })
+                .map(|name| LibraryRoot { path: ide_vfs::archive_entry_path(&src, &name).into(), name })
                 .collect();
-            modules.sort_by(|a, b| a.name.cmp(&b.name));
             if modules.is_empty() {
                 // An unreadable/empty src.zip still leaves the JDK home browsable.
                 named_roots(vec![(name.clone(), jdk.home.clone())])
@@ -2093,6 +2114,72 @@ mod python_tests {
         cancelled.cancel();
         assert_eq!(python_sys_path(&python, &cancelled), None);
         assert_eq!(python_sys_path(Path::new("/no/such/python"), &CancellationToken::new()), None);
+    }
+
+    #[cfg(unix)]
+    fn fake_python(dir: &Path, log: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let python = dir.join("fake-python");
+        let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", log.display());
+        std::fs::write(&python, script).unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        python
+    }
+
+    /// Cold project cache: paths and version come from one interpreter spawn.
+    #[cfg(unix)]
+    #[test]
+    fn python_libraries_probe_paths_and_version_in_one_spawn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("app");
+        let stdlib = base.join("lib/python3.12");
+        let site = stdlib.join("site-packages");
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("pyproject.toml"), "").unwrap();
+        let sysconfig = serde_json::to_string(&[Some(&stdlib), Some(&stdlib), Some(&site), None]).unwrap();
+        let src = root.join("src");
+        let sys_path = serde_json::to_string(&[Some(&stdlib), Some(&site), Some(&src)]).unwrap();
+        let log = base.join("calls.log");
+        let body = format!(
+            "if [ \"$1\" = '-c' ]; then\ncat <<'PY'\n{sysconfig}\n{sys_path}\nPython 3.12.3\nPY\nelse\nexit 1\nfi"
+        );
+        let python = fake_python(&base, &log, &body);
+        let mut s = Settings::default();
+        s.languages.python.interpreter = python.to_string_lossy().into_owned();
+        let groups = python_groups(&root, &root, &s, &CancellationToken::new());
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        assert!(calls.starts_with("-c "), "{calls}");
+        assert_eq!(groups.len(), 1);
+        assert_eq!((groups[0].name.as_str(), groups[0].kind.as_str()), ("Python 3.12", "python"));
+        let roots: Vec<&str> = groups[0].roots.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(roots, ["python3.12", "site-packages"]);
+    }
+
+    /// Without a version line in the probe output, `--version` is queried as before.
+    #[cfg(unix)]
+    #[test]
+    fn python_libraries_fall_back_to_a_version_query_without_a_probe_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let stdlib = base.join("lib/python3.11");
+        let site = stdlib.join("site-packages");
+        std::fs::create_dir_all(&site).unwrap();
+        let sysconfig = serde_json::to_string(&[Some(&stdlib), Some(&site)]).unwrap();
+        let log = base.join("calls.log");
+        let body = format!(
+            "if [ \"$1\" = '-c' ]; then\ncat <<'PY'\n{sysconfig}\n[]\nPY\nelif [ \"$1\" = '--version' ]; then\necho 'Python 3.11.2'\nelse\nexit 1\nfi"
+        );
+        let python = fake_python(&base, &log, &body);
+        let group = python_libraries(&python, None, &[]).unwrap();
+        assert_eq!(group.name, "Python 3.11");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let calls: Vec<&str> = calls.lines().collect();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].starts_with("-c "), "{calls:?}");
+        assert_eq!(calls[1], "--version");
     }
 }
 
