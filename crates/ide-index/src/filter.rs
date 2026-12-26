@@ -16,8 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::UNIX_EPOCH;
 
-/// VCS metadata directories are never indexed, whatever the ignored names say.
-const ALWAYS_SKIP: &[&str] = &[".git", ".hg", ".svn", ".jj"];
+/// VCS metadata and the IDE's own project state (`.openidea`) are never indexed or listed. This
+/// filters watcher-reported pending dirs inside the index without excluding them from the host watcher.
+const ALWAYS_SKIP: &[&str] = &[".git", ".hg", ".svn", ".jj", ".openidea"];
 
 pub(crate) struct PathFilter {
     root: PathBuf,
@@ -618,6 +619,8 @@ mod tests {
             "build/gen.rs",
             ".git/config",
             ".github/workflows/ci.yml",
+            ".openidea/settings.toml",
+            "my.openidea/x.rs",
             "docs/skip.md",
         ] {
             touch(&root, f);
@@ -634,12 +637,17 @@ mod tests {
             .filter_map(|f| filter.rel(&f.path).map(|r| r.into_owned()))
             .collect();
         found.sort();
-        assert_eq!(found, vec![".github/workflows/ci.yml", ".gitignore", "src/a.rs", "src/deep/b.rs"]);
+        assert_eq!(
+            found,
+            vec![".github/workflows/ci.yml", ".gitignore", "my.openidea/x.rs", "src/a.rs", "src/deep/b.rs"]
+        );
 
         assert!(filter.is_excluded(&root.join("node_modules/y.js")));
         assert!(filter.is_excluded(&root.join("a/target/z.rs")));
         assert!(filter.is_excluded(&root.join("build/new.rs")));
         assert!(filter.is_excluded(&root.join(".git/HEAD")));
+        assert!(filter.is_excluded(&root.join(".openidea/settings.toml")));
+        assert!(!filter.is_excluded(&root.join("my.openidea/x.rs")));
         assert!(filter.is_excluded(Path::new("/elsewhere/x.rs")));
         assert!(!filter.is_excluded(&root.join("src/new.rs")));
     }
