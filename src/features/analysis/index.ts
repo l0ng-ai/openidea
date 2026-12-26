@@ -21,12 +21,32 @@ import {
 import { AnalysisDialogHost } from "./dialogs";
 import { resetDuplicates, showDuplicatesDiff } from "./duplicates";
 import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
+import { htmlRequiredTitleElementExtension } from "./htmlRequiredTitleElement";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
-import { pythonShadowingExtension } from "./pythonShadowing";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
+import { htmlRequiredAltAttributeExtension } from "./htmlRequiredAltAttribute";
+import { htmlExtraClosingTagExtension } from "./htmlExtraClosingTag";
+import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
+import { pythonAugmentAssignmentExtension } from "./pythonAugmentAssignment";
+import { pythonDefaultArgumentExtension } from "./pythonDefaultArgument";
+import { pythonDivisionByZeroExtension } from "./pythonDivisionByZero";
+import { pythonMethodFirstArgAssignmentExtension } from "./pythonMethodFirstArgAssignment";
 import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
+import { pythonChainedComparisonsExtension } from "./pythonChainedComparisons";
+import { pythonComparisonWithNoneExtension } from "./pythonComparisonWithNone";
 import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
+import { pythonShadowingExtension } from "./pythonShadowing";
+import { pythonShadowingBuiltinsExtension } from "./pythonShadowingBuiltins";
+import { pythonRedundantParenthesesExtension } from "./pythonRedundantParentheses";
+import { pythonListCreationExtension } from "./pythonListCreation";
+import { pythonDictCreationExtension } from "./pythonDictCreation";
 import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
+import { pythonNestedDecoratorsExtension } from "./pythonNestedDecorators";
+import { pythonDecoratorOutsideClassExtension } from "./pythonDecoratorOutsideClass";
+import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
+import { yamlRecursiveAliasExtension } from "./yamlRecursiveAlias";
+import { propertiesTrailingSpacesExtension } from "./propertiesTrailingSpaces";
+import { xmlEmptyTagBodyExtension } from "./xmlEmptyTagBody";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
 
@@ -174,6 +194,86 @@ export function activate(): () => void {
       extensions: pythonSingleQuotedDocstringExtension,
     }),
     registerEditorContribution({ id: "analysis.python-shadowing", extensions: pythonShadowingExtension }),
+    registerEditorContribution({
+      id: "analysis.python-unnecessary-backslash",
+      extensions: pythonUnnecessaryBackslashExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-method-first-arg-assignment",
+      extensions: pythonMethodFirstArgAssignmentExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-chained-comparisons",
+      extensions: pythonChainedComparisonsExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-redundant-parentheses",
+      extensions: pythonRedundantParenthesesExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-comparison-with-none",
+      extensions: pythonComparisonWithNoneExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-list-creation",
+      extensions: pythonListCreationExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-incorrect-docstring",
+      extensions: pythonIncorrectDocstringExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-nested-decorators",
+      extensions: pythonNestedDecoratorsExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-dict-creation",
+      extensions: pythonDictCreationExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-shadowing-builtins",
+      extensions: pythonShadowingBuiltinsExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-augment-assignment",
+      extensions: pythonAugmentAssignmentExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-decorator-outside-class",
+      extensions: pythonDecoratorOutsideClassExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-default-argument",
+      extensions: pythonDefaultArgumentExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-division-by-zero",
+      extensions: pythonDivisionByZeroExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.html-required-alt-attribute",
+      extensions: htmlRequiredAltAttributeExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.yaml-recursive-alias",
+      extensions: yamlRecursiveAliasExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.properties-trailing-spaces",
+      extensions: propertiesTrailingSpacesExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.html-extra-closing-tag",
+      extensions: htmlExtraClosingTagExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.html-required-title-element",
+      extensions: htmlRequiredTitleElementExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.xml-empty-tag-body",
+      extensions: xmlEmptyTagBodyExtension,
+    }),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }

@@ -67,6 +67,14 @@ describe("UnavailableReposBanner", () => {
     render(<UnavailableReposBanner />);
     expect(screen.getByRole("status")).toHaveTextContent("2 repositories are unavailable");
   });
+
+  it("does not warn about a deleted worktree", () => {
+    useVcs.setState({ root: "/ws", roots: ["/ws"], unavailableRoots: ["/wt"], deletedRoots: ["/wt"] });
+    const { container } = render(<UnavailableReposBanner />);
+    expect(container.firstChild).toBeNull();
+    act(() => useVcs.setState({ unavailableRoots: ["/wt", "/ws/a"] }));
+    expect(screen.getByRole("status")).toHaveTextContent("Repository a is unavailable");
+  });
 });
 
 describe("installUnavailableReposNotice", () => {
@@ -78,7 +86,12 @@ describe("installUnavailableReposNotice", () => {
     const dispose = installUnavailableReposNotice();
     try {
       act(() => {
-        useVcs.setState({ root: "/ws", unavailableRoots: ["/ws/a"] });
+        useVcs.setState({ root: "/ws", unavailableRoots: ["/ws/a"], deletedRoots: ["/ws/a"] });
+      });
+      expect(notify).not.toHaveBeenCalled();
+      // Locked now: its drive may be away.
+      act(() => {
+        useVcs.setState({ deletedRoots: [] });
       });
       expect(notify).toHaveBeenCalledOnce();
       expect(notify.mock.calls[0]![0]).toMatchObject({

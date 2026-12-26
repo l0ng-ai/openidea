@@ -101,6 +101,8 @@ describe("t / locales", () => {
     expect(resolveLocale("es_MX")).toBe("es");
     expect(resolveLocale("ru-RU")).toBe("ru");
     expect(resolveLocale("ru_RU")).toBe("ru");
+    expect(resolveLocale("it-IT")).toBe("it");
+    expect(resolveLocale("it_IT")).toBe("it");
     expect(resolveLocale("xx")).toBe("en");
     expect(resolveLocale(undefined)).toBe(resolveLocale(navigator.language));
   });
@@ -342,6 +344,8 @@ describe("catalogs", () => {
     "API {level}",
     // A device connected over wireless debugging, the same word in Chinese, Japanese and Korean.
     "Wi-Fi",
+    // Unit symbol of the editor line-height unit selector, kept as written.
+    "px",
     // The Swift settings field naming the Xcode a project uses.
     "Xcode",
     // The Android settings page, named after the platform as in Android Studio.

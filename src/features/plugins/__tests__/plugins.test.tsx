@@ -2028,6 +2028,7 @@ describe("marketplace", () => {
       description: "",
       authors: [],
       hasCode: true,
+      gained: [],
       capabilities: [
         { id: "editor.read", description: "Read", risk: "low", optional: false, granted: true },
         { id: "net:a.example", description: "Net", risk: "medium", optional: true, granted: true },
@@ -2515,6 +2516,67 @@ describe("marketplace", () => {
     } finally {
       useI18n.setState({ texts: before });
     }
+  });
+
+  it("confirms a changed executable in place and shows the renewed path", async () => {
+    const user = userEvent.setup();
+    const path = "/opt/custom/git";
+    const base = createMemoryPluginsBackend([
+      plugin({
+        id: "review",
+        name: "Review",
+        capabilities: [{ id: "process:git", description: "Run Git", risk: "high", optional: true, granted: true }],
+      }),
+    ]);
+    let changed = true;
+    const reapproveProgram = vi.fn(async () => {
+      changed = false;
+    });
+    const chooseProgram = vi.fn(base.chooseProgram);
+    setPluginsBackend({
+      ...base,
+      program: async () => (changed ? { kind: "changed", path, revision: "v2" } : { kind: "ready", path }),
+      reapproveProgram,
+      chooseProgram,
+    });
+    render(
+      <>
+        <PluginsPage initialTab="installed" />
+        <MessagesHost />
+      </>,
+    );
+    const permissions = within(await screen.findByRole("list", { name: "Permissions" }));
+    const approve = () => permissions.getByRole("button", { name: "Approve new file" });
+    expect(await permissions.findByRole("alert")).toHaveTextContent("/opt/custom/git changed since you approved it");
+    await user.click(approve());
+    expect(screen.getByText(/Allow Review to run .*git\? This is equivalent to running arbitrary code/)).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(reapproveProgram).not.toHaveBeenCalled();
+    await user.click(approve());
+    await user.click(screen.getByRole("button", { name: "Allow" }));
+    expect(reapproveProgram).toHaveBeenCalledExactlyOnceWith("review", "git", "global", "v2");
+    expect(chooseProgram).not.toHaveBeenCalled();
+    expect(await permissions.findByText(path)).toBeDefined();
+    expect(permissions.queryByRole("alert")).toBeNull();
+    expect(permissions.queryByRole("button", { name: "Approve new file" })).toBeNull();
+  });
+
+  it("keeps Choose and Reset without offering to approve a missing executable", async () => {
+    setPluginsBackend({
+      ...createMemoryPluginsBackend([
+        plugin({
+          id: "review",
+          capabilities: [{ id: "process:git", description: "Run Git", risk: "high", optional: true, granted: true }],
+        }),
+      ]),
+      program: async () => ({ kind: "unavailable", path: "/opt/custom/git" }),
+    });
+    render(<PluginsPage initialTab="installed" />);
+    const permissions = within(await screen.findByRole("list", { name: "Permissions" }));
+    expect(await permissions.findByRole("alert")).toHaveTextContent("/opt/custom/git is unavailable");
+    expect(permissions.queryByRole("button", { name: "Approve new file" })).toBeNull();
+    expect(permissions.getByRole("button", { name: "Choose executable…" })).toBeEnabled();
+    expect(permissions.getByRole("button", { name: "Reset executable" })).toBeEnabled();
   });
 
   it("warns when a granted Java agent jar changed and can approve it again", async () => {

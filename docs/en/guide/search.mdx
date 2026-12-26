@@ -113,7 +113,7 @@ A bookmark marks a line, a file or a folder (from the Project view or an editor 
 
 The **Breakpoints** group of the same tool window lists the project's line breakpoints by file with their condition and whether they are enabled or muted; double-click one to open its line, or right-click it to toggle it or delete it.
 
-Bookmarks of a file or folder that is not on disk, for example after switching to a Git branch without it, stay in the list greyed out and work again when it returns. So do bookmarks whose line is gone after the file was reloaded from disk: they work again when the file has its earlier content back. Delete them from the list if you no longer need them.
+Bookmarks of a file or folder that is not on disk, for example after switching to a Git branch without it, stay in the list greyed out and work again when it returns. When a file changes on disk while the project is open, its bookmarks follow their lines, also without a tab. Those whose line is gone are greyed out too: they work again when the file has its earlier content back. Delete them from the list if you no longer need them.
 
 **Bookmark Open Tabs…** in an editor tab's context menu (or Find Action) puts the files of all open tabs into a new bookmark list; a file bookmarked in another list moves to the new one.
 

@@ -92,7 +92,8 @@ pub fn schemas(driver: DbDriver, system: bool) -> &'static str {
     }
 }
 
-/// Rows: `name, kind, comment` where kind is `table`, `view` or `materialized view`.
+/// Rows: `name, kind, comment` where kind is `table`, `view` or `materialized view`; PostgreSQL
+/// adds the parent partitioned table of a declarative partition as `schema.name` (else `NULL`).
 pub fn tables(driver: DbDriver, schema: &str) -> String {
     match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
@@ -120,7 +121,10 @@ pub fn tables(driver: DbDriver, schema: &str) -> String {
         ),
         DbDriver::Postgres => format!(
             "SELECT c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' ELSE 'table' END, \
-             obj_description(c.oid, 'pg_class') \
+             obj_description(c.oid, 'pg_class'), \
+             (SELECT np.nspname || '.' || pc.relname FROM pg_inherits i \
+              JOIN pg_class pc ON pc.oid = i.inhparent JOIN pg_namespace np ON np.oid = pc.relnamespace \
+              WHERE i.inhrelid = c.oid AND pc.relkind = 'p' LIMIT 1) \
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = {} AND c.relkind IN ('r', 'v', 'm', 'p', 'f') ORDER BY 1",
             quote_literal(driver, schema)

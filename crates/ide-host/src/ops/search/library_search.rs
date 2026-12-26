@@ -738,6 +738,13 @@ mod tests {
         q.include = vec!["*.xml".into()];
         let (_, files) = collect(&roots, &q, &Default::default());
         assert_eq!(files.len(), 2);
+        // The shared file-mask parser keeps commas within brace alternatives for
+        // archive names too, and applies negated masks after matching.
+        q.include = vec!["*.{java,xml}, !*Sample.java".into()];
+        let (_, files) = collect(&roots, &q, &Default::default());
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|f| f.rel_path.ends_with("app.xml")));
+        q.include = vec!["*.xml".into()];
         // Replacing an archive at the same path must not reuse stale content.
         write_zip(&b, &[("config/app.xml", b"different")]);
         assert_eq!(collect(&roots, &q, &Default::default()).1.len(), 1);

@@ -939,6 +939,7 @@ mod tests {
             cwd: Some(bare.as_path().into()),
             env: Default::default(),
             extra_json: Some(serde_json::json!({ "python": text(&debug_interpreter) }).to_string()),
+            elevated: false,
         };
         assert_eq!(debug_python(&launch), Some(text(&debug_interpreter)));
         assert_eq!(paths(debug_python(&launch).as_deref(), &bare), [for_own]);

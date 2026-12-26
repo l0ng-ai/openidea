@@ -1026,7 +1026,7 @@ function FindInFilesDialog() {
                         line: selected ? currentRange(selected.place).line : 0,
                         highlights: highlightsNow(),
                       })}
-                      findInFiles
+                      findInFiles="dialog"
                       version={previewVersion}
                       findScope={resultsRef}
                     />

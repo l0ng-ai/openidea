@@ -1,8 +1,10 @@
 /**
- * Django `templatetags` libraries of the project: `templatetags/<name>.py` modules and
- * `templatetags/<name>/` packages, and the tags and filters their Python source registers.
- * Reading is static (no Django import): `Library()` aliases, decorators and direct calls with
- * literal names are recognised; dynamic registrations are left out.
+ * Django template libraries: Django's bundled libraries (`cache`, `humanize`, `i18n`, `l10n`,
+ * `static`, `tz`), and the project's `templatetags` libraries (`templatetags/<name>.py` modules
+ * and `templatetags/<name>/` packages) with the tags and filters their Python source registers
+ * and the modules the settings list as `builtins`. Reading is static (no Django import):
+ * `Library()` aliases, decorators and direct calls with literal names are recognised; dynamic
+ * registrations are left out.
  */
 import { editorsFor } from "@/editor/api";
 import { call, commands } from "@/platform/ipc";
@@ -35,6 +37,47 @@ export interface TemplateLibrary {
 export interface TemplateLibraryContents {
   tags: Set<string>;
   filters: Set<string>;
+}
+
+/** A library Django ships: loaded with `{% load <name> %}` or listed in the settings' `builtins`. */
+export interface BundledTemplateLibrary {
+  name: string;
+  tags: readonly string[];
+  filters: readonly string[];
+}
+
+/** Django's bundled template tag libraries (`django.templatetags` and `django.contrib.humanize`). */
+export const DJANGO_BUNDLED_LIBRARIES: readonly BundledTemplateLibrary[] = [
+  { name: "cache", tags: ["cache"], filters: [] },
+  {
+    name: "humanize",
+    tags: [],
+    filters: ["apnumber", "intcomma", "intword", "naturalday", "naturaltime", "ordinal"],
+  },
+  {
+    name: "i18n",
+    tags: [
+      "blocktrans",
+      "blocktranslate",
+      "get_available_languages",
+      "get_current_language",
+      "get_current_language_bidi",
+      "get_language_info",
+      "get_language_info_list",
+      "language",
+      "trans",
+      "translate",
+    ],
+    filters: ["language_bidi", "language_name", "language_name_local", "language_name_translated"],
+  },
+  { name: "l10n", tags: ["localize"], filters: ["localize", "unlocalize"] },
+  { name: "static", tags: ["get_media_prefix", "get_static_prefix", "static"], filters: [] },
+  { name: "tz", tags: ["get_current_timezone", "localtime", "timezone"], filters: ["localtime", "timezone", "utc"] },
+];
+
+/** Whether a `{% load %}` token or a settings `builtins` module names the library `name` (whole or dotted). */
+export function matchesLibrary(token: string, name: string): boolean {
+  return token === name || token.endsWith(`.${name}`);
 }
 
 /** The name and normalized path a `.py` file under a `templatetags` folder belongs to. */
@@ -80,6 +123,7 @@ async function readTexts(paths: readonly string[]): Promise<Map<string, string>>
 }
 
 let cache: Promise<TemplateLibrary[]> | null = null;
+let builtinsCache: Promise<string[]> | null = null;
 
 /**
  * Every project templatetags library that a template has to load, and what it registers; installed
@@ -94,9 +138,10 @@ export function templateLibraries(): Promise<TemplateLibrary[]> {
   return read;
 }
 
-/** Drops the cached libraries so the next read scans the project again. */
+/** Drops the cached libraries and settings builtins so the next read scans the project again. */
 export function forgetTemplateLibraries() {
   cache = null;
+  builtinsCache = null;
 }
 
 /** The modules a settings file lists as `"builtins"` in `TEMPLATES`, which every template has loaded. */
@@ -107,10 +152,20 @@ export function builtinLibraryModules(src: string): string[] {
   );
 }
 
-async function projectBuiltinModules(): Promise<string[]> {
+async function readProjectBuiltinModules(): Promise<string[]> {
   const files = await settingsFiles().catch(() => []);
   if (!files.length) return [];
   return [...(await readTexts(files)).values()].flatMap(builtinLibraryModules);
+}
+
+/** The modules the project's settings files list as `"builtins"` in `TEMPLATES`, which every template has loaded. */
+export function projectBuiltinModules(): Promise<string[]> {
+  const read = (builtinsCache ??= readProjectBuiltinModules().catch(() => []));
+  // Nothing found (the index may still be building): ask again next time.
+  void read.then((modules) => {
+    if (!modules.length && builtinsCache === read) builtinsCache = null;
+  });
+  return read;
 }
 
 async function loadTemplateLibraries(): Promise<TemplateLibrary[]> {
@@ -139,7 +194,7 @@ async function loadTemplateLibraries(): Promise<TemplateLibrary[]> {
     for (const tag of found.tags) library.tags.add(tag);
     for (const filter of found.filters) library.filters.add(filter);
   }
-  return [...byName.values()].filter(({ name }) => !builtins.some((module) => module.endsWith(`.${name}`)));
+  return [...byName.values()].filter(({ name }) => !builtins.some((module) => matchesLibrary(module, name)));
 }
 
 // --- static registration scan ------------------------------------------------

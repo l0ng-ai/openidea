@@ -85,6 +85,31 @@ async fn a_pane_groups_native_children_under_a_virtual_folder() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pane_inlines_a_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, plugins, root) = setup(tmp.path()).await;
+    let src = node(&root.join("src"), ProjectViewNodeKind::Directory);
+    let modify = |settings: &str| {
+        plugin_project_view_modify(
+            &host,
+            &plugins,
+            "main",
+            "test.project-view".into(),
+            "grouped".into(),
+            node(&root, ProjectViewNodeKind::Directory),
+            vec![src.clone()],
+            settings.into(),
+            None,
+        )
+    };
+    let inlined = Some(vec![ProjectViewProjectionNode::InlineFolder { path: src.path.clone() }]);
+    assert_eq!(modify("{}").await.unwrap(), inlined);
+    // The budget of `modify-children` covers this call too; without an answer the pane keeps the folder's row.
+    let slow = tokio::time::timeout(std::time::Duration::from_secs(10), modify(r#"{"slow":true}"#)).await;
+    assert!(slow.expect("the call is stopped").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_git_branch_menu_command_receives_the_repository_and_full_ref() {
     let tmp = tempfile::tempdir().unwrap();
     let (host, plugins, _root) = setup(tmp.path()).await;

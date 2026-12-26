@@ -8,11 +8,11 @@
 use crate::{EntryKind, FileEntry, mtime_ms, natural_cmp};
 use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek};
+use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::SystemTime;
 
 /// File extensions browsed as zip archives: IDEA's, and the zip-based packages of
@@ -115,7 +115,7 @@ struct Node {
 }
 
 struct Archive {
-    stamp: (Option<SystemTime>, u64),
+    stamp: Stamp,
     mtime_ms: f64,
     /// Entry path (`""` = root) → node.
     nodes: HashMap<String, Node>,
@@ -125,14 +125,29 @@ struct Archive {
 /// Where entry contents come from: a random-access zip, or a tar that is
 /// re-scanned per read (package tarballs are small).
 enum Contents {
-    Zip(Mutex<zip::ZipArchive<File>>),
+    Zip(Mutex<Zip>),
     Tar(TarKind, Mutex<File>),
+}
+
+pub(crate) type Zip = zip::ZipArchive<BufReader<File>>;
+
+/// Buffered, as a zip's directory is read field by field, and no more than an entry's header
+/// takes: listing the entries seeks to each one's, which drops the rest of the buffer.
+pub(crate) fn open_zip(file: File) -> zip::result::ZipResult<Zip> {
+    Zip::new(BufReader::with_capacity(512, file))
 }
 
 /// Most recently used first.
 type Cache = Vec<(PathBuf, Arc<Archive>)>;
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
+
+type Stamp = (Option<SystemTime>, u64);
+type Opened = Arc<OnceLock<IdeResult<Arc<Archive>>>>;
+
+/// Archives being parsed: restoring several expanded folders of one asks for it from as many
+/// threads, which share the result.
+static OPENING: Mutex<Vec<(PathBuf, Stamp, Opened)>> = Mutex::new(Vec::new());
 
 fn zip_error(archive: &Path, e: zip::result::ZipError) -> IdeError {
     match e {
@@ -144,8 +159,17 @@ fn zip_error(archive: &Path, e: zip::result::ZipError) -> IdeError {
 
 /// Normalises a zip entry name: `/`-separated, no leading `/` or `./`, no trailing `/`.
 fn clean_name(name: &str) -> Option<String> {
-    let parts: Vec<&str> = name.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect();
-    (!parts.is_empty() && !parts.contains(&"..")).then(|| parts.join("/"))
+    let mut clean = String::with_capacity(name.len());
+    for part in name.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".") {
+        if part == ".." {
+            return None;
+        }
+        if !clean.is_empty() {
+            clean.push('/');
+        }
+        clean.push_str(part);
+    }
+    (!clean.is_empty()).then_some(clean)
 }
 
 fn parent_of(name: &str) -> (&str, &str) {
@@ -156,12 +180,12 @@ fn parent_of(name: &str) -> (&str, &str) {
 }
 
 impl Archive {
-    fn open(path: &Path, stamp: (Option<SystemTime>, u64), mtime_ms: f64) -> IdeResult<Self> {
+    fn open(path: &Path, stamp: Stamp, mtime_ms: f64) -> IdeResult<Self> {
         let file = File::open(path)?;
         let (nodes, contents) = if let Some(kind) = tar_kind(path) {
             (tar_nodes(kind, &file)?, Contents::Tar(kind, Mutex::new(file)))
         } else {
-            let mut zip = zip::ZipArchive::new(file).map_err(|e| zip_error(path, e))?;
+            let mut zip = open_zip(file).map_err(|e| zip_error(path, e))?;
             let nodes = zip_nodes(&mut zip, None)?;
             (nodes, Contents::Zip(Mutex::new(zip)))
         };
@@ -170,11 +194,9 @@ impl Archive {
 }
 
 /// The directory tree of a zip, with each entry's central-directory index.
-fn zip_nodes(
-    zip: &mut zip::ZipArchive<File>,
-    cancel: Option<&ide_core::CancellationToken>,
-) -> IdeResult<HashMap<String, Node>> {
-    let mut nodes: HashMap<String, Node> = HashMap::new();
+fn zip_nodes(zip: &mut Zip, cancel: Option<&ide_core::CancellationToken>) -> IdeResult<HashMap<String, Node>> {
+    let mut nodes: HashMap<String, Node> =
+        if cancel.is_some() { HashMap::new() } else { HashMap::with_capacity(zip.len()) };
     nodes.insert(String::new(), Node { dir: true, size: 0, modified: None, index: None, children: Vec::new() });
     let mut name_bytes = 0usize;
     for i in 0..zip.len() {
@@ -203,7 +225,28 @@ fn zip_nodes(
         drop(file);
         add_entry(&mut nodes, name, i, dir, size, modified);
     }
-    Ok(link_children(nodes))
+    Ok(nodes)
+}
+
+/// The folders of the tree `zip_nodes` builds. An entry's own header is read, to leave out the
+/// damaged ones as it does, only when the entry would add a folder.
+pub(crate) fn zip_folders(zip: &mut Zip) -> HashSet<String> {
+    let mut folders = HashSet::new();
+    for i in 0..zip.len() {
+        let Ok(file) = zip.by_index_data(i) else { continue };
+        let Ok(name) = file.name() else { continue };
+        let Some(name) = clean_name(&name) else { continue };
+        let is_dir = file.is_dir();
+        let mut dir = if is_dir { name.as_str() } else { parent_of(&name).0 };
+        // A known folder's parents are known too.
+        if dir.is_empty() || folders.contains(dir) || zip.by_index_raw(i).is_err() {
+            continue;
+        }
+        while !dir.is_empty() && folders.insert(dir.to_owned()) {
+            dir = parent_of(dir).0;
+        }
+    }
+    folders
 }
 
 /// The directory tree of a tar, with each entry's ordinal position.
@@ -223,7 +266,7 @@ fn tar_nodes(kind: TarKind, file: &File) -> IdeResult<HashMap<String, Node>> {
         let modified = entry.header().mtime().ok().map(|s| s as f64 * 1000.0);
         add_entry(&mut nodes, name, i, dir, size, modified);
     }
-    Ok(link_children(nodes))
+    Ok(nodes)
 }
 
 /// A zip's MS-DOS timestamp (no time zone) as milliseconds since the epoch, read as UTC:
@@ -249,35 +292,28 @@ fn add_entry(
     size: u64,
     modified: Option<f64>,
 ) {
-    let mut parent = parent_of(&name).0;
-    while !nodes.contains_key(parent) {
-        nodes.insert(parent.to_owned(), Node { dir: true, size: 0, modified: None, index: None, children: Vec::new() });
-        parent = parent_of(parent).0;
+    if let Some(node) = nodes.get_mut(&name) {
+        // Named twice, or first implied by a file below it.
+        node.dir |= dir;
+        node.index = Some(index);
+        node.size = if node.dir { 0 } else { size };
+        node.modified = modified;
+        return;
     }
-    let node = nodes.entry(name).or_insert(Node { dir, size: 0, modified: None, index: None, children: Vec::new() });
-    node.dir |= dir;
-    node.index = Some(index);
-    node.size = if node.dir { 0 } else { size };
-    node.modified = modified;
-}
-
-/// Makes every named entry a child of its parent folder node.
-fn link_children(mut nodes: HashMap<String, Node>) -> HashMap<String, Node> {
-    let links: Vec<(String, String)> = nodes
-        .keys()
-        .filter(|k| !k.is_empty())
-        .map(|k| {
-            let (parent, base) = parent_of(k);
-            (parent.to_owned(), base.to_owned())
-        })
-        .collect();
-    for (parent, base) in links {
-        if let Some(p) = nodes.get_mut(&parent) {
-            p.dir = true;
-            p.children.push(base);
+    let mut child = name.as_str();
+    loop {
+        let (parent, base) = parent_of(child);
+        if let Some(folder) = nodes.get_mut(parent) {
+            folder.dir = true;
+            folder.children.push(base.to_owned());
+            break;
         }
+        let children = vec![base.to_owned()];
+        nodes.insert(parent.to_owned(), Node { dir: true, size: 0, modified: None, index: None, children });
+        child = parent;
     }
-    nodes
+    let size = if dir { 0 } else { size };
+    nodes.insert(name, Node { dir, size, modified, index: Some(index), children: Vec::new() });
 }
 
 /// The parsed archive at `path`, from the cache unless it changed on disk.
@@ -287,21 +323,43 @@ fn archive(path: &Path) -> IdeResult<Arc<Archive>> {
         return Err(IdeError::invalid(format!("{} is not an archive", path.display())));
     }
     let stamp = (meta.modified().ok(), meta.len());
-    {
-        let mut cache = CACHE.lock();
-        if let Some(i) = cache.iter().position(|(p, a)| p == path && a.stamp == stamp) {
-            let hit = cache.remove(i);
-            let a = hit.1.clone();
-            cache.insert(0, hit);
-            return Ok(a);
-        }
+    if let Some(hit) = cached(path, stamp) {
+        return Ok(hit);
     }
-    let parsed = Arc::new(Archive::open(path, stamp, mtime_ms(&meta))?);
+    let opening = {
+        let mut opening = OPENING.lock();
+        match opening.iter().find(|(p, s, _)| p == path && *s == stamp) {
+            Some((_, _, running)) => running.clone(),
+            None => {
+                let new = Opened::default();
+                opening.push((path.to_path_buf(), stamp, new.clone()));
+                new
+            }
+        }
+    };
+    let result = opening.get_or_init(|| {
+        // Opened between the two looks.
+        if let Some(hit) = cached(path, stamp) {
+            return Ok(hit);
+        }
+        let parsed = Arc::new(Archive::open(path, stamp, mtime_ms(&meta))?);
+        let mut cache = CACHE.lock();
+        cache.retain(|(p, _)| p != path);
+        cache.insert(0, (path.to_path_buf(), parsed.clone()));
+        cache.truncate(CACHE_SIZE);
+        Ok(parsed)
+    });
+    OPENING.lock().retain(|(_, _, running)| !Arc::ptr_eq(running, &opening));
+    result.clone()
+}
+
+fn cached(path: &Path, stamp: Stamp) -> Option<Arc<Archive>> {
     let mut cache = CACHE.lock();
-    cache.retain(|(p, _)| p != path);
-    cache.insert(0, (path.to_path_buf(), parsed.clone()));
-    cache.truncate(CACHE_SIZE);
-    Ok(parsed)
+    let i = cache.iter().position(|(p, a)| p == path && a.stamp == stamp)?;
+    let hit = cache.remove(i);
+    let a = hit.1.clone();
+    cache.insert(0, hit);
+    Some(a)
 }
 
 /// The file entries of an archive (`/`-separated), read from its central directory (a tar's
@@ -311,7 +369,7 @@ pub fn archive_file_names(path: &Path) -> IdeResult<Vec<String>> {
     let file = File::open(path)?;
     let nodes = match tar_kind(path) {
         Some(kind) => tar_nodes(kind, &file)?,
-        None => zip_nodes(&mut zip::ZipArchive::new(file).map_err(|e| zip_error(path, e))?, None)?,
+        None => zip_nodes(&mut open_zip(file).map_err(|e| zip_error(path, e))?, None)?,
     };
     Ok(nodes.into_iter().filter(|(_, n)| !n.dir).map(|(name, _)| name).collect())
 }
@@ -328,7 +386,7 @@ pub fn visit_zip_entries(
     accepts: impl Fn(&str) -> bool,
     mut visit: impl FnMut(&str, u64, &mut dyn Read) -> bool,
 ) -> IdeResult<Option<usize>> {
-    let mut zip = zip::ZipArchive::new(File::open(path)?).map_err(|e| zip_error(path, e))?;
+    let mut zip = open_zip(File::open(path)?).map_err(|e| zip_error(path, e))?;
     let count = zip.len();
     if count > max_entries {
         return Ok(None);
@@ -568,6 +626,110 @@ pub(crate) mod tests {
         let f = File::options().write(true).open(&zip).unwrap();
         f.set_modified(SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
         assert_eq!(names(""), vec![("only.txt".into(), EntryKind::File)]);
+    }
+
+    #[test]
+    fn an_entry_with_a_damaged_header_is_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("damaged.jar");
+        write_zip(&jar, &[("A.txt", "first"), ("a.txt", "second"), ("dir/b.txt", "third")]);
+        let mut bytes = std::fs::read(&jar).unwrap();
+        // The first entry's own header; the central directory still names it.
+        bytes[0] = b'X';
+        std::fs::write(&jar, bytes).unwrap();
+        let names: Vec<_> = read_archive_dir(&jar, "").unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["dir", "a.txt"]);
+        assert_eq!(read_archive_entry(&jar, "a.txt").unwrap().0, b"second");
+        let mut files = archive_file_names(&jar).unwrap();
+        files.sort();
+        assert_eq!(files, ["a.txt", "dir/b.txt"]);
+    }
+
+    #[test]
+    fn search_visitor_matches_buffered_archive_browsing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("search.jar");
+        write_zip(
+            &jar,
+            &[
+                ("damaged.txt", "bad"),
+                ("pkg/Same.txt", "first"),
+                ("pkg/./Same.txt", "last"),
+                ("pkg/Other.txt", "other"),
+            ],
+        );
+        let mut bytes = std::fs::read(&jar).unwrap();
+        bytes[0] = b'X';
+        std::fs::write(&jar, bytes).unwrap();
+        let opened = archive(&jar).unwrap();
+        let cancel = ide_core::CancellationToken::new();
+        let mut matches = Vec::new();
+        let count = visit_zip_entries(
+            &jar,
+            10,
+            &cancel,
+            |_| true,
+            |name, size, reader| {
+                let mut contents = Vec::new();
+                reader.read_to_end(&mut contents).unwrap();
+                assert_eq!(contents.len() as u64, size);
+                assert_eq!(contents, read_archive_entry(&jar, name).unwrap().0);
+                matches.push((name.to_owned(), contents));
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(count, Some(4));
+        assert_eq!(
+            matches,
+            [("pkg/Other.txt".to_owned(), b"other".to_vec()), ("pkg/Same.txt".to_owned(), b"last".to_vec())]
+        );
+        assert!(Arc::ptr_eq(&opened, &archive(&jar).unwrap()));
+        assert_eq!(visit_zip_entries(&jar, 1, &cancel, |_| true, |_, _, _| panic!("over budget")).unwrap(), None);
+        cancel.cancel();
+        assert_eq!(
+            visit_zip_entries(&jar, 10, &cancel, |_| true, |_, _, _| panic!("cancelled")).unwrap_err().kind,
+            ide_core::error::ErrorKind::Cancelled
+        );
+    }
+
+    #[test]
+    fn threads_asking_for_a_closed_archive_open_it_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = tmp.path().join("src.zip");
+        let names: Vec<String> = (0..5000).map(|i| format!("java.base/p{}/C{i}.java", i % 50)).collect();
+        write_zip(&zip, &names.iter().map(|n| (n.as_str(), "")).collect::<Vec<_>>());
+        let start = std::sync::Barrier::new(8);
+        let opened: Vec<Arc<Archive>> = std::thread::scope(|s| {
+            let open = || {
+                start.wait();
+                archive(&zip).unwrap()
+            };
+            let threads: Vec<_> = (0..8).map(|_| s.spawn(open)).collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert!(opened.iter().all(|a| Arc::ptr_eq(a, &opened[0])));
+        let opening = || OPENING.lock().iter().filter(|(p, _, _)| *p == zip).count();
+        assert_eq!(opening(), 0);
+
+        // A failure is shared too, and the next one to ask tries again.
+        std::fs::write(&zip, "not a zip").unwrap();
+        let meta = std::fs::metadata(&zip).unwrap();
+        let stamp = (meta.modified().ok(), meta.len());
+        let running = |stamp: Stamp, message: &str| {
+            let failed = Opened::default();
+            assert!(failed.set(Err(IdeError::invalid(message))).is_ok());
+            OPENING.lock().push((zip.clone(), stamp, failed));
+        };
+        running((stamp.0, stamp.1 + 1), "of the file before it was replaced");
+        running(stamp, "shared");
+        let error = || archive(&zip).err().unwrap().message;
+        assert_eq!(error(), "shared");
+        assert!(error().contains("src.zip"), "read again");
+        assert_eq!(opening(), 1, "another version's is left to those waiting for it");
+        OPENING.lock().retain(|(p, _, _)| *p != zip);
+        write_zip(&zip, &[("only.txt", "1")]);
+        assert_eq!(read_archive_dir(&zip, "").unwrap().len(), 1);
     }
 
     #[test]

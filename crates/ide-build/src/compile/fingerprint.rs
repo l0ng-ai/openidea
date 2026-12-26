@@ -120,6 +120,9 @@ fn collect(
     local_repo: Option<PathBuf>,
 ) -> IdeResult<Option<Collected>> {
     let local_repo = plan.steps.first().and_then(named_repository).or(local_repo);
+    if plan.steps.iter().any(super::used_open_parent) {
+        return Ok(None);
+    }
     let Some(mut inputs) = maven::launch_inputs(root, projects, local_repo) else { return Ok(None) };
     let mut environment: BTreeMap<String, String> = std::env::vars()
         .map(|(key, value)| (key.to_ascii_uppercase(), value))
@@ -220,29 +223,21 @@ pub(crate) fn scan_all(
 
 /// The repository Maven takes from `.mvn` or `MAVEN_OPTS`, unless the step or `MAVEN_ARGS` names one.
 pub(crate) fn named_repository(step: &BuildStep) -> Option<PathBuf> {
-    const OPTION: &str = "-Dmaven.repo.local=";
-    let [opts, args] = option_vars(step).map(|value| value.unwrap_or_default().to_string_lossy().into_owned());
-    if step.args.iter().chain([&args]).any(|arg| arg.contains("maven.repo.local")) {
+    if step.args.iter().any(|arg| arg.contains("maven.repo.local")) {
         return None;
     }
-    let named = |text: &str| text.split_whitespace().rev().find_map(|w| w.strip_prefix(OPTION)).map(str::to_owned);
-    let config = MavenConfig::file(&step.cwd);
-    let repo = MavenConfig::read(&config).properties.remove("maven.repo.local").or_else(|| {
-        let env = named(&opts);
-        let jvm = fs::read_to_string(config.with_file_name("jvm.config")).unwrap_or_default();
-        // Maven 4 allows comments there.
-        let jvm = jvm.lines().rev().find_map(|line| named(line.split('#').next()?));
-        // Which of the two wins depends on the Maven version.
-        if env.is_some() && jvm.is_some() && env != jvm { None } else { env.or(jvm) }
-    })?;
     // A variable only Maven knows or a second option on the line leaves no such folder.
-    Some(step.cwd.join(repo)).filter(|repo| repo.is_dir())
+    let home = dirs::home_dir()?;
+    MavenConfig::local_repository_in(&step.cwd, &home, |name| option_var(step, name)).filter(|repo| repo.is_dir())
 }
 
 /// `MAVEN_OPTS` and `MAVEN_ARGS` as the step gets them.
 pub(crate) fn option_vars(step: &BuildStep) -> [Option<OsString>; 2] {
-    ["MAVEN_OPTS", "MAVEN_ARGS"]
-        .map(|name| step.env.get(name).map(Into::into).or_else(|| ide_core::process::host_var_os_in(&step.cwd, name)))
+    ["MAVEN_OPTS", "MAVEN_ARGS"].map(|name| option_var(step, name))
+}
+
+fn option_var(step: &BuildStep, name: &str) -> Option<OsString> {
+    step.env.get(name).map(Into::into).or_else(|| ide_core::process::host_var_os_in(&step.cwd, name))
 }
 
 /// The option files a Maven step reads, also above the project, and the settings and toolchains
@@ -362,6 +357,11 @@ impl LaunchFingerprint {
     /// Whether an input path present in the previous fingerprint disappeared from the current one.
     pub fn has_removed_input(&self, current: &Self) -> bool {
         self.files.keys().any(|path| !current.files.contains_key(path))
+    }
+
+    /// The input files that exist; those inside the project are relative to it.
+    pub(super) fn input_files(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().filter(|(_, stamp)| stamp.is_some()).map(|(path, _)| path.as_path())
     }
 
     /// Folders (relative to the project) of the Maven projects whose POM is an input.

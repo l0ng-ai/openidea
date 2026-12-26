@@ -14,14 +14,18 @@ const PREFIX: &str = "jdtls-maven-settings-";
 /// Points jdtls at a user `settings.xml` activating `profiles` (`-P` entries of the
 /// last Maven sync), combined with Settings profiles and written to `dir`. Through `settings`, so a running server
 /// re-imports its Maven projects instead of restarting. `!id` entries can't be
-/// expressed in `settings.xml` and are left to the POMs' own activation.
+/// expressed in `settings.xml` and are left to the POMs' own activation. A local repository that
+/// only the project's Maven options name reaches m2e the same way.
 pub fn configure_jdtls(cfg: &mut LanguageServerConfig, root: &Path, s: &Settings, profiles: &[String], dir: &Path) {
     if cfg.name != "jdtls" {
         return;
     }
     let profiles = s.languages.java.maven.profiles(profiles);
     let active: Vec<&str> = profiles.iter().map(String::as_str).filter(|p| !p.starts_with(['!', '-'])).collect();
-    let Some(file) = (!active.is_empty()).then(|| write_settings(root, s, &active, dir)).flatten() else {
+    let own_repository = s.languages.java.maven.local_repository.trim().is_empty()
+        && crate::apply::project_maven_repository(root).is_some();
+    let needed = !active.is_empty() || own_repository;
+    let Some(file) = needed.then(|| write_settings(root, s, &active, dir)).flatten() else {
         remove_generated(dir, None);
         return;
     };
@@ -76,7 +80,8 @@ pub fn configure_offline(cfg: &mut LanguageServerConfig, offline: bool) {
 /// configured path changes.
 fn write_settings(root: &Path, s: &Settings, active: &[&str], dir: &Path) -> Option<PathBuf> {
     let (_, base) = crate::apply::m2e_user_settings(root, s, &crate::home_dir().unwrap_or_default());
-    let Some(text) = with_active_profiles(&base, active) else {
+    let text = if active.is_empty() { Some(base) } else { with_active_profiles(&base, active) };
+    let Some(text) = text else {
         tracing::warn!("Maven profiles not passed to jdtls: the user settings.xml has no <settings> element");
         return None;
     };
@@ -321,7 +326,7 @@ mod tests {
 
     #[test]
     fn jdtls_imports_with_the_synced_profiles() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::tests::folder_without_maven_options();
         let user = tmp.path().join("user-settings.xml");
         std::fs::write(&user, "<settings><localRepository>/repo</localRepository></settings>").unwrap();
         let mut s = Settings::default();

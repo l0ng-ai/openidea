@@ -136,14 +136,14 @@ fn a_model_is_reused_with_the_repository_maven_is_told_to_use() {
 
     // What Maven reads still makes both stale.
     config("maven.config", "-Dmaven.repo.local=../../repo\n-s\n../settings.xml\n");
-    write(tmp.path(), "settings.xml", "<settings/>");
+    write(&build, "settings.xml", "<settings/>");
     let mut before = (fingerprint(&[]).unwrap(), launch().unwrap());
     assert!(before == (fingerprint(&[]).unwrap(), launch().unwrap()));
     let changes: [(&str, &dyn Fn()); 4] = [
         ("parent", &|| {
             write(&repo, "corp/parent/1/parent-1.pom", &format!("<project>{parent}<name>n</name></project>"))
         }),
-        ("settings", &|| write(tmp.path(), "settings.xml", "<settings><offline/></settings>")),
+        ("settings", &|| write(&build, "settings.xml", "<settings><offline/></settings>")),
         ("options", &|| config("maven.config", "-Dmaven.repo.local=../../repo\n-s\n../settings.xml\n-Pdev\n")),
         ("environment", &|| env([None, Some("-Pdev".into())])),
     ];
@@ -505,6 +505,87 @@ impl Fixture {
         assert_eq!(built.failure, None, "{:?}", built.messages);
         self.steps()
     }
+}
+
+/// Maven 3 looks for the parent in the repositories only, even from the project that lists the module.
+#[test]
+fn modules_find_their_parent_without_a_relative_path_or_an_installed_copy() {
+    // A group of its own, so that no `root` a test or a person installed is found.
+    let detached =
+        |pom: &str| pom.replace("<groupId>t<", "<groupId>t.detached<").replace("</parent>", "<relativePath/></parent>");
+    let root = |from: &str| detached(ROOT_POM).replace("<properties>", &format!("<properties><from>{from}</from>"));
+    let Some(mut f) = Fixture::new(&[
+        ("pom.xml", &root("project")),
+        ("lib/pom.xml", &detached(LIB_POM)),
+        ("app/pom.xml", &detached(APP_POM)),
+        ("lib/src/main/java/l/L.java", "package l;\npublic class L { public static int one() { return 1; } }\n"),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A { int one = l.L.one(); }\n"),
+        ("app/src/main/resources/a.txt", "1 ${from}"),
+    ]) else {
+        return;
+    };
+    let resource = |f: &Fixture| fs::read_to_string(f.out("t.detached.app/classes/a.txt")).unwrap();
+    let steps = f.steps_of_launch();
+    assert!(steps.iter().any(|s| s.starts_with("javac app")), "{steps:?}");
+    assert_eq!(resource(&f), "1 project");
+    // Maven would take an installed one: only Maven knows when there is one.
+    assert_eq!(f.steps_of_launch().len(), 1);
+    f.write("app/src/main/resources/a.txt", "2 ${from}");
+    assert_eq!(f.steps_of_launch().len(), 1);
+    assert_eq!(resource(&f), "2 project");
+    // Left to Maven.
+    let app = f.root.join("app");
+    let built =
+        crate::compile::build_for_launch(&f.root, &f.model, &app, true, BuildKind::Build, &Default::default(), &|_| {});
+    assert_eq!(built.unwrap().failure, None);
+
+    // An installed one wins, in whichever repository Maven has it.
+    let user_repo = dirs::home_dir().unwrap().join(".m2/repository");
+    let tail = f.root.join(".tail");
+    for p in &mut f.model.maven.as_mut().unwrap().projects {
+        p.options.push(format!("-Dmaven.repo.local={}", f.root.join(".repo").display()));
+        p.options.push(format!("-Dmaven.repo.local.tail={},{}", tail.display(), user_repo.display()));
+    }
+    f.write("app/src/main/resources/a.txt", "3 ${from}");
+    f.steps_of_launch();
+    assert_eq!(resource(&f), "3 project");
+    f.write(".tail/t/detached/root/1/root-1.pom", &root("installed"));
+    f.steps_of_launch();
+    assert_eq!(resource(&f), "3 installed");
+}
+
+/// The IDE reads the POM that `relativePath` leads to, which has another version, so it doesn't tell
+/// that the open parent is used, nor that Maven has an installed one in a repository the IDE doesn't know.
+#[test]
+fn a_build_with_an_open_parent_is_not_reused_once_the_parent_is_installed() {
+    let parent = |version: &str, from: &str, modules: &str| {
+        ROOT_POM
+            .replace("<groupId>t<", "<groupId>t.open<")
+            .replace("<version>1<", &format!("<version>{version}<"))
+            .replace("<module>lib</module>", "")
+            .replace("<module>app</module>", modules)
+            .replace("<properties>", &format!("<properties><from>{from}</from>"))
+    };
+    let app = LIB_POM.replace("<groupId>t<", "<groupId>t.open<").replace("<artifactId>lib<", "<artifactId>app<");
+    let Some(mut f) = Fixture::new(&[
+        ("pom.xml", &parent("2", "other", "<module>app</module><module>parent</module>")),
+        ("parent/pom.xml", &parent("1", "open", "")),
+        ("app/pom.xml", &app),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+    ]) else {
+        return;
+    };
+    let user_repo = dirs::home_dir().unwrap().join(".m2/repository");
+    let tail = f.root.join(".tail");
+    for p in &mut f.model.maven.as_mut().unwrap().projects {
+        p.options.push(format!("-Dmaven.repo.local={}", f.root.join(".repo").display()));
+        p.options.push(format!("-Dmaven.repo.local.tail={},{}", tail.display(), user_repo.display()));
+    }
+    f.steps_of_launch();
+    assert_eq!(f.steps_of_launch().len(), 1, "the open parent is in use");
+    f.write(".tail/t/open/root/1/root-1.pom", &parent("1", "installed", ""));
+    f.steps_of_launch();
+    assert!(f.steps_of_launch().is_empty(), "with an installed one it is reused as before");
 }
 
 #[test]
@@ -2146,15 +2227,23 @@ fn follows_api_changes_through_the_log() {
         let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
         incremental::Changes { classes: set(classes), names: set(names) }
     };
+    // As the sets compiled against it read the recorded state.
+    let since = |state: &SetState, generation| {
+        // Not a `NamedTempFile`: Windows can refuse to replace a file that is open.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        model::write_json(&path, state).unwrap();
+        incremental::ApiLog::load(&path).unwrap().changes_since(generation)
+    };
     state.log(2, changes(&["a/A"], &["X"]), false);
     state.log(3, changes(&["a/B"], &[]), false);
-    assert_eq!(state.changes_since(3), Some(changes(&[], &[])));
-    assert_eq!(state.changes_since(2), Some(changes(&["a/B"], &[])));
-    assert_eq!(state.changes_since(1), Some(changes(&["a/A", "a/B"], &["X"])));
+    assert_eq!(since(&state, 3), Some(changes(&[], &[])));
+    assert_eq!(since(&state, 2), Some(changes(&["a/B"], &[])));
+    assert_eq!(since(&state, 1), Some(changes(&["a/A", "a/B"], &["X"])));
     // Unknown generations, and a log entry where everything changed, mean everything.
-    assert_eq!(state.changes_since(0), None);
+    assert_eq!(since(&state, 0), None);
     state.log(4, changes(&[], &[]), true);
-    assert_eq!(state.changes_since(3), None);
+    assert_eq!(since(&state, 3), None);
 }
 
 #[test]
@@ -2450,6 +2539,20 @@ fn builds_gradle_projects_that_enable_isolated_projects() {
             "gradle.properties",
             "org.gradle.daemon=false\norg.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n",
         ),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+    ]) else {
+        return;
+    };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}\n{}", built.messages, build_output_tail(&f.events.lock().unwrap()));
+    assert!(f.out("t.app/classes/a/A.class").is_file());
+}
+
+/// The prepare script uses nothing deprecated: Gradle would fail these builds for it.
+#[test]
+fn builds_gradle_projects_that_fail_on_deprecated_features() {
+    let Some(f) = Fixture::gradle(&[
+        ("gradle.properties", "org.gradle.daemon=false\norg.gradle.warning.mode=fail\n"),
         ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
     ]) else {
         return;
@@ -3022,6 +3125,38 @@ fn a_generated_source_follows_the_source_it_was_generated_from() {
 #[test]
 fn a_generated_source_follows_its_origin_through_the_servers_processor_wrapper() {
     generated_source_follows_its_origin(&[(".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n")]);
+}
+
+/// The server's own listing of the class path (javac 8 on Windows) finds what javac's does, in the
+/// same order: folders, archives, and a class that two folders have.
+#[test]
+fn the_servers_class_path_listing_keeps_the_order_of_the_entries() {
+    let Some(f) = Fixture::new(&[
+        (".mvn/jvm.config", "-Dopenidea.javac.packageFolders=true\n"),
+        (
+            "lib/src/main/java/p/Same.java",
+            "package p;\npublic class Same { public static int value() { return 1; } }\n",
+        ),
+        ("lib/src/main/java/p/q/OnlyLib.java", "package p.q;\npublic class OnlyLib {}\n"),
+        (
+            "app/src/main/java/p/Same.java",
+            "package p;\npublic class Same { public static String value() { return \"\"; } }\n",
+        ),
+        (
+            "app/src/test/java/r/UseTest.java",
+            "package r;\nimport p.*;\nclass UseTest { String s = Same.value(); p.q.OnlyLib lib; }\n",
+        ),
+    ]) else {
+        return;
+    };
+    f.launch(true);
+    assert!(f.out("t.app/test-classes/r/UseTest.class").is_file(), "{}", f.build_states());
+
+    // A package that a folder gets later is found, too.
+    f.write("lib/src/main/java/later/New.java", "package later;\npublic class New {}\n");
+    f.write("app/src/test/java/r/LaterTest.java", "package r;\nclass LaterTest { later.New n; }\n");
+    f.launch(true);
+    assert!(f.out("t.app/test-classes/r/LaterTest.class").is_file(), "{}", f.build_states());
 }
 
 /// Lombok before 1.18.2 casts its environment to javac's own and otherwise generates nothing,

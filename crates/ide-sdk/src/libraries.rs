@@ -63,7 +63,7 @@ const PYTHON_PATHS: &str = "import json,sys,sysconfig;p=sysconfig.get_paths();\
 print(json.dumps([p.get(k) for k in ('stdlib','platstdlib','purelib','platlib')]));\
 print(json.dumps([x for x in sys.path if isinstance(x,str) and x]))";
 
-const JAVA_MANIFESTS: &[&str] =
+pub(crate) const JAVA_MANIFESTS: &[&str] =
     &["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"];
 const PYTHON_MANIFESTS: &[&str] =
     &["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile", "environment.yml", ".python-version"];
@@ -1086,13 +1086,10 @@ pub(crate) fn jdk_library(jdk: &crate::java::Jdk) -> Option<LibraryGroup> {
     let src = ["lib/src.zip", "src.zip"].iter().map(|r| jdk.home.join(r)).find(|p| p.is_file());
     let roots = match src {
         Some(src) => {
-            let mut modules: Vec<LibraryRoot> = ide_vfs::read_dir(&ide_vfs::archive_root(&src), &[])
-                .unwrap_or_default()
+            let modules: Vec<LibraryRoot> = ide_vfs::archive_top_folders(&src)
                 .into_iter()
-                .filter(|e| e.kind == ide_vfs::EntryKind::Dir)
-                .map(|e| LibraryRoot { name: e.name.clone(), path: ide_vfs::archive_entry_path(&src, &e.name).into() })
+                .map(|name| LibraryRoot { path: ide_vfs::archive_entry_path(&src, &name).into(), name })
                 .collect();
-            modules.sort_by(|a, b| a.name.cmp(&b.name));
             if modules.is_empty() {
                 // An unreadable/empty src.zip still leaves the JDK home browsable.
                 named_roots(vec![(name.clone(), jdk.home.clone())])

@@ -7,7 +7,7 @@ use crate::ops::blocking;
 use ide_command::command;
 use ide_core::error::PushDivergence;
 use ide_core::ipc_path::IpcPath;
-use ide_core::workflow_settings::EmptyCherryPickAction;
+use ide_core::workflow_settings::{EmptyCherryPickAction, VcsMappings};
 use ide_core::{IdeResult, RequestId};
 use ide_vcs::*;
 use serde::{Deserialize, Serialize};
@@ -249,6 +249,10 @@ pub struct VcsRoot {
     #[serde(default)]
     #[specta(optional)]
     pub unavailable: bool,
+    /// With `unavailable`: a linked worktree that was deleted, which is nothing to warn about.
+    #[serde(default)]
+    #[specta(optional)]
+    pub deleted: bool,
     /// Monotonic token advancing when this repository's refs, HEAD, or branch config change.
     #[serde(default)]
     #[specta(optional)]
@@ -691,6 +695,7 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
         has_remotes: None,
         resolved_conflicts: Vec::new(),
         unavailable: true,
+        deleted: false,
         refs_version: None,
         has_tags: None,
         searching: false,
@@ -787,12 +792,29 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     has_remotes,
                     resolved_conflicts,
                     unavailable: false,
+                    deleted: false,
                     refs_version,
                     has_tags,
                     searching,
                 }
             })
             .collect();
+        // Deleted worktrees need no warning, unless the open project went with them or nothing else is
+        // left. They stay in the set, like any unavailable one, and can come back.
+        if roots.iter().any(|r| r.unavailable)
+            && project.root.is_dir()
+            && (!backends.is_empty() || roots.iter().any(|r| !r.unavailable))
+        {
+            let settings = project.settings.effective();
+            let added = settings.vcs.mappings.added.iter();
+            let added: Vec<_> =
+                added.filter_map(|p| canonical_path(&VcsMappings::resolve(&project.root, p)).ok()).collect();
+            for root in roots.iter_mut().filter(|r| r.unavailable) {
+                // A mapping whose folder was moved without Git needs a look.
+                let mapped = canonical_path(&root.root.0).is_ok_and(|path| added.contains(&path));
+                root.deleted = repos.at_root(&root.root.0).is_some_and(|repo| repo.is_deleted_worktree(!mapped));
+            }
+        }
         // A non-Git working copy shows its own head (a stream, `trunk`) where Git shows the branch.
         roots.extend(backends.iter().map(|b| VcsRoot {
             root: b.root().into(),
@@ -2425,15 +2447,24 @@ pub async fn vcs_stage_hunks(host: &Host, window: &str, path: PathBuf, hunks: Ve
 }
 
 /// Clones a repository (Get from VCS). Works without an open project.
+#[allow(clippy::too_many_arguments)]
 #[command(trust = always)]
 pub async fn vcs_clone(
     host: &Host,
+    window: &str,
     request: RequestId,
     url: String,
     dest: PathBuf,
     depth: Option<u32>,
+    github_login: Option<String>,
     on_output: Channel<String>,
 ) -> IdeResult<()> {
+    if let Some(login) = &github_login {
+        host.require_trust_if_project(window)?;
+        if !crate::github_auth::is_valid_github_login(login) {
+            return Err(ide_core::IdeError::invalid("Invalid GitHub login"));
+        }
+    }
     let settings = host.global_settings.effective();
     if !settings.vcs.git.enabled {
         return Err(ide_core::IdeError::unavailable("Git integration is disabled in Settings › Version Control › Git"));
@@ -2449,7 +2480,9 @@ pub async fn vcs_clone(
         "git",
         dest,
         on_output,
-        move |cancel, report| ide_vcs::clone(&url, &dest_for_work, depth, recurse_submodules, &cancel, report),
+        move |cancel, report| {
+            ide_vcs::clone(&url, &dest_for_work, depth, recurse_submodules, github_login.as_deref(), &cancel, report)
+        },
     )
     .await
 }

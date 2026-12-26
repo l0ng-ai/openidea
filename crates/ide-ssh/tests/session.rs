@@ -1,10 +1,12 @@
 //! Sessions against an in-process russh server that runs commands (a canned
 //! reply) and forwards `direct-tcpip` channels to a local echo server.
 
+use ide_core::IdeError;
 use ide_core::error::ErrorKind;
-use ide_core::remote_settings::{SshAuth, SshConfiguration};
+use ide_core::proxy_settings::ProxyKind;
+use ide_core::remote_settings::{SshAuth, SshConfiguration, SshProxy, SshProxyKind};
 use ide_ssh::session::{KeyPassphrases, PromptAnswer};
-use ide_ssh::{ConnectError, Output, Session, SshFiles, SshManager, SshTarget, Tunnel};
+use ide_ssh::{ConnectError, Output, Proxy, Session, SshFiles, SshManager, SshTarget, Tunnel};
 use parking_lot::Mutex;
 use russh::keys::{PrivateKey, PublicKey, decode_secret_key};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Server as _, Session as ServerSession};
@@ -1075,4 +1077,224 @@ async fn legacy_server_is_reached_through_the_algorithms_of_ssh_config() {
         .unwrap();
     env.files.config = Some(config);
     assert!(env.connect_trusted(&target, Some("secret")).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_forgotten_session_is_not_shared_again_but_stays_open_for_its_holder() {
+    let env = env().await;
+    let manager = SshManager::with_files(env._tmp.path().join("passwords.json"), env.files.clone());
+    let target = env.target(SshAuth::Password);
+    manager.set_configs(vec![SshConfiguration {
+        id: "box".into(),
+        host: target.host.clone(),
+        port: target.port,
+        user: target.user.clone(),
+        auth: SshAuth::Password,
+        ..Default::default()
+    }]);
+    manager.set_secret("box", Some("secret".into()), false).unwrap();
+    assert!(manager.session("box").await.is_err(), "unknown host key first");
+    manager.trust_host("box").await.unwrap();
+
+    let held = manager.session("box").await.unwrap();
+    assert!(Arc::ptr_eq(&held, &manager.session("box").await.unwrap()), "shared while the host answers");
+    manager.forget("box", &held);
+    let fresh = manager.session("box").await.unwrap();
+    assert!(!Arc::ptr_eq(&held, &fresh));
+    assert!(!held.is_closed());
+    manager.forget("box", &held);
+    assert!(Arc::ptr_eq(&fresh, &manager.session("box").await.unwrap()), "only the session it was called for");
+}
+
+/// Bytes up to and including `end`.
+async fn read_until(stream: &mut TcpStream, end: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while !out.ends_with(end) {
+        out.push(stream.read_u8().await.unwrap());
+    }
+    out
+}
+
+/// An HTTP proxy with the login `me` / `pw`, which knows `ssh.example.test` as this machine; returns its
+/// port and the `CONNECT` targets it was asked for.
+async fn http_proxy() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let head = String::from_utf8(read_until(&mut client, b"\r\n\r\n").await).unwrap();
+            // base64 of `me:pw`.
+            if !head.contains("Proxy-Authorization: Basic bWU6cHc=\r\n") {
+                client.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n").await.unwrap();
+                continue;
+            }
+            let target = head.split(' ').nth(1).unwrap().to_owned();
+            log.lock().push(target.clone());
+            let mut upstream =
+                TcpStream::connect(target.replace("ssh.example.test", "127.0.0.1")).await.expect("the SSH server");
+            client.write_all(b"HTTP/1.1 200 Connection established\r\nVia: test\r\n\r\n").await.unwrap();
+            tokio::spawn(async move { tokio::io::copy_bidirectional(&mut client, &mut upstream).await });
+        }
+    });
+    (port, asked)
+}
+
+/// [`http_proxy`], speaking SOCKS5.
+async fn socks_proxy() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let mut hello = [0u8; 2];
+            client.read_exact(&mut hello).await.unwrap();
+            let mut methods = vec![0u8; hello[1].into()];
+            client.read_exact(&mut methods).await.unwrap();
+            if !methods.contains(&2) {
+                client.write_all(&[5, 0xff]).await.unwrap();
+                continue;
+            }
+            client.write_all(&[5, 2]).await.unwrap();
+            let mut login = [0u8; 7];
+            client.read_exact(&mut login).await.unwrap();
+            let ok = login == *b"\x01\x02me\x02pw";
+            client.write_all(&[1, u8::from(!ok)]).await.unwrap();
+            if !ok {
+                continue;
+            }
+            let mut head = [0u8; 4];
+            client.read_exact(&mut head).await.unwrap();
+            let host = match head {
+                [5, 1, 0, 1] => {
+                    let mut ip = [0u8; 4];
+                    client.read_exact(&mut ip).await.unwrap();
+                    std::net::Ipv4Addr::from(ip).to_string()
+                }
+                [5, 1, 0, 3] => {
+                    let mut name = vec![0u8; client.read_u8().await.unwrap().into()];
+                    client.read_exact(&mut name).await.unwrap();
+                    String::from_utf8(name).unwrap()
+                }
+                other => panic!("unexpected request {other:?}"),
+            };
+            let target = format!("{host}:{}", client.read_u16().await.unwrap());
+            log.lock().push(target.clone());
+            match TcpStream::connect(target.replace("ssh.example.test", "127.0.0.1")).await {
+                Ok(mut upstream) => {
+                    // Bound to a host name, the address form a client is least likely to expect.
+                    client.write_all(b"\x05\x00\x00\x03\x04test\x00\x16").await.unwrap();
+                    tokio::spawn(async move { tokio::io::copy_bidirectional(&mut client, &mut upstream).await });
+                }
+                Err(_) => client.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap(),
+            }
+        }
+    });
+    (port, asked)
+}
+
+fn proxy(kind: ProxyKind, port: u16, login: &str, password: &str) -> Option<Proxy> {
+    let password = (!password.is_empty()).then(|| password.to_owned());
+    Some(Proxy { kind, host: "127.0.0.1".into(), port, login: login.into(), password })
+}
+
+#[tokio::test]
+async fn connects_through_http_and_socks_proxies_that_resolve_the_host() {
+    for kind in [ProxyKind::Http, ProxyKind::Socks] {
+        let env = env().await;
+        let (port, asked) = if kind == ProxyKind::Http { http_proxy().await } else { socks_proxy().await };
+        for host in ["ssh.example.test", "127.0.0.1"] {
+            let target =
+                SshTarget { host: host.into(), proxy: proxy(kind, port, "me", "pw"), ..env.target(SshAuth::Password) };
+            let session =
+                env.connect_trusted(&target, Some("secret")).await.unwrap_or_else(|e| panic!("{kind:?}: {e:?}"));
+            assert_eq!(session.exec("id", None).await.unwrap().stdout_str(), "ran: sh -c 'id'");
+            assert_eq!(asked.lock().last().unwrap(), &format!("{host}:{}", env.ssh_port));
+        }
+
+        let target =
+            |login, password| SshTarget { proxy: proxy(kind, port, login, password), ..env.target(SshAuth::Password) };
+        let error = denied(env.connect(&target("me", "no"), Some("secret")).await);
+        assert_eq!(error, format!("proxy 127.0.0.1:{port}: the login or password was rejected"));
+        let error = denied(env.connect(&target("", ""), Some("secret")).await);
+        assert_eq!(error, format!("proxy 127.0.0.1:{port}: a login is required"));
+    }
+}
+
+#[tokio::test]
+async fn a_proxy_that_cannot_reach_the_host_says_why() {
+    let env = env().await;
+    let (port, _) = socks_proxy().await;
+    let closed = free_port();
+    let target = SshTarget {
+        port: Some(closed),
+        proxy: proxy(ProxyKind::Socks, port, "me", "pw"),
+        ..env.target(SshAuth::Password)
+    };
+    let error = env.connect(&target, Some("secret")).await.err().map(IdeError::from).unwrap();
+    assert_eq!(error.message, format!("proxy 127.0.0.1:{port}: cannot reach 127.0.0.1:{closed}: connection refused"));
+}
+
+#[tokio::test]
+async fn the_proxy_of_a_configuration_replaces_the_proxy_command() {
+    let mut env = env().await;
+    let config = env._tmp.path().join("ssh_config");
+    std::fs::write(&config, "Host box\n\tHostName ssh.example.test\n\tProxyCommand false\n").unwrap();
+    env.files.config = Some(config);
+    let (port, asked) = http_proxy().await;
+    let target = SshTarget {
+        host: "box".into(),
+        user: "coder".into(),
+        proxy: proxy(ProxyKind::Http, port, "me", "pw"),
+        ..env.target(SshAuth::OpenSsh)
+    };
+    env.connect_trusted(&target, None).await.expect("through the proxy");
+    assert_eq!(asked.lock().last().unwrap(), &format!("ssh.example.test:{}", env.ssh_port));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_proxy_password_is_asked_for_once() {
+    let env = env().await;
+    let (port, _) = http_proxy().await;
+    let config = SshConfiguration {
+        id: "box".into(),
+        host: "127.0.0.1".into(),
+        port: Some(env.ssh_port),
+        user: "dev".into(),
+        auth: SshAuth::Password,
+        proxy: SshProxy { kind: SshProxyKind::Http, host: "127.0.0.1".into(), port: Some(port), login: "me".into() },
+        ..Default::default()
+    };
+    let manager = SshManager::with_files(env._tmp.path().join("secrets.json"), env.files.clone());
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let log = prompts.clone();
+    manager.set_auth_prompt(Arc::new(move |prompt, _| {
+        let mut log = log.lock();
+        log.push(prompt);
+        // A typing mistake first.
+        let answer = if log.len() == 1 { "no" } else { "pw" };
+        Box::pin(async move { Some((answer.to_owned(), false)) })
+    }));
+    manager.set_configs(vec![config.clone()]);
+    manager.set_secret("box", Some("secret".into()), false).unwrap();
+
+    let error = manager.session("box").await.err().unwrap();
+    assert!(error.message.ends_with("the login or password was rejected"), "{}", error.message);
+    // The right one gets as far as the host key, and is kept for the connection after it is trusted.
+    let error = manager.session("box").await.err().unwrap();
+    assert!(error.message.starts_with("Unknown SSH host key"), "{}", error.message);
+    manager.trust_host("box").await.unwrap();
+    let first = manager.session("box").await.unwrap();
+    assert_eq!(*prompts.lock(), vec![format!("Password for proxy me@127.0.0.1:{port}:"); 2]);
+
+    // Another proxy is another connection.
+    let mut changed = config.clone();
+    changed.name = "renamed".into();
+    manager.set_configs(vec![changed.clone()]);
+    assert!(Arc::ptr_eq(&first, &manager.session("box").await.unwrap()));
+    changed.proxy.kind = SshProxyKind::None;
+    manager.set_configs(vec![changed]);
+    assert!(!Arc::ptr_eq(&first, &manager.session("box").await.unwrap()));
 }
