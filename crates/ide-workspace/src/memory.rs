@@ -14,6 +14,7 @@
 //! from those of other apps started by that terminal. Responsibility
 //! ([`responsible_webkit_helpers`]) is the fallback for a bundled app.
 
+use ide_core::process::Ownership;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +34,7 @@ pub struct ProcEntry {
 pub struct ProcessTable {
     entries: HashMap<u32, ProcEntry>,
     children: HashMap<u32, Vec<u32>>,
+    groups: HashMap<u32, u32>,
     #[cfg(windows)]
     threads: HashMap<u32, u32>,
 }
@@ -47,7 +49,22 @@ impl ProcessTable {
             Self { threads, ..Self::from_entries(entries) }
         }
         #[cfg(not(windows))]
-        Self::from_entries(imp::list_processes())
+        {
+            let mut groups = HashMap::new();
+            let entries = imp::list_processes(&mut groups);
+            Self { groups, ..Self::from_entries(entries) }
+        }
+    }
+
+    pub fn group(&self, pid: u32) -> Option<u32> {
+        self.groups.get(&pid).copied()
+    }
+
+    #[cfg(test)]
+    #[doc(hidden)]
+    pub fn with_groups(mut self, groups: impl IntoIterator<Item = (u32, u32)>) -> Self {
+        self.groups.extend(groups);
+        self
     }
 
     /// Thread count recorded during a Windows process snapshot, if available.
@@ -91,21 +108,64 @@ impl ProcessTable {
 
     /// `root` and all its descendants (empty if `root` is not running).
     pub fn tree(&self, root: u32) -> Vec<u32> {
+        self.walk(root).0
+    }
+
+    fn walk(&self, root: u32) -> (Vec<u32>, HashSet<u32>) {
         if !self.entries.contains_key(&root) {
-            return Vec::new();
+            return Default::default();
         }
         let mut out = vec![root];
         let mut seen = HashSet::from([root]);
-        let mut i = 0;
-        while i < out.len() {
-            for &c in self.children(out[i]) {
-                if seen.insert(c) {
-                    out.push(c);
+        let mut level = 0;
+        while level < out.len() {
+            let next = out.len();
+            for i in level..next {
+                for &child in self.children(out[i]) {
+                    if seen.insert(child) {
+                        out.push(child);
+                    }
                 }
             }
-            i += 1;
+            if next - level > 1 {
+                out[next..].sort_unstable();
+            }
+            level = next;
         }
-        out
+        (out, seen)
+    }
+
+    /// Root first, then descendants by level and pid, then detached members by pid.
+    pub fn owned_tree(&self, owner: &Ownership) -> Vec<u32> {
+        let &root = match owner {
+            Ownership::Root { root } => return self.get(*root).map(|e| e.pid).into_iter().collect(),
+            Ownership::Tree { root } | Ownership::Job { root, .. } | Ownership::JobSubtree { root, .. } => root,
+        };
+        let (mut tree, seen) = self.walk(root);
+        if tree.is_empty() {
+            return tree;
+        }
+        let mut detached: Vec<u32> = match owner {
+            Ownership::Tree { .. } if self.group(root) == Some(root) => self
+                .groups
+                .iter()
+                .filter_map(|(&pid, &group)| {
+                    (group == root && !seen.contains(&pid) && self.entries.contains_key(&pid)).then_some(pid)
+                })
+                .collect(),
+            Ownership::Job { members, .. } | Ownership::JobSubtree { members, .. } => {
+                let members: HashSet<_> = members.iter().copied().collect();
+                tree.retain(|pid| *pid == root || members.contains(pid));
+                if matches!(owner, Ownership::JobSubtree { .. }) {
+                    return tree;
+                }
+                members.difference(&seen).filter(|pid| self.entries.contains_key(pid)).copied().collect()
+            }
+            _ => return tree,
+        };
+        detached.sort_unstable();
+        tree.extend(detached);
+        tree
     }
 }
 
@@ -854,7 +914,7 @@ mod imp {
         String::from_utf8_lossy(&bytes[..end]).into_owned()
     }
 
-    pub fn list_processes() -> Vec<ProcEntry> {
+    pub fn list_processes(groups: &mut super::HashMap<u32, u32>) -> Vec<ProcEntry> {
         // SAFETY: a null buffer asks for the number of pids.
         let n = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
         if n <= 0 {
@@ -875,6 +935,7 @@ mod imp {
                 let got =
                     unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, (&mut info as *mut ProcBsdInfo).cast(), size) };
                 (got == size).then(|| {
+                    groups.insert(pid as u32, info.rest[1]); // pbi_pgid
                     let name = c_name(&info.name);
                     ProcEntry {
                         pid: pid as u32,
@@ -1013,22 +1074,27 @@ mod imp {
 mod imp {
     use super::ProcEntry;
 
-    /// `/proc/<pid>/stat`: `pid (comm) state ppid …`; comm may contain spaces and parens.
-    fn parse_stat(pid: u32, text: &str) -> Option<ProcEntry> {
+    /// `/proc/<pid>/stat`: `pid (comm) state ppid pgrp …`; comm may contain spaces and parens.
+    fn parse_stat(pid: u32, text: &str) -> Option<(ProcEntry, u32)> {
         let open = text.find('(')?;
         let close = text.rfind(')')?;
         let name = text.get(open + 1..close)?.to_owned();
         let mut rest = text.get(close + 1..)?.split_whitespace();
         rest.next()?; // state
         let ppid = rest.next()?.parse().ok()?;
-        Some(ProcEntry { pid, ppid, name })
+        let group = rest.next()?.parse().ok()?;
+        Some((ProcEntry { pid, ppid, name }, group))
     }
 
-    pub fn list_processes() -> Vec<ProcEntry> {
+    pub fn list_processes(groups: &mut super::HashMap<u32, u32>) -> Vec<ProcEntry> {
         let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
         dir.flatten()
             .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-            .filter_map(|pid| parse_stat(pid, &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?))
+            .filter_map(|pid| {
+                let (entry, group) = parse_stat(pid, &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
+                groups.insert(pid, group);
+                Some(entry)
+            })
             .collect()
     }
 
@@ -1132,8 +1198,15 @@ mod imp {
     #[cfg(test)]
     #[test]
     fn parses_stat_with_parens_in_name() {
-        let e = parse_stat(7, "7 (a (b) c) S 3 7 7 0").unwrap();
+        let (e, _) = parse_stat(7, "7 (a (b) c) S 3 7 7 0").unwrap();
         assert_eq!((e.ppid, e.name.as_str()), (3, "a (b) c"));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn parse_stat_reads_the_group() {
+        let (_, group) = parse_stat(7, "7 (a (b) c) S 3 5 9 0").unwrap();
+        assert_eq!(group, 5);
     }
 }
 
@@ -1316,7 +1389,7 @@ mod imp {
 mod imp {
     use super::ProcEntry;
 
-    pub fn list_processes() -> Vec<ProcEntry> {
+    pub fn list_processes(_groups: &mut super::HashMap<u32, u32>) -> Vec<ProcEntry> {
         Vec::new()
     }
     pub fn process_counters(_pid: u32, _table: Option<&super::ProcessTable>) -> super::ProcessCounters {
@@ -1388,6 +1461,99 @@ mod tests {
         assert!(t.tree(4242).is_empty());
         let cyclic = ProcessTable::from_entries([e(1, 2, "a"), e(2, 1, "b")]);
         assert_eq!(cyclic.tree(1), vec![1, 2]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_tree_lists_the_root_then_descendants_breadth_first() {
+        let t = ProcessTable::from_entries([e(9, 0, "root"), e(3, 9, "b"), e(2, 9, "a"), e(8, 2, "d"), e(5, 3, "c")]);
+        assert_eq!(t.owned_tree(&Ownership::Tree { root: 9 }), [9, 2, 3, 5, 8]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_tree_adds_orphans_of_the_root_group() {
+        let t = table().with_groups([(400, 400), (401, 400), (700, 400), (200, 400), (900, 900)]);
+        assert_eq!(t.owned_tree(&Ownership::Tree { root: 400 }), [400, 401, 402, 200, 700]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_tree_ignores_the_group_of_a_root_that_does_not_lead_one() {
+        let t = table().with_groups([(400, 100), (500, 100), (600, 400)]);
+        assert_eq!(t.owned_tree(&Ownership::Tree { root: 400 }), [400, 401, 402]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_job_lists_every_member_root_first() {
+        let job = Ownership::Job { root: 100, members: vec![900, 301, 100, 200, 999, 300, 700, 300], partial: false };
+        assert_eq!(table().owned_tree(&job), [100, 200, 300, 301, 700, 900]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_job_subtree_keeps_only_descendants_in_the_job() {
+        let job = Ownership::JobSubtree { root: 400, members: vec![100, 400, 401, 900], partial: false };
+        assert_eq!(table().owned_tree(&job), [400, 401]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_root_is_the_root_alone() {
+        assert_eq!(table().owned_tree(&Ownership::Root { root: 400 }), [400]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_missing_root_is_empty() {
+        for owner in [
+            Ownership::Root { root: 99 },
+            Ownership::Tree { root: 99 },
+            Ownership::Job { root: 99, members: vec![400], partial: true },
+            Ownership::JobSubtree { root: 99, members: vec![400], partial: true },
+        ] {
+            assert!(table().owned_tree(&owner).is_empty());
+        }
+    }
+
+    #[test]
+    fn owned_tree_survives_a_parent_cycle() {
+        let t = ProcessTable::from_entries([e(2, 3, "a"), e(3, 2, "b")]);
+        assert_eq!(t.owned_tree(&Ownership::Tree { root: 2 }), [2, 3]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_in_its_own_group_is_found_by_group() {
+        use std::process::Command;
+
+        if let Some(ready) = std::env::var_os("OPENIDEA_GROUP_CHILD") {
+            let output = Command::new("sh").args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"]).output().unwrap();
+            assert!(output.status.success());
+            std::fs::write(ready, output.stdout).unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "memory::tests::a_child_in_its_own_group_is_found_by_group"])
+            .env("OPENIDEA_GROUP_CHILD", &ready);
+        let mut child = ide_core::process::own_group(&mut cmd).spawn().unwrap();
+        let root = child.id();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let orphan = loop {
+            if let Ok(text) = std::fs::read_to_string(&ready)
+                && let Some(pid) = text.strip_suffix('\n')
+            {
+                break pid.parse::<u32>().ok();
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let t = ProcessTable::snapshot();
+        ide_core::process::kill_tree(&mut child);
+        let orphan = orphan.expect("the shell started a child before exiting");
+        assert_eq!(t.group(root), Some(root));
+        assert_eq!(t.group(orphan), Some(root));
+        assert!(!t.tree(root).contains(&orphan));
+        assert_eq!(t.owned_tree(&Ownership::Tree { root }), [root, orphan]);
     }
 
     #[test]
