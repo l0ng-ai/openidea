@@ -38,6 +38,8 @@ import { debounce, docOf } from "../../lsp";
 import { offsetsToRange } from "../../positions";
 
 const INTENTION_ID = "php.removeElse";
+/** Parents whose children are a statement list, so the `else` body can follow the `if` as a statement of its own. */
+const STATEMENT_LISTS = new Set(["Template", "Block", "ColonBlock", "CaseStatement", "DefaultStatement"]);
 const INSPECT_DELAY = 300;
 
 /** An `else` branch that is redundant because every preceding branch terminates; offsets are in the document. */
@@ -305,6 +307,9 @@ function endsWithSemicolon(node: SyntaxNode, state: EditorState): boolean {
 
 function findingOf(ifNode: SyntaxNode, state: EditorState): UnnecessaryElseBranch | null {
   if (hasError(ifNode)) return null;
+  // In `if ($a) { … } else if ($b) return 1; else f();` or `while ($a) if ($b) return 1; else f();` the
+  // `else` body would leave the outer statement and run in cases where it doesn't now.
+  if (!STATEMENT_LISTS.has(ifNode.parent?.name ?? "")) return null;
   const parts = partsOf(ifNode);
   if (!parts) return null;
   if (!parts.branches.every((body) => branchTerminates(body, state))) return null;

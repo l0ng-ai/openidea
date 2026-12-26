@@ -185,6 +185,25 @@ describe("unnecessaryElseBranches", () => {
     expect(findingsOf(body)).toHaveLength(1);
   });
 
+  it.each([
+    "if ($a) { work(); } else if ($b) { return 1; } else { other(); }",
+    "if ($a) if ($b) return 1; else other();",
+    "while ($a) if ($b) return 1; else other();",
+    "foreach ($a as $b) if ($b) { return 1; } else { other(); }",
+    "do if ($a) return 1; else other(); while ($b);",
+  ])("leaves alone an else whose body would leave the outer statement: %s", (body) => {
+    expect(findingsOf(body)).toEqual([]);
+  });
+
+  it.each([
+    "switch ($a) { case 1: if ($b) { return 1; } else { other(); } }",
+    "switch ($a) { default: if ($b) { return 1; } else { other(); } }",
+    "while ($a): if ($b) { return 1; } else { other(); } endwhile;",
+    "namespace A { if ($b) { return 1; } else { other(); } }",
+  ])("reports an if in a statement list: %s", (body) => {
+    expect(findingsOf(body)).toHaveLength(1);
+  });
+
   it("reports the final else of an elseif chain once and never an elseif keyword", () => {
     const body = "if ($a) { return 1; } elseif ($b) { return 2; } else { return 3; }";
     const state = stateOf(body);
