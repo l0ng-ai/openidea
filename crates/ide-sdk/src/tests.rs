@@ -2638,6 +2638,28 @@ fn uv_packages_use_the_selected_venv_even_when_uv_is_off_path() {
 }
 
 #[test]
+fn uv_in_the_base_conda_env_is_found_off_path() {
+    use crate::python::{Installer, base_scripts_dir, installer_with};
+    let tmp = tempfile::tempdir().unwrap();
+    // On Windows the interpreter is in the environment's folder, above its `Scripts`.
+    let env = tmp.path().join("envs/comfyenv");
+    let scripts = env.join(bin_dir());
+    let home = if cfg!(windows) { env } else { scripts.clone() };
+    std::fs::create_dir_all(&scripts).unwrap();
+    let uv = scripts.join(exe("uv"));
+    std::fs::write(&uv, "").unwrap();
+    #[cfg(unix)]
+    working_python(&uv);
+    let python = fake_venv(tmp.path(), ".venv");
+    std::fs::write(tmp.path().join(".venv/pyvenv.cfg"), format!("home = {}\nuv = 0.13.15\n", home.display())).unwrap();
+
+    let found = installer_with(&python, None, base_scripts_dir(&python));
+    assert!(matches!(found, Ok(Installer::Uv(found)) if found == uv));
+    // The environment's own interpreter.
+    assert_eq!(base_scripts_dir(&home.join(exe("python"))), Some(scripts));
+}
+
+#[test]
 #[cfg(unix)]
 fn uv_created_venvs_use_uv_and_others_keep_pip() {
     use crate::python::{Installer, installer_with};
