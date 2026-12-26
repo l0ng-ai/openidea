@@ -347,6 +347,7 @@ const ICONS = {
   "agent-qodercn": "openidea/agents/qoder",
   "agent-kimi": "openidea/agents/kimi",
   "agent-trae": "openidea/agents/trae",
+  "agent-atomcode": "openidea/agents/atomcode",
   "agent-goose": "openidea/agents/goose",
   "agent-auggie": "openidea/agents/auggie",
   "agent-kiro": "openidea/agents/kiro",
