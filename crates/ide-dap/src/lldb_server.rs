@@ -281,6 +281,7 @@ mod tests {
             resolve_lazy_variables: false,
             shared: true,
             elevated: false,
+            elevation_password: None,
         }
     }
 

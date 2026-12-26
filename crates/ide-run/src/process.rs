@@ -230,6 +230,8 @@ pub struct StartOptions {
     pub direct_stop: Option<DirectStop>,
     /// Set by `ide-host` after authorizing a plugin-owned run configuration.
     pub plugin_authorized: bool,
+    /// One-shot remote sudo password for an elevated launch.
+    pub elevation_password: Option<ide_core::elevated::ElevationPassword>,
 }
 
 /// Owns the run process trees and kills any remaining processes on drop.
@@ -860,13 +862,21 @@ impl ProcessManager {
         let waiter_tx = tx;
         let waiter_entry = entry.clone();
         let run_root = root.to_path_buf();
+        let followup_password = options.elevation_password.clone();
         std::thread::Builder::new()
             .name(format!("openidea-run-wait-{}", id.0))
             .spawn(move || {
                 let mut exit = Exit::Pipes(child.wait());
                 let succeeded = matches!(&exit, Exit::Pipes(Ok(status)) if status.success());
                 if succeeded && let Some((run, cwd)) = followup {
-                    exit = match run_followup(&run_root, &run, &cwd, &waiter_entry, &waiter_tx) {
+                    exit = match run_followup(
+                        &run_root,
+                        &run,
+                        &cwd,
+                        &waiter_entry,
+                        &waiter_tx,
+                        followup_password.as_ref(),
+                    ) {
                         Ok(exit) => exit,
                         Err(e) => Exit::Pipes(Err(e)),
                     };
@@ -1031,7 +1041,14 @@ impl ProcessManager {
         temp: TempFile,
         notice: Option<String>,
     ) -> IdeResult<RunInfo> {
-        let proc = Arc::new(spawn_elevated(root, inv, cwd, env, config.extras.stdin_file.as_deref())?);
+        let proc = Arc::new(spawn_elevated(
+            root,
+            inv,
+            cwd,
+            env,
+            config.extras.stdin_file.as_deref(),
+            options.elevation_password.as_ref(),
+        )?);
         let id = RunId::next();
         let test_reports = options.junit_report_snapshot.clone();
         let redirected = config.extras.stdin_file.is_some();
@@ -1403,6 +1420,7 @@ fn run_followup(
     cwd: &Path,
     entry: &Entry,
     tx: &SyncSender<Msg>,
+    elevation_password: Option<&ide_core::elevated::ElevationPassword>,
 ) -> std::io::Result<Exit> {
     if entry.stopping.load(Ordering::Acquire) {
         return Err(std::io::Error::other("run stopped after build"));
@@ -1412,7 +1430,7 @@ fn run_followup(
     if config.extras.elevated {
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
         let proc = Arc::new(
-            spawn_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref())
+            spawn_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref(), elevation_password)
                 .map_err(std::io::Error::other)?,
         );
         let mut pid = entry.pid.lock();
@@ -1712,6 +1730,7 @@ fn spawn_elevated(
     cwd: &Path,
     env: &LaunchEnv,
     stdin_file: Option<&str>,
+    elevation_password: Option<&ide_core::elevated::ElevationPassword>,
 ) -> IdeResult<ide_core::elevated::ElevatedProcess> {
     let stdin_file = match stdin_file {
         Some(file) => {
@@ -1730,10 +1749,11 @@ fn spawn_elevated(
         clear_env: true,
         raw_args: inv.raw_args,
         stdin_file,
+        tcp_target: None,
     };
     let exe = std::env::current_exe()
         .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))?;
-    ide_core::elevated::ElevatedProcess::spawn(&exe, request)
+    ide_core::elevated::ElevatedProcess::spawn_with_password(&exe, request, elevation_password)
 }
 
 /// Runs `stop` and waits for it (bounded), echoing it and any error output to the console.
