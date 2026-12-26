@@ -45,7 +45,7 @@ Maven 和 Gradle 使用设置里配置的 wrapper 或本地安装（见下文）
 工具栏：
 
 - **重新加载所有 Maven 项目**：重新读取 POM 和依赖树。
-- **添加 Maven 项目**：添加导入时没有找到的 POM，可以是 `pom.xml`，也可以是名为 `pom-*.xml` 的备用 POM（例如 `pom-dev.xml`），和 `pom.xml` 放在同一目录也可以。备用 POM 的项目显示为 `pom-dev.xml (名称)`，它的目标会带 `-f pom-dev.xml` 运行。目录里有 `pom.xml` 时，运行或调试 Java 类仍使用 `pom.xml`。右键项目可以取消链接。
+- **添加 Maven 项目**：添加导入时没有找到的 POM，可以是 `pom.xml`，也可以是名为 `pom-*.xml` 的备用 POM（例如 `pom-dev.xml`），和 `pom.xml` 放在同一目录也可以。备用 POM 的项目显示为 `pom-dev.xml (名称)`，它的目标会带 `-f pom-dev.xml` 运行。右键项目可以取消链接。
 - **运行 Maven 构建**：运行选中的目标。
 - **执行 Maven 目标…**：弹出带目标补全的输入框（按 Tab 补全，按 Enter 运行），还会列出最近执行过的命令。
 - **切换离线模式**（`-o`）和 **切换“跳过测试”模式**（`-DskipTests`）：对之后所有 Maven 运行生效。
@@ -55,6 +55,8 @@ Maven 和 Gradle 使用设置里配置的 wrapper 或本地安装（见下文）
 树中 Profiles 下的复选框同样会作用于所有 Maven 运行。
 
 右键依赖可以选 **跳转到源代码**（`F4`），在模块的 `pom.xml` 中打开它的 `<dependency>`（传递依赖则打开引入它的直接依赖），或选 **复制坐标**。
+
+在 Java **应用程序**或 **Spring Boot** 运行配置的 **Maven POM 文件**字段中，可以选择已链接的备用 POM。启动前构建、运行和调试共用这个 POM。保留默认选项时，继续使用模块原有的构建。
 
 ### 修改后重新加载
 

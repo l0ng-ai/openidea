@@ -4,8 +4,9 @@ import { useProject } from "@/platform/project";
 import { findJavaModule, prepareJavaLaunch, prepareJavaModule, SERVER_LOG_VM_ARGS } from "@/platform/javaLaunch";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { provideNotificationService } from "@/workbench/contributions";
+import { runBeforeLaunch } from "./beforeLaunch";
 import { applicationConfig } from "./application";
-import { resetRuns, runtime, saveUserConfigs, startRun } from "./store";
+import { resetRuns, runtime, saveUserConfigs, setBeforeLaunchRunner, startRun } from "./store";
 import { applicationType } from "./jvmTypes";
 import { withParams } from "./types";
 
@@ -137,6 +138,39 @@ it("always applies the launch policy after a Before launch Build Project", async
     expect.anything(),
   );
   useProject.setState({ project: null });
+});
+
+it("builds and resolves the selected Maven POM even with the implicit build disabled", async () => {
+  useProject.setState({ project: { root: "/p" } as never });
+  setBeforeLaunchRunner(runBeforeLaunch);
+  const session = await startRun({
+    ...config,
+    module: "app",
+    params: { mavenPom: "app/pom-dev.xml" },
+    beforeLaunch: [{ kind: "build", target: "" }],
+    buildPolicy: "noBuild",
+  }).finally(() => setBeforeLaunchRunner(null));
+  expect(session?.status).toBe("running");
+  expect(ipc.javaResolveLaunch).toHaveBeenCalledTimes(2);
+  expect(ipc.javaResolveLaunch).toHaveBeenNthCalledWith(
+    1,
+    "app/pom-dev.xml",
+    false,
+    "make",
+    expect.any(Number),
+    false,
+    expect.anything(),
+  );
+  expect(ipc.javaResolveLaunch).toHaveBeenNthCalledWith(
+    2,
+    "app/pom-dev.xml",
+    false,
+    "noBuild",
+    expect.any(Number),
+    false,
+    expect.anything(),
+  );
+  expect(ipc.findFiles).not.toHaveBeenCalled();
 });
 
 it("does not start a configuration whose build failed", async () => {

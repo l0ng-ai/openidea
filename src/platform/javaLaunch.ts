@@ -18,7 +18,7 @@ import {
   type RequestId,
 } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { basename, dirname, projectFolder, relativePath, useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { isRemoteWindow } from "@/platform/remote";
 
@@ -242,7 +242,19 @@ export async function classModules(binaryName: string): Promise<string[]> {
   return [...modules];
 }
 
+export function javaMavenPom(config: Pick<RunConfig, "kind" | "params">): string | undefined {
+  return isJvmApplication(config) ? config.params?.mavenPom || undefined : undefined;
+}
+
+export function mavenPomModule(pom: string): string {
+  if (basename(pom) === pom) return "";
+  const dir = dirname(pom);
+  return /^[A-Za-z]:$/.test(dir) ? dir + "/" : dir;
+}
+
 export async function resolveJavaModule(config: RunConfig): Promise<string> {
+  const pom = javaMavenPom(config);
+  if (pom) return mavenPomModule(pom);
   const module = await findJavaModule(config);
   if (module === null)
     throw new Error(tx`Cannot determine the module for main class '${parseJavaArgs(config.args).mainClass}'`);
@@ -321,7 +333,7 @@ export async function prepareJavaLaunch(config: RunConfig, preparation: JavaPrep
   const module = await prepareJavaModule(config, preparation.saveAll, signal);
   const moduleMs = performance.now() - started;
   const info = await resolveJavaLaunch(
-    module,
+    javaMavenPom(config) ?? module,
     parsed.classpath === "test",
     policy,
     preparation.request,

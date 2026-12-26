@@ -3397,6 +3397,32 @@ mod tests {
     }
 
     #[test]
+    fn java_launch_uses_the_selected_maven_pom_in_a_shared_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let standard = maven::MavenProject {
+            pom: "pom.xml".into(),
+            command: "mvn".into(),
+            artifact_id: "standard".into(),
+            ..Default::default()
+        };
+        let alternate =
+            maven::MavenProject { pom: "pom-dev.xml".into(), artifact_id: "alternate".into(), ..standard.clone() };
+        let mut model = BuildModel {
+            maven: Some(maven::MavenModel { projects: vec![standard, alternate], ..Default::default() }),
+            ..Default::default()
+        };
+        let plan =
+            |model: &BuildModel| launch_plan(root, model, root, false, BuildKind::Build, &CancellationToken::new());
+        assert!(!plan(&model).unwrap().steps[0].args.iter().any(|arg| arg == "-f"));
+        assert!(model.select_maven_launch_pom(root, &root.join("pom-unlinked.xml")).is_err());
+        model.select_maven_launch_pom(root, &root.join("pom-dev.xml")).unwrap();
+        let args = &plan(&model).unwrap().steps[0].args;
+        assert!(args.windows(2).any(|pair| pair == ["-f", "pom-dev.xml"]));
+        assert!(args.iter().any(|arg| arg == "process-classes"));
+    }
+
+    #[test]
     fn maven_launch_steps_use_reactor_settings_and_launch_scope() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();

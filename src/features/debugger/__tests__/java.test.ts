@@ -127,6 +127,19 @@ describe("Java debugging (java-debug through jdtls)", () => {
     });
   });
 
+  it("uses the selected Maven POM's classpath while debugging its module", async () => {
+    const launch = await javaLaunchConfig({ ...app, params: { mavenPom: "api/pom-dev.xml" } }, "/p");
+    expect(invoked[0]).toEqual([
+      "javaResolveLaunch",
+      ["api/pom-dev.xml", false, "automatic", expect.any(Number), false, expect.anything()],
+    ]);
+    expect(invoked).toContainEqual(["javaDebugServer", ["api"]]);
+    expect(JSON.parse(launch.extraJson!)).toMatchObject({
+      projectRoot: "/p/api",
+      classPaths: ["/p/target/classes", "/m2/a.jar"],
+    });
+  });
+
   it("passes the Java command line to the host, which echoes it with the options it adds", async () => {
     const report = vi.fn();
     const launch = await javaLaunchConfig(app, "/p", {

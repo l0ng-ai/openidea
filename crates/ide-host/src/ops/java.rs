@@ -111,19 +111,34 @@ pub(crate) async fn resolve_launch(
     };
     progress("Resolving the module");
     let project = host.project(window)?;
-    let module = ide_core::project_roots::resolve(&project.root, &module);
+    let target = ide_core::project_roots::resolve(&project.root, &module);
+    // A linked alternate POM selects the build of its enclosing module.
+    let pom = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| !name.eq_ignore_ascii_case("pom.xml") && ide_build::maven::pom_name_ok(name));
+    let (module, selected_pom) = if pom && !target.is_dir() {
+        (target.parent().unwrap_or(&project.root).to_path_buf(), Some(target))
+    } else {
+        (target, None)
+    };
     let scope = std::sync::Arc::new({
         let (project, module) = (project.clone(), module.clone());
-        tokio::task::spawn_blocking(move || workspace::scope_for(&project, &module))
-            .await
-            .map_err(|e| IdeError::internal(e.to_string()))??
+        let selected_pom = selected_pom.clone();
+        tokio::task::spawn_blocking(move || match selected_pom {
+            Some(pom) => workspace::scope_for_linked_pom(&project, &pom),
+            None => workspace::scope_for(&project, &module),
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))??
     });
-    if !project.lsp.java_served_by_jdtls(&module) {
+    if selected_pom.is_some() || !project.lsp.java_served_by_jdtls(&module) {
         return resolve_launch_without_jdtls(
             host,
             &project,
             module,
             scope,
+            selected_pom,
             test,
             policy,
             include_provided,
@@ -165,6 +180,7 @@ pub(crate) async fn resolve_launch(
             &project,
             module,
             scope,
+            None,
             test,
             policy,
             include_provided,
@@ -569,6 +585,7 @@ async fn resolve_launch_without_jdtls(
     project: &std::sync::Arc<crate::Project>,
     module: PathBuf,
     scope: std::sync::Arc<workspace::Scope>,
+    selected_pom: Option<PathBuf>,
     test: bool,
     policy: BuildPolicy,
     include_provided: bool,
@@ -577,20 +594,25 @@ async fn resolve_launch_without_jdtls(
 ) -> IdeResult<JavaLaunchInfo> {
     let started = std::time::Instant::now();
     let kind = if policy == BuildPolicy::Rebuild { compile::BuildKind::Rebuild } else { compile::BuildKind::Build };
-    let (model, built, by_service) = {
+    let selected = selected_pom.is_some();
+    let (model, built, by_service, launch_cache) = {
         let (scope, module, cancel, events) = (scope.clone(), module.clone(), cancel.clone(), events.clone());
         let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
         let structure_project = project.clone();
         tokio::task::spawn_blocking(move || {
-            let model = load_launch_model(&scope);
+            let mut model = load_launch_model(&scope);
+            let launch_cache = match selected_pom {
+                Some(pom) => scope.cache.join("java-launch").join(model.select_maven_launch_pom(&scope.root, &pom)?),
+                None => scope.cache.clone(),
+            };
             let aggregator = is_maven_aggregator(&scope.root, &model, &module);
             let on_event = |event: BuildEvent| {
                 if let Some(events) = &events {
                     events(event);
                 }
             };
-            if policy == BuildPolicy::NoBuild && !aggregator {
-                return (model, None, false);
+            if policy == BuildPolicy::NoBuild && !aggregator && !selected {
+                return Ok((model, None, false, launch_cache));
             }
             if served_by_service(&scope.root, &model, &scope.settings, &module)
                 && !compile::launch_has_non_java_sources(&scope.root, &model, &module, test)
@@ -613,30 +635,34 @@ async fn resolve_launch_without_jdtls(
                             failure: outputs.failure,
                             written_classes: outputs.written_classes,
                         };
-                        return (model, Some(Ok(built)), true);
+                        return Ok((model, Some(Ok(built)), true, launch_cache));
                     }
                     Ok(None) => {}
-                    Err(e) => return (model, Some(Err(e)), false),
+                    Err(e) => return Ok((model, Some(Err(e)), false, launch_cache)),
                 }
             }
             if policy == BuildPolicy::NoBuild {
-                return (model, None, false);
+                return Ok((model, None, false, launch_cache));
             }
-            let (root, cache_dir) = (&scope.root, &scope.cache);
+            let (root, cache_dir) = (&scope.root, &launch_cache);
             let local_repo = ide_sdk::apply::maven_local_repository(root, &scope.settings);
             let inputs = || cache::fingerprint(root, &model, &module, test, &local_repo, &cancel).ok().flatten();
             let before = inputs();
-            if kind == compile::BuildKind::Build
+            if !selected
+                && kind == compile::BuildKind::Build
                 && let Some(class_dirs) =
                     before.as_ref().and_then(|current| cache::unchanged_build(root, cache_dir, &module, test, current))
             {
                 tracing::info!(module = %module.display(), "Maven launch build is up to date");
                 let built = compile::LaunchBuild { class_dirs, failure: None, written_classes: Vec::new() };
-                return (model, Some(Ok(built)), false);
+                return Ok((model, Some(Ok(built)), false, launch_cache));
             }
+            // Maven may share its output directories with the default POM. The IDE's own
+            // build above isolates outputs; when delegating, rebuild those shared outputs.
+            let kind = if selected { compile::BuildKind::Rebuild } else { kind };
             let built = match compile::build_for_launch(root, &model, &module, test, kind, &cancel, &on_event) {
                 // No build tool: a Java project builds from its Project Structure.
-                Err(e) if e.kind == ErrorKind::NotFound => {
+                Err(e) if e.kind == ErrorKind::NotFound && !selected => {
                     let detected = if *root == structure_project.root {
                         structure_project.detected_roots.read().clone()
                     } else {
@@ -655,7 +681,7 @@ async fn resolve_launch_without_jdtls(
                         &on_event,
                     );
                     match built {
-                        Some(built) => return (model, Some(built), false),
+                        Some(built) => return Ok((model, Some(built), false, launch_cache)),
                         None => Err(e),
                     }
                 }
@@ -667,10 +693,10 @@ async fn resolve_launch_without_jdtls(
                 .and(before)
                 .and_then(|before| inputs().filter(|after| before.same_inputs(after, root, &class_dirs)));
             cache::record_build(root, cache_dir, &module, test, unchanged, &class_dirs);
-            (model, Some(built), false)
+            Ok::<_, IdeError>((model, Some(built), false, launch_cache))
         })
         .await
-        .map_err(|e| IdeError::internal(e.to_string()))?
+        .map_err(|e| IdeError::internal(e.to_string()))??
     };
     let mut info =
         JavaLaunchInfo { path_list_separator: if cfg!(windows) { ";" } else { ":" }.into(), ..Default::default() };
@@ -696,9 +722,11 @@ async fn resolve_launch_without_jdtls(
             if policy != BuildPolicy::NoBuild {
                 info.build = Some(status);
             }
-            info.output_dirs = built.class_dirs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            if !selected || by_service {
+                info.output_dirs = built.class_dirs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                class_paths.extend(info.output_dirs.iter().cloned());
+            }
             info.written_classes = built.written_classes.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-            class_paths.extend(built.class_dirs.iter().map(|p| p.to_string_lossy().into_owned()));
         }
     }
     let build_ms = started.elapsed().as_millis();
@@ -706,11 +734,12 @@ async fn resolve_launch_without_jdtls(
         events(BuildEvent::Progress { message: "Resolving the classpath".into(), fraction: None });
     }
     let aggregator = is_maven_aggregator(&scope.root, &model, &module);
-    let from_server = if aggregator { None } else { project.lsp.java_server_classpath(&module, test, cancel).await? };
+    let from_server =
+        if aggregator || selected { None } else { project.lsp.java_server_classpath(&module, test, cancel).await? };
     let data_dir = host.local_data_dir.clone();
     let cancel = cancel.clone();
     tokio::task::spawn_blocking(move || {
-        let (root, cache, settings) = (&scope.root, &scope.cache, &scope.settings);
+        let (root, cache, settings) = (&scope.root, &launch_cache, &scope.settings);
         let is_maven = is_maven_module(root, &model, &module);
         let delegated_maven = !by_service && settings.languages.java.maven.delegate_build && is_maven;
         apply_without_jdtls_classpath(
@@ -722,7 +751,7 @@ async fn resolve_launch_without_jdtls(
             delegated_maven,
             || {
                 let local_repo = ide_sdk::apply::maven_local_repository(root, settings);
-                if aggregator && policy == BuildPolicy::NoBuild {
+                if (selected || aggregator) && policy == BuildPolicy::NoBuild {
                     compile::module_classpath_without_build(
                         root,
                         &model,
@@ -737,6 +766,9 @@ async fn resolve_launch_without_jdtls(
                 }
             },
         )?;
+        if selected && !by_service {
+            info.output_dirs = class_paths.iter().filter(|path| Path::new(path).is_dir()).cloned().collect();
+        }
         info.class_paths = class_paths;
         if !by_service {
             apply_maven_system_classpath(&mut info, root, &model, &module);

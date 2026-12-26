@@ -10,9 +10,10 @@ import { useBuildPresentation } from "@/platform/projectPresentation";
 import { buildTask } from "./buildTask";
 import { moduleTaskError } from "./configs";
 import { tx, txTemplate } from "@/platform/i18n";
-import type { BeforeLaunchTask, RunConfig } from "@/platform/ipc";
+import { commands, nextRequestId, type BeforeLaunchTask, type RunConfig } from "@/platform/ipc";
+import { javaMavenPom, prepareJavaLaunch } from "@/platform/javaLaunch";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { notifications, toolWindowService, useContributions } from "@/workbench/contributions";
+import { followLaunchBuild, notifications, toolWindowService, useContributions } from "@/workbench/contributions";
 import { externalToolConfig } from "./externalTools";
 import { toolWindowTitle } from "@/workbench/toolwindows/title";
 import { runConfigurationToCompletion } from "./configurationChecks";
@@ -120,6 +121,23 @@ async function runToEnd(
   return exited;
 }
 
+async function buildSelectedMavenPom(config: RunConfig, signal = new AbortController().signal): Promise<null> {
+  const request = nextRequestId();
+  const cancel = () => void commands.cancelRequest(request).catch(() => undefined);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    await prepareJavaLaunch(config, {
+      request,
+      signal,
+      policy: "make",
+      build: followLaunchBuild(request, tx`Build before launch: ${config.name}`),
+    });
+    return null;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 async function runTask(
   task: BeforeLaunchTask,
   config: RunConfig,
@@ -137,6 +155,7 @@ async function runTask(
     }
     case "build": {
       if (target) return buildCMake(target, show === true);
+      if (javaMavenPom(config)) return buildSelectedMavenPom(config, signal);
       // A configuration saved in one workspace member must not build the others
       // (#8722): the whole-window Build Project runs every member's build, so
       // another member's Maven errors abort a launch that never compiled them.
@@ -153,6 +172,7 @@ async function runTask(
     case "buildModule": {
       const error = moduleTaskError(config, target);
       if (error) return error;
+      if (javaMavenPom(config)) return buildSelectedMavenPom(config, signal);
       const root = useProject.getState().project?.root;
       if (!root) return "Build did not start";
       const relative = target.startsWith(root + "/") ? target.slice(root.length + 1) : target;

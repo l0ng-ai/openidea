@@ -59,6 +59,21 @@ pub struct BuildModel {
 }
 
 impl BuildModel {
+    /// Selects the linked POM and its reactor for a single Java launch. The ordinary
+    /// directory-based consumers then see the selected POM in each reactor directory.
+    pub fn select_maven_launch_pom(&mut self, root: &Path, path: &Path) -> ide_core::IdeResult<String> {
+        let invalid = || ide_core::IdeError::invalid(format!("Maven POM is not linked: {}", path.display()));
+        let maven = self.maven.as_mut().ok_or_else(invalid)?;
+        let selected = maven.projects.iter().find(|p| root.join(&p.pom) == path).ok_or_else(invalid)?;
+        let top = maven::reactor_for_pom(maven, &selected.pom).ok_or_else(invalid)?;
+        let key = selected.reactor_cache_key();
+        let mut reactor: std::collections::HashMap<_, _> =
+            maven::reactor_projects(maven, top).into_iter().map(|p| (p.dir.clone(), p.pom.clone())).collect();
+        reactor.insert(selected.dir.clone(), selected.pom.clone());
+        maven.projects.retain(|p| reactor.get(&p.dir).is_none_or(|pom| pom == &p.pom));
+        Ok(key)
+    }
+
     /// Prefer the deepest linked build owning the module over a composite including it.
     pub fn gradle_for_module(&self, root: &Path, module: &Path) -> Option<&GradleModel> {
         let module = root.join(module);

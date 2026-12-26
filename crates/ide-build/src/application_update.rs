@@ -25,7 +25,8 @@ pub fn plan(root: &Path, model: &BuildModel, module: &Path, cache: &Path) -> Ide
     }
     let module = ide_core::canonicalize(root.join(module))?;
     if let Some(p) = model.maven.as_ref().and_then(|m| m.projects.iter().find(|p| root.join(&p.dir) == module)) {
-        let mut args = p.options.clone();
+        let mut args: Vec<_> = p.pom_args().into_iter().flatten().map(str::to_owned).collect();
+        args.extend_from_slice(&p.options);
         let repo = crate::maven::local_repository_for(&p.options);
         args.extend([
             "process-resources".into(),

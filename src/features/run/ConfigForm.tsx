@@ -5,7 +5,7 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { formatBinding } from "@/platform/keymap";
-import { isJvmApplication, parseJavaArgs } from "@/platform/javaLaunch";
+import { isJvmApplication, javaMavenPom, parseJavaArgs } from "@/platform/javaLaunch";
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
@@ -379,9 +379,11 @@ export function ConfigForm({
   const txTemplate = useTxTemplate();
   const root = useProject((s) => s.project?.root ?? null);
   const cwdInput = useRef<HTMLInputElement>(null);
-  const gradle = useBuildModel((s) => s.model?.gradle);
+  const buildModel = useBuildModel((s) => s.model);
+  const gradle = buildModel?.gradle;
   const runUsing = useProject((s) => s.settings?.languages?.java?.gradle?.runUsing);
   const delegated =
+    !javaMavenPom(config) &&
     isJvmApplication(config) &&
     runUsing !== "ide" &&
     gradle?.some((g) => config.module == null || gradleContainsModule(g, root ?? "", config.module));

@@ -713,9 +713,13 @@ pub(crate) async fn resolve_jvm_application(
     let Some(main) = main.map(str::to_owned) else {
         return Ok(Err(format!("No main class in '{}'", config.name)));
     };
-    let module = match config.extras.module.clone() {
-        Some(module) => module,
-        None => match find_java_module(call, &main).await? {
+    let selected_pom = config.extras.params.get("mavenPom").filter(|pom| !pom.is_empty()).cloned();
+    let module = match (selected_pom.as_deref(), config.extras.module.clone()) {
+        (Some(pom), _) => {
+            std::path::Path::new(pom).parent().unwrap_or(std::path::Path::new("")).to_string_lossy().into_owned()
+        }
+        (_, Some(module)) => module,
+        (None, None) => match find_java_module(call, &main).await? {
             Some(module) => module,
             None => return Ok(Err(format!("Cannot determine the module for main class '{main}'"))),
         },
@@ -726,7 +730,7 @@ pub(crate) async fn resolve_jvm_application(
     let mut info = crate::ops::java::resolve_launch(
         &host,
         call.window(),
-        std::path::PathBuf::from(&module),
+        std::path::PathBuf::from(selected_pom.as_deref().unwrap_or(&module)),
         test == Some(true),
         policy,
         config.kind == "spring-boot" && test == Some(false),

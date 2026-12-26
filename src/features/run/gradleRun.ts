@@ -10,7 +10,7 @@ import TESTS_SCRIPT from "./gradleTests.gradle?raw";
 import BOOT_SCRIPT from "./gradleBoot.gradle?raw";
 import { useBuildModel } from "@/platform/buildModel";
 import { call, commands, isTauri, type GradleModel, type RunConfig } from "@/platform/ipc";
-import { isJvmApplication, parseJavaArgs, prepareJavaModule } from "@/platform/javaLaunch";
+import { isJvmApplication, javaMavenPom, parseJavaArgs, prepareJavaModule } from "@/platform/javaLaunch";
 import { useProject } from "@/platform/project";
 import { maybeEditorService } from "@/workbench/contributions";
 import { applyBuildPolicyToCommand } from "./buildCommand";
@@ -184,7 +184,7 @@ export async function gradleBootLaunch<T extends RunConfig>(config: T): Promise<
  * modules; null to launch it on the language server's classpath.
  */
 export async function gradleDelegation(config: RunConfig): Promise<RunConfig | null> {
-  if (!isTauri() || !isJvmApplication(config) || config.isTest) return null;
+  if (!isTauri() || !isJvmApplication(config) || config.isTest || javaMavenPom(config)) return null;
   const { project, settings } = useProject.getState();
   if (!project?.root || settings?.languages?.java?.gradle?.runUsing === "ide") return null;
   const { model, gradleOffline } = useBuildModel.getState();
