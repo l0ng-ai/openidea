@@ -16300,5 +16300,9 @@
   "Missing parameter {name} in docstring": "文档字符串中缺少参数 {name}",
   "Unexpected parameter {name} in docstring": "文档字符串中存在未预期的参数 {name}",
   "Add docstring parameter '{name}'": "添加文档字符串参数 '{name}'",
-  "Remove docstring parameter '{name}'": "移除文档字符串参数 '{name}'"
+  "Remove docstring parameter '{name}'": "移除文档字符串参数 '{name}'",
+  "Problematic nesting of decorators": "装饰器嵌套问题",
+  "Reports a decorator placed above '@classmethod' or '@staticmethod' that receives the descriptor they return instead of a plain callable. The outer decorators known to handle the descriptor ('final', 'no_type_check', 'overload', 'override', 'type_check_only', 'singledispatchmethod', 'field_validator', 'model_validator', 'validator', 'cache_page', 'retry') are not reported, and only the outermost affected decorator is reported. Only plain 'classmethod' and 'staticmethod' references are treated as the inner decorator, matched by the decorator's last name component without resolving aliases. Alt+Enter removes the reported decorator's line.": "报告位于 '@classmethod' 或 '@staticmethod' 上方、收到它们返回的描述符而非普通可调用对象的装饰器。已知能处理该描述符的外层装饰器（'final'、'no_type_check'、'overload'、'override'、'type_check_only'、'singledispatchmethod'、'field_validator'、'model_validator'、'validator'、'cache_page'、'retry'）不报告，且只报告最外层受影响的装饰器。只有纯 'classmethod' 和 'staticmethod' 引用才被视为内层装饰器；匹配按装饰器的最后一个名称组件进行，不解析别名。按 Alt+Enter 会删除被报告的装饰器所在行。",
+  "This decorator will not receive the callable it may expect; the previously called decorator '{inner}' returns a special object": "此装饰器将无法收到它可能期望的可调用对象；之前调用的装饰器 '{inner}' 返回了特殊对象",
+  "Remove decorator": "移除装饰器"
 }

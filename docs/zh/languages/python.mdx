@@ -268,6 +268,10 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 该检查只读取语法树，不依赖 basedpyright 或 Ruff。它仅基于语法，不提供 PyCharm 的 **Fix docstring** 或 **Insert docstring stub** 操作；创建文档字符串存根请使用**插入文档字符串存根**意图操作。
 
+### 嵌套的装饰器
+
+位于 `@classmethod` 或 `@staticmethod` 上方的装饰器在两者嵌套时会报告为弱警告：`classmethod` 和 `staticmethod` 先执行并返回描述符而非普通可调用对象，大多数装饰器并不期望收到这种对象。只检查最内层装饰器为纯 `classmethod` 或 `staticmethod` 引用（包括 `builtins.classmethod` 和 `builtins.staticmethod`）的情况，且只报告其上方最外层受影响的装饰器。已知能处理该描述符的外层装饰器不报告：`final`、`no_type_check`、`overload`、`override`、`type_check_only`、`singledispatchmethod`、`field_validator`、`model_validator`、`validator`、`cache_page` 和 `retry`。将光标放在被报告的装饰器上，按 `⌥⏎` / `Alt+Enter` 可选择 **移除装饰器**，它会删除该装饰器所在行。装饰器或签名中存在语法错误的定义会跳过。该检查只读取语法树，按装饰器的最后一个名称组件匹配（`typing.overload` 视为 `overload`），不解析别名；可使用 `# noinspection PyNestedDecorators` 抑制。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：

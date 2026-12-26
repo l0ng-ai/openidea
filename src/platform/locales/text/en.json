@@ -9555,5 +9555,9 @@
   "Missing parameter {name} in docstring": "Missing parameter {name} in docstring",
   "Unexpected parameter {name} in docstring": "Unexpected parameter {name} in docstring",
   "Add docstring parameter '{name}'": "Add docstring parameter '{name}'",
-  "Remove docstring parameter '{name}'": "Remove docstring parameter '{name}'"
+  "Remove docstring parameter '{name}'": "Remove docstring parameter '{name}'",
+  "Problematic nesting of decorators": "Problematic nesting of decorators",
+  "Reports a decorator placed above '@classmethod' or '@staticmethod' that receives the descriptor they return instead of a plain callable. The outer decorators known to handle the descriptor ('final', 'no_type_check', 'overload', 'override', 'type_check_only', 'singledispatchmethod', 'field_validator', 'model_validator', 'validator', 'cache_page', 'retry') are not reported, and only the outermost affected decorator is reported. Only plain 'classmethod' and 'staticmethod' references are treated as the inner decorator, matched by the decorator's last name component without resolving aliases. Alt+Enter removes the reported decorator's line.": "Reports a decorator placed above '@classmethod' or '@staticmethod' that receives the descriptor they return instead of a plain callable. The outer decorators known to handle the descriptor ('final', 'no_type_check', 'overload', 'override', 'type_check_only', 'singledispatchmethod', 'field_validator', 'model_validator', 'validator', 'cache_page', 'retry') are not reported, and only the outermost affected decorator is reported. Only plain 'classmethod' and 'staticmethod' references are treated as the inner decorator, matched by the decorator's last name component without resolving aliases. Alt+Enter removes the reported decorator's line.",
+  "This decorator will not receive the callable it may expect; the previously called decorator '{inner}' returns a special object": "This decorator will not receive the callable it may expect; the previously called decorator '{inner}' returns a special object",
+  "Remove decorator": "Remove decorator"
 }

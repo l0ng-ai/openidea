@@ -33,6 +33,7 @@ import { pythonShadowingExtension } from "./pythonShadowing";
 import { pythonRedundantParenthesesExtension } from "./pythonRedundantParentheses";
 import { pythonListCreationExtension } from "./pythonListCreation";
 import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
+import { pythonNestedDecoratorsExtension } from "./pythonNestedDecorators";
 import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
@@ -208,6 +209,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-incorrect-docstring",
       extensions: pythonIncorrectDocstringExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-nested-decorators",
+      extensions: pythonNestedDecoratorsExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());
