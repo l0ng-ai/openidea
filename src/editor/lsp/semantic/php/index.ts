@@ -12,6 +12,7 @@ import { phpPromotePropertyIntentions } from "./promoteProperty";
 import { phpPropertyIntentions } from "./propertyActions";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 import { phpShortArrayIntentions } from "./shortArray";
+import { phpShortListIntentions } from "./shortList";
 import { phpUnnecessaryStopStatementFixes, phpUnnecessaryStopStatementIntentions } from "./unnecessaryStopStatement";
 
 const STYLE = {
@@ -96,6 +97,7 @@ const phpSemantics: LanguageSemantics = {
   intentions: (view) => [
     ...phpReplaceQuotesIntentions(view),
     ...phpShortArrayIntentions(view),
+    ...phpShortListIntentions(view),
     ...phpArrowFunctionIntentions(view),
     ...phpPromotePropertyIntentions(view),
     ...phpPropertyIntentions(view),
