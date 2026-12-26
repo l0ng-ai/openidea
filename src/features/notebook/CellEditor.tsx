@@ -10,6 +10,7 @@ import {
   tooltips,
 } from "@codemirror/view";
 import { defaultKeymap, indentWithTab } from "@codemirror/commands";
+import { closeBrackets } from "@codemirror/autocomplete";
 import { bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import type { NotebookCellDoc } from "@/bindings";
 import {
@@ -29,7 +30,7 @@ import { multiCaretMouse } from "@/editor/core/cm/multiCaret";
 import { findLanguageDescription, languageInfo, loadSupport } from "@/editor/core/cm/languages";
 import { effectiveIndent, indentExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { lineCommentStyle } from "@/editor/core/cm/comments";
-import { codeSoftWraps } from "@/editor/core/cm/prefs";
+import { codeSoftWraps, pairingExtension } from "@/editor/core/cm/prefs";
 import { editorPrefs, lineCommentStyleFor } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import type { EditorSettings } from "@/platform/ipc";
@@ -113,6 +114,12 @@ export function CellEditor({
       highlightSpecialChars(),
       bracketMatching(),
       indentOnInput(),
+      closeBrackets(),
+      pairingExtension(
+        editorPrefs({ editor: useProject.getState().settings?.editor }),
+        type === "code" ? "python" : "markdown",
+        session.getState().frozen,
+      ),
       indent.current.of(cellIndent(useProject.getState().settings?.editor, type)),
       Prec.highest(
         keymap.of([

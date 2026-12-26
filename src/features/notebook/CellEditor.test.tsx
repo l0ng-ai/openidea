@@ -176,6 +176,39 @@ describe("cell editor context keys", () => {
   });
 });
 
+describe("cell editor pairing", () => {
+  function type(view: EditorView, text: string) {
+    for (const ch of text) {
+      const { from, to } = view.state.selection.main;
+      const insert = () => view.state.update(view.state.replaceSelection(ch), { userEvent: "input.type" });
+      if (!view.state.facet(EditorView.inputHandler).some((h) => h(view, from, to, ch, insert)))
+        view.dispatch(insert());
+    }
+  }
+
+  it("pairs brackets and quotes in a code cell and follows Smart Keys", async () => {
+    const session = makeSession();
+    await session.load();
+    const renderCell = () => render(<CellEditor session={session} id="cell-a" source="" type="code" frozen={false} />);
+    const first = renderCell();
+    const view = EditorView.findFromDOM(first.container.querySelector(".cm-editor")!)!;
+    type(view, "(");
+    expect(view.state.doc.toString()).toBe("()");
+    type(view, '"');
+    expect(view.state.doc.toString()).toBe('("")');
+    first.unmount();
+
+    useProject.setState({ settings: { editor: { smartKeys: { pairBrackets: false } } } as never });
+    const second = renderCell();
+    const unpaired = EditorView.findFromDOM(second.container.querySelector(".cm-editor")!)!;
+    type(unpaired, "(");
+    expect(unpaired.state.doc.toString()).toBe("(");
+    second.unmount();
+    useProject.setState({ settings: null } as never);
+    await session.close();
+  });
+});
+
 describe("cell editor theme", () => {
   const cssRules = () => [...document.styleSheets].reduce((n, sheet) => n + sheet.cssRules.length, 0);
 
