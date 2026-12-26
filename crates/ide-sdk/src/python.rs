@@ -839,7 +839,7 @@ pub fn add_package(
     on_line: &dyn Fn(String),
 ) -> IdeResult<()> {
     let uv = ide_core::tool_path::find_command("uv", &crate::exec::search_path(), Path::new("")).or_else(|| {
-        let path = std::env::join_paths(base_bin_dir(python))?;
+        let path = std::env::join_paths(base_bin_dir(python)).ok()?;
         ide_core::tool_path::find_command("uv", &path, Path::new(""))
     });
     add_package_with(python, package, dir, top, uv, cancel, on_line)
