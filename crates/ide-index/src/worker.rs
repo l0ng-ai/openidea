@@ -2853,13 +2853,70 @@ mod metric_tests {
         std::fs::remove_file(root.join("src/main.rs.swp")).unwrap();
         let moved = mtime_of(&std::fs::metadata(root.join("src")).unwrap());
         let index = open();
-        let saved = || {
-            let snapshot = index.store.as_ref().unwrap().load_snapshot()?;
-            (0..snapshot.dirs_len()).find(|&i| snapshot.dir(i) == "src").map(|i| snapshot.dir_mtime(i))
-        };
-        assert_ne!(saved().unwrap(), moved);
+        let store = index.store.as_ref().unwrap();
+        assert_ne!(recorded_mtime(store, "src"), moved);
         run_and_wait(&index, Duration::from_secs(10));
-        assert_eq!(saved(), Some(moved));
+        assert_eq!(recorded_mtime(store, "src"), moved);
+    }
+
+    /// The write a warm start schedules uses a time from start-up: a file created after start-up and
+    /// before the write, which no watcher event may report, is not saved as seen.
+    #[test]
+    fn a_change_after_a_warm_start_listed_a_folder_is_not_saved_as_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs", "b/lib.rs"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("src/main.rs.swp"), "").unwrap();
+        std::fs::remove_file(root.join("src/main.rs.swp")).unwrap();
+        let index = open();
+        // No worker runs: the write stays pending until it is made here.
+        assert_eq!(index.try_fast_start(), Ok(()));
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("b/new.rs"), "fn new() {}\n").unwrap();
+        index.save_snapshot_now();
+        let store = index.store.as_ref().unwrap();
+        let current = |folder: &str| mtime_of(&std::fs::metadata(root.join(folder)).unwrap());
+        assert_eq!(recorded_mtime(store, "src"), current("src"), "not written");
+        assert_ne!(recorded_mtime(store, "b"), current("b"), "saved b/ as seen");
+    }
+
+    /// The write that follows a refused start uses a time from start-up, as the worker hands it
+    /// over: a file created after start-up and before the write is not saved as seen.
+    #[test]
+    fn a_change_after_a_refused_start_is_not_saved_as_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs", "b/lib.rs"]);
+        let above = dir.path().join(".ignore");
+        std::fs::write(&above, "").unwrap();
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&above, "*.tmp\n").unwrap();
+        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+        let index = open();
+        std::thread::scope(|s| {
+            s.spawn(|| index.run(true));
+            let idle = index.wait_idle(Duration::from_secs(30));
+            // A coarse file time can lag the walk's clock. If the write wins this race on a slow
+            // machine, the test still passes: it can miss a lost time, never fail by accident.
+            std::thread::sleep(Duration::from_millis(20));
+            let created = std::fs::write(root.join("b/new.rs"), "fn new() {}\n");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while index.snapshot_due.lock().is_some() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            index.cancel();
+            assert!(idle);
+            created.unwrap();
+        });
+        let store = index.store.as_ref().unwrap();
+        let snapshot = store.load_snapshot().unwrap();
+        let rules = mtime_of(&std::fs::metadata(&above).unwrap());
+        let rewritten =
+            (0..snapshot.ignore_len()).any(|i| snapshot.ignore_external(i) && snapshot.ignore_mtime(i) == rules);
+        assert!(rewritten, "not written");
+        let current = mtime_of(&std::fs::metadata(root.join("b")).unwrap());
+        assert_ne!(recorded_mtime(store, "b"), current, "saved b/ as seen");
     }
 
     /// More changed folders than a warm start lists again refuse it, and the fallback scan replaces
