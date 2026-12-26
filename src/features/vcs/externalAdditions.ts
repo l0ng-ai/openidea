@@ -1,37 +1,64 @@
 import type { FileStatus } from "@/bindings";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { addFilesTitle, rootOf, stripSlash, vcsNameOf } from "./model";
-import { runOp } from "./ops";
-import { localChangesMayBeAside, onGitWorkChange, useVcs, type VcsState } from "./store";
+import { runOp, stageInOrder } from "./ops";
+import { localChangesMayBeAside, onGitWorkChange, refreshNow, useVcs, type VcsState } from "./store";
 
 const pathKey = (path: string) => stripSlash(ipcPath(path));
-const remembered = (file: FileStatus) =>
-  file.unstaged === "untracked" || file.unstaged === "ignored" || file.staged === "ignored";
+const active = () => {
+  const conf = workflowSettings().vcs.confirmation;
+  return conf.onCreate === "silently" && conf.applyToExternalFiles;
+};
+const settled = (state: VcsState) =>
+  state.available &&
+  !!state.root &&
+  state.statusLoaded &&
+  state.rootsSettled &&
+  !state.loading &&
+  !state.error &&
+  !useProject.getState().opening;
 
 /**
  * Stages new unversioned files reported by Git status when "Apply to files created
- * outside OpenIDEA" is enabled. Existing unversioned and ignored files are remembered
- * for the project session; IDE file operations and IDE-initiated Git work mark their
- * results too, so only files that appear later are added.
+ * outside OpenIDEA" is enabled. A settled baseline protects files that already existed;
+ * watcher-created paths are admitted only after the baseline, while successful and failed
+ * automatic additions stay handled for the project session.
  */
 export function createExternalAdditions() {
-  const seen = new Set<string>();
+  const baseline = new Set<string>();
+  const autoStaged = new Set<string>();
+  const blocked = new Set<string>();
+  const created = new Set<string>();
   let initialized = false;
+  let refreshingBaseline = false;
+  let baselineRun = 0;
   let aside = false;
   let absorbAt: { status: readonly FileStatus[]; version: number } | null = null;
   let staging = false;
+  let stagingRun = 0;
   let disposed = false;
   let session = 0;
 
-  const absorb = (state: VcsState = useVcs.getState()) => {
-    for (const file of state.status) if (remembered(file)) seen.add(pathKey(file.path));
+  const addBaseline = (state: VcsState = useVcs.getState()) => {
+    for (const file of state.status) baseline.add(pathKey(file.path));
+  };
+
+  const replaceBaseline = (state: VcsState) => {
+    baseline.clear();
+    addBaseline(state);
+    for (const path of baseline) created.delete(path);
+  };
+
+  const pruneBaseline = (state: VcsState) => {
+    const present = new Set(state.status.map((file) => pathKey(file.path)));
+    for (const path of baseline) if (!present.has(path)) baseline.delete(path);
   };
 
   const holdAbsorb = (state: VcsState = useVcs.getState()) => {
-    absorb(state);
+    addBaseline(state);
     absorbAt = { status: state.status, version: state.version };
   };
 
@@ -45,7 +72,7 @@ export function createExternalAdditions() {
     const workAside = !staging && localChangesMayBeAside();
     if (workAside) {
       aside = true;
-      absorb(state);
+      addBaseline(state);
       return;
     }
     if (aside) {
@@ -56,63 +83,116 @@ export function createExternalAdditions() {
     if (absorbAt) {
       if (state.status === absorbAt.status && state.version === absorbAt.version) return;
       absorbAt = null;
-      absorb(state);
+      addBaseline(state);
       return;
     }
-    if (
-      !state.available ||
-      !state.root ||
-      !state.statusLoaded ||
-      !state.rootsSettled ||
-      state.error ||
-      useProject.getState().opening
-    ) {
-      absorb(state);
+    if (!active()) {
+      initialized = false;
+      refreshingBaseline = false;
+      created.clear();
       return;
     }
-    const conf = workflowSettings().vcs.confirmation;
+    if (!settled(state)) {
+      addBaseline(state);
+      return;
+    }
     if (!initialized) {
+      if (refreshingBaseline) return;
+      replaceBaseline(state);
       initialized = true;
-      absorb(state);
       return;
     }
-    if (conf.onCreate !== "silently" || !conf.applyToExternalFiles) {
-      absorb(state);
-      return;
-    }
+    pruneBaseline(state);
     const files = state.status.filter((file) => {
       if (file.unstaged !== "untracked" || file.staged || file.path.endsWith("/")) return false;
       const path = pathKey(file.path);
-      return !seen.has(path) && isGitFile(path, state);
+      return (
+        created.has(path) &&
+        !baseline.has(path) &&
+        !autoStaged.has(path) &&
+        !blocked.has(path) &&
+        isGitFile(path, state)
+      );
     });
     if (!files.length) {
-      absorb(state);
+      addBaseline(state);
       return;
     }
     if (staging) return;
 
     const paths = files.map((file) => file.path);
-    absorb(state);
+    const keys = files.map((file) => pathKey(file.path));
     staging = true;
     const started = session;
+    const run = ++stagingRun;
     const title = addFilesTitle(paths.length, vcsNameOf(paths, state.roots, state.kinds));
-    void runOp(title, () => call(commands.vcsStage(paths))).finally(() => {
-      staging = false;
-      if (!disposed && started === session) processStatus();
+    void runOp(title, async () => {
+      await stageInOrder(() => call(commands.vcsStage(paths)));
+      return true;
+    }).then((ok) => {
+      if (disposed) return;
+      if (started === session) {
+        for (const key of keys) {
+          created.delete(key);
+          if (ok) autoStaged.add(key);
+          else blocked.add(key);
+        }
+      }
+      if (stagingRun === run) staging = false;
+      processStatus();
     });
   };
 
+  const startBaseline = () => {
+    baseline.clear();
+    created.clear();
+    initialized = false;
+    refreshingBaseline = true;
+    const run = ++baselineRun;
+    const started = session;
+    void refreshNow()
+      .then(() => {
+        if (disposed || run !== baselineRun || started !== session || !active()) return;
+        refreshingBaseline = false;
+        const state = useVcs.getState();
+        if (!settled(state)) return;
+        replaceBaseline(state);
+        initialized = true;
+        processStatus(state);
+      })
+      .catch(() => {
+        if (disposed || run !== baselineRun || started !== session) return;
+        refreshingBaseline = false;
+      });
+  };
+
   const initial = useVcs.getState();
-  if (initial.statusLoaded && initial.rootsSettled) initialized = true;
-  absorb(initial);
+  if (active()) {
+    if (settled(initial)) {
+      replaceBaseline(initial);
+      initialized = true;
+    }
+  }
   aside = localChangesMayBeAside();
 
   const stopVcs = useVcs.subscribe((state) => processStatus(state));
+  const stopEvents = onIdeEvent("fsChanged", (event) => {
+    if (disposed || !active()) return;
+    if (event.ignoreRules?.length) {
+      // Ignore-rule changes can reveal unrelated old files; they are not creations.
+      created.clear();
+      return;
+    }
+    for (const path of event.created) {
+      const key = pathKey(path);
+      if (!baseline.has(key) && !autoStaged.has(key) && !blocked.has(key)) created.add(key);
+    }
+  });
   const stopGit = onGitWorkChange((active) => {
     if (staging) return;
     if (active) {
       aside = true;
-      absorb();
+      addBaseline();
     } else {
       aside = false;
       holdAbsorb();
@@ -120,26 +200,51 @@ export function createExternalAdditions() {
   });
   const stopSettings = onWorkflowSettingsChange(
     (settings) => [settings.vcs.confirmation.onCreate, settings.vcs.confirmation.applyToExternalFiles] as const,
-    () => absorb(),
+    ([onCreate, apply]) => {
+      if (disposed) return;
+      if (onCreate !== "silently" || !apply) {
+        baseline.clear();
+        created.clear();
+        initialized = false;
+        refreshingBaseline = false;
+        baselineRun++;
+        return;
+      }
+      startBaseline();
+    },
   );
   const stopProject = useProject.subscribe((state, previous) => {
     if (state.project?.root === previous.project?.root && !(state.opening && !previous.opening)) return;
     session++;
-    seen.clear();
+    baselineRun++;
+    stagingRun++;
+    baseline.clear();
+    autoStaged.clear();
+    blocked.clear();
+    created.clear();
     initialized = false;
+    refreshingBaseline = false;
     aside = false;
     absorbAt = null;
+    staging = false;
   });
 
   return {
     /** Marks paths created by an explicit IDE operation as belonging to that flow. */
     ignore(paths: readonly string[]) {
-      for (const path of paths) seen.add(pathKey(path));
+      for (const path of paths) {
+        const key = pathKey(path);
+        created.delete(key);
+        blocked.add(key);
+      }
     },
     dispose() {
       disposed = true;
       session++;
+      baselineRun++;
+      stagingRun++;
       stopVcs();
+      stopEvents();
       stopGit();
       stopSettings();
       stopProject();
