@@ -801,6 +801,16 @@ pub struct DecorationSet {
     pub tree: bool,
     pub items: Vec<ide_plugin::Decoration>,
     pub file: Option<ide_plugin::FileDecoration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<PublishedNotice>,
+}
+
+/// The token identifies one publication, even when a plugin repeats identical text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PublishedNotice {
+    pub token: String,
+    pub source: String,
+    pub content: ide_plugin::EditorNotice,
 }
 
 /// A request that the invoking window acknowledges through plugin_answer_command.

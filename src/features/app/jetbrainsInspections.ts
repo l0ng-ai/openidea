@@ -9,6 +9,9 @@ import {
   CUCUMBER_UNDEFINED_STEP_INSPECTION,
   GRADLE_CATALOG_REFERENCE_INSPECTION,
   JAVA_SERIAL_VERSION_INSPECTION,
+  JS_ARROW_FUNCTION_BRACES_INSPECTION,
+  JS_OPERATOR_ASSIGNMENT_INSPECTION,
+  JS_STRING_CONCATENATION_INSPECTION,
   MARKDOWN_HEADER_SPACE_INSPECTION,
   MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION,
   MARKDOWN_OUTDATED_TOC_INSPECTION,
@@ -28,6 +31,9 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["SpellCheckingInspection", SPELLING_INSPECTION],
   ["PyPackageRequirementsInspection", PYTHON_REQUIREMENTS_INSPECTION],
   ["SerializableHasSerialVersionUIDField", JAVA_SERIAL_VERSION_INSPECTION],
+  ["JSArrowFunctionBracesCanBeRemoved", JS_ARROW_FUNCTION_BRACES_INSPECTION],
+  ["ReplaceAssignmentWithOperatorAssignmentJS", JS_OPERATOR_ASSIGNMENT_INSPECTION],
+  ["JSStringConcatenationToES6Template", JS_STRING_CONCATENATION_INSPECTION],
   ["TomlUnresolvedReference", GRADLE_CATALOG_REFERENCE_INSPECTION],
   ["CucumberUndefinedStep", CUCUMBER_UNDEFINED_STEP_INSPECTION],
   ["MavenDuplicateDependenciesInspection", MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION],
@@ -82,8 +88,12 @@ function parseTool(tool: Element, out: Record<string, InspectionOverride>, unmap
   if (!name) return false;
   for (const scope of Array.from(tool.children).filter((c) => c.tagName === "scope"))
     unmapped.add(`${name} (${attr(scope, "name") ?? "scope"})`);
-  // With scopes, `enabled_by_default` is "everywhere else"; without, it equals `enabled`.
-  const on = attr(tool, "enabled_by_default") ?? attr(tool, "enabled");
+  // With scopes, `enabled_by_default` is "everywhere else"; without, `enabled` is the state in
+  // the profile (an inspection off by default can be enabled there, leaving `enabled_by_default` false).
+  const hasScopes = Array.from(tool.children).some((c) => c.tagName === "scope");
+  const on = hasScopes
+    ? (attr(tool, "enabled_by_default") ?? attr(tool, "enabled"))
+    : (attr(tool, "enabled") ?? attr(tool, "enabled_by_default"));
   const enabled = on === undefined ? undefined : on === "true";
   const level = attr(tool, "level");
   const severity = LEVELS[level ?? ""];

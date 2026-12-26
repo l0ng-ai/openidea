@@ -170,4 +170,41 @@ describe("plugin project view panes", () => {
     await store.expandSelected();
     expect(store.useProjectTree.getState().expanded.has(a!.key)).toBe(true);
   });
+
+  it("keeps a plugin pane selected across restarts and plugin reloads", async () => {
+    const id = panes.projectViewPaneId("test.persist", "view");
+    dispose.push(store.startProjectViewPanes());
+    dispose.push(panes.registerProjectViewPane({ id, title: "Persist", weight: 10, modifyChildren: async () => null }));
+    store.setViewMode(id);
+    expect(localStorage.getItem("openidea.projectTree.mode")).toBe(JSON.stringify(id));
+
+    // The plugin unloads (reload, update, restart before it loads): Project shows,
+    // but the stored pane id survives.
+    const unregister = dispose.pop()!;
+    unregister();
+    await vi.waitFor(() => expect(store.useProjectTree.getState().mode).toBe("project"));
+    expect(localStorage.getItem("openidea.projectTree.mode")).toBe(JSON.stringify(id));
+
+    // The plugin loads again (or after a restart): the stored pane is selected.
+    dispose.push(panes.registerProjectViewPane({ id, title: "Persist", weight: 10, modifyChildren: async () => null }));
+    await vi.waitFor(() => expect(store.useProjectTree.getState().mode).toBe(id));
+  });
+
+  it("drops the stored plugin pane once another view is chosen", async () => {
+    const id = panes.projectViewPaneId("test.drop", "view");
+    dispose.push(store.startProjectViewPanes());
+    dispose.push(panes.registerProjectViewPane({ id, title: "Drop", weight: 10, modifyChildren: async () => null }));
+    store.setViewMode(id);
+    const unregister = dispose.pop()!;
+    unregister();
+    await vi.waitFor(() => expect(store.useProjectTree.getState().mode).toBe("project"));
+
+    store.setViewMode("project");
+    expect(localStorage.getItem("openidea.projectTree.mode")).toBe(JSON.stringify("project"));
+    store.setViewMode("projectFiles");
+    expect(localStorage.getItem("openidea.projectTree.mode")).toBe(JSON.stringify("projectFiles"));
+    dispose.push(panes.registerProjectViewPane({ id, title: "Drop", weight: 10, modifyChildren: async () => null }));
+    await Promise.resolve();
+    expect(store.useProjectTree.getState().mode).toBe("projectFiles");
+  });
 });

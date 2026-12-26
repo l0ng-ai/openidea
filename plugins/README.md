@@ -329,6 +329,17 @@ dependency never blocks; when present it starts first. A plugin that lists a
 plugin as optional and contributes to its points has those contributions
 applied when that plugin is installed or enabled later, without a restart.
 
+**Installing from the marketplace.** A plugin installs together with the
+required plugins that are missing or too old, and with what those require, from
+one install page that lists each plugin with its own permissions. If one of them
+cannot be downloaded or installed, none is, and the versions in use before stay.
+The plugin's own optional dependencies are offered unchecked. When a required
+plugin is not in the marketplace, no version suits every plugin that needs it,
+or plugins require each other, the IDE names them and installs nothing.
+`openidea-plugin index` writes each package's `[[depends]]` to the index for
+this; with an entry that lists none, the plugin installs alone. So does a plugin
+installed from disk.
+
 **Reading contributions.** The plugin that declares a point reads what others
 contributed with `host::extension_contributions(point)` (see _API 1.5_), and
 hears `EventKind::ExtensionsChanged` when that changes. A contribution is data:
@@ -1395,6 +1406,8 @@ then run `openidea-plugin check`.
 | `host::set_font_decorations`                                                                                   | `decorations.set-fonts`                      | API 1.26: editor decorations with a `font` override (`family`, `size_percent` 50–200, `weight`, `style`); unset dimensions keep normal styling, empty overrides are dropped, and an out-of-range size fails the call. Shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                            |
 | `host::set_font_labels`                                                                                        | `decorations.set-label-fonts`                | API 1.26: inline labels with a `font` override for the label text; the characters under it are unchanged. Shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                                                                        |
 | `host::set_file_decoration`, `clear_file_decorations`                                                          | `decorations.{set-file,clear-file}`          | API 1.4: project-tree badges/styles. Requires `project.read`.                                                                                                                                                                                                                                                                                                                                                                               |
+| `host::set_editor_notice`                                                                                      | `decorations.set-editor-notice`              | API 1.27: file banners with up to three command links. Requires `project.read`.                                                                                                                                                                                                                                                                                                                                                             |
+| `host::clear_editor_notice`                                                                                    | `decorations.clear-editor-notice`            | API 1.27: withdraw a notice from one or all files. Requires `project.read`.                                                                                                                                                                                                                                                                                                                                                                 |
 | `host::set_file_note`                                                                                          | `decorations.set-file-note`                  | API 1.7: a note after the name in the project tree (one line, at most 200 characters). Requires `project.read`.                                                                                                                                                                                                                                                                                                                             |
 | `host::set_file_icon`, `set_file_icons`                                                                        | `decorations.{set-file-icon,set-file-icons}` | API 1.8: assign one of the plugin's declared `[[contributes.fileIcons]]` icons to a file or plain folder by path (individually or up to 10,000 entries per set). Requires `project.read`.                                                                                                                                                                                                                                                   |
 | `Project::search_text(query, limit)`                                                                           | `workspace.project.search-text`              | API 1.4: cancellable Find in Files with unsaved documents and project excludes, at most 10,000 matches. Requires `project.read`.                                                                                                                                                                                                                                                                                                            |
@@ -2052,6 +2065,39 @@ set in all projects. Each plugin has at most 50 editor sets and 50 tree sets,
 10,000 editor items per file across its sets, and 4 MiB total metadata. Disabling,
 unloading or crashing the plugin withdraws them; idle reclamation preserves them.
 
+API 1.27 adds file notices above text editors. Declare `engines.openidea = "^1.27"`
+and request `project.read`. For example, for a declared `sync` command:
+
+```rust
+use openidea_plugin::{CardAction, EditorNotice, host};
+
+host::set_editor_notice(path, "scope", &EditorNotice {
+    level: "warning".into(),
+    text: "This file is outside the sync scope".into(),
+    icon: None,
+    actions: vec![CardAction {
+        label: "Resync file".into(),
+        command: "sync".into(),
+        argument: Some(path.into()),
+        icon: None,
+        tooltip: None,
+    }],
+})?;
+```
+
+Notices follow the file across splits, windows and reopens. They appear below
+built-in banners in plugin and notice id order. Use one nonempty line of up to
+256 characters, a level of `info` (the fallback), `warning` or `error` and an
+optional icon name or declared marker SVG path. Up to three actions run the
+plugin's own commands with their arguments in the clicking window, with the
+same grants as Find Action. Invalid updates leave the previous notice intact.
+
+The same id replaces the notice for that file. Dismissing it hides it there
+until the next set. Use `host::clear_editor_notice(Some(path), "scope")` for
+one file or `host::clear_editor_notice(None, "scope")` for all files. Notice
+ids are independent of editor and tree sets. Each plugin may use 16 ids and
+three notices per file within the shared 4 MiB decoration budget.
+
 API 1.16 adds `set_markdown_decorations`: the same items, limits and set ids, with
 `markdown_hover` rendered as a hover card (the editor's Markdown hover, including
 code highlighting and safe links) while the pointer rests on the range or its
@@ -2585,7 +2631,12 @@ it, with the same prompts and editor window as `resolve_code_action`. File actio
 the tool that found them (`source`) and be `unnecessary` (faded) or
 `deprecated` (struck through).
 Editor providers run under the edit-path budget: 50 ms, after which the
-result is dropped, and an interruption at 500 ms. Navigation the user asked
+result is dropped (logged as a warning at most once a minute per plugin and
+call kind, with the elapsed or queued time and host-call summary), and an
+interruption at 500 ms. Each host read (`Project::read_file`, `fs`, …) is a
+round-trip of up to a few milliseconds against those 50 ms, so keep per-call
+reads to a handful or answer from state kept in memory, and check
+`host::call_budget()` (`answer_ms`) before optional work. Navigation the user asked
 for (`definition`, `implementation`, `type-definition`) has 500 ms and 2 s
 instead; `implementation` for gutter markers keeps the edit-path budget. Every plugin providing a
 kind is asked at the same time, so each has the whole budget. When a

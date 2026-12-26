@@ -462,6 +462,7 @@ fs_create_file_bytes                         always             project_host bin
 fs_delete                                    always             project_host bindings async
 fs_delete_many                               always             project_host bindings async
 fs_delete_with_undo                          always             project_host bindings async
+fs_diff_texts                                always             project_host bindings async
 fs_entry_kind                                always             project_host bindings async
 fs_find_package_dir                          always             project_host bindings async
 fs_has_trash                                 always             project_host bindings sync
@@ -484,6 +485,7 @@ fs_resolve_reference                         always             project_host bin
 fs_same_file                                 always             project_host bindings async
 fs_scratches_dir                             always             project_host bindings async
 fs_set_writable                              always             project_host bindings async
+fs_stamps                                    always             project_host bindings async
 fs_synchronize_directories                   always             project_host bindings async
 fs_undo_delete                               always             project_host bindings async
 gh_account_repos                             outside_restricted project_host bindings async
@@ -759,6 +761,7 @@ plugin_device_prepare                        trusted            project_host bin
 plugin_device_providers                      trusted            project_host bindings async
 plugin_devices                               trusted            project_host bindings async
 plugin_diff_review_action                    trusted            project_host bindings async
+plugin_dismiss_editor_notice                 trusted            project_host bindings sync
 plugin_download_update                       always             desktop      bindings async
 plugin_editor_tab_title                      trusted            project_host bindings async
 plugin_endpoints                             trusted            project_host bindings async
@@ -769,6 +772,7 @@ plugin_formatters                            trusted            project_host bin
 plugin_grant                                 outside_restricted desktop      bindings async
 plugin_gutter_actions                        trusted_file       project_host bindings async
 plugin_install_dir                           outside_restricted desktop      bindings async
+plugin_install_set                           outside_restricted desktop      bindings async
 plugin_installed_intellij_themes             always             desktop      bindings async
 plugin_language_visuals                      trusted_file       project_host bindings async
 plugin_line_marker_languages                 trusted            project_host bindings async
@@ -777,6 +781,7 @@ plugin_list                                  always             desktop      bin
 plugin_log_tab_spawn                         trusted            desktop      bindings async
 plugin_market                                always             desktop      bindings async
 plugin_market_download                       always             desktop      bindings async
+plugin_market_install_set                    always             desktop      bindings async
 plugin_market_screenshots                    always             desktop      bindings async
 plugin_market_url                            always             desktop      bindings sync
 plugin_navigation_files                      trusted            project_host bindings async

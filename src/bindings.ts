@@ -1298,6 +1298,11 @@ export const commands = {
 	 *  View Undo.
 	 */
 	fsDeleteWithUndo: (path: string, permanently: boolean | null) => typedError<DeletionUndo, IdeError>(__TAURI_INVOKE("fs_delete_with_undo", { path, permanently })),
+	/**
+	 *  What changed in each file on disk since it had `text`, as an open document gets it when it is
+	 *  reloaded.
+	 */
+	fsDiffTexts: (files: KnownText[]) => typedError<TextDiff[], IdeError>(__TAURI_INVOKE("fs_diff_texts", { files })),
 	fsEntryKind: (path: string) => typedError<EntryKind, IdeError>(__TAURI_INVOKE("fs_entry_kind", { path })),
 	/**
 	 *  The folder of the Java package `name` in the first of `roots` (folders or `<archive>!`) that has
@@ -1379,6 +1384,8 @@ export const commands = {
 	 *  wait for a login.
 	 */
 	fsSetWritable: (path: string, writable: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("fs_set_writable", { path, writable })),
+	/**  Changes when a file does: its modification time and size. `None` for one that is missing. */
+	fsStamps: (paths: string[]) => typedError<(string | null)[], IdeError>(__TAURI_INVOKE("fs_stamps", { paths })),
 	/**
 	 *  Runs Compare Directories' synchronisation operations in order. A failed operation is
 	 *  reported and the rest still run; cancellation stops before the next one.
@@ -1991,7 +1998,8 @@ export const commands = {
 	label: string,
 } | null, IdeError>(__TAURI_INVOKE("maven_goto_declaration", { pom, pos })),
 	/**
-	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows —
+	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows — the one the
+	 *  project's Maven options name (`.mvn/maven.config`, `.mvn/jvm.config`, `MAVEN_OPTS`), else
 	 *  the `<localRepository>` of the user settings file (the configured one, else the one `-s` in
 	 *  `.mvn/maven.config` names, else `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
 	 *  `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
@@ -2316,6 +2324,8 @@ export const commands = {
 	pluginDevices: (pluginId: string, providerId: string) => typedError<Device[], IdeError>(__TAURI_INVOKE("plugin_devices", { pluginId, providerId })),
 	/**  Sends one action to the owner of a review and returns its replacement snapshot. */
 	pluginDiffReviewAction: (session: string, action: DiffReviewAction) => typedError<DiffReview, IdeError>(__TAURI_INVOKE("plugin_diff_review_action", { session, action })),
+	/**  Dismiss only the publication the user saw, across all windows. */
+	pluginDismissEditorNotice: (pluginId: string, token: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_dismiss_editor_notice", { pluginId, token })),
 	/**
 	 *  Downloads the marketplace's newer version of the installed plugin `id` without installing it:
 	 *  it is installed the next time the IDE starts. `None` when no update of `id` is offered.
@@ -2350,6 +2360,8 @@ export const commands = {
 	 *  the capabilities the user accepted on the install page.
 	 */
 	pluginInstallDir: (path: string, consent: Consent) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_install_dir", { path, consent })),
+	/**  Installs `packages` in order, or none of them: a plugin after the plugins it depends on. */
+	pluginInstallSet: (packages: ConsentedPackage[]) => typedError<PluginInfo[], IdeError>(__TAURI_INVOKE("plugin_install_set", { packages })),
 	/**  Theme plugins installed in the JetBrains IDEs of this user, the ones in use first. */
 	pluginInstalledIntellijThemes: () => typedError<InstalledIntellijTheme[], IdeError>(__TAURI_INVOKE("plugin_installed_intellij_themes")),
 	pluginLanguageVisuals: (doc: DocId) => typedError<PluginLanguageVisuals, IdeError>(__TAURI_INVOKE("plugin_language_visuals", { doc })),
@@ -2374,8 +2386,10 @@ export const commands = {
 	pluginLogTabSpawn: (pluginId: string, key: string, on: string[], cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_log_tab_spawn", { pluginId, key, on, cols, rows, onOutput })),
 	/**  The marketplace's plugins: read again when `refresh` or when none was read yet, else the last index read. */
 	pluginMarket: (refresh: boolean) => typedError<MarketPlugin_Serialize[], IdeError>(__TAURI_INVOKE("plugin_market", { refresh })),
-	/**  Downloads and checks a marketplace plugin; returns the folder for the install page. */
-	pluginMarketDownload: (id: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id })),
+	/**  Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page. */
+	pluginMarketDownload: (id: string, version: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id, version })),
+	/**  What installing a marketplace plugin brings along, with the optional dependencies in `optional`. */
+	pluginMarketInstallSet: (id: string, optional: string[]) => typedError<InstallSet, IdeError>(__TAURI_INVOKE("plugin_market_install_set", { id, optional })),
 	/**  The screenshots of a marketplace plugin, downloaded and checked. */
 	pluginMarketScreenshots: (id: string) => typedError<PluginScreenshot[], IdeError>(__TAURI_INVOKE("plugin_market_screenshots", { id })),
 	pluginMarketUrl: () => __TAURI_INVOKE<string | null>("plugin_market_url"),
@@ -3640,8 +3654,11 @@ export const commands = {
 	 *  through `on_event` and left out. Cancel with `cancel_request(request)`.
 	 */
 	toolsInstallDownloadedUpdates: (request: RequestId, onEvent: Channel<InstallEvent>) => typedError<ToolUpdate[], IdeError>(__TAURI_INVOKE("tools_install_downloaded_updates", { request, onEvent })),
-	/**  Status of every known language server / debug adapter and the languages using it. */
-	toolsList: () => typedError<ToolInfo[], IdeError>(__TAURI_INVOKE("tools_list")),
+	/**
+	 *  Status of every known language server / debug adapter and the languages using it; of `names`
+	 *  only when given, which doesn't wait for the other tools' version checks.
+	 */
+	toolsList: (names: string[] | null) => typedError<ToolInfo[], IdeError>(__TAURI_INVOKE("tools_list", { names })),
 	/**  Removes a tool the IDE installed. */
 	toolsUninstall: (name: string) => typedError<ToolInfo, IdeError>(__TAURI_INVOKE("tools_uninstall", { name })),
 	/**
@@ -9627,6 +9644,12 @@ export type Consent = {
 	signerChange?: boolean,
 };
 
+/**  An unpacked package and the user's answer for it. */
+export type ConsentedPackage = {
+	path: IpcPath,
+	consent: Consent,
+};
+
 /**  A clickable link rule for Run and Debug console output (API 1.21, `ui.set-console-links`). */
 export type ConsoleLinkRule = {
 	pattern: string,
@@ -11125,6 +11148,7 @@ export type DecorationSet_Deserialize = {
 	tree: boolean,
 	items: Decoration_Deserialize[],
 	file: FileDecoration | null,
+	notice?: PublishedNotice | null,
 };
 
 /**  A plugin-owned editor or project-tree decoration set for one file. */
@@ -11135,6 +11159,7 @@ export type DecorationSet_Serialize = {
 	tree: boolean,
 	items: Decoration_Serialize[],
 	file: FileDecoration | null,
+	notice?: PublishedNotice | null,
 };
 
 /**  An editor decoration. */
@@ -12344,6 +12369,14 @@ export type EditorLaunch_Serialize = {
 	request?: string | null,
 };
 
+/**  A plugin banner above a file's text editors (API 1.27). */
+export type EditorNotice = {
+	level: string,
+	text: string,
+	icon: string | null,
+	actions: CardAction[],
+};
+
 export type EditorSettings = EditorSettings_Serialize | EditorSettings_Deserialize;
 
 export type EditorSettings_Deserialize = {
@@ -12351,7 +12384,13 @@ export type EditorSettings_Deserialize = {
 	fontSize?: number | null,
 	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
 	maxCodeInsightFileSizeMb?: number,
+	/**  In pixels. */
 	lineHeight?: number | null,
+	/**
+	 *  Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+	 *  `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+	 */
+	lineSpacing?: number | null,
 	tabSize?: number,
 	insertSpaces?: boolean,
 	softWrap?: boolean,
@@ -12422,7 +12461,13 @@ export type EditorSettings_Serialize = {
 	fontSize: number | null,
 	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
 	maxCodeInsightFileSizeMb: number,
+	/**  In pixels. */
 	lineHeight: number | null,
+	/**
+	 *  Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+	 *  `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+	 */
+	lineSpacing: number | null,
 	tabSize: number,
 	insertSpaces: boolean,
 	softWrap: boolean,
@@ -15040,6 +15085,34 @@ export type IndentConfig_Serialize = {
 
 export type IndentStyle = "space" | "tab";
 
+/**
+ *  A plugin a listed version depends on. Unlike the manifest's declaration it
+ *  accepts unknown fields: a later index may say more about it.
+ */
+export type IndexDependency = IndexDependency_Serialize | IndexDependency_Deserialize;
+
+/**
+ *  A plugin a listed version depends on. Unlike the manifest's declaration it
+ *  accepts unknown fields: a later index may say more about it.
+ */
+export type IndexDependency_Deserialize = {
+	id: string,
+	/**  Semver requirement on its version; none accepts any. */
+	version?: string | null,
+	optional?: boolean,
+};
+
+/**
+ *  A plugin a listed version depends on. Unlike the manifest's declaration it
+ *  accepts unknown fields: a later index may say more about it.
+ */
+export type IndexDependency_Serialize = {
+	id: string,
+	/**  Semver requirement on its version; none accepts any. */
+	version?: string | null,
+	optional?: boolean,
+};
+
 /**  A published plugin version. */
 export type IndexEntry = IndexEntry_Serialize | IndexEntry_Deserialize;
 
@@ -15095,6 +15168,8 @@ export type IndexEntry_Deserialize = {
 	 *  in any folder (`*.pio`).
 	 */
 	suggest?: string[],
+	/**  The manifest's `[[depends]]`. Empty in an index written before it was listed. */
+	depends?: IndexDependency_Deserialize[],
 };
 
 /**  A published plugin version. */
@@ -15149,6 +15224,8 @@ export type IndexEntry_Serialize = {
 	 *  in any folder (`*.pio`).
 	 */
 	suggest: string[],
+	/**  The manifest's `[[depends]]`. Empty in an index written before it was listed. */
+	depends?: IndexDependency_Serialize[],
 };
 
 /**  The average of a plugin's reviews (1–5 stars) and how many there are. */
@@ -15423,6 +15500,15 @@ export type InstallEvent =
 /**  Download progress; `fraction` is 0..1 when the size is known. */
 { type: "progress"; fraction: number | null; message: string };
 
+/**  One plugin to install. */
+export type InstallItem = {
+	id: string,
+	name: string,
+	version: string,
+	/**  The installed version it replaces. */
+	replaces: string | null,
+};
+
 /**  What the install page shows before anything is copied. */
 export type InstallPreview = {
 	id: string,
@@ -15432,6 +15518,11 @@ export type InstallPreview = {
 	authors: string[],
 	hasCode: boolean,
 	capabilities: CapabilityInfo[],
+	/**
+	 *  Ids of the `capabilities` the installed version was neither granted nor
+	 *  refused (all of them on a first install).
+	 */
+	gained: string[],
 	contributions: ContributionCount[],
 	warnings: string[],
 	/**  Version currently installed under the same id. */
@@ -15454,6 +15545,21 @@ export type InstallPreview = {
 	needsConsent: boolean,
 };
 
+/**  Why a plugin's dependencies can't be installed with it. */
+export type InstallProblem = 
+/**  Not in the marketplace. */
+{ kind: "missing"; need: PluginRequirement } | 
+/**  Neither installed nor in the marketplace in an accepted version. */
+{ kind: "version"; need: PluginRequirement; found: string; installed: boolean } | 
+/**  The accepted versions need a newer plugin API than this IDE's. */
+{ kind: "engine"; need: PluginRequirement; version: string } | 
+/**  Two plugins accept no common version of a third. */
+{ kind: "conflict"; id: string; needs: PluginRequirement[] } | 
+/**  `a → b → a`. */
+{ kind: "cycle"; ring: string[] } | 
+/**  More plugins than an install brings along. */
+{ kind: "tooMany" };
+
 export type InstallRemoteSkillRequest = {
 	owner: string,
 	repo: string,
@@ -15469,6 +15575,15 @@ export type InstallRemoteSkillRequest = {
 	confirmWarnings?: boolean,
 	/**  Must be `true` to replace an existing folder of the same name in `scope`. */
 	overwrite?: boolean,
+};
+
+/**  The plugins to install, every one after those it depends on. */
+export type InstallSet = {
+	/**  Empty when there is a `problem`. */
+	plugins: InstallItem[],
+	/**  The plugin's own optional dependencies that are not installed and could be. */
+	optional: InstallItem[],
+	problem: InstallProblem | null,
 };
 
 /**  The settings folder of a JetBrains IDE (or Android Studio) of this user. */
@@ -16074,6 +16189,12 @@ export type JvmValue = { kind: "null" } | { kind: "primitive"; typeName: string;
 export type KernelSpec = {
 	name: string,
 	displayName: string,
+};
+
+/**  A file and the text it had when last read. */
+export type KnownText = {
+	path: string,
+	text: string,
 };
 
 /**  Editor › Code Style › <Language> › Tabs and Indents (unset fields inherit). */
@@ -19338,6 +19459,14 @@ export type PluginRating = {
 	distribution: number[],
 };
 
+/**  A requirement and the plugin that has it. */
+export type PluginRequirement = {
+	/**  Name of the plugin that requires it. */
+	by: string,
+	/**  `acme.base ^1.0`. */
+	requirement: string,
+};
+
 export type PluginReview = {
 	id: string,
 	rating: number,
@@ -20173,6 +20302,13 @@ export type PruneTarget = "containers" |
 "allImages" | "volumes" | "networks" | 
 /**  Stopped containers, unused networks, dangling images and build cache. */
 "system";
+
+/**  The token identifies one publication, even when a plugin repeats identical text. */
+export type PublishedNotice = {
+	token: string,
+	source: string,
+	content: EditorNotice,
+};
 
 export type PublisherReply = {
 	body: string,
@@ -24205,6 +24341,13 @@ export type TextChange = {
 	insert: string,
 };
 
+/**  What [`fs_diff_texts`] says of a file. */
+export type TextDiff = { kind: "changes"; changes: TextChange[] } | 
+/**  Binary, or over [`ide_vfs::LARGE_FILE_THRESHOLD`]. */
+{ kind: "noText" } | 
+/**  Missing, or it can't be read now. */
+{ kind: "unread" };
+
 /**  An edit expressed in line/column coordinates (LSP `TextEdit`). */
 export type TextEdit = {
 	range: Range,
@@ -25205,6 +25348,8 @@ export type Variable_Serialize = {
 export type VcsConfirmationSettings = {
 	/**  `ask` | `silently` | `never`. */
 	onCreate?: string,
+	/**  Add files created outside OpenIDEA when `on_create` is `silently`. */
+	applyToExternalFiles?: boolean,
 	onDelete?: string,
 	/**  Update Project opens its options dialog first. */
 	showUpdateOptions?: boolean,

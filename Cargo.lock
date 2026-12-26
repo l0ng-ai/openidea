@@ -4835,11 +4835,13 @@ dependencies = [
  "dunce",
  "ide-core",
  "ide-run",
+ "percent-encoding",
  "quick-xml 0.42.0",
  "serde",
  "serde_json",
  "specta",
  "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -5168,6 +5170,7 @@ dependencies = [
  "criterion",
  "dunce",
  "globset",
+ "hashbrown 0.17.1",
  "ide-core",
  "ide-index",
  "ide-language",
@@ -5466,6 +5469,7 @@ dependencies = [
  "ide-ssh",
  "ignore",
  "parking_lot 0.12.5",
+ "percent-encoding",
  "serde",
  "serde_json",
  "specta",

@@ -220,6 +220,82 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 内层作用域中的函数或类定义、具名参数或赋值目标使用了外层作用域绑定的名称时，会显示弱警告**名称 'x' 遮蔽了外层作用域中的名称**。外层绑定包括模块、外层函数和 lambda 中的函数与类定义、参数、赋值、循环目标、`with … as` 与 `except … as` 名称、导入以及 `:=` 目标。`self`、`_`、以下划线开头的参数、类体中的定义与赋值、推导式变量以及声明为 `global` 或 `nonlocal` 的名称不作提示。在方法中，所在类的属性仍算外层名称，但其方法和嵌套类不算。该警告由 IDE 根据语法树计算，不依赖 basedpyright 或 Ruff。将光标放在带下划线的名称上，按 `⌥⏎` / `Alt+Enter` 会提供**重命名元素**。可在**设置 › 编辑器 › 检查**中关闭**遮蔽外层作用域的名称**，或使用 `# noinspection PyShadowingNames` 关闭该警告。
 
+### 多余的反斜杠
+
+圆括号、方括号或花括号内的反斜杠续行（包括带括号的表达式、元组、列表、集合、字典、调用或函数参数列表、类基类列表以及嵌套表达式）会报告为警告，因为 Python 在括号内本来就会自动连接各行。括号之外的反斜杠、字符串字面量和注释中的反斜杠、无括号的 `lambda` 参数列表以及没有括号的裸元组中的反斜杠都不报告。将光标放在反斜杠上，按 `⌥⏎` / `Alt+Enter` 可选择 **移除表达式中不必要的反斜杠**，它会删除反斜杠、换行以及下一行的缩进，仅在需要保持记号分隔时才保留一个空格。
+
+### 重新赋值方法的第一个参数
+
+在方法体中重新赋值方法的第一个参数（如 `self` 或 `cls`）会标记为警告。该检查涵盖赋值、增强赋值和带注解的赋值，`for` 循环目标（包括元组和列表目标），以及名称与第一个参数相同的嵌套 `def` 和 `class` 定义。嵌套函数中的赋值会归到外层方法报告；类体是边界，因此直接位于类体中的赋值不报告，嵌套类的方法则按其自身的第一个参数检查。模块级代码、`@staticmethod` 方法、属性目标和下标目标（`self.x = …`、`self[0] = …`）以及 `with … as self` 不检查；第一个参数声明为 `*args`、`**kwargs`、`*` 或 `/` 时没有可检查的参数。不提供快速修复。
+
+### 链式比较
+
+共享同一个操作数的 `and` 比较链（如 `a < b and b < c` 或 `b > a and b < c`）如果可以写成一条比较链，会报告为弱警告：`a < b < c`。已有的比较链也会被展平（`a < b < c and c <= d` 变为 `a < b < c <= d`），当共享操作数位于左侧时会反转运算符（`a > c and b < c` 变为 `a > c > b`）。只检查由 `<`、`>`、`<=`、`>=`、`==` 和 `!=` 组成的 `and` 比较链；`in`、`is`、`not in` 和 `is not` 比较、带括号的比较以及包含注释或换行的链不作提示。将光标放在链中，按 `⌥⏎` / `Alt+Enter` 会提供**简化链式比较**。共享操作数为常量的链（如 `a < 5 and 5 < b`）除非在**设置 › 编辑器 › 检查**中开启**忽略中间含常量的语句**，否则会报告。该检查只读取语法树，不依赖 basedpyright 或 Ruff，并可使用 `# noinspection PyChainedComparisons` 抑制。
+
+### 多余的圆括号
+
+不改变表达式读法的圆括号会报告为弱警告：
+
+- 名称或字面量外面的圆括号，例如 `(x)`、`(1)` 或 `("s")`；属性前的整数字面量（如 `(45).bit_length()`）除外；
+- `if`、`elif` 或 `while` 语句条件外面的圆括号，例如 `if (x):`；
+- `return` 或 `yield` 值外面的圆括号，例如 `return (x)`，以及 `return (x, x)` 或 `yield (1, 2)` 中元组外面的圆括号；`return (x,)` 这样的单元素元组和 `yield from (…)` 除外；
+- 左右运算数都带圆括号的 `and` 或 `or` 表达式外面的圆括号，例如 `((f()) and (g()))`；
+- 嵌套的圆括号，例如 `x = (((42)))`；
+- 空的基类列表，例如 `class A():`。
+
+跨行、包含注释、包围生成表达式，以及 `return` 和 `yield` 之外包围元组的圆括号不作报告。将光标放在被报告的圆括号上，按 `⌥⏎` / `Alt+Enter` 可选择 **移除多余的圆括号**。可在 **设置 › 编辑器 › 检查** 中用三个选项调整该检查：**忽略 % 运算符的参数** 跳过作为 `%` 运算数的字面量或名称，**忽略元组** 跳过 `return` 和 `yield` 中的元组，**忽略空的基类列表** 保持 `class A():` 原样。使用 `# noinspection PyRedundantParentheses` 可在语句级别关闭该警告。
+
+### 与 None 比较
+
+使用 `==` 或 `!=` 与 `None` 进行的比较（如 `x == None` 或 `x != None`）会报告为弱警告。只检查右侧操作数：`None == x` 不作提示（可用“翻转比较”将其变为 `x == None`）。将光标放在比较中，按 `⌥⏎` / `Alt+Enter` 可选择 **替换相等比较**，它会将 `==` 改写为 `is`、将 `!=` 改写为 `is not`：`x == None` 变为 `x is None`，`x != None` 变为 `x is not None`。在链式比较中，会改写以 `None` 结尾的那一段，因此 `a == b == None` 变为 `a == b is None`，`a == None == b` 变为 `a is None == b`。跨行、包含注释或位于不完整代码中的比较不作提示；`==` 可能用来构造查询或掩码而不是比较的地方也不作提示：类的属性（`User.email == None`）、调用参数、下标（`df[df.a == None]`），以及与 `&`、`|`、`~` 组合时。该检查只读取语法树，并可使用 `# noinspection PyComparisonWithNone` 抑制。
+
+### 列表创建
+
+给单个名称赋一个列表字面量，并在其后连续调用 `name.append(…)` 时，如果可以写成一个列表字面量，会报告弱警告：`a = []` 后跟 `a.append(1)` 和 `a.append(2)` 会变为 `a = [1, 2]`，非空字面量（如 `a = [0]`）则在其原有元素之后加上追加的元素。将光标放在赋值语句上，按 `⌥⏎` / `Alt+Enter` 会提供 **替换为列表字面量**，它会替换该字面量并删除被合并的 `append` 语句。只合并同一块中针对同一名称的连续 `append` 调用：其他语句、给其他名称的赋值、`extend` 等其他方法、用到该列表本身的参数（如 `a.append(len(a))`）、字面量或调用内部以及语句之间的注释，以及带多个参数、关键字参数或 `*`/`**` 解包的 `append` 调用都会终止该序列。带注解、链式、元组和属性目标（如 `self.a = []`），以及不是列表字面量的值（如 `a = list()`）不检查。该检查只读取语法树，不依赖 basedpyright 或 Ruff，并可使用 `# noinspection PyListCreation` 抑制。
+
+### 不正确的 docstring
+
+函数的文档字符串中参数条目与函数的具名参数不一致时，会报告为弱警告：
+
+- 文档字符串中记录的不是该函数参数的参数名，会在该名称处报告**文档字符串中存在未预期的参数 x**；
+- 函数的参数没有在文档字符串中记录时，会在函数签名中的该参数处报告**文档字符串中缺少参数 x**，且仅当文档字符串包含已识别且至少列出一个参数的参数段落时才会报告。
+
+可识别四种文档字符串格式：reStructuredText 标签行如 `:param x:`（也支持 `:parameter`、`:arg`、`:argument`、`:key` 和 `:keyword`），Epytext 的 `@param x:` 标签，标题为 `Args:`、`Arguments:` 或 `Parameters:` 的 Google 段落（条目为 `name (type): description` 或 `name: description`），以及 `Parameters` 或 `Other Parameters` 段落（条目为 `name : type` 或裸 `name`）的 NumPy 格式。只检查普通的具名参数：第一个参数命名为 `self` 或 `cls` 时跳过；`*args` 和 `**kwargs` 既不要求记录也不视为参数，因此文档字符串中以普通名称记录它们时会报告为未预期参数。默认值和类型注解不检查。
+
+没有文档字符串的函数、没有已识别参数段落的普通文档字符串、模块和类的文档字符串，以及签名或文档字符串中有语法错误的函数都不作提示；以隐式拼接或带括号字符串形式书写的文档字符串同样跳过。
+
+将光标放在被报告的参数或文档字符串中的参数名上，`⌥⏎` / `Alt+Enter` 会提供**添加文档字符串参数 'x'**（按文档字符串的格式在最后一个参数条目之后插入新条目）和**移除文档字符串参数 'x'**（删除条目所在行及其后续缩进行的续行，仅在名称只被记录一次时提供）。混用多种格式的文档字符串会按 reStructuredText、Epytext、Google、NumPy 的顺序使用最先找到的格式写入新条目；非三引号文档字符串无法插入新行，因此不提供添加条目的操作。使用 `# noinspection PyIncorrectDocstring` 可在函数级别关闭该检查。
+
+该检查只读取语法树，不依赖 basedpyright 或 Ruff。它仅基于语法，不提供 PyCharm 的 **Fix docstring** 或 **Insert docstring stub** 操作；创建文档字符串存根请使用**插入文档字符串存根**意图操作。
+
+### 嵌套的装饰器
+
+位于 `@classmethod` 或 `@staticmethod` 上方的装饰器在两者嵌套时会报告为弱警告：`classmethod` 和 `staticmethod` 先执行并返回描述符而非普通可调用对象，大多数装饰器并不期望收到这种对象。只检查最内层装饰器为纯 `classmethod` 或 `staticmethod` 引用（包括 `builtins.classmethod` 和 `builtins.staticmethod`）的情况，且只报告其上方最外层受影响的装饰器。已知能处理该描述符的外层装饰器不报告：`final`、`no_type_check`、`overload`、`override`、`type_check_only`、`singledispatchmethod`、`field_validator`、`model_validator`、`validator`、`cache_page` 和 `retry`。将光标放在被报告的装饰器上，按 `⌥⏎` / `Alt+Enter` 可选择 **移除装饰器**，它会删除该装饰器所在行。装饰器或签名中存在语法错误的定义会跳过。该检查只读取语法树，按装饰器的最后一个名称组件匹配（`typing.overload` 视为 `overload`），不解析别名；可使用 `# noinspection PyNestedDecorators` 抑制。
+
+### 字典创建
+
+先赋一个字典字面量、再逐个给键赋值的写法如果可以合并成一个字面量，会报告为弱警告：
+
+```python
+d = {}
+d['a'] = 1
+d['b'] = 2
+```
+
+改写为 `d = {'a': 1, 'b': 2}`。第一条赋值必须是 `name = {...}`，字典字面量在单行内只包含 `key: value` 条目（不含 `**` 解包，末尾不带逗号），后面紧跟同一块中连续的 `name[key] = value` 语句。键必须是字面量（`'a'`、`1`、`True`、`False` 或 `None`）；非字面量键、切片、`d['a']['b']` 这样的嵌套下标、引用字典自身的值、语句内部或语句之间的注释、多行字面量以及其他语句都会中止合并。将光标放在被报告的初始化语句上，按 `⌥⏎` / `Alt+Enter` 可选择 **替换为字典字面量**。该检查只读取语法树，不依赖 basedpyright 或 Ruff，并可使用 `# noinspection PyDictCreation` 抑制。
+
+### 遮蔽内置名称
+
+使用了 Python 内置名称的函数或类定义、具名参数或赋值目标（例如 `def list():`、`class dict:` 或 `list = []`）会报告弱警告**名称 'list' 遮蔽了内置名称**。参数包括函数和 lambda 的普通具名参数（`*args` 和 `**kwargs` 不作检查），目标包括普通赋值、元组和列表解包、带注解和增强赋值、`for` 目标、`with … as` 与 `except … as` 名称、`:=` 目标以及推导式变量。只以一个下划线开头的名称（如 `_list`；`__import__` 会报告）、直接位于类体中的定义（方法、属性和嵌套类；方法参数仍会检查）、属性目标和下标目标（`obj.id = …`、`d[id] = …`）以及导入不作提示。同时遮蔽外层作用域绑定的名称会由本检查与**遮蔽外层作用域的名称**分别报告，与 PyCharm 一致。该检查只读取语法树，内置名称列表来自高亮器，不依赖 basedpyright 或 Ruff。将光标放在带下划线的名称上，按 `⌥⏎` / `Alt+Enter` 会提供**重命名元素**。可在**设置 › 编辑器 › 检查**中关闭**遮蔽内置名称**，或使用 `# noinspection PyShadowingBuiltins` 关闭该检查。不提供 PyCharm 中忽略自定义名称列表的选项。
+
+### 增强赋值
+
+在二元表达式中重复赋值目标、另一侧为字面量的赋值语句（如 `x = x + 1` 或 `price = price * 1.2`）如果可以写成增强赋值（`x += 1`、`price *= 1.2`），会报告为弱警告。支持 `+`、`-`、`*`、`/`、`//`、`%`、`**`、`&`、`|`、`^`、`<<` 和 `>>`；目标必须是普通变量名，对 `+`、`*`、`|` 和 `&` 还可以位于右侧（`x = 1 + x` 变为 `x += 1`）。
+
+另一个操作数必须是字面量——数字、字符串（包括带前缀的字符串以及不含替换字段的普通 f-string）、`True`、`False` 或 `None`——因为该检查只读取语法树，不推断类型：`x += y` 可能会原地修改列表，而 `x = x + y` 会创建新列表，两者调用的方法也可能不同。集合字面量、`-1` 这样的负数、含插值的字符串、带括号的表达式、属性和下标目标（`obj.x = obj.x + 1`）、带注解和链式赋值、含续行符的语句以及不完整的代码不作报告；赋值语句后面的注释会保留。
+
+将光标放在该赋值语句中，按 `⌥⏎` / `Alt+Enter` 可选择 **将赋值替换为增强赋值**。该检查默认关闭，可在 **设置 › 编辑器 › 检查** 中的 **赋值可以替换为增强赋值** 开启（PyCharm 也默认关闭），也可使用 `# noinspection PyAugmentAssignment` 在语句级别抑制。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：
@@ -303,11 +379,35 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 
 安装 **Django Template LSP**（`djlsp`，在 **设置 › 语言和框架 › 语言服务器** 中安装）后，项目的模板标签、过滤器、模板名（`{% extends %}`、`{% include %}`）、静态文件和 URL 名可以补全、悬停查看文档，**转到声明** 会打开对应模板或标签的 Python 源码。它通过项目解释器运行 Django 读取这些信息，因此解释器中需要装有 Django。
 
-Django 模板的导航、**转到声明** 和 `{% url %}` 中的 URL 名补全无需 `djlsp` 也可用：Python 的 `render(request, …)`、`render_to_string`、`TemplateResponse` 或 `template_name = …` 所在行的行号栏图标会打开它命名的模板，`{% extends %}` 和 `{% include %}` 所在行的图标会打开引用的模板。模板文件第一行的图标会打开渲染该模板的视图（有多个时显示选择列表）；`{% block name %}` 块的图标跳转到基础模板链上最近的同名块，而基础模板中的块图标跳转到覆盖它的子模板块。模板名优先在项目的 `templates` 文件夹中查找，其次在项目内各应用的 `templates` 文件夹中查找；保存在变量里的模板名不会被跟踪。带有 `#partial` 后缀的模板名（如 `{% include 'card.html#item' %}`）在导航、缺失模板警告和创建模板时会解析为基础模板 `card.html`。在 Django 6 的局部模板（partial）中，`{% partial name %}` 会补全当前模板的 `{% partialdef %}` 名称，对名称使用 **转到声明** 会打开同一模板中匹配的 `{% partialdef %}`。同一模板中没有对应 `{% partialdef name %}` 的 `{% partial name %}` 会标记为警告，按 Alt+Enter 可以选择 **创建局部模板 '…'**，在该标签之后插入 `{% partialdef name %}{% endpartialdef %}`。`{% url 'name' … %}` 中引号内的 URL 名会从项目的 `urls.py` 文件补全（包括命名空间，如 `shop:product`），对它使用 **转到声明** 会打开对应的 `path(…, name=…)` 条目。`{% extends %}` 或 `{% include %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。`{% url %}` 中引号内的 URL 名若项目任何 `urls.py` 都未定义，会标记为警告；命名空间未知，或 URL 配置为动态、来自外部、或无法完整读取的名称不作提示。
-Django 模板的导航、**转到声明** 和 `{% url %}` 中的 URL 名补全无需 `djlsp` 也可用：Python 的 `render(request, …)`、`render_to_string`、`TemplateResponse` 或 `template_name = …` 所在行的行号栏图标会打开它命名的模板，`{% extends %}` 和 `{% include %}` 所在行的图标会打开引用的模板。模板文件第一行的图标会打开渲染该模板的视图（有多个时显示选择列表）；`{% block name %}` 块的图标跳转到基础模板链上最近的同名块，而基础模板中的块图标跳转到覆盖它的子模板块。模板名优先在项目的 `templates` 文件夹中查找，其次在项目内各应用的 `templates` 文件夹中查找；保存在变量里的模板名不会被跟踪。`{% url 'name' … %}` 中引号内的 URL 名会从项目的 `urls.py` 文件补全（包括命名空间，如 `shop:product`），对它使用 **转到声明** 会打开对应的 `path(…, name=…)` 条目。`{% extends %}` 或 `{% include %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。`{% url %}` 中引号内的 URL 名若项目任何 `urls.py` 都未定义，会标记为警告；命名空间未知，或 URL 配置为动态、来自外部、或无法完整读取的名称不作提示。`{% block %}` 中会补全当前模板通过字面量 `{% extends %}` 链继承的模板所定义的块名（从最近的基础模板开始，排除当前模板已定义的块名），`{% endblock %}` 中会补全最内层打开的 `{% block %}` 的名称。
-Django 模板的导航、**转到声明**、`{% extends %}` 和 `{% include %}` 中引号内的模板名补全以及 `{% url %}` 中的 URL 名补全无需 `djlsp` 也可用：Python 的 `render(request, …)`、`render_to_string`、`TemplateResponse` 或 `template_name = …` 所在行的行号栏图标会打开它命名的模板，`{% extends %}` 和 `{% include %}` 所在行的图标会打开引用的模板。模板文件第一行的图标会打开渲染该模板的视图（有多个时显示选择列表）；`{% block name %}` 块的图标跳转到基础模板链上最近的同名块，而基础模板中的块图标跳转到覆盖它的子模板块。模板名优先在项目的 `templates` 文件夹中查找，其次在项目内各应用的 `templates` 文件夹中查找；保存在变量里的模板名不会被跟踪。`{% extends 'name' %}` 和 `{% include 'name' %}` 中引号内的模板名会从项目和各应用的 `templates` 文件夹中的模板补全，名称相对于 `templates` 根目录（如 `shop/item.html`），不包含正在编辑的模板。`{% url 'name' … %}` 中引号内的 URL 名会从项目的 `urls.py` 文件补全（包括命名空间，如 `shop:product`），对它使用 **转到声明** 会打开对应的 `path(…, name=…)` 条目。`{% extends %}` 或 `{% include %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。`{% url %}` 中引号内的 URL 名若项目任何 `urls.py` 都未定义，会标记为警告；命名空间未知，或 URL 配置为动态、来自外部、或无法完整读取的名称不作提示。
-Django 模板的导航、**转到声明** 和 `{% url %}` 中的 URL 名补全无需 `djlsp` 也可用：Python 的 `render(request, …)`、`render_to_string`、`TemplateResponse` 或 `template_name = …` 所在行的行号栏图标会打开它命名的模板，`{% extends %}` 和 `{% include %}` 所在行的图标会打开引用的模板。模板文件第一行的图标会打开渲染该模板的视图（有多个时显示选择列表）；`{% block name %}` 块的图标跳转到基础模板链上最近的同名块，而基础模板中的块图标跳转到覆盖它的子模板块。模板名优先在项目的 `templates` 文件夹中查找，其次在项目内各应用的 `templates` 文件夹中查找；保存在变量里的模板名不会被跟踪。`{% url 'name' … %}` 中引号内的 URL 名会从项目的 `urls.py` 文件补全（包括命名空间，如 `shop:product`），对它使用 **转到声明** 会打开对应的 `path(…, name=…)` 条目。`{% extends %}` 或 `{% include %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。使用了未在 `{% load %}` 中加载、但由项目应用的 `templatetags` 库定义的标签或过滤器时也会标记为警告，按 Alt+Enter 可以选择 **从 … 加载**，在 `{% extends %}` 之后（或模板顶部）插入 `{% load … %}`。`{% url %}` 中引号内的 URL 名若项目任何 `urls.py` 都未定义，会标记为警告；命名空间未知，或 URL 配置为动态、来自外部、或无法完整读取的名称不作提示。
-Django 模板的导航、**转到声明** 和 `{% url %}` 中的 URL 名补全无需 `djlsp` 也可用：Python 的 `render(request, …)`、`render_to_string`、`TemplateResponse` 或 `template_name = …` 所在行的行号栏图标会打开它命名的模板，`{% extends %}` 和 `{% include %}` 所在行的图标会打开引用的模板。模板文件第一行的图标会打开渲染该模板的视图（有多个时显示选择列表）；`{% block name %}` 块的图标跳转到基础模板链上最近的同名块，而基础模板中的块图标跳转到覆盖它的子模板块。模板名优先在项目的 `templates` 文件夹中查找，其次在项目内各应用的 `templates` 文件夹中查找；保存在变量里的模板名不会被跟踪。`{% url 'name' … %}` 中引号内的 URL 名会从项目的 `urls.py` 文件补全（包括命名空间，如 `shop:product`），对它使用 **转到声明** 会打开对应的 `path(…, name=…)` 条目。`{% extends %}` 或 `{% include %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。`{% url %}` 中引号内的 URL 名若项目任何 `urls.py` 都未定义，会标记为警告；命名空间未知，或 URL 配置为动态、来自外部、或无法完整读取的名称不作提示。`{% static 'path' %}` 中引号内的路径会从项目各应用的静态文件夹和 `STATICFILES_DIRS` 补全，对它使用 **转到声明** 会打开对应文件。
+没有安装 `djlsp` 时，下面的导航、补全和警告也可用。
+
+行号栏图标和 **转到声明**：
+
+- Python 的 `render(request, …)`、`render_to_string`、`TemplateResponse` 或 `template_name = …` 所在行的行号栏图标会打开它命名的模板，`{% extends %}` 和 `{% include %}` 所在行的图标会打开引用的模板。对模板名使用 **转到声明** 效果相同。
+- 模板文件第一行的图标会打开渲染该模板的视图（有多个时显示选择列表）；`{% block name %}` 块的图标跳转到基础模板链上最近的同名块，而基础模板中的块图标跳转到覆盖它的子模板块。
+- 模板名优先在项目的 `templates` 文件夹中查找，其次在项目内各应用的 `templates` 文件夹中查找；保存在变量里的模板名不会被跟踪。带有 `#partial` 后缀的模板名（如 `{% include 'card.html#item' %}`）在导航、缺失模板警告和创建模板时会解析为基础模板 `card.html`。
+
+补全：
+
+- `{% extends 'name' %}` 和 `{% include 'name' %}` 中引号内的模板名会从项目和各应用的 `templates` 文件夹中的模板补全，名称相对于 `templates` 根目录（如 `shop/item.html`），不包含正在编辑的模板。
+- `{% url 'name' … %}` 中引号内的 URL 名会从项目的 `urls.py` 文件补全（包括命名空间，如 `shop:product`），对它使用 **转到声明** 会打开对应的 `path(…, name=…)` 条目。`{% url %}` 标签中引号内的 URL 名之后会把路由参数名补全为关键字参数，缺少、未知、多余或与转换器或正则表达式不匹配的 URL 参数会标记为警告。
+- `{% static 'path' %}` 中引号内的路径会从项目各应用的静态文件夹和 `STATICFILES_DIRS` 补全，对它使用 **转到声明** 会打开对应文件。
+- `{%` 之后会补全标签名，`{{ … }}` 和标签表达式中 `|` 之后会补全过滤器名：包括 Django 内置的标签和过滤器，以及模板在光标之前通过 `{% load %}` 加载的项目 `templatetags` 库和 Django 自带库（`cache`、`humanize`、`i18n`、`l10n`、`static`、`tz`）中的标签和过滤器；`{% load %}` 中会补全库名。
+- 外层 `{% for %}`、`{% with %}` 标签以及 `... as var` 标签（`url`、`trans`、`blocktrans`、`cycle`、`firstof`、`regroup`、`widthratio`、`static` 以及应用自定义的标签）绑定的局部变量会在 `{{ … }}` 和标签表达式中补全，`forloop.` 后会补全 `forloop` 及其属性，对变量使用 **转到声明** 会打开绑定它的标识符；循环绑定和 `forloop` 在循环的 `{% empty %}` 分支中不提供。
+- `{% block %}` 中会补全当前模板通过字面量 `{% extends %}` 链继承的模板所定义的块名（从最近的基础模板开始，排除当前模板已定义的块名），`{% endblock %}` 中会补全最内层打开的 `{% block %}` 的名称。
+- 在 Django 6 的局部模板（partial）中，`{% partial name %}` 会补全当前模板的 `{% partialdef %}` 名称，对名称使用 **转到声明** 会打开同一模板中匹配的 `{% partialdef %}`。
+
+警告：
+
+- `{% extends %}` 或 `{% include %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。
+- `{% url %}` 中引号内的 URL 名若项目任何 `urls.py` 都未定义，会标记为警告；命名空间未知，或 URL 配置为动态、来自外部、或无法完整读取的名称不作提示。
+- 同一模板中没有对应 `{% partialdef name %}` 的 `{% partial name %}` 会标记为警告，按 Alt+Enter 可以选择 **创建局部模板 '…'**，在该标签之后插入 `{% partialdef name %}{% endpartialdef %}`。
+- 使用了未在 `{% load %}` 中加载、但由项目应用的 `templatetags` 库定义的标签或过滤器时也会标记为警告，按 Alt+Enter 可以选择 **从 … 加载**，在 `{% extends %}` 之后（或模板顶部）插入 `{% load … %}`。
+- 没有匹配结束标签的块标签、结束标签不匹配或多余，以及缺少配对的 `{#` 或 `#}` 的单行注释，都会标记为警告。
+- 同一模板中重复使用的 `{% block %}` 名称，以及与起始标签不匹配的 `{% endblock %}` 或 `{% endpartialdef %}` 名称，都会标记为警告。
+- 引号内路径在项目静态文件夹中找不到对应文件的 `{% static 'path' %}` 引用会标记为警告。
+- 不是模板中第一个标签的 `{% extends %}` 标签（例如位于 `{% load %}` 标签之后）会标记为警告。
+- 标签中比较运算符两侧缺少空格的写法（如 `a==b`）会标记为警告。
 
 其他位置含有 Django 标签的 HTML 文件会显示一个横幅，可以切换为 Django Template 或保留为 HTML；两种选择都会成为该文件的 **覆盖文件类型**。
 
@@ -317,8 +417,7 @@ Django 模板的导航、**转到声明** 和 `{% url %}` 中的 URL 名补全�
 
 如果上层最近的相关文件夹（声明 `django` 的文件夹、含 `package.json` 或 `.git` 的文件夹会终止向上查找）的 `pyproject.toml`、`requirements*.txt`、`Pipfile`、`setup.cfg` 或 `setup.py` 声明了 `flask`、`quart`、`fastapi`、`starlette` 或 `jinja2`，`templates` 文件夹下的 `.html` 文件也以 Jinja2 HTML 打开。Django 项目（有 `manage.py`）中它们仍是 Django 模板，**覆盖文件类型** 优先于两者。
 
-在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string`、`@register.inclusion_tag(…)`、`template_name`（以及 `email_template_name`、`html_email_template_name` 和 `subject_template_name`）、`ModelAdmin` 与 `AdminSite` 的模板属性（如 `change_list_template`）里的模板名同样支持。Jinja2 标签中的模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；Python 调用中的模板名先在项目的 `templates` 文件夹中查找，再找最近的 `templates` 文件夹。不读取自定义的 `template_folder`。被导入模板中以 `{% macro %}` 定义的宏可以在 `{% from "path.html" import … %}` 的导入列表中补全，也可以在 `{% import "path.html" as alias %}` 的 `alias.` 之后补全。对导入的宏名或 `alias.macro` 使用 ⌘ 单击或 **转到声明** 会打开该模板中的 `{% macro %}` 定义。
-在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string`、`@register.inclusion_tag(…)`、`template_name`（以及 `email_template_name`、`html_email_template_name` 和 `subject_template_name`）、`ModelAdmin` 与 `AdminSite` 的模板属性（如 `change_list_template`）里的模板名同样支持。Jinja2 标签中的模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；Python 调用中的模板名先在项目的 `templates` 文件夹中查找，再找最近的 `templates` 文件夹。不读取自定义的 `template_folder`。`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。已安装的包或项目其他文件夹中有的名称不提示；动态名称和带 `ignore missing` 的 include 也不提示。
+在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string`、`@register.inclusion_tag(…)`、`template_name`（以及 `email_template_name`、`html_email_template_name` 和 `subject_template_name`）、`ModelAdmin` 与 `AdminSite` 的模板属性（如 `change_list_template`）里的模板名同样支持。Jinja2 标签中的模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；Python 调用中的模板名先在项目的 `templates` 文件夹中查找，再找最近的 `templates` 文件夹。不读取自定义的 `template_folder`。`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。已安装的包或项目其他文件夹中有的名称不提示；动态名称和带 `ignore missing` 的 include 也不提示。被导入模板中以 `{% macro %}` 定义的宏可以在 `{% from "path.html" import … %}` 的导入列表中补全，也可以在 `{% import "path.html" as alias %}` 的 `alias.` 之后补全。对导入的宏名或 `alias.macro` 使用 ⌘ 单击或 **转到声明** 会打开该模板中的 `{% macro %}` 定义。在 `{{ … }}` 和标签表达式中可以补全模板局部变量：外层 `{% for %}` 循环的目标变量（以及 `loop`，在 `loop.` 之后可补全其属性）、`{% set %}`（内联、元组或块形式）和 `{% with %}` 的变量，以及宏体内 `{% macro %}` 的参数和宏名。循环的目标变量和 `loop` 在循环的 `{% else %}` 分支中不补全，各块的变量在对应的 `{% endfor %}`、`{% endset %}`、`{% endwith %}` 或 `{% endmacro %}` 处结束。注释、raw 块、字符串、过滤器和标签名以及标签之外的 HTML 中不补全模板局部变量。
 
 ### Celery
 
@@ -331,9 +430,6 @@ Django 模板的导航、**转到声明** 和 `{% url %}` 中的 URL 名补全�
 ## 限制
 
 - 同一时间只运行一个类型检查器。Ruff 只在有 Ruff 配置的项目中运行。
-- 代码智能和诊断主要来自语言服务器；IDE 自身也计算少量基于语法的检查，例如上面的冗余布尔变量检查和 Python 继承检查。
-- 代码智能和诊断主要来自语言服务器；IDE 自身也会计算少量仅基于语法的检查，例如对 for 循环或 with 语句参数的赋值检查以及 Python 继承检查。
-- 代码智能和诊断都来自语言服务器，IDE 自身只计算少量仅基于语法的检查，例如单引号文档字符串检查和 Python 继承检查。
-- 代码智能和诊断来自语言服务器，名称遮蔽检查除外，它由 IDE 根据语法树计算。
+- 代码智能和诊断来自语言服务器；IDE 自身只计算本页介绍的、仅基于语法的检查。
 - 覆盖率和性能分析需要你的环境中装有 coverage.py（性能分析可再装 yappi 或 py-spy），IDE 不自带这两个工具。
 - 左侧栏的运行图标基于逐行扫描，不常见的测试写法可能没有图标，但仍可以通过 pytest 配置运行。

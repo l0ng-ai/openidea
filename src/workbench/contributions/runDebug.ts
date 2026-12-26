@@ -16,6 +16,7 @@ export interface ExecutorLaunch {
   /**
    * For an Application or Spring Boot configuration: gives the command to start once the module is
    * built and the classpath and JDK are resolved. The IDE starts it itself then, not through Gradle.
+   * For any other one: once its before-launch tasks have finished.
    * Throwing stops the launch with that message.
    */
   resolved?(launch: RunConfig): Promise<RunConfig>;
