@@ -185,7 +185,7 @@ export const commands = {
 	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
 } | null) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_judge_batch", { batchId, target })),
 	/**  Starts agent `id`'s interactive sign-in flow in an IDE-managed PTY and streams its output and exit code. */
-	agentLoginSpawn: (id: string, cols: number, rows: number, onEvent: Channel<AgentLoginEvent>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("agent_login_spawn", { id, cols, rows, onEvent })),
+	agentLoginSpawn: (id: string, cols: number, rows: number, enterpriseHost: string | null, onEvent: Channel<AgentLoginEvent>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("agent_login_spawn", { id, cols, rows, enterpriseHost, onEvent })),
 	/**  Marks a task as read (`unread = false`) when viewed by the user. */
 	agentMarkRead: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_mark_read", { task })),
 	agentMarkUnread: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_mark_unread", { task })),
