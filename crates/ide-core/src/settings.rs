@@ -928,20 +928,14 @@ impl Default for ToolDownloadSettings {
 }
 
 /// Tools › Mobile Pairing: how phones pair with this machine (`[mobile]`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MobileSettings {
     /// The relay URLs pairing tries, separated by commas or whitespace
-    /// (`https://relay.example:3340`); defaults to the built-in relay. For a self-hosted
-    /// relay, to cut latency or when the built-in one is unreachable. Takes effect on restart.
+    /// (`https://relay.example:3340`); empty by default, which pairs through iroh's public
+    /// relays only. Add a self-hosted relay to cut latency or when those are unreachable.
+    /// Takes effect on restart.
     pub relay_urls: String,
-}
-
-impl Default for MobileSettings {
-    fn default() -> Self {
-        // Must match ide_pair::OPENIDEA_RELAY: ide-core does not depend on ide-pair.
-        Self { relay_urls: "https://122.51.164.233".to_string() }
-    }
 }
 
 /// The store Settings Sync keeps the settings repository in.
