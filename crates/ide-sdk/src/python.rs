@@ -560,7 +560,22 @@ fn installer(python: &Path) -> IdeResult<Installer> {
     let dirs = dirs
         .chain(dirs::home_dir().into_iter().flat_map(|h| [h.join(".local/bin"), h.join("scoop/shims")]))
         .chain(dirs::data_local_dir().map(|d| d.join("Microsoft/WinGet/Links")));
-    installer_with(python, uv, dirs)
+    installer_with(python, uv, dirs.chain(base_bin_dir(python)))
+}
+
+/// The base environment's bin directory of `python`: the `home` of a venv's `pyvenv.cfg` (a venv
+/// may be based on a Conda environment), or `python`'s own directory otherwise. A Conda env's
+/// `Scripts` is not on PATH when the app is launched from the Windows Start menu.
+fn base_bin_dir(python: &Path) -> Option<PathBuf> {
+    let base = venv_of(python).and_then(|venv| {
+        std::fs::read_to_string(venv.join("pyvenv.cfg")).ok().and_then(|cfg| {
+            cfg.lines().find_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                (key.trim() == "home").then(|| PathBuf::from(value.trim()))
+            })
+        })
+    });
+    base.or_else(|| python.parent().map(Path::to_path_buf)).map(|dir| dir.join(bin_dir()))
 }
 
 pub(crate) fn installer_with(
@@ -823,7 +838,10 @@ pub fn add_package(
     cancel: &CancellationToken,
     on_line: &dyn Fn(String),
 ) -> IdeResult<()> {
-    let uv = ide_core::tool_path::find_command("uv", &crate::exec::search_path(), Path::new(""));
+    let uv = ide_core::tool_path::find_command("uv", &crate::exec::search_path(), Path::new("")).or_else(|| {
+        let path = std::env::join_paths(base_bin_dir(python))?;
+        ide_core::tool_path::find_command("uv", &path, Path::new(""))
+    });
     add_package_with(python, package, dir, top, uv, cancel, on_line)
 }
 

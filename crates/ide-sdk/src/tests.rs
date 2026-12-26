@@ -2534,6 +2534,24 @@ fn uv_packages_use_the_selected_venv_even_when_uv_is_off_path() {
 }
 
 #[test]
+fn uv_in_the_base_conda_env_is_found_off_path() {
+    use crate::python::{Installer, installer_with};
+    let tmp = tempfile::tempdir().unwrap();
+    // A "conda" base environment whose uv lives in its bin dir, off PATH.
+    let base = tmp.path().join("envs/comfyenv");
+    std::fs::create_dir_all(base.join(bin_dir())).unwrap();
+    let uv = base.join(bin_dir()).join(exe("uv"));
+    std::fs::write(&uv, "").unwrap();
+    #[cfg(unix)]
+    working_python(&uv);
+    // A project venv based on that environment.
+    let python = fake_venv(tmp.path(), ".venv");
+    std::fs::write(tmp.path().join(".venv/pyvenv.cfg"), format!("home = {}\nuv = 0.13.15\n", base.display())).unwrap();
+
+    assert!(matches!(installer_with(&python, None, [base]), Ok(Installer::Uv(found)) if found == uv));
+}
+
+#[test]
 #[cfg(unix)]
 fn uv_created_venvs_use_uv_and_others_keep_pip() {
     use crate::python::{Installer, installer_with};
