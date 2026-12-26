@@ -96,9 +96,20 @@ export async function debugAndroidRun(config: RunConfig, show?: boolean): Promis
   const selected = chosenDevice(config)?.device.id;
   const source = config.env?.[ADB_SOURCE_ENV] || (selected ? androidSourceOf(selected) : LOCAL_ADB_SOURCE);
   // Settles once the run printed its launch (the device's serial), or ended or launched nothing (null).
+  let launched = false;
   let settle: (serial: string | null) => void = () => undefined;
   const launch = new Promise<string | null>((resolve) => (settle = resolve));
-  const session = await startRun(config, undefined, undefined, {
+  const settleLaunch = (serial: string | null) => {
+    if (launched) return;
+    launched = true;
+    settle(serial);
+  };
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let runFailed = false;
+  // The debug run waits in the backend launch gate for the adapter to connect, so start the
+  // adapter from the launch line while `startRun` is still pending: awaiting `startRun` first
+  // would wait for the adapter that this function has not started yet.
+  const running = startRun(config, undefined, undefined, {
     launch: { ...config, params: { ...config.params, waitForDebugger: "1" } },
     show,
     typePrepared: true,
@@ -106,16 +117,25 @@ export async function debugAndroidRun(config: RunConfig, show?: boolean): Promis
     onSystemLine: (line) => {
       applicationId = installedApplicationId(line) ?? applicationId;
       const launching = LAUNCHING.exec(line.trim());
-      if (launching) settle(launching[1]!);
-      else if (line.includes("the configuration launches nothing")) settle(null);
+      if (launching) settleLaunch(launching[1]!);
+      else if (line.includes("the configuration launches nothing")) settleLaunch(null);
     },
-    onExit: () => settle(null),
+    onExit: () => settleLaunch(null),
+  }).then((session) => {
+    if (!session || session.runId == null) {
+      runFailed = true;
+      settleLaunch(null);
+    } else if (!launched) timer = setTimeout(() => settleLaunch(null), LAUNCH_LINE_MS);
+    return session;
   });
-  if (session?.runId == null) return;
-  const timer = setTimeout(() => settle(null), LAUNCH_LINE_MS);
   const serial = await launch;
-  clearTimeout(timer);
+  if (timer) clearTimeout(timer);
+  if (runFailed) {
+    await running.catch(() => null);
+    return;
+  }
   if (!serial || !applicationId) {
+    await running.catch(() => null);
     notifications().notify({
       group: "run",
       level: "info",
@@ -127,19 +147,22 @@ export async function debugAndroidRun(config: RunConfig, show?: boolean): Promis
     });
     return;
   }
-  await executeAction("debug.androidApp", {
-    request: {
-      serial,
-      applicationId,
-      // Started already, waiting for the debugger.
-      activity: null,
-      stopApp: true,
-      module,
-      sourceRoots: debugSourceRoots(module, modules),
-      source,
-    },
-    config,
-    show,
-    retry: () => debugAgain(config, show),
-  });
+  await Promise.all([
+    executeAction("debug.androidApp", {
+      request: {
+        serial,
+        applicationId,
+        // Started already, waiting for the debugger.
+        activity: null,
+        stopApp: true,
+        module,
+        sourceRoots: debugSourceRoots(module, modules),
+        source,
+      },
+      config,
+      show,
+      retry: () => debugAgain(config, show),
+    }),
+    running.catch(() => null),
+  ]);
 }
