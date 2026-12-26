@@ -145,6 +145,59 @@ fn working_python(path: &Path) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A fake interpreter that counts each run in `counter`, then runs `body`.
+#[cfg(unix)]
+fn counting_python(path: &Path, counter: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\necho run >> '{}'\n{body}", counter.display())).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn a_venvs_interpreter_is_probed_once_while_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_venv(tmp.path(), ".venv");
+    let counter = tmp.path().join("runs");
+    counting_python(&python, &counter, "[ \"$1\" = '-I' ] && [ \"$2\" = '-c' ] || exit 1\necho 3.12.1\n");
+    let first = crate::python_interpreter_sdk(&python, None).unwrap();
+    let second = crate::python_interpreter_sdk(&python, None).unwrap();
+    assert_eq!(first.version.as_deref(), Some("3.12.1"));
+    assert_eq!(second.version, first.version);
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
+}
+
+#[test]
+#[cfg(unix)]
+fn rewriting_an_interpreter_invalidates_its_cached_probe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = tmp.path().join("python");
+    let counter = tmp.path().join("runs");
+    let strict = "[ \"$1\" = '-I' ] && [ \"$2\" = '-c' ] || exit 1\n";
+    counting_python(&python, &counter, &format!("{strict}echo 3.12.1\n"));
+    assert_eq!(crate::python_interpreter_sdk(&python, None).unwrap().version.as_deref(), Some("3.12.1"));
+    // A longer script changes the file's length fingerprint even if the clock did not move.
+    counting_python(&python, &counter, &format!("{strict}echo 3.13.0\n# upgraded\n"));
+    assert_eq!(crate::python_interpreter_sdk(&python, None).unwrap().version.as_deref(), Some("3.13.0"));
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 2);
+}
+
+#[test]
+#[cfg(unix)]
+fn rewriting_a_venvs_pyvenv_cfg_invalidates_its_cached_probe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_venv(tmp.path(), ".venv");
+    let counter = tmp.path().join("runs");
+    // Only pyvenv.cfg names the version, so the cached answer follows the file.
+    counting_python(&python, &counter, "exit 1\n");
+    let first = crate::discover::python_sdk(&python, "venv", None).unwrap();
+    assert_eq!(first.version.as_deref(), Some("3.12.1"));
+    std::fs::write(tmp.path().join(".venv/pyvenv.cfg"), "version = 3.11.0\n# rebuilt\n").unwrap();
+    let second = crate::discover::python_sdk(&python, "venv", None).unwrap();
+    assert_eq!(second.version.as_deref(), Some("3.11.0"));
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 2);
+}
+
 #[test]
 #[cfg(unix)]
 fn picked_venv_folders_and_executables_are_validated_without_resolving_symlinks() {
