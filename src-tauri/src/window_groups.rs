@@ -922,9 +922,18 @@ pub fn detach(app: &AppHandle, caller: &str) -> IdeResult<()> {
 #[cfg(target_os = "macos")]
 pub fn detach_deferred(app: &AppHandle) {
     let labels = std::mem::take(&mut *DEFERRED_DETACH.lock());
-    for label in labels {
-        let _ = detach(app, &label);
+    if labels.is_empty() {
+        return;
     }
+    let app = app.clone();
+    // Called from the focus event on the main thread; leaving full screen animates on that
+    // thread, so wait for it on a blocking thread instead.
+    tauri::async_runtime::spawn_blocking(move || {
+        for label in labels {
+            leave_fullscreen_before_close(&app, &label);
+            let _ = detach(&app, &label);
+        }
+    });
 }
 
 async fn wake_next_dormant(app: AppHandle, first: String, _guard: SuccessorWakeGuard) {
@@ -1009,11 +1018,53 @@ async fn wake_next_dormant(app: AppHandle, first: String, _guard: SuccessorWakeG
     }
 }
 
+/// Whether a window group must leave full screen before a tab moves out of it: a member is in
+/// native full screen, or a member's full-screen transition (`(entered, leaving)` from
+/// `titlebar::fullscreen_states`) is still running.
+#[cfg(target_os = "macos")]
+fn group_in_fullscreen(is_fullscreen: &[bool], states: &[(bool, bool)]) -> bool {
+    is_fullscreen.iter().any(|f| *f) || states.iter().any(|(entered, _)| *entered)
+}
+
+/// macOS: leaves full screen before `caller` is moved out of its tab group. Moving a tab out of
+/// a full-screen group and destroying its window during AppKit's full-screen transition crashes
+/// WebKit's display link (SIGSEGV) or leaves the window behind as a blank zombie (Destroyed
+/// fires, the NSWindow stays). Leaving full screen first (as `merge` does) and waiting for the
+/// transition to finish avoids both.
+#[cfg(target_os = "macos")]
+fn leave_fullscreen_before_close(app: &AppHandle, caller: &str) {
+    let state = app.state::<WindowsState>();
+    let mut labels = state.groups.lock().group(caller).map(|g| g.members.clone()).unwrap_or_default();
+    if !labels.iter().any(|l| l == caller) {
+        labels.push(caller.to_owned());
+    }
+    let windows: Vec<WebviewWindow> = labels.iter().filter_map(|l| app.get_webview_window(l)).collect();
+    let fullscreen: Vec<bool> = windows.iter().map(|w| w.is_fullscreen().unwrap_or(false)).collect();
+    let states = crate::titlebar::fullscreen_states(&windows).unwrap_or_default();
+    if !group_in_fullscreen(&fullscreen, &states) {
+        return;
+    }
+    for window in &windows {
+        let _ = window.set_fullscreen(false);
+    }
+    // Leaving full screen animates after `set_fullscreen` returns.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        let Ok(states) = crate::titlebar::fullscreen_states(&windows) else { return };
+        if !group_in_fullscreen(&[], &states) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Leaves `caller`'s window group when closing its project (e.g. returning to Welcome).
 /// A whole-window close (OS Close Window button) closes dormant siblings along with the window
 /// instead of waking one; File -> Close Project detaches normally so a dormant sibling wakes.
 pub fn leave_on_project_close(app: &AppHandle, caller: &str) {
     let state = app.state::<WindowsState>();
+    #[cfg(target_os = "macos")]
+    leave_fullscreen_before_close(app, caller);
     if !state.quitting() && state.is_whole_window_close(caller) {
         let mut groups = state.groups.lock();
         if let Some(group) = groups.group(caller).cloned() {
@@ -2102,5 +2153,18 @@ mod tests {
         );
         // Even if native selection failed after waking a dormant tab, membership still changed.
         assert_eq!(select_events(true, true, false), SelectEvents { groups_changed: true, fullscreen_changed: false });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_fullscreen_tab_group_leaves_fullscreen_before_a_tab_moves_out() {
+        use super::group_in_fullscreen;
+
+        // Desktop windows: nothing to leave.
+        assert!(!group_in_fullscreen(&[false, false], &[(false, false), (false, false)]));
+        // The anchor window is in full screen; the second tab reports no full-screen style bit.
+        assert!(group_in_fullscreen(&[true, false], &[(true, false), (false, false)]));
+        // Leaving full screen: the style bit is already clear but the transition still runs.
+        assert!(group_in_fullscreen(&[false, false], &[(true, true), (false, false)]));
     }
 }
