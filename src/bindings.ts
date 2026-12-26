@@ -2433,12 +2433,14 @@ export const commands = {
 	pluginPrepareDebugRun: (config: RunConfig_Deserialize) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("plugin_prepare_debug_run", { config })),
 	/**  Validates the package in `path` for the install page (nothing is copied). */
 	pluginPreviewInstall: (path: string) => typedError<InstallPreview, IdeError>(__TAURI_INVOKE("plugin_preview_install", { path })),
-	/**  The currently approved executable in the selected scope, after revalidating its pin. */
-	pluginProgram: (pluginId: string, program: string, scope: SettingsScope) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("plugin_program", { pluginId, program, scope })),
+	/**  Inspect an executable for Settings without authorizing its use. */
+	pluginProgram: (pluginId: string, program: string, scope: SettingsScope) => typedError<{ kind: "ready"; path: IpcPath } | { kind: "unavailable"; path: IpcPath } | { kind: "changed"; path: IpcPath; revision: string } | null, IdeError>(__TAURI_INVOKE("plugin_program", { pluginId, program, scope })),
 	/**  Rearranges native children for one plugin-owned Project pane. */
 	pluginProjectViewModify: (pluginId: string, viewId: string, parent: ProjectViewNativeNode, children: ProjectViewNativeNode[], settings: string, request: number | null) => typedError<ProjectViewProjectionNode[] | null, IdeError>(__TAURI_INVOKE("plugin_project_view_modify", { pluginId, viewId, parent, children, settings, request })),
 	/**  Reads an IntelliJ theme plugin (`.jar`, Marketplace `.zip`, plugin folder) or `.theme.json` to import. */
 	pluginReadIntellijTheme: (path: string) => typedError<IntellijThemeSource, IdeError>(__TAURI_INVOKE("plugin_read_intellij_theme", { path })),
+	/**  Accept only the same replacement shown by plugin_program on the execution host. */
+	pluginReapproveProgram: (pluginId: string, program: string, scope: SettingsScope, revision: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_reapprove_program", { pluginId, program, scope, revision })),
 	/**  Releases an unpacked plugin preview once its install flow is finished. */
 	pluginReleasePackagePreview: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_release_package_preview", { path })),
 	/**  Re-reads a plugin from disk (after rebuilding a dev plugin). */
@@ -19445,6 +19447,9 @@ export type PluginOutputLine = {
 	stderr: boolean,
 	text: string,
 };
+
+/**  Settings can only approve the replacement it displayed, in the scope that owns it. */
+export type PluginProgram = { kind: "ready"; path: IpcPath } | { kind: "unavailable"; path: IpcPath } | { kind: "changed"; path: IpcPath; revision: string };
 
 /**  What a plugin's reviews add up to. */
 export type PluginRating = {

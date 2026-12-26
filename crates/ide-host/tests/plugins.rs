@@ -8352,6 +8352,66 @@ fn api14_oauth_wait_excludes_the_call_budget_and_closes_after_redirect() {
 
 #[cfg(unix)]
 #[test]
+fn settings_reapproves_only_the_reviewed_file_in_its_original_scope() {
+    use ide_extension::ledger::{Ledger, Subject};
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture(Limits::default());
+    let id = "test.checkstyle";
+    let program = "checkstyle";
+    let cap = "process:checkstyle";
+    f.install(&sample("checkstyle"));
+    let global = f.project.join("custom-checkstyle");
+    let project = f.project.join("project-checkstyle");
+    let root = Some(f.project.as_path());
+    for (scope, file) in [(None, &global), (root, &project)] {
+        std::fs::write(file, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        f.host.choose_program(id, cap, scope, Some(file)).unwrap();
+        assert!(matches!(f.host.inspect_program(id, program, scope).unwrap(), Some(PluginProgram::Ready { .. })));
+        std::fs::write(file, "#!/bin/sh\nexit 1\n").unwrap();
+    }
+    let changed = |scope, file: &Path| {
+        let Some(PluginProgram::Changed { path, revision }) = f.host.inspect_program(id, program, scope).unwrap()
+        else {
+            panic!("expected a changed executable")
+        };
+        assert_eq!(path.as_ref(), file);
+        revision
+    };
+    let global_revision = changed(None, &global);
+    let project_revision = changed(root, &project);
+    assert!(f.host.reapprove_program(id, program, root, &global_revision).is_err());
+    assert!(f.host.reapprove_program(id, program, Some(&f.plugins_dir), &project_revision).is_err());
+    assert!(f.host.program_for_project(id, program, root).is_err());
+    f.host.reapprove_program(id, program, root, &project_revision).unwrap();
+    assert_eq!(f.host.program_for_project(id, program, root).unwrap(), project);
+    assert!(f.host.program_for(id, program).is_err());
+
+    // A second replacement invalidates the dialog, even at the same path.
+    std::fs::write(&global, "#!/bin/sh\nexit 2\n").unwrap();
+    assert!(f.host.reapprove_program(id, program, None, &global_revision).is_err());
+    assert!(f.host.program_for(id, program).is_err());
+    f.host.reapprove_program(id, program, None, &changed(None, &global)).unwrap();
+    let ledger = Ledger::load(&f.plugins_dir);
+    let subject = Subject::Installed(id.into());
+    let process = ide_extension::Capability::Process(program.into());
+    assert_eq!(ledger.program_choice(&subject, &process), Some(global.as_path()));
+    assert_eq!(ledger.check_binary(&subject, &process).unwrap(), global);
+    assert_eq!(ledger.check_binary_in_project(&subject, &process, root).unwrap(), project);
+
+    std::fs::remove_file(&project).unwrap();
+    assert!(matches!(f.host.inspect_program(id, program, root).unwrap(), Some(PluginProgram::Unavailable { .. })));
+    assert!(f.host.reapprove_program(id, program, root, &project_revision).is_err());
+    std::fs::write(&global, "#!/bin/sh\nexit 3\n").unwrap();
+    let pending = changed(None, &global);
+    f.host.set_capability(id, cap, false).unwrap();
+    assert!(f.host.reapprove_program(id, program, None, &pending).is_err());
+    assert!(f.host.inspect_program(id, program, None).unwrap().is_none());
+    assert!(f.host.program_for(id, program).is_err());
+}
+
+#[cfg(unix)]
+#[test]
 fn api14_executable_choices_are_pinned_per_project_and_reset_revalidates() {
     use std::os::unix::fs::PermissionsExt;
     let f = fixture(Limits::default());

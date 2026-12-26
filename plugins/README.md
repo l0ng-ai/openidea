@@ -3304,8 +3304,11 @@ does not search `PATH`, reveal a path or start a process.
 - `NotGranted` means the permission is undeclared or refused.
 - `NotApproved` means the user granted the permission but no file was pinned.
   Installing the tool alone leaves the state unchanged.
-- `Changed` means the pinned file is missing or no longer matches. Use
-  **Reset executable** in Settings › Plugins to review the replacement.
+- `Changed` means the pinned file is missing or no longer matches. In
+  **Settings › Plugins**, select the scope that owns the approval. If the file
+  was replaced, **Approve new file** lets you review and confirm the replacement
+  at the same path in that scope without searching `PATH`. If the file is
+  missing, use **Choose executable…** or **Reset executable**.
 - `Ready` means the approved file still matches.
 
 In a command invoked by the user, for example:
