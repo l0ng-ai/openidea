@@ -30,10 +30,12 @@ gradle.projectsEvaluated {
     def unsafe = [:]
     def actualOutputs = { Project p ->
         javaSets(p).collectMany { ss ->
-            def classes = ss.java.hasProperty('destinationDirectory')
-                ? ss.java.destinationDirectory.get().asFile
-                : ss.java.outputDir
-            def resources = ss.output.resourcesDir ?: classes
+            def compile = p.tasks.getByName(ss.compileJavaTaskName)
+            def classes = compile.hasProperty('destinationDirectory')
+                ? compile.destinationDirectory.get().asFile
+                : compile.destinationDir
+            def resourcesTask = p.tasks.getByName(ss.processResourcesTaskName)
+            def resources = resourcesTask.destinationDir ?: ss.output.resourcesDir ?: classes
             [classes.canonicalFile, resources.canonicalFile]
         }
     }
@@ -48,8 +50,9 @@ gradle.projectsEvaluated {
         if (unsafe[p.path]) {
             javaSets(p).each { ss ->
                 def out = outputOf(p, ss.name)
-                if (ss.java.hasProperty('destinationDirectory')) ss.java.destinationDirectory.set(out)
-                else ss.java.outputDir = out
+                def compile = p.tasks.getByName(ss.compileJavaTaskName)
+                if (compile.hasProperty('destinationDirectory')) compile.destinationDirectory.set(out)
+                else compile.destinationDir = out
                 ss.output.resourcesDir = out
                 p.tasks.named(ss.processResourcesTaskName).configure { destinationDir = out }
             }
@@ -76,9 +79,10 @@ gradle.projectsEvaluated {
                 if (main == null) return
                 def jar = p.tasks.findByName('jar')
                 if (jar instanceof Jar) {
-                    def classes = main.java.hasProperty('destinationDirectory')
-                        ? main.java.destinationDirectory.get().asFile
-                        : main.java.outputDir
+                    def compile = p.tasks.getByName(main.compileJavaTaskName)
+                    def classes = compile.hasProperty('destinationDirectory')
+                        ? compile.destinationDirectory.get().asFile
+                        : compile.destinationDir
                     def resources = main.output.resourcesDir ?: classes
                     artifacts[jar.archiveFile.get().asFile.canonicalPath] = [classes.canonicalFile, resources.canonicalFile]
                 }
@@ -119,9 +123,9 @@ gradle.projectsEvaluated {
                     def o = compile.options
                     // Unsafe projects were redirected above; safe projects keep Gradle's own
                     // output layout, including custom destination directories.
-                    def classOutput = ss.java.hasProperty('destinationDirectory')
-                        ? ss.java.destinationDirectory.get().asFile
-                        : ss.java.outputDir
+                    def classOutput = compile.hasProperty('destinationDirectory')
+                        ? compile.destinationDirectory.get().asFile
+                        : compile.destinationDir
                     def resourceOutput = ss.output.resourcesDir ?: classOutput
                     def classpath = files(compile.classpath)
                     def runtime = files(ss.runtimeClasspath)

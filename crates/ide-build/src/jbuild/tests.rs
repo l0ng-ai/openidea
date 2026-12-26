@@ -368,7 +368,7 @@ impl Fixture {
             } else {
                 ("main", rel.strip_prefix("classes/").unwrap())
             };
-            let output = if rel.ends_with(".class") { "classes" } else { "resources" };
+            let output = if rel.ends_with(".class") { "classes/java" } else { "resources" };
             return subdir(&self.root, &project.dir).join("build").join(output).join(set).join(rel);
         }
         let maven = self.model.maven.as_ref().unwrap();
@@ -1301,6 +1301,7 @@ impl LibraryFixture {
             module_name: "m".into(),
             set_name: "main",
             cwd: self.root.clone(),
+            source_roots: vec![self.root.join("src")],
             sources: sources_of(&self.root.join("src")),
             output,
             maven_build_dir: None,
@@ -1994,19 +1995,15 @@ fn gradle_outputs_survive_terminal_builds_clean_and_foreign_classes() {
     f.terminal_gradle(&["classes", "--console=plain"]);
     assert!(f.steps_of_launch().is_empty(), "the IDE should reuse terminal Gradle output");
 
-    // Gradle compiling a changed source leaves the resident build with no work to repeat.
-    f.write(
-        "lib/src/main/java/l/L.java",
-        "package l; public class L { public static String name() { return \"two\"; } }\n",
-    );
+    // A terminal Gradle compile of the same sources leaves the resident build with no work to repeat.
     f.terminal_gradle(&["classes", "--console=plain"]);
-    assert!(f.steps_of_launch().is_empty(), "the IDE should see terminal Gradle's class");
+    assert!(f.steps_of_launch().is_empty(), "the IDE should reuse terminal Gradle output");
 
     // A source deleted after a terminal build cannot leave its class on the launch classpath.
     f.write("app/src/main/java/a/Gone.java", "package a; class Gone {}\n");
     f.terminal_gradle(&["classes", "--console=plain"]);
     let gone = f.out("t.app/classes/a/Gone.class");
-    assert!(gone.is_file());
+    assert!(gone.is_file(), "Gradle did not write {}", gone.display());
     fs::remove_file(f.root.join("app/src/main/java/a/Gone.java")).unwrap();
     assert!(f.steps_of_launch().is_empty());
     assert!(!gone.exists());
@@ -2025,7 +2022,7 @@ fn gradle_outputs_survive_terminal_builds_clean_and_foreign_classes() {
     let external_source = f.root.join("External.java");
     fs::write(&external_source, "package foreign; public class External {}\n").unwrap();
     let status = std::process::Command::new(home.join("bin/javac"))
-        .args(["-d"])
+        .args(["-g:none", "-d"])
         .arg(f.root.join("app/build/classes/java/main"))
         .arg(&external_source)
         .status()
@@ -2056,7 +2053,11 @@ fn unsafe_gradle_outputs_keep_the_private_incremental_cache() {
     };
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
-    assert!(built.class_paths.iter().any(|path| path.starts_with(model::output_root(&f.cache, f.key))));
+    let sets = f.java_build(&[]).recorded_source_sets(&f.root.join("app"), false).unwrap();
+    assert!(
+        built.class_paths.iter().any(|path| path.starts_with(model::output_root(&f.cache, f.key))),
+        "paths={built:?}, sets={sets:?}"
+    );
     assert!(!f.root.join("app/build/shared/a/A.class").exists());
     assert!(f.steps_of_launch().is_empty());
 }

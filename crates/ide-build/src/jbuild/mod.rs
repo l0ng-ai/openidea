@@ -200,7 +200,13 @@ impl JavaBuildService {
             if let Some(build_dir) = &set.maven_build_dir {
                 let known = previous.classes.values().map(|r| &r.file).chain(&previous.unowned);
                 let sources = set.sources.iter().chain(previous.sources.keys());
-                remove_foreign_classes(&set.output, build_dir, sources, known.chain(&set.resource_classes));
+                remove_foreign_classes(
+                    &set.output,
+                    build_dir,
+                    &set.source_roots,
+                    sources,
+                    known.chain(&set.resource_classes),
+                );
             }
             from_scratch =
                 previous.unowned_written.iter_mut().any(|(path, written)| !written.is_current(path, &mut restamped));
@@ -315,7 +321,7 @@ impl JavaBuildService {
                     let _ = std::fs::remove_file(&record.file);
                 }
                 let sources = set.sources.iter().chain(previous.sources.keys());
-                remove_foreign_classes(&set.output, build_dir, sources, set.resource_classes.iter());
+                remove_foreign_classes(&set.output, build_dir, &set.source_roots, sources, set.resource_classes.iter());
             } else {
                 remove_classes(&set.output, &set.resource_classes);
             }
@@ -585,6 +591,7 @@ pub struct IncrementalSet<'a> {
     pub module_name: String,
     pub set_name: &'static str,
     pub cwd: PathBuf,
+    pub source_roots: Vec<PathBuf>,
     pub sources: Vec<PathBuf>,
     pub output: PathBuf,
     /// The build tool's build folder, when builds outside the IDE write `output` too.
@@ -2401,6 +2408,7 @@ impl JavaBuild<'_> {
             module_name: project.artifact_id.clone(),
             set_name: if test { "tests" } else { "main" },
             cwd: project.dir.clone(),
+            source_roots: set.source_roots.clone(),
             sources,
             output: set.output.clone(),
             maven_build_dir: self.build_output_dir(top, set),
@@ -2931,6 +2939,7 @@ fn remove_classes(dir: &Path, keep: &BTreeSet<PathBuf>) {
 fn remove_foreign_classes<'a>(
     dir: &Path,
     build_dir: &Path,
+    source_roots: &[PathBuf],
     sources: impl Iterator<Item = &'a PathBuf>,
     known: impl Iterator<Item = &'a PathBuf>,
 ) {
@@ -2977,8 +2986,13 @@ fn remove_foreign_classes<'a>(
         };
         let suffix = format!("/{source}");
         let name = source.rsplit('/').next().unwrap_or(&source);
+        // A terminal Gradle build may have compiled a source the IDE has never seen. If its
+        // SourceFile path belongs to a configured source package directory, it is stale when the
+        // source was deleted. Classes without SourceFile metadata remain foreign task output.
+        let source_under_root = source_roots.iter().any(|root| root.join(&source).parent().is_some_and(Path::is_dir));
         if compiled.get(name).is_some_and(|paths| paths.iter().any(|path| path.ends_with(&suffix)))
             || generated.iter().any(|dir| build_dir.join(dir).join(&source).is_file())
+            || source_under_root
         {
             let _ = std::fs::remove_file(class);
         }
