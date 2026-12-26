@@ -381,3 +381,14 @@ it("carries the augment assignment inspection over", () => {
   });
   expect(result.unmapped).toEqual([]);
 });
+
+it("carries the division by zero inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PyDivisionByZeroInspection" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:python-division-by-zero": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
