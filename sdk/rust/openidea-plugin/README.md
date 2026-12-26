@@ -8,8 +8,27 @@ component use `window.openidea` rather than Rust imports.
 With the `run.metrics` grant, call `host::subscribe(EventKind::RunMetrics)`.
 In `handle_events`, match `Event::Other { kind, data }` with kind `"run-metrics"`
 and parse `data` with `serde_json::from_str::<RunMetricsEvent>(data)`.
-Group `Started`, `Sample` and `Ended` by id. A missing reading is `None`,
-so a measured zero stays distinct from an unavailable counter.
+Group `Started`, `Sample` and `Ended` by id. In a trusted project, each
+`Sample` carries up to 64 `ProcessSample` rows. Your plugin can chart one
+process or sum the counters it needs. Check `truncated` before displaying
+a total. It flags a longer list or a partial Windows job query.
+
+Read `processes` in order. The run's root or local debuggee comes first,
+then descendants by depth and pid, then other owned processes by pid.
+An empty list means the snapshot missed the root. Each row carries
+`pid`, `parent_pid`, `name`, `resident_bytes`, `cpu_percent` (100 per core)
+and `threads`. A missing value is `None`, including CPU on the first
+reading or after a pause. The OS can reuse a pid after exit.
+
+The host strips a trailing ` (deleted)` from the executable file name
+and falls back to the process listing's name if it cannot read the
+executable. On Windows, compare names case-insensitively and keep `.exe`.
+Later minor versions can add fields or events. Skip
+`RunMetricsEvent::Unknown`. Row order, the root-first rule and the
+meaning of `None` stay the same.
+
+See [Run metrics](../../../plugins/README.md#run-metrics) for platform
+limits, including detached processes and elevated runs.
 The [sample plugin](../../../crates/ide-plugin/tests/fixtures/run-metrics)
 shows how to subscribe and collect samples from a trusted project.
 

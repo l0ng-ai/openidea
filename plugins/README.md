@@ -506,7 +506,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `agents.limits`          | low    | API 1.24: `host::agent_usage_limits` and `agent-limits-changed` events, read the latest usage-limit windows reported by configured agents                                                                                              |
 | `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                                                                   |
 | `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                                                                             |
-| `run.metrics`            | low    | API 1.28: resident memory, CPU use and thread count for Run and Debug programs in trusted projects                                                                                                                                     |
+| `run.metrics`            | low    | API 1.28: process ids, names, resident memory, CPU use and thread counts for runs and debug sessions in trusted projects                                                                                                               |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -1953,7 +1953,7 @@ a trusted project while at least one plugin subscribes. The program can
 belong to the IDE or another plugin. No process access is required.
 
 Decode the `data` of each `Event::Other` with kind `"run-metrics"` as a
-`RunMetricsEvent`. For example, a sample can look like this.
+`RunMetricsEvent`. A sample with a child process looks like this.
 
 ```json
 {
@@ -1961,49 +1961,83 @@ Decode the `data` of each `Event::Other` with kind `"run-metrics"` as a
   "id": "run-7",
   "kind": "run",
   "atMs": 1766331000000,
-  "residentBytes": 6291456,
-  "cpuPercent": null,
-  "threads": 5
+  "truncated": false,
+  "processes": [
+    {
+      "pid": 4100,
+      "parentPid": 4000,
+      "name": "cargo",
+      "residentBytes": 21000000,
+      "cpuPercent": null,
+      "threads": 4
+    },
+    {
+      "pid": 4180,
+      "parentPid": 4100,
+      "name": "metrics",
+      "residentBytes": 3100000,
+      "cpuPercent": 37.5,
+      "threads": 5
+    }
+  ]
 }
 ```
 
 Group events by their opaque `id`. Concurrent runs have different ids and a
 restart gets a new one. Each event carries `kind` (`run` or `debug`) and
 `atMs` (milliseconds since the Unix epoch). Even a late subscriber gets
-`started` before its first `sample`. Only samples include the three counters.
-The host sends `ended` when the program exits or stops. Revoking the grant
-stops delivery immediately.
+`started` before its first `sample`. The host sends `ended` when the run or
+debug session ends, even if some children are still running. Revoking the
+grant stops delivery immediately.
 
-The host samples at most once per second and follows up to 32 series per window.
-`residentBytes` is resident memory in bytes. `cpuPercent` measures CPU time
-between readings as a percentage of one core, so it can exceed 100.
-`threads` counts OS threads. An unavailable reading is `null`, including
-CPU use before the host has two readings. Zero is a measured value.
+The host tracks up to 32 runs and debug sessions combined per window and
+samples at most once per second. Only `sample` carries `processes` and
+`truncated`. Your plugin chooses which rows to chart or add together.
 
-The program must run on the project host, which is the server in a remote
-project. The host skips runs on a separate Docker, WSL or SSH target.
+**Reading a sample.** The first row is the process the IDE started, or
+the local debuggee. After a Go build hands off to the program, that
+program becomes the root. Descendants follow in breadth-first order, by
+ascending pid at each depth. Other owned processes follow by ascending
+pid. If the root is missing from the snapshot, the array is empty.
 
-**Run.** The host follows a directly launched program. A command written as
-one shell line runs through `sh -c` or `cmd /C` and is measured only when its
-first word names a supported launcher. For Cargo, `go run`, `dotnet run`
-and a JVM forked by Maven, the host looks for one program in the launcher's
-process tree. Gradle daemons start programs outside that tree.
+The host sends at most 64 rows. It sets `truncated` when more processes
+belong to the run or Windows returned a partial job list. A sum of those
+rows may miss work.
 
-To find Cargo build outputs, the host uses the run's environment, including
-env files and, when enabled, inherited variables. It checks `--target-dir`,
-`CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR` in that order. It does not
-read `build.target-dir` from `.cargo/config.toml`.
+- `pid` and `parentPid` are OS process ids. The parent id can be `null`.
+  The OS can reuse a pid after exit. One CPU reading can then be wrong.
+- `name` is the executable's file name without a trailing ` (deleted)`.
+  If the host cannot read it, it uses the process listing's name, which
+  Linux can shorten to 15 bytes. If neither is available, `name` is
+  `null`. On Windows, keep the `.exe` extension and compare names without
+  regard to case. The event includes no paths, arguments or environment.
+- `residentBytes` measures resident memory in bytes. `threads` counts OS
+  threads. `cpuPercent` measures CPU time between readings as a percentage
+  of one core, so it can exceed 100. It is `null` on the first reading of
+  each process and after a pause. Any unavailable counter is `null`.
+  Zero is a measured value.
 
-For `go run`, the host recognizes the program by the end of its path,
-`go-build<N>/b<N>/exe/<name>`, wherever Go puts its temporary files.
+Later minor versions may add fields to a sample or row and introduce
+new event values. Ignore unknown fields and events. Row order, the
+root-first rule and the meaning of `null` stay the same.
 
-For npm, pnpm and Yarn, the host follows a script shell to its only child
-immediately. Otherwise it waits for the same process to be the package
-manager's only direct child on two consecutive ticks. This can pick up a
-detached update notifier on npm 6 (end of life), or Yarn itself when Yarn 1
-hands off to Yarn 2 or later through `yarnPath`. Both are in the run's
-process tree. For `bun run`, the host measures the bun process itself,
-even when the script starts another program. Events contain no process IDs.
+**Which processes appear.** Runs must be local to the project host, which
+is the server in a remote project. The host skips runs on separate Docker,
+WSL or SSH targets. For Gradle, expect the client. Work started by a
+separate daemon can run outside the tree.
+
+- Linux and macOS include descendants and, when the root leads its own
+  process group, other members of that group. A process that leaves the
+  group and loses its parent link can escape the sample.
+- Windows includes members of the run's job. A debug session includes
+  only the debuggee and its descendants in the session's job. Processes
+  started through WMI or an external COM server can escape the job, as
+  can children started before the host assigns the parent to the job.
+  Without a job, including elevated runs and debug sessions, only the
+  root or debuggee appears.
+- Processes running as another user can still appear. Linux often lets
+  the host read their counters even when it hides the executable path.
+  macOS or Windows may restrict access to those counters.
 
 **Debug.** The adapter must report a local process ID. Children of a local
 launch qualify too, unless an ancestor is remote. For a child that specifies
@@ -2358,7 +2392,7 @@ For semantic transitions in the focused editor, see [editor syntax context in AP
 | `project-closed`         | `events`       | API 1.18: a project was closed or detached; JSON root path string (`Event::ProjectClosed`)                                                                 |
 | `watched-files-changed`  | `events`       | API 1.18: paths watched with `host::watch_paths` changed; JSON like `files-changed` with absolute paths (`Event::WatchedFilesChanged`)                     |
 | `project-tree-expanded`  | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
-| `run-metrics`            | `run.metrics`  | API 1.28: `Event::Other` with [run metrics](#run-metrics) for one local program                                                                            |
+| `run-metrics`            | `run.metrics`  | API 1.28: `Event::Other` with [run metrics](#run-metrics) for one run or local debug session                                                               |
 | `scheduled`              | —              | the `on-schedule` period elapsed                                                                                                                           |
 
 Vim `input-mode-changed` and OS `input-method-changed` flush the frontend queue

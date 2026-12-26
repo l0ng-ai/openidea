@@ -62,7 +62,7 @@ Later:
 | `storage`                | Low    | `host::storage`, 64 MiB per plugin                                                                                                                                                                                                                                                               | 1.0                           |
 | `events`                 | Low    | File opened, closed and saved, files changed, editor focused, repository changed, settings changed                                                                                                                                                                                               | 1.0                           |
 | `events.input`           | Medium | `action-performed`, `input-mode-changed` and `input-method-changed` events (keystrokes, editor input and the OS input method on Windows; API 1.25)                                                                                                                                               | 1.0                           |
-| `run.metrics`            | Low    | `run-metrics` events report resident bytes, CPU use as a percentage of one core and thread count for Run and Debug programs on the host of a trusted project. Unavailable readings are `null`.                                                                                                   | 1.28                          |
+| `run.metrics`            | Low    | `run-metrics` events report process ids, names, resident memory, CPU use and thread counts for runs and debug sessions on the host of a trusted project.                                                                                                                                         | 1.28                          |
 | `clipboard`              | Medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                                                                                                                                        | 1.0                           |
 | `clipboard.read`         | Medium | `host::read_clipboard`: the clipboard's text and image, only in commands and view actions the user ran (event handlers and other unattended calls are denied)                                                                                                                                    | 1.11                          |
 | `agents`                 | Medium | `host::fork_agent_session`: fork a recorded native agent session (`claude`, `codex`, or `copilot`) into a new task in the invoking window's project; `host::start_agent_task` (API 1.21): create an unsent task with the prompt prefilled for the user to review and send; trusted projects only | 1.18 (start-task: 1.21)       |
@@ -99,32 +99,91 @@ The **API** column is the oldest plugin API the manifest may admit when it decla
 
 ## Run metrics
 
-Request `run.metrics` and add `on-event:run-metrics` to the `activation` list in the manifest. The host tracks up to 32 runs and debug sessions combined per window and samples at most once per second.
+Request `run.metrics` and add `on-event:run-metrics` to the `activation` list in the manifest. In a trusted project, decode the `data` of each `run-metrics` event as a `RunMetricsEvent`.
 
-The program must run on the project host, which is the server in a remote
-project. The host skips runs on a separate Docker, WSL or SSH target.
+```json
+{
+  "event": "sample",
+  "id": "run-7",
+  "kind": "run",
+  "atMs": 1766331000000,
+  "truncated": false,
+  "processes": [
+    {
+      "pid": 4100,
+      "parentPid": 4000,
+      "name": "cargo",
+      "residentBytes": 21000000,
+      "cpuPercent": null,
+      "threads": 4
+    },
+    {
+      "pid": 4180,
+      "parentPid": 4100,
+      "name": "metrics",
+      "residentBytes": 3100000,
+      "cpuPercent": 37.5,
+      "threads": 5
+    }
+  ]
+}
+```
 
-**Run.** The host follows a directly launched program. A command written as
-one shell line runs through `sh -c` or `cmd /C` and is measured only when its
-first word names a supported launcher. For Cargo, `go run`, `dotnet run`
-and a JVM forked by Maven, the host looks for one program in the launcher's
-process tree. Gradle daemons start programs outside that tree.
+Group events by their opaque `id`. Concurrent runs have different ids and a
+restart gets a new one. Each event carries `kind` (`run` or `debug`) and
+`atMs` (milliseconds since the Unix epoch). Even a late subscriber gets
+`started` before its first `sample`. The host sends `ended` when the run or
+debug session ends, even if some children are still running. Revoking the
+grant stops delivery immediately.
 
-To find Cargo build outputs, the host uses the run's environment, including
-env files and, when enabled, inherited variables. It checks `--target-dir`,
-`CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR` in that order. It does not
-read `build.target-dir` from `.cargo/config.toml`.
+The host tracks up to 32 runs and debug sessions combined per window and
+samples at most once per second. Only `sample` carries `processes` and
+`truncated`. Your plugin chooses which rows to chart or add together.
 
-For `go run`, the host recognizes the program by the end of its path,
-`go-build<N>/b<N>/exe/<name>`, wherever Go puts its temporary files.
+**Reading a sample.** The first row is the process the IDE started, or
+the local debuggee. After a Go build hands off to the program, that
+program becomes the root. Descendants follow in breadth-first order, by
+ascending pid at each depth. Other owned processes follow by ascending
+pid. If the root is missing from the snapshot, the array is empty.
 
-For npm, pnpm and Yarn, the host follows a script shell to its only child
-immediately. Otherwise it waits for the same process to be the package
-manager's only direct child on two consecutive ticks. This can pick up a
-detached update notifier on npm 6 (end of life), or Yarn itself when Yarn 1
-hands off to Yarn 2 or later through `yarnPath`. Both are in the run's
-process tree. For `bun run`, the host measures the bun process itself,
-even when the script starts another program. Events contain no process IDs.
+The host sends at most 64 rows. It sets `truncated` when more processes
+belong to the run or Windows returned a partial job list. A sum of those
+rows may miss work.
+
+- `pid` and `parentPid` are OS process ids. The parent id can be `null`.
+  The OS can reuse a pid after exit. One CPU reading can then be wrong.
+- `name` is the executable's file name without a trailing ` (deleted)`.
+  If the host cannot read it, it uses the process listing's name, which
+  Linux can shorten to 15 bytes. If neither is available, `name` is
+  `null`. On Windows, keep the `.exe` extension and compare names without
+  regard to case. The event includes no paths, arguments or environment.
+- `residentBytes` measures resident memory in bytes. `threads` counts OS
+  threads. `cpuPercent` measures CPU time between readings as a percentage
+  of one core, so it can exceed 100. It is `null` on the first reading of
+  each process and after a pause. Any unavailable counter is `null`.
+  Zero is a measured value.
+
+Later minor versions may add fields to a sample or row and introduce
+new event values. Ignore unknown fields and events. Row order, the
+root-first rule and the meaning of `null` stay the same.
+
+**Which processes appear.** Runs must be local to the project host, which
+is the server in a remote project. The host skips runs on separate Docker,
+WSL or SSH targets. For Gradle, expect the client. Work started by a
+separate daemon can run outside the tree.
+
+- Linux and macOS include descendants and, when the root leads its own
+  process group, other members of that group. A process that leaves the
+  group and loses its parent link can escape the sample.
+- Windows includes members of the run's job. A debug session includes
+  only the debuggee and its descendants in the session's job. Processes
+  started through WMI or an external COM server can escape the job, as
+  can children started before the host assigns the parent to the job.
+  Without a job, including elevated runs and debug sessions, only the
+  root or debuggee appears.
+- Processes running as another user can still appear. Linux often lets
+  the host read their counters even when it hides the executable path.
+  macOS or Windows may restrict access to those counters.
 
 **Debug.** The adapter must report a local process ID. Children of a local
 launch qualify too, unless an ancestor is remote. For a child that specifies
