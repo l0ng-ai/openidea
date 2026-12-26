@@ -12,6 +12,7 @@
 use crate::Host;
 use crate::project::Project;
 use ide_android::run::{self as android, Launch};
+use ide_android::{Adb, AdbEndpoint};
 use ide_build::android::AndroidModule;
 use ide_core::cli_process::{CliTool, Decoding, Stream};
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -227,8 +228,19 @@ pub(super) async fn prepare(
         let (project, config) = (project.clone(), config.clone());
         host.blocking(move || plan(&project, &config)).await?
     };
+    // The adb client talks to the project's local server by default, or through the SSH tunnel
+    // to its configured remote adb server. The follow-up process and Stop inherit the same
+    // endpoint variables from `config.env`.
+    let endpoint = host.remote_adb.endpoint(host, project).await?;
+    let remote_env = endpoint.env();
+    let phases_endpoint = endpoint.clone();
     let cancel = cancel.clone();
-    let (process, stop) = host.blocking(move || run_phases(&plan, &on_output, &cancel)).await?;
+    let (process, stop) = host.blocking(move || run_phases(&plan, &phases_endpoint, &on_output, &cancel)).await?;
+    if !endpoint.is_local() {
+        for (key, value) in remote_env {
+            config.env.insert(key.to_owned(), value);
+        }
+    }
     config.command = process.0.to_string_lossy().into_owned();
     config.args = process.1;
     config.extras.display = Some(process.2);
@@ -237,11 +249,19 @@ pub(super) async fn prepare(
 
 type Process = (PathBuf, Vec<String>, String);
 
-fn run_phases(plan: &Plan, say: &Say, cancel: &CancellationToken) -> IdeResult<(Process, Option<DirectStop>)> {
+fn run_phases(
+    plan: &Plan,
+    endpoint: &AdbEndpoint,
+    say: &Say,
+    cancel: &CancellationToken,
+) -> IdeResult<(Process, Option<DirectStop>)> {
     let serial = plan.serial.as_str();
+    let adb = Adb::new(endpoint.clone())?;
     // 1. The device: online, and booted when it is a just-started emulator.
-    android::require_online(serial, cancel)?;
-    android::wait_for_boot(serial, cancel, &mut || system(say, format!("Waiting for {serial} to finish booting…")))?;
+    android::require_online_on(&adb, serial, cancel)?;
+    android::wait_for_boot_on(&adb, serial, cancel, android::BOOT_TIMEOUT, &mut || {
+        system(say, format!("Waiting for {serial} to finish booting…"))
+    })?;
 
     // 2. The selected variant's APK (queued on the unified ide-build project slot).
     let variant = &plan.module.selected;
@@ -265,7 +285,7 @@ fn run_phases(plan: &Plan, say: &Say, cancel: &CancellationToken) -> IdeResult<(
     }
 
     // 3. The APK for the device's ABIs.
-    let abis = android::device_abis(serial, cancel)?;
+    let abis = android::device_abis_on(&adb, serial, cancel)?;
     let metadata = android::output_metadata(&plan.build_dir, variant)?;
     let apk = android::pick_apk(&metadata, &abis)?;
     let app_id = apk
@@ -278,7 +298,7 @@ fn run_phases(plan: &Plan, say: &Say, cancel: &CancellationToken) -> IdeResult<(
     let flags = plan.install_flags.join(" ");
     let flags = if flags.is_empty() { String::new() } else { format!("{flags} ") };
     system(say, format!("Installing {app_id} on {serial}: adb install {flags}{}", apk.path.display()));
-    android::install(serial, &plan.install_flags, &apk.path, &app_id, cancel, &mut line(say))?;
+    android::install_on(&adb, serial, &plan.install_flags, &apk.path, &app_id, cancel, &mut line(say))?;
 
     // 5. Launch.
     let am = android::am_start_args(
@@ -291,24 +311,23 @@ fn run_phases(plan: &Plan, say: &Say, cancel: &CancellationToken) -> IdeResult<(
     )?;
     let Some(am) = am else {
         system(say, format!("Installed {app_id}; the configuration launches nothing"));
-        let adb = ide_android::adb_executable().unwrap_or_else(|| PathBuf::from("adb"));
         let args = ["-s", serial, "shell", "pm", "path", &app_id].map(str::to_owned).to_vec();
-        return Ok(((adb, args, format!("adb -s {serial} shell pm path {app_id}")), None));
+        return Ok(((adb.program().to_path_buf(), args, format!("adb -s {serial} shell pm path {app_id}")), None));
     };
     system(say, format!("Launching on {serial}: adb shell am {}", android::shell_line(&am)));
-    let started = android::start(serial, &am, cancel)?;
+    let started = android::start_on(&adb, serial, &am, cancel)?;
     for text in started.lines().filter(|l| !l.trim().is_empty()) {
         say(OutputChunk::Stdout { text: format!("{text}\n") });
     }
-    let (adb, args) = android::watch_command(serial, &app_id)?;
-    let (stop_program, stop_args) = android::force_stop_command(serial, &app_id)?;
+    let (follow, args) = android::watch_command_on(&adb, serial, &app_id);
+    let (stop_program, stop_args) = android::force_stop_command_on(&adb, serial, &app_id);
     let stop = DirectStop {
         program: stop_program,
         display: format!("adb -s {serial} shell am force-stop {app_id}"),
         args: stop_args,
         verify: None,
     };
-    Ok(((adb, args, format!("Following {app_id} on {serial}")), Some(stop)))
+    Ok(((follow, args, format!("Following {app_id} on {serial}")), Some(stop)))
 }
 
 fn command_line(gradle: &RunConfig) -> String {

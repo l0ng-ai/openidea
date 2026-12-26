@@ -7436,7 +7436,7 @@ export type AndroidSdkStatus = {
 	installCommand: string | null,
 };
 
-/**  Android Studio's "Android SDK Location", build variants, and layout preview defaults. */
+/**  Android Studio's "Android SDK Location", build variants, layout preview defaults and Remote ADB. */
 export type AndroidSettings = {
 	/**
 	 *  Android SDK folder given to the project's children as `ANDROID_HOME`. Empty = `sdk.dir`
@@ -7453,6 +7453,15 @@ export type AndroidSettings = {
 	previewDevice?: string,
 	/**  Default theme for Android Layout Preview (empty = `"auto"`, from `AndroidManifest.xml`). */
 	previewTheme?: string,
+	/**
+	 *  SSH configuration (Settings › Tools › SSH Configurations) of the remote adb server this
+	 *  project uses. Empty = the local adb server (the default).
+	 */
+	remoteAdbSshConfig?: string,
+	/**  Address of the remote adb server as the SSH host sees it (`127.0.0.1` when unset). */
+	remoteAdbHost?: string,
+	/**  Port of the remote adb server (`5037` when 0). */
+	remoteAdbPort?: number,
 };
 
 /**  A build variant: `freeDebug` is the `free` flavor built with the `debug` build type. */

@@ -20,8 +20,9 @@ import {
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { Button, ProgressBar, Spinner, T, type SelectOption } from "@/ui";
-import { useAppliedSetting, usePageContext } from "../components/context";
-import { Row, Section, SettingSelect } from "../components/Form";
+import { useAppliedSetting, usePageContext, useSetting } from "../components/context";
+import { Row, Section, SettingNumber, SettingSelect, SettingText } from "../components/Form";
+import { SshConfigSelect } from "../components/SshConfigSelect";
 import { tildify } from "./components";
 import { PathInput } from "./PathInput";
 import styles from "./Sdk.module.css";
@@ -61,6 +62,7 @@ export function AndroidPage() {
   const [previewProgress, setPreviewProgress] = useState<{ fraction: number | null; message: string } | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const previewReqRef = useRef<number | null>(null);
+  const [remoteAdbSsh, setRemoteAdbSsh] = useSetting<string>("languages.android.remoteAdbSshConfig");
 
   useEffect(() => {
     if (!root) return;
@@ -285,6 +287,41 @@ export function AndroidPage() {
               </span>
             )}
           </Row>
+        )}
+      </Section>
+
+      <Section title="Remote ADB">
+        {isRemote ? (
+          <Row label="Remote ADB over SSH">
+            <span className={styles.note}>
+              <T>Remote ADB over SSH is available for projects opened on this computer.</T>
+            </span>
+          </Row>
+        ) : (
+          <>
+            <Row
+              label="SSH configuration"
+              hint="Use the adb server (and its devices) of a computer reachable through this SSH configuration. The project stays on this computer; leave it on Local adb for this computer's adb. Remote adb starts automatically when needed."
+            >
+              <SshConfigSelect value={remoteAdbSsh} onChange={setRemoteAdbSsh} none="Local adb (default)" />
+            </Row>
+            <SettingText
+              k="languages.android.remoteAdbHost"
+              label="Remote adb server address"
+              placeholder="127.0.0.1"
+              disabled={!remoteAdbSsh}
+              hint="Address of the adb server as the SSH host sees it. Usually 127.0.0.1, adb's server on the remote computer."
+            />
+            <SettingNumber
+              k="languages.android.remoteAdbPort"
+              label="Remote adb server port"
+              min={1}
+              max={65535}
+              integer
+              disabled={!remoteAdbSsh}
+              hint="Port of the remote adb server. Usually 5037, adb's default port."
+            />
+          </>
         )}
       </Section>
 

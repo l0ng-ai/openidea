@@ -2,6 +2,9 @@
 //! (`emulator -list-avds` plus their `config.ini`), which running emulator is which AVD,
 //! starting (and cold booting) and stopping emulators, and Wi-Fi debugging pairing.
 
+use crate::Adb;
+#[cfg(test)]
+use crate::AdbEndpoint;
 use crate::process;
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -127,20 +130,32 @@ pub fn list_avds(emulator: &Path, home: Option<&Path>, running: &[(String, Strin
 }
 
 /// The AVD an emulator runs (`adb -s emulator-5554 emu avd name`): its first line, before `OK`.
+#[cfg(test)]
 pub fn emulator_avd_name(adb: &Path, serial: &str) -> Option<String> {
-    let mut cmd = Command::new(adb);
-    cmd.args(["-s", serial, "emu", "avd", "name"]);
+    emulator_avd_name_on(&Adb::from_program(adb, AdbEndpoint::local()), serial)
+}
+
+/// [`emulator_avd_name`] through `adb`'s endpoint.
+pub fn emulator_avd_name_on(adb: &Adb, serial: &str) -> Option<String> {
+    let mut cmd = adb.serial(serial);
+    cmd.args(["emu", "avd", "name"]);
     let out = process::run(cmd, CONSOLE, None).ok().filter(|o| o.success)?;
     out.stdout.lines().map(str::trim).find(|l| !l.is_empty() && *l != "OK").map(str::to_owned)
 }
 
 /// Asks emulator `serial` to quit (`adb -s emulator-NNNN emu kill`).
+#[cfg(test)]
 pub fn stop_emulator(adb: &Path, serial: &str) -> IdeResult<()> {
+    stop_emulator_on(&Adb::from_program(adb, AdbEndpoint::local()), serial)
+}
+
+/// [`stop_emulator`] through `adb`'s endpoint.
+pub fn stop_emulator_on(adb: &Adb, serial: &str) -> IdeResult<()> {
     if !serial.starts_with("emulator-") {
         return Err(IdeError::invalid(format!("{serial} is not an emulator")));
     }
-    let mut cmd = Command::new(adb);
-    cmd.args(["-s", serial, "emu", "kill"]);
+    let mut cmd = adb.serial(serial);
+    cmd.args(["emu", "kill"]);
     let out = process::run(cmd, CONSOLE, None)?;
     let text = format!("{}{}", out.stdout, out.stderr);
     if out.success && !text.contains("error:") {
@@ -164,13 +179,19 @@ fn address(value: &str) -> IdeResult<&str> {
 
 /// Pairs with a device showing Wireless debugging's "Pair device with pairing code"
 /// (`adb pair host:port code`). adb exits 0 on a wrong code, so its answer is read.
+#[cfg(test)]
 pub fn pair(adb: &Path, pairing_address: &str, code: &str) -> IdeResult<String> {
+    pair_on(&Adb::from_program(adb, AdbEndpoint::local()), pairing_address, code)
+}
+
+/// [`pair`] through `adb`'s endpoint.
+pub fn pair_on(adb: &Adb, pairing_address: &str, code: &str) -> IdeResult<String> {
     let target = address(pairing_address)?;
     let code = code.trim();
     if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
         return Err(IdeError::invalid("the pairing code is the 6 digits the device shows"));
     }
-    let mut cmd = Command::new(adb);
+    let mut cmd = adb.command();
     cmd.args(["pair", target, code]);
     let out = process::run(cmd, NETWORK, None)?;
     let text = format!("{}\n{}", out.stdout.trim(), out.stderr.trim());
@@ -182,9 +203,15 @@ pub fn pair(adb: &Path, pairing_address: &str, code: &str) -> IdeResult<String> 
 
 /// Connects to a paired device (`adb connect host:port`). adb exits 0 when it cannot
 /// connect, so its answer is read.
+#[cfg(test)]
 pub fn connect(adb: &Path, connect_address: &str) -> IdeResult<String> {
+    connect_on(&Adb::from_program(adb, AdbEndpoint::local()), connect_address)
+}
+
+/// [`connect`] through `adb`'s endpoint.
+pub fn connect_on(adb: &Adb, connect_address: &str) -> IdeResult<String> {
     let target = address(connect_address)?;
-    let mut cmd = Command::new(adb);
+    let mut cmd = adb.command();
     cmd.args(["connect", target]);
     let out = process::run(cmd, NETWORK, None)?;
     let text = format!("{}\n{}", out.stdout.trim(), out.stderr.trim());

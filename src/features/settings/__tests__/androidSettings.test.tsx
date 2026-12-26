@@ -55,7 +55,7 @@ vi.mock("@/platform/ipc", async (original) => {
 import { PageContext } from "../components/context";
 import { AndroidPage } from "../languages/AndroidPage";
 import { DEFAULT_SETTINGS } from "../model/schema";
-import { openSettings } from "../model/staging";
+import { openSettings, useSettingsDialog } from "../model/staging";
 
 const PAGE_CONTEXTS = {
   project: { pageId: "languages.android", scope: "project" },
@@ -260,6 +260,39 @@ describe("Android settings page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("No Android SDK was found."));
     expect(screen.queryByText("Couldn’t look up the Android SDK.")).toBeNull();
+  });
+
+  it("configures Remote ADB over SSH and enables the server fields once a configuration is chosen", async () => {
+    renderPage({
+      path: "/opt/android-sdk",
+      source: "default",
+      variable: null,
+      applied: true,
+      gradlePath: null,
+      missing: [],
+      installCommand: null,
+    });
+    const address = screen.getByRole("textbox", { name: "Remote adb server address" });
+    const port = screen.getByRole("textbox", { name: "Remote adb server port" });
+    expect(screen.getByRole("button", { name: "SSH configuration" })).toHaveTextContent("Local adb (default)");
+    expect(address).toBeDisabled();
+    expect(port).toBeDisabled();
+
+    act(() =>
+      useSettingsDialog.setState((s) => ({
+        base: {
+          ...s.base,
+          languages: {
+            ...s.base.languages,
+            android: { ...s.base.languages.android, remoteAdbSshConfig: "dev" },
+          },
+        },
+      })),
+    );
+    await waitFor(() => expect(address).toBeEnabled());
+    expect(port).toBeEnabled();
+    expect(address).toHaveValue("127.0.0.1");
+    expect(port).toHaveValue("5037");
   });
 
   it("shows Layout Preview engine, JDK 21+ status, cache clearing, and default device/theme controls", async () => {

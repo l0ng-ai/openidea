@@ -46,6 +46,96 @@ fn exe(name: &str) -> String {
     if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() }
 }
 
+/// The adb server endpoint a local `adb` client talks to. `local()` leaves adb's inherited
+/// environment alone; [`AdbEndpoint::tcp`] points it at a local tunnel to a remote adb server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdbEndpoint {
+    pub address: Option<String>,
+    pub port: Option<u16>,
+}
+
+impl AdbEndpoint {
+    /// The machine's own adb server (default or inherited `ANDROID_ADB_SERVER_*`).
+    pub fn local() -> Self {
+        Self::default()
+    }
+
+    /// A server at `address:port` as this machine sees it (normally `127.0.0.1:<tunnel port>`).
+    pub fn tcp(address: impl Into<String>, port: u16) -> Self {
+        Self { address: Some(address.into()), port: Some(port) }
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.address.is_none() && self.port.is_none()
+    }
+
+    fn apply(&self, cmd: &mut Command) {
+        if let Some(address) = &self.address {
+            cmd.env("ANDROID_ADB_SERVER_ADDRESS", address);
+        }
+        if let Some(port) = self.port {
+            cmd.env("ANDROID_ADB_SERVER_PORT", port.to_string());
+        }
+    }
+
+    /// Environment overrides for another child (a run process or its stop command).
+    pub fn env(&self) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        if let Some(address) = &self.address {
+            out.push(("ANDROID_ADB_SERVER_ADDRESS", address.clone()));
+        }
+        if let Some(port) = self.port {
+            out.push(("ANDROID_ADB_SERVER_PORT", port.to_string()));
+        }
+        out
+    }
+}
+
+/// An `adb` executable and the server endpoint its commands use.
+#[derive(Clone, Debug)]
+pub struct Adb {
+    program: PathBuf,
+    endpoint: AdbEndpoint,
+}
+
+impl Adb {
+    pub fn local() -> IdeResult<Self> {
+        Self::new(AdbEndpoint::local())
+    }
+
+    pub fn new(endpoint: AdbEndpoint) -> IdeResult<Self> {
+        Self::with_sdk(None, endpoint)
+    }
+
+    pub fn with_sdk(sdk: Option<&Path>, endpoint: AdbEndpoint) -> IdeResult<Self> {
+        Ok(Self { program: adb_in(sdk)?, endpoint })
+    }
+
+    pub fn from_program(program: impl Into<PathBuf>, endpoint: AdbEndpoint) -> Self {
+        Self { program: program.into(), endpoint }
+    }
+
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    pub fn endpoint(&self) -> &AdbEndpoint {
+        &self.endpoint
+    }
+
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.program);
+        self.endpoint.apply(&mut cmd);
+        cmd
+    }
+
+    pub fn serial(&self, serial: &str) -> Command {
+        let mut cmd = self.command();
+        cmd.args(["-s", serial]);
+        cmd
+    }
+}
+
 /// Android SDK locations, most specific first: the environment, then the usual
 /// per-platform installs (a GUI app on macOS does not see a shell's `ANDROID_HOME`).
 fn sdk_roots() -> Vec<PathBuf> {
@@ -341,14 +431,35 @@ pub struct AndroidRunTargets {
 
 /// Devices and AVDs for the run device chooser, with `sdk`'s tools when it has them.
 pub fn run_targets(sdk: Option<&Path>) -> IdeResult<AndroidRunTargets> {
-    let adb = adb_in(sdk)?;
+    run_targets_at(sdk, AdbEndpoint::local())
+}
+
+/// [`run_targets`] against `endpoint`'s adb server. A remote endpoint lists its devices and
+/// running emulators; this computer's AVDs are not offered, as its emulator is not on that server.
+pub fn run_targets_at(sdk: Option<&Path>, endpoint: AdbEndpoint) -> IdeResult<AndroidRunTargets> {
+    let adb = Adb::with_sdk(sdk, endpoint)?;
     let devices = devices_with(&adb)?;
     let running: Vec<(String, String)> = devices
         .iter()
         // The console answers while the device is still booting (offline to adb).
         .filter(|d| d.serial.starts_with("emulator-"))
-        .filter_map(|d| avd::emulator_avd_name(&adb, &d.serial).map(|name| (d.serial.clone(), name)))
+        .filter_map(|d| avd::emulator_avd_name_on(&adb, &d.serial).map(|name| (d.serial.clone(), name)))
         .collect();
+    if !adb.endpoint().is_local() {
+        // Remote running emulators keep their AVD names for the chooser (and its stop action);
+        // non-running AVDs of this computer are not on that adb server.
+        let avds = running
+            .into_iter()
+            .map(|(serial, name)| Avd {
+                display_name: name.replace('_', " "),
+                name,
+                api_level: None,
+                device: None,
+                serial: Some(serial),
+            })
+            .collect();
+        return Ok(AndroidRunTargets { devices, avds, avd_error: None });
+    }
     let home = avd_home(|k| std::env::var_os(k));
     let (avds, avd_error) = match emulator_in(sdk).and_then(|e| avd::list_avds(&e, home.as_deref(), &running)) {
         Ok(avds) => (avds, None),
@@ -359,20 +470,37 @@ pub fn run_targets(sdk: Option<&Path>) -> IdeResult<AndroidRunTargets> {
 
 /// Asks emulator `serial` (`emulator-5554`) to quit.
 pub fn stop_emulator(sdk: Option<&Path>, serial: &str) -> IdeResult<()> {
-    avd::stop_emulator(&adb_in(sdk)?, serial)
+    stop_emulator_at(sdk, AdbEndpoint::local(), serial)
+}
+
+/// [`stop_emulator`] through `endpoint`'s adb server.
+pub fn stop_emulator_at(sdk: Option<&Path>, endpoint: AdbEndpoint, serial: &str) -> IdeResult<()> {
+    let adb = Adb::with_sdk(sdk, endpoint)?;
+    avd::stop_emulator_on(&adb, serial)
 }
 
 /// Wi-Fi debugging: pairs with the code (skipped when `code` is empty), then connects to `address`
 /// (skipped when empty); returns what adb answered. A device that was paired but not connected
 /// fails with both answers: its code is used up, so only the connection is left to retry.
 pub fn pair_wifi(sdk: Option<&Path>, pairing_address: &str, code: &str, address: &str) -> IdeResult<Vec<String>> {
-    let adb = adb_in(sdk)?;
+    pair_wifi_at(sdk, AdbEndpoint::local(), pairing_address, code, address)
+}
+
+/// [`pair_wifi`] through `endpoint`'s adb server.
+pub fn pair_wifi_at(
+    sdk: Option<&Path>,
+    endpoint: AdbEndpoint,
+    pairing_address: &str,
+    code: &str,
+    address: &str,
+) -> IdeResult<Vec<String>> {
+    let adb = Adb::with_sdk(sdk, endpoint)?;
     let mut answers = Vec::new();
     if !code.trim().is_empty() {
-        answers.push(avd::pair(&adb, pairing_address, code)?);
+        answers.push(avd::pair_on(&adb, pairing_address, code)?);
     }
     if !address.trim().is_empty() {
-        match avd::connect(&adb, address) {
+        match avd::connect_on(&adb, address) {
             Ok(answer) => answers.push(answer),
             Err(mut e) => {
                 answers.push(e.message);
@@ -395,13 +523,56 @@ pub fn debug_start(
     stop_app: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<AndroidDebugTarget> {
-    debug::start_with(&adb_in(sdk)?, serial, app, activity, pid, stop_app, debug::WAIT, cancel)
+    let adb = Adb::with_sdk(sdk, AdbEndpoint::local())?;
+    debug::start_on(&adb, serial, app, activity, pid, stop_app, debug::WAIT, cancel)
+}
+
+/// [`debug_start`] through `endpoint`'s adb server. The returned port is on this machine's
+/// adb server (callers with a remote endpoint tunnel it to the debugger, see `ide-host`).
+#[allow(clippy::too_many_arguments)]
+pub fn debug_start_at(
+    sdk: Option<&Path>,
+    endpoint: AdbEndpoint,
+    serial: &str,
+    app: &str,
+    activity: Option<&str>,
+    pid: Option<u32>,
+    stop_app: bool,
+    cancel: &CancellationToken,
+) -> IdeResult<AndroidDebugTarget> {
+    let adb = Adb::with_sdk(sdk, endpoint)?;
+    debug_start_on(&adb, serial, app, activity, pid, stop_app, cancel)
+}
+
+/// [`debug_start`] with an already resolved adb executable/endpoint.
+#[allow(clippy::too_many_arguments)]
+pub fn debug_start_on(
+    adb: &Adb,
+    serial: &str,
+    app: &str,
+    activity: Option<&str>,
+    pid: Option<u32>,
+    stop_app: bool,
+    cancel: &CancellationToken,
+) -> IdeResult<AndroidDebugTarget> {
+    debug::start_on(adb, serial, app, activity, pid, stop_app, debug::WAIT, cancel)
 }
 
 /// Ends what [`debug_start`] set up for `app` on `serial` at `port`: the port forward, and the app
 /// when it was started for the session. Does nothing for a session it didn't set up.
 pub fn debug_stop(sdk: Option<&Path>, serial: &str, app: &str, port: u16) -> IdeResult<()> {
-    debug::stop_with(&adb_in(sdk)?, serial, app, port);
+    debug_stop_at(sdk, AdbEndpoint::local(), serial, app, port)
+}
+
+/// [`debug_stop`] through `endpoint`'s adb server.
+pub fn debug_stop_at(sdk: Option<&Path>, endpoint: AdbEndpoint, serial: &str, app: &str, port: u16) -> IdeResult<()> {
+    let adb = Adb::with_sdk(sdk, endpoint)?;
+    debug_stop_on(&adb, serial, app, port)
+}
+
+/// [`debug_stop`] with an already resolved adb executable/endpoint.
+pub fn debug_stop_on(adb: &Adb, serial: &str, app: &str, port: u16) -> IdeResult<()> {
+    debug::stop_on(adb, serial, app, port);
     Ok(())
 }
 
@@ -461,11 +632,16 @@ pub fn emulator_exit(avd: &str) -> Option<String> {
 
 /// Connected devices, online ones first; starting the adb daemon when needed.
 pub fn devices() -> IdeResult<Vec<AndroidDevice>> {
-    devices_with(&executable()?)
+    devices_with(&Adb::local()?)
 }
 
-fn devices_with(adb: &Path) -> IdeResult<Vec<AndroidDevice>> {
-    let mut cmd = Command::new(adb);
+/// [`devices`] with an already resolved adb executable/endpoint.
+pub fn devices_on(adb: &Adb) -> IdeResult<Vec<AndroidDevice>> {
+    devices_with(adb)
+}
+
+fn devices_with(adb: &Adb) -> IdeResult<Vec<AndroidDevice>> {
+    let mut cmd = adb.command();
     cmd.args(["devices", "-l"]);
     let out = process::run(cmd, DEVICES, None)?;
     if !out.success {
@@ -481,9 +657,13 @@ fn devices_with(adb: &Path) -> IdeResult<Vec<AndroidDevice>> {
 
 /// Empties the device's log buffers (`adb logcat -c`).
 pub fn clear_log(serial: &str, cancel: &CancellationToken) -> IdeResult<()> {
-    let adb = executable()?;
-    let mut cmd = Command::new(adb);
-    cmd.args(["-s", serial, "logcat", "-c"]);
+    clear_log_on(&Adb::local()?, serial, cancel)
+}
+
+/// [`clear_log`] with an already resolved adb executable/endpoint.
+pub fn clear_log_on(adb: &Adb, serial: &str, cancel: &CancellationToken) -> IdeResult<()> {
+    let mut cmd = adb.serial(serial);
+    cmd.args(["logcat", "-c"]);
     let out = process::run(cmd, CLEAR, Some(cancel))?;
     if out.success {
         Ok(())
@@ -492,9 +672,9 @@ pub fn clear_log(serial: &str, cancel: &CancellationToken) -> IdeResult<()> {
     }
 }
 
-fn command(adb: &Path, serial: &str, tail: Option<u32>) -> Command {
-    let mut cmd = Command::new(adb);
-    cmd.args(["-s", serial, "logcat", "-v", "threadtime"]);
+fn command(adb: &Adb, serial: &str, tail: Option<u32>) -> Command {
+    let mut cmd = adb.serial(serial);
+    cmd.args(["logcat", "-v", "threadtime"]);
     if let Some(lines) = tail {
         // Recent history first, then follow: `-T <count>` is lines, not an exit.
         cmd.arg("-T").arg(lines.to_string());
@@ -510,9 +690,19 @@ pub fn logcat(
     cancel: &CancellationToken,
     on_batch: &mut dyn FnMut(Vec<LogcatLine>),
 ) -> IdeResult<()> {
-    let adb = executable()?;
+    logcat_on(&Adb::local()?, serial, clear, cancel, on_batch)
+}
+
+/// [`logcat`] with an already resolved adb executable/endpoint.
+pub fn logcat_on(
+    adb: &Adb,
+    serial: &str,
+    clear: bool,
+    cancel: &CancellationToken,
+    on_batch: &mut dyn FnMut(Vec<LogcatLine>),
+) -> IdeResult<()> {
     if clear {
-        clear_log(serial, cancel)?;
+        clear_log_on(adb, serial, cancel)?;
     }
     // Per stream, so a switched device starts with its own processes. `ps` runs on the
     // poller's thread: the reader only looks names up, and asks for a read when it misses.
@@ -532,7 +722,7 @@ pub fn logcat(
         Some(line)
     };
     let (ok, stderr) = match process::stream_batched(
-        command(&adb, serial, Some(TAIL_LINES)),
+        command(adb, serial, Some(TAIL_LINES)),
         cancel,
         BATCH_IDLE,
         BATCH_MAX,
@@ -554,7 +744,7 @@ pub fn logcat(
     });
     if unsupported {
         let (ok, stderr) = match process::stream_batched(
-            command(&adb, serial, None),
+            command(adb, serial, None),
             cancel,
             BATCH_IDLE,
             BATCH_MAX,
@@ -574,16 +764,12 @@ pub fn logcat(
 }
 
 /// The device's running processes by PID; `None` when `ps` could not be read.
-fn process_list(
-    adb: &Path,
-    serial: &str,
-    cancel: &CancellationToken,
-) -> Option<std::collections::HashMap<i32, String>> {
+fn process_list(adb: &Adb, serial: &str, cancel: &CancellationToken) -> Option<std::collections::HashMap<i32, String>> {
     // Toybox `ps` (Android 8+) lists only the shell's own processes without `-A`;
     // the older toolbox `ps` lists everything and takes no such options.
     for args in [&["ps", "-A", "-o", "PID,NAME"][..], &["ps"][..]] {
-        let mut cmd = Command::new(adb);
-        cmd.args(["-s", serial, "shell"]).args(args);
+        let mut cmd = adb.serial(serial);
+        cmd.arg("shell").args(args);
         let out = process::run(cmd, PS, Some(cancel)).ok()?;
         let names = processes::parse_ps(&out.stdout);
         if names.len() > 1 {
@@ -818,5 +1004,28 @@ mod tests {
             assert!(adb.is_absolute());
             assert!(adb.is_file());
         }
+    }
+
+    #[test]
+    fn the_endpoint_environment_reaches_every_adb_command() {
+        let adb = Adb::from_program("adb", AdbEndpoint::tcp("127.0.0.1", 5038));
+        for command in [adb.command(), adb.serial("R5")] {
+            let env: std::collections::HashMap<_, _> = command.get_envs().collect();
+            assert_eq!(
+                env.get(std::ffi::OsStr::new("ANDROID_ADB_SERVER_ADDRESS")).copied().flatten(),
+                Some(std::ffi::OsStr::new("127.0.0.1"))
+            );
+            assert_eq!(
+                env.get(std::ffi::OsStr::new("ANDROID_ADB_SERVER_PORT")).copied().flatten(),
+                Some(std::ffi::OsStr::new("5038"))
+            );
+        }
+        assert_eq!(
+            adb.endpoint().env(),
+            [("ANDROID_ADB_SERVER_ADDRESS", "127.0.0.1".to_owned()), ("ANDROID_ADB_SERVER_PORT", "5038".to_owned())]
+        );
+        let local = Adb::from_program("adb", AdbEndpoint::local());
+        assert_eq!(local.command().get_envs().count(), 0);
+        assert!(local.endpoint().env().is_empty());
     }
 }

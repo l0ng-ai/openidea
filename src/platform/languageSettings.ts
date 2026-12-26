@@ -211,8 +211,19 @@ export interface LanguagesValid {
   flutter: { sdk: string };
   /** `Xcode.app` (or its `Contents/Developer`) the project's Apple tools use; empty = `xcode-select`'s. */
   swift: { xcode: string };
-  /** Android SDK folder (empty = `local.properties` / `ANDROID_HOME` / default), build variants, and preview defaults. */
-  android: { sdk: string; buildVariants: Record<string, string>; previewDevice: string; previewTheme: string };
+  /** Android SDK folder (empty = `local.properties` / `ANDROID_HOME` / default), build variants, preview defaults, and remote adb over SSH. */
+  android: {
+    sdk: string;
+    buildVariants: Record<string, string>;
+    previewDevice: string;
+    previewTheme: string;
+    /** SSH configuration of the remote adb server (empty = this computer's local adb). */
+    remoteAdbSshConfig: string;
+    /** Remote adb server address as its SSH host sees it (empty = `127.0.0.1`). */
+    remoteAdbHost: string;
+    /** Remote adb server port (`5037` by default). */
+    remoteAdbPort: number;
+  };
   /** The running Unity Editor imports saved files. */
   unity: { refreshOnSave: boolean };
   /** sbt: `linkedProjects` null = automatic discovery; `home` empty = the build's `sbt` script, else `sbt` on PATH. */
@@ -379,7 +390,15 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   zig: { zig: "" },
   flutter: { sdk: "" },
   swift: { xcode: "" },
-  android: { sdk: "", buildVariants: {}, previewDevice: "", previewTheme: "" },
+  android: {
+    sdk: "",
+    buildVariants: {},
+    previewDevice: "",
+    previewTheme: "",
+    remoteAdbSshConfig: "",
+    remoteAdbHost: "127.0.0.1",
+    remoteAdbPort: 5037,
+  },
   unity: { refreshOnSave: true },
   sbt: { linkedProjects: null, home: "" },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
@@ -480,6 +499,8 @@ const text = (v: unknown, d: string) => (typeof v === "string" ? v.trim() : d);
 const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
   typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : d;
+const tcpPort = (v: unknown, d: number) =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 65535 ? v : d;
 const markdownDefaultViewMode = (v: unknown): MarkdownDefaultViewMode =>
   oneOf(v, ["remember", "editor", "split", "live", "preview"], DEFAULT_LANGUAGES.markdown.defaultViewMode);
 const markdownPreviewLayout = (v: unknown): MarkdownPreviewLayout =>
@@ -620,6 +641,9 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       ),
       previewDevice: text(android.previewDevice, d.android.previewDevice),
       previewTheme: text(android.previewTheme, d.android.previewTheme),
+      remoteAdbSshConfig: text(android.remoteAdbSshConfig, d.android.remoteAdbSshConfig),
+      remoteAdbHost: text(android.remoteAdbHost, d.android.remoteAdbHost),
+      remoteAdbPort: tcpPort(android.remoteAdbPort, d.android.remoteAdbPort),
     },
     unity: { refreshOnSave: bool(unity.refreshOnSave, d.unity.refreshOnSave) },
     sbt: {

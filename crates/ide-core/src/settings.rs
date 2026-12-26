@@ -2543,8 +2543,8 @@ impl SwiftSettings {
     }
 }
 
-/// Android Studio's "Android SDK Location", build variants, and layout preview defaults.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+/// Android Studio's "Android SDK Location", build variants, layout preview defaults and Remote ADB.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AndroidSettings {
     /// Android SDK folder given to the project's children as `ANDROID_HOME`. Empty = `sdk.dir`
@@ -2558,6 +2558,32 @@ pub struct AndroidSettings {
     pub preview_device: String,
     /// Default theme for Android Layout Preview (empty = `"auto"`, from `AndroidManifest.xml`).
     pub preview_theme: String,
+    /// SSH configuration (Settings › Tools › SSH Configurations) of the remote adb server this
+    /// project uses. Empty = the local adb server (the default).
+    pub remote_adb_ssh_config: String,
+    /// Address of the remote adb server as the SSH host sees it (`127.0.0.1` when unset).
+    pub remote_adb_host: String,
+    /// Port of the remote adb server (`5037` when 0).
+    pub remote_adb_port: u16,
+}
+
+/// Default address of [`AndroidSettings::remote_adb_host`].
+pub const DEFAULT_REMOTE_ADB_HOST: &str = "127.0.0.1";
+/// Default port of [`AndroidSettings::remote_adb_port`]: adb's own server port.
+pub const DEFAULT_REMOTE_ADB_PORT: u16 = 5037;
+
+impl Default for AndroidSettings {
+    fn default() -> Self {
+        Self {
+            sdk: String::new(),
+            build_variants: BTreeMap::new(),
+            preview_device: String::new(),
+            preview_theme: String::new(),
+            remote_adb_ssh_config: String::new(),
+            remote_adb_host: DEFAULT_REMOTE_ADB_HOST.to_owned(),
+            remote_adb_port: DEFAULT_REMOTE_ADB_PORT,
+        }
+    }
 }
 
 /// The Flutter plugin's "Flutter SDK path".

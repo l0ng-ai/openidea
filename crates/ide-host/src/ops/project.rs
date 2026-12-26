@@ -667,6 +667,17 @@ fn apply_written(
         }
     }
     let affected = || if project_scope { current.iter().cloned().collect() } else { host.projects() };
+    // A changed remote adb configuration drops the old SSH tunnel (and JDWP forwards); the next
+    // adb command opens a tunnel for the new configuration.
+    if crate::ops::remote_adb::is_setting_key(key) {
+        let roots: Vec<std::path::PathBuf> = affected().into_iter().map(|project| project.root.clone()).collect();
+        let (remote, ssh) = (host.remote_adb.clone(), host.ssh.clone());
+        host.runtime.spawn(async move {
+            for root in roots {
+                remote.close_project(&ssh, &root).await;
+            }
+        });
+    }
     for project in affected() {
         project.invalidate_scans();
     }

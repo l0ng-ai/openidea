@@ -9372,5 +9372,16 @@
   "Download plugin updates automatically": "Download plugin updates automatically",
   "Unresolved Django URL reference": "Unresolved Django URL reference",
   "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.": "Reports literal quoted URL names in {% url %} tags that no urls.py file of the project defines. Names whose namespace is unknown, or whose URL configuration is dynamic, external or could not be read completely, are left alone.",
-  "URL name '{name}' not found": "URL name '{name}' not found"
+  "URL name '{name}' not found": "URL name '{name}' not found",
+  "Remote ADB": "Remote ADB",
+  "Remote ADB over SSH": "Remote ADB over SSH",
+  "Remote ADB over SSH is available for projects opened on this computer.": "Remote ADB over SSH is available for projects opened on this computer.",
+  "SSH configuration": "SSH configuration",
+  "Use the adb server (and its devices) of a computer reachable through this SSH configuration. The project stays on this computer; leave it on Local adb for this computer's adb. Remote adb starts automatically when needed.": "Use the adb server (and its devices) of a computer reachable through this SSH configuration. The project stays on this computer; leave it on Local adb for this computer's adb. Remote adb starts automatically when needed.",
+  "Local adb (default)": "Local adb (default)",
+  "Remote adb server address": "Remote adb server address",
+  "127.0.0.1": "127.0.0.1",
+  "Address of the adb server as the SSH host sees it. Usually 127.0.0.1, adb's server on the remote computer.": "Address of the adb server as the SSH host sees it. Usually 127.0.0.1, adb's server on the remote computer.",
+  "Remote adb server port": "Remote adb server port",
+  "Port of the remote adb server. Usually 5037, adb's default port.": "Port of the remote adb server. Usually 5037, adb's default port."
 }
