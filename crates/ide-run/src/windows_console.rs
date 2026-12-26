@@ -193,7 +193,7 @@ mod tests {
         assert_ne!(unsafe { SetConsoleCtrlHandler(Some(on_parent_ctrl_c), 1) }, 0);
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", "windows_console::tests::console_child"]).env("OPENIDEA_TEST_CTRL_C", mode);
-        let child = child.spawn().unwrap();
+        let mut child = child.spawn().unwrap();
         std::fs::write("child-pid", child.id().to_string()).unwrap();
         let _status = child.wait().unwrap();
         // A debugger keeps the session open after its program ends; leave only when the
