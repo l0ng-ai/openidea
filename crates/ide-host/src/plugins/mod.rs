@@ -2001,6 +2001,7 @@ impl PluginHost {
                 }
             }
             // Keep the installed package and registration available until cleanup succeeds.
+            self.shared.invalidate_plugin_caches(id);
             let data = self.shared.data_dir.join(id);
             match std::fs::remove_dir_all(&data) {
                 Ok(()) => {}

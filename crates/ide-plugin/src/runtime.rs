@@ -4801,6 +4801,31 @@ mod tests {
         assert_eq!(throttle.allow("code-actions", t0 + Duration::from_secs(120)), Some(1));
     }
 
+    #[test]
+    fn host_stall_grace_extends_deadline_once_unless_cancelled() {
+        use crate::wit_host::host_stall_deadline;
+
+        let now = Instant::now();
+        let timeout = Duration::from_millis(500);
+
+        // Fast host read before deadline leaves the one-shot grace unused.
+        assert_eq!(host_stall_deadline(now, now + Duration::from_millis(200), timeout, false, false), None);
+
+        // A host read that stalled past the deadline grants one bounded unwind window.
+        let expired = now.checked_sub(Duration::from_millis(10)).unwrap_or(now);
+        assert_eq!(host_stall_deadline(now, expired, timeout, false, false), Some(now + Duration::from_millis(250)));
+
+        // Short call budgets cap the unwind window to the call timeout itself.
+        assert_eq!(
+            host_stall_deadline(now, expired, Duration::from_millis(80), false, false),
+            Some(now + Duration::from_millis(80))
+        );
+
+        // A second stall in the same call or a cancelled call gets no extension.
+        assert_eq!(host_stall_deadline(now, expired, timeout, true, false), None);
+        assert_eq!(host_stall_deadline(now, expired, timeout, false, true), None);
+    }
+
     #[cfg(windows)]
     #[test]
     fn provider_and_resolved_action_paths_match_ipc_events() {
