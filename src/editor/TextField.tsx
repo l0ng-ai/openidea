@@ -8,6 +8,7 @@
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
 import { Annotation, Compartment, EditorState, Prec, type Extension } from "@codemirror/state";
 import { EditorView, keymap, placeholder as cmPlaceholder, type ViewUpdate } from "@codemirror/view";
+import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, redo, standardKeymap, undo } from "@codemirror/commands";
 import { embeddedEditorExtensions, fieldLanguageExtensions } from "./api";
 import { editorHistoryKeymap } from "./core/cm/baseKeymap";
@@ -173,6 +174,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
         doc: valueRef.current,
         extensions: [
           FIELD_THEME,
+          closeBrackets(),
           historyCompartment.current.of(history()),
           imeSyllableSpaces,
           wrapCompartment.current.of(wrap ? EditorView.lineWrapping : []),
@@ -222,7 +224,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
             },
           }),
           // Field shortcuts such as Mod-Enter must run before CodeMirror's insertBlankLine.
-          keymap.of([...(textKeys ? standardKeymap : defaultKeymap), ...editorHistoryKeymap]),
+          keymap.of([...closeBracketsKeymap, ...(textKeys ? standardKeymap : defaultKeymap), ...editorHistoryKeymap]),
           EditorView.editorAttributes.of({ "data-editor-text-field": "" }),
           contentAttrsCompartment.current.of(
             EditorView.contentAttributes.of({
