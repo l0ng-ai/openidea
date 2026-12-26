@@ -521,6 +521,17 @@ function restricted(ranges: SemanticRange[], windows: ReadonlyArray<{ from: numb
 }
 
 describe("Python windowed parse-tree ranges", () => {
+  it("counts a lambda's parameter as used when the lambda is a default value", async () => {
+    const source = "def show(rows, star=lambda name: '*' + name, other=lambda left: 1):\n    return star(rows)\n";
+    const { doc, tree } = await parse(source);
+    const unused = (ranges: SemanticRange[]) =>
+      ranges
+        .filter((range) => range.className?.includes("cm-sem-unused"))
+        .map((range) => doc.sliceString(range.from, range.to));
+    expect(unused(pythonFallbackRanges(tree, doc))).toEqual(["other", "left"]);
+    expect(unused(pythonRangesIn(tree, doc, [{ from: 0, to: doc.length }]).fallback)).toEqual(["other", "left"]);
+  });
+
   it("matches the whole-document passes restricted to the windows", async () => {
     const { doc, tree } = await parse(WINDOW_SOURCE);
     const lines = WINDOW_SOURCE.split("\n");

@@ -55,6 +55,13 @@ function hasAncestor(node: SyntaxNode, name: string): boolean {
   return false;
 }
 
+/** Whether `node` is in the parameter list of `fn`, its default values included. */
+function inSignature(node: SyntaxNode, fn: SyntaxNode): boolean {
+  for (let parent = node.parent; parent && parent.from >= fn.from; parent = parent.parent)
+    if (parent.name === "ParamList" && parent.parent?.from === fn.from && parent.parent.name === fn.name) return true;
+  return false;
+}
+
 function enclosingFunction(node: SyntaxNode | null): SyntaxNode | null {
   for (; node; node = node.parent) if (node.name === "FunctionDefinition") return node;
   return null;
@@ -468,7 +475,7 @@ export function pythonSymbolKinds(tree: Tree, doc: Text): Map<string, PythonSymb
   tree.iterate({
     enter(cursor) {
       const node = cursor.node;
-      if (node.name !== "VariableName" || hasAncestor(node, "ParamList")) return;
+      if (node.name !== "VariableName") return;
       const name = text(node);
       let crossedFunction = false;
       for (let current = scope(node); current; current = scope(current.parent)) {
@@ -476,7 +483,7 @@ export function pythonSymbolKinds(tree: Tree, doc: Text): Map<string, PythonSymb
         const kind = bindings.get(key(current))?.get(name);
         if (!kind) continue;
         if (crossedFunction && current.name === "ClassDefinition" && kind !== "typeParameter") continue;
-        if (kind === "parameter") usedParameters.add(`${key(current)}:${name}`);
+        if (kind === "parameter" && !inSignature(node, current)) usedParameters.add(`${key(current)}:${name}`);
         break;
       }
     },
