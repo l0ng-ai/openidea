@@ -254,6 +254,10 @@ export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_INSPECTION = "builtin:jav
 export const JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_PRODUCER = "java-for-loop-replaceable-by-while";
 export const JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION = "builtin:java-for-loop-replaceable-by-while";
 
+/** Producer key of the unnecessary block statement inspection's diagnostics. */
+export const JAVA_UNNECESSARY_BLOCK_STATEMENT_PRODUCER = "java-unnecessary-block-statement";
+export const JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION = "builtin:java-unnecessary-block-statement";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -636,6 +640,18 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
         default: true,
       },
     ],
+  },
+  {
+    id: JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION,
+    suppressId: "UnnecessaryCodeBlock",
+    producer: JAVA_UNNECESSARY_BLOCK_STATEMENT_PRODUCER,
+    name: "Unnecessary code block",
+    group: "Java",
+    description:
+      "Reports a block statement directly inside a method, constructor, initializer or lambda body, or directly after a 'case' or 'default' label of a 'switch' statement, since the braces can be removed without changing the code. Blocks that are the body of an 'if', 'else', loop, 'try', 'catch', 'finally', 'synchronized', method, constructor, initializer, lambda or 'switch' rule, labeled blocks, incomplete code and blocks declaring variables that conflict with the enclosing block are left alone. The option Ignore branches of 'switch' statements skips blocks directly after a 'case' or 'default' label. Alt+Enter offers 'Unwrap block' to replace the braces with the statements inside, keeping comments and indentation. The inspection is on by default at JetBrains' INFORMATION level, which OpenIDEA shows with the 'none' (hint) level; the check reads only the syntax tree.",
+    // As in JetBrains, INFORMATION means no highlighting by default (`none` maps to the hint severity).
+    defaultLevel: "none",
+    options: [{ key: "ignoreSwitchBranches", label: "Ignore branches of 'switch' statements", default: false }],
   },
   {
     id: "builtin:phpstan",

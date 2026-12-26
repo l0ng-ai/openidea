@@ -10,6 +10,10 @@ import { forLoopReplaceableByWhileFixes, forLoopReplaceableByWhileIntentions } f
 import { reassignedAt } from "./reassigned";
 import { javaTextBlockIntentions } from "./textBlock";
 import {
+  javaUnnecessaryBlockStatementFixes,
+  javaUnnecessaryBlockStatementIntentions,
+} from "./unnecessaryBlockStatement";
+import {
   javaUnnecessaryLabelOnBreakStatementFixes,
   javaUnnecessaryLabelOnBreakStatementIntentions,
 } from "./unnecessaryLabelOnBreakStatement";
@@ -131,10 +135,12 @@ const javaSemantics: LanguageSemantics = {
     ...numberLiteralIntentions(view, "java"),
     ...javaUnnecessaryLabelOnBreakStatementIntentions(view),
     ...forLoopReplaceableByWhileIntentions(view),
+    ...javaUnnecessaryBlockStatementIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
     ...forLoopReplaceableByWhileFixes(view, from, to),
+    ...javaUnnecessaryBlockStatementFixes(view, from, to),
   ],
 };
 
