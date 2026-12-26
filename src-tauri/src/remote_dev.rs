@@ -93,8 +93,8 @@ pub(crate) const PROBE_MARK: &str = "__OPENIDEA_PROBE__";
 
 /// What an unsupported remote operation's error names: the project kind the window actually
 /// targets, not one particular kind. `remote_download_local` and `remote_import_local` transfer
-/// files over the SSH session, so windows without one (WSL, dev containers, P2P) cannot serve
-/// them yet.
+/// files over the SSH session, so windows without one (dev containers, P2P) cannot serve them yet;
+/// into a WSL project, files are copied directly.
 fn unsupported_transfer_error(action: &str, target: &RemoteTarget) -> IdeError {
     let (article, kind) = match target {
         RemoteTarget::DevContainer { .. } => ("a", "dev container"),
@@ -2838,6 +2838,14 @@ pub async fn remote_new_project_invoke(
     Ok(invoke_reply(&server.peer, call, OPEN_TIMEOUT).await?.to_string())
 }
 
+/// Where a WSL project's Linux path is on this Windows machine; `None` for other targets.
+fn local_import_destination(to: &str, target: &RemoteTarget) -> Option<std::path::PathBuf> {
+    match target {
+        RemoteTarget::Wsl { distro } => Some(ide_core::wsl::windows_path(to, distro)),
+        _ => None,
+    }
+}
+
 /// A client OS file belongs to this machine even when its destination is remote.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -2851,11 +2859,24 @@ pub async fn remote_import_local(
 ) -> IdeResult<Vec<String>> {
     let label = AppState::owner_window(window.label());
     let c = state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
-    let Some(session) = c.session.clone() else {
-        return Err(unsupported_transfer_error("Importing local files", &c.target));
-    };
     let cancel = state.host.begin_request(request);
     let result = async {
+        // WSL files are reachable through `\\wsl.localhost\<distro>` (or a mounted drive), so
+        // the desktop can copy a dropped Windows file straight into the distribution.
+        if let Some(destination) = local_import_destination(&to, &c.target) {
+            let (from, cancel) = (from.clone(), cancel.clone());
+            let mut before = move |_: &std::path::Path| match cancel.is_cancelled() {
+                true => Err(IdeError::cancelled()),
+                false => Ok(()),
+            };
+            tokio::task::spawn_blocking(move || ide_workspace::file_ops::copy_with(&from, &destination, &mut before))
+                .await
+                .map_err(|e| IdeError::internal(format!("WSL import task failed: {e}")))??;
+            return Ok(Vec::new());
+        }
+        let Some(session) = c.session.clone() else {
+            return Err(unsupported_transfer_error("Importing local files", &c.target));
+        };
         let fs = ide_ssh::RemoteFs::new(session.sftp().await?);
         let result = ide_remote::import::import_local(&fs, &from, &sftp_path(&to, &c.os), &cancel).await;
         fs.close().await;
@@ -3095,6 +3116,16 @@ mod tests {
         assert_eq!(forward_route(&iroh, Some("selenium")), None);
         assert_eq!(forward_route(&wsl, None), Some(ForwardRoute::Wsl));
         assert_eq!(forward_route(&wsl, Some("selenium")), None);
+    }
+
+    #[test]
+    fn wsl_local_import_maps_the_linux_path_to_the_windows_share() {
+        let wsl = RemoteTarget::Wsl { distro: "Ubuntu".into() };
+        assert_eq!(
+            local_import_destination("/home/me/app", &wsl),
+            Some(ide_core::wsl::share_root("Ubuntu").join("home").join("me").join("app"))
+        );
+        assert_eq!(local_import_destination("/home/me/app", &RemoteTarget::Ssh { config: "box".into() }), None);
     }
 
     #[test]
