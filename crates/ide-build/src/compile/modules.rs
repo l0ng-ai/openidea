@@ -33,7 +33,11 @@ struct ModuleRecord {
 
 fn record_path(cache: &Path, top_dir: &str) -> PathBuf {
     let base = cache.join("menu-build").join("modules");
-    if top_dir.is_empty() { base.join("root.json") } else { base.join(format!("{top_dir}.json")) }
+    if top_dir.is_empty() {
+        base.join("root.json")
+    } else {
+        crate::gradle::state_path(&base, &format!("{top_dir}.json"))
+    }
 }
 
 fn load_record(cache: &Path, top_dir: &str) -> Option<ReactorRecord> {
@@ -113,7 +117,8 @@ pub(super) fn narrowed_maven_steps(
             continue;
         };
         let reactor = reactor_projects(m, top);
-        let mut changed = HashSet::new();
+        // `built` adds the modules Maven gets although nothing changed in them.
+        let (mut changed, mut built) = (HashSet::new(), HashSet::new());
         let mut lying: Vec<PathBuf> = Vec::new();
         let mut inputs = Vec::new();
         for project in &reactor {
@@ -129,6 +134,10 @@ pub(super) fn narrowed_maven_steps(
                 changed.insert(project.dir.clone());
                 lying.extend(recorded.fingerprint.mtime_preserved_edits(&current));
             }
+            // Maven decides about these, see `builds_outside`.
+            if Path::new(&project.dir).is_absolute() {
+                built.insert(project.dir.clone());
+            }
             if !recorded.outputs.iter().all(|out| root.join(out).is_dir()) {
                 changed.insert(project.dir.clone());
             }
@@ -143,9 +152,11 @@ pub(super) fn narrowed_maven_steps(
         for (_, recorded) in record.modules.iter().filter(|(dir, _)| affected.contains(*dir)) {
             rebuilt.extend(paths(&recorded.fingerprint));
         }
-        if changed.is_empty() {
+        built.extend(changed);
+        if built.is_empty() {
             continue;
         }
+        let affected = affected_projects(&reactor, &built);
         restamp(root, &lying);
         if affected.len() >= reactor.len() || affected.contains(&top.dir) {
             steps.push(step(top, &[])?);

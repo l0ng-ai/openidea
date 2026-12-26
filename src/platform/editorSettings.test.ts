@@ -1,5 +1,21 @@
-import { expect, it } from "vitest";
-import { EDITOR_EXTRA_DEFAULTS, editorPrefs, validateEditorExtras } from "./editorSettings";
+import { expect, expectTypeOf, it } from "vitest";
+import type { EditorSettings_Serialize } from "@/bindings";
+import { EDITOR_EXTRA_DEFAULTS, editorPrefs, validateEditorExtras, type EditorExtras } from "./editorSettings";
+
+/** The options of `Ui` that `Stored` has no field for: the settings store drops them on save. */
+type Unstored<Ui, Stored> = {
+  [K in keyof Ui]: K extends keyof Stored
+    ? NonNullable<Ui[K]> extends readonly unknown[]
+      ? never
+      : NonNullable<Ui[K]> extends object
+        ? Exclude<keyof NonNullable<Ui[K]>, keyof NonNullable<Stored[K]>>
+        : never
+    : K;
+}[keyof Ui];
+
+it("has a stored field for every editor option (checked by `pnpm typecheck`)", () => {
+  expectTypeOf<Unstored<EditorExtras, EditorSettings_Serialize>>().toEqualTypeOf<never>();
+});
 
 it("reads whole-number code insight limits from 1 to 50 MiB and defaults to 5", () => {
   expect(validateEditorExtras(undefined).maxCodeInsightFileSizeMb).toBe(5);

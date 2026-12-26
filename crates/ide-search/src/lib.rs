@@ -186,8 +186,8 @@ pub enum ProjectFileSet {
     Test,
 }
 
-/// Keeps a file (by `/`-separated project-relative path) in the search.
-pub type PathFilter<'a> = &'a (dyn Fn(&str) -> bool + Sync);
+/// Keeps a file (by `/`-separated project-relative path, for display, and its own path) in the search.
+pub type PathFilter<'a> = &'a (dyn Fn(&str, &Path) -> bool + Sync);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

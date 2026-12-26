@@ -436,7 +436,8 @@ function FindInFilesDialog() {
         summary.cancelled ||
         /\n|\\n/.test(s.replacement) ||
         mayMatchLineBreak(s.pattern, s.isRegex) ||
-        summary.replacements < usages.length
+        // Past the limit all is replaced, a file listed under two names once.
+        (allInScope ? summary.failed > 0 : summary.replacements < usages.length)
       ) {
         setRerun((r) => r + 1);
         return null;

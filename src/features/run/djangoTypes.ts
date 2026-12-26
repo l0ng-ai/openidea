@@ -7,7 +7,7 @@
 import type { RunConfig } from "@/platform/ipc";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import { formatArgs, parseArgs } from "./configs";
-import { customCommandVisible, interpreterField } from "./pythonTypes";
+import { customCommandVisible, interpreterField, systemPython } from "./pythonTypes";
 
 /** A Django project: it has a Django tests configuration (detected from `manage.py`, or made in the form). */
 export const hasDjangoTests = (configs: readonly RunConfig[]) => configs.some((c) => c.kind === "django-test");
@@ -59,7 +59,10 @@ export const djangoTestType: RunConfigTypeContribution = {
   label: "Django tests",
   icon: "file-python",
   description: "Run Django tests with manage.py test",
-  defaults: { command: "python3" },
+  // A getter: the host's OS is known only once the project is open.
+  get defaults() {
+    return { command: systemPython() };
+  },
   debugAdapter: "debugpy",
   fields: [
     interpreterField,
@@ -99,7 +102,7 @@ export const djangoTestType: RunConfigTypeContribution = {
     const args = [...parseArgs(p.runnerArgs ?? ""), "manage.py", "test", ...parseArgs(p.target ?? "")];
     if (p.settings?.trim()) args.push("--settings", p.settings.trim());
     args.push(...parseArgs(p.options ?? ""));
-    return { command: p.command?.trim() || "python3", args };
+    return { command: p.command?.trim() || systemPython(), args };
   },
   paramsFrom(c) {
     if (c.kind !== "django-test") return null;

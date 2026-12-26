@@ -197,6 +197,7 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
         inner: std::sync::Mutex::new(cache),
         ignored: Default::default(),
         cli_status: Default::default(),
+        untracked_folders: Default::default(),
         stale: std::sync::atomic::AtomicBool::new(false),
         automatic_shelf: Default::default(),
         log_index: Default::default(),
@@ -627,7 +628,7 @@ pub(crate) fn mode_at(repo: &gix::Repository, rel: &str, rev: &str) -> IdeResult
 }
 
 /// Prefer the spelling in the revision to a later case-only rename in the index.
-fn revision_entry(
+pub(crate) fn revision_entry(
     repo: &gix::Repository,
     given: &str,
     indexed: &str,

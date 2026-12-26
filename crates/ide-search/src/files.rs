@@ -31,15 +31,15 @@ pub fn scope_files(
     cancel: &CancellationToken,
 ) -> IdeResult<Vec<ScopeFile>> {
     let pattern = scope.pattern()?;
-    let keep = |rel: &str| {
-        mask.matches(rel) && pattern.as_ref().is_none_or(|p| p.matches(rel)) && filter.is_none_or(|f| f(rel))
+    let keep = |rel: &str, path: &std::path::Path| {
+        mask.matches(rel) && pattern.as_ref().is_none_or(|p| p.matches(rel)) && filter.is_none_or(|f| f(rel, path))
     };
     let mut files = Vec::new();
     let mut on_disk = Vec::new();
     for path in roots(root, scope)? {
         if !path.exists() && matches!(scope, SearchScope::Files { .. }) {
             let rel = rel_path(root, &path);
-            if keep(&rel) {
+            if keep(&rel, &path) {
                 files.push(ScopeFile { path, rel_path: rel });
             }
         } else {
@@ -60,7 +60,7 @@ pub fn scope_files(
                     return WalkState::Quit;
                 }
                 let rel = rel_path(root, path);
-                if keep(&rel) {
+                if keep(&rel, path) {
                     batch.files.push(ScopeFile { path: path.to_path_buf(), rel_path: rel });
                     if batch.files.len() >= BATCH && batch.tx.send(std::mem::take(&mut batch.files)).is_err() {
                         return WalkState::Quit;
@@ -126,7 +126,7 @@ mod tests {
         let only_rs = scope_files(dir.path(), &SearchScope::Project, &rs, None, &cancel).unwrap();
         assert_eq!(rels(&only_rs), vec!["src/a.rs", "src/sub/b.rs"]);
 
-        let not_sub: PathFilter<'_> = &|rel: &str| !rel.starts_with("src/sub/");
+        let not_sub: PathFilter<'_> = &|rel, _| !rel.starts_with("src/sub/");
         let filtered = scope_files(dir.path(), &SearchScope::Project, &none, Some(not_sub), &cancel).unwrap();
         assert_eq!(rels(&filtered), vec![".gitignore", "src/a.rs", "src/c.txt"]);
     }

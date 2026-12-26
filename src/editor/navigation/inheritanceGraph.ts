@@ -55,7 +55,7 @@ useTasks.subscribe((state, previous) => {
 });
 
 /** A Python source file: the only kind that changes the inheritance graph. */
-const isPythonFile = (path: string) => path.endsWith(".py") || path.endsWith(".pyi");
+export const isPythonFile = (path: string) => path.endsWith(".py") || path.endsWith(".pyi");
 
 /**
  * The changed files the graph was just patched for: the gutter and the inspections both hear one

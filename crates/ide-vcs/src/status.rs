@@ -441,7 +441,7 @@ fn status_uncached(
     }
     // gitoxide stops at the first IO error (a directory it may not read), where git warns
     // and lists the rest: git answers then.
-    let (map, conflicts) = if cli_mode {
+    let entries = if cli_mode {
         cli_status_cancellable(r, ignored, cancel)?
     } else {
         gix_status_cancellable(r, ignored, cancel).or_else(|e| {
@@ -459,6 +459,8 @@ fn status_uncached(
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err(IdeError::cancelled());
     }
+    *r.untracked_folders.write().unwrap_or_else(|p| p.into_inner()) = untracked_folders(&entries);
+    let (map, conflicts) = entries;
     Ok(drop_line_ending_only(r, collect(r, ignored, map, conflicts), cancel))
 }
 
@@ -744,7 +746,7 @@ pub(crate) fn status_paths_cancellable(
         return status_cancellable(r, cancel);
     }
     let ignored = r.ignored.read().unwrap_or_else(|p| p.into_inner()).clone();
-    let (map, conflicts) = if !crate::execution_allowed() || r.cli_status.load(Ordering::Acquire) {
+    let mut entries = if !crate::execution_allowed() || r.cli_status.load(Ordering::Acquire) {
         cli_status_paths(r, &ignored, &patterns, cancel)?
     } else {
         gix_entries(r, &ignored, &patterns, cancel).or_else(|e| {
@@ -762,6 +764,8 @@ pub(crate) fn status_paths_cancellable(
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err(IdeError::cancelled());
     }
+    fold_into(&r.untracked_folders.read().unwrap_or_else(|p| p.into_inner()), &mut entries);
+    let (map, conflicts) = entries;
     Ok(drop_line_ending_only(r, collect(r, &ignored, map, conflicts), cancel))
 }
 
@@ -857,6 +861,44 @@ impl DiskSpelling {
 
 type Entries = (BTreeMap<String, Entry>, HashSet<String>);
 
+/// Above this many untracked files a status names their folders instead, as `git status` does by
+/// default. A user's home folder that is a repository has millions, more than the UI can hold.
+const UNTRACKED_LIMIT: usize = if cfg!(test) { 300 } else { 50_000 };
+
+fn too_many_untracked(entries: &Entries) -> bool {
+    entries.0.values().filter(|e| e.unstaged == Some(ChangeKind::Untracked)).count() > UNTRACKED_LIMIT
+}
+
+/// The untracked folders (`dir/`) that stand for the files below them.
+fn untracked_folders(entries: &Entries) -> Vec<String> {
+    let folder = |(path, e): (&String, &Entry)| {
+        (e.unstaged == Some(ChangeKind::Untracked) && path.ends_with('/')).then(|| path.clone())
+    };
+    entries.0.iter().filter_map(folder).collect()
+}
+
+/// A scoped read lists files below folders the last full status named as a whole: the folder
+/// stays the entry for them.
+fn fold_into(folders: &[String], entries: &mut Entries) {
+    if folders.is_empty() {
+        return;
+    }
+    let mut found = HashSet::new();
+    entries.0.retain(|path, e| {
+        let folder = folders.iter().find(|f| path.starts_with(f.as_str()) && path.len() > f.len());
+        match folder {
+            Some(folder) if e.unstaged == Some(ChangeKind::Untracked) && e.staged.is_none() => {
+                found.insert(folder.clone());
+                false
+            }
+            _ => true,
+        }
+    });
+    for folder in found {
+        entries.0.entry(folder).or_default().unstaged = Some(ChangeKind::Untracked);
+    }
+}
+
 /// How a staged deletion and addition pair up into the rename status reports as `renamed_from`.
 pub(crate) fn staged_renames() -> gix::status::tree_index::TrackRenames {
     gix::status::tree_index::TrackRenames::Given(gix::diff::Rewrites::default())
@@ -920,6 +962,7 @@ fn gix_entries(
     }
     let mut map: BTreeMap<String, Entry> = BTreeMap::new();
     let mut conflicts: HashSet<String> = HashSet::new();
+    let mut untracked = 0;
     #[cfg(windows)]
     let mut junctions = behind_junctions(r, patterns);
 
@@ -1027,6 +1070,12 @@ fn gix_entries(
                         path.push('/');
                     }
                     map.entry(path).or_default().unstaged = Some(ChangeKind::Untracked);
+                    untracked += 1;
+                    if untracked > UNTRACKED_LIMIT {
+                        // Gitoxide walks an untracked folder to the end to name it, git only to its first file.
+                        drop(iter);
+                        return cli_entries(r, ignored, patterns, "normal", cancel);
+                    }
                 }
                 WtItem::Rewrite { dirwalk_entry, .. } => {
                     // Rewrites are disabled for index↔worktree, but stay correct if git config enables them.
@@ -1218,26 +1267,27 @@ fn cli_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
 /// In Restricted Mode git compares content without the repository's clean/process
 /// filters and doesn't ask submodules for their own status (which runs their config).
 fn cli_status_cancellable(r: &Repo, ignored: &IgnoredNames, cancel: Option<&CancellationToken>) -> IdeResult<Entries> {
-    let fallback = CancellationToken::new();
-    let token = cancel.unwrap_or(&fallback);
-    let overrides = crate::cli::filter_overrides(r.root(), token)?;
-    let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
-    let network = network_args(r);
-    args.extend(network.iter().map(String::as_str));
-    args.extend(["status", "--porcelain=v2", "-z", "--untracked-files=all"]);
-    if !crate::execution_allowed() {
-        args.push("--ignore-submodules=dirty");
-    }
-    let out = run_status(r, args, cancel)?;
-    Ok(parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), ignored))
+    cli_status_paths(r, ignored, &[], cancel)
 }
 
-/// `git status` for `paths` only, parsed and filtered like the full one. `--literal-pathspecs`
-/// keeps a `*` or `[` in a file name from being read as a pattern.
+/// `git status` for `paths` only (empty: everything), parsed and filtered like the full one.
 fn cli_status_paths(
     r: &Repo,
     ignored: &IgnoredNames,
     paths: &[String],
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Entries> {
+    let entries = cli_entries(r, ignored, paths, "all", cancel)?;
+    if too_many_untracked(&entries) { cli_entries(r, ignored, paths, "normal", cancel) } else { Ok(entries) }
+}
+
+/// `--literal-pathspecs` keeps a `*` or `[` in a file name from being read as a pattern.
+/// `untracked`: git's `--untracked-files` mode.
+fn cli_entries(
+    r: &Repo,
+    ignored: &IgnoredNames,
+    paths: &[String],
+    untracked: &str,
     cancel: Option<&CancellationToken>,
 ) -> IdeResult<Entries> {
     let fallback = CancellationToken::new();
@@ -1246,12 +1296,15 @@ fn cli_status_paths(
     let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
     let network = network_args(r);
     args.extend(network.iter().map(String::as_str));
-    args.extend(["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all"]);
+    let mode = format!("--untracked-files={untracked}");
+    args.extend(["--literal-pathspecs", "status", "--porcelain=v2", "-z", &mode]);
     if !crate::execution_allowed() {
         args.push("--ignore-submodules=dirty");
     }
-    args.push("--");
-    args.extend(paths.iter().map(String::as_str));
+    if !paths.is_empty() {
+        args.push("--");
+        args.extend(paths.iter().map(String::as_str));
+    }
     let out = run_status(r, args, cancel)?;
     Ok(parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), ignored))
 }
@@ -2013,6 +2066,52 @@ mod tests {
             key(repo.status_paths_cancellable(&[dir.join("a.txt")], &live).unwrap()),
             key(repo.status_paths(&[dir.join("a.txt")]).unwrap())
         );
+    }
+
+    #[test]
+    fn a_flood_of_untracked_files_is_named_by_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        committed_repo(dir);
+        std::fs::write(dir.join("a.txt"), "edited\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "n\n").unwrap();
+        std::fs::create_dir_all(dir.join("home/deep")).unwrap();
+        for i in 0..=UNTRACKED_LIMIT {
+            std::fs::write(dir.join(format!("home/deep/{i}.txt")), "x").unwrap();
+        }
+        let repo = trusted_repo(dir);
+        let listed = |rows: IdeResult<Vec<FileStatus>>| -> Vec<(String, Option<ChangeKind>)> {
+            rows.unwrap().into_iter().map(|f| (f.rel_path, f.unstaged)).collect()
+        };
+        let folded = [
+            ("a.txt".to_owned(), Some(ChangeKind::Modified)),
+            ("home/".to_owned(), Some(ChangeKind::Untracked)),
+            ("new.txt".to_owned(), Some(ChangeKind::Untracked)),
+        ];
+        for cli in [false, true] {
+            repo.set_cli_status(cli);
+            assert_eq!(listed(repo.status()), folded, "cli={cli}");
+            // Files saved below the folder don't come back one by one.
+            assert_eq!(listed(repo.status_paths(&[dir.join("home/deep/1.txt")])), folded[1..2], "cli={cli}");
+            assert_eq!(listed(repo.status_paths(&[dir.join("home")])), folded[1..2], "cli={cli}");
+            assert_eq!(listed(repo.status_paths(&[dir.join("new.txt")])), folded[2..], "cli={cli}");
+        }
+
+        // The folder's row stages everything below it.
+        repo.stage(&[dir.join("home/")]).unwrap();
+        let staged = repo.status().unwrap().iter().filter(|f| f.staged == Some(ChangeKind::Added)).count();
+        assert_eq!(staged, UNTRACKED_LIMIT + 1);
+        repo.unstage(&[dir.join("home/")]).unwrap();
+        assert_eq!(listed(repo.status()), folded);
+
+        // Few enough again: every file is listed, by scoped reads too.
+        std::fs::remove_dir_all(dir.join("home/deep")).unwrap();
+        std::fs::write(dir.join("home/one.txt"), "x").unwrap();
+        for cli in [false, true] {
+            repo.set_cli_status(cli);
+            assert_eq!(listed(repo.status())[1].0, "home/one.txt", "cli={cli}");
+            assert_eq!(listed(repo.status_paths(&[dir.join("home/one.txt")]))[0].0, "home/one.txt", "cli={cli}");
+        }
     }
 
     /// A committed repository that ignores `build/`, with an untracked `new.txt`, and a folder

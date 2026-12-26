@@ -8,10 +8,10 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) mod library_search;
-use std::path::{Component, Path, PathBuf};
 
 /// Built-in language IDs for data, serialized assets, documentation, config, and logs.
 /// Files of these languages remain fully searchable after source-code files stream.
@@ -293,6 +293,15 @@ pub(crate) fn search_project(
     };
     let index_scanning = prioritize && project.index.status().scan.is_some();
     let mut total = SearchSummary::default();
+    // An open document may be spelled in another case than its file on disk.
+    let spelled: HashMap<&Path, PathBuf> = open_files
+        .iter()
+        .filter(|_| cfg!(any(windows, target_os = "macos")) && !content_roots.is_empty())
+        .filter_map(|path| Some((path.as_path(), ide_core::canonicalize(path).ok()?)))
+        .filter(|(path, real)| real != path && path_starts_with(real, path))
+        .collect();
+    // Files with a match: a content root can lie in another one.
+    let mut found = HashSet::<PathBuf>::new();
     for dir in std::iter::once(root).filter(|_| include_root).chain(&content_roots) {
         let mut remaining = query.clone();
         let prefix = (dir != root).then(|| content_root_prefix(root, dir, workspace));
@@ -361,6 +370,9 @@ pub(crate) fn search_project(
             defer_non_priority,
         });
 
+        let filter =
+            |rel: &str, path: &Path| filter(rel) && !found.contains(spelled.get(path).map_or(path, PathBuf::as_path));
+        let found_here = Mutex::new(Vec::new());
         let summary = ide_search::search_prioritized(
             dir,
             &remaining,
@@ -374,9 +386,13 @@ pub(crate) fn search_project(
                     file.rel_path = format!("{prefix}/{}", file.rel_path);
                 }
                 file.doc = read.lock().remove(&*file.path);
+                if !content_roots.is_empty() {
+                    found_here.lock().push(spelled.get(&*file.path).unwrap_or(&file.path.0).clone());
+                }
                 emit(file);
             },
         )?;
+        found.extend(found_here.into_inner());
         total.files += summary.files;
         total.matches += summary.matches;
         total.elapsed_ms += summary.elapsed_ms;

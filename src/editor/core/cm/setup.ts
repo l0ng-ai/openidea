@@ -427,9 +427,10 @@ export function baseExtensions(o: SetupOptions): Extension {
     localAppearanceField,
     compartments.font.of(fontExtension(o.settings)),
     bottomSpace,
-    openideaTheme,
     // Windows: WebView2 loses the system (inverted) I-beam after a scroll; the editor draws its own.
+    // Before the theme, whose `cursor` it replaces: of two themes the earlier extension wins.
     textCursorFor(usePlatform.getState().os),
+    openideaTheme,
     compartments.lineNumbers.of(lineNumbersExtension(o.settings)),
     // New UI order: numbers | contributed icon gutters | VCS bar | fold chevrons.
     Prec.lowest(changeLane),

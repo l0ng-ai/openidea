@@ -1429,24 +1429,39 @@ impl Shared {
         }
         // Sniff the head first: a binary file is classified from its first
         // `BINARY_SNIFF` bytes alone, so it is never read whole or hashed.
+        // The language comes from the same bytes, so files whose language has no
+        // symbols are never read whole or hashed either.
         let mut bytes = Vec::with_capacity(f.size as usize);
-        let read = std::fs::File::open(&f.path).and_then(|mut file| {
-            (&mut file).take(BINARY_SNIFF as u64).read_to_end(&mut bytes)?;
-            if bytes.contains(&0) {
-                return Ok(true);
-            }
-            file.read_to_end(&mut bytes).map(|_| false)
-        });
-        let binary = match read {
-            Ok(binary) => binary,
+        let mut file = match std::fs::File::open(&f.path) {
+            Ok(file) => file,
             Err(e) => {
                 tracing::debug!("index: cannot read {}: {e}", f.path.display());
                 return Extracted::New(rec, Extraction::ReadFailed);
             }
         };
-        if binary {
+        if let Err(e) = (&mut file).take(BINARY_SNIFF as u64).read_to_end(&mut bytes) {
+            tracing::debug!("index: cannot read {}: {e}", f.path.display());
+            return Extracted::New(rec, Extraction::ReadFailed);
+        }
+        if bytes.contains(&0) {
             self.parsed.fetch_add(1, Ordering::Relaxed);
             return Extracted::New(rec, Extraction::Binary);
+        }
+        // `BINARY_SNIFF` lies well past `first_line`'s 256-byte cap, so a character
+        // cut at the head's end cannot change the detected first line.
+        let lang = {
+            let head = String::from_utf8_lossy(&bytes);
+            self.languages.detect(&f.path, Some(first_line(&head)))
+        };
+        if !self.syntax.has_symbols(&lang) {
+            // Like binary and ignored records, keep the default zero hash: no
+            // symbols were stored to look up by content.
+            self.parsed.fetch_add(1, Ordering::Relaxed);
+            return Extracted::New(rec, Extraction::Unsupported);
+        }
+        if let Err(e) = file.read_to_end(&mut bytes) {
+            tracing::debug!("index: cannot read {}: {e}", f.path.display());
+            return Extracted::New(rec, Extraction::ReadFailed);
         }
         rec.hash = *blake3::hash(&bytes).as_bytes();
         if prev_hash == Some(rec.hash) {
@@ -1454,25 +1469,21 @@ impl Shared {
         }
         self.parsed.fetch_add(1, Ordering::Relaxed);
         let text = String::from_utf8_lossy(&bytes);
-        let lang = self.languages.detect(&f.path, Some(first_line(&text)));
-        if self.syntax.has_symbols(&lang) {
-            rec.symbols = self
-                .syntax
-                .tags(&lang, &text)
-                .into_iter()
-                .map(|t| StoredSymbol {
-                    name: t.name,
-                    kind: t.kind,
-                    container: t.container,
-                    range: t.range,
-                    definition: t.definition,
-                    bases: t.bases,
-                    flavor: t.flavor,
-                })
-                .collect();
-            return Extracted::New(rec, Extraction::Symbols);
-        }
-        Extracted::New(rec, Extraction::Unsupported)
+        rec.symbols = self
+            .syntax
+            .tags(&lang, &text)
+            .into_iter()
+            .map(|t| StoredSymbol {
+                name: t.name,
+                kind: t.kind,
+                container: t.container,
+                range: t.range,
+                definition: t.definition,
+                bases: t.bases,
+                flavor: t.flavor,
+            })
+            .collect();
+        Extracted::New(rec, Extraction::Symbols)
     }
 
     fn prune_excluded(&self, filter: &PathFilter) {
@@ -2853,13 +2864,77 @@ mod metric_tests {
         std::fs::remove_file(root.join("src/main.rs.swp")).unwrap();
         let moved = mtime_of(&std::fs::metadata(root.join("src")).unwrap());
         let index = open();
-        let saved = || {
-            let snapshot = index.store.as_ref().unwrap().load_snapshot()?;
-            (0..snapshot.dirs_len()).find(|&i| snapshot.dir(i) == "src").map(|i| snapshot.dir_mtime(i))
-        };
-        assert_ne!(saved().unwrap(), moved);
+        let store = index.store.as_ref().unwrap();
+        assert_ne!(recorded_mtime(store, "src"), moved);
         run_and_wait(&index, Duration::from_secs(10));
-        assert_eq!(saved(), Some(moved));
+        assert_eq!(recorded_mtime(store, "src"), moved);
+    }
+
+    /// The write a warm start schedules uses a time from start-up: a file created after start-up and
+    /// before the write, which no watcher event may report, is not saved as seen.
+    #[test]
+    fn a_change_after_a_warm_start_listed_a_folder_is_not_saved_as_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs", "b/lib.rs"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("src/main.rs.swp"), "").unwrap();
+        std::fs::remove_file(root.join("src/main.rs.swp")).unwrap();
+        let index = open();
+        // No worker runs: the write stays pending until it is made here.
+        assert_eq!(index.try_fast_start(), Ok(()));
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("b/new.rs"), "fn new() {}\n").unwrap();
+        index.save_snapshot_now();
+        let store = index.store.as_ref().unwrap();
+        let current = |folder: &str| mtime_of(&std::fs::metadata(root.join(folder)).unwrap());
+        assert_eq!(recorded_mtime(store, "src"), current("src"), "not written");
+        assert_ne!(recorded_mtime(store, "b"), current("b"), "saved b/ as seen");
+    }
+
+    /// The write that follows a refused start uses a time from start-up, as the worker hands it
+    /// over: a file created after start-up and before the write is not saved as seen.
+    #[test]
+    fn a_change_after_a_refused_start_is_not_saved_as_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs", "b/lib.rs"]);
+        let above = dir.path().join(".ignore");
+        std::fs::write(&above, "").unwrap();
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&above, "*.tmp\n").unwrap();
+        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+        let index = open();
+        let (scheduled, created) = std::thread::scope(|s| {
+            // The write takes this lock first, so holding it keeps the write after the new file.
+            let held = index.pending_dirs.lock();
+            s.spawn(|| index.run(true));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while index.snapshot_due.lock().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let scheduled = index.snapshot_due.lock().is_some();
+            // A coarse file time can lag the walk's clock.
+            std::thread::sleep(Duration::from_millis(20));
+            let created = std::fs::write(root.join("b/new.rs"), "fn new() {}\n");
+            drop(held);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while index.snapshot_due.lock().is_some() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            index.cancel();
+            (scheduled, created)
+        });
+        assert!(scheduled, "no write scheduled");
+        created.unwrap();
+        let store = index.store.as_ref().unwrap();
+        let snapshot = store.load_snapshot().unwrap();
+        let rules = mtime_of(&std::fs::metadata(&above).unwrap());
+        let rewritten =
+            (0..snapshot.ignore_len()).any(|i| snapshot.ignore_external(i) && snapshot.ignore_mtime(i) == rules);
+        assert!(rewritten, "not written");
+        let current = mtime_of(&std::fs::metadata(root.join("b")).unwrap());
+        assert_ne!(recorded_mtime(store, "b"), current, "saved b/ as seen");
     }
 
     /// More changed folders than a warm start lists again refuse it, and the fallback scan replaces

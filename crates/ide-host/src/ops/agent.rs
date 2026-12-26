@@ -23,7 +23,10 @@ use ide_agent::{
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
-use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
+use ide_core::{
+    CancellationToken, FileEdit, IdeError, IdeEvent, IdeResult, IpcPath, Pos, Range, RequestId, SharedSink, TaskId,
+    TextEdit, WorkspaceEdit,
+};
 use ide_tools::InstallEvent;
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -416,14 +419,17 @@ async fn resolve_login_launch(
     host: &Host,
     window: &str,
     id: &str,
+    enterprise_host: Option<&str>,
 ) -> IdeResult<(std::path::PathBuf, LoginLaunch, String)> {
     let agent = id.to_owned();
+    let enterprise_host = enterprise_host.map(str::to_owned);
     match host.project(window) {
         Ok(project) => {
             let root = project.root.clone();
             let agents = project.agents.clone();
             let base = agents.base_provider_id(&agent);
-            let launch = host.blocking(move || agents.login_launch(&agent)).await?;
+            let launch =
+                host.blocking(move || agents.login_launch_with_host(&agent, enterprise_host.as_deref())).await?;
             Ok((root, launch, base))
         }
         Err(_) => {
@@ -434,11 +440,12 @@ async fn resolve_login_launch(
             let (launch, base) = host
                 .blocking(move || {
                     let base = ide_agent::base_provider_id_without_project(Some(&custom_dir), &agent);
-                    ide_agent::login_launch_without_project(
+                    ide_agent::login_launch_without_project_and_host(
                         Some(&custom_dir),
                         Some(secrets.as_ref()),
                         &cwd_for_lookup,
                         &agent,
+                        enterprise_host.as_deref(),
                     )
                     .map(|launch| (launch, base))
                 })
@@ -456,10 +463,11 @@ pub async fn agent_login_spawn(
     id: String,
     cols: u16,
     rows: u16,
+    enterprise_host: Option<String>,
     on_event: Channel<AgentLoginEvent>,
 ) -> IdeResult<ide_terminal::TerminalInfo> {
     host.require_trust_if_project(window)?;
-    let (cwd, mut launch, base) = resolve_login_launch(host, window, &id).await?;
+    let (cwd, mut launch, base) = resolve_login_launch(host, window, &id, enterprise_host.as_deref()).await?;
     clear_provider_limits_across_projects(host, &id);
     apply_remote_login_env(host, &cwd, false, &mut launch);
     use_device_auth(host.environment.is_remote(), &base, &mut launch.args);
@@ -1123,6 +1131,87 @@ pub fn agent_unqueue(host: &Host, window: &str, task: String, queued: String) ->
 pub async fn agent_send_queued_now(host: &Host, window: &str, task: String, queued: String) -> IdeResult<()> {
     host.require_trust(window)?;
     host.project(window)?.agents.send_queued_now(&task, &queued).await
+}
+
+#[command(trust = trusted)]
+pub async fn agent_review_files(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::review::AgentReviewFile>> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.review_files())).await
+}
+
+#[command(trust = trusted)]
+pub async fn agent_review_hunks(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<ide_agent::review::AgentReviewHunks> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.review_hunks(&path)).await
+}
+
+/// The range of all of `text`.
+fn whole(text: &str) -> Range {
+    let last = text.rsplit('\n').next().unwrap_or_default();
+    let line = text.matches('\n').count();
+    Range::new(Pos::new(0, 0), Pos::new(line as u32, last.encode_utf16().count() as u32))
+}
+
+/// Accepts pending hunks as they are shown; returns the files that had changed since.
+#[command(trust = trusted)]
+pub async fn agent_review_keep(
+    host: &Host,
+    window: &str,
+    targets: Vec<ide_agent::review::AgentReviewKeep>,
+) -> IdeResult<Vec<IpcPath>> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.review_keep(&targets))).await
+}
+
+/// Returns the files' pending hunks to the text before the agent, as one undoable edit: all
+/// of the files or none.
+#[command(trust = trusted)]
+pub async fn agent_review_undo_files(
+    host: &Host,
+    window: &str,
+    targets: Vec<ide_agent::review::AgentReviewTarget>,
+) -> IdeResult<Option<u32>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    host.blocking(move || {
+        let plan = project.agents.review_undo_plan(&targets)?;
+        let mut edit = WorkspaceEdit {
+            files: plan
+                .iter()
+                .map(|file| match &file.base {
+                    Some(base) => FileEdit::Edit {
+                        path: file.path.clone().into(),
+                        version: None,
+                        edits: vec![TextEdit { range: whole(&file.text), new_text: base.clone() }],
+                    },
+                    None => FileEdit::Delete { path: file.path.clone().into(), recursive: false },
+                })
+                .collect(),
+            ..Default::default()
+        };
+        // Fingerprinted before the comparison, so that a write in between fails the edit.
+        project.documents.prepare_workspace_edit(&mut edit)?;
+        for file in &plan {
+            if project.documents.current_text(&file.path)? != file.text {
+                let message = format!("{} has changed; review it again", file.path.display());
+                return Err(IdeError::new(ErrorKind::OutOfSync, message));
+            }
+        }
+        let paths: Vec<&std::path::Path> = plan.iter().map(|file| file.path.as_path()).collect();
+        project.record_before_refactoring(&paths, "Undo agent changes");
+        project.agents.review_check_paths(&plan)?;
+        let id = project.documents.apply_workspace_edit_quietly(&edit)?;
+        project.agents.review_undone(&plan);
+        Ok(id)
+    })
+    .await
 }
 
 /// Changes a session setting (model, mode, thinking effort…).
@@ -3893,7 +3982,7 @@ mod tests {
             .unwrap();
         host.agent_secrets.set("agent/claude-work/env/CLAUDE_CONFIG_DIR", "/home/me/.claude-work").unwrap();
 
-        let (_, launch, base) = resolve_login_launch(&host, "no-project", "claude-work").await.unwrap();
+        let (_, launch, base) = resolve_login_launch(&host, "no-project", "claude-work", None).await.unwrap();
         assert_eq!(base, "claude");
         assert_eq!(launch.program, bin);
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
@@ -4540,6 +4629,10 @@ ide_command::domain!(
     agent_set_auto_resume_once,
     agent_set_command,
     agent_shell,
+    agent_review_files,
+    agent_review_hunks,
+    agent_review_undo_files,
+    agent_review_keep,
     agent_set_config,
     agent_set_env,
     agent_set_mcp_overrides,

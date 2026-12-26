@@ -1050,6 +1050,7 @@ mod blame;
 mod block_history;
 mod case_rename;
 pub mod changelists;
+mod checked_out;
 mod cherry_pick_plan;
 mod cli;
 mod commit_message;
@@ -1082,6 +1083,7 @@ mod incoming;
 mod refs;
 mod remotes;
 mod repo;
+pub use checked_out::{Checkout, CheckoutRecord};
 pub use repo::DiffEntry;
 mod roots;
 pub mod settings_repo;
@@ -1368,6 +1370,8 @@ pub struct Repo {
     ignored: std::sync::RwLock<IgnoredNames>,
     /// Working-tree status from `git status` instead of gitoxide.
     cli_status: std::sync::atomic::AtomicBool,
+    /// Untracked folders the last full status named as a whole.
+    untracked_folders: std::sync::RwLock<Vec<String>>,
     /// Set once the worktree or its git directory is no longer valid so callers stop retrying it.
     stale: std::sync::atomic::AtomicBool,
     automatic_shelf: std::sync::RwLock<Option<shelf::AutomaticShelf>>,
@@ -1452,6 +1456,53 @@ impl Repo {
         let _scope = self.execution_scope();
         Ok([self.git_dir.clone(), repo::absolute(self.gix()?.common_dir())?])
     }
+    pub fn review_ignored(&self, path: &Path) -> IdeResult<bool> {
+        let _scope = self.execution_scope();
+        let rel = self.rel_path(path)?;
+        if self.ignored.read().unwrap_or_else(|p| p.into_inner()).is_ignored_path(&rel) {
+            return Ok(true);
+        }
+        let result = cli::run_raw(self.root(), &["check-ignore", "--no-index", "-q", "--", &format!("./{rel}")], None)?;
+        Ok(result.code != Some(1))
+    }
+
+    /// The files outside the working tree that say what Git ignores here: `info/exclude` and
+    /// the user's `core.excludesFile` (or its default place).
+    pub fn ignore_rule_files(&self) -> IdeResult<Vec<PathBuf>> {
+        let _scope = self.execution_scope();
+        let ask = |args: &[&str]| -> IdeResult<Option<PathBuf>> {
+            let result = cli::run_raw(self.root(), args, None)?;
+            let text = String::from_utf8_lossy(&result.stdout);
+            let line = text.trim_end_matches(['\r', '\n']);
+            Ok((result.code == Some(0) && !line.is_empty()).then(|| self.root().join(line)))
+        };
+        let mut files: Vec<_> = ask(&["rev-parse", "--git-path", "info/exclude"])?.into_iter().collect();
+        match ask(&["config", "--path", "core.excludesFile"])? {
+            Some(file) => files.push(file),
+            None => files.extend(
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .filter(|dir| !dir.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::home_dir().map(|home| home.join(".config")))
+                    .map(|dir| dir.join("git/ignore")),
+            ),
+        }
+        Ok(files)
+    }
+
+    pub fn head_operation(&self, before: Option<&str>, after: Option<&str>) -> Option<String> {
+        let _scope = self.execution_scope();
+        let repo = self.gix().ok()?;
+        let reference = repo.try_find_reference("HEAD").ok()??;
+        let mut platform = reference.log_iter();
+        let mut lines = platform.rev().ok()??;
+        let line = lines.next()?.ok()?;
+        if line.new_oid != after? || before.is_some_and(|id| line.previous_oid != id) {
+            return None;
+        }
+        Some(line.message.to_string())
+    }
+
     /// Untracked files with one of these names (or under such a folder) are not reported.
     pub fn set_ignored_names(&self, names: IgnoredNames) {
         let _scope = self.execution_scope();

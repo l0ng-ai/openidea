@@ -41,7 +41,7 @@ import { useAccountAvailable } from "@/workbench/account";
 import { Reviews } from "./Reviews";
 import { Screenshots } from "./Screenshots";
 import { RatingLabel } from "./Stars";
-import { CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
+import { CapabilityApiText, CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
 import { formatDownloads, groupMarket, type MarketSort, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
@@ -569,6 +569,7 @@ function CapabilityRow({ cap, children, program }: { cap: CapabilityInfo; childr
         <RiskBadge risk={cap.risk} />
       </div>
       <p className={styles.capabilityDescription}>{capabilityDescription(cap)}</p>
+      <CapabilityApiText cap={cap} />
       <CapabilityReason cap={cap} />
       {program}
     </li>

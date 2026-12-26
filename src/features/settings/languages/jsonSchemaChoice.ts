@@ -1,5 +1,12 @@
 /** The JSON Schema status widget's model: which mapping covers a file, and the mappings after a choice. */
+import {
+  filePattern,
+  jsonSchemaGlobMatches as globMatches,
+  jsonSchemaMappingEntry as entryOf,
+} from "@/platform/jsonSchemaGlob";
 import type { JsonSchemaMappingValid as JsonSchemaMapping } from "../model/schema";
+
+export { filePattern };
 
 /** `text` without its percent-encoding, or as it is when that is malformed. */
 function decoded(text: string): string {
@@ -47,53 +54,10 @@ export function schemaLabel(schema: string): string {
   return name || schema;
 }
 
-/** The pattern that names just this file. The servers can't escape glob characters, but `?` matches each. */
-export function filePattern(relative: string): string {
-  return relative.replace(/[*?[\]{}()^|]|^!/g, "?");
-}
-
-/** A mapping's entry the way the backend reads it, without what doesn't change its meaning. */
-const entryOf = (pattern: string) => {
-  const [, not, path] = /^(!?)\s*(?:\.\/)*\/?(.*)$/s.exec(pattern.trim().replaceAll("\\", "/"))!;
-  return not! + path!;
-};
 const names = (mapping: JsonSchemaMapping, entry: string) => mapping.files.some((f) => entryOf(f) === entry);
 const without = (files: string[], ...entries: string[]) => files.filter((f) => !entries.includes(entryOf(f)));
 const hasGlob = (mapping: JsonSchemaMapping) =>
   mapping.files.some((f) => !f.trim().startsWith("!") && /[*?[{(]/.test(f));
-
-/** Whether a mapping's `glob` takes the project-relative `path`, by the rules both servers share. */
-function globMatches(glob: string, path: string): boolean {
-  let braces = 0;
-  const source = glob.replace(/\*\*\/|\*\*|\[!|[^\w/]/g, (token) => {
-    switch (token) {
-      case "**/":
-        return "(?:.*/)?";
-      case "**":
-        return ".*";
-      case "*":
-        return "[^/]*";
-      case "?":
-        return "[^/]";
-      case "[!":
-        return "[^";
-      case "{":
-        braces++;
-        return "(?:";
-      case "}":
-        return braces-- > 0 ? ")" : "\\}";
-      case ",":
-        return braces > 0 ? "|" : ",";
-      default:
-        return /[.+^$()|\\]/.test(token) ? `\\${token}` : token;
-    }
-  });
-  try {
-    return new RegExp(`^${source}$`).test(path);
-  } catch {
-    return false;
-  }
-}
 
 /** Whether a glob exclusion of the mapping covers the file: it wins over an entry for the file itself. */
 export function excludesByGlob(mapping: JsonSchemaMapping, pattern: string): boolean {
