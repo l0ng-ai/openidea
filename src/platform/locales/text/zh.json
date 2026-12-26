@@ -6042,6 +6042,8 @@
   "Instruction and rule files are loaded directly by each agent. Edit or remove files to change what an agent reads.": "指令与规则文件由各智能体直接加载。如需调整读取内容，请编辑或删除对应文件。",
   "Instruction files are loaded directly by this agent.": "指令文件由该智能体直接加载。",
   "Instruction stepping is not supported by {adapter}": "{adapter} 不支持按指令单步执行",
+  "Method breakpoints are not supported by this debugger": "此调试器不支持方法断点",
+  "Field watchpoints are not supported by this debugger": "此调试器不支持字段监视点",
   "Instructions are shown while the program is paused.": "程序暂停时才会显示指令。",
   "Instructions for Generate Commit Message with Agent": "用 Agent 生成提交信息时的要求",
   "Integrate": "集成",

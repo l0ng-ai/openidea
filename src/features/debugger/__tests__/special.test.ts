@@ -37,16 +37,16 @@ describe("method breakpoints and field watchpoints", () => {
   });
 
   it("sends enabled state, conditions and muting to the backend lists", () => {
-    const m = addMethodBreakpoint("main.run");
+    const m = addMethodBreakpoint("main.run", { path: "/p/main.go", line: 2 });
     updateSpecial(m.id, { condition: " n > 1 ", enabled: false });
     const f = addFieldWatchpoint({ dataId: "a.A#count", label: "A.count", accessType: "write" });
     expect(addFieldWatchpoint({ dataId: "a.A#count", label: "dup" }).id).toBe(f.id);
     const { methods, fields } = useSpecialBreakpoints.getState();
     expect(toFunctionBreakpoints(methods, false)).toEqual([
-      { name: "main.run", condition: "n > 1", hitCondition: null, enabled: false },
+      { name: "main.run", path: "/p/main.go", condition: "n > 1", hitCondition: null, enabled: false },
     ]);
     expect(toDataBreakpoints(fields, false)).toEqual([
-      { dataId: "a.A#count", accessType: "write", condition: null, hitCondition: null, enabled: true },
+      { dataId: "a.A#count", path: null, accessType: "write", condition: null, hitCondition: null, enabled: true },
     ]);
     expect(toDataBreakpoints(fields, true)[0]!.enabled).toBe(false);
   });

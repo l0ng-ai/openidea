@@ -10093,6 +10093,8 @@ export type CycleCaseSettings = {
  */
 export type DataBreakpoint = {
 	dataId: string,
+	/**  The source file it was set in (`None`: added from a value in the debugger). */
+	path: string | null,
 	/**  `read`, `write` or `readWrite` (adapter default when unset). */
 	accessType: string | null,
 	condition: string | null,
@@ -13534,6 +13536,8 @@ export type FtpConnection = {
  */
 export type FunctionBreakpoint = {
 	name: string,
+	/**  The source file it was set in (`None`: added by name). */
+	path: string | null,
 	condition: string | null,
 	hitCondition: string | null,
 	enabled: boolean,
