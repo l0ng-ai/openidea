@@ -31,6 +31,11 @@ export interface BuiltinDeviceProvider extends DeviceProvider {
   accepts?: (config: RunConfig) => boolean;
   /** Rows after the devices (launch, stop, pair), for the chosen device. */
   menuItems?: (selected: Device | undefined) => MenuItem[];
+  /**
+   * Device-dependent environment that needs more than `${device.id}`/`${device.name}`
+   * (Android adds the adb source alongside the prepared serial).
+   */
+  deviceEnv?: (device: Device, preparedId?: string) => Record<string, string>;
 }
 
 interface DevicesState {
@@ -209,6 +214,7 @@ export function withDevice(config: RunConfig, mode: "run" | "debug", id?: string
   const device = id ? { ...chosen.device, id } : chosen.device;
   const env = { ...config.env };
   for (const [k, v] of Object.entries(provider.env)) env[k] = expand(v, device);
+  if (provider.deviceEnv) Object.assign(env, provider.deviceEnv(chosen.device, id));
   const args = mode === "run" ? [...config.args, ...provider.runArgs.map((a) => expand(a, device))] : config.args;
   return { ...config, args, env };
 }

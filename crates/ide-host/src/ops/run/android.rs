@@ -23,6 +23,8 @@ use std::sync::Arc;
 
 /// The environment variable that carries the chosen device's serial (`androidDevices.ts`).
 const SERIAL: &str = "ANDROID_SERIAL";
+/// The adb source (`local` or `remote:<id>`) of the chosen device (`androidDevices.ts`).
+const ADB_SOURCE: &str = "OPENIDEA_ADB_SOURCE";
 /// Param a debug launch sets: the app waits for a debugger (`am start -D`).
 pub(crate) const WAIT_FOR_DEBUGGER: &str = "waitForDebugger";
 
@@ -158,6 +160,8 @@ struct Plan {
     am_flags: Vec<String>,
     install_flags: Vec<String>,
     wait_for_debugger: bool,
+    /// The adb source of the chosen device: `local`, or `remote:<id>` from the project's ADB sources.
+    source: String,
 }
 
 fn plan(project: &Project, config: &RunConfig) -> IdeResult<Plan> {
@@ -195,6 +199,13 @@ fn plan(project: &Project, config: &RunConfig) -> IdeResult<Plan> {
             None => ide_run::import::split_args(android::DEFAULT_INSTALL_FLAGS),
         },
         wait_for_debugger: params.contains_key(WAIT_FOR_DEBUGGER),
+        source: config
+            .env
+            .get(ADB_SOURCE)
+            .map(|source| source.trim())
+            .filter(|source| !source.is_empty())
+            .unwrap_or("local")
+            .to_owned(),
         module,
     })
 }
@@ -228,18 +239,20 @@ pub(super) async fn prepare(
         let (project, config) = (project.clone(), config.clone());
         host.blocking(move || plan(&project, &config)).await?
     };
-    // The adb client talks to the project's local server by default, or through the SSH tunnel
-    // to its configured remote adb server. The follow-up process and Stop inherit the same
-    // endpoint variables from `config.env`.
-    let endpoint = host.remote_adb.endpoint(host, project).await?;
+    // The adb client talks to the source of the chosen device: this computer's server, or the
+    // SSH tunnel to that source's remote adb server. The follow-up process and Stop inherit the
+    // same endpoint variables from `config.env`.
+    let endpoint = host.remote_adb.endpoint_for_source(host, project, &plan.source).await?;
     let remote_env = endpoint.env();
     let phases_endpoint = endpoint.clone();
+    let remote_adb = host.remote_adb.clone();
     let cancel = cancel.clone();
-    let (process, stop) = host.blocking(move || run_phases(&plan, &phases_endpoint, &on_output, &cancel)).await?;
-    if !endpoint.is_local() {
-        for (key, value) in remote_env {
-            config.env.insert(key.to_owned(), value);
-        }
+    let (process, stop) =
+        host.blocking(move || run_phases(&plan, &phases_endpoint, &remote_adb, &on_output, &cancel)).await?;
+    config.env.remove("ANDROID_ADB_SERVER_ADDRESS");
+    config.env.remove("ANDROID_ADB_SERVER_PORT");
+    for (key, value) in remote_env {
+        config.env.insert(key.to_owned(), value);
     }
     config.command = process.0.to_string_lossy().into_owned();
     config.args = process.1;
@@ -252,6 +265,7 @@ type Process = (PathBuf, Vec<String>, String);
 fn run_phases(
     plan: &Plan,
     endpoint: &AdbEndpoint,
+    remote_adb: &crate::ops::remote_adb::RemoteAdb,
     say: &Say,
     cancel: &CancellationToken,
 ) -> IdeResult<(Process, Option<DirectStop>)> {
@@ -314,7 +328,16 @@ fn run_phases(
         let args = ["-s", serial, "shell", "pm", "path", &app_id].map(str::to_owned).to_vec();
         return Ok(((adb.program().to_path_buf(), args, format!("adb -s {serial} shell pm path {app_id}")), None));
     };
+    // A debug run waits here until its debugger is ready to attach, so `am start -D` does not
+    // spend Android's 10 s content provider timeout on a cold debug adapter. Register the gate
+    // before printing the line the UI reacts to.
+    let gate = plan
+        .wait_for_debugger
+        .then(|| remote_adb.begin_android_launch(&plan.project_root, &plan.source, serial, &app_id));
     system(say, format!("Launching on {serial}: adb shell am {}", android::shell_line(&am)));
+    if let Some(gate) = gate {
+        gate.wait(cancel)?;
+    }
     let started = android::start_on(&adb, serial, &am, cancel)?;
     for text in started.lines().filter(|l| !l.trim().is_empty()) {
         say(OutputChunk::Stdout { text: format!("{text}\n") });

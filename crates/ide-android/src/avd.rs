@@ -35,6 +35,9 @@ pub struct Avd {
     pub device: Option<String>,
     /// The `emulator-NNNN` serial when it is running (matched by `list_avds`).
     pub serial: Option<String>,
+    /// The adb source this AVD was listed from (set by the host/Tauri layer).
+    #[serde(default)]
+    pub source: String,
 }
 
 /// Where AVDs live: `ANDROID_AVD_HOME`, else `$ANDROID_USER_HOME/avd`, else
@@ -88,6 +91,7 @@ pub fn read_avd(home: &Path, name: &str) -> Avd {
         api_level,
         device: ini_value(&config, "hw.device.name").map(str::to_owned),
         serial: None,
+        source: String::new(),
     }
 }
 
@@ -121,6 +125,7 @@ pub fn list_avds(emulator: &Path, home: Option<&Path>, running: &[(String, Strin
                     api_level: None,
                     device: None,
                     serial: None,
+                    source: String::new(),
                 },
             };
             avd.serial = running.iter().find(|(_, n)| *n == name).map(|(s, _)| s.clone());

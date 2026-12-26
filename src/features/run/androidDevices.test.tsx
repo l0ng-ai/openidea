@@ -53,6 +53,7 @@ const dev = (serial: string, state = "device", model: string | null = null) => (
   product: null,
   device: null,
   transportId: null,
+  source: "local",
 });
 const avd = (name: string, displayName: string, apiLevel: number | null, serial: string | null = null) => ({
   name,
@@ -60,6 +61,7 @@ const avd = (name: string, displayName: string, apiLevel: number | null, serial:
   apiLevel,
   device: null,
   serial,
+  source: "local",
 });
 
 const appModule = {
@@ -208,7 +210,7 @@ describe("Android device provider", () => {
       expect(commands.androidLaunchAvd).toHaveBeenCalledWith("Pixel_9", true);
       expect(useDevices.getState().selected[KEY]?.id).toBe("avd:Pixel_9");
       await stopEmulator("avd:Pixel_9");
-      expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5554");
+      expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5554", "local");
     } finally {
       vi.useRealTimers();
     }
@@ -481,7 +483,7 @@ describe("preparing a run while devices change", () => {
     answerOld();
     await old;
     await stopEmulator("avd:Pixel_9");
-    expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5556");
+    expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5556", "local");
   });
 
   it("drops the serials of a listing that ends in another project", async () => {
@@ -496,7 +498,7 @@ describe("preparing a run while devices change", () => {
     answer();
     await listing;
     await stopEmulator("avd:Pixel_9");
-    expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5554");
+    expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5554", "local");
   });
 
   it("fails when the devices cannot be listed, instead of using the last serial", async () => {

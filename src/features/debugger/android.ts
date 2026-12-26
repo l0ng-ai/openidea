@@ -17,6 +17,7 @@ import {
   type RunConfig,
 } from "@/platform/ipc";
 import { isRemoteWindow } from "@/platform/remote";
+import { LOCAL_ADB_SOURCE } from "@/platform/android";
 import { notifications } from "@/workbench/contributions";
 import { jvmAttachDebuggerReady, KOTLIN_ADAPTER } from "./java";
 import { startPreparedSession, useDebug } from "./state";
@@ -35,6 +36,8 @@ export interface AndroidDebugRequest {
   module: AndroidModule;
   /** Source folders the debugger shows: the selected variants' of the app and its libraries. */
   sourceRoots: string[];
+  /** The adb source of the device (`local`, or `remote:<id>`); local when omitted. */
+  source?: string;
 }
 
 /** The Kotlin adapter (it debugs Java too) attached to the forwarded port. */
@@ -114,11 +117,12 @@ export async function debugAndroidApp(
   const retry = options.retry ?? (() => void debugAndroidApp(r, config, options));
   // A run checked this before it started the app, which waits for the debugger by now.
   if (!r.stopApp && !(await jvmAttachDebuggerReady("", r.module.dir, retry, androidDebuggerReason()))) return;
+  const source = r.source ?? LOCAL_ADB_SOURCE;
   let target: AndroidDebugTarget | null = null;
   const stop = () => {
     const t = target;
     target = null;
-    if (t) void call(commands.androidDebugStop(r.serial, r.applicationId, t.port)).catch(() => undefined);
+    if (t) void call(commands.androidDebugStop(r.serial, r.applicationId, t.port, source)).catch(() => undefined);
   };
   let id: DebugSessionId | null = null;
   try {
@@ -133,11 +137,15 @@ export async function debugAndroidApp(
             : tx`Attaching to ${r.applicationId} on ${r.serial}…` + "\n",
         );
         const t = await call(
-          commands.androidDebugStart(request, r.serial, r.applicationId, r.activity, r.pid ?? null, !!r.stopApp),
+          commands.androidDebugStart(request, r.serial, r.applicationId, r.activity, r.pid ?? null, !!r.stopApp, source),
         );
         target = t;
         signal.throwIfAborted();
-        report(tx`Connected to process ${t.pid} through localhost:${t.port}` + "\n");
+        report(
+          (t.pid > 0
+            ? tx`Connected to process ${t.pid} through localhost:${t.port}`
+            : tx`Connected through localhost:${t.port}`) + "\n",
+        );
         return androidLaunchConfig(config.name, r, t.port);
       } finally {
         signal.removeEventListener("abort", cancel);

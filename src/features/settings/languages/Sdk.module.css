@@ -981,3 +981,32 @@
     overflow-wrap: anywhere;
   }
 }
+
+.adbSources {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.adbSourceRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-height: var(--h-row);
+  min-width: 0;
+}
+.adbSourceRow > [role="group"],
+.adbSourceRow:has(> [role="group"]) {
+  flex-basis: 100%;
+}
+.adbSourceRow:has(> [role="group"]) {
+  padding: var(--space-1) 0;
+}
+.adbSourceHost {
+  width: 160px;
+}
+.adbSourceNote {
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}

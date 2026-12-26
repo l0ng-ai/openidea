@@ -6,6 +6,7 @@
  * install offers, and the Logcat offer after a launch.
  */
 import { call, commands, type RunConfig } from "@/platform/ipc";
+import { ADB_SOURCE_ENV, LOCAL_ADB_SOURCE } from "@/platform/android";
 import { executeAction, getAction } from "@/platform/actions";
 import { useAndroidModules } from "@/platform/android";
 import { buildToolRecovery } from "@/platform/buildToolRecovery";
@@ -127,7 +128,8 @@ export function androidRecovery(message: string, config: RunConfig) {
     });
     if (!ok) return;
     try {
-      await call(commands.androidUninstall(serial, applicationId));
+      const source = config.env?.[ADB_SOURCE_ENV] || LOCAL_ADB_SOURCE;
+      await call(commands.androidUninstall(serial, applicationId, source));
     } catch (e) {
       notifications().notify({
         group: "run",
@@ -148,12 +150,13 @@ export function offerLogcat(launch: RunConfig) {
   if (launch.kind !== ANDROID_KIND || !serial || launch.params?.launch === "nothing") return;
   if (!getAction("logcat.showAppLog")) return;
   const device = chosenDevice(launch)?.device.name ?? serial;
+  const source = launch.env?.[ADB_SOURCE_ENV] || LOCAL_ADB_SOURCE;
   const name = launch.name;
   notifications().notify({
     group: "run",
     level: "info",
     key: "run.android-logcat",
     title: tx`${name} is running on ${device}`,
-    actions: [{ label: tx("Show Logcat"), run: () => void executeAction("logcat.showAppLog", { serial }) }],
+    actions: [{ label: tx("Show Logcat"), run: () => void executeAction("logcat.showAppLog", { serial, source }) }],
   });
 }

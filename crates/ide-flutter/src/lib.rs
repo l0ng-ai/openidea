@@ -526,6 +526,7 @@ mod tests {
             product: None,
             device: None,
             transport_id: None,
+            source: String::new(),
         }
     }
 

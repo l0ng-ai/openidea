@@ -1,6 +1,7 @@
 //! Logcat tool window: Android devices, iOS Simulators and their logs (`ide-android`).
-//! Android commands follow the project's Remote ADB setting: local adb by default, or the adb
-//! server on its SSH host through a tunnel.
+//! Android commands use the source of the selected device: this computer's adb server, or the
+//! adb server of a configured SSH source (Settings - Languages & Frameworks - Android - ADB
+//! sources) through a local tunnel.
 
 use crate::state::AppState;
 use ide_android::{
@@ -10,6 +11,7 @@ use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, RequestId};
 use ide_host::Project;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tauri::ipc::Channel;
 use tauri::{State, WebviewWindow};
 
@@ -17,40 +19,102 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + '
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| IdeError::internal(e.to_string()))?
 }
 
-/// The window's project, its SDK, and the adb endpoint its Android commands use.
-async fn resolve(
-    state: &AppState,
-    window: &WebviewWindow,
-) -> IdeResult<(Option<std::sync::Arc<Project>>, Option<PathBuf>, AdbEndpoint)> {
+/// The window's project and its SDK.
+fn project_sdk(state: &AppState, window: &WebviewWindow) -> (Option<Arc<Project>>, Option<PathBuf>) {
     let project = state.project(window.label()).ok();
     let sdk = project.as_ref().and_then(|project| ide_host::android_env::tools_sdk(project));
+    (project, sdk)
+}
+
+/// The window's project, its SDK, and the adb endpoint of `source`.
+async fn resolve_source(
+    state: &AppState,
+    window: &WebviewWindow,
+    source: &str,
+) -> IdeResult<(Option<Arc<Project>>, Option<PathBuf>, AdbEndpoint)> {
+    let (project, sdk) = project_sdk(state, window);
     let endpoint = match &project {
-        Some(project) => state.host.remote_adb.endpoint(&state.host, project).await?,
-        None => AdbEndpoint::local(),
+        Some(project) => state.host.remote_adb.endpoint_for_source(&state.host, project, source).await?,
+        None if source.is_empty() || source == ide_host::ops::remote_adb::LOCAL_SOURCE => AdbEndpoint::local(),
+        None => return Err(IdeError::invalid(format!("Unknown adb source '{source}'"))),
     };
     Ok((project, sdk, endpoint))
 }
 
-/// Resolves the project's adb endpoint and runs `f` with its adb client off the async workers.
-async fn with_adb<T: Send + 'static>(
-    state: &AppState,
-    window: &WebviewWindow,
-    f: impl FnOnce(Adb) -> IdeResult<T> + Send + 'static,
-) -> IdeResult<T> {
-    let (_, sdk, endpoint) = resolve(state, window).await?;
-    let adb = Adb::with_sdk(sdk.as_deref(), endpoint)?;
-    blocking(move || f(adb)).await
+fn stamp_sources(targets: &mut AndroidRunTargets, source: &str) {
+    for device in &mut targets.devices {
+        device.source = source.to_owned();
+    }
+    for avd in &mut targets.avds {
+        avd.source = source.to_owned();
+    }
 }
 
-/// Devices `adb` knows about, online ones first.
+/// Devices from every enabled adb source: this computer's adb server and each enabled SSH source.
+/// A remote source that fails to list is skipped; its error is logged.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
 pub async fn android_devices(state: State<'_, AppState>, window: WebviewWindow) -> IdeResult<Vec<AndroidDevice>> {
-    with_adb(&state, &window, |adb| ide_android::devices_on(&adb)).await
+    let (project, sdk) = project_sdk(&state, &window);
+    let mut out: Vec<AndroidDevice> = Vec::new();
+    let mut first_error: Option<IdeError> = None;
+    let local_adb = match Adb::with_sdk(sdk.as_deref(), AdbEndpoint::local()) {
+        Ok(adb) => adb,
+        Err(error) => return Err(error),
+    };
+    match blocking(move || ide_android::devices_on(&local_adb)).await {
+        Ok(mut devices) => {
+            for device in &mut devices {
+                device.source = ide_host::ops::remote_adb::LOCAL_SOURCE.to_owned();
+            }
+            out.extend(devices);
+        }
+        Err(error) => first_error = Some(error),
+    }
+    if let Some(project) = project {
+        for source in ide_host::ops::remote_adb::remote_source_keys(&project) {
+            let endpoint = match state.host.remote_adb.endpoint_for_source(&state.host, &project, &source).await {
+                Ok(endpoint) => endpoint,
+                Err(error) => {
+                    tracing::warn!("Android source {source}: {error}");
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                    continue;
+                }
+            };
+            let adb = match Adb::with_sdk(sdk.as_deref(), endpoint) {
+                Ok(adb) => adb,
+                Err(error) => {
+                    tracing::warn!("Android source {source}: {error}");
+                    continue;
+                }
+            };
+            let key = source.clone();
+            match blocking(move || ide_android::devices_on(&adb)).await {
+                Ok(mut devices) => {
+                    for device in &mut devices {
+                        device.source = key.clone();
+                    }
+                    out.extend(devices);
+                }
+                Err(error) => {
+                    tracing::warn!("Android source {source}: {error}");
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+    }
+    out.sort_by_key(|device| !device.is_online());
+    Ok(out)
 }
 
-/// Follows `serial`'s log until the request is cancelled, in batches of lines.
+/// Follows `serial`'s log on its adb `source` until the request is cancelled, in batches of lines.
 /// `clear` empties the device's buffers first.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -60,15 +124,14 @@ pub async fn android_logcat(
     window: WebviewWindow,
     request: RequestId,
     serial: String,
+    source: String,
     clear: bool,
     on_lines: Channel<Vec<LogcatLine>>,
 ) -> IdeResult<()> {
     let cancel = state.begin_request(request);
     let result = async {
-        let adb = {
-            let (_, sdk, endpoint) = resolve(&state, &window).await?;
-            Adb::with_sdk(sdk.as_deref(), endpoint)?
-        };
+        let (_, sdk, endpoint) = resolve_source(&state, &window, &source).await?;
+        let adb = Adb::with_sdk(sdk.as_deref(), endpoint)?;
         let running = cancel.clone();
         blocking(move || {
             ide_android::logcat_on(&adb, &serial, clear, &running, &mut |batch| {
@@ -82,17 +145,54 @@ pub async fn android_logcat(
     result
 }
 
-/// Devices and AVDs for the run device chooser; running AVDs carry their emulator's serial.
+/// Devices and AVDs for the run device chooser from every enabled adb source; running remote
+/// emulators keep their AVD names and source.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
 pub async fn android_run_targets(state: State<'_, AppState>, window: WebviewWindow) -> IdeResult<AndroidRunTargets> {
-    let (_, sdk, endpoint) = resolve(&state, &window).await?;
-    blocking(move || ide_android::run_targets_at(sdk.as_deref(), endpoint)).await
+    let (project, sdk) = project_sdk(&state, &window);
+    let mut out = AndroidRunTargets { devices: Vec::new(), avds: Vec::new(), avd_error: None };
+    match blocking({
+        let sdk = sdk.clone();
+        move || ide_android::run_targets_at(sdk.as_deref(), AdbEndpoint::local())
+    })
+    .await
+    {
+        Ok(mut local) => {
+            stamp_sources(&mut local, ide_host::ops::remote_adb::LOCAL_SOURCE);
+            out.devices.extend(local.devices);
+            out.avds.extend(local.avds);
+            out.avd_error = local.avd_error;
+        }
+        Err(error) => out.avd_error = Some(error.message),
+    }
+    if let Some(project) = project {
+        for source in ide_host::ops::remote_adb::remote_source_keys(&project) {
+            let endpoint = match state.host.remote_adb.endpoint_for_source(&state.host, &project, &source).await {
+                Ok(endpoint) => endpoint,
+                Err(error) => {
+                    tracing::warn!("Android source {source}: {error}");
+                    continue;
+                }
+            };
+            let key = source.clone();
+            let run_sdk = sdk.clone();
+            match blocking(move || ide_android::run_targets_at(run_sdk.as_deref(), endpoint)).await {
+                Ok(mut targets) => {
+                    stamp_sources(&mut targets, &key);
+                    out.devices.extend(targets.devices);
+                    out.avds.extend(targets.avds);
+                }
+                Err(error) => tracing::warn!("Android source {source}: {error}"),
+            }
+        }
+    }
+    Ok(out)
 }
 
-/// Starts AVD `avd`; `cold_boot` ignores its saved snapshot. Returns once the emulator process
-/// is running, not when the device is online.
+/// Starts AVD `avd` on this computer; `cold_boot` ignores its saved snapshot. Returns once the
+/// emulator process is running, not when the device is online.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
@@ -102,13 +202,7 @@ pub async fn android_launch_avd(
     avd: String,
     cold_boot: bool,
 ) -> IdeResult<()> {
-    let (_, sdk, endpoint) = resolve(&state, &window).await?;
-    if !endpoint.is_local() {
-        return Err(IdeError::invalid(
-            "Android Virtual Devices on this computer are not available while Remote ADB is enabled: \
-             start the emulator on the remote host instead",
-        ));
-    }
+    let (_, sdk) = project_sdk(&state, &window);
     blocking(move || ide_android::launch_avd(sdk.as_deref(), &avd, cold_boot)).await
 }
 
@@ -120,17 +214,22 @@ pub async fn android_emulator_exit(avd: String) -> IdeResult<Option<String>> {
     Ok(ide_android::emulator_exit(&avd))
 }
 
-/// Asks emulator `serial` (`emulator-5554`) to quit.
+/// Asks emulator `serial` (`emulator-5554`) on its adb `source` to quit.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
-pub async fn android_stop_emulator(state: State<'_, AppState>, window: WebviewWindow, serial: String) -> IdeResult<()> {
-    let (_, sdk, endpoint) = resolve(&state, &window).await?;
+pub async fn android_stop_emulator(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    serial: String,
+    source: String,
+) -> IdeResult<()> {
+    let (_, sdk, endpoint) = resolve_source(&state, &window, &source).await?;
     blocking(move || ide_android::stop_emulator_at(sdk.as_deref(), endpoint, &serial)).await
 }
 
-/// Wi-Fi debugging: `adb pair` with the pairing code (skipped when `code` is empty), then
-/// `adb connect` to `address` (skipped when empty). Returns what adb answered.
+/// Wi-Fi debugging on this computer's adb: `adb pair` with the pairing code (skipped when `code`
+/// is empty), then `adb connect` to `address` (skipped when empty). Returns what adb answered.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
@@ -141,12 +240,13 @@ pub async fn android_pair_wifi(
     code: String,
     address: String,
 ) -> IdeResult<Vec<String>> {
-    let (_, sdk, endpoint) = resolve(&state, &window).await?;
-    blocking(move || ide_android::pair_wifi_at(sdk.as_deref(), endpoint, &pairing_address, &code, &address)).await
+    let (_, sdk) = project_sdk(&state, &window);
+    blocking(move || ide_android::pair_wifi_at(sdk.as_deref(), AdbEndpoint::local(), &pairing_address, &code, &address))
+        .await
 }
 
-/// Uninstalls `application_id` from `serial`: what an Android App run offers, after the user
-/// confirmed, when the installed app's signature or version blocks the install.
+/// Uninstalls `application_id` from `serial` on its adb `source`: what an Android App run offers,
+/// after the user confirmed, when the installed app's signature or version blocks the install.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
@@ -155,15 +255,20 @@ pub async fn android_uninstall(
     window: WebviewWindow,
     serial: String,
     application_id: String,
+    source: String,
 ) -> IdeResult<()> {
-    with_adb(&state, &window, move |adb| ide_android::run::uninstall_on(&adb, &serial, &application_id)).await
+    let (_, sdk, endpoint) = resolve_source(&state, &window, &source).await?;
+    let adb = Adb::with_sdk(sdk.as_deref(), endpoint)?;
+    blocking(move || ide_android::run::uninstall_on(&adb, &serial, &application_id)).await
 }
 
 /// Debug (E1): with `activity`, starts `application_id` on `serial` waiting for a debugger
 /// (`am start -D`); else attaches to its running process (`pid`, or one of the app's).
 /// Waits for the app's VM in `adb jdwp` and forwards a local port to it, which the JDWP debug
-/// adapter attaches to. Cancelling the request (Stop while waiting) stops an app it started.
-/// `stop_app`: the session's end force-stops the app though this didn't start it (a run did).
+/// adapter attaches to. A debug run (or a start with `activity`) returns a placeholder port at
+/// once and starts the app only after the adapter connects, so a cold adapter does not hit
+/// Android's content provider timeout. Cancelling the request (Stop while waiting) stops an app
+/// it started. `stop_app`: the session's end force-stops the app though this didn't start it.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
@@ -177,10 +282,11 @@ pub async fn android_debug_start(
     activity: Option<String>,
     pid: Option<u32>,
     stop_app: bool,
+    source: String,
 ) -> IdeResult<AndroidDebugTarget> {
     let cancel = state.begin_request(request);
     let result = async {
-        let (project, sdk, _) = resolve(&state, &window).await?;
+        let (project, sdk, _) = resolve_source(&state, &window, &source).await?;
         match project {
             Some(project) => {
                 state
@@ -190,6 +296,7 @@ pub async fn android_debug_start(
                         &state.host,
                         &project,
                         sdk.as_deref(),
+                        &source,
                         &serial,
                         &application_id,
                         activity.as_deref(),
@@ -233,13 +340,14 @@ pub async fn android_debug_stop(
     serial: String,
     application_id: String,
     port: u16,
+    source: String,
 ) -> IdeResult<()> {
     let project = state.project(window.label()).ok();
     let sdk = project.as_ref().and_then(|project| ide_host::android_env::tools_sdk(project));
     state
         .host
         .remote_adb
-        .debug_stop(&state.host, project.as_deref(), sdk.as_deref(), &serial, &application_id, port)
+        .debug_stop(&state.host, project.as_ref(), sdk.as_deref(), &source, &serial, &application_id, port)
         .await
 }
 

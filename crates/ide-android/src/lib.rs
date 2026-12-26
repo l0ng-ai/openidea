@@ -456,6 +456,7 @@ pub fn run_targets_at(sdk: Option<&Path>, endpoint: AdbEndpoint) -> IdeResult<An
                 api_level: None,
                 device: None,
                 serial: Some(serial),
+                source: String::new(),
             })
             .collect();
         return Ok(AndroidRunTargets { devices, avds, avd_error: None });

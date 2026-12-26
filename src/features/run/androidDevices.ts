@@ -8,7 +8,14 @@
  * through `onDevice`) answers the serial, starting the AVD first when it is not running.
  */
 import { call, commands, type AndroidModule, type AndroidRunTargets, type Device } from "@/platform/ipc";
-import { mainAndroidModule, useAndroidModules } from "@/platform/android";
+import {
+  ADB_SOURCE_ENV,
+  LOCAL_ADB_SOURCE,
+  androidDeviceKey,
+  mainAndroidModule,
+  splitAndroidDeviceKey,
+  useAndroidModules,
+} from "@/platform/android";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
@@ -51,12 +58,13 @@ export function androidDeviceList(targets: AndroidRunTargets): Device[] {
   const physical: Device[] = [];
   const emulators: Device[] = [];
   for (const d of targets.devices) {
+    const source = d.source || LOCAL_ADB_SOURCE;
     const online = d.state === "device";
     const state = online ? null : stateLabel(d.state);
     if (d.serial.startsWith("emulator-")) {
-      const avd = targets.avds.find((a) => a.serial === d.serial);
+      const avd = targets.avds.find((a) => a.serial === d.serial && (a.source || LOCAL_ADB_SOURCE) === source);
       emulators.push({
-        id: avd ? AVD + avd.name : d.serial,
+        id: androidDeviceKey(source, avd ? AVD + avd.name : d.serial),
         name: avd?.displayName ?? d.model?.replaceAll("_", " ") ?? d.serial,
         detail: join(avd ? api(avd.apiLevel, avd.displayName) : null, d.serial, state),
         group: tx("Running Emulators"),
@@ -64,7 +72,7 @@ export function androidDeviceList(targets: AndroidRunTargets): Device[] {
       });
     } else {
       physical.push({
-        id: d.serial,
+        id: androidDeviceKey(source, d.serial),
         name: d.model?.replaceAll("_", " ") ?? d.serial,
         detail: join(d.serial.includes(":") ? tx("Wi-Fi") : null, state),
         group: tx("Physical Devices"),
@@ -73,9 +81,9 @@ export function androidDeviceList(targets: AndroidRunTargets): Device[] {
     }
   }
   const stopped: Device[] = targets.avds
-    .filter((a) => !a.serial)
+    .filter((a) => !a.serial && (!a.source || a.source === LOCAL_ADB_SOURCE))
     .map((a) => ({
-      id: AVD + a.name,
+      id: androidDeviceKey(a.source, AVD + a.name),
       name: a.displayName,
       detail: api(a.apiLevel, a.displayName),
       group: tx("Virtual Devices"),
@@ -104,11 +112,18 @@ async function listTargets(): Promise<Device[]> {
   const targets = await call(commands.androidRunTargets());
   const serials = new Map<string, string>();
   for (const d of targets.devices) {
-    const avd = targets.avds.find((a) => a.serial === d.serial);
-    serials.set(avd ? AVD + avd.name : d.serial, d.serial);
+    const source = d.source || LOCAL_ADB_SOURCE;
+    const avd = targets.avds.find((a) => a.serial === d.serial && (a.source || LOCAL_ADB_SOURCE) === source);
+    serials.set(androidDeviceKey(source, avd ? AVD + avd.name : d.serial), d.serial);
   }
   if (seq === listSeq && projectRoot() === root)
-    last = { serials, avds: new Set(targets.avds.map((a) => a.name)), avdError: targets.avdError };
+    last = {
+      serials,
+      avds: new Set(
+        targets.avds.filter((a) => !a.source || a.source === LOCAL_ADB_SOURCE).map((a) => a.name),
+      ),
+      avdError: targets.avdError,
+    };
   return androidDeviceList(targets);
 }
 
@@ -131,7 +146,10 @@ async function listNow(): Promise<void> {
 }
 
 /** AVD name of a device id, or null for a phone. */
-export const avdOf = (id: string) => (id.startsWith(AVD) ? id.slice(AVD.length) : null);
+export const avdOf = (id: string) => {
+  const inner = splitAndroidDeviceKey(id).id;
+  return inner.startsWith(AVD) ? inner.slice(AVD.length) : null;
+};
 
 const online = (id: string) =>
   useDevices.getState().devices[`${BUILTIN}/${ANDROID_PROVIDER}`]?.find((d) => d.id === id);
@@ -180,8 +198,9 @@ export async function launchAvd(name: string, cold: boolean, signal?: AbortSigna
 
 /** Quits the emulator behind device `id`. */
 export async function stopEmulator(id: string): Promise<void> {
-  const serial = last.serials.get(id) ?? id;
-  await call(commands.androidStopEmulator(serial));
+  const { source, id: inner } = splitAndroidDeviceKey(id);
+  const serial = last.serials.get(id) ?? inner;
+  await call(commands.androidStopEmulator(serial, source));
   await refreshDevices(androidProvider);
 }
 
@@ -191,11 +210,13 @@ export async function stopEmulator(id: string): Promise<void> {
  */
 async function prepare(id: string, signal?: AbortSignal): Promise<string> {
   const root = projectRoot();
+  const { source, id: inner } = splitAndroidDeviceKey(id);
   const name = avdOf(id);
   await listNow();
-  throwIfLeft(name ?? id, root, signal);
+  throwIfLeft(name ?? inner, root, signal);
   const serial = last.serials.get(id);
-  if (name === null) return serial ?? id;
+  if (name === null) return serial ?? inner;
+  if (source !== LOCAL_ADB_SOURCE) return serial ?? inner;
   if (!serial) return launchAvd(name, false, signal);
   return online(id)?.running ? serial : waitOnline(name, root, signal);
 }
@@ -229,8 +250,9 @@ export function deviceTaskPattern(modules: readonly AndroidModule[]): string {
 function menuItems(selected: Device | undefined): MenuItem[] {
   const items: MenuItem[] = [];
   const name = selected && avdOf(selected.id);
+  const local = !selected || splitAndroidDeviceKey(selected.id).source === LOCAL_ADB_SOURCE;
   const running = selected && last.serials.has(selected.id);
-  if (name !== null && name !== undefined && last.avds.has(name) && !running) {
+  if (local && name !== null && name !== undefined && last.avds.has(name) && !running) {
     items.push(
       { kind: "action", action: "run.androidLaunchAvd" },
       { kind: "action", action: "run.androidColdBootAvd" },
@@ -254,8 +276,13 @@ let androidProvider: BuiltinDeviceProvider = {
   accepts: (config) =>
     config.kind === "gradle" || config.kind === "android" || /(^|[\\/])gradlew?(\.bat)?$/.test(config.command),
   runArgs: [],
-  // adb, Gradle's install tasks and the Android run configuration all honour ANDROID_SERIAL.
-  env: { ANDROID_SERIAL: "${device.id}" },
+  env: {},
+  // adb, Gradle's install tasks and the Android run configuration all honour ANDROID_SERIAL;
+  // the source picks the adb server of the chosen device.
+  deviceEnv: (device, preparedId) => {
+    const { source, id } = splitAndroidDeviceKey(device.id);
+    return { ANDROID_SERIAL: preparedId ?? id, [ADB_SOURCE_ENV]: source };
+  },
   list,
   prepare,
   menuItems,

@@ -262,7 +262,7 @@ describe("Android settings page", () => {
     expect(screen.queryByText("Couldn’t look up the Android SDK.")).toBeNull();
   });
 
-  it("configures Remote ADB over SSH and enables the server fields once a configuration is chosen", async () => {
+  it("keeps this computer's adb always enabled and adds and removes SSH adb sources", async () => {
     renderPage({
       path: "/opt/android-sdk",
       source: "default",
@@ -272,27 +272,25 @@ describe("Android settings page", () => {
       missing: [],
       installCommand: null,
     });
-    const address = screen.getByRole("textbox", { name: "Remote adb server address" });
-    const port = screen.getByRole("textbox", { name: "Remote adb server port" });
-    expect(screen.getByRole("button", { name: "SSH configuration" })).toHaveTextContent("Local adb (default)");
-    expect(address).toBeDisabled();
-    expect(port).toBeDisabled();
-
-    act(() =>
-      useSettingsDialog.setState((s) => ({
-        base: {
-          ...s.base,
-          languages: {
-            ...s.base.languages,
-            android: { ...s.base.languages.android, remoteAdbSshConfig: "dev" },
-          },
-        },
-      })),
-    );
-    await waitFor(() => expect(address).toBeEnabled());
-    expect(port).toBeEnabled();
+    const local = screen.getByRole("checkbox", { name: "This computer's adb" });
+    expect(local).toBeChecked();
+    expect(local).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add SSH source" }));
+    const address = await screen.findByRole("textbox", { name: "adb server address on the SSH host" });
+    const port = screen.getByRole("textbox", { name: "adb server port on the SSH host" });
     expect(address).toHaveValue("127.0.0.1");
     expect(port).toHaveValue("5037");
+    const enable = screen.getByRole("checkbox", { name: "Enable SSH adb source" });
+    expect(enable).toBeChecked();
+    fireEvent.click(enable);
+    expect(enable).not.toBeChecked();
+    expect(local).toBeChecked();
+    expect(local).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("textbox", { name: "adb server address on the SSH host" })).toBeNull(),
+    );
+    expect(local).toBeChecked();
   });
 
   it("shows Layout Preview engine, JDK 21+ status, cache clearing, and default device/theme controls", async () => {

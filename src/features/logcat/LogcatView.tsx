@@ -7,6 +7,7 @@ import clsx from "clsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Channel } from "@tauri-apps/api/core";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
+import { LOCAL_ADB_SOURCE, androidDeviceKey, splitAndroidDeviceKey } from "@/platform/android";
 import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
 import { Input, IconButton, Select, T, EmptyState, showContextMenu, type MenuItem } from "@/ui";
@@ -141,10 +142,11 @@ export function LogcatView() {
     });
     setStatus("running");
     const udid = simulatorUdid(serial);
+    const android = splitAndroidDeviceKey(serial);
     call(
       udid !== null
         ? commands.iosSimulatorLog(request, udid, channel)
-        : commands.androidLogcat(request, serial, false, channel),
+        : commands.androidLogcat(request, android.id, android.source, false, channel),
     )
       .then(() => {
         if (!isCurrent()) return;
@@ -195,13 +197,17 @@ export function LogcatView() {
     written.current = el.scrollTop;
   }, [rows, follow, totalSize]);
 
-  const deviceOptions = devices.map((d) => ({
-    value: d.serial,
-    verbatim: true,
-    label: d.model ? `${d.model} (${d.serial})` : d.serial,
-    detail: d.state === "device" ? undefined : d.state,
-    disabled: d.state !== "device",
-  }));
+  const deviceOptions = devices.map((d) => {
+    const source = d.source || LOCAL_ADB_SOURCE;
+    const remote = source !== LOCAL_ADB_SOURCE ? source.replace(/^remote:/, "") : null;
+    return {
+      value: androidDeviceKey(source, d.serial),
+      verbatim: true,
+      label: d.model ? `${d.model} (${d.serial})` : d.serial,
+      detail: [remote, d.state === "device" ? undefined : d.state].filter(Boolean).join(" ? ") || undefined,
+      disabled: d.state !== "device",
+    };
+  });
   for (const sim of simulators) {
     deviceOptions.push({
       value: IOS_PREFIX + sim.udid,

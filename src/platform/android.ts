@@ -8,6 +8,33 @@ import { setContext } from "./context";
 import { call, commands, isTauri, onIdeEvent, type AndroidModule } from "./ipc";
 import { useProject } from "./project";
 
+/** Device source of this computer's adb server (always enabled). */
+export const LOCAL_ADB_SOURCE = "local";
+/** Run-config environment variable carrying the chosen device's adb source. */
+export const ADB_SOURCE_ENV = "OPENIDEA_ADB_SOURCE";
+
+/**
+ * Unique device key for the device chooser. Local devices keep their serial/`avd:` id;
+ * remote-source devices are prefixed with `remote:<id>|` so identical serials on two adb
+ * servers stay distinct.
+ */
+export function androidDeviceKey(source: string | null | undefined, serial: string): string {
+  const s = (source ?? "").trim();
+  return s && s !== LOCAL_ADB_SOURCE ? `${s}|${serial}` : serial;
+}
+
+/** The adb source and raw serial/AVD id behind a device key. */
+export function splitAndroidDeviceKey(key: string): { source: string; id: string } {
+  const i = key.indexOf("|");
+  if (i > 0 && key.slice(0, i).startsWith("remote:")) {
+    return { source: key.slice(0, i), id: key.slice(i + 1) };
+  }
+  return { source: LOCAL_ADB_SOURCE, id: key };
+}
+
+/** The adb source of a device key (`local` or `remote:<id>`). */
+export const androidSourceOf = (key: string): string => splitAndroidDeviceKey(key).source;
+
 interface AndroidState {
   modules: AndroidModule[];
 }

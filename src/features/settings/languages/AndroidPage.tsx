@@ -19,10 +19,11 @@ import {
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
-import { Button, ProgressBar, Spinner, T, type SelectOption } from "@/ui";
+import { Button, Checkbox, IconButton, Input, ProgressBar, Spinner, T, type SelectOption } from "@/ui";
+import type { RemoteAdbSourceValid } from "@/platform/languageSettings";
 import { useAppliedSetting, usePageContext, useSetting } from "../components/context";
-import { Row, Section, SettingNumber, SettingSelect, SettingText } from "../components/Form";
-import { SshConfigSelect } from "../components/SshConfigSelect";
+import { NumberInput, Row, Section, SettingNumber, SettingSelect, SettingText } from "../components/Form";
+import { SshConfigSelect, useSshConfigs } from "../components/SshConfigSelect";
 import { tildify } from "./components";
 import { PathInput } from "./PathInput";
 import styles from "./Sdk.module.css";
@@ -39,6 +40,7 @@ function sourceLabel(status: AndroidSdkStatus, overridden: boolean): string {
 const FAILED = "failed" as const;
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const DEFAULT_ADB_HOST = "127.0.0.1";
 
 export function AndroidPage() {
   const root = useProject((s) => s.project?.root ?? null);
@@ -62,7 +64,28 @@ export function AndroidPage() {
   const [previewProgress, setPreviewProgress] = useState<{ fraction: number | null; message: string } | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const previewReqRef = useRef<number | null>(null);
-  const [remoteAdbSsh, setRemoteAdbSsh] = useSetting<string>("languages.android.remoteAdbSshConfig");
+  const [remoteAdbSources, setRemoteAdbSources] = useSetting<RemoteAdbSourceValid[]>(
+    "languages.android.remoteAdbSources",
+  );
+  const sources = remoteAdbSources ?? [];
+  const sshConfigs = useSshConfigs();
+  const updateSource = (id: string, patch: Partial<RemoteAdbSourceValid>) =>
+    setRemoteAdbSources(sources.map((source) => (source.id === id ? { ...source, ...patch } : source)));
+  const removeSource = (id: string) => setRemoteAdbSources(sources.filter((source) => source.id !== id));
+  const addSource = () => {
+    let n = 1;
+    while (sources.some((source) => source.id === `adb${n}`)) n++;
+    setRemoteAdbSources([
+      ...sources,
+      {
+        id: `adb${n}`,
+        sshConfig: sshConfigs[0]?.id ?? "",
+        host: DEFAULT_ADB_HOST,
+        port: 5037,
+        enabled: true,
+      },
+    ]);
+  };
 
   useEffect(() => {
     if (!root) return;
@@ -290,37 +313,68 @@ export function AndroidPage() {
         )}
       </Section>
 
-      <Section title="Remote ADB">
+      <Section title="ADB sources">
         {isRemote ? (
-          <Row label="Remote ADB over SSH">
+          <Row label="ADB over SSH">
             <span className={styles.note}>
-              <T>Remote ADB over SSH is available for projects opened on this computer.</T>
+              <T>ADB over SSH is only available for projects opened on this computer.</T>
             </span>
           </Row>
         ) : (
           <>
+            <div className={styles.adbSources}>
+              <div className={styles.adbSourceRow}>
+                <Checkbox checked disabled onChange={() => {}} label={<T>This computer's adb</T>} />
+                <span className={styles.adbSourceNote}>
+                  <T>Always enabled</T>
+                </span>
+              </div>
+              {sources.map((source) => (
+                <div key={source.id} className={styles.adbSourceRow} role="group" aria-label={tx("SSH adb source")}>
+                  <Checkbox
+                    checked={source.enabled}
+                    onChange={(enabled) => updateSource(source.id, { enabled })}
+                    aria-label={tx("Enable SSH adb source")}
+                  />
+                  <SshConfigSelect
+                    value={source.sshConfig}
+                    onChange={(sshConfig) => updateSource(source.id, { sshConfig })}
+                  />
+                  <Input
+                    className={styles.adbSourceHost}
+                    value={source.host}
+                    placeholder={DEFAULT_ADB_HOST}
+                    aria-label={tx("adb server address on the SSH host")}
+                    onChange={(e) => updateSource(source.id, { host: e.target.value })}
+                  />
+                  <NumberInput
+                    value={source.port}
+                    min={1}
+                    max={65535}
+                    integer
+                    aria-label={tx("adb server port on the SSH host")}
+                    onChange={(port) => updateSource(source.id, { port })}
+                  />
+                  <IconButton
+                    icon="minus"
+                    title="Remove"
+                    size="small"
+                    onClick={() => removeSource(source.id)}
+                  />
+                </div>
+              ))}
+              <div>
+                <IconButton icon="plus" title="Add SSH source" size="small" onClick={addSource} />
+              </div>
+            </div>
             <Row
-              label="SSH configuration"
-              hint="Use the adb server (and its devices) of a computer reachable through this SSH configuration. The project stays on this computer; leave it on Local adb for this computer's adb. Remote adb starts automatically when needed."
+              label="Devices"
+              hint="Devices from this computer and every enabled SSH adb source are listed in the device chooser. Disabled sources are not contacted."
             >
-              <SshConfigSelect value={remoteAdbSsh} onChange={setRemoteAdbSsh} none="Local adb (default)" />
+              <span className={styles.note}>
+                <T>Local adb is always enabled; add an SSH source to include devices attached to another computer.</T>
+              </span>
             </Row>
-            <SettingText
-              k="languages.android.remoteAdbHost"
-              label="Remote adb server address"
-              placeholder="127.0.0.1"
-              disabled={!remoteAdbSsh}
-              hint="Address of the adb server as the SSH host sees it. Usually 127.0.0.1, adb's server on the remote computer."
-            />
-            <SettingNumber
-              k="languages.android.remoteAdbPort"
-              label="Remote adb server port"
-              min={1}
-              max={65535}
-              integer
-              disabled={!remoteAdbSsh}
-              hint="Port of the remote adb server. Usually 5037, adb's default port."
-            />
           </>
         )}
       </Section>

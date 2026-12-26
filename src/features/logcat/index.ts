@@ -3,6 +3,7 @@
  * level and text filters of IDEA's Android plugin.
  */
 import { registerAction } from "@/platform/actions";
+import { androidDeviceKey } from "@/platform/android";
 import { registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import { projectHasFiles } from "@/workbench/toolwindows/availability";
 import { lazyComponent } from "@/ui";
@@ -14,9 +15,11 @@ import { resetLogcat, useLogcat } from "./store";
  * App run offers after starting the app (`arg`: `{ serial }`).
  */
 export function showAppLog(arg: unknown) {
-  const serial = (arg as { serial?: unknown } | null)?.serial;
+  const a = (arg as { serial?: unknown; source?: unknown } | null) ?? {};
+  const serial = typeof a.serial === "string" && a.serial ? a.serial : null;
+  const source = typeof a.source === "string" ? a.source : null;
   useLogcat.setState((s) => ({
-    ...(typeof serial === "string" && serial ? { serial } : {}),
+    ...(serial ? { serial: androidDeviceKey(source, serial) } : {}),
     query: withMine(s.query),
     applied: s.applied + 1,
   }));

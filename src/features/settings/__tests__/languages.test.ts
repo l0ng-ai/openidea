@@ -343,24 +343,26 @@ describe("languages settings", () => {
       expect(validateLanguages({ java: { jdtlsShared: invalid } }).java.jdtlsShared).toBe(false);
   });
 
-  it("normalizes the project's Remote ADB settings and keeps a valid port", () => {
+  it("normalizes remote adb sources and keeps a valid port", () => {
     const android = validateLanguages({
-      android: { remoteAdbSshConfig: " devbox ", remoteAdbHost: " 10.0.0.2 ", remoteAdbPort: 5555 },
+      android: {
+        remoteAdbSources: [
+          { sshConfig: " devbox ", host: " 10.0.0.2 ", port: 5555 },
+          { sshConfig: "other", host: "", port: 0, enabled: false },
+        ],
+      },
     }).android;
-    expect(android).toMatchObject({
-      remoteAdbSshConfig: "devbox",
-      remoteAdbHost: "10.0.0.2",
-      remoteAdbPort: 5555,
-    });
-    for (const remoteAdbPort of [0, 65536, "5555", 12.5]) {
-      const invalid = validateLanguages({ android: { remoteAdbPort } }).android;
-      expect(invalid.remoteAdbPort).toBe(5037);
+    expect(android.remoteAdbSources).toEqual([
+      { id: "adb1", sshConfig: "devbox", host: "10.0.0.2", port: 5555, enabled: true },
+      { id: "adb2", sshConfig: "other", host: "", port: 5037, enabled: false },
+    ]);
+    for (const port of [0, 65536, "5555", 12.5]) {
+      const invalid = validateLanguages({
+        android: { remoteAdbSources: [{ sshConfig: "devbox", host: "", port }] },
+      }).android;
+      expect(invalid.remoteAdbSources[0]?.port).toBe(5037);
     }
-    expect(validateLanguages({}).android).toMatchObject({
-      remoteAdbSshConfig: "",
-      remoteAdbHost: "127.0.0.1",
-      remoteAdbPort: 5037,
-    });
+    expect(validateLanguages({}).android.remoteAdbSources).toEqual([]);
   });
 
   it("defaults Java language level to SDK default and keeps only supported levels", () => {

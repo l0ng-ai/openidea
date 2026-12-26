@@ -5,7 +5,12 @@
  * force-stops the app, which ends the run; stopping the run ends the debug session.
  */
 import { executeAction } from "@/platform/actions";
-import { useAndroidModules } from "@/platform/android";
+import {
+  ADB_SOURCE_ENV,
+  LOCAL_ADB_SOURCE,
+  androidSourceOf,
+  useAndroidModules,
+} from "@/platform/android";
 import { tx } from "@/platform/i18n";
 import type { AndroidModule, RunConfig } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
@@ -93,6 +98,8 @@ export async function debugAndroidRun(config: RunConfig, show?: boolean): Promis
     return;
   }
   let applicationId = module.applicationId;
+  const selected = chosenDevice(config)?.device.id;
+  const source = config.env?.[ADB_SOURCE_ENV] || (selected ? androidSourceOf(selected) : LOCAL_ADB_SOURCE);
   // Settles once the run printed its launch (the device's serial), or ended or launched nothing (null).
   let settle: (serial: string | null) => void = () => undefined;
   const launch = new Promise<string | null>((resolve) => (settle = resolve));
@@ -134,6 +141,7 @@ export async function debugAndroidRun(config: RunConfig, show?: boolean): Promis
       stopApp: true,
       module,
       sourceRoots: debugSourceRoots(module, modules),
+      source,
     },
     config,
     show,

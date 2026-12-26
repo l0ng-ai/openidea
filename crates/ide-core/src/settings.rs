@@ -2558,18 +2558,62 @@ pub struct AndroidSettings {
     pub preview_device: String,
     /// Default theme for Android Layout Preview (empty = `"auto"`, from `AndroidManifest.xml`).
     pub preview_theme: String,
-    /// SSH configuration (Settings › Tools › SSH Configurations) of the remote adb server this
-    /// project uses. Empty = the local adb server (the default).
-    pub remote_adb_ssh_config: String,
-    /// Address of the remote adb server as the SSH host sees it (`127.0.0.1` when unset).
-    pub remote_adb_host: String,
-    /// Port of the remote adb server (`5037` when 0).
-    pub remote_adb_port: u16,
+    /// Remote adb servers reachable over SSH. This computer's adb server is always enabled and
+    /// has no entry here.
+    pub remote_adb_sources: Vec<RemoteAdbSource>,
 }
 
-/// Default address of [`AndroidSettings::remote_adb_host`].
+/// One remote adb source: an SSH configuration (Settings - Tools - SSH Configurations) and the
+/// address of the adb server as that SSH host sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RemoteAdbSource {
+    /// Stable id in the settings list (generated when absent: `adb1`, `adb2`, ...).
+    pub id: String,
+    /// SSH configuration id; empty entries are ignored by the device list.
+    pub ssh_config: String,
+    /// Address of the remote adb server as the SSH host sees it (`127.0.0.1` when unset).
+    pub host: String,
+    /// Port of the remote adb server (`5037` when 0).
+    pub port: u16,
+    /// Whether the device chooser and Android commands use this source.
+    pub enabled: bool,
+}
+
+impl Default for RemoteAdbSource {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            ssh_config: String::new(),
+            host: DEFAULT_REMOTE_ADB_HOST.to_owned(),
+            port: DEFAULT_REMOTE_ADB_PORT,
+            enabled: true,
+        }
+    }
+}
+
+impl RemoteAdbSource {
+    /// `id`, or `adb<index + 1>` when a hand-written settings file lacks one.
+    pub fn effective_id(&self, index: usize) -> String {
+        let id = self.id.trim();
+        if id.is_empty() { format!("adb{}", index + 1) } else { id.to_owned() }
+    }
+
+    /// The adb server address as the SSH host sees it.
+    pub fn server_host(&self) -> &str {
+        let host = self.host.trim();
+        if host.is_empty() { DEFAULT_REMOTE_ADB_HOST } else { host }
+    }
+
+    /// The adb server port (`5037` when unset).
+    pub fn server_port(&self) -> u16 {
+        if self.port == 0 { DEFAULT_REMOTE_ADB_PORT } else { self.port }
+    }
+}
+
+/// Default address of a remote adb server as its SSH host sees it.
 pub const DEFAULT_REMOTE_ADB_HOST: &str = "127.0.0.1";
-/// Default port of [`AndroidSettings::remote_adb_port`]: adb's own server port.
+/// Default port of a remote adb server: adb's own server port.
 pub const DEFAULT_REMOTE_ADB_PORT: u16 = 5037;
 
 impl Default for AndroidSettings {
@@ -2579,9 +2623,7 @@ impl Default for AndroidSettings {
             build_variants: BTreeMap::new(),
             preview_device: String::new(),
             preview_theme: String::new(),
-            remote_adb_ssh_config: String::new(),
-            remote_adb_host: DEFAULT_REMOTE_ADB_HOST.to_owned(),
-            remote_adb_port: DEFAULT_REMOTE_ADB_PORT,
+            remote_adb_sources: Vec::new(),
         }
     }
 }

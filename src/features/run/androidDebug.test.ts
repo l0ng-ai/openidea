@@ -97,6 +97,7 @@ it("starts the run waiting for the debugger, then attaches to the installed app 
       stopApp: true,
       module: app,
       sourceRoots: [...app.sourceRoots, ...core.sourceRoots],
+      source: "local",
     },
     config,
     show: false,

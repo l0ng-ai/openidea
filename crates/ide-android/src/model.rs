@@ -17,6 +17,8 @@ pub struct AndroidDevice {
     /// The device's own name from the build (`ro.product.device`).
     pub device: Option<String>,
     pub transport_id: Option<String>,
+    /// The adb source this device was listed from: `local`, or `remote:<id>` for an SSH source.
+    pub source: String,
 }
 
 impl AndroidDevice {
@@ -124,6 +126,7 @@ pub fn parse_devices(output: &str) -> Vec<AndroidDevice> {
             product: None,
             device: None,
             transport_id: None,
+            source: String::new(),
         };
         if device.state == "no" {
             device.state = "no permissions".to_owned();

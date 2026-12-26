@@ -113,7 +113,7 @@ describe("a failed install", () => {
     recovery.actions[0]!.run();
     await vi.waitFor(() => expect(runConfig).toHaveBeenCalledWith("android:app::app"));
     expect(confirm).toHaveBeenCalledTimes(1);
-    expect(commands.androidUninstall).toHaveBeenCalledWith("R5GL72BXTLY", "com.example.notes.free.debug");
+    expect(commands.androidUninstall).toHaveBeenCalledWith("R5GL72BXTLY", "com.example.notes.free.debug", "local");
   });
 
   it("does nothing when the uninstall is not confirmed", async () => {
@@ -138,7 +138,7 @@ describe("after the app started", () => {
     expect(notified).toHaveLength(1);
     expect(notified[0]!.title).toBe("app is running on R5GL72BXTLY");
     notified[0]!.actions![0]!.run();
-    expect(show).toHaveBeenCalledWith({ serial: "R5GL72BXTLY" });
+    expect(show).toHaveBeenCalledWith({ serial: "R5GL72BXTLY", source: "local" });
   });
 
   it("offers nothing without a launch, a device or a Logcat", () => {
