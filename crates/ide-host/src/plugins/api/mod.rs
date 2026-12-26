@@ -3199,6 +3199,61 @@ impl HostApi for PluginApi {
     ) -> Result<(), HostError> {
         self.set_decorations(path, set, Vec::new(), item, true)
     }
+    fn editor_notice(
+        &self,
+        path: Option<&Path>,
+        id: &str,
+        notice: Option<ide_plugin::EditorNotice>,
+    ) -> Result<(), HostError> {
+        if id.is_empty() || id.len() > 128 {
+            return Err(HostError::Invalid("notice id must be 1-128 bytes".into()));
+        }
+        let replacement = if let Some(content) = notice {
+            let path = path.ok_or_else(|| HostError::Invalid("a notice needs a file".into()))?;
+            if content.text.trim().is_empty()
+                || content.text.chars().count() > 256
+                || content.text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            {
+                return Err(HostError::Invalid("a notice is one non-empty line of at most 256 characters".into()));
+            }
+            if content.actions.len() > 3 {
+                return Err(HostError::Invalid("at most 3 actions per notice".into()));
+            }
+            validate_card_actions(&content.actions)?;
+            for action in &content.actions {
+                if !self.owns_command(&format!("plugin.{}.{}", self.id(), action.command)) {
+                    return Err(HostError::Invalid(format!("not an unambiguous plugin command: {:?}", action.command)));
+                }
+            }
+            Some(super::DecorationSet {
+                root: self.decoration_root(path).into(),
+                path: ide_core::IpcPath(path.to_owned()),
+                set_id: id.into(),
+                tree: false,
+                items: Vec::new(),
+                file: None,
+                notice: Some(super::PublishedNotice {
+                    token: uuid::Uuid::new_v4().to_string(),
+                    source: self.pkg.manifest.name.clone(),
+                    content,
+                }),
+            })
+        } else {
+            None
+        };
+        let mut all = self.shared.decorations.lock();
+        let mut sets = all.get(self.id()).cloned().unwrap_or_default();
+        sets.retain(|s| !(s.notice.is_some() && s.set_id == id && path.is_none_or(|p| p == s.path.0)));
+        if let Some(replacement) = replacement {
+            let notices = sets.iter().filter(|s| s.notice.is_some());
+            let ids: BTreeSet<_> = notices.clone().map(|s| s.set_id.as_str()).chain([id]).collect();
+            if ids.len() > 16 || notices.filter(|s| s.path == replacement.path).count() >= 3 {
+                return Err(HostError::Invalid("at most 16 notice ids and 3 notices per file".into()));
+            }
+            sets.push(replacement);
+        }
+        self.publish_decorations(&mut all, sets)
+    }
     fn file_icon_decorations(&self, set: &str, items: Vec<(PathBuf, String)>) -> Result<(), HostError> {
         self.set_file_icon_decorations(set, items)
     }
@@ -5771,19 +5826,7 @@ impl PluginApi {
             if item.actions.len() > 4 {
                 self.require_api("more than 4 actions per decoration", 26)?;
             }
-            for a in &item.actions {
-                if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
-                    return Err(HostError::Invalid(
-                        "action label must be 1-64 bytes without control characters".into(),
-                    ));
-                }
-                if a.tooltip.as_ref().is_some_and(|t| t.len() > 256) {
-                    return Err(HostError::Invalid("action tooltip is at most 256 bytes".into()));
-                }
-                if a.argument.as_ref().is_some_and(|s| s.len() > 4096) {
-                    return Err(HostError::Invalid("action argument is at most 4 KiB".into()));
-                }
-            }
+            validate_card_actions(&item.actions)?;
         }
         if items.iter().any(|d| !d.actions.is_empty()) {
             let commands = self.shared.ui.items("commands", Some(self.id()));
@@ -5822,6 +5865,7 @@ impl PluginApi {
                 set_id: set.into(),
                 tree,
                 items,
+                notice: None,
                 file: file.filter(|f| f.note.is_some() || f.icon.is_some() || decoration_style(&f.style)),
             })
         } else {
@@ -5829,12 +5873,18 @@ impl PluginApi {
         };
         let mut all = self.shared.decorations.lock();
         let mut sets = all.get(self.id()).cloned().unwrap_or_default();
-        sets.retain(|s| !(s.tree == tree && s.set_id == set && replacement.as_ref().is_none_or(|r| r.path == s.path)));
+        sets.retain(|s| {
+            !(s.notice.is_none()
+                && s.tree == tree
+                && s.set_id == set
+                && replacement.as_ref().is_none_or(|r| r.path == s.path))
+        });
         if let Some(replacement) = replacement {
             sets.push(replacement);
         }
-        let names: BTreeSet<_> = sets.iter().filter(|s| s.tree == tree).map(|s| &s.set_id).collect();
-        if names.len() > 50 || serde_json::to_vec(&sets).map_err(failed)?.len() > 4 << 20 {
+        let names: BTreeSet<_> =
+            sets.iter().filter(|s| s.notice.is_none() && s.tree == tree).map(|s| &s.set_id).collect();
+        if names.len() > 50 {
             return Err(HostError::Invalid("decoration sets exceed plugin limits".into()));
         }
         // A plugin may spread one file's annotations across sets, but the combined limit is fixed.
@@ -5844,6 +5894,17 @@ impl PluginApi {
         }
         if counts.values().any(|n| *n > 10_000) {
             return Err(HostError::Invalid("at most 10000 decorations per file".into()));
+        }
+        self.publish_decorations(&mut all, sets)
+    }
+
+    fn publish_decorations(
+        &self,
+        all: &mut BTreeMap<String, Vec<super::DecorationSet>>,
+        sets: Vec<super::DecorationSet>,
+    ) -> Result<(), HostError> {
+        if serde_json::to_vec(&sets).map_err(failed)?.len() > 4 << 20 {
+            return Err(HostError::Invalid("decoration sets exceed plugin limits".into()));
         }
         all.insert(self.id().into(), sets.clone());
         // Emit while holding the state lock so replacement snapshots cannot arrive out of order.
@@ -5887,6 +5948,7 @@ impl PluginApi {
                 set_id: set.into(),
                 tree: true,
                 items: Vec::new(),
+                notice: None,
                 file: Some(ide_plugin::FileDecoration {
                     badge: None,
                     style: String::new(),
@@ -5897,14 +5959,27 @@ impl PluginApi {
             });
         }
         let names: BTreeSet<_> = sets.iter().filter(|s| s.tree).map(|s| &s.set_id).collect();
-        if names.len() > 50 || serde_json::to_vec(&sets).map_err(failed)?.len() > 4 << 20 {
+        if names.len() > 50 {
             return Err(HostError::Invalid("decoration sets exceed plugin limits".into()));
         }
-        all.insert(self.id().into(), sets.clone());
-        self.shared.sink.emit(None, PluginEvent::DecorationsChanged { plugin_id: self.id().into(), sets });
-        Ok(())
+        self.publish_decorations(&mut all, sets)
     }
 }
+fn validate_card_actions(actions: &[ide_plugin::CardAction]) -> Result<(), HostError> {
+    for a in actions {
+        if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
+            return Err(HostError::Invalid("action label must be 1-64 bytes without control characters".into()));
+        }
+        if a.tooltip.as_ref().is_some_and(|t| t.len() > 256) {
+            return Err(HostError::Invalid("action tooltip is at most 256 bytes".into()));
+        }
+        if a.argument.as_ref().is_some_and(|s| s.len() > 4096) {
+            return Err(HostError::Invalid("action argument is at most 4 KiB".into()));
+        }
+    }
+    Ok(())
+}
+
 /// A `set-styled` color as the editor renders it: `#rrggbb` or `#rrggbbaa`, lower case.
 fn decoration_color(color: &str) -> Option<String> {
     let hex = color.strip_prefix('#')?;
@@ -5931,6 +6006,14 @@ fn decoration_style(style: &str) -> bool {
     )
 }
 impl Shared {
+    pub(super) fn dismiss_editor_notice(&self, plugin: &str, token: &str) {
+        let mut all = self.decorations.lock();
+        let Some(sets) = all.get_mut(plugin) else { return };
+        if let Some(index) = sets.iter().position(|s| s.notice.as_ref().is_some_and(|n| n.token == token)) {
+            sets.remove(index);
+            self.sink.emit(None, PluginEvent::DecorationsChanged { plugin_id: plugin.into(), sets: sets.clone() });
+        }
+    }
     pub(super) fn decoration_sets(&self) -> BTreeMap<String, Vec<super::DecorationSet>> {
         self.decorations.lock().clone()
     }

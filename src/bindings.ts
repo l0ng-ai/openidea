@@ -2324,6 +2324,8 @@ export const commands = {
 	pluginDevices: (pluginId: string, providerId: string) => typedError<Device[], IdeError>(__TAURI_INVOKE("plugin_devices", { pluginId, providerId })),
 	/**  Sends one action to the owner of a review and returns its replacement snapshot. */
 	pluginDiffReviewAction: (session: string, action: DiffReviewAction) => typedError<DiffReview, IdeError>(__TAURI_INVOKE("plugin_diff_review_action", { session, action })),
+	/**  Dismiss only the publication the user saw, across all windows. */
+	pluginDismissEditorNotice: (pluginId: string, token: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_dismiss_editor_notice", { pluginId, token })),
 	/**
 	 *  Downloads the marketplace's newer version of the installed plugin `id` without installing it:
 	 *  it is installed the next time the IDE starts. `None` when no update of `id` is offered.
@@ -2431,12 +2433,14 @@ export const commands = {
 	pluginPrepareDebugRun: (config: RunConfig_Deserialize) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("plugin_prepare_debug_run", { config })),
 	/**  Validates the package in `path` for the install page (nothing is copied). */
 	pluginPreviewInstall: (path: string) => typedError<InstallPreview, IdeError>(__TAURI_INVOKE("plugin_preview_install", { path })),
-	/**  The currently approved executable in the selected scope, after revalidating its pin. */
-	pluginProgram: (pluginId: string, program: string, scope: SettingsScope) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("plugin_program", { pluginId, program, scope })),
+	/**  Inspect an executable for Settings without authorizing its use. */
+	pluginProgram: (pluginId: string, program: string, scope: SettingsScope) => typedError<{ kind: "ready"; path: IpcPath } | { kind: "unavailable"; path: IpcPath } | { kind: "changed"; path: IpcPath; revision: string } | null, IdeError>(__TAURI_INVOKE("plugin_program", { pluginId, program, scope })),
 	/**  Rearranges native children for one plugin-owned Project pane. */
 	pluginProjectViewModify: (pluginId: string, viewId: string, parent: ProjectViewNativeNode, children: ProjectViewNativeNode[], settings: string, request: number | null) => typedError<ProjectViewProjectionNode[] | null, IdeError>(__TAURI_INVOKE("plugin_project_view_modify", { pluginId, viewId, parent, children, settings, request })),
 	/**  Reads an IntelliJ theme plugin (`.jar`, Marketplace `.zip`, plugin folder) or `.theme.json` to import. */
 	pluginReadIntellijTheme: (path: string) => typedError<IntellijThemeSource, IdeError>(__TAURI_INVOKE("plugin_read_intellij_theme", { path })),
+	/**  Accept only the same replacement shown by plugin_program on the execution host. */
+	pluginReapproveProgram: (pluginId: string, program: string, scope: SettingsScope, revision: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_reapprove_program", { pluginId, program, scope, revision })),
 	/**  Releases an unpacked plugin preview once its install flow is finished. */
 	pluginReleasePackagePreview: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_release_package_preview", { path })),
 	/**  Re-reads a plugin from disk (after rebuilding a dev plugin). */
@@ -11146,6 +11150,7 @@ export type DecorationSet_Deserialize = {
 	tree: boolean,
 	items: Decoration_Deserialize[],
 	file: FileDecoration | null,
+	notice?: PublishedNotice | null,
 };
 
 /**  A plugin-owned editor or project-tree decoration set for one file. */
@@ -11156,6 +11161,7 @@ export type DecorationSet_Serialize = {
 	tree: boolean,
 	items: Decoration_Serialize[],
 	file: FileDecoration | null,
+	notice?: PublishedNotice | null,
 };
 
 /**  An editor decoration. */
@@ -12383,6 +12389,14 @@ export type EditorLaunch_Serialize = {
 	endColumn?: number | null,
 	/**  Echoed in the window's ready report, so the opener ignores a report of an earlier request. */
 	request?: string | null,
+};
+
+/**  A plugin banner above a file's text editors (API 1.27). */
+export type EditorNotice = {
+	level: string,
+	text: string,
+	icon: string | null,
+	actions: CardAction[],
 };
 
 export type EditorSettings = EditorSettings_Serialize | EditorSettings_Deserialize;
@@ -19454,6 +19468,9 @@ export type PluginOutputLine = {
 	text: string,
 };
 
+/**  Settings can only approve the replacement it displayed, in the scope that owns it. */
+export type PluginProgram = { kind: "ready"; path: IpcPath } | { kind: "unavailable"; path: IpcPath } | { kind: "changed"; path: IpcPath; revision: string };
+
 /**  What a plugin's reviews add up to. */
 export type PluginRating = {
 	count: number,
@@ -20306,6 +20323,13 @@ export type PruneTarget = "containers" |
 "allImages" | "volumes" | "networks" | 
 /**  Stopped containers, unused networks, dangling images and build cache. */
 "system";
+
+/**  The token identifies one publication, even when a plugin repeats identical text. */
+export type PublishedNotice = {
+	token: string,
+	source: string,
+	content: EditorNotice,
+};
 
 export type PublisherReply = {
 	body: string,

@@ -10,6 +10,7 @@ import {
   remoteChange,
   setLibraryRoots,
   shownAgain,
+  transientChange,
 } from "@/editor/api";
 import type { DocId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -1849,6 +1850,72 @@ describe("dynamic large-file transitions", () => {
     } finally {
       slot.dispose();
       manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+});
+
+describe("IME preedit outside the document model", () => {
+  it("keeps a real edit made during a Normal-mode composition", async () => {
+    const { backend, manager, frame } = setup({ "/p/a.txt": "abcdef" });
+    const model = await manager.acquire("/p/a.txt");
+    const slot = new EditorSlot(model, "t1", host);
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    try {
+      const view = slot.mount(parent);
+      // A Normal-mode composition's preedit: in the view, not the model.
+      view.dispatch({
+        changes: { from: 3, insert: "ni" },
+        userEvent: "input.type.compose",
+        annotations: [transientChange.of(true)],
+      });
+      expect(view.state.doc.toString()).toBe("abcnidef");
+      expect(model.sync.localText.toString()).toBe("abcdef");
+
+      // An edit arriving while the preedit is there must reach the model in model coordinates.
+      view.dispatch({ changes: { from: 5, insert: "X" }, userEvent: "input.type" });
+      expect(model.sync.localText.toString()).toBe("abcXdef");
+      expect(view.state.doc.toString()).toBe("abcniXdef");
+
+      // Removing the preedit leaves view and model equal.
+      view.dispatch({
+        changes: { from: 3, to: 5, insert: "" },
+        userEvent: "input.type.compose",
+        annotations: [transientChange.of(true)],
+      });
+      expect(view.state.doc.toString()).toBe("abcXdef");
+      expect(model.sync.localText.toString()).toBe("abcXdef");
+      await frame();
+      expect(await backend.snapshot(model.doc)).toMatchObject({ text: "abcXdef" });
+    } finally {
+      slot.dispose();
+      parent.remove();
+      manager.stop();
+    }
+  });
+
+  it("mirrors a model change into a view that holds a preedit", async () => {
+    const { manager } = setup({ "/p/a.txt": "abcdef" });
+    const model = await manager.acquire("/p/a.txt");
+    const slot = new EditorSlot(model, "t1", host);
+    const other = new EditorSlot(model, "t2", host);
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    try {
+      const view = slot.mount(parent);
+      view.dispatch({
+        changes: { from: 3, insert: "ni" },
+        userEvent: "input.type.compose",
+        annotations: [transientChange.of(true)],
+      });
+      other.dispatchLocal({ changes: { from: 0, insert: "Y" }, userEvent: "input.type" });
+      expect(view.state.doc.toString()).toBe("Yabcnidef");
+      expect(model.sync.localText.toString()).toBe("Yabcdef");
+    } finally {
+      other.dispose();
+      slot.dispose();
+      parent.remove();
       manager.stop();
     }
   });

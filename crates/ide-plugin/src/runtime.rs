@@ -492,6 +492,13 @@ pub trait HostApi: Send + Sync {
     fn problems(&self, client: &str, path: Option<&Path>) -> Result<Vec<crate::FileProblems>, HostError>;
     /// Replace or clear an editor decoration set.
     fn decorations(&self, path: Option<&Path>, set: &str, items: Vec<crate::Decoration>) -> Result<(), HostError>;
+    /// Replace a file notice, or clear it on one or all files.
+    fn editor_notice(
+        &self,
+        path: Option<&Path>,
+        id: &str,
+        notice: Option<crate::EditorNotice>,
+    ) -> Result<(), HostError>;
     /// Replace or clear a tree decoration set.
     fn file_decorations(
         &self,

@@ -1560,6 +1560,14 @@ pub struct CardAction {
     pub command: String,
     pub argument: Option<String>,
 }
+/// A plugin banner above a file's text editors (API 1.27).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct EditorNotice {
+    pub level: String,
+    pub text: String,
+    pub icon: Option<String>,
+    pub actions: Vec<CardAction>,
+}
 /// A tree decoration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct FileDecoration {
