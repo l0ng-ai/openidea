@@ -122,6 +122,10 @@ When an `if` holds nothing but another `if`, and neither has an `else`, **Join t
 
 With the caret on a declaration of several variables, `⌥⏎` / `Alt+Enter` offers **Split into multiple declarations**: `var a, b = 3;` becomes `var a;` and `var b = 3;` on the next line, one statement per declarator. `var`, `let` and `const` all work. Each line keeps the keyword, TypeScript type annotations, initializers and multi-line initializers as written, comments inside an initializer, and the semicolon style (`let a = 1, b = 2` without a semicolon stays without one). It is offered in scripts, blocks and `switch` cases. A single-variable declaration is left alone, and so are declarations in a `for` header, `export` or `declare`, destructuring, comments between declarators, and incomplete code.
 
+### Join declarations
+
+With the caret on a variable declaration, `⌥⏎` / `Alt+Enter` offers **Join subsequent variable declarations**: `var a = 5; var b = 7;` becomes `var a = 5, b = 7;`. `var`, `let` and `const` all work, and only declarations of the same kind directly after the caret's declaration are joined. The joined statement keeps the keyword, TypeScript type annotations, initializers and multi-line initializers as written, and the semicolon style of the last joined declaration (`let a = 1; let b = 2` stays without a semicolon). It is offered in scripts, blocks and `switch` cases. Declarations in a `for` header, `export` or `declare`, destructuring, comments between declarations, different keywords, other statements in between, and incomplete code are left alone.
+
 ### Conditional expressions and if-else
 
 With the caret on the `if` keyword or the condition of an `if` statement whose two branches each only return a value or assign to the same variable or property, `⌥⏎` / `Alt+Enter` offers **Replace 'if else' with '?:'**: `if (a) { return b; } else { return c; }` becomes `return a ? b : c;`.
@@ -161,6 +165,12 @@ Chains that do not start with a string literal (`a + "b"`), chains of constants 
 On the keyword or unbraced body of an `if`, `else`, `for`, `for…in`, `for…of`, `for await`, `while` or `do` statement, `⌥⏎` / `Alt+Enter` offers **Add braces to 'if' statement**, named after the branch (`else`, `for`, `while` or `do`): `if (a) b();` becomes `if (a) { b(); }`, and a body on its own line keeps its layout. Comments between the header and the body are kept inside the braces.
 
 On braces holding exactly one statement, it offers **Remove braces from 'if' statement**: `if (a) { b(); }` becomes `if (a) b();`, adding `;` only where the statement would otherwise join what follows, as before `else` on the same line. An `else if` branch is left as `else if` rather than wrapped in braces, arrow function bodies are out of scope for these two actions (see [Arrow function braces](#arrow-function-braces)), and neither action is offered when the parser reads the code as incomplete. Removing braces is skipped for declarations (`let`, `const`, `function`, `class`, `using`, …), for comments inside the braces or between the header and them, and when it would let a following `else` bind to another `if`.
+
+### Merge and split else-if
+
+With the caret on the `else` branch of an `if` statement whose `else` block holds only an `if` statement, `⌥⏎` / `Alt+Enter` offers **Merge 'else-if'**: `else { if (b) { x(); } }` becomes `else if (b) { x(); }`, and `else { if (b) x(); else y(); }` becomes `else if (b) x(); else y();`. A nested `if` without its own `else` is merged as well, an `else`/`else if` chain stays with the inner `if`, and multiline blocks are indented to the `else` line. It is not offered when the block holds another statement (`else { ; if (b) x(); }` counts as two), when a comment sits between `else` and the block, before or after the nested `if` or right after the closing brace, or when the code is incomplete.
+
+With the caret on the `else` keyword of an `else if` branch or on the `if` of that branch, it offers **Split 'else-if'**: the branch's `if` statement is wrapped in a new `else` block indented one level deeper, so `else if (b) { x(); }` becomes `else { if (b) { x(); } }` with the inner `if` on its own line. An `else` or `else if` that follows the branch stays attached to the inner `if`: `else if (b) x(); else y();` becomes an `else` block holding `if (b) x(); else y();`. Comments between `else` and `if` and incomplete code are left alone, while comments inside the branch stay in place. Neither action is offered inside JSX expressions or Svelte template expressions.
 
 ### Arrow function braces
 

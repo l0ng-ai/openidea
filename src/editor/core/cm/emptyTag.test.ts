@@ -71,6 +71,8 @@ describe("Collapse empty tag", () => {
     ["with the caret in the closing tag", "xml", "<a><b></b|></a>", "<a><b|/></a>"],
     ["with the caret after the element", "xml", "<a><b></b>|</a>", "<a><b/>|</a>"],
     ["XML with a space in the closing tag", "xml", "<|a></a >", "<|a/>"],
+    ["XML with an unquoted value", "xml", "<a b|=1></a>", "<a b|=1 />"],
+    ["XML with an unquoted value and a space before the end", "xml", "<a b=1| ></a>", "<a b=1| />"],
     ["JSX", "typescriptreact", "const a = <F|oo b={1}></Foo>;", "const a = <F|oo b={1} />;"],
     ["a JSX element of HTML", "typescriptreact", "const a = <d|iv></div>;", "const a = <d|iv />;"],
     ["a JSX member name", "typescriptreact", "const a = <A.|B></A.B>;", "const a = <A.|B />;"],

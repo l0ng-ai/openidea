@@ -87,7 +87,16 @@ describe("PHPStan inspections", () => {
       [{ "builtin:phpstan:constant.notFound": { enabled: false }, "builtin:build:E1": { enabled: false } }],
     );
     const php = find(tree, "group:PHP")!;
-    expect(php.children.map((n) => n.id)).toEqual(["lsp:intelephense", "builtin:phpstan"]);
+    expect(php.children.map((n) => n.id)).toEqual([
+      "lsp:intelephense",
+      "builtin:phpstan",
+      "builtin:php-unnecessary-stop-statement",
+      "builtin:php-traditional-array-literal",
+      "builtin:php-unnecessary-double-quotes",
+      "builtin:php-isset-nested-access",
+      "builtin:php-array-push-single-element",
+      "builtin:php-unnecessary-else-branch",
+    ]);
     const phpstan = find(tree, "PHP/builtin:phpstan")!;
     expect(phpstan.children.map((n) => [n.id, n.name])).toEqual([
       ["builtin:phpstan:constant.notFound", "constant.notFound"],
@@ -121,6 +130,7 @@ describe("inspections tree", () => {
       "Gherkin",
       "GitHub Actions",
       "Gradle",
+      "HTML",
       "HTTP Client",
       "Java",
       "JavaScript",
@@ -130,11 +140,14 @@ describe("inspections tree", () => {
       "Other",
       "PHP",
       "Proofreading",
+      "Properties files",
       "Python",
       "SQL",
       "Thymeleaf",
       "TypeScript",
       "Version control",
+      "XML",
+      "YAML",
     ]);
     const python = find(tree, "group:Python")!;
     expect(python.children.map((n) => n.id)).toEqual([
@@ -157,6 +170,14 @@ describe("inspections tree", () => {
       "builtin:python-redundant-parentheses",
       "builtin:python-comparison-with-none",
       "builtin:python-list-creation",
+      "builtin:python-incorrect-docstring",
+      "builtin:python-nested-decorators",
+      "builtin:python-dict-creation",
+      "builtin:python-shadowing-builtins",
+      "builtin:python-augment-assignment",
+      "builtin:python-decorator-outside-class",
+      "builtin:python-default-argument",
+      "builtin:python-division-by-zero",
     ]);
     expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",
@@ -171,6 +192,8 @@ describe("inspections tree", () => {
       "builtin:django-duplicated-block-names",
       "builtin:django-end-block-names",
       "builtin:django-unresolved-static-reference",
+      "builtin:django-extends-tag-position",
+      "builtin:django-comparison-whitespace",
     ]);
     expect(python.children[1]!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501", "lsp:ruff:F401"]);
     expect(find(tree, "Python/lsp:ruff:F401")!.description).toContain("imported but unused");
@@ -181,7 +204,27 @@ describe("inspections tree", () => {
       "builtin:js-arrow-function-braces",
       "builtin:js-string-concatenation-template",
     ]);
+    expect(find(tree, "group:HTML")!.children.map((n) => n.id)).toEqual([
+      "builtin:html-required-alt-attribute",
+      "builtin:html-extra-closing-tag",
+      "builtin:html-required-title-element",
+      "builtin:html-empty-self-closing-tag",
+    ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
+    expect(find(tree, "group:YAML")!.children.map((n) => n.id)).toEqual([
+      "builtin:yaml-recursive-alias",
+      "builtin:yaml-incompatible-types",
+    ]);
+    expect(find(tree, "group:Java")!.children.map((n) => n.id)).toEqual([
+      JAVA_SERIAL_VERSION_INSPECTION,
+      "builtin:java-unnecessary-label-on-break-statement",
+      "builtin:java-for-loop-replaceable-by-while",
+      "builtin:java-unnecessary-block-statement",
+      "builtin:java-multiple-variables-in-declaration",
+      "builtin:java-default-not-last-case-in-switch",
+      "builtin:java-missorted-modifiers",
+      "builtin:java-text-label-in-switch-statement",
+    ]);
     // A server of several languages appears under each, as the same inspection.
     expect(find(tree, "JavaScript/lsp:typescript-language-server")!.description).toContain("TypeScript, JavaScript");
   });
@@ -204,7 +247,8 @@ describe("inspections tree", () => {
     o = setEnabled(o, ruff, false);
     expect(checkState(o, ruff)).toBe("off");
     o = setEnabled(o, python, true);
-    expect(o).toEqual({});
+    // The Python group has an inspection that is off by default, so turning it on records that one.
+    expect(o).toEqual({ "builtin:python-augment-assignment": { enabled: true } });
     expect(checkState(o, python)).toBe("on");
   });
 

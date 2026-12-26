@@ -118,7 +118,7 @@ function hasError(node: SyntaxNode): boolean {
 }
 
 /** The `DecoratedStatement` wrapping `fn`, when it has decorators. */
-function decoratedStatement(fn: SyntaxNode): SyntaxNode | null {
+export function decoratedStatement(fn: SyntaxNode): SyntaxNode | null {
   const parent = fn.parent;
   return parent && parent.name === "DecoratedStatement" ? parent : null;
 }

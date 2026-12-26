@@ -8,6 +8,7 @@ import { projectSession } from "@/platform/projectSession";
 import { call, commands } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { whileVcsEnabled } from "@/platform/gitEnabled";
+import { EditorView } from "@codemirror/view";
 import { activeEditor, editorsFor } from "@/editor/api";
 import { hideContextMenu, Menu, useContextMenuStore, type MenuItem } from "@/ui";
 import { topPopupElement } from "@/ui/popupState";
@@ -416,8 +417,14 @@ function showGitWindow() {
   toolWindowService().show("git", true);
 }
 
+function annotationView(arg: unknown) {
+  return arg && typeof arg === "object" && "view" in arg && arg.view instanceof EditorView ? arg.view : null;
+}
+
 async function annotate(arg: unknown) {
   const path = argPath(arg);
+  const view = annotationView(arg);
+  if (path && view) return toggleAnnotations(view, path);
   if (!path && getContext().diffEditorFocus) {
     const pane = focusedBlamePane();
     if (pane) await toggleDiffBlame(pane);
@@ -1196,9 +1203,8 @@ export function registerVcsActions(): () => void {
         const active = activeEditor();
         const path = target ?? active?.ctx.path;
         if (!path) return false;
-        const editor = active?.ctx.path === path ? active : editorsFor(path)[0];
-        if (editor && (annotationsShown(editor.view) || (!ctx.gitDisabled && hasLinkedHistory(editor.view.state))))
-          return true;
+        const view = annotationView(arg) ?? (active?.ctx.path === path ? active : editorsFor(path)[0])?.view;
+        if (view && (annotationsShown(view) || (!ctx.gitDisabled && hasLinkedHistory(view.state)))) return true;
         return !!ctx.vcsAvailable && !!repoOf(path) && !hasNoCommits(statusOf(path));
       },
       run: ({ arg }) => annotate(arg),

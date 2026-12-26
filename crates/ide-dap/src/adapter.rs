@@ -10,13 +10,16 @@ use ide_core::process::executable_names;
 use ide_core::{IdeError, IdeResult};
 use ide_language::{DebuggerConfig, LanguageRegistry, ProgramPin};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::future::Future;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::process::{Child, Command};
 
 pub const PORT_PLACEHOLDER: &str = "${port}";
@@ -56,6 +59,8 @@ pub struct AdapterSpec {
     pub resolve_lazy_variables: bool,
     /// Connect to the one lldb-dap server every such session shares ([`crate::lldb_server`]).
     pub shared: bool,
+    /// Start the adapter (and everything it launches) as administrator.
+    pub elevated: bool,
 }
 
 /// Built-in adapters used when no language definition names `adapter`.
@@ -200,6 +205,7 @@ pub fn resolve(config: &DebuggerConfig, cwd: PathBuf) -> AdapterSpec {
         pinned: config.pinned.clone(),
         resolve_lazy_variables: config.resolve_lazy_variables,
         shared: false,
+        elevated: false,
     }
 }
 
@@ -655,6 +661,8 @@ pub struct AdapterIo {
     pub stderr: Arc<parking_lot::Mutex<Vec<String>>>,
     /// (category, line) printed by the debuggee when it shares the adapter's stdio.
     pub program_output: Option<ProgramOutput>,
+    /// The administrator helper running this adapter (elevated sessions only).
+    pub elevated: Option<Arc<ide_core::elevated::ElevatedProcess>>,
 }
 
 pub type ProgramOutput = tokio::sync::mpsc::UnboundedReceiver<(&'static str, String)>;
@@ -694,7 +702,7 @@ impl AdapterLauncher for ProcessLauncher {
                     Some(host) => (host, CONNECT_TIMEOUT),
                     None => (LOOPBACK, Duration::from_secs(5)),
                 };
-                let mut stream = connect_with_retries(host, port, None, timeout).await?;
+                let mut stream = connect_with_retries(host, port, None, None, timeout).await?;
                 if let Some(preamble) = &spec.server_preamble {
                     use tokio::io::AsyncWriteExt;
                     stream.write_all(preamble.as_bytes()).await.map_err(|e| {
@@ -710,7 +718,13 @@ impl AdapterLauncher for ProcessLauncher {
                     port: Some(port),
                     stderr,
                     program_output: None,
+                    elevated: None,
                 });
+            }
+            if spec.elevated && spec.connect.is_some() {
+                return Err(IdeError::invalid(
+                    "running with elevated privileges is not available for a debug adapter embedded in another program",
+                ));
             }
             let embedded = match spec.connect.as_deref().filter(|_| spec.transport == Transport::Tcp) {
                 Some(addr) => Some(
@@ -724,6 +738,11 @@ impl AdapterLauncher for ProcessLauncher {
                 && let Ok(Ok(stream)) =
                     tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect((host.as_str(), *port))).await
             {
+                if spec.elevated {
+                    return Err(IdeError::invalid(
+                        "running with elevated privileges is not available for a debug adapter embedded in another program",
+                    ));
+                }
                 let _ = stream.set_nodelay(true);
                 let (r, w) = stream.into_split();
                 return Ok(AdapterIo {
@@ -734,12 +753,18 @@ impl AdapterLauncher for ProcessLauncher {
                     port: Some(*port),
                     stderr,
                     program_output: None,
+                    elevated: None,
                 });
             }
             if spec.adapter == DEBUGPY_TOOL {
                 prepare_debugpy(&mut spec).await?;
             }
             if is_plugin_bundle(&spec.command) {
+                if spec.elevated {
+                    return Err(IdeError::invalid(
+                        "running with elevated privileges is not supported for plugin debug adapters",
+                    ));
+                }
                 return Err(not_standalone(&spec));
             }
             let binary = match spec.pinned.clone() {
@@ -776,7 +801,12 @@ impl AdapterLauncher for ProcessLauncher {
                 binary
             };
             #[cfg(target_os = "macos")]
-            if spec.shared && spec.transport == Transport::Stdio && spec.connect.is_none() && spec.args.is_empty() {
+            if spec.shared
+                && !spec.elevated
+                && spec.transport == Transport::Stdio
+                && spec.connect.is_none()
+                && spec.args.is_empty()
+            {
                 match crate::lldb_server::connect(&spec, &binary).await {
                     Ok(Some(io)) => return Ok(io),
                     Ok(None) => {}
@@ -846,6 +876,9 @@ async fn spawn_adapter(
     start_timeout: Duration,
 ) -> IdeResult<AdapterIo> {
     let stderr = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    if spec.elevated {
+        return spawn_elevated_adapter(spec, binary, args, port, start_timeout, stderr).await;
+    }
     let mut cmd = Command::new(binary);
     if let Some(path) = adapter_path(&spec.env, &spec.cwd) {
         cmd.env("PATH", path);
@@ -885,13 +918,14 @@ async fn spawn_adapter(
                 port: None,
                 stderr,
                 program_output,
+                elevated: None,
             })
         }
         Some(port) => {
             if let Some(out) = child.stdout.take() {
                 pump_lines(out, spec.adapter.clone(), stderr.clone(), program_sink.map(|tx| (tx, "stdout")));
             }
-            let stream = match connect_with_retries(LOOPBACK, port, Some(&mut child), start_timeout).await {
+            let stream = match connect_with_retries(LOOPBACK, port, Some(&mut child), None, start_timeout).await {
                 Ok(s) => s,
                 Err(e) => {
                     if spec.adapter == "rdbg"
@@ -917,6 +951,239 @@ async fn spawn_adapter(
                 port: Some(port),
                 stderr,
                 program_output,
+                elevated: None,
+            })
+        }
+    }
+}
+
+fn same_env_key(a: &str, b: &str) -> bool {
+    if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
+}
+
+fn set_env_var(vars: &mut BTreeMap<String, String>, key: String, value: String) {
+    if cfg!(windows) {
+        vars.retain(|k, _| !k.eq_ignore_ascii_case(&key));
+    }
+    vars.insert(key, value);
+}
+
+/// The complete environment of an elevated adapter: inherited variables plus the
+/// adapter's own, because the helper clears its inherited environment.
+fn elevated_adapter_env(spec: &AdapterSpec) -> Vec<(String, String)> {
+    let mut vars = BTreeMap::new();
+    for (key, value) in ide_core::process::host_vars_in(&spec.cwd) {
+        if ide_core::process::is_spawnable_env_pair(&key, &value)
+            && let (Ok(key), Ok(value)) = (key.into_string(), value.into_string())
+        {
+            set_env_var(&mut vars, key, value);
+        }
+    }
+    for (key, value) in ide_core::process::shell_env_in(&spec.cwd) {
+        if ide_core::process::is_spawnable_env_pair(&key, &value)
+            && let (Ok(key), Ok(value)) = (key.into_string(), value.into_string())
+            && !vars.keys().any(|k| same_env_key(k, &key))
+        {
+            vars.insert(key, value);
+        }
+    }
+    if let Some(path) = adapter_path(&spec.env, &spec.cwd) {
+        let path = path.to_string_lossy().into_owned();
+        set_env_var(&mut vars, "PATH".into(), path);
+    }
+    for (key, value) in &spec.env {
+        set_env_var(&mut vars, key.clone(), value.clone());
+    }
+    #[cfg(windows)]
+    if let Some(key) = vars.keys().find(|k| same_env_key(k, "PATH")).cloned()
+        && let Some(path) = vars.get(&key).and_then(|p| ide_core::process::windows_run_path(std::ffi::OsStr::new(p)))
+        && let Some(path) = path.to_str()
+    {
+        set_env_var(&mut vars, key, path.to_owned());
+    }
+    vars.into_iter().collect()
+}
+
+/// Reads a blocking relay stream on a worker thread and hands chunks to Tokio.
+struct RelayReader {
+    rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    pending: Vec<u8>,
+    pos: usize,
+}
+
+impl AsyncRead for RelayReader {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        while self.pos >= self.pending.len() {
+            match self.rx.poll_recv(cx) {
+                Poll::Ready(Some(chunk)) => {
+                    self.pending = chunk;
+                    self.pos = 0;
+                }
+                Poll::Ready(None) => return Poll::Ready(Ok(())),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        let n = buf.remaining().min(self.pending.len() - self.pos);
+        buf.put_slice(&self.pending[self.pos..self.pos + n]);
+        self.pos += n;
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn relay_reader(mut reader: Box<dyn Read + Send>) -> BoxReader {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
+    let _ = std::thread::Builder::new().name("openidea-adapter-relay-read".into()).spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.blocking_send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    });
+    Box::new(RelayReader { rx, pending: Vec::new(), pos: 0 })
+}
+
+/// Writes a relay stream through a worker thread that owns the blocking writer.
+struct RelayWriter {
+    tx: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+}
+
+impl AsyncWrite for RelayWriter {
+    fn poll_write(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        match self.tx.as_ref() {
+            Some(tx) if tx.send(buf.to_vec()).is_ok() => Poll::Ready(Ok(buf.len())),
+            _ => Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "adapter helper closed"))),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.tx.take();
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn relay_writer(mut writer: ide_core::elevated::ElevatedStdin) -> BoxWriter {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let _ = std::thread::Builder::new().name("openidea-adapter-relay-write".into()).spawn(move || {
+        while let Some(chunk) = rx.blocking_recv() {
+            if writer.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+        writer.close();
+    });
+    Box::new(RelayWriter { tx: Some(tx) })
+}
+
+async fn elevated_adapter_process(
+    spec: &AdapterSpec,
+    binary: &Path,
+    args: &[String],
+) -> IdeResult<Arc<ide_core::elevated::ElevatedProcess>> {
+    let exe = std::env::current_exe()
+        .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))?;
+    let request = ide_core::elevated::LaunchRequest {
+        program: binary.to_string_lossy().into_owned(),
+        args: args.to_vec(),
+        cwd: Some(spec.cwd.to_string_lossy().into_owned()),
+        env: elevated_adapter_env(spec),
+        clear_env: true,
+        raw_args: false,
+        stdin_file: None,
+    };
+    tokio::task::spawn_blocking(move || ide_core::elevated::ElevatedProcess::spawn(&exe, request))
+        .await
+        .map_err(|e| IdeError::internal(format!("elevation helper task failed: {e}")))?
+        .map(Arc::new)
+}
+
+async fn spawn_elevated_adapter(
+    spec: &AdapterSpec,
+    binary: &Path,
+    args: &[String],
+    port: Option<u16>,
+    start_timeout: Duration,
+    stderr: Arc<parking_lot::Mutex<Vec<String>>>,
+) -> IdeResult<AdapterIo> {
+    let helper = elevated_adapter_process(spec, binary, args).await?;
+    let (program_sink, program_output) = if SHARES_STDIO.contains(&spec.adapter.as_str()) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+    if let Some(err) = helper.stderr() {
+        pump_lines(
+            relay_reader(err),
+            spec.adapter.clone(),
+            stderr.clone(),
+            program_sink.clone().map(|tx| (tx, "stderr")),
+        );
+    }
+    match port {
+        None => {
+            let stdin = helper.stdin();
+            let stdout = helper.stdout().ok_or_else(|| IdeError::internal("adapter stdout unavailable"))?;
+            Ok(AdapterIo {
+                launch_after_configuration: false,
+                reader: relay_reader(stdout),
+                writer: relay_writer(stdin),
+                child: None,
+                port: None,
+                stderr,
+                program_output,
+                elevated: Some(helper),
+            })
+        }
+        Some(port) => {
+            helper.stdin().close();
+            if let Some(out) = helper.stdout() {
+                pump_lines(
+                    relay_reader(out),
+                    spec.adapter.clone(),
+                    stderr.clone(),
+                    program_sink.map(|tx| (tx, "stdout")),
+                );
+            }
+            let stream = match connect_with_retries(LOOPBACK, port, None, Some(&helper), start_timeout).await {
+                Ok(s) => s,
+                Err(e) => {
+                    helper.kill();
+                    let tail = stderr.lock().join("\n");
+                    return Err(if tail.is_empty() {
+                        e
+                    } else {
+                        IdeError::unavailable(format!("{}\n{tail}", e.message))
+                    });
+                }
+            };
+            let (r, w) = stream.into_split();
+            Ok(AdapterIo {
+                launch_after_configuration: false,
+                reader: Box::new(r),
+                writer: Box::new(w),
+                child: None,
+                port: Some(port),
+                stderr,
+                program_output,
+                elevated: Some(helper),
             })
         }
     }
@@ -965,6 +1232,7 @@ async fn connect_with_retries(
     host: &str,
     port: u16,
     mut child: Option<&mut Child>,
+    elevated: Option<&ide_core::elevated::ElevatedProcess>,
     timeout: Duration,
 ) -> IdeResult<tokio::net::TcpStream> {
     let deadline = Instant::now() + timeout;
@@ -980,6 +1248,11 @@ async fn connect_with_retries(
                 {
                     return Err(IdeError::unavailable(format!(
                         "debug adapter exited before accepting connections ({status})"
+                    )));
+                }
+                if let Some(code) = elevated.and_then(|p| p.try_exit_code()) {
+                    return Err(IdeError::unavailable(format!(
+                        "debug adapter exited before accepting connections (exit code {code})"
                     )));
                 }
                 if Instant::now() >= deadline {

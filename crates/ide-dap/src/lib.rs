@@ -77,6 +77,10 @@ pub struct LaunchConfig {
     pub args: Vec<String>,
     pub cwd: Option<ide_core::IpcPath>,
     pub env: BTreeMap<String, String>,
+    /// Start the debug adapter (and the program it launches) as administrator.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub elevated: bool,
     /// Adapter specific extra arguments as JSON text, merged into the launch request.
     /// A `"cargo": {"args": [...], "filter": {"name", "kind"}}` entry builds with cargo
     /// and launches the produced executable; `"debugServer": <port>` connects to an
@@ -504,6 +508,21 @@ fn bundles_debug(gemfile: &Path) -> bool {
     };
     // The bundle's gems are the lines indented by four spaces: `    debug (1.9.2)`.
     std::fs::read_to_string(lockfile).is_ok_and(|text| text.lines().any(|l| l.starts_with("    debug (")))
+}
+
+/// The language CodeLLDB formats and evaluates in when the configuration names none: Rust for a
+/// program or project of a Cargo package, else C++. Rust formatters can crash it on C++ values.
+fn codelldb_language(cwd: &Path, arguments: &Value) -> &'static str {
+    let program = arguments.get("program").and_then(Value::as_str).map(PathBuf::from).or_else(|| {
+        let pid = arguments.get("pid").and_then(Value::as_u64)?;
+        attach::exe_path(u32::try_from(pid).ok()?).map(PathBuf::from)
+    });
+    let in_cargo_package = |path: &Path| path.ancestors().any(|dir| dir.join("Cargo.toml").is_file());
+    if program.is_some_and(|program| in_cargo_package(&cwd.join(program))) || in_cargo_package(cwd) {
+        "rust"
+    } else {
+        "cpp"
+    }
 }
 
 /// Whether the debugged project depends on the Flutter SDK, so it must go
@@ -1282,6 +1301,19 @@ impl DebugManager {
             spec.server_host = server.host.clone();
             spec.server_preamble = server.preamble.clone();
         }
+        if config.elevated {
+            if config.request != "launch" {
+                return Err(IdeError::invalid(
+                    "running with elevated privileges is only available for launch configurations",
+                ));
+            }
+            if debug_server.is_some() {
+                return Err(IdeError::invalid(
+                    "running with elevated privileges cannot connect to an already running debug adapter",
+                ));
+            }
+            spec.elevated = true;
+        }
         if config.adapter == "gdb" && config.request == "launch" && debug_server.is_none() {
             // GDB's DAP env replaces the entire inferior environment. Ordinary run overrides
             // instead belong on the adapter process, which the inferior inherits. Explicit
@@ -1349,7 +1381,7 @@ impl DebugManager {
         }
         if config.adapter == "codelldb" {
             if arguments.get("sourceLanguages").is_none() {
-                arguments["sourceLanguages"] = json!(["rust"]);
+                arguments["sourceLanguages"] = json!([codelldb_language(&cwd, &arguments)]);
             }
             // The Debug Console and Evaluate Expression take expressions, as with every other
             // debugger; LLDB commands still run with a leading backtick.
@@ -1406,6 +1438,7 @@ impl DebugManager {
             pinned: None,
             resolve_lazy_variables: false,
             shared: false,
+            elevated: false,
         };
         let cancel = ide_core::CancellationToken::new();
         self.start_session(
@@ -1514,9 +1547,16 @@ impl DebugManager {
             Connection::start_with_output(io.reader, io.writer, Box::new(move |line| adapter::push_line(&stderr, line)))
         };
         let rdbg_pid = (adapter_name == "rdbg" && request == "launch")
-            .then(|| io.child.as_ref().and_then(tokio::process::Child::id))
+            .then(|| {
+                io.child
+                    .as_ref()
+                    .and_then(tokio::process::Child::id)
+                    .or_else(|| io.elevated.as_ref().map(|process| process.pid()))
+            })
             .flatten();
-        let mut session = Session::new(id, owner, name, adapter_name, parent, request, conn, spec, io.port, io.child);
+        let elevated = io.elevated;
+        let mut session =
+            Session::new(id, owner, name, adapter_name, parent, request, conn, spec, io.port, io.child, elevated);
         session.exception_classes = exception_classes;
         session.notebook_cells = notebook_cells;
         session.run = take_run_link(&mut arguments);
@@ -1837,6 +1877,24 @@ impl DebugManager {
         if s.supports("supportsConfigurationDoneRequest") {
             if s.adapter == kotlin::ADAPTER {
                 drop(s.conn.send_request("configurationDone", json!({})).await?);
+            } else if is_native(&s.adapter) {
+                // They answer once the program's modules are loaded, about a minute for Unreal: no
+                // time limit, as for the launch. After a failed launch the answer may never come.
+                let done = s.conn.request("configurationDone", Value::Null);
+                tokio::pin!(done);
+                match launch.as_mut().filter(|_| launch_result.is_none()) {
+                    Some(launch) => tokio::select! {
+                        r = &mut done => { r?; }
+                        r = launch => {
+                            r?;
+                            launch_result = Some(());
+                            done.await?;
+                        }
+                    },
+                    None => {
+                        done.await?;
+                    }
+                }
             } else {
                 s.conn.request_timeout("configurationDone", Value::Null, REQUEST_TIMEOUT).await?;
             }

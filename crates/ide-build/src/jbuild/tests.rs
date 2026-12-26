@@ -507,6 +507,87 @@ impl Fixture {
     }
 }
 
+/// Maven 3 looks for the parent in the repositories only, even from the project that lists the module.
+#[test]
+fn modules_find_their_parent_without_a_relative_path_or_an_installed_copy() {
+    // A group of its own, so that no `root` a test or a person installed is found.
+    let detached =
+        |pom: &str| pom.replace("<groupId>t<", "<groupId>t.detached<").replace("</parent>", "<relativePath/></parent>");
+    let root = |from: &str| detached(ROOT_POM).replace("<properties>", &format!("<properties><from>{from}</from>"));
+    let Some(mut f) = Fixture::new(&[
+        ("pom.xml", &root("project")),
+        ("lib/pom.xml", &detached(LIB_POM)),
+        ("app/pom.xml", &detached(APP_POM)),
+        ("lib/src/main/java/l/L.java", "package l;\npublic class L { public static int one() { return 1; } }\n"),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A { int one = l.L.one(); }\n"),
+        ("app/src/main/resources/a.txt", "1 ${from}"),
+    ]) else {
+        return;
+    };
+    let resource = |f: &Fixture| fs::read_to_string(f.out("t.detached.app/classes/a.txt")).unwrap();
+    let steps = f.steps_of_launch();
+    assert!(steps.iter().any(|s| s.starts_with("javac app")), "{steps:?}");
+    assert_eq!(resource(&f), "1 project");
+    // Maven would take an installed one: only Maven knows when there is one.
+    assert_eq!(f.steps_of_launch().len(), 1);
+    f.write("app/src/main/resources/a.txt", "2 ${from}");
+    assert_eq!(f.steps_of_launch().len(), 1);
+    assert_eq!(resource(&f), "2 project");
+    // Left to Maven.
+    let app = f.root.join("app");
+    let built =
+        crate::compile::build_for_launch(&f.root, &f.model, &app, true, BuildKind::Build, &Default::default(), &|_| {});
+    assert_eq!(built.unwrap().failure, None);
+
+    // An installed one wins, in whichever repository Maven has it.
+    let user_repo = dirs::home_dir().unwrap().join(".m2/repository");
+    let tail = f.root.join(".tail");
+    for p in &mut f.model.maven.as_mut().unwrap().projects {
+        p.options.push(format!("-Dmaven.repo.local={}", f.root.join(".repo").display()));
+        p.options.push(format!("-Dmaven.repo.local.tail={},{}", tail.display(), user_repo.display()));
+    }
+    f.write("app/src/main/resources/a.txt", "3 ${from}");
+    f.steps_of_launch();
+    assert_eq!(resource(&f), "3 project");
+    f.write(".tail/t/detached/root/1/root-1.pom", &root("installed"));
+    f.steps_of_launch();
+    assert_eq!(resource(&f), "3 installed");
+}
+
+/// The IDE reads the POM that `relativePath` leads to, which has another version, so it doesn't tell
+/// that the open parent is used, nor that Maven has an installed one in a repository the IDE doesn't know.
+#[test]
+fn a_build_with_an_open_parent_is_not_reused_once_the_parent_is_installed() {
+    let parent = |version: &str, from: &str, modules: &str| {
+        ROOT_POM
+            .replace("<groupId>t<", "<groupId>t.open<")
+            .replace("<version>1<", &format!("<version>{version}<"))
+            .replace("<module>lib</module>", "")
+            .replace("<module>app</module>", modules)
+            .replace("<properties>", &format!("<properties><from>{from}</from>"))
+    };
+    let app = LIB_POM.replace("<groupId>t<", "<groupId>t.open<").replace("<artifactId>lib<", "<artifactId>app<");
+    let Some(mut f) = Fixture::new(&[
+        ("pom.xml", &parent("2", "other", "<module>app</module><module>parent</module>")),
+        ("parent/pom.xml", &parent("1", "open", "")),
+        ("app/pom.xml", &app),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+    ]) else {
+        return;
+    };
+    let user_repo = dirs::home_dir().unwrap().join(".m2/repository");
+    let tail = f.root.join(".tail");
+    for p in &mut f.model.maven.as_mut().unwrap().projects {
+        p.options.push(format!("-Dmaven.repo.local={}", f.root.join(".repo").display()));
+        p.options.push(format!("-Dmaven.repo.local.tail={},{}", tail.display(), user_repo.display()));
+    }
+    f.steps_of_launch();
+    assert_eq!(f.steps_of_launch().len(), 1, "the open parent is in use");
+    f.write(".tail/t/open/root/1/root-1.pom", &parent("1", "installed", ""));
+    f.steps_of_launch();
+    assert!(f.steps_of_launch().is_empty(), "with an installed one it is reused as before");
+}
+
 #[test]
 fn maven_application_launch_compiles_only_the_reactor_test_jar_producer() {
     let parent = ROOT_POM.replace("</modules>", "<module>fixtures</module></modules>");
@@ -2148,9 +2229,11 @@ fn follows_api_changes_through_the_log() {
     };
     // As the sets compiled against it read the recorded state.
     let since = |state: &SetState, generation| {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        model::write_json(file.path(), state).unwrap();
-        incremental::ApiLog::load(file.path()).unwrap().changes_since(generation)
+        // Not a `NamedTempFile`: Windows can refuse to replace a file that is open.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        model::write_json(&path, state).unwrap();
+        incremental::ApiLog::load(&path).unwrap().changes_since(generation)
     };
     state.log(2, changes(&["a/A"], &["X"]), false);
     state.log(3, changes(&["a/B"], &[]), false);

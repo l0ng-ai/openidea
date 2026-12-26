@@ -246,6 +246,34 @@ export interface BuiltinInspection {
 /** Turned on, the Java language server's compiler reports it (`ide-sdk` `SERIAL_VERSION_INSPECTION`). */
 export const JAVA_SERIAL_VERSION_INSPECTION = "java:missing-serial-version";
 
+/** Producer key of the unnecessary label on break statement inspection's diagnostics. */
+export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_PRODUCER = "java-unnecessary-label-on-break-statement";
+export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_INSPECTION = "builtin:java-unnecessary-label-on-break-statement";
+
+/** IDEA's `ForLoopReplaceableByWhile` inspection (`editor/lsp/semantic/java/forLoopReplaceableByWhile.ts`). */
+export const JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_PRODUCER = "java-for-loop-replaceable-by-while";
+export const JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION = "builtin:java-for-loop-replaceable-by-while";
+
+/** Producer key of the unnecessary block statement inspection's diagnostics. */
+export const JAVA_UNNECESSARY_BLOCK_STATEMENT_PRODUCER = "java-unnecessary-block-statement";
+export const JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION = "builtin:java-unnecessary-block-statement";
+
+/** Producer key of the multiple variables in one declaration inspection's diagnostics. */
+export const JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_PRODUCER = "java-multiple-variables-in-declaration";
+export const JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION = "builtin:java-multiple-variables-in-declaration";
+
+/** Producer key of the default not last case in switch inspection's diagnostics. */
+export const JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_PRODUCER = "java-default-not-last-case-in-switch";
+export const JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_INSPECTION = "builtin:java-default-not-last-case-in-switch";
+
+/** Producer key of the missorted modifiers inspection's diagnostics. */
+export const JAVA_MISSORTED_MODIFIERS_PRODUCER = "java-missorted-modifiers";
+export const JAVA_MISSORTED_MODIFIERS_INSPECTION = "builtin:java-missorted-modifiers";
+
+/** Producer key of the text label in switch statement inspection's diagnostics. */
+export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_PRODUCER = "java-text-label-in-switch-statement";
+export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION = "builtin:java-text-label-in-switch-statement";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -318,7 +346,7 @@ export const JINJA_MISSING_TEMPLATE_INSPECTION = "builtin:jinja-missing-template
 /** Django template URL names in `{% url %}` that no project URLconf defines (`features/django/urlInspections.ts`). */
 export const DJANGO_UNRESOLVED_URL_PRODUCER = "django-unresolved-url";
 export const DJANGO_UNRESOLVED_URL_INSPECTION = "builtin:django-unresolved-url";
-/** Django template tags used without `{% load %}` that a project templatetags library defines (`features/django/templateLoadInspections.ts`). */
+/** Django template tags used without `{% load %}` that a project or bundled library defines (`features/django/templateLoadInspections.ts`). */
 export const DJANGO_UNLOADED_TAG_PRODUCER = "django-unloaded-tag";
 export const DJANGO_UNLOADED_TAG_INSPECTION = "builtin:django-unloaded-tag";
 export const DJANGO_UNLOADED_FILTER_PRODUCER = "django-unloaded-filter";
@@ -349,6 +377,13 @@ export const DJANGO_DUPLICATED_BLOCK_NAMES_INSPECTION = "builtin:django-duplicat
 /** Django template `{% endblock %}` / `{% endpartialdef %}` names that differ from their opening tag (`features/django/templateSyntaxInspections.ts`). */
 export const DJANGO_END_BLOCK_NAMES_PRODUCER = "django-end-block-names";
 export const DJANGO_END_BLOCK_NAMES_INSPECTION = "builtin:django-end-block-names";
+/** Django template `{% extends %}` tags that are not the first tag in the template (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_EXTENDS_TAG_POSITION_PRODUCER = "django-extends-tag-position";
+export const DJANGO_EXTENDS_TAG_POSITION_INSPECTION = "builtin:django-extends-tag-position";
+
+/** Django template comparison operators without whitespace before or after (`features/django/templateSyntaxInspections.ts`). */
+export const DJANGO_COMPARISON_WHITESPACE_PRODUCER = "django-comparison-whitespace";
+export const DJANGO_COMPARISON_WHITESPACE_INSPECTION = "builtin:django-comparison-whitespace";
 /** Django template `{% static %}` paths that match no file in the project's static roots (`features/django/staticReferenceInspections.ts`). */
 export const DJANGO_UNRESOLVED_STATIC_REFERENCE_PRODUCER = "django-unresolved-static-reference";
 export const DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION = "builtin:django-unresolved-static-reference";
@@ -379,6 +414,24 @@ export const JS_ARROW_FUNCTION_BRACES_INSPECTION = "builtin:js-arrow-function-br
 /** WebStorm's string concatenation inspection (`editor/lsp/semantic/javascript/stringConcatenation.ts`). */
 export const JS_STRING_CONCATENATION_PRODUCER = "js-string-concatenation-template";
 export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenation-template";
+/** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
+export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
+export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
+/** PhpStorm's unnecessary double quotes inspection (`editor/lsp/semantic/php/unnecessaryDoubleQuotes.ts`). */
+export const PHP_UNNECESSARY_DOUBLE_QUOTES_PRODUCER = "php-unnecessary-double-quotes";
+export const PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION = "builtin:php-unnecessary-double-quotes";
+
+/** PhpStorm's isset nested access inspection (`editor/lsp/semantic/php/issetNestedAccess.ts`). */
+export const PHP_ISSET_NESTED_ACCESS_PRODUCER = "php-isset-nested-access";
+export const PHP_ISSET_NESTED_ACCESS_INSPECTION = "builtin:php-isset-nested-access";
+
+/** PhpStorm's 'array_push()' with single element inspection (`editor/lsp/semantic/php/arrayPushSingleElement.ts`). */
+export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_PRODUCER = "php-array-push-single-element";
+export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION = "builtin:php-array-push-single-element";
+
+/** PhpStorm's unnecessary else branch inspection (`editor/lsp/semantic/php/unnecessaryElseBranch.ts`). */
+export const PHP_UNNECESSARY_ELSE_BRANCH_PRODUCER = "php-unnecessary-else-branch";
+export const PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION = "builtin:php-unnecessary-else-branch";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -397,6 +450,66 @@ export const PYTHON_COMPARISON_WITH_NONE_PRODUCER = "python-comparison-with-none
 export const PYTHON_COMPARISON_WITH_NONE_INSPECTION = "builtin:python-comparison-with-none";
 export const PYTHON_LIST_CREATION_PRODUCER = "python-list-creation";
 export const PYTHON_LIST_CREATION_INSPECTION = "builtin:python-list-creation";
+export const PYTHON_INCORRECT_DOCSTRING_PRODUCER = "python-incorrect-docstring";
+export const PYTHON_INCORRECT_DOCSTRING_INSPECTION = "builtin:python-incorrect-docstring";
+export const PYTHON_NESTED_DECORATORS_PRODUCER = "python-nested-decorators";
+export const PYTHON_NESTED_DECORATORS_INSPECTION = "builtin:python-nested-decorators";
+export const PYTHON_DICT_CREATION_PRODUCER = "python-dict-creation";
+export const PYTHON_DICT_CREATION_INSPECTION = "builtin:python-dict-creation";
+export const PYTHON_SHADOWING_BUILTINS_PRODUCER = "python-shadowing-builtins";
+export const PYTHON_SHADOWING_BUILTINS_INSPECTION = "builtin:python-shadowing-builtins";
+export const PYTHON_AUGMENT_ASSIGNMENT_PRODUCER = "python-augment-assignment";
+export const PYTHON_AUGMENT_ASSIGNMENT_INSPECTION = "builtin:python-augment-assignment";
+/** Python class-specific decorators used outside a class (`features/analysis/pythonDecoratorOutsideClass.ts`). */
+export const PYTHON_DECORATOR_OUTSIDE_CLASS_PRODUCER = "python-decorator-outside-class";
+export const PYTHON_DECORATOR_OUTSIDE_CLASS_INSPECTION = "builtin:python-decorator-outside-class";
+
+/** PyCharm's mutable default argument inspection (`features/analysis/pythonDefaultArgument.ts`). */
+export const PYTHON_DEFAULT_ARGUMENT_PRODUCER = "python-default-argument";
+export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argument";
+
+/** PyCharm's "Division by zero" inspection (`features/analysis/pythonDivisionByZero.ts`). */
+export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
+export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
+
+/** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
+export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
+export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
+
+/** JetBrains' YAML "Recursive alias" inspection (`features/analysis/yamlRecursiveAlias.ts`). */
+export const YAML_RECURSIVE_ALIAS_PRODUCER = "yaml-recursive-alias";
+export const YAML_RECURSIVE_ALIAS_INSPECTION = "builtin:yaml-recursive-alias";
+
+/** JetBrains' YAML "Suspicious type mismatch" inspection (`features/analysis/yamlIncompatibleTypes.ts`). */
+export const YAML_INCOMPATIBLE_TYPES_PRODUCER = "yaml-incompatible-types";
+export const YAML_INCOMPATIBLE_TYPES_INSPECTION = "builtin:yaml-incompatible-types";
+
+/** PhpStorm's traditional array literal inspection (`editor/lsp/semantic/php/traditionalArrayLiteral.ts`). */
+export const PHP_TRADITIONAL_ARRAY_LITERAL_PRODUCER = "php-traditional-array-literal";
+export const PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION = "builtin:php-traditional-array-literal";
+
+/** JetBrains' "Trailing spaces in property" inspection (`features/analysis/propertiesTrailingSpaces.ts`). */
+export const PROPERTIES_TRAILING_SPACES_PRODUCER = "properties-trailing-spaces";
+export const PROPERTIES_TRAILING_SPACES_INSPECTION = "builtin:properties-trailing-spaces";
+
+/** JetBrains' "Redundant closing tag" inspection (`features/analysis/htmlExtraClosingTag.ts`). */
+export const HTML_EXTRA_CLOSING_TAG_PRODUCER = "html-extra-closing-tag";
+export const HTML_EXTRA_CLOSING_TAG_INSPECTION = "builtin:html-extra-closing-tag";
+
+/**
+ * JetBrains' "Missing required 'title' element" accessibility inspection
+ * (`features/analysis/htmlRequiredTitleElement.ts`).
+ */
+export const HTML_REQUIRED_TITLE_ELEMENT_PRODUCER = "html-required-title-element";
+export const HTML_REQUIRED_TITLE_ELEMENT_INSPECTION = "builtin:html-required-title-element";
+
+/** JetBrains' "Empty tag" inspection (`features/analysis/htmlEmptySelfClosingTag.ts`). */
+export const HTML_EMPTY_SELF_CLOSING_TAG_PRODUCER = "html-empty-self-closing-tag";
+export const HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION = "builtin:html-empty-self-closing-tag";
+
+/** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
+export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
+export const XML_EMPTY_TAG_BODY_INSPECTION = "builtin:xml-empty-tag-body";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -506,20 +619,22 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
   },
   {
     id: DJANGO_UNLOADED_TAG_INSPECTION,
+    suppressId: "DjangoUnresolvedTag",
     producer: DJANGO_UNLOADED_TAG_PRODUCER,
     name: "Unresolved Django template tag",
     group: "Django",
     description:
-      "Reports tags used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
+      "Reports tags used in a Django template without a {% load %} of a project app's templatetags library or one of Django's bundled libraries that defines them. Libraries listed in the TEMPLATES settings' builtins option count as loaded. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
     defaultLevel: "warning",
   },
   {
     id: DJANGO_UNLOADED_FILTER_INSPECTION,
+    suppressId: "DjangoUnresolvedFilter",
     producer: DJANGO_UNLOADED_FILTER_PRODUCER,
     name: "Unresolved Django template filter",
     group: "Django",
     description:
-      "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
+      "Reports filters used in a Django template without a {% load %} of a project app's templatetags library or one of Django's bundled libraries that defines them. Libraries listed in the TEMPLATES settings' builtins option count as loaded. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
     defaultLevel: "warning",
   },
   {
@@ -540,6 +655,45 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultEnabled: false,
   },
   {
+    id: JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_INSPECTION,
+    suppressId: "UnnecessaryLabelOnBreakStatement",
+    producer: JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_PRODUCER,
+    name: "Unnecessary label on 'break' statement",
+    group: "Java",
+    description:
+      "Reports a labeled 'break' statement whose label names the innermost loop or 'switch' that directly wraps it, since the break already leaves it without the label. Labels needed to leave an outer loop, switch or block, and breaks inside lambdas or classes, are left alone. Alt+Enter offers 'Remove label' to write 'break;'. The inspection reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION,
+    suppressId: "ForLoopReplaceableByWhile",
+    producer: JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_PRODUCER,
+    name: "'for' loop may be replaced by 'while' loop",
+    group: "Java",
+    description:
+      "Reports 'for' loops that have no initializer and no update and whose condition is not 'true', such as 'for (; it.hasNext(); )'. The option Ignore 'infinite' for loops without conditions (on by default) leaves loops without a condition ('for (;;)') and loops whose condition is 'true' ('for (; true; )') alone; with the option off they are reported too. The quick fix Replace with 'while' rewrites the loop as a braced 'while' loop, keeping the condition and the body: 'for (; cond; ) body' becomes 'while (cond) { body }' and an empty body becomes '{}'. Loops with an initializer or update are left alone (JetBrains also registers an INFORMATION-level on-the-fly action for them, moving the initializer before the loop and the update into the body, which is not implemented). The check reads only the syntax tree.",
+    defaultLevel: "warning",
+    options: [
+      {
+        key: "m_ignoreLoopsWithoutConditions",
+        label: "Ignore 'infinite' for loops without conditions",
+        default: true,
+      },
+    ],
+  },
+  {
+    id: JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION,
+    suppressId: "UnnecessaryCodeBlock",
+    producer: JAVA_UNNECESSARY_BLOCK_STATEMENT_PRODUCER,
+    name: "Unnecessary code block",
+    group: "Java",
+    description:
+      "Reports a block statement directly inside a method, constructor, initializer or lambda body, or directly after a 'case' or 'default' label of a 'switch' statement, since the braces can be removed without changing the code. Blocks that are the body of an 'if', 'else', loop, 'try', 'catch', 'finally', 'synchronized', method, constructor, initializer, lambda or 'switch' rule, labeled blocks, incomplete code and blocks declaring variables that conflict with the enclosing block are left alone. The option Ignore branches of 'switch' statements skips blocks directly after a 'case' or 'default' label. Alt+Enter offers 'Unwrap block' to replace the braces with the statements inside, keeping comments and indentation. The inspection is on by default at JetBrains' INFORMATION level, which OpenIDEA shows with the 'none' (hint) level; the check reads only the syntax tree.",
+    // As in JetBrains, INFORMATION means no highlighting by default (`none` maps to the hint severity).
+    defaultLevel: "none",
+    options: [{ key: "ignoreSwitchBranches", label: "Ignore branches of 'switch' statements", default: false }],
+  },
+  {
     id: "builtin:phpstan",
     producer: "phpstan",
     name: "PHPStan",
@@ -548,6 +702,38 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Errors the project's vendor/bin/phpstan reports in a PHP file when it is saved, shown at their lines. PHPStan reads phpstan.neon, phpstan.neon.dist or phpstan.dist.neon from the project root, or the configuration file chosen in Settings › Languages & Frameworks › PHP. Each rule PHPStan has reported is listed below by its identifier and can be turned off or re-graded on its own.",
     defaultLevel: "warning",
     byCode: true,
+  },
+  {
+    id: PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION,
+    suppressId: "PhpUnnecessaryStopStatement",
+    producer: PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER,
+    name: "Unnecessary 'return/continue' statement",
+    group: "PHP",
+    description:
+      "Reports unnecessary return and continue statements that can be safely removed: a bare 'return;' that is the last statement of a function or method, and a bare 'continue;' that is the last statement of a loop. Alt+Enter removes the statement, together with its line when it is alone on it. Return or continue statements with an expression, unbraced loop bodies, statements inside nested blocks such as 'if', 'switch', 'try' or 'finally', closures and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION,
+    suppressId: "PhpTraditionalSyntaxArrayLiteralInspection",
+    producer: PHP_TRADITIONAL_ARRAY_LITERAL_PRODUCER,
+    name: "Traditional syntax array literal detected",
+    group: "PHP",
+    description:
+      "Reports traditional array syntax (array()) in array literals and suggests replacing it with short array syntax ([]), turning array(1, 2) into [1, 2] and converting the array() literals nested in it together. Short array literals, Foo::array(...) method calls, incomplete literals, and 'array' in comments, strings, types, attributes and named arguments are left alone. Alt+Enter offers Convert to short array syntax. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
+  },
+  {
+    id: PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION,
+    suppressId: "PhpUnnecessaryDoubleQuotesInspection",
+    producer: PHP_UNNECESSARY_DOUBLE_QUOTES_PRODUCER,
+    name: "Double quotes are unnecessary",
+    group: "PHP",
+    description:
+      "Reports double-quoted string literals that do not contain string interpolation, escape sequences or single quotes, so they can be written with single quotes instead. Any backslash counts as an escape sequence, even before another backslash, a double quote or a dollar sign, so strings with escapes are left alone; interpolated variables such as $name, {$name} or ${name}, strings containing a single quote, heredoc and nowdoc literals, and strings in embedded non-PHP code are left alone too. The 'Replace unnecessary double quotes' quick fix rewrites the literal with single quotes, keeping its value. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
   },
   {
     id: CUCUMBER_UNDEFINED_STEP_INSPECTION,
@@ -633,6 +819,36 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "SQL",
     description:
       "Reports tables, columns and aliases in query consoles that the data source's schema does not contain.",
+  },
+  {
+    id: HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION,
+    suppressId: "HtmlRequiredAltAttribute",
+    producer: HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER,
+    name: "Missing required 'alt' attribute",
+    group: "HTML",
+    description:
+      "Reports an HTML area, img, applet or input[type=image] element that has no alt attribute. Custom elements (tag names with a hyphen), input elements whose type is missing or is not image, and files in other languages are left alone. Alt+Enter inserts an empty alt attribute before the end of the tag, reusing the quote style of the tag's existing attributes. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: HTML_EXTRA_CLOSING_TAG_INSPECTION,
+    suppressId: "HtmlExtraClosingTag",
+    producer: HTML_EXTRA_CLOSING_TAG_PRODUCER,
+    name: "Redundant closing tag",
+    group: "HTML",
+    description:
+      "Reports closing tags of HTML void elements, such as </br> after <br> or </img> after <img>, that never take a closing tag. The closing tag must directly follow its element, with only whitespace between; standalone closing tags, closing tags whose element is not right before them, non-void elements, custom elements, namespaced names and content inside SVG or MathML are left alone. Alt+Enter removes the extra closing tag. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: HTML_REQUIRED_TITLE_ELEMENT_INSPECTION,
+    suppressId: "HtmlRequiredTitleElement",
+    producer: HTML_REQUIRED_TITLE_ELEMENT_PRODUCER,
+    name: "Missing required 'title' element",
+    group: "HTML",
+    description:
+      "Reports an HTML <head> element that has no direct <title> child. Tag names are matched ignoring case, and a title nested inside another element does not count. Custom elements (tag names with a hyphen) and files in other languages are left alone; a self-closing <head/> is reported too, since browsers treat it as an open head. Alt+Enter adds <title></title> before </head>, on its own line one indent step deeper than the head when the closing tag is alone on its line, and expands <head/> to <head><title></title></head>; a head with no closing tag gets no quick fix. The check reads only the syntax tree.",
+    defaultLevel: "warning",
   },
   {
     id: HTTP_JSON_BODY_INSPECTION,
@@ -959,6 +1175,236 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports multi-step list initializations that can be written as a list literal, such as a = [] followed by a.append(1) and a.append(2), and offers to rewrite them as a = [1, 2]. Only consecutive a.append(...) statements in the same block are folded; other statements, reassignments, append calls with comments or unusual arguments and the name appended to itself stop the sequence.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_INCORRECT_DOCSTRING_INSPECTION,
+    suppressId: "PyIncorrectDocstring",
+    producer: PYTHON_INCORRECT_DOCSTRING_PRODUCER,
+    name: "Incorrect docstring",
+    group: "Python",
+    description:
+      "Reports function parameters that have no entry in a structured docstring and docstring parameter entries that are not function parameters. reStructuredText (:param x: and its aliases), Epytext (@param x:), Google (Args:, Arguments:, Parameters:) and NumPy (Parameters, Other Parameters) docstrings are recognised. Functions without a docstring or with a plain docstring, module and class docstrings, and a first parameter named self or cls are left alone. Alt+Enter adds a missing parameter entry or removes an unexpected one in the docstring's format. This is a syntax-only check.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_NESTED_DECORATORS_INSPECTION,
+    suppressId: "PyNestedDecorators",
+    producer: PYTHON_NESTED_DECORATORS_PRODUCER,
+    name: "Problematic nesting of decorators",
+    group: "Python",
+    description:
+      "Reports a decorator placed above '@classmethod' or '@staticmethod' that receives the descriptor they return instead of a plain callable. The outer decorators known to handle the descriptor ('final', 'no_type_check', 'overload', 'override', 'type_check_only', 'singledispatchmethod', 'field_validator', 'model_validator', 'validator', 'cache_page', 'retry') are not reported, and only the outermost affected decorator is reported. Only plain 'classmethod' and 'staticmethod' references are treated as the inner decorator, matched by the decorator's last name component without resolving aliases. Alt+Enter removes the reported decorator's line.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_DICT_CREATION_INSPECTION,
+    suppressId: "PyDictCreation",
+    producer: PYTHON_DICT_CREATION_PRODUCER,
+    name: "Dictionary initialization can be replaced with a literal",
+    group: "Python",
+    description:
+      "Reports a dictionary initialized by assigning a dictionary literal such as d = {} and then assigning its keys one by one with d['a'] = 1, which can be written as one dictionary literal such as d = {'a': 1}, and offers to rewrite it. Only consecutive name[key] = value statements in the same block are merged; keys must be literals, and comments, multi-line or unpacked literals, trailing commas, non-literal keys, slices, nested subscripts, values that refer to the dictionary itself and other statements stop the sequence.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_SHADOWING_BUILTINS_INSPECTION,
+    suppressId: "PyShadowingBuiltins",
+    producer: PYTHON_SHADOWING_BUILTINS_PRODUCER,
+    name: "Shadowing built-in names",
+    group: "Python",
+    description:
+      "Reports a function, class, parameter or assignment target that uses the name of a Python built-in, such as 'def list():' or 'list = []'. Built-in names are the ones the highlighter knows. Names with a single leading underscore, definitions directly in a class body, attribute and subscript targets and imports are left alone; a name that also shadows an outer-scope binding is reported by this check as well as by 'Shadowing names from outer scopes'. Alt+Enter renames the element. PyCharm's option to ignore a custom list of names is not available.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_AUGMENT_ASSIGNMENT_INSPECTION,
+    suppressId: "PyAugmentAssignment",
+    producer: PYTHON_AUGMENT_ASSIGNMENT_PRODUCER,
+    name: "Assignment can be replaced with augmented assignment",
+    group: "Python",
+    description:
+      "Reports an assignment that repeats its target on one side of a binary expression with a literal on the other, such as 'x = x + 1', and offers to replace it with the augmented assignment 'x += 1'. Works for +, -, *, /, //, %, **, &, |, ^, << and >>; the target must be a plain variable name, and for +, *, | and & it may also be the right operand. The literal must be a number, a string (including prefixed strings and plain f-strings without placeholders), True, False or None, since the check reads only the syntax tree and x += y can mutate a list in place where x = x + y creates a new one. Collection literals, negative numbers, strings with interpolations, parenthesized expressions, attributes and subscripts, annotated and chained assignments, assignments with a line continuation, and incomplete code are left alone. The inspection is off by default, as in PyCharm.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
+  },
+  {
+    id: PYTHON_DECORATOR_OUTSIDE_CLASS_INSPECTION,
+    suppressId: "PyDecorator",
+    producer: PYTHON_DECORATOR_OUTSIDE_CLASS_PRODUCER,
+    name: "Class-specific decorator is used outside the class",
+    group: "Python",
+    description:
+      "Reports a decorator written exactly as '@classmethod' or '@staticmethod' on a function outside any class, such as a module-level function, a function inside a module-level 'if', 'try' or 'with' block, or a function nested in another function or method. Methods in a class body, including inside class-level 'if' or 'try' blocks and nested classes, and decorators on classes are left alone. Only the exact decorator text is matched: '@classmethod()', '@builtins.classmethod', aliased names, decorators with arguments and decorators with a trailing comment are not reported, and functions with syntax errors in their signature are skipped. Alt+Enter removes the decorator's line when the decorator is on a line of its own. This is a syntax-only check.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_DEFAULT_ARGUMENT_INSPECTION,
+    suppressId: "PyDefaultArgument",
+    producer: PYTHON_DEFAULT_ARGUMENT_PRODUCER,
+    name: "The default argument is mutable",
+    group: "Python",
+    description:
+      "Reports a function parameter whose default value is syntactically mutable: a list, dictionary or set literal, a list, dictionary or set comprehension, or an unshadowed list(), dict() or set() call without arguments. Immutable defaults such as (), numbers, strings, None, True, False, tuple() and frozenset(), custom mutable types and aliases such as MyList() or collections.defaultdict(), lambda parameters, calls with arguments, attribute calls, generator expressions, functions whose file binds or imports list, dict or set, and defaults containing comments or syntax errors are left alone. Alt+Enter replaces the parameter with name=None and inserts 'if name is None: name = <default value>' at the top of the function body, after a docstring and leading __init__() calls; an annotated parameter loses its annotation, a pass placeholder is replaced and a simple one-line suite is expanded. The inspection reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_DIVISION_BY_ZERO_INSPECTION,
+    suppressId: "PyDivisionByZero",
+    producer: PYTHON_DIVISION_BY_ZERO_PRODUCER,
+    name: "Division by zero",
+    group: "Python",
+    description:
+      "Reports a division, floor division, remainder or corresponding augmented assignment whose divisor is a syntactically known zero and whose dividend is a syntactically known built-in number: a numeric literal, a unary or parenthesized numeric literal, or a same-scope name assigned a numeric literal or annotated int, float or complex. Zero divisors include zero literals in any numeric format, False, unary + or - and parenthesized zeros, and same-scope names assigned a zero literal; complex dividends are reported only for '/'. Names assigned conditionally, names rebound via global or nonlocal, outer-scope names, attributes and call results are left alone, and '%' is skipped when the dividend is a string, bytes or bytearray literal or a same-scope name assigned or annotated as one. The check reads only the syntax tree. This is a syntax-only check with no quick fix and no constant folding: PyCharm's type evaluation of the dividend and its checks for divmod, operator functions and Fraction are not available. '# noinspection PyDivisionByZero' suppresses it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_EXTENDS_TAG_POSITION_INSPECTION,
+    suppressId: "ExtendsTagPosition",
+    producer: DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
+    name: "Misplaced {% extends %} tag",
+    group: "Django",
+    description: "Reports {% extends %} tags that are not the first tag in a template.",
+    defaultLevel: "warning",
+  },
+  {
+    id: DJANGO_COMPARISON_WHITESPACE_INSPECTION,
+    suppressId: "DjangoRelation",
+    producer: DJANGO_COMPARISON_WHITESPACE_PRODUCER,
+    name: "Invalid comparison expression in Django template",
+    group: "Django",
+    description: "Reports missing whitespaces before and after comparison operators in Django templates.",
+    defaultLevel: "warning",
+  },
+  {
+    id: YAML_RECURSIVE_ALIAS_INSPECTION,
+    suppressId: "YAMLRecursiveAlias",
+    producer: YAML_RECURSIVE_ALIAS_PRODUCER,
+    name: "Recursive alias",
+    group: "YAML",
+    description:
+      "Reports a YAML alias (*name) whose anchor (&name) has a value that contains the alias, such as 'x: &an {y: *an}', an indented block below the anchor with 'y: *an', a sequence item '*a', a merge key '<<: *a' or an alias inside a tagged value: expanding it would never end. Aliases outside the anchored value, aliases with no matching anchor and aliases whose anchor is in another document are left alone. An alias resolves to the last anchor of the same name before it in its document. The check reads only the syntax tree. This is a syntax-only check with no quick fix.",
+    defaultLevel: "error",
+  },
+  {
+    id: PROPERTIES_TRAILING_SPACES_INSPECTION,
+    suppressId: "TrailingSpacesInProperty",
+    producer: PROPERTIES_TRAILING_SPACES_PRODUCER,
+    name: "Trailing spaces in property",
+    group: "Properties files",
+    description:
+      "Reports trailing whitespace at the end of a property key or value, including escaped whitespace: a backslash before a space, or \\t, \\n, \\r, \\f or \\uXXXX for a whitespace character. In a key, whitespace must be escaped to be part of the key, so the spaces and tabs between a key and its separator are not reported; comments and blank lines are skipped. Alt+Enter removes the reported whitespace. The check reads only the text. JetBrains' 'Ignore visible whitespaces' option is not exposed, as JetBrains stores it as an attribute of the inspection in its profile XML rather than as an option, so imported profiles cannot carry it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: XML_EMPTY_TAG_BODY_INSPECTION,
+    suppressId: "CheckTagEmptyBody",
+    producer: XML_EMPTY_TAG_BODY_PRODUCER,
+    name: "Empty element content",
+    group: "XML",
+    description:
+      "Reports an XML element whose opening tag is immediately followed by its closing tag, such as <a></a>, with no text, whitespace, comment, child element or other content between them. Alt+Enter offers 'Collapse empty tag', which rewrites <a></a> as <a/> and <a b=1></a> as <a b=1 /> so the slash stays out of an unquoted attribute value. Self-closing, incomplete and mismatched tags are not reported. Only XML files are checked; XAML (.axaml) and UXML files and the XML syntax in HTML or other markup are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PHP_ISSET_NESTED_ACCESS_INSPECTION,
+    suppressId: "PhpIssetCanCheckNestedAccessDirectlyInspection",
+    producer: PHP_ISSET_NESTED_ACCESS_PRODUCER,
+    name: "'isset' can check nested array access and sub properties directly",
+    group: "PHP",
+    description:
+      "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION,
+    suppressId: "MultipleVariablesInDeclaration",
+    producer: JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_PRODUCER,
+    name: "Multiple variables in one declaration",
+    group: "Java",
+    description:
+      "Reports a local variable declaration or field that declares two or more variables at once, such as 'int a = 1, b = 2;'. Enum constants, enhanced 'for' declarations and try-with-resources declarations are left alone. At the default level nothing is highlighted and Alt+Enter offers the fix; a higher level highlights the first variable's name. With \"Ignore 'for' loop declarations\" on (the default), a 'for' loop initializer is not reported. With \"Only warn on different array dimensions in a single declaration\" on, only a declaration whose variables differ in array dimensions is reported. Alt+Enter offers 'Split into separate declarations': modifiers, annotations and comments between declarators are kept, C-style array brackets move into the type, and a 'for' initializer keeps its first variable in the header (its last when a later variable's initializer refers to an earlier variable) and moves the others before the loop, wrapping a loop that is not already in a block. The inspection reads only the syntax tree.",
+    defaultLevel: "none",
+    options: [
+      { key: "ignoreForLoopDeclarations", label: "Ignore 'for' loop declarations", default: true },
+      {
+        key: "onlyWarnArrayDimensions",
+        label: "Only warn on different array dimensions in a single declaration",
+        default: false,
+      },
+    ],
+  },
+  {
+    id: JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_INSPECTION,
+    suppressId: "DefaultNotLastCaseInSwitch",
+    producer: JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_PRODUCER,
+    name: "'default' not last case in 'switch'",
+    group: "Java",
+    description:
+      "Reports a 'default' label in a 'switch' statement that is followed by another case label. Alt+Enter offers the fix to move the default branch to the end of the switch: the text from the 'default' label to the next label, comments included, is moved to the end of the switch body. Arrow rules always offer the fix. For old-style 'default:' labels the direct statement before the next label must be a 'break' or 'yield' statement, the direct statement before 'default' must also be one when another label precedes it, and the last branch must end with 'break', 'return', 'throw', 'continue' or 'yield', so moving 'default' past it cannot change which branch runs. Switch expressions, guard clauses, incomplete switches and switches with syntax errors are left alone. The inspection reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION,
+    suppressId: "PhpArrayPushWithOneElementInspection",
+    producer: PHP_ARRAY_PUSH_SINGLE_ELEMENT_PRODUCER,
+    name: "'array_push()' with single element",
+    group: "PHP",
+    description:
+      "Reports 'array_push()' calls that add a single element to an array, since '$array[] = $value' does the same without the overhead of calling a function. Only a call that is a whole expression statement with exactly two arguments and no spread or named arguments is reported: the first argument must be a writable variable, property or subscript and the second a single element. Calls whose return value is used, calls with more or fewer elements, calls with a relative namespace name (such as 'Foo\\array_push'), method calls, non-writable targets, calls with comments inside and incomplete code are left alone. Alt+Enter offers 'Replace with array append' to rewrite the call as '$array[] = $value'. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: YAML_INCOMPATIBLE_TYPES_INSPECTION,
+    suppressId: "YAMLIncompatibleTypes",
+    producer: YAML_INCOMPATIBLE_TYPES_PRODUCER,
+    name: "Suspicious type mismatch",
+    group: "YAML",
+    description:
+      "Reports a YAML scalar inside a sequence whose estimated type differs from the most popular type of the scalars at the same key path in that sequence. Unquoted true/false and the case variants of on/off/yes/no are booleans; unquoted numeric forms (base 2, 8, 10 and 16, sexagesimal, comma-grouped, and decimal or hexadecimal floating point) are numbers; quoted scalars are strings; explicit tags such as !!int, !!float and !!str force a type. Alt+Enter offers 'Wrap with quotes', and when another unquoted sibling exists 'Wrap all scalars in sequence with quotes', reusing the first quoted sibling's quote style (double quotes by default) and escaping quotes and backslashes. Files covered by a JSON schema reported by the language server or by the project's JSON Schema mappings are skipped; scalars outside a sequence, collection values, aliases and block scalars are left alone. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: JAVA_MISSORTED_MODIFIERS_INSPECTION,
+    suppressId: "MissortedModifiers",
+    producer: JAVA_MISSORTED_MODIFIERS_PRODUCER,
+    name: "Missorted modifiers",
+    group: "Java",
+    description:
+      "Reports Java modifier lists that are not in JetBrains' canonical order, such as 'static public final' or 'public @Deprecated void', and offers 'Sort modifiers' to rewrite them as 'public static final' or '@Deprecated public void'. Keyword modifiers follow the order public, protected, private, abstract, default, static, final, transient, volatile, synchronized, native, strictfp, transitive, sealed, non-sealed. With 'Check annotation order' on (the default), annotations after keyword modifiers are moved before them only when they are not directly before a type, so 'public @Deprecated void f()' is fixed to '@Deprecated public void f()' while 'public @Nullable String f()' is left alone; a type-adjacent annotation list still has its keyword modifiers sorted. With the option off, annotations stay in place and only keyword modifiers are sorted. A comment between modifiers keeps the list from being reported or fixed, and module 'requires' modifiers are not checked. The inspection is on by default at JetBrains' INFORMATION level, which OpenIDEA shows with the 'none' (hint) level; Alt+Enter offers the fix. The check reads only the syntax tree.",
+    // As in JetBrains, INFORMATION means no highlighting by default (`none` maps to the hint severity).
+    defaultLevel: "none",
+    options: [{ key: "m_requireAnnotationsFirst", label: "Check annotation order", default: true }],
+  },
+  {
+    id: JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION,
+    suppressId: "TextLabelInSwitchStatement",
+    producer: JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_PRODUCER,
+    name: "Text label in 'switch' statement",
+    group: "Java",
+    description:
+      "Reports a statement label written directly inside a 'switch' statement, such as 'case 1: loop: for (...)' or 'case 1: case2: break;', since it is often a typo for a 'case' label or an accidental jump target. Labels nested inside a block or another statement ('case 1: { inner: ... }') are not reported. Only classic 'switch' statements are checked; arrow rules, switch expressions, guard clauses, incomplete switches and switches with syntax errors are left alone. A label that a nested 'break label' uses is reported too, as in JetBrains. There is no quick fix. The inspection reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION,
+    suppressId: "CheckEmptyScriptTag",
+    producer: HTML_EMPTY_SELF_CLOSING_TAG_PRODUCER,
+    name: "Empty tag",
+    group: "HTML",
+    description:
+      "Reports an HTML element that takes a closing tag but is written self-closing, such as <div/>, <script/> or <iframe/>, because browsers ignore the slash and put what follows the tag inside the element. Void elements such as <br/> and <img/>, custom elements (tag names with a hyphen), namespaced names, content inside SVG or MathML, tags that have their closing tag, as in <div/>text</div>, and files in other languages are left alone. Alt+Enter offers 'Expand tag', rewriting <div/> as <div></div> and keeping the tag's attributes. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION,
+    suppressId: "PhpUnnecessaryElseBranchInspection",
+    producer: PHP_UNNECESSARY_ELSE_BRANCH_PRODUCER,
+    name: "Unnecessary 'else'",
+    group: "PHP",
+    description:
+      "Reports the else branches in if statements whose preceding branches always execute a terminating statement such as return or throw. Such branches are redundant and can be safely omitted. Only direct terminating statements count: every preceding if and elseif branch must end with a return statement with an expression or a throw statement, as the last direct statement of a complete block or as the branch's single statement. The inspection is at JetBrains' INFORMATION level, which OpenIDEA shows with the 'none' (hint) level, so nothing is highlighted by default and Alt+Enter offers 'Remove else' at the caret; a higher level highlights the else keyword. The fix removes the else keyword, unwraps an else block and leaves its statements after the if, keeping indentation; an else body that contains comments gets no fix. Alternative syntax (else:/endif), exit/die, goto, loops, nested control flow, try/catch, bare return, comments between a branch and the else or between else and its body, and incomplete code are left alone. The check reads only the syntax tree.",
+    // As in JetBrains, INFORMATION means no highlighting by default (`none` maps to the hint severity).
+    defaultLevel: "none",
   },
 ];
 

@@ -44,6 +44,8 @@ pub(crate) struct Session {
     pub port: Option<u16>,
     pub caps: Mutex<Value>,
     pub adapter_process: Mutex<Option<Child>>,
+    /// The administrator helper running the adapter and its program (elevated sessions).
+    pub elevated: Mutex<Option<Arc<ide_core::elevated::ElevatedProcess>>>,
     /// Processes started for `runInTerminal`.
     pub debuggees: Mutex<Vec<Child>>,
     /// The terminal a `runInTerminal` program runs in: typed input goes to it.
@@ -337,6 +339,7 @@ impl Session {
         spec: AdapterSpec,
         port: Option<u16>,
         child: Option<Child>,
+        elevated: Option<Arc<ide_core::elevated::ElevatedProcess>>,
     ) -> Self {
         // Before `child` moves into the session: the adapter is the root of the job, so
         // everything it starts (java-debug's JVM) is in there by inheritance.
@@ -354,6 +357,7 @@ impl Session {
             port,
             caps: Mutex::new(Value::Null),
             adapter_process: Mutex::new(child),
+            elevated: Mutex::new(elevated),
             debuggees: Mutex::new(Vec::new()),
             program: Mutex::new(None),
             #[cfg(windows)]
@@ -657,6 +661,9 @@ impl Session {
             }
             let _ = c.start_kill();
         }
+        if let Some(elevated) = self.elevated.lock().take() {
+            elevated.kill();
+        }
         for mut c in std::mem::take(&mut *self.debuggees.lock()) {
             let _ = c.start_kill();
         }
@@ -674,6 +681,9 @@ pub(crate) const DEBUGGEE_EXIT_WAIT: Duration = Duration::from_secs(10);
 const DEBUGGEE_KILL_WAIT: Duration = Duration::from_secs(5);
 
 pub(crate) async fn remember_debuggee(s: &Arc<Session>) {
+    if s.elevated.lock().is_some() {
+        return;
+    }
     #[cfg(windows)]
     {
         let Ok(pid) = u32::try_from(s.debuggee_pid.load(Ordering::Acquire)) else { return };
@@ -693,6 +703,21 @@ pub(crate) async fn remember_debuggee(s: &Arc<Session>) {
 /// tree, because the reported pid may die before its program does.
 pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
     if s.request != "launch" {
+        return;
+    }
+    if let Some(elevated) = s.elevated.lock().clone() {
+        #[cfg(unix)]
+        if force {
+            elevated.kill();
+        } else {
+            elevated.terminate();
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = force;
+            elevated.kill();
+        }
+        s.stop_exit_code.store(if force { 1 } else { 143 }, Ordering::Release);
         return;
     }
     #[cfg(not(windows))]
@@ -788,6 +813,9 @@ fn launch_groups(s: &Session) -> Vec<libc::pid_t> {
 /// otherwise the session's job (the adapter and everything it started).
 #[cfg(windows)]
 fn launch_running(s: &Arc<Session>) -> bool {
+    if let Some(elevated) = s.elevated.lock().as_ref() {
+        return elevated.try_exit_code().is_none();
+    }
     if let Some(tree) = s.stop_tree.lock().as_ref() {
         tree.is_running()
     } else {

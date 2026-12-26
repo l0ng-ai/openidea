@@ -641,8 +641,14 @@ struct SessionEntry {
     early_cancel: Option<Instant>,
     temp_files: Vec<PathBuf>,
     /// Copilot's main agent loop is processing. It goes idle (`assistant.idle`) before the
-    /// turn ends (`session.idle`) while background shells or agents it started still run.
+    /// session itself goes idle (`session.idle`) while background shells or agents still run.
     main_busy: bool,
+    /// `session.abort` was sent for the current turn, so a subsequent `assistant.idle` without
+    /// `aborted: true` still reports `stopReason: "cancelled"`.
+    cancel_requested: bool,
+    /// `assistant.idle` ended a turn and its `session.idle` is still to come. One that arrives
+    /// after the next prompt was sent, but before its loop started, belongs to the old turn.
+    session_idle_due: bool,
     /// Counts `session.tasks.list` requests, so only the latest answer is reported.
     tasks_seq: u64,
     /// Counts explicit `session/set_config_option` commits so an async catalog refresh never
@@ -679,6 +685,8 @@ impl SessionEntry {
             early_cancel: None,
             temp_files: Vec::new(),
             main_busy: false,
+            cancel_requested: false,
+            session_idle_due: false,
             tasks_seq: 0,
             config_seq: 0,
             ephemeral,
@@ -1507,7 +1515,7 @@ impl CopilotShim {
             let (is_running, main_busy) = {
                 let st = self.state.lock();
                 let entry = st.sessions.get(&session_id);
-                (entry.is_some_and(|e| e.prompt.is_some()), entry.is_some_and(|e| e.main_busy))
+                (entry.is_some_and(|e| e.prompt.is_some() || e.main_busy), entry.is_some_and(|e| e.main_busy))
             };
             if !is_running {
                 cleanup_files(&temp_files);
@@ -1557,6 +1565,7 @@ impl CopilotShim {
             if !early {
                 entry.prompt = Some(done_tx);
                 entry.main_busy = true;
+                entry.cancel_requested = false;
                 entry.tried_this_turn = false;
                 if !text.trim().is_empty() {
                     if entry.first_sent_prompt.is_none() {
@@ -1594,6 +1603,7 @@ impl CopilotShim {
             if let Some(entry) = self.state.lock().sessions.get_mut(&session_id) {
                 entry.prompt = None;
                 entry.main_busy = false;
+                entry.cancel_requested = false;
                 if set_first_sent {
                     entry.first_sent_prompt = None;
                 }
@@ -1642,7 +1652,10 @@ impl CopilotShim {
             let mut st = self.state.lock();
             match st.sessions.get_mut(session_id) {
                 // A background task can wake the main loop without a client prompt.
-                Some(entry) if entry.main_busy => (true, None),
+                Some(entry) if entry.main_busy => {
+                    entry.cancel_requested = true;
+                    (true, None)
+                }
                 Some(entry) if entry.prompt.is_none() => {
                     entry.early_cancel = Some(Instant::now());
                     (false, None)
@@ -1650,7 +1663,10 @@ impl CopilotShim {
                 // The agent is done with the turn and only its background work runs, which
                 // `session.idle` waits for: the turn ends now and that work keeps running
                 // (it shows as background tasks, stoppable one by one).
-                Some(entry) => (false, entry.prompt.take()),
+                Some(entry) => {
+                    entry.cancel_requested = false;
+                    (false, entry.prompt.take())
+                }
                 None => (false, None),
             }
         };
@@ -1783,14 +1799,39 @@ impl CopilotShim {
         let (updates, done, title_source) = {
             let mut st = self.state.lock();
             let Some(entry) = st.sessions.get_mut(session_id) else { return };
-            let state = main_agent.then(|| main_loop_state(event_type)).flatten();
+            // Autopilot turns end on `session.autopilot_stopped` (or `session.error`), not on
+            // intermediate `assistant.idle` checkpoints between autonomous steps.
+            let autopilot_assistant_idle =
+                main_agent && event_type == "assistant.idle" && entry.settings.mode == Mode::Autopilot;
+            let late_session_idle = main_agent
+                && event_type == "session.idle"
+                && entry.session_idle_due
+                && entry.prompt.is_some()
+                && !entry.cancel_requested;
+            let skip_idle = autopilot_assistant_idle || late_session_idle;
+            let state = (main_agent && !skip_idle).then(|| main_loop_state(event_type)).flatten();
+            if main_agent {
+                match event_type {
+                    "assistant.idle" => entry.session_idle_due = !autopilot_assistant_idle,
+                    "assistant.turn_start" | "session.idle" => entry.session_idle_due = false,
+                    _ => {}
+                }
+            }
             if let Some(state) = state {
                 entry.main_busy = state == "running";
             }
             let autonomous = state.filter(|_| entry.prompt.is_none());
             let fallback_limit =
                 catalog_snapshot.as_deref().and_then(|models| entry.settings.active_context_tokens(models));
-            let translated = entry.translator.translate(session_id, event, fallback_limit);
+            let mut translated = entry.translator.translate(session_id, event, fallback_limit);
+            if skip_idle {
+                translated.terminal = None;
+            }
+            if let Some(TurnTerminal::Idle { aborted }) = &mut translated.terminal
+                && entry.cancel_requested
+            {
+                *aborted = true;
+            }
             let mut updates = translated.updates;
             if let Some(raw_title) = translated.title_changed {
                 let is_echo = entry
@@ -1841,7 +1882,14 @@ impl CopilotShim {
             } else {
                 None
             };
-            let done = translated.terminal.and_then(|t| entry.prompt.take().map(|tx| (tx, t)));
+            let done = translated.terminal.and_then(|t| {
+                let tx = entry.prompt.take()?;
+                entry.cancel_requested = false;
+                Some((tx, t))
+            });
+            if state == Some("idle") && done.is_none() {
+                entry.cancel_requested = false;
+            }
             (updates, done, title_source)
         };
         for (target_session, update) in updates {

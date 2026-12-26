@@ -438,6 +438,25 @@ describe("joinPath", () => {
 describe("logger classes", () => {
   const classes = (text: string) => findJvmLoggerLinks(text).map((link) => text.slice(link.start, link.end));
 
+  it.each([
+    ["INFO com.acme.OrderService:42 - saved", 42],
+    ["10:00:00 INFO c.a.OrderService.save:42 - saved", 42],
+    ["10:00:00.123 [main] DEBUG c.a.M.selectOrders - [debug,143] - ==> Preparing", 143],
+    ["INFO com.acme.OrderService [save:7] saved", 7],
+    ["INFO com.acme.Shop:42 - saved", 42],
+    ["INFO com.acme.OrderService : took 42 ms", undefined],
+    ["INFO com.acme.OrderService - [main] 42", undefined],
+    ["INFO com.acme.OrderService:10:42:07 started", undefined],
+  ])("opens the line the layout prints: %s", (text, line) => {
+    expect(findJvmLoggerLinks(text)).toMatchObject([{ target: { jvmClass: true, line } }]);
+    expect(files(text)).toEqual([]);
+  });
+
+  it("still links files named after a class", () => {
+    expect(files("ERROR in com.acme.Shop.java:42")).toMatchObject([{ path: "com.acme.Shop.java", line: 42 }]);
+    expect(files("see com.acme.Shop:42")).toMatchObject([{ line: 42 }]);
+  });
+
   it("reads the class name in the usual log layouts", () => {
     // Spring Boot, Logback's default, Log4j with the method and the line, and with the method alone.
     expect(classes("2026-01-02T10:00:00.1+08:00  INFO 7 --- [main] c.acme.shop.ShopApplication   : Started")).toEqual([

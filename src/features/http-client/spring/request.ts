@@ -188,8 +188,9 @@ export function renderRequest(e: Endpoint, opts: RenderOptions): string {
   if (e.bodyType) {
     lines.push("");
     const body = opts.body ?? {};
+    const media = contentType?.split(";")[0]!.trim().toLowerCase();
     const form =
-      contentType === "application/x-www-form-urlencoded" && body && typeof body === "object" && !Array.isArray(body);
+      media === "application/x-www-form-urlencoded" && body && typeof body === "object" && !Array.isArray(body);
     lines.push(
       form
         ? Object.keys(body)

@@ -4825,6 +4825,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 
@@ -4835,11 +4836,13 @@ dependencies = [
  "dunce",
  "ide-core",
  "ide-run",
+ "percent-encoding",
  "quick-xml 0.42.0",
  "serde",
  "serde_json",
  "specta",
  "tempfile",
+ "zip",
 ]
 
 [[package]]

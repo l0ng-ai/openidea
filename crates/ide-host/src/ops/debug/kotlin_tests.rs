@@ -59,6 +59,7 @@ impl Fixture {
             cwd: Some(self.root.clone().into()),
             env: Default::default(),
             extra_json: Some(extra.to_string()),
+            elevated: false,
         }
     }
 

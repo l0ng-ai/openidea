@@ -10,6 +10,7 @@ import {
   openMarkerTargets,
   outlinedMarkers,
   watchChanges,
+  viewStale,
   type DocMarkers,
 } from "@/editor/navigation/implementationGutter";
 import { candidateKey, type MarkerCandidate, type MarkerGroup } from "@/editor/navigation/lineMarkers";
@@ -109,7 +110,7 @@ class ImplementationsLensPlugin {
       onServerSettled(() => this.refresh()),
       onLspRefresh("inheritance", () => this.refresh()),
       onIdeEvent("fsChanged", (e) => {
-        if (affectsMarkers([...e.created, ...e.modified, ...e.removed])) this.refresh();
+        if (affectsMarkers([...e.created, ...e.modified, ...e.removed]) && viewStale(this.view)) this.refresh();
       }),
       onForeground((foreground) => {
         if (foreground) {
@@ -186,6 +187,7 @@ class ImplementationsLensPlugin {
         if ((this.skipped = !view.dom.isConnected)) return;
       }
     } catch (e) {
+      if (!stale()) entry.cache.incomplete = true;
       if (isUnavailable(e)) implementationsBackoff.mark(ctx.doc);
       else if (!isCancelled(e)) console.debug("[implementationLens]", e);
     }
