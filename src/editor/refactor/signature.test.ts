@@ -1,6 +1,8 @@
+import { java } from "@codemirror/lang-java";
+import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import type { MethodSignature } from "@/bindings";
-import { signatureChanged, signatureProblem, signatureText } from "./signature";
+import { javaModifiers, modifiersText, signatureChanged, signatureProblem, signatureText } from "./signature";
 
 const info: MethodSignature = {
   methodIdentifier: "=p/src<p{A.java[A~sum~I~I",
@@ -45,6 +47,62 @@ describe("change signature", () => {
     const ctor = { ...info, isConstructor: true, returnType: "", methodName: "Shape" };
     expect(signatureText(ctor)).toBe("public Shape(\n    int a,\n    int b\n) throws java.io.IOException");
     expect(signatureProblem(ctor)).toBeNull();
+  });
+
+  describe("modifier keywords of the method at the caret", () => {
+    const at = (doc: string, modifier: string, methodName = "f") => {
+      const pos = doc.indexOf("|");
+      const state = EditorState.create({ doc: doc.replace("|", ""), extensions: java() });
+      return javaModifiers(state, pos, { methodName, modifier })?.join(" ");
+    };
+
+    it("reads them in source order", () => {
+      expect(at("class A { @Deprecated public static final <T> T |id(T t) { return t; } }", "public", "id")).toBe(
+        "public static final",
+      );
+      expect(at("class A { static synchronized public void f(|int a) {} }", "public")).toBe(
+        "static synchronized public",
+      );
+      expect(at("abstract class A { |protected abstract void f(); }", "protected")).toBe("protected abstract");
+      expect(at("public class A { A|() {} }", "", "A")).toBe("");
+      expect(at("class A { @Deprecated static /* why */ final void |f() {} }", "")).toBe("static final");
+      // An interface method is public without the keyword.
+      expect(at("interface I { default void f|() {} }", "public")).toBe("default");
+    });
+
+    it("reads them only from the declaration that contains the caret", () => {
+      // jdtls describes the first overload here.
+      expect(at("abstract class A { abstract void f();|\n static void f(int a) {} }", "")).toBeUndefined();
+      expect(at("interface I { void f();|\n default void f(int a) {} }", "public")).toBeUndefined();
+      expect(at("abstract class A { abstract void f();|static void f(int a) {} }", "")).toBe("static");
+      expect(at("class A { |public static void f() {} }", "public")).toBe("public static");
+      expect(at("class A { void f() { new B() { protected final void |f() {} }; } }", "protected")).toBe(
+        "protected final",
+      );
+      expect(at("class A { /** |Doc. */ public static void f() {} }", "public")).toBeUndefined();
+      const nested = "class A { public static int f() { class B { /** |Doc. */ public final int f() {} } } }";
+      expect(at(nested, "public")).toBeUndefined();
+    });
+
+    it("reads none from a declaration that isn't the server's", () => {
+      expect(at("public class A { int |x; }", "public")).toBeUndefined();
+      expect(at("class A { public static void f() { new Object() { int |x; }; } }", "public")).toBeUndefined();
+      expect(at("class A { public static void |g() {} }", "public")).toBeUndefined();
+      // The parser has no name node for a method called `with`, `to` or `exports`.
+      expect(at("class A { public static void w|ith() {} }", "public", "with")).toBeUndefined();
+      // The parser doesn't decode the escape and loses `public`.
+      expect(at("class A { public st\\u0061tic void |f() {} }", "public")).toBeUndefined();
+    });
+  });
+
+  it("changes the visibility in place and keeps the other modifiers", () => {
+    expect(modifiersText(["static", "public"], "public", "public")).toBe("static public");
+    expect(modifiersText(["static", "public"], "public", "private")).toBe("static private");
+    expect(modifiersText(["public", "static"], "public", "")).toBe("static");
+    expect(modifiersText(["static"], "", "protected")).toBe("protected static");
+    // An interface method is public without the keyword.
+    expect(modifiersText(["default"], "public", "public")).toBe("default");
+    expect(modifiersText(["default"], "public", "private")).toBe("private default");
   });
 
   it("notices changes, including reordered parameters", () => {

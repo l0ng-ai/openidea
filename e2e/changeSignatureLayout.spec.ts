@@ -76,6 +76,43 @@ test("keeps parameter rows and a long signature preview usable in a short dialog
   await expect(dialog).toBeHidden();
 });
 
+test("previews the other modifiers of a Java method in source order", async ({ workbench: page }) => {
+  const source =
+    "class Calc {\n  @Deprecated\n  static synchronized public int doubleIt(int n) {\n    return n * 2;\n  }\n}\n";
+  await page.evaluate(async (source) => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    const { editorService } = await import(/* @vite-ignore */ contributionsPath);
+    docBackend().files.set("/dev/acme-api/Calc.java", source);
+    await editorService().openFile("/dev/acme-api/Calc.java", { selection: { line: 2, col: 35 } });
+  }, source);
+  const editor = page.locator(".cm-editor .cm-content");
+  await expect(editor).toContainText("doubleIt");
+  await stubDesktop(page);
+  await page.evaluate(
+    (signature) => {
+      window.__ipc.handlers.lsp_signature_info = () => signature;
+    },
+    {
+      ...signature,
+      modifier: "public",
+      returnType: "int",
+      methodName: "doubleIt",
+      parameters: [{ type: "int", name: "n", originalIndex: 0, defaultValue: "" }],
+    },
+  );
+  await editor.focus();
+  await page.keyboard.press("Meta+F6");
+
+  const dialog = page.getByRole("dialog", { name: "Change Signature" });
+  const preview = dialog.locator("pre");
+  await expect(preview).toHaveText("static synchronized public int doubleIt(int n)");
+  await dialog.getByLabel("Visibility", { exact: true }).click();
+  await page.getByRole("option", { name: "private", exact: true }).click();
+  await expect(preview).toHaveText("static synchronized private int doubleIt(int n)");
+});
+
 test("reorders and removes parameters of a Go method through gopls", async ({ workbench: page }) => {
   const source = `package store
 
