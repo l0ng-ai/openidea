@@ -59,6 +59,8 @@ export interface VcsState {
   heads: Record<string, RepoHead>;
   /** Root → the version control system holding it (Git unless a non-Git backend found it). */
   kinds: Record<string, VcsKind>;
+  /** Roots opened read-only through an external log (agent worktrees), not project repositories. */
+  externalRoots: ReadonlySet<string>;
   /** The selected repository's root (branch widget, log, push…). */
   repo: string | null;
   status: FileStatus[];
@@ -108,6 +110,7 @@ const initial: VcsState = {
   operations: {},
   heads: {},
   kinds: {},
+  externalRoots: new Set(),
   repo: null,
   status: [],
   resolvedConflicts: new Set(),
@@ -745,11 +748,13 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         ]),
       );
       const resolvedConflicts = new Set(activeRoots.flatMap((r) => r.resolvedConflicts ?? []));
+      const externalRoots = new Set(vcsRoots.filter((r) => r.external === true).map((r) => r.root));
       useVcs.setState({
         ...ownership,
         ...(!sameRoots && { roots }),
         operations,
         heads,
+        externalRoots,
         resolvedConflicts,
       });
       // A new operation can switch repositories just like a selection in the branch popup.

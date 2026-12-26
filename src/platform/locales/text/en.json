@@ -9786,5 +9786,9 @@
   "Keep All": "Keep All",
   "Undo File": "Undo File",
   "Keep File": "Keep File",
-  "More Agent Review Actions": "More Agent Review Actions"
+  "More Agent Review Actions": "More Agent Review Actions",
+  "Read only": "Read only",
+  "Select Repository": "Select Repository",
+  "Follow External Repository": "Follow External Repository",
+  "Unfollow External Repository": "Unfollow External Repository"
 }

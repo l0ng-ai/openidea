@@ -98,7 +98,15 @@ import {
 } from "./gutter";
 import { openLocalHistory } from "./localHistoryKind";
 import { showSelectionHistory } from "./selectionHistoryKind";
-import { logPathRepository, openFoldersHistory, openLogTab, revealCommit, selectGitTab, useGitLog } from "./logStore";
+import {
+  closeLogTab,
+  logPathRepository,
+  openFoldersHistory,
+  openLogTab,
+  revealCommit,
+  selectGitTab,
+  useGitLog,
+} from "./logStore";
 import { commitFromContext, isModalCommit, openCommit, pushAfterCommit, showLocalChanges } from "./commitUi";
 import { errorMessage, gitRepos, runRemote, saveAll } from "./ops";
 import { showWorktreeComparison } from "./compareTool";
@@ -131,6 +139,7 @@ import {
   repoName,
   repoOf,
   rootOfKind,
+  selectRepo,
   statusOf,
   useVcs,
   vcsKindOf,
@@ -170,6 +179,9 @@ import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRev
 const VCS = "vcsAvailable";
 const IN_COMMIT_WINDOW = "vcsAvailable && activeToolWindow == commit";
 
+/** Repository selected before the first external follow; restored by the last unfollow. */
+let savedRepo: string | null | undefined = undefined;
+
 function canStageAll(includeUntracked: boolean): boolean {
   const { running } = useRunningActions.getState();
   return (
@@ -177,6 +189,7 @@ function canStageAll(includeUntracked: boolean): boolean {
     !useCommit.getState().operation &&
     !running.has(STAGE_ALL_TRACKED) &&
     !running.has("vcs.stageAll") &&
+    !useVcs.getState().externalRoots.has(useVcs.getState().repo ?? "") &&
     bulkStagePaths(useVcs.getState().status, includeUntracked).length > 0
   );
 }
@@ -276,6 +289,9 @@ function gutterTarget(arg: unknown, flag: "staged" | "unstaged"): GutterChangeTa
   const target = gutterSelection(arg);
   if (!target) return;
   const { view, path } = target;
+  // Read-only external roots (workspace follow) refuse the gutter's staging.
+  const repo = repoOf(path);
+  if (repo && useVcs.getState().externalRoots.has(repo)) return;
   const hunks = target.hunks.flatMap((hunk) => {
     const live = equivalentStagingHunk(view, hunk);
     return live?.staging?.[flag] && editableHunk(view, live) ? [live] : [];
@@ -797,6 +813,71 @@ export function registerVcsActions(): () => void {
       icon: "refresh",
       when: VCS,
       run: () => void refreshNow(),
+    },
+    // Workspace follow (agents) drives the Git views through these; they are cross-feature
+    // services by definition, not user-invocable commands.
+    {
+      id: "vcs.selectRepo",
+      title: "Select Repository",
+      category: "Git",
+      hidden: true,
+      run: ({ arg }) => (typeof arg === "string" ? selectRepo(arg) : undefined),
+    },
+    {
+      // Registers `root` read-only, waits for the refresh that must list it, then selects it;
+      // a refresh that reset the selection in between is re-asserted once. Opens its log tab.
+      // Also remembers the repo selected before the first follow of a chain; the last
+      // unfollowExternalRoot restores it. Called per followed worktree by workspace follow.
+      id: "vcs.followExternalRoot",
+      title: "Follow External Repository",
+      category: "Git",
+      hidden: true,
+      run: async ({ arg }) => {
+        const root = typeof arg === "string" ? arg : null;
+        if (!root) return;
+        if (savedRepo === undefined) savedRepo = useVcs.getState().repo ?? null;
+        try {
+          await call(commands.vcsOpenExternalLog(root));
+        } catch {
+          return; // Not a Git repository: no selection, no log tab.
+        }
+        const reassert = useVcs.subscribe((s, prev) => {
+          if (s.repo !== root && s.repo === s.roots[0] && prev.repo === root && s.roots.includes(root))
+            void selectRepo(root);
+        });
+        try {
+          await refreshNow();
+          if (useVcs.getState().repo !== root) await selectRepo(root);
+          openLogTab("external", root);
+        } finally {
+          reassert();
+        }
+      },
+    },
+    {
+      // Closes the read-only log tab that still targets `root` (ours; the user's own tabs stay),
+      // and restores the repo selection saved by the first follow once no follow is left. A
+      // mid-chain unfollow passes `restore: false` to keep the saved selection for the next follow.
+      id: "vcs.unfollowExternalRoot",
+      title: "Unfollow External Repository",
+      category: "Git",
+      hidden: true,
+      run: ({ arg }) => {
+        const root = argPath(arg);
+        if (!root) return;
+        const restore = !(arg instanceof Object && (arg as { restore?: unknown }).restore === false);
+        const tab = useGitLog
+          .getState()
+          .logTabs.find(
+            (t) => t.kind === "external" && (t.repositories?.length ? t.repositories.includes(root) : t.repo === root),
+          );
+        if (tab) closeLogTab(tab.id);
+        if (!restore) return;
+        const saved = savedRepo;
+        savedRepo = undefined;
+        const { repo, roots } = useVcs.getState();
+        if (saved && saved !== repo && roots.includes(saved)) void selectRepo(saved);
+      },
     },
     {
       id: TOGGLE_IGNORED_FILES,
