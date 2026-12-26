@@ -5613,6 +5613,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
