@@ -258,6 +258,10 @@ export const JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION = "builtin:java-for-l
 export const JAVA_UNNECESSARY_BLOCK_STATEMENT_PRODUCER = "java-unnecessary-block-statement";
 export const JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION = "builtin:java-unnecessary-block-statement";
 
+/** Producer key of the multiple variables in one declaration inspection's diagnostics. */
+export const JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_PRODUCER = "java-multiple-variables-in-declaration";
+export const JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION = "builtin:java-multiple-variables-in-declaration";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -1282,6 +1286,24 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION,
+    suppressId: "MultipleVariablesInDeclaration",
+    producer: JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_PRODUCER,
+    name: "Multiple variables in one declaration",
+    group: "Java",
+    description:
+      "Reports a local variable declaration or field that declares two or more variables at once, such as 'int a = 1, b = 2;'. Enum constants, enhanced 'for' declarations and try-with-resources declarations are left alone. At the default level nothing is highlighted and Alt+Enter offers the fix; a higher level highlights the first variable's name. With \"Ignore 'for' loop declarations\" on (the default), a 'for' loop initializer is not reported. With \"Only warn on different array dimensions in a single declaration\" on, only a declaration whose variables differ in array dimensions is reported. Alt+Enter offers 'Split into separate declarations': modifiers, annotations and comments between declarators are kept, C-style array brackets move into the type, and a 'for' initializer keeps its first variable in the header (its last when a later variable's initializer refers to an earlier variable) and moves the others before the loop, wrapping a loop that is not already in a block. The inspection reads only the syntax tree.",
+    defaultLevel: "none",
+    options: [
+      { key: "ignoreForLoopDeclarations", label: "Ignore 'for' loop declarations", default: true },
+      {
+        key: "onlyWarnArrayDimensions",
+        label: "Only warn on different array dimensions in a single declaration",
+        default: false,
+      },
+    ],
   },
 ];
 

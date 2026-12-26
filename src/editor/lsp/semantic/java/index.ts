@@ -7,6 +7,10 @@ import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import { javaEscapeRanges } from "./escapes";
 import { forLoopReplaceableByWhileFixes, forLoopReplaceableByWhileIntentions } from "./forLoopReplaceableByWhile";
+import {
+  javaMultipleVariablesInDeclarationFixes,
+  javaMultipleVariablesInDeclarationIntentions,
+} from "./multipleVariablesInDeclaration";
 import { reassignedAt } from "./reassigned";
 import { javaSwapIfStatementsIntentions } from "./swapIfStatements";
 import { javaTextBlockIntentions } from "./textBlock";
@@ -138,11 +142,13 @@ const javaSemantics: LanguageSemantics = {
     ...forLoopReplaceableByWhileIntentions(view),
     ...javaUnnecessaryBlockStatementIntentions(view),
     ...javaSwapIfStatementsIntentions(view),
+    ...javaMultipleVariablesInDeclarationIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
     ...forLoopReplaceableByWhileFixes(view, from, to),
     ...javaUnnecessaryBlockStatementFixes(view, from, to),
+    ...javaMultipleVariablesInDeclarationFixes(view, from, to),
   ],
 };
 
