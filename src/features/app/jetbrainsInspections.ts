@@ -25,6 +25,7 @@ import {
   PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION,
   PROPERTIES_TRAILING_SPACES_INSPECTION,
   PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION,
+  PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION,
   PHP_ISSET_NESTED_ACCESS_INSPECTION,
   PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION,
   PYTHON_REQUIREMENTS_INSPECTION,
@@ -67,6 +68,8 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["HtmlRequiredTitleElement", HTML_REQUIRED_TITLE_ELEMENT_INSPECTION],
   // The short name already ends in "Inspection": the suppressId rule below would append a second one.
   ["PhpUnnecessaryDoubleQuotesInspection", PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION],
+  // Its short name already ends in "Inspection", which the `${suppressId}Inspection` mapping below would double.
+  ["PhpUnnecessaryElseBranchInspection", PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION],
   // XML's short name does not end in "Inspection", so the built-in mapping below cannot find it.
   ["CheckTagEmptyBody", XML_EMPTY_TAG_BODY_INSPECTION],
   // PhpStorm's `# noinspection` id for this check already ends in "Inspection".
