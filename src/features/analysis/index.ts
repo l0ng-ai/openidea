@@ -24,6 +24,7 @@ import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
 import { htmlRequiredAltAttributeExtension } from "./htmlRequiredAltAttribute";
+import { htmlExtraClosingTagExtension } from "./htmlExtraClosingTag";
 import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
 import { pythonAugmentAssignmentExtension } from "./pythonAugmentAssignment";
 import { pythonDefaultArgumentExtension } from "./pythonDefaultArgument";
@@ -258,6 +259,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.properties-trailing-spaces",
       extensions: propertiesTrailingSpacesExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.html-extra-closing-tag",
+      extensions: htmlExtraClosingTagExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());
