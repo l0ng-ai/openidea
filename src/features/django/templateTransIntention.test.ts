@@ -156,6 +156,12 @@ describe("loadInsertion edge", () => {
 describe("the wrap trans intention", () => {
   it("wraps a phrase in trans and inserts the load at the top", async () => {
     expect(await wrap("Hello world!", "Hello world")).toBe('{% load i18n %}\n{% trans "Hello world" %}!');
+    expect(await wrap('Say "hi" now!', 'Say "hi" now')).toBe("{% load i18n %}\n{% trans 'Say \"hi\" now' %}!");
+    expect(await wrap("Don't stop", "Don't stop")).toBe('{% load i18n %}\n{% trans "Don\'t stop" %}');
+    expect(await wrap(`Don't say "hi"`, `Don't say "hi"`)).toBe(
+      `{% load i18n %}\n{% blocktrans %}Don't say "hi"{% endblocktrans %}`,
+    );
+    expect(await wrap('"a" or "b"', '"a" or "b"')).toBe(`{% load i18n %}\n{% trans '"a" or "b"' %}`);
   });
 
   it("keeps an already quoted string", async () => {

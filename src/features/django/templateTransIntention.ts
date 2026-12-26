@@ -45,10 +45,12 @@ export interface TransWrapEdit {
   load: { from: number; insert: string } | null;
 }
 
-function isQuotedString(value: string): boolean {
-  if (value.length < 2) return false;
+/** `value` as a template string: itself when quoted already, null when it holds both kinds of quotes. */
+function stringLiteral(value: string): string | null {
   const quote = value.charAt(0);
-  return (quote === '"' || quote === "'") && value.charAt(value.length - 1) === quote;
+  if (value.length > 1 && /["']/.test(quote) && value.indexOf(quote, 1) === value.length - 1) return value;
+  if (!value.includes('"')) return `"${value}"`;
+  return value.includes("'") ? null : `'${value}'`;
 }
 
 function isBlockTransElement(text: string, node: SyntaxNode): boolean {
@@ -154,10 +156,8 @@ export function wrapTransEdit(doc: Text, eol: string, from: number, to: number):
 
   const selected = text.slice(start, end);
   const only = content.length === 1 ? content[0] : null;
-  const trans =
-    only?.kind === "text" && !LINE_BREAK.test(selected)
-      ? `{% trans ${isQuotedString(selected) ? selected : `"${selected}"`} %}`
-      : `{% blocktrans %}${selected}{% endblocktrans %}`;
+  const literal = only?.kind === "text" && !LINE_BREAK.test(selected) ? stringLiteral(selected) : null;
+  const trans = literal ? `{% trans ${literal} %}` : `{% blocktrans %}${selected}{% endblocktrans %}`;
 
   const usage = parseTemplateUsage(text);
   const load = hasTopLevelI18nLoad(text, tree, usage) ? null : loadInsertion(doc, eol, "i18n");
