@@ -22,7 +22,7 @@ import { useRemote } from "@/platform/remote";
 import { Button, Checkbox, IconButton, Input, ProgressBar, Spinner, T, type SelectOption } from "@/ui";
 import type { RemoteAdbSourceValid } from "@/platform/languageSettings";
 import { useAppliedSetting, usePageContext, useSetting } from "../components/context";
-import { NumberInput, Row, Section, SettingNumber, SettingSelect, SettingText } from "../components/Form";
+import { NumberInput, Row, Section, SettingSelect } from "../components/Form";
 import { SshConfigSelect, useSshConfigs } from "../components/SshConfigSelect";
 import { tildify } from "./components";
 import { PathInput } from "./PathInput";
@@ -355,12 +355,7 @@ export function AndroidPage() {
                     aria-label={tx("adb server port on the SSH host")}
                     onChange={(port) => updateSource(source.id, { port })}
                   />
-                  <IconButton
-                    icon="minus"
-                    title="Remove"
-                    size="small"
-                    onClick={() => removeSource(source.id)}
-                  />
+                  <IconButton icon="minus" title="Remove" size="small" onClick={() => removeSource(source.id)} />
                 </div>
               ))}
               <div>

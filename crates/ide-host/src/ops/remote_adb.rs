@@ -738,6 +738,20 @@ mod tests {
     }
 
     #[test]
+    fn a_debug_run_gate_releases_and_aborts() {
+        let remote = RemoteAdb::default();
+        let key = RemoteAdb::gate_key(Path::new("/p"), LOCAL_SOURCE, "S", "app");
+        let gate = remote.begin_android_launch(Path::new("/p"), LOCAL_SOURCE, "S", "app");
+        assert!(remote.has_android_launch(&key));
+        remote.release_android_launch(&key);
+        assert!(gate.wait(&CancellationToken::new()).is_ok());
+        let gate = remote.begin_android_launch(Path::new("/p"), LOCAL_SOURCE, "S", "app");
+        remote.abort_android_launch(&key, "stopped");
+        let error = gate.wait(&CancellationToken::new()).unwrap_err();
+        assert_eq!(error.message, "stopped");
+    }
+
+    #[test]
     fn changing_any_remote_adb_setting_invalidates_tunnels() {
         for key in [
             "languages",

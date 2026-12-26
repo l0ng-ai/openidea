@@ -105,10 +105,10 @@ pub async fn android_devices(state: State<'_, AppState>, window: WebviewWindow) 
             }
         }
     }
-    if out.is_empty() {
-        if let Some(error) = first_error {
-            return Err(error);
-        }
+    if out.is_empty()
+        && let Some(error) = first_error
+    {
+        return Err(error);
     }
     out.sort_by_key(|device| !device.is_online());
     Ok(out)

@@ -137,7 +137,15 @@ export async function debugAndroidApp(
             : tx`Attaching to ${r.applicationId} on ${r.serial}…` + "\n",
         );
         const t = await call(
-          commands.androidDebugStart(request, r.serial, r.applicationId, r.activity, r.pid ?? null, !!r.stopApp, source),
+          commands.androidDebugStart(
+            request,
+            r.serial,
+            r.applicationId,
+            r.activity,
+            r.pid ?? null,
+            !!r.stopApp,
+            source,
+          ),
         );
         target = t;
         signal.throwIfAborted();

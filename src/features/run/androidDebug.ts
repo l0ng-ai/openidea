@@ -5,12 +5,7 @@
  * force-stops the app, which ends the run; stopping the run ends the debug session.
  */
 import { executeAction } from "@/platform/actions";
-import {
-  ADB_SOURCE_ENV,
-  LOCAL_ADB_SOURCE,
-  androidSourceOf,
-  useAndroidModules,
-} from "@/platform/android";
+import { ADB_SOURCE_ENV, LOCAL_ADB_SOURCE, androidSourceOf, useAndroidModules } from "@/platform/android";
 import { tx } from "@/platform/i18n";
 import type { AndroidModule, RunConfig } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";

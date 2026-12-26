@@ -231,6 +231,20 @@ describe("Android device provider", () => {
     expect(withDevice(config(["connectedDebugAndroidTest"]), "debug").env.ANDROID_SERIAL).toBe("avd:Pixel_9");
   });
 
+  it("keeps a remote source's serial distinct and passes both to runs", async () => {
+    targets = {
+      devices: [{ ...dev("c619ea6b", "device", "Xiaomi 15"), source: "remote:adb1" }],
+      avds: [],
+      avdError: null,
+    };
+    await refreshDevices(provider());
+    const device = useDevices.getState().devices[KEY]![0]!;
+    expect(device.id).toBe("remote:adb1|c619ea6b");
+    selectDevice(provider(), device);
+    const run = await onDevice(config([":app:installDebug"]), "run");
+    expect(run.env).toMatchObject({ ANDROID_SERIAL: "c619ea6b", OPENIDEA_ADB_SOURCE: "remote:adb1" });
+  });
+
   it("lists again before starting an AVD that the last listing showed stopped", async () => {
     targets = { devices: [], avds: [avd("Pixel_9", "Pixel 9", 35)], avdError: null };
     await refreshDevices(provider());

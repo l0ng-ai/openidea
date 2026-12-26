@@ -119,9 +119,7 @@ async function listTargets(): Promise<Device[]> {
   if (seq === listSeq && projectRoot() === root)
     last = {
       serials,
-      avds: new Set(
-        targets.avds.filter((a) => !a.source || a.source === LOCAL_ADB_SOURCE).map((a) => a.name),
-      ),
+      avds: new Set(targets.avds.filter((a) => !a.source || a.source === LOCAL_ADB_SOURCE).map((a) => a.name)),
       avdError: targets.avdError,
     };
   return androidDeviceList(targets);

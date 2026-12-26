@@ -55,7 +55,7 @@ vi.mock("@/platform/ipc", async (original) => {
 import { PageContext } from "../components/context";
 import { AndroidPage } from "../languages/AndroidPage";
 import { DEFAULT_SETTINGS } from "../model/schema";
-import { openSettings, useSettingsDialog } from "../model/staging";
+import { openSettings } from "../model/staging";
 
 const PAGE_CONTEXTS = {
   project: { pageId: "languages.android", scope: "project" },

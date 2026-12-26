@@ -214,7 +214,7 @@ export function withDevice(config: RunConfig, mode: "run" | "debug", id?: string
   const device = id ? { ...chosen.device, id } : chosen.device;
   const env = { ...config.env };
   for (const [k, v] of Object.entries(provider.env)) env[k] = expand(v, device);
-  if (provider.deviceEnv) Object.assign(env, provider.deviceEnv(chosen.device, id));
+  if (isBuiltin(provider)) Object.assign(env, provider.deviceEnv?.(chosen.device, id));
   const args = mode === "run" ? [...config.args, ...provider.runArgs.map((a) => expand(a, device))] : config.args;
   return { ...config, args, env };
 }
