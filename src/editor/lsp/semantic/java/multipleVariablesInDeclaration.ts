@@ -2,16 +2,12 @@
  * IntelliJ's MultipleVariablesInDeclaration inspection and its "Split into separate declarations"
  * quick fix.
  *
- * Reports a local variable declaration or field with two or more declarators. Ordinary declarations
- * are warnings on the first variable's name. With "Ignore 'for' loop declarations" on (the default),
- * a `for` loop initializer is information instead. With "Only warn on different array dimensions in
- * a single declaration" on, declarations whose variables differ in array dimensions are warnings
- * and the rest are information; the message then names the array dimensions. As in IntelliJ, a
- * finding reported as information highlights the whole declaration, and a warning highlights the
- * first variable's name (a profile set to INFORMATION highlights the whole declaration too).
- *
- * The built-in inspection deliberately declares no default level: `applyProfile` then keeps the raw
- * severity of each diagnostic, so one inspection can report both warnings and information.
+ * Reports a local variable declaration or field with two or more declarators. As in IntelliJ, the
+ * default level only offers the fix and highlights nothing; a profile can raise it. At a raised
+ * level the first variable's name is highlighted, except for the declarations an option leaves at
+ * the "no highlighting" level, which are not reported: a `for` initializer with "Ignore 'for' loop declarations" on (the
+ * default), and variables of the same dimensions with "Only warn on different array dimensions in a
+ * single declaration" on.
  *
  * The check reads only the syntax tree. Enum constants, enhanced `for` and try-with-resources
  * declarations are left alone. The fix keeps modifiers and annotations on every declaration, moves
@@ -72,7 +68,7 @@ export interface MultipleVariablesInDeclaration {
   from: number;
   /** End of the first declarator's name. */
   to: number;
-  /** Start of the whole declaration (the diagnostic range for information). */
+  /** Start of the whole declaration (the diagnostic range without highlighting). */
   statementFrom: number;
   /** End of the whole declaration, after its semicolon. */
   statementTo: number;
@@ -80,7 +76,7 @@ export interface MultipleVariablesInDeclaration {
   names: string[];
   kind: MultipleVariablesDeclarationKind;
   /** The severity the inspection reports the finding at before the profile remaps it. */
-  severity: "warning" | "info";
+  severity: "warning" | "hint";
   /** The inspection's problem message for the finding. */
   message: string;
   /** The edit that splits the declaration; absent when a comment makes the fix unsafe. */
@@ -383,9 +379,9 @@ function findingOf(
   const kind: MultipleVariablesDeclarationKind =
     node.name === "LocalVariableDeclaration" ? (inFor ? "for" : "local") : "field";
   const dimsDiffer = parts.some((part) => part.dims !== parts[0]!.dims);
-  let severity: "warning" | "info" = "warning";
-  if (inFor && options.ignoreForLoopDeclarations) severity = "info";
-  else if (options.onlyWarnArrayDimensions) severity = dimsDiffer ? "warning" : "info";
+  let severity: "warning" | "hint" = "warning";
+  if (inFor && options.ignoreForLoopDeclarations) severity = "hint";
+  else if (options.onlyWarnArrayDimensions) severity = dimsDiffer ? "warning" : "hint";
   const message = options.onlyWarnArrayDimensions
     ? tx("Variables with different array dimension in one declaration")
     : tx("Multiple variables in one declaration");
@@ -515,8 +511,8 @@ export function javaMultipleVariablesInDeclarationFixes(
 }
 
 function diagnosticOf(text: Text, found: MultipleVariablesInDeclaration, profile: ProfileOverrides): Diagnostic {
-  const whole =
-    found.severity === "info" || profile[JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION]?.severity === "none";
+  const level = profile[JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION]?.severity ?? "none";
+  const whole = level === "none";
   const from = whole ? found.statementFrom : found.from;
   const to = whole ? found.statementTo : found.to;
   return {
@@ -579,9 +575,10 @@ class MultipleVariablesInDeclarationPlugin {
       ),
     };
     const tree = ensureSyntaxTree(state, state.doc.length, 500) ?? syntaxTree(state);
-    const items = multipleVariablesInDeclarations(state, tree, options).map((found) =>
-      diagnosticOf(state.doc, found, profile),
-    );
+    // What an option exempts has no highlighting at any level; the action at the caret still splits it.
+    const items = multipleVariablesInDeclarations(state, tree, options)
+      .filter((found) => found.severity === "warning")
+      .map((found) => diagnosticOf(state.doc, found, profile));
     this.publish([...applyProfile(profile, JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_PRODUCER, items)]);
   }
 }

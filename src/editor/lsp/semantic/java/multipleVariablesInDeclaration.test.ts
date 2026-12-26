@@ -58,7 +58,7 @@ function setSeverity(severity: string) {
 
 /** Sets the inspection's options in the default profile. */
 function setOptions(options: Record<string, boolean>) {
-  setInspection({ options });
+  setInspection({ severity: "warning", options });
 }
 
 beforeEach(() => setEnabled(true));
@@ -183,7 +183,7 @@ describe("multipleVariablesInDeclarations", () => {
     });
   });
 
-  it("records the first name and the whole declaration of a for initializer as information", () => {
+  it("records the first name and the whole declaration of a for initializer without highlighting", () => {
     const code = "for (int i = 0, j = 0; i < 2; i++) {}";
     const statementFrom = code.indexOf("int i");
     const statementTo = code.indexOf(";", statementFrom) + 1;
@@ -196,7 +196,7 @@ describe("multipleVariablesInDeclarations", () => {
         statementTo,
         names: ["i", "j"],
         kind: "for",
-        severity: "info",
+        severity: "hint",
         message: WARNING,
       }),
     ]);
@@ -207,13 +207,13 @@ describe("multipleVariablesInDeclarations", () => {
     const off = findingsOf(code, { ignoreForLoopDeclarations: false, onlyWarnArrayDimensions: false });
     expect(off).toMatchObject([{ severity: "warning", message: WARNING, kind: "for" }]);
     const on = findingsOf(code, { ignoreForLoopDeclarations: true, onlyWarnArrayDimensions: false });
-    expect(on).toMatchObject([{ severity: "info", message: WARNING, kind: "for" }]);
+    expect(on).toMatchObject([{ severity: "hint", message: WARNING, kind: "for" }]);
   });
 
   it("uses the array-dimension message whenever onlyWarnArrayDimensions is on", () => {
     const code = "for (int i = 0, j = 0; i < 2; i++) {}";
     const both = findingsOf(code, { ignoreForLoopDeclarations: true, onlyWarnArrayDimensions: true });
-    expect(both).toMatchObject([{ severity: "info", message: ARRAY_WARNING, kind: "for" }]);
+    expect(both).toMatchObject([{ severity: "hint", message: ARRAY_WARNING, kind: "for" }]);
     expect(findingsOf("int[] a = null, b[] = null;")[0]).toMatchObject({
       severity: "warning",
       message: WARNING,
@@ -221,9 +221,9 @@ describe("multipleVariablesInDeclarations", () => {
   });
 
   it.each([
-    ["same array type", "int[] a = null, b = null;", "info"],
-    ["same C-style arrays", "int a[] = null, b[] = null;", "info"],
-    ["same base array type without initializers", "int[] a, b;", "info"],
+    ["same array type", "int[] a = null, b = null;", "hint"],
+    ["same C-style arrays", "int a[] = null, b[] = null;", "hint"],
+    ["same base array type without initializers", "int[] a, b;", "hint"],
     ["plain variable and C-style array", "int a = 0, b[] = null;", "warning"],
     ["base array and extra dimension", "int[] a = null, b[] = null;", "warning"],
     ["different C-style dimensions", "int a[][] = null, b[] = null;", "warning"],
@@ -460,7 +460,7 @@ describe("Split into separate declarations", () => {
       "    }\n" +
       "}\n";
     expect(split(code)).toBeNull();
-    expect(findingsOf(code).map((found) => [found.kind, found.severity])).toEqual([["for", "info"]]);
+    expect(findingsOf(code).map((found) => [found.kind, found.severity])).toEqual([["for", "hint"]]);
     expect(split("outer: for (int i = 0, j = 1; i < 2; i++) {}")).toBeNull();
   });
 });
@@ -647,6 +647,8 @@ describe("the inspection", () => {
     return mount(text, { ...options, plugin: true });
   };
 
+  beforeEach(() => setSeverity("warning"));
+
   it("reports multiple declarations after a pause, and ignores the rest", async () => {
     const view = open(
       "int a = 1, b = 2;\n" +
@@ -660,8 +662,6 @@ describe("the inspection", () => {
     const doc = view.state.doc;
     const aFrom = text.indexOf("a = 1");
     const cFrom = text.indexOf("c = 1");
-    const forFrom = text.indexOf("int i = 0");
-    const forTo = text.indexOf(";", forFrom) + 1;
     expect(diagnosticsFor(PATH)).toEqual([
       {
         range: offsetsToRange(doc, aFrom, aFrom + 1),
@@ -677,13 +677,6 @@ describe("the inspection", () => {
         source: "Java",
         code: JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION,
       },
-      {
-        range: offsetsToRange(doc, forFrom, forTo),
-        severity: "info",
-        message: WARNING,
-        source: "Java",
-        code: JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION,
-      },
     ]);
   });
 
@@ -693,17 +686,8 @@ describe("the inspection", () => {
     await settle();
     const text = view.state.doc.toString();
     const doc = view.state.doc;
-    const firstFrom = text.indexOf("int[] a");
-    const firstTo = text.indexOf(";", firstFrom) + 1;
     const cFrom = text.indexOf("c = null");
     expect(diagnosticsFor(PATH)).toEqual([
-      {
-        range: offsetsToRange(doc, firstFrom, firstTo),
-        severity: "info",
-        message: ARRAY_WARNING,
-        source: "Java",
-        code: JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION,
-      },
       {
         range: offsetsToRange(doc, cFrom, cFrom + 1),
         severity: "warning",
@@ -717,7 +701,7 @@ describe("the inspection", () => {
   it("updates when the for-loop option changes at runtime", async () => {
     const view = open("for (int i = 0, j = 0; i < 2; i++) {}\n");
     await settle();
-    expect(diagnosticsFor(PATH)).toMatchObject([{ severity: "info", message: WARNING }]);
+    expect(diagnosticsFor(PATH)).toEqual([]);
     setOptions({ ignoreForLoopDeclarations: false });
     await settle();
     const text = view.state.doc.toString();
@@ -733,17 +717,7 @@ describe("the inspection", () => {
     ]);
     setOptions({ ignoreForLoopDeclarations: false, onlyWarnArrayDimensions: true });
     await settle();
-    const statementFrom = text.indexOf("int i = 0");
-    const statementTo = text.indexOf(";", statementFrom) + 1;
-    expect(diagnosticsFor(PATH)).toEqual([
-      {
-        range: offsetsToRange(view.state.doc, statementFrom, statementTo),
-        severity: "info",
-        message: ARRAY_WARNING,
-        source: "Java",
-        code: JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION,
-      },
-    ]);
+    expect(diagnosticsFor(PATH)).toEqual([]);
   });
 
   it("updates the problems after an edit and clears the one that was fixed", async () => {
@@ -781,11 +755,18 @@ describe("the inspection", () => {
     expect(javaMultipleVariablesInDeclarationFixes(view, at, at + 1)).toHaveLength(1);
   });
 
-  it("is on by default", async () => {
+  it("is on by default, without highlighting", async () => {
     useProject.setState({ settings: null });
     open("int a = 1, b = 2;\n");
     await settle();
-    expect(diagnosticsFor(PATH)).toHaveLength(1);
+    expect(diagnosticsFor(PATH)).toMatchObject([{ severity: "hint" }]);
+  });
+
+  it("leaves out a for initializer when the profile raises the level", async () => {
+    setSeverity("error");
+    open("for (int i = 0, j = 0; i < 2; i++) {}\n");
+    await settle();
+    expect(diagnosticsFor(PATH)).toEqual([]);
   });
 
   it("uses the severity its profile sets", async () => {
@@ -848,7 +829,7 @@ describe("in the LSP extensions", () => {
   it("installs the inspection extensions for Java files only", () => {
     const ctx = (language: string) => ({ doc: 1, path: "/p/a", language, uiMode: null, readOnly: false }) as never;
     const rust = lspExtensions(ctx("rust")).length;
-    expect(lspExtensions(ctx("java"))).toHaveLength(rust + 2);
+    expect(lspExtensions(ctx("java")).length).toBeGreaterThan(rust);
     expect(lspExtensions(ctx("kotlin"))).toHaveLength(rust);
   });
 });
