@@ -5,6 +5,10 @@ import { numberLiteralIntentions } from "../numberLiterals";
 import { javaBreakStringIntentions } from "./breakString";
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
+import {
+  javaDefaultNotLastCaseInSwitchFixes,
+  javaDefaultNotLastCaseInSwitchIntentions,
+} from "./defaultNotLastCaseInSwitch";
 import { javaEscapeRanges } from "./escapes";
 import { forLoopReplaceableByWhileFixes, forLoopReplaceableByWhileIntentions } from "./forLoopReplaceableByWhile";
 import {
@@ -143,12 +147,14 @@ const javaSemantics: LanguageSemantics = {
     ...javaUnnecessaryBlockStatementIntentions(view),
     ...javaSwapIfStatementsIntentions(view),
     ...javaMultipleVariablesInDeclarationIntentions(view),
+    ...javaDefaultNotLastCaseInSwitchIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
     ...forLoopReplaceableByWhileFixes(view, from, to),
     ...javaUnnecessaryBlockStatementFixes(view, from, to),
     ...javaMultipleVariablesInDeclarationFixes(view, from, to),
+    ...javaDefaultNotLastCaseInSwitchFixes(view, from, to),
   ],
 };
 
