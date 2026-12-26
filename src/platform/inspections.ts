@@ -433,6 +433,10 @@ export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argume
 export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
 export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
 
+/** JetBrains' "Redundant closing tag" inspection (`features/analysis/htmlExtraClosingTag.ts`). */
+export const HTML_EXTRA_CLOSING_TAG_PRODUCER = "html-extra-closing-tag";
+export const HTML_EXTRA_CLOSING_TAG_INSPECTION = "builtin:html-extra-closing-tag";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -690,6 +694,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "SQL",
     description:
       "Reports tables, columns and aliases in query consoles that the data source's schema does not contain.",
+  },
+  {
+    id: HTML_EXTRA_CLOSING_TAG_INSPECTION,
+    suppressId: "HtmlExtraClosingTag",
+    producer: HTML_EXTRA_CLOSING_TAG_PRODUCER,
+    name: "Redundant closing tag",
+    group: "HTML",
+    description:
+      "Reports closing tags of HTML void elements, such as </br> after <br> or </img> after <img>, that never take a closing tag. The closing tag must directly follow its element, with only whitespace between; standalone closing tags, closing tags whose element is not right before them, non-void elements, custom elements, namespaced names and content inside SVG or MathML are left alone. Alt+Enter removes the extra closing tag. The check reads only the syntax tree.",
+    defaultLevel: "warning",
   },
   {
     id: HTTP_JSON_BODY_INSPECTION,

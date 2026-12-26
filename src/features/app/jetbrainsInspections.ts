@@ -8,6 +8,7 @@ import {
   customProfileId,
   CUCUMBER_UNDEFINED_STEP_INSPECTION,
   GRADLE_CATALOG_REFERENCE_INSPECTION,
+  HTML_EXTRA_CLOSING_TAG_INSPECTION,
   JAVA_SERIAL_VERSION_INSPECTION,
   JS_ARROW_FUNCTION_BRACES_INSPECTION,
   JS_OPERATOR_ASSIGNMENT_INSPECTION,
@@ -41,6 +42,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["MarkdownMissingHeaderSpace", MARKDOWN_HEADER_SPACE_INSPECTION],
   ["MarkdownUnusedLinkDefinition", MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION],
   ["MarkdownDuplicateLinkDefinition", MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION],
+  ["HtmlExtraClosingTag", HTML_EXTRA_CLOSING_TAG_INSPECTION],
   // PyCharm's short names are the `# noinspection` id plus "Inspection".
   ...BUILTIN_INSPECTIONS.flatMap((b) => (b.suppressId ? [[`${b.suppressId}Inspection`, b.id] as const] : [])),
 ]);
