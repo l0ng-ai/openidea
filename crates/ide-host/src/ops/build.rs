@@ -72,7 +72,7 @@ fn maven_modules(project: &Project, scope: &workspace::Scope) -> Vec<ide_build::
 }
 
 fn scope_maven_modules(scope: &workspace::Scope) -> Vec<ide_build::maven::ModulePom> {
-    let options = pom_navigation_options(scope);
+    let options = pom_navigation_options(scope, &scope.root);
     let key = format!(
         "{}\0{:?}\0{:?}\0{:?}\0{:?}",
         scope.root.display(),
@@ -291,17 +291,20 @@ fn sync_options(
 }
 
 /// POM navigation follows the same profile choices as the last Maven sync and
-/// resolves JDK-activated profiles with the project's selected Maven runtime.
-pub(super) fn pom_navigation_options(scope: &workspace::Scope) -> PomNavigationOptions {
+/// resolves JDK-activated profiles with the project's selected Maven runtime. `dir` is where Maven
+/// runs for the POM ([`workspace::maven_dir`]).
+pub(super) fn pom_navigation_options(scope: &workspace::Scope, dir: &Path) -> PomNavigationOptions {
     let maven = &scope.settings.languages.java.maven;
-    let mut profiles = ide_build::maven::ProfileActivation::new(&scope.root, maven, &[], None).profiles;
+    // A relative file in Settings is in the project's folder, the one `-s` names in Maven's.
+    let settings_dir = if maven.user_settings.trim().is_empty() { dir } else { &scope.root };
+    let mut profiles = ide_build::maven::ProfileActivation::new(settings_dir, maven, &[], None).profiles;
     for profile in ide_build::maven_profiles(&scope.cache) {
         if !profiles.contains(&profile) {
             profiles.push(profile);
         }
     }
     PomNavigationOptions {
-        local_repo: ide_sdk::apply::maven_local_repository(&scope.root, &scope.settings)
+        local_repo: ide_sdk::apply::maven_local_repository_in(&scope.root, dir, &scope.settings)
             .or_else(ide_build::maven::default_local_repo),
         profiles,
         jdk_version: maven_jdk_version(&scope.root, &scope.settings),
@@ -624,24 +627,30 @@ pub async fn build_model(host: &Host, window: &str) -> IdeResult<BuildModel> {
 }
 
 /// The project's build model. Each load hands the source encodings of its Maven modules
-/// to the document layer, so the editor follows the POMs as they are now.
+/// to the document layer and keeps where Maven runs for each POM, so the editor follows the
+/// POMs as they are now.
 fn load_project(project: &Project, config: &Path) -> IdeResult<BuildModel> {
+    let load = project.maven_dirs.write().begin();
     let model = workspace::load_project(project, config)?;
-    apply_source_encodings(project, &model);
+    apply_maven_model(project, load, &model);
     Ok(model)
 }
 
-/// The source encodings for a project that is opening. A project without a Maven build
+/// The source encodings, and where Maven runs for each POM, for a project that is opening. A project without a Maven build
 /// has none, so its build model is not loaded for them.
 pub(crate) fn load_source_encodings(project: &Project, config: &Path) -> IdeResult<()> {
+    let load = project.maven_dirs.write().begin();
     let scopes = workspace::scopes(project, config)?;
     if scopes.iter().any(|s| has_maven_projects(&s.root, &s.settings)) {
-        apply_source_encodings(project, &workspace::load_scopes(&project.root, &scopes));
+        apply_maven_model(project, load, &workspace::load_scopes(&project.root, &scopes));
     }
     Ok(())
 }
 
-fn apply_source_encodings(project: &Project, model: &BuildModel) {
+/// Publishes `model`, read by the `load` that [`MavenDirs::begin`](crate::project::MavenDirs::begin) counted.
+fn apply_maven_model(project: &Project, load: u64, model: &BuildModel) {
+    let dirs = model.maven.as_ref().map(|m| ide_build::maven::reactor_dirs(m, &project.root));
+    project.maven_dirs.write().publish(load, dirs.unwrap_or_default());
     project.documents.set_pom_encodings(source_encoding::pom_encodings(&project.root, model));
 }
 
@@ -1238,9 +1247,10 @@ pub async fn build_sync(
                 }
             }
         }
+        let load = p.maven_dirs.write().begin();
         let scopes = workspace::scopes(&p, &config)?;
         let model = published_model(&p.root, &scopes, tool, build_dir.as_deref(), offline, skip_model);
-        apply_source_encodings(&p, &model);
+        apply_maven_model(&p, load, &model);
         let updates = workspace::update_files(&p.root, &scopes, &model, tool, None);
         let reimports = reimport_files(&p.root, &scopes, &model, tool, build_dir.as_deref(), offline);
         let snapshots = if tool == BuildTool::Maven && !offline {
@@ -1647,7 +1657,7 @@ pub async fn maven_goto_declaration(host: &Host, window: &str, pom: String, pos:
         let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
         let text = project.text_of(&path)?;
         let scope = workspace::pom_scope(&project, &path);
-        let options = pom_navigation_options(&scope);
+        let options = pom_navigation_options(&scope, &workspace::maven_dir(&project, &scope, &path));
         let modules = || maven_modules(&project, &scope);
         Ok(ide_build::maven::goto_declaration_with(&text, &path, pos, options, modules))
     })
@@ -1674,7 +1684,7 @@ pub async fn maven_managed_declarations(
         let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
         let text = project.text_of(&path)?;
         let scope = workspace::pom_scope(&project, &path);
-        let options = pom_navigation_options(&scope);
+        let options = pom_navigation_options(&scope, &workspace::maven_dir(&project, &scope, &path));
         let cancelled = cancel.clone();
         let modules = || {
             if cancelled.is_cancelled() {
@@ -1708,7 +1718,8 @@ pub async fn maven_duplicate_dependencies(
         let given = Path::new(&pom);
         let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
         let text = project.text_of(&path)?;
-        let options = pom_navigation_options(&workspace::pom_scope(&project, &path));
+        let scope = workspace::pom_scope(&project, &path);
+        let options = pom_navigation_options(&scope, &workspace::maven_dir(&project, &scope, &path));
         let duplicates = ide_build::maven::duplicate_dependencies_with(&text, &path, options);
         if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { Ok(duplicates) }
     })
@@ -2117,6 +2128,7 @@ pub async fn maven_dependency_completion(
                 return Ok(None);
             };
             let scope = workspace::pom_scope(&project, &snap.path);
+            let dir = workspace::maven_dir(&project, &scope, &snap.path);
             // Resolve inherited properties + `<dependencyManagement>` (including parent POMs and
             // imported BOMs) only when completing `<artifactId>` (or `<version>` with an unresolved
             // sibling), skipping `pom_navigation_options` disk reads on plain `<groupId>`/`<version>`.
@@ -2124,11 +2136,11 @@ pub async fn maven_dependency_completion(
                 || (initial_target.kind == PomCompletionKind::Version
                     && (initial_target.group.is_none() || initial_target.artifact.is_none()));
             let (repo, pom_ctx) = if needs_context {
-                let nav_opts = pom_navigation_options(&scope);
+                let nav_opts = pom_navigation_options(&scope, &dir);
                 let repo = nav_opts.local_repo.clone();
                 (repo, Some(cached_pom_completion_context(&snap.text, &snap.path, nav_opts)))
             } else {
-                let repo = ide_sdk::apply::maven_local_repository(&scope.root, &scope.settings)
+                let repo = ide_sdk::apply::maven_local_repository_in(&scope.root, &dir, &scope.settings)
                     .or_else(ide_build::maven::default_local_repo);
                 (repo, None)
             };

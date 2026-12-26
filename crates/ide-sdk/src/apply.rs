@@ -863,7 +863,12 @@ pub fn prepare_maven_run_in(config: &mut RunConfig, root: &Path, fallback: Optio
 /// The user `settings.xml` from settings, else the existing one `-s` in `.mvn/maven.config`
 /// names, as `mvn` reads it; `None` = Maven's default (`~/.m2/settings.xml`).
 fn maven_user_settings(root: &Path, m: &ide_core::settings::MavenSettings) -> Option<PathBuf> {
-    setting_path(root, &m.user_settings).or_else(|| ide_core::maven_config::MavenConfig::user_settings_in(root))
+    maven_user_settings_in(root, root, m)
+}
+
+/// [`maven_user_settings`] of the Maven project in `dir`, one of those of the project at `root`.
+fn maven_user_settings_in(root: &Path, dir: &Path, m: &ide_core::settings::MavenSettings) -> Option<PathBuf> {
+    setting_path(root, &m.user_settings).or_else(|| ide_core::maven_config::MavenConfig::user_settings_in(dir))
 }
 
 /// The local repository the Maven options of the project at `root` name
@@ -876,6 +881,11 @@ pub fn project_maven_repository(root: &Path) -> Option<PathBuf> {
     if manifest.is_some_and(|name| *name != "pom.xml") {
         return None;
     }
+    maven_options_repository(root)
+}
+
+/// The local repository the options of a Maven run in `root` name.
+fn maven_options_repository(root: &Path) -> Option<PathBuf> {
     let var = |name: &str| ide_core::process::host_var_os_in(root, name);
     ide_core::maven_config::MavenConfig::local_repository_in(root, &crate::home_dir()?, var)
 }
@@ -884,9 +894,16 @@ pub fn project_maven_repository(root: &Path) -> Option<PathBuf> {
 /// options name, else `<localRepository>` of the user `settings.xml` ([`maven_user_settings`]),
 /// else `~/.m2/repository` (Maven reads no other user settings then); `None` = Maven's default.
 pub fn maven_local_repository(root: &Path, s: &Settings) -> Option<PathBuf> {
+    maven_local_repository_in(root, root, s)
+}
+
+/// [`maven_local_repository`] of the Maven project in `dir`, one of those of the project at `root`.
+pub fn maven_local_repository_in(root: &Path, dir: &Path, s: &Settings) -> Option<PathBuf> {
     let m = &s.languages.java.maven;
-    setting_path(root, &m.local_repository).or_else(|| project_maven_repository(root)).or_else(|| {
-        let file = maven_user_settings(root, m)?;
+    // Another folder than `root` is known to be a Maven project's, also with a `pom-*.xml` beside a Gradle build.
+    let own = || if dir == root { project_maven_repository(root) } else { maven_options_repository(dir) };
+    setting_path(root, &m.local_repository).or_else(own).or_else(|| {
+        let file = maven_user_settings_in(root, dir, m)?;
         let home = crate::home_dir()?;
         Some(settings_local_repository(&file, &home).unwrap_or_else(|| home.join(".m2").join("repository")))
     })

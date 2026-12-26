@@ -23,6 +23,12 @@ pub(in crate::ops) fn pom_scope(project: &Project, path: &Path) -> Scope {
     scope_at(project, member.unwrap_or(&project.root))
 }
 
+/// The folder Maven runs in for the POM at `path`: that of the Maven project owning it in the last
+/// build model, else the folder of `scope`.
+pub(in crate::ops) fn maven_dir(project: &Project, scope: &Scope, path: &Path) -> PathBuf {
+    project.maven_dirs.read().get(&scope.root, path).unwrap_or(&scope.root).clone()
+}
+
 fn member_of<'a>(members: &'a [PathBuf], path: &Path) -> Option<&'a PathBuf> {
     members.iter().filter(|p| path.starts_with(p)).max_by_key(|p| p.components().count())
 }
