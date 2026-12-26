@@ -20,6 +20,7 @@ pub struct Settings {
     pub editor: EditorSettings,
     /// The active keymap of this operating system (see [`keymap_for_host_os`]).
     #[serde(deserialize_with = "keymap_for_host_os")]
+    #[specta(type = String)]
     pub keymap: String,
     pub files: FileSettings,
     /// Per-action keybinding overrides on top of the `keymap` preset: action id →
