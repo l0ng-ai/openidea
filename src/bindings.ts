@@ -12327,6 +12327,8 @@ export type EditorAppearanceSettings = {
 	caretBlinkPeriod?: number,
 	/**  Fade the caret in and out instead of toggling it; rounds its corners. */
 	smoothCaretBlinking?: boolean,
+	/**  Smooth caret blinking style: `smooth` | `phase` | `expand`. */
+	caretBlinkStyle?: string,
 	blockCaret?: boolean,
 	/**  Animate the caret between positions when it is moved. */
 	smoothCaretMovement?: boolean,

@@ -94,10 +94,45 @@ export const caretStyles = {
     marginLeft: "0",
     background: "color-mix(in srgb, var(--caret, var(--fg-strong)) 55%, transparent)",
   },
-  // Use smooth caret blinking: fade through CodeMirror's blink keyframes instead of stepping; rounded caret.
-  "&.cm-openidea-smoothCaretBlink.cm-focused > .cm-scroller > .cm-cursorLayer": {
-    animationTimingFunction: "cubic-bezier(0.7, 0, 0.3, 1)",
+  // Use smooth caret blinking: VS Code–style smooth / phase / expand keyframes; rounded caret.
+  "@keyframes cm-blink-smooth": { "0%, 20%": { opacity: 1 }, "60%, 100%": { opacity: 0 } },
+  "@keyframes cm-blink-smooth2": { "0%, 20%": { opacity: 1 }, "60%, 100%": { opacity: 0 } },
+  "@keyframes cm-blink-phase": { "0%, 20%": { opacity: 1 }, "90%, 100%": { opacity: 0 } },
+  "@keyframes cm-blink-phase2": { "0%, 20%": { opacity: 1 }, "90%, 100%": { opacity: 0 } },
+  "@keyframes cm-blink-expand": {
+    "0%, 20%": { transform: "scaleY(1)" },
+    "80%, 100%": { transform: "scaleY(0)" },
   },
+  "@keyframes cm-blink-expand2": {
+    "0%, 20%": { transform: "scaleY(1)" },
+    "80%, 100%": { transform: "scaleY(0)" },
+  },
+  "&.cm-openidea-caretBlink-smooth.cm-focused:not(.cm-openidea-scrolling) > .cm-scroller > .cm-cursorLayer": {
+    animation: "cm-blink-smooth var(--openidea-caret-blink-period, 500ms) ease-in-out infinite alternate !important",
+  },
+  "&.cm-openidea-caretBlink-smooth.cm-focused:not(.cm-openidea-scrolling) > .cm-scroller > .cm-cursorLayer.cm-openidea-blinkAlt":
+    {
+      animationName: "cm-blink-smooth2 !important",
+    },
+  "&.cm-openidea-caretBlink-phase.cm-focused:not(.cm-openidea-scrolling) > .cm-scroller > .cm-cursorLayer": {
+    animation: "cm-blink-phase var(--openidea-caret-blink-period, 500ms) ease-in-out infinite alternate !important",
+  },
+  "&.cm-openidea-caretBlink-phase.cm-focused:not(.cm-openidea-scrolling) > .cm-scroller > .cm-cursorLayer.cm-openidea-blinkAlt":
+    {
+      animationName: "cm-blink-phase2 !important",
+    },
+  "&.cm-openidea-caretBlink-expand.cm-focused > .cm-scroller > .cm-cursorLayer": {
+    animation: "none !important",
+  },
+  "&.cm-openidea-caretBlink-expand.cm-focused:not(.cm-openidea-scrolling) > .cm-scroller > .cm-cursorLayer > .cm-cursor":
+    {
+      transformOrigin: "center",
+      animation: "cm-blink-expand var(--openidea-caret-blink-period, 500ms) ease-in-out infinite alternate",
+    },
+  "&.cm-openidea-caretBlink-expand.cm-focused:not(.cm-openidea-scrolling) > .cm-scroller > .cm-cursorLayer.cm-openidea-blinkAlt > .cm-cursor":
+    {
+      animationName: "cm-blink-expand2",
+    },
   "&.cm-openidea-smoothCaretBlink .cm-cursor": { borderRadius: "1px" },
   "&.cm-openidea-smoothCaretBlink.cm-openidea-blockCaret .cm-cursor": { borderRadius: "2px" },
   // Use smooth caret movement: Snappy lands at once and settles, Gliding travels visibly.
@@ -109,9 +144,11 @@ export const caretStyles = {
   },
   "@media (prefers-reduced-motion: reduce)": {
     ".cm-cursorLayer.cm-openidea-caretGlide > .cm-cursor": { transition: "none" },
+    "&.cm-openidea-caretBlink-expand.cm-focused > .cm-scroller > .cm-cursorLayer > .cm-cursor": { animation: "none" },
   },
   // No blink while the editor scrolls (cm/prefs.ts `caretBlinkPause`); the caret shows solid then.
-  "&.cm-openidea-scrolling > .cm-scroller > .cm-cursorLayer": { animation: "none !important" },
+  "&.cm-openidea-scrolling > .cm-scroller > .cm-cursorLayer, &.cm-openidea-scrolling > .cm-scroller > .cm-cursorLayer > .cm-cursor":
+    { animation: "none !important" },
 };
 
 export const EDITOR_BRACE = "var(--bg-matched-brace, color-mix(in srgb, var(--accent) 22%, transparent))";

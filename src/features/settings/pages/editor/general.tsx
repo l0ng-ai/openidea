@@ -371,7 +371,20 @@ const APPEARANCE = editorPage({
           label: "Caret blinking (ms):",
           inline: { kind: "number", key: `${P}.appearance.caretBlinkPeriod`, min: 100, max: 2000 },
         },
-        { t: "check", key: `${P}.appearance.smoothCaretBlinking`, label: "Use smooth caret blinking" },
+        {
+          t: "check",
+          key: `${P}.appearance.smoothCaretBlinking`,
+          label: "Use smooth caret blinking",
+          inline: {
+            kind: "select",
+            key: `${P}.appearance.caretBlinkStyle`,
+            options: [
+              { value: "smooth", label: "Smooth" },
+              { value: "phase", label: "Phase" },
+              { value: "expand", label: "Expand" },
+            ],
+          },
+        },
         { t: "check", key: `${P}.appearance.blockCaret`, label: "Use block caret" },
         {
           t: "check",

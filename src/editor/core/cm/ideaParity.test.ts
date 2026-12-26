@@ -878,6 +878,43 @@ describe("caret blink", () => {
     v.dispatch({ effects: slot.reconfigure([]) });
     expect(scrolling(v)).toBe(false);
   });
+
+  it("applies VS Code blink styles (smooth, phase, expand) and period only while blinking is on", () => {
+    for (const style of ["smooth", "phase", "expand"] as const) {
+      const v = make(
+        "ab|c",
+        caret({ caretBlinking: true, caretBlinkPeriod: 420, smoothCaretBlinking: true, caretBlinkStyle: style }),
+      );
+      expect(v.dom.classList.contains("cm-openidea-smoothCaretBlink")).toBe(true);
+      expect(v.dom.classList.contains(`cm-openidea-caretBlink-${style}`)).toBe(true);
+      expect(v.dom.style.getPropertyValue("--openidea-caret-blink-period")).toBe("420ms");
+    }
+    // Unknown values fall back to smooth; disabling caretBlinking removes the blink animation class.
+    const fallback = make("ab|c", caret({ caretBlinking: true, smoothCaretBlinking: true, caretBlinkStyle: "other" }));
+    expect(fallback.dom.classList.contains("cm-openidea-caretBlink-smooth")).toBe(true);
+
+    const solid = make("ab|c", caret({ caretBlinking: false, smoothCaretBlinking: true, caretBlinkStyle: "expand" }));
+    expect(solid.dom.classList.contains("cm-openidea-smoothCaretBlink")).toBe(true);
+    expect(solid.dom.className).not.toMatch(/cm-openidea-caretBlink-/);
+  });
+
+  it("restarts smooth caret blink on selection changes and cleans up on reconfigure", () => {
+    const slot = new Compartment();
+    const v = make(
+      "ab|c",
+      slot.of(caret({ caretBlinking: true, smoothCaretBlinking: true, caretBlinkStyle: "phase" })),
+    );
+    const layer = v.scrollDOM.querySelector(".cm-cursorLayer")!;
+    expect(layer.classList.contains("cm-openidea-blinkAlt")).toBe(false);
+    v.dispatch({ selection: { anchor: 1 } });
+    expect(layer.classList.contains("cm-openidea-blinkAlt")).toBe(true);
+    v.dispatch({ selection: { anchor: 0 } });
+    expect(layer.classList.contains("cm-openidea-blinkAlt")).toBe(false);
+    v.dispatch({ selection: { anchor: 1 } });
+    expect(layer.classList.contains("cm-openidea-blinkAlt")).toBe(true);
+    v.dispatch({ effects: slot.reconfigure([]) });
+    expect(layer.classList.contains("cm-openidea-blinkAlt")).toBe(false);
+  });
 });
 
 describe("smooth caret", () => {
@@ -915,12 +952,27 @@ describe("smooth caret", () => {
     expect(plain.dom.className).not.toMatch(/smoothCaretBlink|caretMotion/);
   });
 
-  it("glides selection-only moves and puts the caret in place at once when typing", () => {
+  it("glides selection moves and typing, and snaps on non-selection document edits or off-screen jumps", () => {
     const v = smoothCaret();
     v.dispatch({ selection: { anchor: 1 } });
+    // Glide turns on synchronously before measure so drawSelection cannot beat it in the measure queue.
+    expect(glides(v)).toBe(true);
     measure(v);
     expect(glides(v)).toBe(true);
+
+    // Typing glides like VS Code's `cursorSmoothCaretAnimation: "on"`.
     v.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 2 } });
+    measure(v);
+    expect(glides(v)).toBe(true);
+
+    // A non-selection document edit (e.g. external reload/format) snaps.
+    v.dispatch({ changes: { from: 0, insert: "y" } });
+    expect(glides(v)).toBe(false);
+
+    // Off-screen moves cancel the glide on measure.
+    v.coordsAtPos = () => ({ left: 0, right: 0, top: 200, bottom: 210 });
+    v.dispatch({ selection: { anchor: 0 } });
+    measure(v);
     expect(glides(v)).toBe(false);
   });
 
@@ -1047,19 +1099,23 @@ describe("smooth caret", () => {
     expect(cancelled).toEqual([]);
     expect(glides(v)).toBe(true);
 
-    // A document change still cancels the glide immediately.
+    // A non-selection document change still cancels the glide immediately.
     v.dispatch({ changes: { from: 0, insert: "x" } });
     expect(cancelled).toEqual(["left"]);
     expect(glides(v)).toBe(false);
   });
 
-  it("commits transition styles on existing carets when re-enabling glide after typing", () => {
+  it("commits transition styles on existing carets when re-enabling glide after a drag", () => {
     const v = smoothCaret();
     const win = v.dom.ownerDocument.defaultView!;
-    // Ensure a cursor element exists before typing disables glide.
+    // Ensure a cursor element exists before a drag disables glide.
     v.dispatch({ selection: { anchor: 1 } });
     measure(v);
-    v.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 2 } });
+    const drag = pointer(v);
+    drag.press();
+    drag.move(40);
+    v.dispatch({ selection: { anchor: 0, head: 2 }, userEvent: "select.pointer" });
+    drag.release();
     measure(v);
     expect(glides(v)).toBe(false);
 
