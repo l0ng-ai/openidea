@@ -595,24 +595,35 @@ async fn project_reload_reimports_on_jdtls_and_java_analyzer() {
     }
 }
 
-/// A server that announces `java-analyzer/gradleReload` is re-imported through the explicit
-/// reload request with the build roots, not through build-file change events.
+/// A server that announces `java-analyzer/gradleReload` runs Gradle once for a build, however
+/// many modules it has; a Maven build is still re-imported through its changed files.
 #[tokio::test(flavor = "multi_thread")]
 async fn project_reload_reruns_gradle_on_a_server_that_announces_the_reload() {
     let mut caps = incremental_caps();
     caps["experimental"] = json!({ "java-analyzer/gradleReload": true });
     let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
-    let pom = h.root.join("pom.xml");
-    std::fs::write(&pom, "<project/>").unwrap();
+    let file = |path: &str| {
+        let path = h.root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        path
+    };
+    file("settings.gradle.kts");
+    let modules = [file("build.gradle.kts"), file("app/build.gradle.kts"), file("lib/build.gradle")];
+    let pom = file("tool/pom.xml");
     h.open("Main.java", "class Main {}");
     h.wait_status("java-analyzer", ServerStatus::Ready).await;
     let s = h.launcher.state("java-analyzer");
 
-    h.mgr.java_analyzer_reimport(std::slice::from_ref(&pom));
+    h.mgr.java_analyzer_reimport(&modules);
     let reloads = || s.requested("java-analyzer/gradleReload");
     eventually(|| reloads().len() == 1).await;
     assert_eq!(reloads()[0]["roots"], json!([h.root.to_string_lossy()]));
     assert!(s.notified("workspace/didChangeWatchedFiles").is_empty());
+
+    h.mgr.java_analyzer_reimport(std::slice::from_ref(&pom));
+    eventually(|| s.notified("workspace/didChangeWatchedFiles").len() == 1).await;
+    assert_eq!(reloads().len(), 1);
     h.mgr.shutdown_all().await;
 }
 
