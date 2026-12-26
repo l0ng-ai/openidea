@@ -1,6 +1,8 @@
 {
   "Cargo": "Cargo",
   "Cargo command": "Cargo command",
+  "Java language server ran out of memory": "Java language server ran out of memory",
+  "Java Settings…": "Java Settings…",
   "Test arguments": "Test arguments",
   "Passed after -- for cargo test.": "Passed after -- for cargo test.",
   "1 comment": "1 comment",
@@ -19,6 +21,7 @@
   "Send 1 comment": "Send 1 comment",
   "The file changed meanwhile": "The file changed meanwhile",
   "The file changed; rename cancelled": "The file changed; rename cancelled",
+  "The Java language server stopped because it reached its memory limit and is restarted, so code intelligence may pause. If this happens again, raise the limit in its JVM options, for example -Xmx4g.": "The Java language server stopped because it reached its memory limit and is restarted, so code intelligence may pause. If this happens again, raise the limit in its JVM options, for example -Xmx4g.",
   "the plugin rename target cannot be resolved": "the plugin rename target cannot be resolved",
   "indexed rename target is no longer available": "indexed rename target is no longer available",
   "indexed rename target changed": "indexed rename target changed",

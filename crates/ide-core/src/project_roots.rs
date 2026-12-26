@@ -74,9 +74,8 @@ pub fn is_linked_worktree(dir: &Path) -> bool {
     gitdir.parent().and_then(Path::file_name).is_some_and(|name| name == "worktrees")
 }
 
-/// The common `.git` directory of the repository a linked worktree in `dir` belongs to.
-/// `None` when the gitdir target is unavailable, so the owning repository cannot be told.
-fn worktree_common_dir(dir: &Path) -> Option<PathBuf> {
+/// The existing gitdir that the `.git` file in `dir` names.
+fn gitfile_dir(dir: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(dir.join(".git")).ok()?;
     let raw = text.lines().find_map(|line| line.strip_prefix("gitdir:"))?.trim();
     if raw.is_empty() {
@@ -84,9 +83,19 @@ fn worktree_common_dir(dir: &Path) -> Option<PathBuf> {
     }
     let target = Path::new(raw);
     let gitdir = if target.is_absolute() { target.to_path_buf() } else { dir.join(target) };
-    if !gitdir.is_dir() {
-        return None;
-    }
+    gitdir.is_dir().then_some(gitdir)
+}
+
+/// The Git directory that holds what all checkouts of the repository at `dir` share.
+pub fn repository_git_dir(dir: &Path) -> Option<PathBuf> {
+    let git = dir.join(".git");
+    if git.is_dir() { Some(git) } else { worktree_common_dir(dir).or_else(|| gitfile_dir(dir)) }
+}
+
+/// The common `.git` directory of the repository a linked worktree in `dir` belongs to.
+/// `None` when the gitdir target is unavailable, so the owning repository cannot be told.
+fn worktree_common_dir(dir: &Path) -> Option<PathBuf> {
+    let gitdir = gitfile_dir(dir)?;
     let common_raw = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
     let common_raw = common_raw.trim();
     if common_raw.is_empty() {
@@ -163,18 +172,23 @@ pub fn discover_matching_skipping(
                 continue;
             }
         }
-        // A source folder may itself be a build root (e.g. src/pom.xml), but
-        // source trees without their own build marker are never searched.
+        // A source folder may itself be a build root (e.g. src/pom.xml), even below the depth
+        // limit; its sources are then never searched. Otherwise it may group projects
+        // (src/api, src/services/web) and is searched like any folder, except its source sets.
         let source = dir.join("src");
-        if source.is_dir() && !source.is_symlink() && !skip_dir(&source) && marked(&source) {
+        let source_root = source.is_dir() && !source.is_symlink() && !skip_dir(&source) && marked(&source);
+        if source_root {
             found.push(source);
         }
         if depth < max_depth {
+            let in_source = depth > 0 && dir.ends_with("src");
             pending.extend(
                 children(&dir)
                     .into_iter()
                     .rev()
-                    .filter(|child| !child.ends_with("src") && !skip_dir(child))
+                    .filter(|child| !(source_root && child.ends_with("src")))
+                    .filter(|child| !(in_source && (child.ends_with("main") || child.ends_with("test"))))
+                    .filter(|child| !skip_dir(child))
                     .map(|child| (child, depth + 1)),
             );
         }
@@ -356,6 +370,42 @@ mod tests {
         }
         std::fs::write(root.join("Cargo.toml"), "").unwrap();
         assert_eq!(discover(root, &["Cargo.toml"]), [root]);
+    }
+
+    #[test]
+    fn discovery_finds_projects_grouped_in_src() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for file in [
+            "package.json",
+            "src/api/build.gradle.kts",
+            "src/web/package.json",
+            "src/web/e2e/package.json",
+            "src/web/src/app/package.json",
+            "src/services/mail/package.json",
+            "src/main/package.json",
+            "src/test/resources/sample/build.gradle.kts",
+            "a/b/src/deep/package.json",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        assert_eq!(discover(root, &["build.gradle.kts"]), [root.join("src/api")]);
+        let packages = |skip: &str| {
+            let cancel = crate::CancellationToken::new();
+            let skip = root.join(skip);
+            discover_matching_skipping(
+                root,
+                SEARCH_DEPTH,
+                false,
+                &cancel,
+                |dir| dir == skip,
+                |dir| dir.join("package.json").is_file(),
+            )
+        };
+        assert_eq!(packages("none"), ["", "src/services/mail", "src/web", "src/web/e2e"].map(|dir| root.join(dir)));
+        assert_eq!(packages("src/web"), ["", "src/services/mail"].map(|dir| root.join(dir)));
     }
 
     #[cfg(unix)]

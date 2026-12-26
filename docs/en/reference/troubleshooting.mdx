@@ -23,7 +23,7 @@ See [Languages](/en/languages/index) for what each language needs.
 
 ## The Java language server uses a lot of memory
 
-The Java language server (jdtls) analyses every module it imports, so large Maven or Gradle builds need memory. It runs with `-Xmx2G` by default.
+The Java language server (jdtls) analyses every module it imports, so large Maven or Gradle builds need memory. It runs with `-Xmx2G` by default. When that isn't enough, it stops and starts again, and OpenIDEA shows **Java language server ran out of memory**.
 
 - **Give it more or less memory.** In **Settings › Languages & Frameworks › Java**, under **Language Server**, set **JVM options**, for example `-Xmx4g`. An option set here replaces the default for the same setting.
 - **Import less.** In the Maven tool window, right-click modules you don't work on and choose **Unlink Maven Projects**. The language server stops importing them; the files stay in the Project view, and adding the `pom.xml` again brings them back.
