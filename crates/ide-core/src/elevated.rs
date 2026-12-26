@@ -4,8 +4,8 @@
 //! [`HELPER_FLAG`], it authenticates the IDE over loopback TCP, receives the launch
 //! request, starts the target process and relays stdin/stdout/stderr and the exit
 //! status over the same connection. On Windows the helper is started through
-//! `ShellExecuteExW` with the `runas` verb (UAC). Other platforms are not supported
-//! yet and return an unavailable error when starting a launch.
+//! `ShellExecuteExW` with the `runas` verb (UAC); on Unix Remote Dev hosts the server
+//! starts it through `sudo -S` with a one-shot sudo password supplied by the client.
 
 use crate::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -20,10 +20,32 @@ use std::time::Duration;
 
 pub const HELPER_FLAG: &str = "--openidea-elevated-helper";
 
+/// A one-shot sudo password for an elevated Remote Dev launch. Kept out of `Debug`
+/// output and never serialized into run configurations or launch requests.
+#[derive(Clone)]
+pub struct ElevationPassword(String);
+
+impl ElevationPassword {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ElevationPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ElevationPassword([REDACTED])")
+    }
+}
+
 const FRAME_STDIN: u8 = 0;
 const FRAME_STDOUT: u8 = 1;
 const FRAME_STDERR: u8 = 2;
 const FRAME_CONTROL: u8 = 3;
+const FRAME_TCP: u8 = 4;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,6 +70,10 @@ pub struct LaunchRequest {
     /// Redirect stdin from this file instead of accepting input over the relay.
     #[serde(default)]
     pub stdin_file: Option<String>,
+    /// The elevated adapter listens on this loopback port; the helper connects to it as the
+    /// same elevated user and relays the TCP stream over [`FRAME_TCP`].
+    #[serde(default)]
+    pub tcp_target: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -169,7 +195,6 @@ fn auth_proof(secret: &[u8; 32], label: &[u8], parent_challenge: &[u8; 32], help
     hmac_sha256(secret, &data)
 }
 
-#[cfg(any(windows, test))]
 fn authenticate_as_parent(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Result<()> {
     let parent_challenge = random_bytes();
     stream.write_all(&parent_challenge)?;
@@ -187,7 +212,6 @@ fn authenticate_as_parent(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Resu
     stream.flush()
 }
 
-#[cfg(any(windows, test))]
 fn authenticate_accepted_stream(mut stream: TcpStream, secret: &[u8; 32]) -> io::Result<TcpStream> {
     // On Windows an accepted socket inherits the listener's non-blocking mode; make it
     // blocking before the challenge-response exchange.
@@ -217,14 +241,12 @@ fn authenticate_as_helper(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Resu
     Ok(())
 }
 
-#[cfg(any(windows, test))]
 struct SecretFile {
     _dir: tempfile::TempDir,
     path: std::path::PathBuf,
     secret: [u8; 32],
 }
 
-#[cfg(any(windows, test))]
 impl SecretFile {
     fn create() -> IdeResult<Self> {
         let dir = tempfile::Builder::new().prefix("openidea-elevated-").tempdir()?;
@@ -310,6 +332,34 @@ impl Drop for ElevatedStdinInner {
     }
 }
 
+/// The handle a writer uses to send a relayed TCP stream to the elevated process.
+pub struct ElevatedTcpWriter {
+    writer: Arc<Mutex<TcpStream>>,
+}
+
+impl Write for ElevatedTcpWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        write_frame(&mut *w, FRAME_TCP, buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for ElevatedTcpWriter {
+    fn drop(&mut self) {
+        if let Ok(mut w) = self.writer.lock() {
+            let _ = write_frame(&mut *w, FRAME_TCP, &[]);
+        }
+    }
+}
+
 /// Reads one relayed output stream from the elevated process.
 pub struct ChannelReader {
     rx: Arc<Mutex<ChannelState>>,
@@ -362,20 +412,41 @@ pub struct ElevatedProcess {
     writer: Arc<Mutex<TcpStream>>,
     stdout: Arc<Mutex<Option<std::sync::mpsc::Receiver<Vec<u8>>>>>,
     stderr: Arc<Mutex<Option<std::sync::mpsc::Receiver<Vec<u8>>>>>,
+    tcp: Arc<Mutex<Option<std::sync::mpsc::Receiver<Vec<u8>>>>>,
     exit: Arc<(Mutex<Option<i32>>, Condvar)>,
 }
 
 impl ElevatedProcess {
     /// Launches the helper elevated. `exe` is the application/server executable itself.
     pub fn spawn(exe: &Path, request: LaunchRequest) -> IdeResult<Self> {
-        #[cfg(not(windows))]
-        {
-            let _ = (exe, request);
-            Err(IdeError::unavailable("elevated launches are not supported on this platform"))
-        }
+        Self::spawn_with_password(exe, request, None)
+    }
+
+    /// Launches the helper elevated, optionally using a one-shot sudo password on Unix.
+    pub fn spawn_with_password(
+        exe: &Path,
+        request: LaunchRequest,
+        password: Option<&ElevationPassword>,
+    ) -> IdeResult<Self> {
         #[cfg(windows)]
         {
-            spawn_elevated_process(exe, request)
+            let _ = password;
+            return spawn_elevated_process(exe, request, None);
+        }
+        #[cfg(unix)]
+        {
+            if let Some(password) = password {
+                return spawn_elevated_process(exe, request, Some(password));
+            }
+            let _ = (exe, request);
+            Err(IdeError::unavailable(
+                "elevated launches on this host require a one-shot sudo password",
+            ))
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (exe, request, password);
+            Err(IdeError::unavailable("elevated launches are not supported on this platform"))
         }
     }
 
@@ -409,6 +480,22 @@ impl ElevatedProcess {
                 eof: false,
             })),
         }))
+    }
+
+    /// The relayed TCP stream of a TCP debug adapter, if this helper opened one.
+    pub fn tcp_reader(&self) -> Option<Box<dyn Read + Send>> {
+        let rx = self.tcp.lock().ok()?.take()?;
+        Some(Box::new(ChannelReader {
+            rx: Arc::new(Mutex::new(ChannelState {
+                rx: Some(Arc::new(Mutex::new(rx))),
+                pending: VecDeque::new(),
+                eof: false,
+            })),
+        }))
+    }
+
+    pub fn tcp_writer(&self) -> ElevatedTcpWriter {
+        ElevatedTcpWriter { writer: self.writer.clone() }
     }
 
     /// Asks the elevated helper to end the target's whole process tree.
@@ -449,16 +536,40 @@ impl Drop for ElevatedProcess {
     }
 }
 
-#[cfg(windows)]
-fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<ElevatedProcess> {
+#[cfg(any(windows, unix))]
+fn spawn_elevated_process(
+    exe: &Path,
+    request: LaunchRequest,
+    password: Option<&ElevationPassword>,
+) -> IdeResult<ElevatedProcess> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     listener.set_nonblocking(true)?;
     let secret = SecretFile::create()?;
-    launch_helper(exe, port, secret.path())?;
+    let mut launcher = launch_helper(exe, port, secret.path(), password)?;
     let (tx, rx) = std::sync::mpsc::channel::<io::Result<TcpStream>>();
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     let mut stream = loop {
+        let mut launcher_done = false;
+        if let Some(child) = launcher.as_mut() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let mut detail = String::new();
+                    if let Some(mut stderr) = child.stderr.take() {
+                        let _ = stderr.read_to_string(&mut detail);
+                    }
+                    if !status.success() {
+                        return Err(launcher_error(status, detail.trim()));
+                    }
+                    launcher_done = true;
+                }
+                Ok(None) => {}
+                Err(e) => return Err(IdeError::unavailable(format!("cannot monitor elevation launcher: {e}"))),
+            }
+        }
+        if launcher_done {
+            launcher = None;
+        }
         match listener.accept() {
             Ok((stream, _)) => {
                 let _ = stream.set_nodelay(true);
@@ -476,11 +587,14 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
         }
-        match rx.try_recv() {
-            Ok(Ok(stream)) => break stream,
-            Ok(Err(_)) | Err(_) => {}
+        if let Ok(Ok(stream)) = rx.try_recv() {
+            break stream;
         }
         if std::time::Instant::now() >= deadline {
+            if let Some(child) = launcher.as_mut() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
             return Err(IdeError::unavailable(
                 "elevation helper did not connect (elevation may have been cancelled or timed out)",
             ));
@@ -489,6 +603,11 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
     };
     drop(listener);
     drop(secret);
+    if let Some(mut child) = launcher.take() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
@@ -511,6 +630,7 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
     let writer = Arc::new(Mutex::new(write_stream));
     let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<u8>>();
     let (err_tx, err_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (tcp_tx, tcp_rx) = std::sync::mpsc::channel::<Vec<u8>>();
     let exit: Arc<(Mutex<Option<i32>>, Condvar)> = Arc::new((Mutex::new(None), Condvar::new()));
 
     let exit_thread = exit.clone();
@@ -518,6 +638,7 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
         .name("openidea-elevated-reader".into())
         .spawn(move || {
             let mut reader = stream;
+            let mut tcp_tx = Some(tcp_tx);
             loop {
                 match read_frame(&mut reader) {
                     Ok(Some((kind, data))) => match kind {
@@ -528,6 +649,15 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
                         }
                         FRAME_STDERR => {
                             let _ = err_tx.send(data);
+                        }
+                        FRAME_TCP => {
+                            if data.is_empty() {
+                                tcp_tx.take();
+                            } else if let Some(tx) = &tcp_tx
+                                && tx.send(data).is_err()
+                            {
+                                tcp_tx.take();
+                            }
                         }
                         FRAME_CONTROL => {
                             let text = String::from_utf8_lossy(&data);
@@ -562,6 +692,7 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
         writer,
         stdout: Arc::new(Mutex::new(Some(out_rx))),
         stderr: Arc::new(Mutex::new(Some(err_rx))),
+        tcp: Arc::new(Mutex::new(Some(tcp_rx))),
         exit,
     })
 }
@@ -595,43 +726,104 @@ fn quote_windows_arg(value: &str) -> String {
     out
 }
 
-#[cfg(windows)]
-fn launch_helper(exe: &Path, port: u16, secret_path: &Path) -> IdeResult<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::UI::Shell::{
-        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+#[cfg(any(windows, unix))]
+fn launcher_error(status: std::process::ExitStatus, stderr: &str) -> IdeError {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("sorry, try again")
+        || lower.contains("incorrect password")
+        || lower.contains("authentication failure")
+    {
+        return IdeError::new(crate::error::ErrorKind::PermissionDenied, "sudo authentication failed");
+    }
+    let cancelled = matches!(status.code(), Some(126 | 127))
+        || lower.contains("not authorized")
+        || lower.contains("dismissed")
+        || lower.contains("cancel");
+    if cancelled {
+        return IdeError::new(crate::error::ErrorKind::PermissionDenied, "elevation was cancelled");
+    }
+    if stderr.is_empty() {
+        IdeError::unavailable(format!("elevation helper exited before connecting ({status})"))
+    } else {
+        IdeError::unavailable(format!("elevation helper exited before connecting ({status}): {stderr}"))
+    }
+}
 
-    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
-        s.encode_wide().chain(std::iter::once(0)).collect()
-    }
-    let verb = wide(std::ffi::OsStr::new("runas"));
-    let file = wide(exe.as_os_str());
-    let secret_path = secret_path.to_string_lossy();
-    let parameters = format!("{HELPER_FLAG} {port} {}", quote_windows_arg(&secret_path));
-    let params = wide(std::ffi::OsStr::new(&parameters));
-    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-    info.lpVerb = verb.as_ptr();
-    info.lpFile = file.as_ptr();
-    info.lpParameters = params.as_ptr();
-    info.nShow = SW_HIDE;
-    let ok = unsafe { ShellExecuteExW(&mut info) };
-    if ok == 0 {
-        let err = io::Error::last_os_error();
-        // ERROR_CANCELLED (1223): the user declined the UAC prompt.
-        if err.raw_os_error() == Some(1223) {
-            return Err(IdeError::new(crate::error::ErrorKind::PermissionDenied, "elevation was cancelled"));
+#[cfg(any(windows, unix))]
+fn launch_helper(
+    exe: &Path,
+    port: u16,
+    secret_path: &Path,
+    password: Option<&ElevationPassword>,
+) -> IdeResult<Option<std::process::Child>> {
+    #[cfg(windows)]
+    {
+        let _ = password;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::UI::Shell::{
+            SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+        fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+            s.encode_wide().chain(std::iter::once(0)).collect()
         }
-        return Err(IdeError::unavailable(format!("could not start elevated helper: {err}")));
+        let verb = wide(std::ffi::OsStr::new("runas"));
+        let file = wide(exe.as_os_str());
+        let secret_path = secret_path.to_string_lossy();
+        let parameters = format!("{HELPER_FLAG} {port} {}", quote_windows_arg(&secret_path));
+        let params = wide(std::ffi::OsStr::new(&parameters));
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = SW_HIDE;
+        let ok = unsafe { ShellExecuteExW(&mut info) };
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            // ERROR_CANCELLED (1223): the user declined the UAC prompt.
+            if err.raw_os_error() == Some(1223) {
+                return Err(IdeError::new(crate::error::ErrorKind::PermissionDenied, "elevation was cancelled"));
+            }
+            return Err(IdeError::unavailable(format!("could not start elevated helper: {err}")));
+        }
+        if !info.hProcess.is_null() {
+            unsafe { CloseHandle(info.hProcess) };
+        }
+        Ok(None)
     }
-    if !info.hProcess.is_null() {
-        unsafe { CloseHandle(info.hProcess) };
+    #[cfg(unix)]
+    {
+        let password = password.ok_or_else(|| {
+            IdeError::unavailable("elevated launches on this host require a one-shot sudo password")
+        })?;
+        let port = port.to_string();
+        let mut command = Command::new("sudo");
+        command
+            .args(["-S", "-p", "", "--"])
+            .arg(exe)
+            .arg(HELPER_FLAG)
+            .arg(&port)
+            .arg(secret_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(|e| IdeError::unavailable(format!("could not start sudo for elevation: {e}")))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let written = stdin.write_all(password.as_str().as_bytes()).and_then(|_| stdin.write_all(b"\n"));
+            if let Err(e) = written {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(IdeError::unavailable(format!("could not send the sudo password: {e}")));
+            }
+        }
+        Ok(Some(child))
     }
-    Ok(())
 }
 
 /// Entry point of the elevated helper. Returns `None` when the process was not
@@ -736,6 +928,46 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
         }
     };
     let pid = child.id();
+    let mut tcp_stream = None;
+    if let Some(target_port) = request.tcp_target {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            match TcpStream::connect(("127.0.0.1", target_port)) {
+                Ok(stream) => {
+                    let _ = stream.set_nodelay(true);
+                    tcp_stream = Some(stream);
+                    break;
+                }
+                Err(e) => {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        let _ = send_response(
+                            &mut stream,
+                            &HelperResponse {
+                                pid: None,
+                                error: Some(format!("debug adapter exited before accepting connections ({status})")),
+                            },
+                        );
+                        return 1;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        let _ = send_response(
+                            &mut stream,
+                            &HelperResponse {
+                                pid: None,
+                                error: Some(format!(
+                                    "could not connect to debug adapter at 127.0.0.1:{target_port}: {e}"
+                                )),
+                            },
+                        );
+                        kill_child_tree(pid);
+                        let _ = child.wait();
+                        return 1;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
     if send_response(&mut stream, &HelperResponse { pid: Some(pid), error: None }).is_err() {
         kill_child_tree(pid);
         let _ = child.wait();
@@ -764,6 +996,45 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
         let _ = done_tx.send(());
     }
     drop(done_tx);
+    let tcp_writer = tcp_stream.map(|stream| Arc::new(Mutex::new(Some(stream))));
+    let mut tcp_read = None;
+    if let Some(writer) = &tcp_writer
+        && let Ok(guard) = writer.lock()
+    {
+        tcp_read = guard.as_ref().and_then(|stream| stream.try_clone().ok());
+    }
+    if let Some(mut tcp_read) = tcp_read {
+        let frames = write_stream.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                match tcp_read.read(&mut buf) {
+                    Ok(0) => {
+                        if let Ok(mut w) = frames.lock() {
+                            let _ = write_frame(&mut *w, FRAME_TCP, &[]);
+                        }
+                        break;
+                    }
+                    Ok(n) => {
+                        let sent = match frames.lock() {
+                            Ok(mut w) => write_frame(&mut *w, FRAME_TCP, &buf[..n]).is_ok(),
+                            Err(_) => false,
+                        };
+                        if !sent {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        if let Ok(mut w) = frames.lock() {
+                            let _ = write_frame(&mut *w, FRAME_TCP, &[]);
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+    }
     let child_done = Arc::new(AtomicBool::new(false));
     let child_done_reader = child_done.clone();
     let mut read_stream = stream;
@@ -779,6 +1050,23 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
                         && pipe.write_all(&data).is_err()
                     {
                         stdin.take();
+                    }
+                }
+                Ok(Some((FRAME_TCP, data))) => {
+                    if let Some(writer) = &tcp_writer
+                        && let Ok(mut guard) = writer.lock()
+                    {
+                        if data.is_empty() {
+                            guard.take();
+                        } else {
+                            let failed = match guard.as_mut() {
+                                Some(pipe) => pipe.write_all(&data).is_err(),
+                                None => false,
+                            };
+                            if failed {
+                                guard.take();
+                            }
+                        }
                     }
                 }
                 Ok(Some((FRAME_CONTROL, data))) if data == b"kill" => signal_child_tree(pid, true),
@@ -1021,6 +1309,7 @@ mod tests {
                 clear_env: false,
                 raw_args: true,
                 stdin_file: None,
+                tcp_target: None,
             }
         }
         #[cfg(not(windows))]
@@ -1033,6 +1322,7 @@ mod tests {
                 clear_env: false,
                 raw_args: false,
                 stdin_file: None,
+                tcp_target: None,
             }
         }
     }
@@ -1048,6 +1338,7 @@ mod tests {
                 clear_env: false,
                 raw_args: true,
                 stdin_file: None,
+                tcp_target: None,
             }
         }
         #[cfg(not(windows))]
@@ -1060,6 +1351,7 @@ mod tests {
                 clear_env: false,
                 raw_args: false,
                 stdin_file: None,
+                tcp_target: None,
             }
         }
     }
@@ -1075,6 +1367,7 @@ mod tests {
                 clear_env: false,
                 raw_args: true,
                 stdin_file: None,
+                tcp_target: None,
             }
         }
         #[cfg(not(windows))]
@@ -1087,6 +1380,7 @@ mod tests {
                 clear_env: false,
                 raw_args: false,
                 stdin_file: None,
+                tcp_target: None,
             }
         }
     }
@@ -1149,6 +1443,51 @@ mod tests {
         assert!(text.contains("hello"), "{text:?}");
         assert_eq!(code, 0);
         assert_eq!(helper.join().unwrap(), 0);
+    }
+
+    #[test]
+    fn relays_tcp_stream_through_helper() {
+        let target = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let echo = std::thread::spawn(move || {
+            let (mut stream, _) = target.accept().unwrap();
+            let mut buf = [0u8; 4];
+            stream.read_exact(&mut buf).unwrap();
+            stream.write_all(&buf).unwrap();
+            stream.flush().unwrap();
+        });
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let helper = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut request = long_running_request();
+            request.tcp_target = Some(target_port);
+            helper_execute(stream, request)
+        });
+        let mut parent = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        parent.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let response = read_response(&mut parent);
+        assert!(response.error.is_none(), "{:?}", response.error);
+        write_frame(&mut parent, FRAME_TCP, b"ping").unwrap();
+        loop {
+            match read_frame(&mut parent).unwrap() {
+                Some((FRAME_TCP, data)) => {
+                    assert_eq!(data, b"ping");
+                    break;
+                }
+                Some((FRAME_CONTROL, _)) => panic!("helper exited before the TCP relay replied"),
+                Some(_) => {}
+                None => panic!("helper closed before the TCP relay replied"),
+            }
+        }
+        drop(parent);
+        echo.join().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(helper.join().unwrap());
+        });
+        let code = rx.recv_timeout(Duration::from_secs(10)).expect("helper did not exit");
+        assert_eq!(code, 0);
     }
 
     #[test]
