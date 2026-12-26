@@ -88,6 +88,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "defaults"],
     &["agents", "customModels"],
     &["agents", "newTaskApprovals"],
+    &["agents", "reviewEdits"],
     &["agents", "observability"],
     &["agents", "resumeInterrupted"],
     &["agents", "confirmTerminateOnClose"],
@@ -550,6 +551,16 @@ impl ProjectSettingsReader {
             #[cfg(test)]
             user_merges: 0,
         }
+    }
+
+    /// [`Self::effective`]; none when the project's settings file can't be read, as what it sets
+    /// isn't known.
+    pub fn effective_if_readable(&mut self, root: &Path) -> Option<Settings> {
+        let readable = match std::fs::read_to_string(project_dir::path(root, PROJECT_FILE)) {
+            Ok(text) => parse_layer(&text).is_ok(),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+        readable.then(|| self.effective(root))
     }
 
     /// The effective settings of the project at `root`.
@@ -2103,6 +2114,22 @@ mod tests {
     }
 
     #[test]
+    fn completion_show_full_method_signatures_is_a_known_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let store = SettingsStore::load(&cfg, Some(&proj));
+
+        // Failed on main: the frontend setting key was missing from the backend `Settings`
+        // defaults, so writing it reported "unknown setting" and the toggle never applied.
+        let s = store.set(SettingsScope::Global, "editor.completion.showFullMethodSignatures", json!(true)).unwrap();
+        assert!(s.editor.completion.show_full_method_signatures);
+        let s = store.set(SettingsScope::Global, "editor.completion.showFullMethodSignatures", json!(false)).unwrap();
+        assert!(!s.editor.completion.show_full_method_signatures);
+    }
+
+    #[test]
     fn set_preserves_comments_and_validates() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
@@ -2943,6 +2970,21 @@ mod tests {
         );
         let s = settings.set(SettingsScope::Global, "languages.markdown.mdxExecution", json!("trusted")).unwrap();
         assert_eq!(s.languages.markdown.mdx_execution, MdxExecutionPolicy::Trusted);
+    }
+
+    #[test]
+    fn review_edits_is_off_and_only_the_users_to_turn_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, project) = (tmp.path().join("cfg"), tmp.path().join("project"));
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::create_dir_all(&cfg).unwrap();
+        // Settings written before the key existed.
+        std::fs::write(cfg.join("settings.toml"), "[agents]\nnewTaskApprovals = \"ask\"\n").unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nreviewEdits = true\n").unwrap();
+        let settings = SettingsStore::load(&cfg, Some(&project));
+        assert!(!settings.effective().agents.review_edits);
+        assert!(settings.set(SettingsScope::Project, "agents.reviewEdits", json!(true)).is_err());
+        assert!(settings.set(SettingsScope::Global, "agents.reviewEdits", json!(true)).unwrap().agents.review_edits);
     }
 
     #[test]

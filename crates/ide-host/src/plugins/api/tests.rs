@@ -78,6 +78,7 @@ fn net_questions_are_exclusive_throttled_and_cancelled() {
             package_hash: "h",
             required: vec![Capability::NetAsk],
             optional: vec![],
+            apis: BTreeMap::new(),
         },
         &[],
         BTreeMap::new(),
@@ -327,6 +328,95 @@ fn storage_quota_counts_utf8_keys_and_values_and_preserves_data_on_failure() {
     api.storage_set(key, Some("small".into())).unwrap();
     api.storage_set("other", Some("value".into())).unwrap();
     assert_eq!(api.storage_get("other").unwrap().as_deref(), Some("value"));
+}
+
+#[test]
+fn settings_get_caches_schema_by_ui_revision_and_uses_single_key_lookup() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct CountingWorkspace {
+        full_map_calls: AtomicUsize,
+        single_key_calls: AtomicUsize,
+        value: Mutex<serde_json::Value>,
+    }
+
+    impl PluginWorkspace for CountingWorkspace {
+        fn projects(&self) -> Vec<PathBuf> {
+            Vec::new()
+        }
+        fn buffer_text(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn document(&self, _: &Path) -> Option<(u64, String)> {
+            None
+        }
+        fn apply_edits(&self, _: &Path, _: u64, _: &[TextEdit], _: bool) -> Result<u64, HostError> {
+            Err(HostError::NotFound("unused".into()))
+        }
+        fn trusted(&self, _: &Path) -> bool {
+            true
+        }
+        fn project_of(&self, _: &str) -> Option<PathBuf> {
+            None
+        }
+        fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+            Ok(())
+        }
+        fn plugin_settings(&self, _: &str, _: Option<&Path>) -> serde_json::Map<String, serde_json::Value> {
+            self.full_map_calls.fetch_add(1, Ordering::Relaxed);
+            serde_json::Map::new()
+        }
+        fn plugin_setting(&self, _: &str, _: Option<&Path>, key: &str) -> Option<serde_json::Value> {
+            self.single_key_calls.fetch_add(1, Ordering::Relaxed);
+            (key == "enabled").then(|| self.value.lock().clone())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let api = api(tmp.path(), Arc::default());
+    let workspace = Arc::new(CountingWorkspace {
+        full_map_calls: AtomicUsize::new(0),
+        single_key_calls: AtomicUsize::new(0),
+        value: Mutex::new(serde_json::json!(true)),
+    });
+    *api.shared.workspace.write() = Some(workspace.clone());
+
+    let decl = |default_val: bool| ide_extension::UiContribution {
+        plugin_id: api.id().into(),
+        point: super::super::ui_points::SETTINGS.into(),
+        key: "settings".into(),
+        decl: serde_json::json!({
+            "properties": [
+                {
+                    "key": "enabled",
+                    "type": "boolean",
+                    "title": "Enabled",
+                    "default": default_val
+                },
+                {
+                    "key": "fallback",
+                    "type": "boolean",
+                    "title": "Fallback",
+                    "default": default_val
+                }
+            ]
+        }),
+    };
+
+    let first_guard = api.shared.ui.insert(decl(false));
+    assert_eq!(api.setting(None, "enabled").as_deref(), Some("true"));
+    assert_eq!(api.setting(None, "fallback").as_deref(), Some("false"));
+    assert_eq!(workspace.full_map_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(workspace.single_key_calls.load(Ordering::Relaxed), 2);
+    let rev1 = api.shared.setting_schemas.read().get(api.id()).unwrap().0;
+    assert_eq!(rev1, api.shared.ui.revision());
+
+    // Dropping and re-registering bumps UiStore revision and refreshes the cached schema.
+    drop(first_guard);
+    let _second_guard = api.shared.ui.insert(decl(true));
+    assert_eq!(api.setting(None, "fallback").as_deref(), Some("true"));
+    let rev2 = api.shared.setting_schemas.read().get(api.id()).unwrap().0;
+    assert_ne!(rev1, rev2);
 }
 
 #[test]
@@ -806,7 +896,7 @@ fn start_stream_lossless_backpressure_fast_producer() {
     let (api, make_cmd) = test_proc_api(tmp.path());
     let cmd = make_cmd("head -c 65536 /dev/zero | tr '\\0' 'A'", "[Console]::Out.Write('A' * 65536)");
     let options = ProcessOptions { buffer_bytes: Some(4096), max_output_bytes: Some(1 << 20) };
-    let id = api.start_process_stream(cmd, None, None, Some(options)).unwrap();
+    let id = api.start_process_stream(cmd, None, None, Some(options), None).unwrap();
     let mut total_out = String::new();
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
@@ -833,7 +923,7 @@ fn start_stream_dual_stream_concurrency() {
         "[Console]::Out.Write('O' * 10000); [Console]::Error.Write('E' * 10000)",
     );
     let options = ProcessOptions { buffer_bytes: Some(4096), max_output_bytes: Some(1 << 20) };
-    let id = api.start_process_stream(cmd, None, None, Some(options)).unwrap();
+    let id = api.start_process_stream(cmd, None, None, Some(options), None).unwrap();
     let mut total_stdout = String::new();
     let mut total_stderr = String::new();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -861,7 +951,7 @@ fn start_stream_total_limit_overflow() {
     let (api, make_cmd) = test_proc_api(tmp.path());
     let cmd = make_cmd("head -c 2097152 /dev/zero | tr '\\0' 'X'", "[Console]::Out.Write('X' * 2097152)");
     let options = ProcessOptions { buffer_bytes: Some(4096), max_output_bytes: Some(1 << 20) };
-    let id = api.start_process_stream(cmd, None, None, Some(options)).unwrap();
+    let id = api.start_process_stream(cmd, None, None, Some(options), None).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut err = None;
     while Instant::now() < deadline {
@@ -890,20 +980,22 @@ fn run_captured_configurable_limits() {
     let token = CancellationToken::new();
     let cmd = make_cmd("head -c 2097152 /dev/zero | tr '\\0' 'Z'", "[Console]::Out.Write('Z' * 2097152)");
     let opts_ok = ProcessOptions { max_output_bytes: Some(4 << 20), buffer_bytes: None };
-    let out =
-        api.run_process_with_options(cmd.clone(), None, None, &token, Duration::from_secs(10), Some(opts_ok)).unwrap();
+    let out = api
+        .run_process_with_options(cmd.clone(), None, None, &token, Duration::from_secs(10), Some(opts_ok), None)
+        .unwrap();
     assert_eq!(out.status, Some(0));
     assert_eq!(out.stdout.len(), 2097152);
 
     let opts_fail = ProcessOptions { max_output_bytes: Some(1 << 20), buffer_bytes: None };
-    let err =
-        api.run_process_with_options(cmd, None, None, &token, Duration::from_secs(10), Some(opts_fail)).unwrap_err();
+    let err = api
+        .run_process_with_options(cmd, None, None, &token, Duration::from_secs(10), Some(opts_fail), None)
+        .unwrap_err();
     assert!(matches!(err, HostError::Failed(ref msg) if msg.contains("stdout exceeded 1 MiB limit")), "{err}");
 
     // Stderr overflow in run_captured also fails explicitly
     let cmd_err = make_cmd("head -c 2097152 /dev/zero >&2", "[Console]::Error.Write('E' * 2097152)");
     let err = api
-        .run_process_with_options(cmd_err, None, None, &token, Duration::from_secs(10), Some(opts_fail))
+        .run_process_with_options(cmd_err, None, None, &token, Duration::from_secs(10), Some(opts_fail), None)
         .unwrap_err();
     assert!(matches!(err, HostError::Failed(ref msg) if msg.contains("stderr exceeded 1 MiB limit")), "{err}");
 }
@@ -916,7 +1008,7 @@ fn start_stream_wait_drains_producer_larger_than_buffer() {
     // Emits 64 KiB, which is 16x larger than the 4 KiB buffer. Calling wait drains without blocking on pipe.
     let cmd = make_cmd("head -c 65536 /dev/zero | tr '\\0' 'W'", "[Console]::Out.Write('W' * 65536)");
     let options = ProcessOptions { buffer_bytes: Some(4096), max_output_bytes: Some(1 << 20) };
-    let id = api.start_process_stream(cmd, None, None, Some(options)).unwrap();
+    let id = api.start_process_stream(cmd, None, None, Some(options), None).unwrap();
     let chunk = api.wait_process(id, 100_000, Duration::from_secs(10), &token).unwrap();
     assert_eq!(chunk.status, Some(0));
     assert_eq!(chunk.stdout.len(), 65536);
@@ -929,7 +1021,7 @@ fn start_stream_cancellation_terminates_child() {
     let tmp = tempfile::tempdir().unwrap();
     let (api, make_cmd) = test_proc_api(tmp.path());
     let cmd = make_cmd("sleep 60", "Start-Sleep -Seconds 60");
-    let id = api.start_process_stream(cmd, None, None, None).unwrap();
+    let id = api.start_process_stream(cmd, None, None, None, None).unwrap();
     let proc = api.process(id).unwrap();
     api.kill_process(id).unwrap();
     assert!(proc.state.lock().child.try_wait().unwrap().is_some());
@@ -945,6 +1037,7 @@ fn grant_process(api: &PluginApi, subject: &Subject, cap: &Capability) {
             package_hash: "h",
             required: vec![cap.clone()],
             optional: vec![],
+            apis: BTreeMap::new(),
         },
         &[],
         BTreeMap::new(),
@@ -1400,6 +1493,57 @@ mod workbench_tests {
         assert_eq!(state(None), ProgramState::Changed);
         api.shared.ledger.lock().set(&subject, &cap, false);
         assert_eq!(state(Some(root)), ProgramState::NotGranted);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_starts_review_only_the_project_override_and_recheck_revocation() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let api = api(&root, true, None);
+        let subject = Subject::Installed(api.id().into());
+        let cap = Capability::Process("lint".into());
+        grant_process(&api, &subject, &cap);
+        let path = root.join("chosen");
+        std::fs::write(&path, "one").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let original = ide_extension::ledger::approve_program(&path).unwrap();
+        {
+            let mut ledger = api.shared.ledger.lock();
+            ledger.set_binary(&subject, &cap, original.clone());
+            ledger.set_project_binary(&subject, &cap, &root, Some(original));
+        }
+        let pin = ProgramPin::approve(&path).unwrap();
+        api.shared.pins.write().insert((api.id().into(), cap.to_string()), pin.clone());
+        api.shared.project_pins.write().insert((api.id().into(), cap.to_string(), root.clone()), pin);
+        let start = || {
+            let review = ide_plugin::ProcessReview {
+                subject: &subject,
+                client: "main",
+                cancel: &CancellationToken::new(),
+                waited: Default::default(),
+            };
+            api.program_for_start("lint", Some(&root), Some(&review))
+        };
+        std::fs::write(&path, "two").unwrap();
+        std::thread::scope(|scope| {
+            let a = scope.spawn(start);
+            let prompt = pending_prompt(&api);
+            let b = scope.spawn(start);
+            assert!(api.shared.answer_prompt(prompt, Some(vec!["allow".into()])));
+            assert_eq!(a.join().unwrap().unwrap(), path);
+            assert_eq!(b.join().unwrap().unwrap(), path);
+        });
+        assert!(api.approved_program("lint").is_err());
+        std::fs::write(&path, "three").unwrap();
+        std::thread::scope(|scope| {
+            let a = scope.spawn(start);
+            let prompt = pending_prompt(&api);
+            api.shared.ledger.lock().set(&subject, &cap, false);
+            assert!(api.shared.answer_prompt(prompt, Some(vec!["allow".into()])));
+            assert!(matches!(a.join().unwrap(), Err(HostError::Denied(_))));
+        });
     }
 
     #[test]

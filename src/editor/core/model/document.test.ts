@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { redo, redoDepth, undo } from "@codemirror/commands";
 import { ChangeSet, EditorState, StateEffect } from "@codemirror/state";
 import { showTooltip, type Tooltip } from "@codemirror/view";
 import { foldedRanges, indentUnit, language as languageFacet } from "@codemirror/language";
@@ -76,6 +77,17 @@ function setup(files: Record<string, string>, settings = {}) {
 }
 
 afterEach(() => useDocMeta.setState({}, true));
+
+it("keeps an indent narrower than the tab size when settings are applied again", async () => {
+  const codeStyle = { languages: { typescript: { tabSize: 4, indent: 2 } }, detectIndents: false, editorconfig: false };
+  const { manager } = setup({ "/p/a.ts": "let a;\n" }, { editor: { codeStyle } });
+  const model = await manager.acquire("/p/a.ts");
+  const indent = { tabSize: 4, insertSpaces: true, indentSize: 2 };
+  expect(model.effectiveIndent()).toEqual(indent);
+  manager.applySettings();
+  expect(useDocMeta.getState()["/p/a.ts"]?.indent).toEqual(indent);
+  manager.stop();
+});
 
 describe("plugin syntax provider retry (#11157)", () => {
   it("re-asks the backend when a plugin language's provider answered empty, and stops once it answers", async () => {
@@ -1561,6 +1573,233 @@ describe("save cleanup", () => {
       { from: 1, to: 3 },
       { from: 11, to: 11, insert: "\n" },
     ]);
+  });
+
+  it("undoes the added final line break together with the edit before it (#14221)", async () => {
+    const { backend, manager } = setup({ "/p/a.txt": "a\nb\n" });
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      view.dispatch({ changes: { from: 4, insert: "ENDPROBE" }, selection: { anchor: 12 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+      expect(backend.files.get("/p/a.txt")).toBe("a\nb\nENDPROBE\n");
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+      await model.save("auto");
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+      expect(backend.files.get("/p/a.txt")).toBe("a\nb\n");
+
+      expect(redo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("undoes stripped trailing spaces together with the edit before them (#14221)", async () => {
+    const { manager } = setup({ "/p/a.txt": "a\nb\n" });
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      view.dispatch({
+        changes: { from: 4, insert: "foo   \nbar" },
+        selection: { anchor: 14 },
+        userEvent: "input.type",
+      });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("a\nb\nfoo\nbar\n");
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+
+      expect(redo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\nfoo\nbar\n");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("keeps save cleanup undoable on its own when no edit precedes it (#14221)", async () => {
+    const { manager } = setup(
+      { "/p/a.txt": "a   \nb\n" },
+      { editor: { general: { stripTrailingScope: "all", keepTrailingOnCaretLine: true } } },
+    );
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      // Edit line 1 while keeping the caret on line 1 so trailing spaces stay protected on the first save.
+      view.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 2 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("ax   \nb\n");
+
+      // Move caret off line 1 and undo: no edit remains in done, and the buffer differs from disk.
+      view.dispatch({ selection: { anchor: 6 } });
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a   \nb\n");
+      expect(redoDepth(view.state)).toBe(1);
+
+      // Saving strips line 1's trailing spaces as its own undoable step and clears Redo.
+      view.dispatch({ selection: { anchor: 5 } });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+      expect(redoDepth(view.state)).toBe(0);
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a   \nb\n");
+
+      expect(redo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("keeps a later edit separate from the linked save cleanup step (#14221)", async () => {
+    const { manager } = setup({ "/p/a.txt": "a\nb\n" });
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      view.dispatch({ changes: { from: 4, insert: "ENDPROBE" }, selection: { anchor: 12 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+
+      view.dispatch({ changes: { from: 13, insert: "NEXT" }, selection: { anchor: 17 }, userEvent: "input.type" });
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+
+      expect(redo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+      expect(redo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\nNEXT");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("preserves per-pane undo history and input.save delivery when saving from another pane (#14221)", async () => {
+    const { manager } = setup({ "/p/a.txt": "a\nb\n" });
+    const parentA = document.createElement("div");
+    const parentB = document.createElement("div");
+    let slotA: EditorSlot | undefined;
+    let slotB: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slotA = new EditorSlot(model, "t1", host);
+      slotB = new EditorSlot(model, "t2", host);
+      const viewA = slotA.mount(parentA);
+      const viewB = slotB.mount(parentB);
+      let sawSaveEventInPaneB = false;
+      slotB.listeners.add((update) => {
+        if (update.transactions.some((tr) => tr.docChanged && tr.isUserEvent("input.save"))) sawSaveEventInPaneB = true;
+      });
+
+      viewA.dispatch({ changes: { from: 4, insert: "ENDPROBE" }, selection: { anchor: 12 }, userEvent: "input.type" });
+      model.lastFocused = slotB;
+      await model.save("explicit");
+      expect(sawSaveEventInPaneB).toBe(true);
+      expect(viewA.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+      expect(viewB.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+
+      expect(undo(viewB)).toBe(true);
+      expect(viewB.state.doc.toString()).toBe("a\nb\nENDPROBE");
+      expect(undo(viewA)).toBe(true);
+      expect(viewA.state.doc.toString()).toBe("a\nb\n");
+    } finally {
+      slotA?.dispose();
+      slotB?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("keeps another pane's edit on its own line across linked Undo and Redo (#14221)", async () => {
+    const { manager } = setup({ "/p/a.txt": "a\nb\n" });
+    const parentA = document.createElement("div");
+    const parentB = document.createElement("div");
+    let slotA: EditorSlot | undefined;
+    let slotB: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slotA = new EditorSlot(model, "t1", host);
+      slotB = new EditorSlot(model, "t2", host);
+      const viewA = slotA.mount(parentA);
+      const viewB = slotB.mount(parentB);
+
+      viewA.dispatch({ changes: { from: 4, insert: "ENDPROBE" }, selection: { anchor: 12 }, userEvent: "input.type" });
+      model.lastFocused = slotA;
+      await model.save("explicit");
+      expect(viewA.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+
+      // Pane B edits on line 4 after the added line break: Undo + Redo in Pane A restores both lines cleanly.
+      viewB.dispatch({ changes: { from: 13, insert: "SECOND" }, selection: { anchor: 19 }, userEvent: "input.type" });
+      expect(undo(viewA)).toBe(true);
+      expect(viewA.state.doc.toString()).toBe("a\nb\nSECOND");
+      expect(redo(viewA)).toBe(true);
+      expect(viewA.state.doc.toString()).toBe("a\nb\nENDPROBE\nSECOND");
+
+      // Pane A undoes again, then Pane B types on the line before the saved newline.
+      expect(undo(viewA)).toBe(true);
+      expect(viewA.state.doc.toString()).toBe("a\nb\nSECOND");
+      viewB.dispatch({ changes: { from: 4, insert: "SAME" }, selection: { anchor: 8 }, userEvent: "input.type" });
+      expect(redo(viewA)).toBe(true);
+      expect(viewA.state.doc.toString()).toBe("a\nb\nSAMEENDPROBE\nSECOND");
+    } finally {
+      slotA?.dispose();
+      slotB?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("chains consecutive linked save cleanups into one Undo and Redo step (#14221)", async () => {
+    const { manager } = setup(
+      { "/p/a.txt": "a\nb\n" },
+      { editor: { general: { stripTrailingScope: "all", keepTrailingOnCaretLine: true } } },
+    );
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      // Caret stays on line 3, so the first save appends the final newline but keeps trailing spaces.
+      view.dispatch({ changes: { from: 4, insert: "foo   " }, selection: { anchor: 10 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("a\nb\nfoo   \n");
+
+      // Move caret to line 1 and save again with `stripTrailingScope: "all"` so a second cleanup strips line 3.
+      view.dispatch({ selection: { anchor: 0 } });
+      model.setMeta({ dirty: true });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("a\nb\nfoo\n");
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+
+      expect(redo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\nfoo\n");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
   });
 });
 

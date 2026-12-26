@@ -19,6 +19,7 @@ use crate::types::{
     FieldValue, ServiceLog, ServiceLogToggle, ServicePane, ServiceTab, TableSort, View, ViewBody, ViewButton,
     ViewEvent, ViewField, ViewListItem, ViewTable, ViewTreeItem, Viewport,
 };
+use crate::wit_host::api_provider_bindings::exports::openidea::plugin::api_provider as wit_api_provider;
 use crate::wit_host::completion_list_bindings::exports::openidea::plugin::completion_list_provider as wit_cl;
 use crate::wit_host::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as wit_cr;
 use crate::wit_host::hover_actions_bindings::exports::openidea::plugin::hover_actions as wit_hia;
@@ -209,6 +210,22 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<String, HostError>;
+    /// Calls `method` of `api`, which another plugin exposes, for the project at `root` (API 1.27).
+    /// `invocation` is the running call's. `params` and the answer are JSON. Checks everything:
+    /// that the plugin lists the API, that the user granted it, that the project is trusted.
+    #[allow(clippy::too_many_arguments)]
+    fn plugin_api_call(
+        &self,
+        _invocation: &Invocation,
+        _root: &Path,
+        api: &str,
+        _method: &str,
+        _params: Option<String>,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<String, HostError> {
+        Err(HostError::NotFound(format!("{api} is not available")))
+    }
     /// Read-only semantic definition query via running LSPs (`code.semantics`, API 1.21).
     fn lsp_definition(
         &self,
@@ -395,6 +412,7 @@ pub trait HostApi: Send + Sync {
         cwd: Option<String>,
         cancel: &CancellationToken,
         timeout: Duration,
+        review: Option<&crate::ProcessReview<'_>>,
     ) -> Result<String, HostError>;
     /// Writes only to an owned, live terminal.
     fn write_terminal(
@@ -820,6 +838,7 @@ pub trait HostApi: Send + Sync {
         timeout: Duration,
     ) -> Result<ProcessOutput, HostError>;
     /// Runs `cmd` with configurable capture options (API 1.15).
+    #[allow(clippy::too_many_arguments)]
     fn run_process_with_options(
         &self,
         cmd: ProcessCommand,
@@ -828,6 +847,7 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
         timeout: Duration,
         options: Option<crate::types::ProcessOptions>,
+        review: Option<&crate::ProcessReview<'_>>,
     ) -> Result<ProcessOutput, HostError>;
     /// Read the current OS input source for this window, if the desktop can supply it.
     fn current_input_method(&self, _client: &str) -> Result<Option<crate::InputMethodSnapshot>, HostError> {
@@ -871,6 +891,7 @@ pub trait HostApi: Send + Sync {
         cwd: Option<&Path>,
         client: Option<&str>,
         options: Option<crate::types::ProcessOptions>,
+        review: Option<&crate::ProcessReview<'_>>,
     ) -> Result<u64, HostError>;
     /// What process `id` printed since the last call, each stream at most
     /// `max` bytes (the rest waits for the next call), and its status once it
@@ -928,11 +949,19 @@ pub trait HostApi: Send + Sync {
         program: &str,
         args: Vec<String>,
         cwd: Option<&Path>,
+        review: Option<&crate::ProcessReview<'_>>,
     ) -> Result<(), HostError>;
     fn open_location(&self, client: Option<&str>, path: &Path, line: u32, column: u32) -> Result<(), HostError>;
     /// Opens a log tab `key` in `client`'s window following `log` (already
     /// checked against the plugin's grants and limits).
-    fn open_log_tab(&self, client: &str, key: String, title: String, log: ServiceLog) -> Result<(), HostError>;
+    fn open_log_tab(
+        &self,
+        client: &str,
+        key: String,
+        title: String,
+        log: ServiceLog,
+        review: Option<&crate::ProcessReview<'_>>,
+    ) -> Result<(), HostError>;
     /// Opens or focuses a plugin web tab in `client`'s window (API 1.23).
     fn open_web_tab(&self, client: &str, tab: crate::WebTab) -> Result<(), HostError>;
     /// Updates an open web tab's title, icon, params, or trailing badge (API 1.23).
@@ -1105,6 +1134,12 @@ impl PluginEngine {
         bindings::PluginIndices::new(&pre).map_err(|e| link_error(&format!("{e:#}")))?;
         Ok(built_for)
     }
+
+    /// Whether the component exports the optional `interface` of the plugin API (`api-provider`).
+    pub fn exports(&self, component: &Component, interface: &str) -> bool {
+        let name = format!("{PLUGIN_PACKAGE_PREFIX}{interface}@");
+        component.component_type().exports(&self.engine).any(|(export, _)| export.starts_with(&name))
+    }
 }
 
 /// Explains a component that doesn't link against this host's plugin API.
@@ -1267,6 +1302,11 @@ impl SoftBudgetLogThrottle {
     }
 }
 
+/// A lookup counts against the call's budget up to this long. The rest is the host's own delay.
+const PROMPT_LOOKUP: Duration = Duration::from_millis(20);
+/// Most time one call gets back for stalled lookups.
+const MAX_HOST_STALL: Duration = Duration::from_secs(5);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HostCallTrace {
     /// Instrumented host imports completed during the running call.
@@ -1343,6 +1383,9 @@ pub struct StoreData {
     stderr: PluginStderr,
     pub(crate) plugin_id: String,
     pub(crate) granted: Vec<Capability>,
+    /// The plugin is answering another one (`api-provider`): `granted` is cut down to what
+    /// the called API uses.
+    pub(crate) answering: bool,
     pub(crate) subject: ide_extension::ledger::Subject,
     pub(crate) host: Arc<dyn HostApi>,
     review_activation: Option<review::Activation>,
@@ -1365,6 +1408,8 @@ pub struct StoreData {
     pub(crate) last_report: Option<Instant>,
     /// One-shot unwind window after a blocking host I/O call times out.
     pub(crate) host_io_grace_used: bool,
+    /// How much longer the running call may take because of stalled lookups.
+    pub(crate) stall_allowance: Duration,
     /// Currently inside a `run-configurations` / `launch-configurations` / `execution-configurations` export call.
     pub(crate) in_run_configurations: bool,
     /// Fuel budget active for the running call (scales when a background task begins).
@@ -1389,6 +1434,20 @@ impl StoreData {
         let started = Instant::now();
         let out = f(self);
         self.host_calls.record(op, started.elapsed());
+        out
+    }
+
+    /// Like `trace_host`, for a lookup the host answers from memory or a single local file. When
+    /// the machine is too busy to answer promptly, the call gets the time it waited back: the
+    /// plugin did nothing wrong, and its instance would be dropped for it.
+    pub(crate) fn trace_lookup<R>(&mut self, op: &'static str, f: impl FnOnce(&mut Self) -> R) -> R {
+        let started = Instant::now();
+        let out = f(self);
+        let elapsed = started.elapsed();
+        self.host_calls.record(op, elapsed);
+        let stalled = elapsed.saturating_sub(PROMPT_LOOKUP).min(self.stall_allowance);
+        self.stall_allowance -= stalled;
+        self.deadline += stalled;
         out
     }
 }
@@ -1536,6 +1595,7 @@ struct Exports {
     completion_resolve: Option<wit_cr::Guest>,
     rename: Option<wit_rename::Guest>,
     rename_policy: Option<wit_rename_policy::Guest>,
+    api_provider: Option<wit_api_provider::Guest>,
     run_configurations: Option<wit_configs::Guest>,
     launch_configurations: Option<wit_launch::Guest>,
     execution_configurations: Option<wit_exec::Guest>,
@@ -1702,6 +1762,7 @@ impl Runtime {
             stderr,
             plugin_id: setup.plugin_id,
             granted: setup.granted,
+            answering: false,
             subject: setup.subject,
             host: setup.host,
             review_activation: None,
@@ -1716,6 +1777,7 @@ impl Runtime {
             open_tasks: Vec::new(),
             last_report: None,
             host_io_grace_used: false,
+            stall_allowance: MAX_HOST_STALL,
             in_run_configurations: false,
             active_fuel: setup.limits.fuel,
         };
@@ -1766,6 +1828,7 @@ impl Runtime {
         let inline_suggestions_indices = wit_is::GuestIndices::new(&pre).ok();
         let completion_resolve_indices = wit_cr::GuestIndices::new(&pre).ok();
         let rename_indices = wit_rename::GuestIndices::new(&pre).ok();
+        let api_provider_indices = wit_api_provider::GuestIndices::new(&pre).ok();
         let rename_policy_indices = wit_rename_policy::GuestIndices::new(&pre).ok();
         let configs_indices = wit_configs::GuestIndices::new(&pre).ok();
         let launch_indices = wit_launch::GuestIndices::new(&pre).ok();
@@ -1860,6 +1923,7 @@ impl Runtime {
         let completion_resolve =
             completion_resolve_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let rename = rename_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let api_provider = api_provider_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let rename_policy =
             rename_policy_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let endpoints = match endpoint_indices {
@@ -1902,6 +1966,7 @@ impl Runtime {
                 completion_resolve,
                 rename,
                 rename_policy,
+                api_provider,
                 run_configurations,
                 launch_configurations,
                 execution_configurations,
@@ -3452,6 +3517,7 @@ fn arm(store: &mut Store<StoreData>, limits: &Limits, timeout: Duration) -> wasm
     data.host_calls = HostCallTrace::default();
     data.last_report = None;
     data.host_io_grace_used = false;
+    data.stall_allowance = MAX_HOST_STALL;
     data.active_fuel = limits.fuel;
     data.cancel.reset();
     // The callback above runs every tick and decides.
@@ -4304,7 +4370,61 @@ impl Runtime {
     }
 }
 
+/// A call to one of the plugin's `[[exports]]`.
+#[derive(Clone, Debug)]
+pub struct ApiCall {
+    /// The calling plugin's id.
+    pub caller: String,
+    pub root: PathBuf,
+    pub api: String,
+    pub method: String,
+    /// JSON.
+    pub params: Option<String>,
+    /// All the plugin may use while it answers.
+    pub granted: Vec<Capability>,
+}
+
+/// Most bytes an API's answer may have.
+const MAX_API_ANSWER: usize = 4 << 20;
+
 impl Runtime {
+    /// The optional `api-provider` export (API 1.27). The inner error is the API's own answer.
+    pub fn api_call(
+        &mut self,
+        call: &ApiCall,
+        invocation: Invocation,
+    ) -> Result<Result<String, GuestError>, CallError> {
+        if self.exports.api_provider.is_none() {
+            return Err(CallError::missing_export("api-provider"));
+        }
+        let data = self.store.data_mut();
+        let granted = std::mem::replace(&mut data.granted, call.granted.clone());
+        data.answering = true;
+        let result = self.call("api", invocation, self.limits.timeout, |e, store| {
+            let project = store.data_mut().new_project(call.root.clone())?;
+            let result = e.api_provider.as_ref().expect("checked").call_call(
+                &mut *store,
+                wasmtime::component::Resource::new_borrow(project.rep()),
+                &call.caller,
+                &call.api,
+                &call.method,
+                call.params.as_deref(),
+            );
+            store.data_mut().drop_project(project);
+            result
+        });
+        let data = self.store.data_mut();
+        data.granted = granted;
+        data.answering = false;
+        let invalid = |what: &str| Ok(Err(GuestError::Failed(format!("{}: the answer {what}", call.api))));
+        match result? {
+            Ok(answer) if answer.len() > MAX_API_ANSWER => invalid("exceeds 4 MiB"),
+            Ok(answer) if serde_json::from_str::<serde::de::IgnoredAny>(&answer).is_err() => invalid("is not JSON"),
+            Ok(answer) => Ok(Ok(answer)),
+            Err(e) => Ok(Err(e.into())),
+        }
+    }
+
     /// Optional MCP export, with the same wall-clock and fuel budgets as commands.
     pub fn mcp_call(&mut self, tool: &str, arguments: &str, invocation: Invocation) -> Result<String, CallError> {
         if self.exports.mcp.is_none() {

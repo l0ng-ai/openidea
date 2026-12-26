@@ -84,6 +84,19 @@ export function CapabilityReason({ cap }: { cap: CapabilityInfo }) {
   );
 }
 
+/** What the plugin exposing the API says it is, in its own words. */
+export function CapabilityApiText({ cap }: { cap: CapabilityInfo }) {
+  const tx = useTx();
+  if (!cap.api) return null;
+  const plugin = cap.api.plugin;
+  return (
+    <p className={styles.capabilityReason}>
+      <span className={styles.capabilityReasonLabel}>{tx`${plugin} describes it as:`}</span>{" "}
+      <VerbatimTextContext.Provider value={true}>{cap.api.description}</VerbatimTextContext.Provider>
+    </p>
+  );
+}
+
 const JVM_OPTIONS = "; JVM options: ";
 
 /** Parameterised permission text, translated independently of the granted host/path. */
@@ -94,6 +107,10 @@ export function capabilityDescription(cap: CapabilityInfo): string {
     const description = txPart(cap.description.slice(0, flagsAt));
     const flags = cap.description.slice(flagsAt + JVM_OPTIONS.length);
     return tx`${description}; JVM options: ${flags}`;
+  }
+  if (cap.id.startsWith("plugin:") && cap.api) {
+    const plugin = cap.api.plugin;
+    return tx`Call an API of the ${plugin} plugin, which answers with its own permissions`;
   }
   if (cap.id === "database.sources")
     return tx("Manage its own database sources and store their passwords in trusted projects");
@@ -234,6 +251,7 @@ function CapabilityList({
               <RiskBadge risk={c.risk} />
             </div>
             <p className={styles.capabilityDescription}>{capabilityDescription(c)}</p>
+            <CapabilityApiText cap={c} />
             <CapabilityReason cap={c} />
           </li>
         ))}

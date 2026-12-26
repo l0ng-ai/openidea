@@ -218,6 +218,8 @@ struct Script {
     /// Advertise `supportsDisassembleRequest` and `supportsSteppingGranularity`, disassembling like
     /// this adapter: 4-byte instructions from 0x1000 to 0x1100, nothing mapped around them.
     disassemble: Option<FakeDisassembler>,
+    /// Advertise neither method breakpoints nor field watchpoints (java-analyzer, js-debug).
+    no_special_breakpoints: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -283,6 +285,7 @@ impl Default for Script {
             custom: None,
             read_memory: false,
             disassemble: None,
+            no_special_breakpoints: false,
         }
     }
 }
@@ -377,8 +380,8 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         "supportsCompletionsRequest": true,
                         "supportsTerminateRequest": script.supports_terminate,
                         "supportsSetVariable": true,
-                        "supportsFunctionBreakpoints": true,
-                        "supportsDataBreakpoints": true,
+                        "supportsFunctionBreakpoints": !script.no_special_breakpoints,
+                        "supportsDataBreakpoints": !script.no_special_breakpoints,
                         "supportsStepInTargetsRequest": true,
                         "supportsRestartFrame": true,
                         "supportsGotoTargetsRequest": !unity,
@@ -1199,6 +1202,8 @@ async fn full_protocol_flow() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(h.manager.sessions(None).is_empty(), "session removed after termination");
+    let console = h.manager.console(&h.owner.key, id).expect("the console outlives the session");
+    assert_eq!((console.exit_code, console.ended), (Some(3), true));
     assert!(h.commands().contains(&"disconnect".to_owned()));
     let terminated =
         h.events.lock().iter().filter(|e| matches!(e, IdeEvent::Debug { event: DebugEvent::Terminated, .. })).count();
@@ -2380,7 +2385,114 @@ fn requests(h: &Harness, command: &str) -> Vec<Value> {
 }
 
 fn function_bp(name: &str, enabled: bool) -> FunctionBreakpoint {
-    FunctionBreakpoint { name: name.into(), condition: None, hit_condition: None, enabled }
+    FunctionBreakpoint {
+        name: name.into(),
+        path: Some("/w/B.java".into()),
+        condition: None,
+        hit_condition: None,
+        enabled,
+    }
+}
+
+fn data_bp(data_id: &str, enabled: bool) -> DataBreakpoint {
+    DataBreakpoint {
+        data_id: data_id.into(),
+        path: Some("/w/B.java".into()),
+        access_type: None,
+        condition: None,
+        hit_condition: None,
+        enabled,
+    }
+}
+
+fn console_lines(h: &Harness) -> Vec<String> {
+    h.events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::Debug { event: DebugEvent::Output { category, output }, .. } if category == "console" => {
+                Some(output.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn state(message: Option<&str>) -> BreakpointState {
+    BreakpointState { line: 0, verified: false, message: message.map(str::to_owned) }
+}
+
+#[tokio::test]
+async fn unsupported_method_and_field_breakpoints_say_why_they_do_not_stop() {
+    let h = harness(Script { no_special_breakpoints: true, ..Script::default() });
+    let cond = FunctionBreakpoint { condition: Some("n > 1".into()), ..function_bp("com.a.B#run", true) };
+    // A class without a package, and names from other languages' files and the Breakpoints dialog.
+    let python = FunctionBreakpoint { path: Some("/w/a.py".into()), ..function_bp("parse", true) };
+    let ruby = FunctionBreakpoint { path: None, ..function_bp("Order#paid?", true) };
+    let functions = vec![cond, function_bp("com.a.B#off", false), function_bp("Main#main", true), python, ruby];
+    let data = vec![data_bp("com.a.B#count", true), data_bp("com.a.B#off", false)];
+    let before = h.manager.set_function_breakpoints(&h.owner.key, functions.clone()).await.unwrap();
+    assert_eq!(before, [state(None), state(Some("Disabled")), state(None), state(None), state(None)], "no session yet");
+    h.manager.set_data_breakpoints(&h.owner.key, data.clone()).await.unwrap();
+
+    let id = h.start(LaunchConfig { adapter: adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    assert_eq!(
+        console_lines(&h),
+        [
+            "Method breakpoints are not supported by java-analyzer: com.a.B#run, Main#main\n",
+            "Field watchpoints are not supported by java-analyzer: com.a.B#count\n"
+        ],
+        "only enabled ones, from Java files"
+    );
+    let reason = state(Some("Method breakpoints are not supported by this debugger"));
+    assert_eq!(
+        h.manager.set_function_breakpoints(&h.owner.key, functions).await.unwrap(),
+        [reason.clone(), state(Some("Disabled")), reason.clone(), reason.clone(), reason]
+    );
+    assert_eq!(
+        h.manager.set_data_breakpoints(&h.owner.key, data).await.unwrap(),
+        [state(Some("Field watchpoints are not supported by this debugger")), state(Some("Disabled"))]
+    );
+    assert_eq!(console_lines(&h).len(), 2, "said once, at the start");
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn nothing_is_said_without_an_unsupported_breakpoint() {
+    let h = harness(Script { no_special_breakpoints: true, ..Script::default() });
+    h.manager.set_function_breakpoints(&h.owner.key, vec![function_bp("com.a.B#run", false)]).await.unwrap();
+    h.start(LaunchConfig { adapter: adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    // Java's are no news in another language's session.
+    h.manager.set_function_breakpoints(&h.owner.key, vec![function_bp("com.a.B#run", true)]).await.unwrap();
+    h.start(LaunchConfig { adapter: "js-debug".into(), ..config() }).await.unwrap();
+    assert_eq!(console_lines(&h), [""; 0]);
+
+    let supported = harness(Script::default());
+    let list = vec![function_bp("com.a.B#run", true)];
+    supported.manager.set_function_breakpoints(&supported.owner.key, list).await.unwrap();
+    supported.start(LaunchConfig { adapter: "java-debug".into(), ..config() }).await.unwrap();
+    assert_eq!(console_lines(&supported), [""; 0]);
+}
+
+#[tokio::test]
+async fn an_ending_session_no_longer_vouches_for_method_and_field_breakpoints() {
+    let h = harness(Script::default());
+    let supporting = h.start(config()).await.unwrap();
+    let other = h.start(config()).await.unwrap();
+    {
+        let session = h.manager.session(other).unwrap();
+        let mut caps = session.caps.lock();
+        caps["supportsFunctionBreakpoints"] = false.into();
+        caps["supportsDataBreakpoints"] = false.into();
+    }
+    let functions = || h.manager.set_function_breakpoints(&h.owner.key, vec![function_bp("com.a.B#run", true)]);
+    let data = || h.manager.set_data_breakpoints(&h.owner.key, vec![data_bp("com.a.B#count", true)]);
+    assert!(functions().await.unwrap()[0].verified && data().await.unwrap()[0].verified, "one of them supports both");
+
+    // The UI hears that the program ended before the session is gone.
+    h.manager.session(supporting).unwrap().terminated.store(true, Ordering::Release);
+    assert_eq!(functions().await.unwrap(), [state(Some("Method breakpoints are not supported by this debugger"))]);
+    assert_eq!(data().await.unwrap(), [state(Some("Field watchpoints are not supported by this debugger"))]);
 }
 
 #[tokio::test]
@@ -2391,6 +2503,7 @@ async fn function_and_data_breakpoints_are_stored_and_sent() {
     assert!(!states[0].verified && states[1].message.as_deref() == Some("Disabled"), "no session yet");
     let watch = DataBreakpoint {
         data_id: "Req#count".into(),
+        path: None,
         access_type: Some("write".into()),
         condition: None,
         hit_condition: Some("2".into()),

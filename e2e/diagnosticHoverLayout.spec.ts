@@ -18,7 +18,7 @@ test("long diagnostics and quick fixes wrap within a narrow editor hover", async
   await page.evaluate(
     async ({ path, message, title, range }) => {
       window.__ipc.handlers.lsp_hover = () => null;
-      window.__ipc.handlers.lsp_code_actions = () => [
+      const actions = [
         {
           title,
           kind: "quickfix",
@@ -32,6 +32,9 @@ test("long diagnostics and quick fixes wrap within a narrow editor hover", async
           server: 1,
         },
       ];
+      // The hover card asks with the first, the intentions with the second.
+      window.__ipc.handlers.lsp_code_actions = () => actions;
+      window.__ipc.handlers.lsp_code_action_query = () => ({ actions, advertisedKinds: null });
       const diagnostic = "/src/editor/lsp/diagnostics.ts";
       (await import(/* @vite-ignore */ diagnostic)).setFileDiagnostics(path, "settlement-lint", [
         { severity: "error", message, range, source: "settlement-lint", code: "missing-model" },

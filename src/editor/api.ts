@@ -1333,6 +1333,18 @@ export function fieldLanguageExtensions(path: string): Promise<Extension> {
   return fieldLanguageProvider ? fieldLanguageProvider(path) : Promise.resolve([]);
 }
 
+let fieldIndentProvider: ((path: string | null) => Extension) | null = null;
+
+/** Tab and ⇧Tab that indent as in `path`'s editor (`TextField`'s `indents`). Empty before editor/core starts. */
+export function fieldIndentExtension(path: string | null): Extension {
+  return fieldIndentProvider ? fieldIndentProvider(path) : [];
+}
+
+/** @internal editor/core only. */
+export function _provideFieldIndent(provider: typeof fieldIndentProvider) {
+  fieldIndentProvider = provider;
+}
+
 /** @internal editor/core only. */
 export function _provideFieldLanguage(provider: typeof fieldLanguageProvider) {
   fieldLanguageProvider = provider;
@@ -1427,3 +1439,6 @@ export const workspaceEditFollowUps = Facet.define<(state: EditorState, id: numb
 
 /** Asks an editor to finish an interactive edit (an in-place rename) before refactoring `id` is undone. */
 export const settleWorkspaceEdit = StateEffect.define<number>();
+
+/** On a gutter element whose marker is dragged itself: a press there selects no lines. */
+export const GUTTER_DRAGGABLE = "cm-openidea-gutterDraggable";
