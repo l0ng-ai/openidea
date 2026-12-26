@@ -845,6 +845,7 @@ export function registerDebugActions(): () => void {
               process,
               runConfig: arg.runConfig,
               rerunnable: false,
+              ...(isJavaAttachTarget(arg) ? { attached: arg.attached } : {}),
               show: (arg as { show?: boolean }).show,
               ...(isAttachableTarget(arg) && arg.retry ? { retry: arg.retry } : {}),
             });

@@ -45,6 +45,8 @@ const ipc = vi.hoisted(() => {
     ),
     debugStart: vi.fn((_launch: { extraJson: string | null }) => ok(42)),
     debugStop: vi.fn((_session: number) => ok(null)),
+    fsReadDir: vi.fn(() => ok([])),
+    javaDebugAdapter: vi.fn(() => ok("java-analyzer")),
     debugSetBreakpoints: vi.fn(() => ok([])),
     debugBreakpointStates: vi.fn(() => ok([])),
     sdkPhpEffective: vi.fn(() => ok<string | null>("/opt/php81/bin/php")),
@@ -1010,6 +1012,15 @@ it("starts the PHP run after installing php-debug from the missing-adapter notif
   expect(ipc.debugStart).toHaveBeenCalledTimes(2);
   await vi.waitFor(() => expect(useDebug.getState().sessions[44]?.process).toBe(32));
   unregister();
+});
+
+it("keeps the module of a JVM that a build tool started, whose attach can't be rerun", async () => {
+  useProject.setState({ project: { root: "/p" } as never });
+  ipc.debugStart.mockClear();
+  ipc.debugStart.mockResolvedValueOnce({ status: "ok", data: 45 } as never);
+  const attached = () => ({ module: "/p/app", test: false, gradle: true });
+  await executeAction("debug.attach", { name: "app", module: "app", hostName: "127.0.0.1", port: 5005, attached });
+  expect(useDebug.getState().sessions[45]).toMatchObject({ launch: null, attached });
 });
 
 it("passes an attachable's extra arguments, such as Xcode's source map, to the adapter", async () => {

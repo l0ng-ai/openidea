@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { GradleModel, RunConfig } from "@/platform/ipc";
-import { selectedBuildTarget } from "./buildTarget";
+import { moduleOutputDirs, modulesRunFrom, useBuildModel } from "@/platform/buildModel";
+import { attachedModule, selectedBuildTarget } from "./buildTarget";
 
 const cfg = (overrides: Partial<RunConfig>): RunConfig => ({
   id: "id",
@@ -165,5 +166,95 @@ describe("selectedBuildTarget", () => {
       target: null,
       name: null,
     });
+  });
+});
+
+describe("attachedModule", () => {
+  const task = (name: string) => ({ name, group: "application", description: null });
+  const project = (path: string, dir: string, ...tasks: string[]) => ({
+    path,
+    name: path,
+    dir,
+    buildFile: null,
+    tasks: tasks.map(task),
+  });
+  const build = (dir: string): GradleModel => {
+    const at = (sub: string) => [dir, sub].filter(Boolean).join("/");
+    return {
+      ...GRADLE,
+      dir,
+      projects: [
+        project(":", dir, "clean"),
+        project(":app", at("app"), "run", "test", "clean"),
+        project(":lib", at("lib"), "test", "clean"),
+      ],
+    };
+  };
+  const attached = (overrides: Partial<RunConfig>, ...gradle: GradleModel[]) => {
+    useBuildModel.setState({ model: { gradle, maven: null } as never });
+    try {
+      return attachedModule(cfg({ kind: "gradle", command: "./gradlew", ...overrides }), "/repo", gradle);
+    } finally {
+      useBuildModel.setState({ model: null });
+    }
+  };
+
+  it("finds the Gradle project whose task starts the JVM", () => {
+    expect(attached({ args: [":app:run"] }, build(""))).toEqual({ module: "/repo/app", test: false, gradle: true });
+    expect(attached({ args: ["clean", "run"] }, build(""))).toEqual({ module: "/repo/app", test: false, gradle: true });
+    expect(attached({ args: [":lib:test", "--tests", "a.B"] }, build(""))).toEqual({
+      module: "/repo/lib",
+      test: true,
+      gradle: true,
+    });
+    // Of two builds side by side, the one it runs in.
+    expect(attached({ cwd: "b", args: [":app:run"] }, build("a"), build("b")).module).toBe("/repo/b/app");
+    // An Application that Gradle runs names its module.
+    expect(attached({ module: "", args: [":openideaRun"] }, build("")).module).toBe("/repo");
+  });
+
+  it("takes the whole build when several projects run the task", () => {
+    const whole = { module: "/repo", nested: true, gradle: true };
+    expect(attached({ args: ["test"] }, build(""))).toEqual({ ...whole, test: true });
+    expect(attached({ args: ["check"] }, build(""))).toEqual({ ...whole, test: true });
+    expect(attached({ args: [":app:run", ":lib:test"] }, build(""))).toEqual({ ...whole, test: true });
+    expect(attached({ args: ["runServer", "-x", "check"] }, build(""))).toEqual({ ...whole, test: false });
+    // Not the build next to it, whose errors would stop the reload.
+    const b = { ...whole, module: "/repo/b", test: true };
+    expect(attached({ cwd: "b", args: ["test"] }, build("a"), build("b"))).toEqual(b);
+    // No build holds the folder: the project.
+    expect(attached({ kind: "maven", command: "mvn", args: ["test"] }, build("a"), build("b")).module).toBeNull();
+  });
+
+  it("counts modules outside the folder of their build, and workspace projects outside the window's", () => {
+    const shared = build("");
+    shared.projects = [project(":", "", "clean"), project(":lib", "/shared/lib", "test")];
+    useBuildModel.setState({ model: { gradle: [shared], maven: null } as never });
+    expect(modulesRunFrom("/repo", "/repo")).toEqual({ module: "/repo", nested: true });
+    expect(moduleOutputDirs("/repo", "/repo")).toEqual(["/repo/build/classes", "/shared/lib/build/classes"]);
+    // Two projects beside a workspace folder that holds neither.
+    useBuildModel.setState({ model: { gradle: [build("/a"), build("/b")], maven: null } as never });
+    expect(modulesRunFrom("/work", "/work")).toEqual({ module: null, nested: true });
+    useBuildModel.setState({ model: null });
+    expect(modulesRunFrom("/repo", "/repo")).toEqual({ module: "/repo", nested: false });
+  });
+
+  it("takes the folder of a run in a module without others below it", () => {
+    expect(attached({ kind: "maven", command: "mvn", args: ["test"], cwd: "app" }, build(""))).toEqual({
+      module: "/repo/app",
+      nested: false,
+      test: true,
+      gradle: false,
+    });
+    expect(attached({ kind: "shell", command: "./mvnw", args: ["test"] }, build(""))).toMatchObject({
+      module: "/repo",
+      nested: true,
+      test: true,
+    });
+    expect(attached({ kind: "maven", command: "mvn", args: ["exec:java", "-pl", "app"] }, build("")).module).toBe(
+      "/repo/app",
+    );
+    // Tomcat deploys the module it runs from.
+    expect(attached({ kind: "tomcat", cwd: "" }, build("")).module).toBe("/repo");
   });
 });

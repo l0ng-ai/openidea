@@ -231,6 +231,9 @@ pub struct BuildResult {
     pub warnings: u32,
     pub duration_ms: f64,
     pub messages: Vec<BuildMessage>,
+    /// Class folders of the modules the IDE's Java build built, which can be apart from the build
+    /// tool's; empty for other builds.
+    pub output_dirs: Vec<String>,
 }
 
 // ---------------------------------------------------------------- planning
@@ -1317,6 +1320,7 @@ pub(crate) fn run_sharing_outputs(
         warnings: count(Severity::Warning),
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
         messages,
+        output_dirs: Vec::new(),
     })
 }
 
@@ -1770,7 +1774,10 @@ fn launch_plan(
     kind: BuildKind,
     cancel: &CancellationToken,
 ) -> IdeResult<BuildPlan> {
-    let mut plan = plan(root, model, kind, Some(module), None, None, cancel)?;
+    // A POM the model leaves out doesn't take a module over from the Gradle build that has it.
+    let auto_discover_maven = model.maven.is_some() || model.gradle_for_module(root, module).is_none();
+    let settings = PlanSettings { cmake: None, auto_discover_maven };
+    let mut plan = plan(root, model, kind, Some(module), Some(settings), None, cancel)?;
     // Up to the phase after compiling: goals bound to `process-classes` (bytecode enhancers) are
     // why a module is left to Maven at all.
     if plan.system == BuildSystem::Maven {
@@ -1973,6 +1980,29 @@ fn maven_output_dirs(module: &Path, test: bool) -> Vec<PathBuf> {
         dirs.push(subdir(module, "target/test-classes"));
     }
     dirs.push(subdir(module, "target/classes"));
+    dirs
+}
+
+/// The folders Gradle compiled the classes of a launch into: `built`, the module's own, and those of
+/// the other projects on its `class_paths` (and module path), which list a project by a file in its `build` folder:
+/// its class folder or its jar.
+pub fn gradle_launch_output_dirs(
+    root: &Path,
+    model: &BuildModel,
+    built: Vec<PathBuf>,
+    class_paths: &[PathBuf],
+) -> Vec<PathBuf> {
+    let projects: Vec<PathBuf> = model.gradle.iter().flat_map(|g| &g.projects).map(|p| subdir(root, &p.dir)).collect();
+    let mut dirs = built;
+    for path in class_paths {
+        let project = projects.iter().find(|dir| path.starts_with(dir.join("build")));
+        let compiled = project.map(|dir| launch_class_dirs(BuildSystem::Gradle, dir, false)).unwrap_or_default();
+        for dir in compiled.into_iter().chain(path.is_dir().then(|| path.clone())) {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
     dirs
 }
 
@@ -3707,6 +3737,42 @@ mod tests {
         );
         assert_eq!(launch_class_dirs(BuildSystem::Gradle, m, true)[0], m.join("build/classes/kotlin/test"));
         assert_eq!(launch_class_dirs(BuildSystem::Maven, m, true), [m.join("target/classes")]);
+    }
+
+    #[test]
+    fn a_gradle_launch_lists_the_classes_of_the_projects_it_depends_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        write(&root, "settings.gradle", "include 'app', 'lib', 'util', 'other'");
+        for module in [".", "app", "lib", "util", "other"] {
+            write(&root, &format!("{module}/build.gradle"), "plugins { id 'java' }");
+            std::fs::create_dir_all(root.join(module).join("build/classes/java/main")).unwrap();
+        }
+        let model = crate::load(&root, &tmp.path().join("cache"), None);
+        let classes = |module: &str| root.join(module).join("build/classes/java/main");
+        // A project is on the class path as its class folder, or as its jar; a jar kept in the root
+        // project is not that project.
+        let class_paths =
+            [classes("app"), classes("lib"), root.join("util/build/libs/util.jar"), root.join("libs/vendor.jar")];
+        assert_eq!(
+            gradle_launch_output_dirs(&root, &model, vec![classes("app")], &class_paths),
+            [classes("app"), classes("lib"), classes("util")]
+        );
+    }
+
+    #[test]
+    fn a_pom_left_out_of_the_model_does_not_take_a_launch_from_gradle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        write(&root, "build.gradle", "plugins { id 'java' }");
+        write(&root, "pom.xml", "<project><artifactId>p</artifactId></project>");
+        let mut model = crate::load(&root, &tmp.path().join("cache"), None);
+        let system = |model: &BuildModel| {
+            launch_plan(&root, model, &root, false, BuildKind::Build, &CancellationToken::new()).unwrap().system
+        };
+        assert_eq!(system(&model), BuildSystem::Maven);
+        model.maven = None;
+        assert_eq!(system(&model), BuildSystem::Gradle);
     }
 
     #[test]

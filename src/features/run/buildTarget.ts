@@ -1,4 +1,7 @@
+import { gradleRunTasks, isGradleRun, modulesRunFrom, withGradleTestRun } from "@/platform/buildModel";
 import type { GradleModel, RunConfig } from "@/platform/ipc";
+import { parseJavaArgs } from "@/platform/javaLaunch";
+import type { AttachedModule } from "@/workbench/contributions";
 import { cmakeBuildId } from "./cmake";
 import { joinPath } from "./links";
 
@@ -40,15 +43,20 @@ function mavenProjectListDir(args: readonly string[]): string | null {
   return null;
 }
 
+/** The linked builds a Gradle command run in `cwd` can address: the one there, else all. */
+function gradleBuildsAt(cwd: string | null, gradleModels: readonly GradleModel[]): readonly GradleModel[] {
+  const normalizedCwd = (cwd ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const scoped = gradleModels.filter((g) => g.dir.replace(/\\/g, "/").replace(/\/+$/, "") === normalizedCwd);
+  return scoped.length ? scoped : gradleModels;
+}
+
 /** Resolves a Gradle subproject directory from a qualified task like `:services:api:test`. */
 function gradleTaskProjectDir(
   args: readonly string[],
   cwd: string | null,
   gradleModels: readonly GradleModel[],
 ): string | null {
-  const normalizedCwd = (cwd ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
-  const scoped = gradleModels.filter((g) => g.dir.replace(/\\/g, "/").replace(/\/+$/, "") === normalizedCwd);
-  const candidates = scoped.length ? scoped : gradleModels;
+  const candidates = gradleBuildsAt(cwd, gradleModels);
   for (const arg of args) {
     if (arg.startsWith("-")) continue;
     const match = /^(:[^:\s]+(?::[^:\s]+)*):[^:\s]+$/.exec(arg);
@@ -109,6 +117,47 @@ function targetPathFor(config: RunConfig, root: string | null, gradleModels: rea
     default:
       return null;
   }
+}
+
+/** Folders of the projects whose tasks a Gradle command line runs: `:app:run`, or `run` in every project that has it. */
+function gradleTaskDirs(config: RunConfig, gradleModels: readonly GradleModel[]): string[] {
+  const builds = gradleBuildsAt(config.cwd, gradleModels);
+  const dirs = gradleRunTasks(config.args)
+    .filter((task) => !/(^|:)clean$/.test(task))
+    .flatMap((task) => {
+      const at = task.lastIndexOf(":");
+      const [path, name] = [task.slice(0, Math.max(at, 0)) || ":", task.slice(at + 1)];
+      return builds.flatMap((build) =>
+        build.projects
+          .filter((p) => (at < 0 ? p.tasks.some((t) => t.name === name) : p.path === path))
+          .map((p) => p.dir),
+      );
+    });
+  return [...new Set(dirs)];
+}
+
+export const isMavenTestGoal = (a: string) =>
+  /^(test|verify|integration-test|surefire:test|failsafe:integration-test)$/.test(a);
+export const isMavenLaunch = (config: RunConfig) =>
+  config.kind === "maven" || /(^|\/)mvnw?(\.cmd)?$/.test(config.command);
+
+/** What HotSwap compiles for the JVMs a debugged run starts and the debugger attaches to. */
+export function attachedModule(config: RunConfig, root: string, gradleModels: readonly GradleModel[]): AttachedModule {
+  const args = config.args;
+  const gradle = isGradleRun(config);
+  const test =
+    !!withGradleTestRun(config).isTest ||
+    config.kind === "junit" ||
+    parseJavaArgs(args).classpath === "test" ||
+    args.includes("-Dopenidea.run.sourceSet=test") ||
+    (isMavenLaunch(config) && args.some(isMavenTestGoal));
+  if (config.module != null || config.kind === "tomcat")
+    return { module: resolvePath(config.module ?? config.cwd ?? "", root), test, gradle };
+  const dirs = gradle ? gradleTaskDirs(config, gradleModels) : [];
+  if (dirs.length === 1) return { module: resolvePath(dirs[0]!, root), test, gradle };
+  const cwd = resolvePath(config.cwd ?? "", root)!;
+  const dir = dirs.length ? cwd : (targetPathFor(config, root, gradleModels) ?? cwd);
+  return { ...modulesRunFrom(root, dir), test, gradle };
 }
 
 /**

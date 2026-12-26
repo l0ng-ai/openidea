@@ -90,6 +90,7 @@ it.each(["sibling", "/outside/modules"])("runs from %s using the stored module's
     "automatic",
     expect.any(Number),
     false,
+    false,
     expect.anything(),
   );
   expect(ipc.runStart).toHaveBeenCalledWith(
@@ -121,6 +122,7 @@ it.each(["noBuild", "rebuild"] as const)("passes the %s build policy to the reso
     buildPolicy,
     expect.any(Number),
     false,
+    false,
     expect.anything(),
   );
 });
@@ -133,6 +135,7 @@ it("always applies the launch policy after a Before launch Build Project", async
     false,
     "automatic",
     expect.any(Number),
+    false,
     false,
     expect.anything(),
   );
@@ -172,6 +175,7 @@ it("finds the source module for an old saved configuration without a module", as
     "automatic",
     expect.any(Number),
     false,
+    false,
     expect.anything(),
   );
   expect(ipc.runStart).toHaveBeenCalledWith(
@@ -200,6 +204,7 @@ it.each([null, "/elsewhere"])("recovers an attached module from its indexed path
     "automatic",
     expect.any(Number),
     false,
+    false,
     expect.anything(),
   );
   expect(ipc.runStart).toHaveBeenCalledWith(
@@ -225,6 +230,7 @@ it.each([["-cp", "lib/*"], []])("colours Spring Boot runs without classpath reso
     "automatic",
     expect.any(Number),
     false,
+    false,
     expect.anything(),
   );
   expect(boot.args).toBe(args);
@@ -245,6 +251,7 @@ it.each(["never", "detect", "always"])("preserves an explicit Spring Boot consol
     "automatic",
     expect.any(Number),
     false,
+    false,
     expect.anything(),
   );
 });
@@ -258,6 +265,7 @@ it("keeps plain Java runs with an explicit classpath free of Spring Boot options
     false,
     "automatic",
     expect.any(Number),
+    false,
     false,
     expect.anything(),
   );
@@ -280,6 +288,7 @@ it.each([
       "automatic",
       1,
       includeProvided,
+      false,
       expect.anything(),
     );
   },
