@@ -379,6 +379,11 @@ fn check(dir: &Path) -> Result<(), String> {
             let engine = PluginEngine::new()?;
             let component = engine.compile(&dir.join(wasm))?;
             let built_for = engine.check_component(&component)?;
+            if !manifest.exports.is_empty() && !engine.exports(&component, "api-provider") {
+                return Err("[[exports]] needs code that answers calls: implement `ApiProvider` and use \
+                            `register_plugin!(MyPlugin, api)`"
+                    .into());
+            }
             let size = std::fs::metadata(dir.join(wasm)).map(|m| m.len()).unwrap_or(0);
             let api = built_for.map(|v| format!(", plugin API {}.{}", v.major, v.minor)).unwrap_or_default();
             println!("  code: {} ({}{api})", wasm.display(), human_size(size));
