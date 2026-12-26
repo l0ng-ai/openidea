@@ -81,6 +81,7 @@ import type { EditorSlot } from "./slot";
 import { tx } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
 import { WorkspaceHistory } from "./workspaceHistory";
+import { saveCleanupTransactionOptions } from "../cm/saveCleanupHistory";
 import { useDocMeta, useOutline, type Banner, type DocMeta } from "./docMeta";
 
 export type { DocMeta } from "./docMeta";
@@ -1124,7 +1125,7 @@ export class DocModel {
           trailingBlankLines: g.removeTrailingBlankLines,
           keepEnd: this.endRestored,
         });
-        if (changes.length) slot.dispatchLocal({ changes, userEvent: "input.save" });
+        if (changes.length) slot.dispatchLocal({ changes, ...saveCleanupTransactionOptions(state) });
       }
       const draft = isUntitledUri(this.path);
       const synced = draft ? await this.sync.flushDraft() : await this.sync.whenIdle();
