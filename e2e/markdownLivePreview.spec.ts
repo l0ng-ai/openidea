@@ -495,8 +495,8 @@ test("keeps short code tokens intact and wraps long paths cleanly in Preview Onl
     for (const token of result.shortCodeLines) {
       expect(token.lines, `${buttonName}: \`${token.text}\` should stay on one line`).toBe(1);
     }
-    expect(result.schemaHeaders).toEqual(["left", "left", "left"]);
-    expect(result.pathHeaders).toEqual(["left", "left", "center", "right"]);
+    expect(result.schemaHeaders).toEqual(["center", "center", "center"]);
+    expect(result.pathHeaders).toEqual(["left", "center", "center", "right"]);
     expect(result.cellVerticalAlign.every((v) => v === "top")).toBe(true);
     expect(result.longPathLines).toBeGreaterThanOrEqual(2);
   }

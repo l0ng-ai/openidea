@@ -105,9 +105,6 @@
   font-weight: 700;
   background: var(--bg-editor-inline, var(--bg-elev));
 }
-.prose :global(th:not([align]):not([data-align])) {
-  text-align: left;
-}
 .prose :global(th code),
 .prose :global(td code) {
   -webkit-box-decoration-break: clone;
