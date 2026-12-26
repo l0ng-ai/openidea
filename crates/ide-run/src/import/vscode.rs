@@ -51,6 +51,7 @@ const BROWSER_LAUNCH: &[&str] = &["url", "webRoot", "runtimeExecutable"];
 const DART_LAUNCH: &[&str] = &["program", "args", "toolArgs", "deviceId", "flutterMode"];
 const COMPOUND: &[&str] = &["configurations"];
 
+const PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
 /// `npm <command>` lines the npm configuration type edits (`src/features/run/types.ts`).
 const NPM_COMMANDS: &[&str] = &["run", "test", "start", "install", "ci", "publish", "pack"];
 
@@ -105,7 +106,7 @@ fn scalar(v: &Value) -> Option<String> {
 /// `npm run dev`-style words: an npm configuration's `(command, args)`, `run-script` read as `run`.
 fn npm_line(words: &[String]) -> Option<(String, Vec<String>)> {
     let (exe, rest) = words.split_first()?;
-    if !crate::PACKAGE_MANAGERS.contains(&command_name(exe)) {
+    if !PACKAGE_MANAGERS.contains(&command_name(exe)) {
         return None;
     }
     let mut args = rest.to_vec();

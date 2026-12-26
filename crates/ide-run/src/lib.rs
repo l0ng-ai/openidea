@@ -45,9 +45,6 @@ use specta::Type;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Package managers a run configuration may name.
-pub(crate) const PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RunConfig {

@@ -171,10 +171,6 @@ fn parse_node_command(command: &str) -> Option<(std::path::PathBuf, Vec<String>)
     Some((target, flags.split_whitespace().map(str::to_owned).collect()))
 }
 
-pub fn is_shims_folder(name: impl AsRef<OsStr>) -> bool {
-    name.as_ref().eq_ignore_ascii_case("shims")
-}
-
 #[cfg(any(windows, test))]
 mod mise;
 #[cfg(any(windows, test))]

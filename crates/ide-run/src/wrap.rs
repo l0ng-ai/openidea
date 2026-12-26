@@ -323,7 +323,7 @@ fn sibling_python(tool: &Path) -> String {
 /// The `package.json` script a `npm|pnpm|yarn|bun run <script>` configuration runs.
 pub fn npm_script(config: &RunConfig, dir: &Path) -> Option<(String, String)> {
     let pm = program_name(&config.command);
-    if !crate::PACKAGE_MANAGERS.contains(&pm.as_str()) {
+    if !matches!(pm.as_str(), "npm" | "pnpm" | "yarn" | "bun") {
         return None;
     }
     let mut args = config.args.iter();

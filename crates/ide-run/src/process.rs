@@ -767,22 +767,16 @@ impl ProcessManager {
         let temp = shorten_java(&mut inv, config, &cwd)?;
         sh_for_unexecutable(&mut inv);
         #[cfg(windows)]
-        let mut resolved = None;
-        #[cfg(windows)]
         if !env.clear && !inv.shell && !options.plugin_authorized && approved.is_none() {
             let mut command = Command::new(&inv.program);
             command.current_dir(&cwd).envs(&env.vars);
             if let Some((program, expanded)) = ide_core::process::resolve_mise_shim(&command, None) {
-                resolved = Some(program);
+                inv.program = program.prepend_to(&mut inv.args);
                 for (key, value) in expanded {
                     env.vars.retain(|k, _| !k.eq_ignore_ascii_case(&key));
                     env.vars.insert(key, value);
                 }
             }
-        }
-        #[cfg(windows)]
-        if let Some(program) = resolved {
-            inv.program = program.prepend_to(&mut inv.args);
         }
         if extras.emulate_terminal && followup.is_some() {
             return Err(IdeError::invalid("Go build and run requires the output console"));
