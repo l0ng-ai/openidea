@@ -667,9 +667,14 @@ fn go_modules_below_source_trees_and_nested_services_keep_their_own_configs() {
         ("services/team/notes/api/vendor/ignored/go.mod", "module ignored\n"),
         ("services/team/notes/api/.hidden/go.mod", "module ignored\n"),
     ]);
-    let configs = ide_run::detect_with_cmake_skipping(dir.path(), None, &Default::default(), &[], &|path| {
-        path.ends_with("excluded")
-    });
+    let configs = ide_run::detect_with_cmake_skipping(
+        dir.path(),
+        None,
+        &Default::default(),
+        &[],
+        &|path| path.ends_with("excluded"),
+        &[],
+    );
     assert_eq!(
         ids(&configs),
         [
@@ -701,9 +706,14 @@ fn go_commands_belong_to_the_nearest_module_and_respect_exclusions() {
         ("cmd/worker/main.go", "package main\nfunc main() {}\n"),
         ("cmd/excluded/main.go", "package main\nfunc main() {}\n"),
     ]);
-    let configs = ide_run::detect_with_cmake_skipping(dir.path(), None, &Default::default(), &[], &|path| {
-        path.ends_with("excluded")
-    });
+    let configs = ide_run::detect_with_cmake_skipping(
+        dir.path(),
+        None,
+        &Default::default(),
+        &[],
+        &|path| path.ends_with("excluded"),
+        &[],
+    );
     assert_eq!(ids(&configs), ["go:test", "go:run:cmd/worker", "go:test:cmd/worker"]);
     assert_eq!(cmdline(find(&configs, "go:run:cmd/worker")), "go run .");
 }

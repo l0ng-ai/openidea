@@ -3048,6 +3048,9 @@ pub struct ProjectStructureSettings {
     pub excluded: Vec<String>,
     /// Auto-detected roots (from `pom.xml`, `build.gradle`, `Cargo.toml`, …) the user unmarked.
     pub unmarked: Vec<String>,
+    /// Project-relative folders whose build files (`package.json`, `pyproject.toml`, `Cargo.toml`, …) are
+    /// loaded in addition to the discovered ones. Maven, Gradle and sbt builds have settings of their own.
+    pub linked_projects: Vec<String>,
     /// Content roots besides the project folder (absolute paths), shown and searched with it.
     pub content_roots: Vec<String>,
     /// Other projects (absolute paths) this project depends on; indexed and navigable like content roots.
@@ -3077,6 +3080,13 @@ impl ProjectStructureSettings {
         module: &std::path::Path,
     ) -> Option<&ModuleStructureSettings> {
         self.modules.iter().find_map(|(key, settings)| (root.join(key) == module).then_some(settings))
+    }
+
+    /// The existing [`Self::linked_projects`] folders inside `root`, absolute.
+    pub fn linked_dirs(&self, root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let dirs =
+            self.linked_projects.iter().map(|dir| crate::project_roots::resolve(root, std::path::Path::new(dir)));
+        dirs.filter(|dir| dir != root && dir.starts_with(root) && dir.is_dir()).collect()
     }
 
     /// The "Exclude files" name patterns.

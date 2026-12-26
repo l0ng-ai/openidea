@@ -3011,6 +3011,11 @@ export const commands = {
 	 *  tree, else the one carrying `token` (the run's marker property).
 	 */
 	runJvmThreadDump: (id: RunId, token: string | null) => typedError<JvmThreadsResult, IdeError>(__TAURI_INVOKE("run_jvm_thread_dump", { id, token })),
+	/**
+	 *  Ids of the configurations that loading the project in `dir` would add, for the "not loaded" banner
+	 *  above its build file; none when the user removed one of them.
+	 */
+	runLinkableConfigs: (dir: string) => typedError<string[], IdeError>(__TAURI_INVOKE("run_linkable_configs", { dir })),
 	runList: () => __TAURI_INVOKE<RunInfo[]>("run_list"),
 	/**  Terminal size of a run started with "Emulate terminal in output console". */
 	runResize: (id: RunId, cols: number, rows: number) => typedError<null, IdeError>(__TAURI_INVOKE("run_resize", { id, cols, rows })),
@@ -20320,6 +20325,11 @@ export type ProjectStructureSettings_Deserialize = {
 	excluded?: string[],
 	/**  Auto-detected roots (from `pom.xml`, `build.gradle`, `Cargo.toml`, …) the user unmarked. */
 	unmarked?: string[],
+	/**
+	 *  Project-relative folders whose build files (`package.json`, `pyproject.toml`, `Cargo.toml`, …) are
+	 *  loaded in addition to the discovered ones. Maven, Gradle and sbt builds have settings of their own.
+	 */
+	linkedProjects?: string[],
 	/**  Content roots besides the project folder (absolute paths), shown and searched with it. */
 	contentRoots?: string[],
 	/**  Other projects (absolute paths) this project depends on; indexed and navigable like content roots. */
@@ -20353,6 +20363,11 @@ export type ProjectStructureSettings_Serialize = {
 	excluded: string[],
 	/**  Auto-detected roots (from `pom.xml`, `build.gradle`, `Cargo.toml`, …) the user unmarked. */
 	unmarked: string[],
+	/**
+	 *  Project-relative folders whose build files (`package.json`, `pyproject.toml`, `Cargo.toml`, …) are
+	 *  loaded in addition to the discovered ones. Maven, Gradle and sbt builds have settings of their own.
+	 */
+	linkedProjects: string[],
 	/**  Content roots besides the project folder (absolute paths), shown and searched with it. */
 	contentRoots: string[],
 	/**  Other projects (absolute paths) this project depends on; indexed and navigable like content roots. */

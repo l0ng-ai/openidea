@@ -334,6 +334,7 @@ describe("Commit changes tree file icons", () => {
             testResourceRoots: [],
             excluded: [],
             unmarked: [],
+            linkedProjects: [],
             contentRoots: [],
             dependencies: [],
             memberDependencies: {},

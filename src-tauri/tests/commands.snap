@@ -947,6 +947,7 @@ run_gradle_jvm_args_script                   always             project_host bin
 run_import_configs                           trusted            project_host bindings async
 run_import_sources                           trusted            project_host bindings async
 run_jvm_thread_dump                          trusted            project_host bindings async
+run_linkable_configs                         trusted            project_host bindings async
 run_list                                     always             project_host bindings sync
 run_resize                                   trusted            project_host bindings sync
 run_save_configs                             trusted            project_host bindings async
