@@ -316,3 +316,76 @@ test("matches Preview Only diagram width in Live Preview and avoids redundant Ed
   await expect(page.getByRole("button", { name: "Hide source", exact: true })).toBeVisible();
   await expect(visual.getByRole("button", { name: "Code", exact: true })).toHaveCount(0);
 });
+
+test("supports Connect tool wiring, Straight/Elbow edge routing, Reverse, and endpoint rewiring in real Mermaid", async ({
+  workbench: page,
+}) => {
+  const doc = [
+    "# Connector Controls",
+    "",
+    "```mermaid",
+    "flowchart LR",
+    "  A[Client] --> B[Gateway]",
+    "  C[Database]",
+    "```",
+    "",
+  ].join("\n");
+
+  await openMarkdownDoc(page, doc);
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+
+  const visual = page.locator("[data-mermaid-visual-editor]").first();
+  await expect(visual.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
+  await visual.hover();
+  await visual.getByRole("button", { name: "Edit", exact: true }).click();
+
+  const overlay = visual.locator("[data-mermaid-overlay]");
+  await expect(overlay).toBeVisible();
+
+  // 1. Click Connect -> click B -> click C -> adds B --> C and selects the new edge
+  await visual.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(overlay).toHaveAttribute("data-connect-mode", "true");
+  await overlay.locator('[data-hit-node="B"]').click();
+  await overlay.locator('[data-hit-node="C"]').click();
+
+  const edgeInspector = visual.locator('[data-mermaid-inspector="edge"]');
+  await expect(edgeInspector).toBeVisible();
+  await expect.poll(() => readMarkdownDoc(page)).toContain("B --> C");
+
+  // 2. Switch Route to Straight then Elbow -> verify actual rendered SVG path uses orthogonal segments
+  await edgeInspector.getByRole("button", { name: "Straight", exact: true }).click();
+  await expect.poll(() => readMarkdownDoc(page)).toContain('"route":"straight"');
+  await edgeInspector.getByRole("button", { name: "Elbow", exact: true }).click();
+  await expect
+    .poll(() => visual.locator("[data-md-mermaid-preview] svg path.flowchart-link").last().getAttribute("d"))
+    .toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+/);
+
+  // 3. Reverse edge direction -> verify source updates to C --> B
+  await edgeInspector.getByRole("button", { name: "Reverse", exact: true }).click();
+  await expect.poll(() => readMarkdownDoc(page)).toContain("C --> B");
+  await expect.poll(() => readMarkdownDoc(page)).toContain('"route":"elbow"');
+
+  // 4. Drag the `to` endpoint handle of edge 1 (currently pointing to B) onto node A -> rewires C --> A with explicit toPort
+  const toHandle = overlay.locator('[data-endpoint-edge="1"][data-endpoint-end="to"]');
+  const nodeA = overlay.locator('[data-hit-node="A"]');
+  const handleBox = (await toHandle.boundingBox())!;
+  const nodeABox = (await nodeA.boundingBox())!;
+  await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(nodeABox.x + nodeABox.width / 2, nodeABox.y + nodeABox.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(() => readMarkdownDoc(page)).toContain("C --> A");
+
+  // 5. Switch to Preview Only -> elbow route renders identically outside Live Preview
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const paths = document
+          .querySelector(".mermaid-drawing")
+          ?.shadowRoot?.querySelectorAll("svg path.flowchart-link");
+        return paths?.[paths.length - 1]?.getAttribute("d") ?? "";
+      }),
+    )
+    .toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+/);
+});

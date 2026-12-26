@@ -14,6 +14,7 @@ import {
   hasMermaidLayout,
   mermaidLabelToEditableText,
   moveNodeToSubgraph,
+  normalizeEdgeLayout,
   parseFallbackItems,
   parseFlowchart,
   parseMermaidLayout,
@@ -24,6 +25,8 @@ import {
   renameFlowchartSubgraph,
   renameStructuredItem,
   reorderSequenceMessage,
+  reverseFlowchartEdge,
+  rewireFlowchartEdge,
   setFlowchartDirection,
   setFlowchartEdgeLinkStyle,
   setFlowchartEdgeStyle,
@@ -425,5 +428,70 @@ describe("graceful fallback diagrams (pie, gantt, timeline, journey)", () => {
     const journeyItems = parseFallbackItems(journey);
     journey = renameFallbackItem(journey, journeyItems[1]!.lineIndex, "Confirm Order");
     expect(journey).toContain("Confirm Order : 5: Buyer");
+  });
+});
+
+describe("connector rewiring, reversing, and rich edge layout metadata", () => {
+  it("rewires edge source/target while hoisting inline node declarations and preserving labels & styles", () => {
+    const src = ["flowchart LR", "  A[Start] -.->|retry| B((Finish))", "  C[(Database)]"].join("\n");
+
+    const rewiredTo = rewireFlowchartEdge(src, 0, { to: "C" });
+    expect(rewiredTo).toContain("A[Start]");
+    expect(rewiredTo).toContain("B((Finish))");
+    expect(rewiredTo).toContain("A -.->|retry| C");
+    expect(parseFlowchart(rewiredTo)?.edges[0]).toMatchObject({
+      from: "A",
+      to: "C",
+      label: "retry",
+      lineStyle: "dashed",
+    });
+
+    const rewiredFrom = rewireFlowchartEdge(src, 0, { from: "C" });
+    expect(rewiredFrom).toContain("A[Start]");
+    expect(rewiredFrom).toContain("B((Finish))");
+    expect(rewiredFrom).toContain("C -.->|retry| B");
+    expect(parseFlowchart(rewiredFrom)?.edges[0]).toMatchObject({ from: "C", to: "B", label: "retry" });
+  });
+
+  it("reverses edge direction and swaps fromPort/toPort in %% openidea-layout:", () => {
+    const src = [
+      "flowchart LR",
+      "  A[Client] ==>|auth| B[Server]",
+      '%% openidea-layout: {"nodes":{},"edges":{"0":{"route":"elbow","fromPort":"e","toPort":"w"}}}',
+    ].join("\n");
+
+    const reversed = reverseFlowchartEdge(src, 0);
+    expect(reversed).toContain("A[Client]");
+    expect(reversed).toContain("B[Server]");
+    expect(reversed).toContain("B ==>|auth| A");
+    const layout = parseMermaidLayout(reversed);
+    expect(normalizeEdgeLayout(layout.edges?.["0"])).toEqual({
+      route: "elbow",
+      fromPort: "w",
+      toPort: "e",
+    });
+  });
+
+  it("round-trips both compact [x,y] edge bends and rich {route, bend, fromPort, toPort} edge layouts", () => {
+    const base = "flowchart LR\n  A --> B\n  B --> C";
+    const written = writeMermaidLayout(base, {
+      nodes: {},
+      edges: {
+        "0": { route: "curved", bend: [120, 45] },
+        "1": { route: "elbow", bend: [210, 90], fromPort: "s", toPort: "w" },
+      },
+    });
+    // Edge 0 compacts to tuple for backwards compatibility; edge 1 preserves rich object
+    expect(written).toContain('"0":[120,45]');
+    expect(written).toContain('"1":{"route":"elbow","bend":[210,90],"fromPort":"s","toPort":"w"}');
+
+    const parsed = parseMermaidLayout(written);
+    expect(normalizeEdgeLayout(parsed.edges?.["0"])).toEqual({ route: "curved", bend: [120, 45] });
+    expect(normalizeEdgeLayout(parsed.edges?.["1"])).toEqual({
+      route: "elbow",
+      bend: [210, 90],
+      fromPort: "s",
+      toPort: "w",
+    });
   });
 });

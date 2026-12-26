@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyMermaidLayoutToSvg,
+  buildRoutedEdgePath,
   computeSnapGuides,
   extractSvgGeometry,
   extractSvgNodeId,
+  nearestPortSide,
   parseViewBox,
+  portPointOfBox,
 } from "./mermaidLayout";
 import { renderMermaidIn, renderMermaidSvg, resetMermaidForTests } from "./mermaid";
 import { renderMarkdown } from "./render";
@@ -182,5 +185,48 @@ describe("mermaid.ts integration with %% openidea-layout:", () => {
     expect(m.render).toHaveBeenCalledTimes(1);
     const liveSvg = parseSvgEl((res as { svg: string }).svg);
     expect(liveSvg.querySelector('[data-openidea-node-id="B"]')?.getAttribute("transform")).toBe("translate(410, 80)");
+  });
+
+  it("supports port helpers and straight / curved / elbow routing with explicit fromPort & toPort", () => {
+    const box = { x: 20, y: 40, width: 80, height: 40, cx: 60, cy: 60 };
+    expect(portPointOfBox(box, "n")).toEqual({ x: 60, y: 40 });
+    expect(portPointOfBox(box, "e")).toEqual({ x: 100, y: 60 });
+    expect(portPointOfBox(box, "s")).toEqual({ x: 60, y: 80 });
+    expect(portPointOfBox(box, "w")).toEqual({ x: 20, y: 60 });
+    expect(nearestPortSide(box, { x: 62, y: 30 })).toBe("n");
+    expect(nearestPortSide(box, { x: 120, y: 62 })).toBe("e");
+    expect(nearestPortSide(box, { x: 58, y: 95 })).toBe("s");
+    expect(nearestPortSide(box, { x: 5, y: 58 })).toBe("w");
+
+    const fromBox = { x: 20, y: 40, width: 80, height: 40, cx: 60, cy: 60 };
+    const toBox = { x: 220, y: 100, width: 80, height: 40, cx: 260, cy: 120 };
+    expect(buildRoutedEdgePath(fromBox, toBox, { route: "straight", fromPort: "e", toPort: "w" }, false).d).toBe(
+      "M 100.0 60.0 L 220.0 120.0",
+    );
+    expect(
+      buildRoutedEdgePath(fromBox, toBox, { route: "curved", bend: [160, 30], fromPort: "e", toPort: "w" }, false).d,
+    ).toBe("M 100.0 60.0 Q 160.0 30.0 220.0 120.0");
+    expect(
+      buildRoutedEdgePath(fromBox, toBox, { route: "elbow", bend: [175, 85], fromPort: "e", toPort: "w" }, false).d,
+    ).toBe("M 100.0 60.0 L 175.0 60.0 L 175.0 120.0 L 220.0 120.0");
+
+    // Apply elbow + explicit ports to SVG and verify both DOM path and extracted geometry match
+    const svg = parseSvgEl(buildFlowchartSvg());
+    const source = [
+      "flowchart LR",
+      "  A[API] --> B[DB]",
+      '%% openidea-layout: {"nodes":{},"edges":{"0":{"route":"elbow","fromPort":"s","toPort":"n"}}}',
+    ].join("\n");
+    applyMermaidLayoutToSvg(svg, source);
+    const pathD = svg.querySelector("path.flowchart-link")?.getAttribute("d") ?? "";
+    expect(pathD).toMatch(/^M 60\.0 80\.0 L .* L 260\.0 40\.0$/);
+
+    const geom = extractSvgGeometry(svg, source);
+    expect(geom?.edges[0]).toMatchObject({
+      route: "elbow",
+      fromPort: "s",
+      toPort: "n",
+      pathD,
+    });
   });
 });

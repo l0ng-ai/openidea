@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
@@ -468,5 +468,85 @@ describe("MermaidVisualEditor in Live Preview", () => {
     await waitFor(() => expect(rendered.container.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull());
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.getByRole("button", { name: "Expand diagram" })).toBeInTheDocument();
+  });
+
+  it("supports Connect tool (click-click & shortcut C), Route styles (Auto/Straight/Curved/Elbow), Reverse, and draggable edge endpoint rewiring", async () => {
+    const doc = ["```mermaid", "flowchart LR", "  A[Client] --> B[API]", "  C[Cache]", "```", ""].join("\n");
+    const { view, rendered } = mountDoc(doc);
+
+    await waitFor(() => expect(rendered.container.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    const overlay = await waitFor(() => {
+      const el = rendered.container.querySelector<SVGSVGElement>("[data-mermaid-overlay]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 200,
+      right: 500,
+      bottom: 200,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    // 1. Activate Connect tool via toolbar button -> click A then click C -> adds A --> C and selects new edge
+    const connectBtn = screen.getByRole("button", { name: "Connect" });
+    fireEvent.click(connectBtn);
+    expect(connectBtn).toHaveAttribute("aria-pressed", "true");
+    expect(overlay).toHaveAttribute("data-connect-mode", "true");
+
+    const hitA = overlay.querySelector<SVGRectElement>('[data-hit-node="A"]')!;
+    const hitC = overlay.querySelector<SVGRectElement>('[data-hit-node="C"]')!;
+    fireEvent.pointerDown(hitA, { button: 0, clientX: 80, clientY: 80 });
+    fireEvent.pointerUp(hitA, { button: 0, clientX: 80, clientY: 80 });
+    fireEvent.pointerMove(overlay, { clientX: 360, clientY: 80 });
+    fireEvent.pointerDown(hitC, { button: 0, clientX: 360, clientY: 80 });
+    fireEvent.pointerUp(hitC, { button: 0, clientX: 360, clientY: 80 });
+
+    await waitFor(() => expect(view.state.doc.toString()).toContain("A --> C"));
+
+    // Exit Connect mode with Escape
+    fireEvent.keyDown(rendered.container.querySelector("[data-mermaid-visual-editor]")!, { key: "Escape" });
+    expect(connectBtn).toHaveAttribute("aria-pressed", "false");
+
+    // 2. Select edge 0 (A --> B) -> switch Route to Straight, then Elbow, then Reverse direction
+    const hitEdge0 = overlay.querySelector<SVGPathElement>('[data-hit-edge="0"]')!;
+    fireEvent.pointerDown(hitEdge0, { button: 0, clientX: 150, clientY: 80 });
+    fireEvent.pointerUp(hitEdge0, { button: 0, clientX: 150, clientY: 80 });
+
+    const edgeInspector = await waitFor(() => rendered.container.querySelector('[data-mermaid-inspector="edge"]')!);
+    fireEvent.click(within(edgeInspector as HTMLElement).getByRole("button", { name: "Straight" }));
+    await waitFor(() => expect(view.state.doc.toString()).toContain('"route":"straight"'));
+
+    fireEvent.click(within(edgeInspector as HTMLElement).getByRole("button", { name: "Elbow" }));
+    await waitFor(() => expect(view.state.doc.toString()).toContain('"route":"elbow"'));
+
+    fireEvent.click(within(edgeInspector as HTMLElement).getByRole("button", { name: "Reverse" }));
+    await waitFor(() => expect(view.state.doc.toString()).toContain("B --> A"));
+
+    // 3. Drag edge 0's `to` endpoint handle (currently pointing to A) onto node C's west side -> rewires B --> C with explicit toPort
+    const toHandle = await waitFor(() => {
+      const h = overlay.querySelector<SVGCircleElement>('[data-endpoint-edge="0"][data-endpoint-end="to"]');
+      expect(h).not.toBeNull();
+      return h!;
+    });
+    fireEvent.pointerDown(toHandle, { button: 0, clientX: 80, clientY: 80 });
+    fireEvent.pointerMove(overlay, { clientX: 322, clientY: 80 });
+    fireEvent.pointerUp(overlay, { clientX: 322, clientY: 80 });
+
+    await waitFor(() => {
+      const text = view.state.doc.toString();
+      expect(text).toContain("B --> C");
+      expect(text).toContain('"toPort":"w"');
+    });
+
+    // 4. Route -> Auto clears the custom edge routing entry
+    fireEvent.click(within(edgeInspector as HTMLElement).getByRole("button", { name: "Auto" }));
+    await waitFor(() => expect(view.state.doc.toString()).not.toContain("%% openidea-layout:"));
   });
 });

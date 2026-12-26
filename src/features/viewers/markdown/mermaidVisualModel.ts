@@ -103,9 +103,22 @@ export interface FlowchartModel {
   subgraphs: FlowchartSubgraph[];
 }
 
+export type EdgePortSide = "n" | "e" | "s" | "w";
+
+export type EdgeRouteStyle = "auto" | "straight" | "curved" | "elbow";
+
+export interface MermaidEdgeLayout {
+  route?: Exclude<EdgeRouteStyle, "auto">;
+  bend?: [number, number];
+  fromPort?: EdgePortSide;
+  toPort?: EdgePortSide;
+}
+
+export type MermaidEdgeLayoutEntry = [number, number] | MermaidEdgeLayout;
+
 export interface MermaidLayoutData {
   nodes: Record<string, [number, number]>;
-  edges?: Record<string, [number, number]>;
+  edges?: Record<string, MermaidEdgeLayoutEntry>;
 }
 
 export interface StructuredItem {
@@ -232,6 +245,44 @@ function normalizePoint(raw: unknown): [number, number] | null {
   return [Math.round(x), Math.round(y)];
 }
 
+function isPortSide(raw: unknown): raw is EdgePortSide {
+  return raw === "n" || raw === "e" || raw === "s" || raw === "w";
+}
+
+function isCustomRoute(raw: unknown): raw is Exclude<EdgeRouteStyle, "auto"> {
+  return raw === "straight" || raw === "curved" || raw === "elbow";
+}
+
+export function normalizeEdgeLayout(raw: unknown): MermaidEdgeLayout | null {
+  const legacyPt = normalizePoint(raw);
+  if (legacyPt) return { route: "curved", bend: legacyPt };
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const out: MermaidEdgeLayout = {};
+  if (isCustomRoute(obj.route)) out.route = obj.route;
+  const bend = normalizePoint(obj.bend);
+  if (bend) out.bend = bend;
+  if (isPortSide(obj.fromPort)) out.fromPort = obj.fromPort;
+  if (isPortSide(obj.toPort)) out.toPort = obj.toPort;
+  if (!out.route && !out.bend && !out.fromPort && !out.toPort) return null;
+  return out;
+}
+
+function serializeEdgeLayout(raw: MermaidEdgeLayoutEntry): MermaidEdgeLayoutEntry | null {
+  const norm = normalizeEdgeLayout(raw);
+  if (!norm) return null;
+  // Compact tuple form when only a curved bend point is set (preserves legacy layout format).
+  if (norm.bend && !norm.fromPort && !norm.toPort && (!norm.route || norm.route === "curved")) {
+    return norm.bend;
+  }
+  const compact: MermaidEdgeLayout = {};
+  if (norm.route) compact.route = norm.route;
+  if (norm.bend) compact.bend = norm.bend;
+  if (norm.fromPort) compact.fromPort = norm.fromPort;
+  if (norm.toPort) compact.toPort = norm.toPort;
+  return compact;
+}
+
 export function parseMermaidLayout(source: string): MermaidLayoutData {
   const lines = source.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -250,11 +301,11 @@ export function parseMermaidLayout(source: string): MermaidLayoutData {
           if (pt && (pt[0] !== 0 || pt[1] !== 0)) nodes[k] = pt;
         }
       }
-      const edges: Record<string, [number, number]> = {};
+      const edges: Record<string, MermaidEdgeLayoutEntry> = {};
       if (parsed && typeof parsed.edges === "object" && parsed.edges !== null) {
         for (const [k, v] of Object.entries(parsed.edges)) {
-          const pt = normalizePoint(v);
-          if (pt) edges[k] = pt;
+          const entry = serializeEdgeLayout(v as MermaidEdgeLayoutEntry);
+          if (entry) edges[k] = entry;
         }
       }
       return Object.keys(edges).length > 0 ? { nodes, edges } : { nodes };
@@ -282,10 +333,10 @@ export function writeMermaidLayout(source: string, layout: MermaidLayoutData): s
     const clean = normalizePoint(pt);
     if (clean && (clean[0] !== 0 || clean[1] !== 0)) nodes[id] = clean;
   }
-  const edges: Record<string, [number, number]> = {};
+  const edges: Record<string, MermaidEdgeLayoutEntry> = {};
   if (layout.edges) {
-    for (const [idx, pt] of Object.entries(layout.edges)) {
-      const clean = normalizePoint(pt);
+    for (const [idx, raw] of Object.entries(layout.edges)) {
+      const clean = serializeEdgeLayout(raw);
       if (clean) edges[idx] = clean;
     }
   }
@@ -1151,17 +1202,82 @@ function remapLinkStyleIndices(lines: string[], removedEdgeIndices: ReadonlySet<
 
 function remapLayoutEdges(layout: MermaidLayoutData, removedEdgeIndices: ReadonlySet<number>): MermaidLayoutData {
   if (!layout.edges || removedEdgeIndices.size === 0) return layout;
-  const nextEdges: Record<string, [number, number]> = {};
-  for (const [k, pt] of Object.entries(layout.edges)) {
+  const nextEdges: Record<string, MermaidEdgeLayoutEntry> = {};
+  for (const [k, entry] of Object.entries(layout.edges)) {
     const oldIdx = Number.parseInt(k, 10);
     if (Number.isNaN(oldIdx) || removedEdgeIndices.has(oldIdx)) continue;
     let shift = 0;
     for (const removed of removedEdgeIndices) {
       if (removed < oldIdx) shift++;
     }
-    nextEdges[String(oldIdx - shift)] = pt;
+    nextEdges[String(oldIdx - shift)] = entry;
   }
   return Object.keys(nextEdges).length > 0 ? { nodes: layout.nodes, edges: nextEdges } : { nodes: layout.nodes };
+}
+
+export function rewireFlowchartEdge(source: string, edgeIndex: number, patch: { from?: string; to?: string }): string {
+  const model = parseFlowchart(source);
+  if (!model) return source;
+  const edge = model.edges[edgeIndex];
+  if (!edge) return source;
+  const nextFrom = patch.from ?? edge.from;
+  const nextTo = patch.to ?? edge.to;
+  if (!nextFrom || !nextTo) return source;
+  if (nextFrom === edge.from && nextTo === edge.to) return source;
+
+  const lines = source.split("\n");
+  const rawLine = lines[edge.lineIndex]!;
+  const indent = rawLine.match(/^(\s*)/)?.[1] ?? detectIndent(lines, model.headerLineIndex);
+  const sameLineEdges = model.edges.filter((e) => e.lineIndex === edge.lineIndex);
+
+  // Preserve explicit shape/label declarations for any node originally declared on this edge line.
+  const hoistedDecls: string[] = [];
+  const emittedDecl = new Set<string>();
+  const hoistIfDeclaredHere = (nodeId: string) => {
+    if (emittedDecl.has(nodeId)) return;
+    const node = model.nodes.find((n) => n.id === nodeId);
+    if (!node || node.lineIndex !== edge.lineIndex || !node.explicitShape) return;
+    emittedDecl.add(nodeId);
+    hoistedDecls.push(`${indent}${formatFlowchartNodeToken(node.id, node.label, node.shape)}`);
+  };
+
+  for (const e of sameLineEdges) {
+    hoistIfDeclaredHere(e.from);
+    hoistIfDeclaredHere(e.to);
+  }
+
+  const rebuiltEdges = sameLineEdges.map((e) => {
+    const f = e.index === edgeIndex ? nextFrom : e.from;
+    const t = e.index === edgeIndex ? nextTo : e.to;
+    const op = formatFlowchartEdgeOperator(e.lineStyle, e.arrowhead, e.label);
+    return `${indent}${f} ${op} ${t}`;
+  });
+
+  lines.splice(edge.lineIndex, 1, ...hoistedDecls, ...rebuiltEdges);
+  return lines.join("\n");
+}
+
+export function reverseFlowchartEdge(source: string, edgeIndex: number): string {
+  const model = parseFlowchart(source);
+  if (!model) return source;
+  const edge = model.edges[edgeIndex];
+  if (!edge || edge.from === edge.to) return source;
+
+  let next = rewireFlowchartEdge(source, edgeIndex, { from: edge.to, to: edge.from });
+  const layout = parseMermaidLayout(next);
+  const existing = layout.edges?.[String(edgeIndex)];
+  if (existing) {
+    const norm = normalizeEdgeLayout(existing);
+    if (norm && (norm.fromPort || norm.toPort)) {
+      layout.edges![String(edgeIndex)] = {
+        ...norm,
+        fromPort: norm.toPort,
+        toPort: norm.fromPort,
+      };
+      next = writeMermaidLayout(next, layout);
+    }
+  }
+  return next;
 }
 
 export function deleteFlowchartEdge(source: string, edgeIndex: number): string {

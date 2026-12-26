@@ -249,6 +249,14 @@
   pointer-events: auto;
 }
 
+.overlaySvgConnect {
+  cursor: crosshair;
+}
+
+.overlaySvgConnect .nodeHit {
+  cursor: crosshair;
+}
+
 .nodeHit {
   fill: transparent;
   stroke: transparent;
@@ -265,6 +273,13 @@
   fill: color-mix(in srgb, var(--accent) 8%, transparent);
   stroke: var(--accent);
   stroke-width: 2;
+}
+
+.nodeHitConnectTarget {
+  fill: color-mix(in srgb, var(--accent) 16%, transparent);
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-dasharray: none;
 }
 
 .subgraphHit {
@@ -298,6 +313,12 @@
   pointer-events: none;
 }
 
+.portHitArea {
+  fill: transparent;
+  stroke: none;
+  cursor: crosshair;
+}
+
 .portHandle {
   fill: var(--bg-popup);
   stroke: var(--accent);
@@ -305,7 +326,21 @@
   cursor: crosshair;
 }
 
-.portHandle:hover {
+.portHandle:hover,
+.portHandleSnapped {
+  fill: var(--accent);
+  stroke: var(--bg-popup);
+  stroke-width: 2;
+}
+
+.endpointHandle {
+  fill: var(--bg-popup);
+  stroke: var(--accent);
+  stroke-width: 2.25;
+  cursor: crosshair;
+}
+
+.endpointHandle:hover {
   fill: var(--accent);
 }
 
@@ -326,6 +361,10 @@
   stroke-width: 2;
   stroke-dasharray: 6 4;
   pointer-events: none;
+}
+
+.connectPreviewArrow {
+  fill: var(--accent);
 }
 
 .snapGuide {

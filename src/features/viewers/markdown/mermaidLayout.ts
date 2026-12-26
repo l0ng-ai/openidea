@@ -8,9 +8,13 @@
  */
 import {
   hasMermaidLayout,
+  normalizeEdgeLayout,
   parseFlowchart,
   parseMermaidLayout,
+  type EdgePortSide,
+  type EdgeRouteStyle,
   type FlowchartModel,
+  type MermaidEdgeLayout,
   type MermaidLayoutData,
 } from "./mermaidVisualModel";
 
@@ -43,6 +47,10 @@ export interface SvgEdgeGeometry {
   control: SvgPoint;
   end: SvgPoint;
   mid: SvgPoint;
+  pathD: string;
+  route: EdgeRouteStyle;
+  fromPort?: EdgePortSide;
+  toPort?: EdgePortSide;
   element: SVGPathElement;
 }
 
@@ -242,6 +250,135 @@ export function computeRectAnchor(box: SvgRect, toward: SvgPoint): SvgPoint {
   };
 }
 
+export function portPointOfBox(box: SvgRect, side: EdgePortSide): SvgPoint {
+  switch (side) {
+    case "n":
+      return { x: box.cx, y: box.y };
+    case "e":
+      return { x: box.x + box.width, y: box.cy };
+    case "s":
+      return { x: box.cx, y: box.y + box.height };
+    case "w":
+      return { x: box.x, y: box.cy };
+  }
+}
+
+export function nearestPortSide(box: SvgRect, point: SvgPoint): EdgePortSide {
+  const sides: readonly EdgePortSide[] = ["n", "e", "s", "w"];
+  let best: EdgePortSide = "e";
+  let bestDist = Infinity;
+  for (const side of sides) {
+    const pt = portPointOfBox(box, side);
+    const dist = Math.hypot(point.x - pt.x, point.y - pt.y);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = side;
+    }
+  }
+  return best;
+}
+
+function defaultPortPair(fromBox: SvgRect, toBox: SvgRect): [EdgePortSide, EdgePortSide] {
+  const dx = toBox.cx - fromBox.cx;
+  const dy = toBox.cy - fromBox.cy;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx >= 0 ? ["e", "w"] : ["w", "e"];
+  }
+  return dy >= 0 ? ["s", "n"] : ["n", "s"];
+}
+
+export interface RoutedEdgeResult {
+  d: string;
+  start: SvgPoint;
+  end: SvgPoint;
+  control: SvgPoint;
+  mid: SvgPoint;
+  points: SvgPoint[];
+}
+
+export function buildRoutedEdgePath(
+  fromBox: SvgRect,
+  toBox: SvgRect,
+  edgeLayout: MermaidEdgeLayout | null,
+  selfLoop: boolean,
+): RoutedEdgeResult {
+  const route = edgeLayout?.route ?? "curved";
+  const [defaultFromSide, defaultToSide] = defaultPortPair(fromBox, toBox);
+  const customBend = edgeLayout?.bend ? { x: edgeLayout.bend[0], y: edgeLayout.bend[1] } : null;
+
+  if (route === "straight") {
+    const start = edgeLayout?.fromPort
+      ? portPointOfBox(fromBox, edgeLayout.fromPort)
+      : computeRectAnchor(fromBox, { x: toBox.cx, y: toBox.cy });
+    const end = edgeLayout?.toPort
+      ? portPointOfBox(toBox, edgeLayout.toPort)
+      : computeRectAnchor(toBox, { x: fromBox.cx, y: fromBox.cy });
+    const mid = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+    return {
+      d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} L ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
+      start,
+      end,
+      control: mid,
+      mid,
+      points: [start, end],
+    };
+  }
+
+  if (route === "elbow") {
+    const fromSide = edgeLayout?.fromPort ?? defaultFromSide;
+    const toSide = edgeLayout?.toPort ?? defaultToSide;
+    const start = portPointOfBox(fromBox, fromSide);
+    const end = portPointOfBox(toBox, toSide);
+    const fromHoriz = fromSide === "e" || fromSide === "w";
+    const toHoriz = toSide === "e" || toSide === "w";
+    let pts: SvgPoint[];
+    let control: SvgPoint;
+    if (fromHoriz && toHoriz) {
+      const midX = customBend ? customBend.x : (start.x + end.x) / 2;
+      const midY = (start.y + end.y) / 2;
+      pts = [start, { x: midX, y: start.y }, { x: midX, y: end.y }, end];
+      control = { x: midX, y: midY };
+    } else if (!fromHoriz && !toHoriz) {
+      const midY = customBend ? customBend.y : (start.y + end.y) / 2;
+      const midX = (start.x + end.x) / 2;
+      pts = [start, { x: start.x, y: midY }, { x: end.x, y: midY }, end];
+      control = { x: midX, y: midY };
+    } else if (fromHoriz) {
+      const corner = customBend ?? { x: end.x, y: start.y };
+      pts = customBend
+        ? [start, { x: corner.x, y: start.y }, { x: corner.x, y: corner.y }, { x: end.x, y: corner.y }, end]
+        : [start, { x: end.x, y: start.y }, end];
+      control = corner;
+    } else {
+      const corner = customBend ?? { x: start.x, y: end.y };
+      pts = customBend
+        ? [start, { x: start.x, y: corner.y }, { x: corner.x, y: corner.y }, { x: corner.x, y: end.y }, end]
+        : [start, { x: start.x, y: end.y }, end];
+      control = corner;
+    }
+    const d = pts.map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
+    return { d, start, end, control, mid: control, points: pts };
+  }
+
+  // Curved (quadratic Bézier)
+  const ctrl: SvgPoint = customBend
+    ? customBend
+    : selfLoop
+      ? { x: fromBox.cx + fromBox.width * 0.85, y: fromBox.cy - fromBox.height * 0.85 }
+      : { x: (fromBox.cx + toBox.cx) / 2, y: (fromBox.cy + toBox.cy) / 2 };
+  const start = edgeLayout?.fromPort ? portPointOfBox(fromBox, edgeLayout.fromPort) : computeRectAnchor(fromBox, ctrl);
+  const end = edgeLayout?.toPort ? portPointOfBox(toBox, edgeLayout.toPort) : computeRectAnchor(toBox, ctrl);
+  const mid = quadPointAtHalf(start, ctrl, end);
+  return {
+    d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} Q ${ctrl.x.toFixed(1)} ${ctrl.y.toFixed(1)} ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
+    start,
+    end,
+    control: ctrl,
+    mid,
+    points: [start, ctrl, end],
+  };
+}
+
 function parsePathEndpoints(d: string): { start: SvgPoint; end: SvgPoint } | null {
   const nums = d.match(/[+-]?(?:\d+\.?\d*|\.\d+)/g)?.map(Number);
   if (!nums || nums.length < 4) return null;
@@ -361,34 +498,23 @@ export function applyMermaidLayoutToSvg(
     const toEl = nodeById.get(edge.to);
     const fromMoved = Boolean(layout.nodes[edge.from]);
     const toMoved = Boolean(layout.nodes[edge.to]);
-    const customBend = layout.edges?.[String(i)];
+    const customEdgeLayout = normalizeEdgeLayout(layout.edges?.[String(i)]);
 
     const labelEl = edgeLabels[i];
     if (labelEl && !labelEl.hasAttribute(ORIG_TRANSFORM_ATTR)) {
       labelEl.setAttribute(ORIG_TRANSFORM_ATTR, labelEl.getAttribute("transform") ?? "");
     }
 
-    if ((fromMoved || toMoved || customBend) && fromEl && toEl) {
+    if ((fromMoved || toMoved || customEdgeLayout) && fromEl && toEl) {
       const fromBox = getElementSvgBox(fromEl, svg);
       const toBox = getElementSvgBox(toEl, svg);
-      let ctrl: SvgPoint;
-      if (customBend) {
-        ctrl = { x: customBend[0], y: customBend[1] };
-      } else if (edge.from === edge.to) {
-        ctrl = { x: fromBox.cx + fromBox.width * 0.85, y: fromBox.cy - fromBox.height * 0.85 };
-      } else {
-        ctrl = { x: (fromBox.cx + toBox.cx) / 2, y: (fromBox.cy + toBox.cy) / 2 };
-      }
-      const p0 = computeRectAnchor(fromBox, ctrl);
-      const p1 = computeRectAnchor(toBox, ctrl);
-      const newD = `M ${p0.x.toFixed(1)} ${p0.y.toFixed(1)} Q ${ctrl.x.toFixed(1)} ${ctrl.y.toFixed(1)} ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
-      path.setAttribute("d", newD);
-      includePoint(ctrl);
+      const routed = buildRoutedEdgePath(fromBox, toBox, customEdgeLayout, edge.from === edge.to);
+      path.setAttribute("d", routed.d);
+      for (const p of routed.points) includePoint(p);
 
       if (labelEl) {
-        const mid = quadPointAtHalf(p0, ctrl, p1);
         const origLabelTransform = labelEl.getAttribute(ORIG_TRANSFORM_ATTR) ?? "";
-        labelEl.setAttribute("transform", replaceTransformTranslate(origLabelTransform, mid.x, mid.y));
+        labelEl.setAttribute("transform", replaceTransformTranslate(origLabelTransform, routed.mid.x, routed.mid.y));
       }
     } else {
       path.setAttribute("d", path.getAttribute(ORIG_PATH_ATTR) ?? "");
@@ -479,28 +605,34 @@ export function extractSvgGeometry(svg: SVGSVGElement, source: string): SvgDiagr
     const to = modelEdge?.to ?? "";
     const fromBox = from ? nodeBoxMap.get(from) : undefined;
     const toBox = to ? nodeBoxMap.get(to) : undefined;
-    const customBend = layout.edges?.[String(i)];
+    const customEdgeLayout = normalizeEdgeLayout(layout.edges?.[String(i)]);
+    const route: EdgeRouteStyle = customEdgeLayout?.route ?? "auto";
+    const rawD = path.getAttribute("d") ?? "";
 
     let start: SvgPoint;
     let end: SvgPoint;
     let control: SvgPoint;
     let mid: SvgPoint;
+    let pathD = rawD;
 
-    const endpoints = parsePathEndpoints(path.getAttribute("d") ?? "");
-    if (endpoints) {
-      start = endpoints.start;
-      end = endpoints.end;
-    } else if (fromBox && toBox) {
-      start = { x: fromBox.cx, y: fromBox.cy };
-      end = { x: toBox.cx, y: toBox.cy };
+    if (customEdgeLayout && fromBox && toBox) {
+      const routed = buildRoutedEdgePath(fromBox, toBox, customEdgeLayout, from === to);
+      start = routed.start;
+      end = routed.end;
+      control = routed.control;
+      mid = routed.mid;
+      pathD = routed.d;
     } else {
-      continue;
-    }
-
-    if (customBend) {
-      control = { x: customBend[0], y: customBend[1] };
-      mid = quadPointAtHalf(start, control, end);
-    } else {
+      const endpoints = parsePathEndpoints(rawD);
+      if (endpoints) {
+        start = endpoints.start;
+        end = endpoints.end;
+      } else if (fromBox && toBox) {
+        start = { x: fromBox.cx, y: fromBox.cy };
+        end = { x: toBox.cx, y: toBox.cy };
+      } else {
+        continue;
+      }
       // Sample true midpoint on real SVG paths when available.
       let sampled: SvgPoint | null = null;
       try {
@@ -516,6 +648,7 @@ export function extractSvgGeometry(svg: SVGSVGElement, source: string): SvgDiagr
       }
       mid = sampled ?? { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
       control = mid;
+      if (!pathD) pathD = `M ${start.x} ${start.y} Q ${control.x} ${control.y} ${end.x} ${end.y}`;
     }
 
     edges.push({
@@ -526,6 +659,10 @@ export function extractSvgGeometry(svg: SVGSVGElement, source: string): SvgDiagr
       control,
       end,
       mid,
+      pathD,
+      route,
+      fromPort: customEdgeLayout?.fromPort,
+      toPort: customEdgeLayout?.toPort,
       element: path,
     });
   }
