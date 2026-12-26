@@ -13,14 +13,20 @@ import { call, commands } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { isRemoteWindow } from "@/platform/remote";
 import { isWebMode } from "@/platform/webBridge";
-import { Button, Dialog, Spinner, T, copyText, selectableText } from "@/ui";
+import { Button, Dialog, Input, Spinner, T, copyText, selectableText } from "@/ui";
 import { embeddedTerminal, type EmbeddedTerminal } from "@/workbench/contributions";
 import styles from "./CliSignInDialog.module.css";
 
-export type SignInTarget = { kind: "agent"; id: string; name: string } | { kind: "gh" };
+export type SignInTarget = { kind: "agent"; id: string; name: string; baseId?: string | null } | { kind: "gh" };
 
 export interface SignInSpawner {
-  loginSpawn?(id: string, cols: number, rows: number, onEvent: (e: AgentLoginEvent) => void): Promise<TerminalId>;
+  loginSpawn?(
+    id: string,
+    cols: number,
+    rows: number,
+    onEvent: (e: AgentLoginEvent) => void,
+    enterpriseHost?: string,
+  ): Promise<TerminalId>;
   ghLoginSpawn?(cols: number, rows: number, onEvent: (e: AgentLoginEvent) => void): Promise<TerminalId>;
 }
 
@@ -29,10 +35,11 @@ async function defaultLoginSpawn(
   cols: number,
   rows: number,
   onEvent: (e: AgentLoginEvent) => void,
+  enterpriseHost?: string,
 ): Promise<TerminalId> {
   const channel = new Channel<AgentLoginEvent>();
   channel.onmessage = onEvent;
-  const info = await call(commands.agentLoginSpawn(id, cols, rows, channel));
+  const info = await call(commands.agentLoginSpawn(id, cols, rows, enterpriseHost ?? null, channel));
   return info.id;
 }
 
@@ -112,11 +119,16 @@ export function CliSignInDialog({
   const [error, setError] = useState<string | null>(null);
   const [devicePrompt, setDevicePrompt] = useState<DeviceCodePrompt | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
-
+  const [enterpriseHost, setEnterpriseHost] = useState("");
   const targetKind = target.kind;
   const agentId = target.kind === "agent" ? target.id : "";
+  const copilotLogin =
+    target.kind === "agent" &&
+    (target.baseId ? /^copilot(?:-|$)/.test(target.baseId) : /^copilot(?:-|$)/.test(agentId));
+  const [hostConfirmed, setHostConfirmed] = useState(() => !copilotLogin);
 
   useEffect(() => {
+    if (!hostConfirmed) return;
     const el = hostRef.current;
     if (!el) return;
     let disposed = false;
@@ -231,10 +243,14 @@ export function CliSignInDialog({
 
       try {
         const custom = callbacksRef.current.spawner;
+        const loginSpawn = custom?.loginSpawn ?? defaultLoginSpawn;
+        const loginHost = enterpriseHost.trim();
         const ptyId =
           targetKind === "gh"
             ? await (custom?.ghLoginSpawn ?? defaultGhLoginSpawn)(pendingSize.cols, pendingSize.rows, onEvent)
-            : await (custom?.loginSpawn ?? defaultLoginSpawn)(agentId, pendingSize.cols, pendingSize.rows, onEvent);
+            : copilotLogin && loginHost
+              ? await loginSpawn(agentId, pendingSize.cols, pendingSize.rows, onEvent, loginHost)
+              : await loginSpawn(agentId, pendingSize.cols, pendingSize.rows, onEvent);
         if (disposed) {
           void commands.termKill(ptyId).catch(() => {});
           return;
@@ -254,9 +270,9 @@ export function CliSignInDialog({
       killPty();
       term?.dispose();
     };
-  }, [agentId, attempt, targetKind]);
+  }, [agentId, attempt, copilotLogin, enterpriseHost, hostConfirmed, targetKind]);
 
-  const running = exitCode === null && !error;
+  const running = hostConfirmed && exitCode === null && !error;
   const title = target.kind === "gh" ? tx("Sign In to GitHub CLI") : tx`Sign In to ${target.name}`;
 
   const markCopied = (code: string) => {
@@ -322,47 +338,75 @@ export function CliSignInDialog({
         ) : undefined
       }
       buttons={
-        running
+        !hostConfirmed
           ? [
-              { label: "Done", onClick: finishAndClose },
+              { label: "Continue", role: "default", onClick: () => setHostConfirmed(true) },
               { label: "Cancel", role: "cancel", onClick: cancelAndClose },
             ]
-          : [
-              { label: "Retry", role: "default", onClick: () => setAttempt((n) => n + 1) },
-              { label: "Close", role: "cancel", onClick: cancelAndClose },
-            ]
+          : running
+            ? [
+                { label: "Done", onClick: finishAndClose },
+                { label: "Cancel", role: "cancel", onClick: cancelAndClose },
+              ]
+            : [
+                { label: "Retry", role: "default", onClick: () => setAttempt((n) => n + 1) },
+                { label: "Close", role: "cancel", onClick: cancelAndClose },
+              ]
       }
     >
       <div className={styles.body}>
-        {running && devicePrompt && (
-          <div className={styles.deviceBanner} role="region" aria-label={tx("Device verification code")}>
-            <div className={styles.deviceMeta}>
-              <span className={styles.deviceLabel}>
-                <T>One-time verification code</T>
-              </span>
-              <div className={styles.deviceCodeRow}>
-                <code className={clsx(styles.deviceCode, selectableText)}>{devicePrompt.code}</code>
-                <span className={styles.deviceUrl} title={devicePrompt.url}>
-                  {formatVerificationUrl(devicePrompt.url)}
-                </span>
-              </div>
-            </div>
-            <div className={styles.deviceActions}>
-              <Button
-                size="small"
-                icon={copiedCode === devicePrompt.code ? "check" : "copy"}
-                onClick={() => void handleCopyCode()}
-              >
-                {copiedCode === devicePrompt.code ? "Copied" : "Copy"}
-              </Button>
-              <Button size="small" variant="primary" icon="external-link" onClick={() => void handleCopyAndOpen()}>
-                Copy Code & Open Browser
-              </Button>
-            </div>
+        {!hostConfirmed ? (
+          <div className={styles.hostField}>
+            <label className={styles.hostLabel} htmlFor="copilot-enterprise-host">
+              <T>GitHub Enterprise host</T>
+            </label>
+            <Input
+              id="copilot-enterprise-host"
+              data-autofocus
+              value={enterpriseHost}
+              placeholder="https://example.ghe.com"
+              onChange={(event) => setEnterpriseHost(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") setHostConfirmed(true);
+              }}
+            />
+            <p className={styles.hostHint}>
+              <T>Leave empty for GitHub.com, or enter your *.ghe.com host.</T>
+            </p>
           </div>
+        ) : (
+          <>
+            {running && devicePrompt && (
+              <div className={styles.deviceBanner} role="region" aria-label={tx("Device verification code")}>
+                <div className={styles.deviceMeta}>
+                  <span className={styles.deviceLabel}>
+                    <T>One-time verification code</T>
+                  </span>
+                  <div className={styles.deviceCodeRow}>
+                    <code className={clsx(styles.deviceCode, selectableText)}>{devicePrompt.code}</code>
+                    <span className={styles.deviceUrl} title={devicePrompt.url}>
+                      {formatVerificationUrl(devicePrompt.url)}
+                    </span>
+                  </div>
+                </div>
+                <div className={styles.deviceActions}>
+                  <Button
+                    size="small"
+                    icon={copiedCode === devicePrompt.code ? "check" : "copy"}
+                    onClick={() => void handleCopyCode()}
+                  >
+                    {copiedCode === devicePrompt.code ? "Copied" : "Copy"}
+                  </Button>
+                  <Button size="small" variant="primary" icon="external-link" onClick={() => void handleCopyAndOpen()}>
+                    Copy Code & Open Browser
+                  </Button>
+                </div>
+              </div>
+            )}
+            <div ref={hostRef} className={styles.terminal} data-autofocus />
+            {error && <p className={styles.error}>{error}</p>}
+          </>
         )}
-        <div ref={hostRef} className={styles.terminal} data-autofocus />
-        {error && <p className={styles.error}>{error}</p>}
       </div>
     </Dialog>
   );

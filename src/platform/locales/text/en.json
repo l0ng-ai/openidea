@@ -6461,6 +6461,8 @@
   "Shutdown script:": "Shutdown script:",
   "Side by side": "Side by side",
   "Sign In": "Sign In",
+  "GitHub Enterprise host": "GitHub Enterprise host",
+  "Leave empty for GitHub.com, or enter your *.ghe.com host.": "Leave empty for GitHub.com, or enter your *.ghe.com host.",
   "Sign In to GitHub CLI": "Sign In to GitHub CLI",
   "Sign In to {name}": "Sign In to {name}",
   "Sign In…": "Sign In…",

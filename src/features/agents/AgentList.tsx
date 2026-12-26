@@ -1473,7 +1473,7 @@ function ProviderSettings({
                     variant={activeCopilotStatus && !activeCopilotStatus.authenticated ? "primary" : "secondary"}
                     onClick={() => {
                       pendingAddAccountPrevLogins.current = null;
-                      setSignInTarget({ kind: "agent", id: agent.id, name: agent.name });
+                      setSignInTarget({ kind: "agent", id: agent.id, name: agent.name, baseId: agent.base });
                     }}
                   >
                     <T>Sign In…</T>
@@ -1520,7 +1520,7 @@ function ProviderSettings({
                   disabled={!canSignInInIde}
                   onClick={() => {
                     pendingAddAccountPrevLogins.current = null;
-                    setSignInTarget({ kind: "agent", id: agent.id, name: agent.name });
+                    setSignInTarget({ kind: "agent", id: agent.id, name: agent.name, baseId: agent.base });
                   }}
                 >
                   {claudeAccount?.signedIn ? <T>Switch account…</T> : <T>Sign In…</T>}

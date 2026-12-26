@@ -87,11 +87,23 @@ pub fn login_launch_without_project(
     cwd: &Path,
     id: &str,
 ) -> IdeResult<LoginLaunch> {
+    login_launch_without_project_and_host(custom_agents_dir, secrets, cwd, id, None)
+}
+
+/// Resolves agent `id`'s interactive sign-in command without an open project, optionally
+/// targeting a GitHub Enterprise host.
+pub fn login_launch_without_project_and_host(
+    custom_agents_dir: Option<&Path>,
+    secrets: Option<&dyn EnvSecrets>,
+    cwd: &Path,
+    id: &str,
+    enterprise_host: Option<&str>,
+) -> IdeResult<LoginLaunch> {
     let spec = provider::load(custom_agents_dir, secrets)
         .into_iter()
         .find(|p| p.id == id)
         .ok_or_else(|| IdeError::not_found(format!("unknown agent '{id}'")))?;
-    spec.login_launch(cwd, None)
+    spec.login_launch_with_host(cwd, None, enterprise_host)
 }
 
 /// The account Claude Code agent `id` is signed in to, without an open project; `None` when unknown.
@@ -2481,13 +2493,24 @@ impl AgentManager {
 
     /// Resolves the interactive sign-in command for agent `id`.
     pub fn login_launch(&self, id: &str) -> IdeResult<LoginLaunch> {
+        self.login_launch_with_host(id, None)
+    }
+
+    /// Resolves the interactive sign-in command for agent `id`, optionally targeting a
+    /// GitHub Enterprise host.
+    pub fn login_launch_with_host(&self, id: &str, enterprise_host: Option<&str>) -> IdeResult<LoginLaunch> {
         let specs = self.shared.paths.provider_specs();
         let spec = specs
             .into_iter()
             .find(|p| p.id == id)
             .ok_or_else(|| IdeError::not_found(format!("unknown agent '{id}'")))?;
         let terminal_args = self.shared.terminal_auth_args.read().get(id).cloned();
-        let launch = spec.login_launch(&self.shared.paths.project_root, terminal_args.as_deref())?;
+        let launch = match enterprise_host {
+            Some(host) => {
+                spec.login_launch_with_host(&self.shared.paths.project_root, terminal_args.as_deref(), Some(host))?
+            }
+            None => spec.login_launch(&self.shared.paths.project_root, terminal_args.as_deref())?,
+        };
         self.shared.paths.catalogs.clear_failed_cooldown(&self.shared, id);
         self.shared.clear_limits(id);
         Ok(launch)

@@ -1184,12 +1184,16 @@ describe("Built-in executable overrides", () => {
       // 1) Agent Sign In dialog (`copilot login`)
       fireEvent.click(await screen.findByRole("button", { name: "Sign In…" }));
       expect(await screen.findByRole("dialog", { name: "Sign In to GitHub Copilot" })).toBeInTheDocument();
+      expect(commands.loginSpawn).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByLabelText("GitHub Enterprise host"), { target: { value: "example.ghe.com" } });
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
       await waitFor(() =>
         expect(commands.loginSpawn).toHaveBeenCalledWith(
           "copilot",
           expect.any(Number),
           expect.any(Number),
           expect.any(Function),
+          "example.ghe.com",
         ),
       );
       act(() => {

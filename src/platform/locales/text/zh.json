@@ -11709,6 +11709,8 @@
   "Side tool windows take the full height; the bottom ones fit between them": "侧边工具窗口占满整个高度；底部工具窗口位于两者之间",
   "Side-by-side Viewer": "并排查看器",
   "Sign In": "登录",
+  "GitHub Enterprise host": "GitHub Enterprise 主机",
+  "Leave empty for GitHub.com, or enter your *.ghe.com host.": "留空使用 GitHub.com，或填写 *.ghe.com 主机。",
   "Sign In to GitHub CLI": "登录 GitHub CLI",
   "Sign In to {name}": "登录 {name}",
   "Sign In…": "登录…",

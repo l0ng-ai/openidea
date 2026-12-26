@@ -416,14 +416,17 @@ async fn resolve_login_launch(
     host: &Host,
     window: &str,
     id: &str,
+    enterprise_host: Option<&str>,
 ) -> IdeResult<(std::path::PathBuf, LoginLaunch, String)> {
     let agent = id.to_owned();
+    let enterprise_host = enterprise_host.map(str::to_owned);
     match host.project(window) {
         Ok(project) => {
             let root = project.root.clone();
             let agents = project.agents.clone();
             let base = agents.base_provider_id(&agent);
-            let launch = host.blocking(move || agents.login_launch(&agent)).await?;
+            let launch =
+                host.blocking(move || agents.login_launch_with_host(&agent, enterprise_host.as_deref())).await?;
             Ok((root, launch, base))
         }
         Err(_) => {
@@ -434,11 +437,12 @@ async fn resolve_login_launch(
             let (launch, base) = host
                 .blocking(move || {
                     let base = ide_agent::base_provider_id_without_project(Some(&custom_dir), &agent);
-                    ide_agent::login_launch_without_project(
+                    ide_agent::login_launch_without_project_and_host(
                         Some(&custom_dir),
                         Some(secrets.as_ref()),
                         &cwd_for_lookup,
                         &agent,
+                        enterprise_host.as_deref(),
                     )
                     .map(|launch| (launch, base))
                 })
@@ -456,10 +460,11 @@ pub async fn agent_login_spawn(
     id: String,
     cols: u16,
     rows: u16,
+    enterprise_host: Option<String>,
     on_event: Channel<AgentLoginEvent>,
 ) -> IdeResult<ide_terminal::TerminalInfo> {
     host.require_trust_if_project(window)?;
-    let (cwd, mut launch, base) = resolve_login_launch(host, window, &id).await?;
+    let (cwd, mut launch, base) = resolve_login_launch(host, window, &id, enterprise_host.as_deref()).await?;
     clear_provider_limits_across_projects(host, &id);
     apply_remote_login_env(host, &cwd, false, &mut launch);
     use_device_auth(host.environment.is_remote(), &base, &mut launch.args);
@@ -3893,7 +3898,7 @@ mod tests {
             .unwrap();
         host.agent_secrets.set("agent/claude-work/env/CLAUDE_CONFIG_DIR", "/home/me/.claude-work").unwrap();
 
-        let (_, launch, base) = resolve_login_launch(&host, "no-project", "claude-work").await.unwrap();
+        let (_, launch, base) = resolve_login_launch(&host, "no-project", "claude-work", None).await.unwrap();
         assert_eq!(base, "claude");
         assert_eq!(launch.program, bin);
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
