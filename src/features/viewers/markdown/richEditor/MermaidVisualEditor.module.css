@@ -511,6 +511,59 @@
   background: var(--bg-popup);
 }
 
+.inspectorFloating {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 15;
+  max-width: calc(100% - 24px);
+  width: max-content;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-floating-toolbar, var(--bg-popup));
+  box-shadow: var(--shadow-popup, 0 6px 20px color-mix(in srgb, var(--fg-strong) 14%, transparent));
+  transform: translateX(-50%);
+}
+
+.shapePickerWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.shapePickerTrigger {
+  padding: 0 var(--space-1-5);
+  gap: 3px;
+}
+
+.shapeCaret {
+  font-size: 9px;
+  line-height: 1;
+  color: var(--fg-muted);
+}
+
+.shapeMenu {
+  position: absolute;
+  left: 0;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: repeat(3, 28px);
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-popup);
+  box-shadow: var(--shadow-popup, 0 6px 20px color-mix(in srgb, var(--fg-strong) 16%, transparent));
+}
+
+.shapeMenuUp {
+  bottom: calc(100% + 6px);
+}
+
+.shapeMenuDown {
+  top: calc(100% + 6px);
+}
+
 .inspectorSection {
   display: inline-flex;
   align-items: center;
@@ -708,6 +761,13 @@
   margin-bottom: var(--space-0-5);
 }
 
+.paletteSep {
+  width: 20px;
+  height: 1px;
+  margin: var(--space-1) 0;
+  background: var(--border-strong);
+}
+
 .expandedCanvasWrap {
   position: relative;
   display: flex;
@@ -720,7 +780,22 @@
 .expandedViewport {
   flex: 1;
   min-height: 0;
-  padding: var(--space-4);
+  padding: 56px var(--space-4) 56px;
+}
+
+.viewportHud {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 4px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-floating-toolbar, var(--bg-popup));
+  box-shadow: var(--shadow-popup, 0 4px 16px color-mix(in srgb, var(--fg-strong) 14%, transparent));
 }
 
 .sourceDrawer {

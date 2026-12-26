@@ -65,11 +65,12 @@ test("flowchart Phase 1 & Phase 2 visual editing in Live Preview and layout sync
   const hitAuth = overlay.locator('[data-hit-node="Auth"]');
   await expect(hitAuth).toBeVisible();
 
-  // Select Auth node -> change shape to Diamond, color to Blue, border to Dashed
+  // Select Auth node -> open Change shape dropdown -> Diamond, color Blue, border Dashed
   await hitAuth.click();
   const nodeInspector = preview.getByRole("region", { name: "Node properties" });
   await expect(nodeInspector).toBeVisible();
-  await nodeInspector.getByRole("button", { name: "Diamond", exact: true }).click();
+  await nodeInspector.getByRole("button", { name: "Change shape", exact: true }).click();
+  await nodeInspector.getByRole("menuitemradio", { name: "Diamond", exact: true }).click();
   await expect.poll(() => readMarkdownDoc(page)).toContain("Auth{Auth Service}");
 
   await nodeInspector.getByRole("button", { name: "Blue", exact: true }).click();
@@ -161,11 +162,16 @@ test("Expanded Focus Canvas provides shape palette, pan/zoom, and live source dr
   const dialog = page.getByRole("dialog", { name: "Mermaid visual editor" });
   await expect(dialog).toBeVisible();
 
-  // Click Hexagon in the left shape palette -> adds a hexagon node
+  // Click Hexagon in the left shape palette -> adds a hexagon node (no duplicate Add node in top toolbar; viewport HUD at bottom-right)
   const shapesRail = dialog.getByRole("region", { name: "Shapes" });
   await expect(shapesRail).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Add node", exact: true })).toHaveCount(0);
+  await expect(dialog.locator("[data-mermaid-viewport-hud]")).toBeVisible();
   await shapesRail.getByRole("button", { name: "Hexagon", exact: true }).click();
   await expect.poll(() => readMarkdownDoc(page)).toContain("C{{New node}}");
+  await expect(
+    dialog.getByRole("region", { name: "Node properties" }).getByRole("button", { name: "Change shape" }),
+  ).toBeVisible();
 
   // Open live source drawer, introduce syntax error -> error banner shows while keeping last valid SVG
   await dialog.getByRole("button", { name: "Code", exact: true }).click();
@@ -383,7 +389,34 @@ test("supports modeless hover-port connecting without moving nodes, Straight/Elb
   await edgeInspector.getByRole("button", { name: "Reverse", exact: true }).click();
   await expect.poll(() => readMarkdownDoc(page)).toContain("DB --> Deny");
 
-  // 4. Drag the `to` endpoint handle of edge 3 (currently pointing to Deny) onto Order -> rewires DB --> Order
+  // 3b. Add a label ("Conn") to this edge in a diagram that has earlier labeled + unlabeled edges -> persists AND stays on this exact edge (not shifted to an earlier edge!)
+  await edgeInspector.getByRole("button", { name: "Label", exact: true }).click();
+  const edgeLabelInput = visual.getByLabel("Diagram label");
+  await expect(edgeLabelInput).toBeVisible();
+  await edgeLabelInput.fill("Conn");
+  await edgeLabelInput.press("Meta+Enter");
+  await expect.poll(() => readMarkdownDoc(page)).toContain("DB -->|Conn| Deny");
+  await expect
+    .poll(async () =>
+      visual.locator("[data-md-mermaid-preview] svg").evaluate((svg) => {
+        const labels = [...svg.querySelectorAll<SVGGElement>("g.edgeLabel")];
+        const conn = labels.find((el) => el.textContent?.trim() === "Conn");
+        const yes = labels.find((el) => el.textContent?.trim() === "Yes");
+        const connDataId = conn?.querySelector("[data-id]")?.getAttribute("data-id") ?? "";
+        const yesDataId = yes?.querySelector("[data-id]")?.getAttribute("data-id") ?? "";
+        const connBox = conn?.getBoundingClientRect();
+        const dbBox = svg.querySelector('[data-openidea-node-id="DB"]')?.getBoundingClientRect();
+        const denyBox = svg.querySelector('[data-openidea-node-id="Deny"]')?.getBoundingClientRect();
+        if (!connBox || !dbBox || !denyBox) return { connDataId, yesDataId, onEdge: false };
+        const minX = Math.min(dbBox.left, denyBox.left) - 40;
+        const maxX = Math.max(dbBox.right, denyBox.right) + 40;
+        const cx = connBox.left + connBox.width / 2;
+        return { connDataId, yesDataId, onEdge: cx >= minX && cx <= maxX };
+      }),
+    )
+    .toEqual({ connDataId: "L_DB_Deny_0", yesDataId: "L_Valid_Order_0", onEdge: true });
+
+  // 4. Drag the `to` endpoint handle of edge 3 (currently pointing to Deny) onto Order -> rewires DB -->|Conn| Order (preserving label!)
   const toHandle = overlay.locator('[data-endpoint-edge="3"][data-endpoint-end="to"]');
   const orderNode = overlay.locator('[data-hit-node="Order"]');
   const handleBox = (await toHandle.boundingBox())!;
@@ -392,7 +425,7 @@ test("supports modeless hover-port connecting without moving nodes, Straight/Elb
   await page.mouse.down();
   await page.mouse.move(orderBox.x + orderBox.width / 2, orderBox.y + orderBox.height / 2, { steps: 6 });
   await page.mouse.up();
-  await expect.poll(() => readMarkdownDoc(page)).toContain("DB --> Order");
+  await expect.poll(() => readMarkdownDoc(page)).toContain("DB -->|Conn| Order");
 
   // 5. Double-click Order, edit its label, then tap Deny -> exits text edit mode AND saves the new label
   await overlay.locator('[data-hit-node="Order"]').dblclick();

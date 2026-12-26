@@ -249,11 +249,13 @@ describe("MermaidVisualEditor in Live Preview", () => {
     fireEvent.pointerDown(hitA, { button: 0, clientX: 80, clientY: 80 });
     fireEvent.pointerUp(overlay, { button: 0, clientX: 80, clientY: 80 });
 
-    // Node inspector appears -> change shape to Diamond, color to Blue, border to Dashed
+    // Node inspector appears -> open collapsed Change shape dropdown -> Diamond, color Blue, border Dashed
     const nodeInspector = await waitFor(() => screen.getByRole("region", { name: "Node properties" }));
     expect(nodeInspector).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Diamond" }));
+    fireEvent.click(within(nodeInspector).getByRole("button", { name: "Change shape" }));
+    const shapeMenu = await waitFor(() => within(nodeInspector).getByRole("menu", { name: "Change shape" }));
+    fireEvent.click(within(shapeMenu).getByRole("menuitemradio", { name: "Diamond" }));
     await waitFor(() => expect(view.state.doc.toString()).toContain("A{Start}"));
 
     fireEvent.click(screen.getByRole("button", { name: "Blue" }));
@@ -379,15 +381,22 @@ describe("MermaidVisualEditor in Live Preview", () => {
       expect(view.state.doc.toString()).toContain("A --> C");
     });
 
-    // 5. Open Expanded Focus Canvas -> shape palette + live source drawer + non-destructive syntax error handling
+    // 5. Open Expanded Focus Canvas -> left Shapes rail (no duplicate Add node in top bar), bottom-right viewport HUD, live source drawer + non-destructive syntax error handling
     fireEvent.click(screen.getByRole("button", { name: "Expand diagram" }));
     const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Mermaid visual editor" }));
     expect(dialog).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Shapes" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Add node" })).toBeNull();
+    expect(dialog.querySelector("[data-mermaid-viewport-hud]")).not.toBeNull();
 
     // Click Hexagon in left palette adds a Hexagon node
     fireEvent.click(screen.getByRole("region", { name: "Shapes" }).querySelector('button[aria-label="Hexagon"]')!);
     await waitFor(() => expect(view.state.doc.toString()).toContain("D{{New node}}"));
+
+    // Node inspector in Expanded Canvas uses collapsed Change shape dropdown (never duplicating the 9 left-rail shapes)
+    const expandedInspector = within(dialog).getByRole("region", { name: "Node properties" });
+    expect(within(expandedInspector).getByRole("button", { name: "Change shape" })).toBeInTheDocument();
+    expect(within(expandedInspector).queryByRole("menuitemradio", { name: "Diamond" })).toBeNull();
 
     // Toggle Code drawer & type invalid syntax -> shows error banner without losing last good SVG
     fireEvent.click(screen.getByRole("button", { name: "Code" }));

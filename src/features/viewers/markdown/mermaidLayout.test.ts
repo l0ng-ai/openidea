@@ -322,4 +322,45 @@ describe("mermaid.ts integration with %% openidea-layout:", () => {
       N3: [420, 90],
     });
   });
+
+  it("matches Mermaid v12 edgeLabels by data-id even when earlier edges are unlabeled", () => {
+    // 3 edgePaths (edge 0 unlabeled, edge 1 labeled "Yes", edge 2 labeled "Conn"),
+    // so Mermaid v12 only emits 2 <g class="edgeLabel"> elements tagged with data-id.
+    const svg = parseSvgEl(
+      [
+        `<svg viewBox="0 0 600 300" width="600" height="300">`,
+        `<g class="edgePaths">`,
+        `  <path class="flowchart-link" id="c1-L_A_B_0" data-id="L_A_B_0" d="M 100 60 L 220 60"/>`,
+        `  <path class="flowchart-link" id="c1-L_B_C_0" data-id="L_B_C_0" d="M 300 60 L 420 60"/>`,
+        `  <path class="flowchart-link" id="c1-L_B_D_0" data-id="L_B_D_0" d="M 260 80 L 260 200"/>`,
+        `</g>`,
+        `<g class="edgeLabels">`,
+        `  <g class="edgeLabel" transform="translate(360, 60)"><g class="label" data-id="L_B_C_0"><text>Yes</text></g></g>`,
+        `  <g class="edgeLabel" transform="translate(260, 140)"><g class="label" data-id="L_B_D_0"><text>Conn</text></g></g>`,
+        `</g>`,
+        `<g class="nodes">`,
+        `  <g class="node" id="flowchart-A-0" data-id="A" transform="translate(60, 60)"><rect x="-40" y="-20" width="80" height="40"/></g>`,
+        `  <g class="node" id="flowchart-B-1" data-id="B" transform="translate(260, 60)"><rect x="-40" y="-20" width="80" height="40"/></g>`,
+        `  <g class="node" id="flowchart-C-2" data-id="C" transform="translate(460, 60)"><rect x="-40" y="-20" width="80" height="40"/></g>`,
+        `  <g class="node" id="flowchart-D-3" data-id="D" transform="translate(260, 220)"><rect x="-40" y="-20" width="80" height="40"/></g>`,
+        `</g>`,
+        `</svg>`,
+      ].join(""),
+    );
+    const source = [
+      "flowchart LR",
+      "  A --> B",
+      "  B -->|Yes| C",
+      "  B -->|Conn| D",
+      '%% openidea-layout: {"nodes":{},"pos":{"A":[60,60],"B":[260,60],"C":[460,60],"D":[260,260]},"edges":{"2":{"fromPort":"s","toPort":"n"}}}',
+    ].join("\n");
+
+    applyMermaidLayoutToSvg(svg, source);
+
+    const labels = [...svg.querySelectorAll<SVGGElement>("g.edgeLabel")];
+    // "Yes" must stay on B --> C (around x=360, y=60) — NOT shifted onto A --> B!
+    expect(labels[0]!.getAttribute("transform")).toBe("translate(360, 60)");
+    // "Conn" must sit right on B --> D midpoint between (260, 80) and (260, 240) -> (260, 160)!
+    expect(labels[1]!.getAttribute("transform")).toBe("translate(260, 160)");
+  });
 });

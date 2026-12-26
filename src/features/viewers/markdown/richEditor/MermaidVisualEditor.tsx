@@ -526,6 +526,7 @@ export function MermaidVisualEditor({
   const [inlineLabel, setInlineLabel] = useState<InlineLabelTarget | null>(null);
   const [inlineLabelDraft, setInlineLabelDraft] = useState("");
   const [shapePrompt, setShapePrompt] = useState<ShapePromptState | null>(null);
+  const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
   const [connectPreview, setConnectPreview] = useState<{ from: SvgPoint; to: SvgPoint } | null>(null);
@@ -748,6 +749,9 @@ export function MermaidVisualEditor({
   const handleContainerPointerDownCapture = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       const target = e.target as HTMLElement | null;
+      if (shapeMenuOpen && !target?.closest("[data-mermaid-shape-picker]")) {
+        setShapeMenuOpen(false);
+      }
       if (contextMenu && !target?.closest("[data-mermaid-context-menu]")) {
         setContextMenu(null);
       }
@@ -759,7 +763,7 @@ export function MermaidVisualEditor({
       commitInlineLabel();
       justCommittedInlineLabelRef.current = Boolean(target?.closest("[data-mermaid-overlay]"));
     },
-    [commitInlineLabel, contextMenu, shapePrompt],
+    [commitInlineLabel, contextMenu, shapeMenuOpen, shapePrompt],
   );
 
   /** Spawns a connected child node at `dropSvg` (keeping existing nodes pinned) and immediately opens inline label editing. */
@@ -955,7 +959,9 @@ export function MermaidVisualEditor({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        if (contextMenu) {
+        if (shapeMenuOpen) {
+          setShapeMenuOpen(false);
+        } else if (contextMenu) {
           setContextMenu(null);
         } else if (inlineLabel) {
           cancelInlineLabel();
@@ -1041,6 +1047,7 @@ export function MermaidVisualEditor({
       selectedEdgeIndex,
       selectedItemId,
       selectedNodeIds.length,
+      shapeMenuOpen,
       shapePrompt,
       spawnConnectedNodeAt,
     ],
@@ -1703,7 +1710,7 @@ export function MermaidVisualEditor({
     commitSource(next);
   };
 
-  const renderInspector = () => {
+  const renderInspector = (floating: boolean) => {
     if (!isVisualActive || kind.mode !== "flowchart") return null;
 
     if (primaryNode) {
@@ -1714,26 +1721,53 @@ export function MermaidVisualEditor({
           : "solid";
       return (
         <div
-          className={styles.inspector}
+          className={clsx(styles.inspector, floating && styles.inspectorFloating)}
           data-mermaid-inspector="node"
           role="region"
           aria-label={tx("Node properties")}
         >
-          <div className={styles.inspectorSection}>
-            <span className={styles.inspectorLabel}>{tx("Shape")}</span>
-            {FLOWCHART_SHAPES.map((shape) => (
-              <button
-                key={shape}
-                type="button"
-                className={styles.shapeBtn}
-                aria-label={tx(SHAPE_LABELS[shape])}
-                title={tx(SHAPE_LABELS[shape])}
-                aria-pressed={primaryNode.shape === shape}
-                onClick={() => applyShapeToSelectedNodes(shape)}
+          <div className={styles.shapePickerWrap} data-mermaid-shape-picker="">
+            <button
+              type="button"
+              className={clsx(styles.toolBtn, styles.shapePickerTrigger, shapeMenuOpen && styles.toolBtnActive)}
+              aria-label={tx("Change shape")}
+              title={tx("Change shape")}
+              aria-expanded={shapeMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setShapeMenuOpen((v) => !v)}
+            >
+              <ShapeGlyph shape={primaryNode.shape} />
+              <span className={styles.shapeCaret} aria-hidden="true">
+                ▾
+              </span>
+            </button>
+            {shapeMenuOpen && (
+              <div
+                role="menu"
+                aria-label={tx("Change shape")}
+                data-mermaid-shape-menu=""
+                className={clsx(styles.shapeMenu, floating ? styles.shapeMenuDown : styles.shapeMenuUp)}
               >
-                <ShapeGlyph shape={shape} />
-              </button>
-            ))}
+                {FLOWCHART_SHAPES.map((shape) => (
+                  <button
+                    key={shape}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={primaryNode.shape === shape}
+                    className={styles.shapeBtn}
+                    aria-label={tx(SHAPE_LABELS[shape])}
+                    title={tx(SHAPE_LABELS[shape])}
+                    aria-pressed={primaryNode.shape === shape}
+                    onClick={() => {
+                      applyShapeToSelectedNodes(shape);
+                      setShapeMenuOpen(false);
+                    }}
+                  >
+                    <ShapeGlyph shape={shape} />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <span className={styles.toolbarSep} />
@@ -1908,7 +1942,7 @@ export function MermaidVisualEditor({
       };
       return (
         <div
-          className={styles.inspector}
+          className={clsx(styles.inspector, floating && styles.inspectorFloating)}
           data-mermaid-inspector="edge"
           role="region"
           aria-label={tx("Edge properties")}
@@ -2199,18 +2233,70 @@ export function MermaidVisualEditor({
     return null;
   };
 
+  const renderViewportHud = () => (
+    <div
+      className={styles.viewportHud}
+      role="toolbar"
+      aria-label={tx("Viewport controls")}
+      data-mermaid-viewport-hud=""
+    >
+      <button
+        type="button"
+        className={clsx(styles.toolBtn, panMode && styles.toolBtnActive)}
+        aria-pressed={panMode}
+        onClick={() => setPanMode((v) => !v)}
+      >
+        <span>{tx("Pan")}</span>
+      </button>
+      <span className={styles.toolbarSep} />
+      <button
+        type="button"
+        className={styles.iconBtn}
+        aria-label={tx("Zoom out")}
+        title={tx("Zoom out")}
+        onClick={() => setZoom((z) => Number(Math.max(0.35, z - 0.15).toFixed(2)))}
+      >
+        <Icon name="zoom-out" size={12} />
+      </button>
+      <button
+        type="button"
+        className={styles.toolBtn}
+        aria-label={tx("Reset zoom")}
+        onClick={() => {
+          setZoom(1);
+          setPan({ x: 0, y: 0 });
+        }}
+      >
+        {Math.round(zoom * 100)}%
+      </button>
+      <button
+        type="button"
+        className={styles.iconBtn}
+        aria-label={tx("Zoom in")}
+        title={tx("Zoom in")}
+        onClick={() => setZoom((z) => Number(Math.min(3, z + 0.15).toFixed(2)))}
+      >
+        <Icon name="zoom-in" size={12} />
+      </button>
+    </div>
+  );
+
   const renderToolbar = (inExpanded: boolean) => (
     <div className={styles.toolbar} role="toolbar" aria-label={tx("Diagram editor")}>
       {kind.mode === "flowchart" && flowchart && (
         <>
-          <button type="button" className={styles.toolBtn} onClick={() => handleAddNode("rect")}>
-            <Icon name="plus" size={12} />
-            <span>{tx("Add node")}</span>
-          </button>
-          <button type="button" className={styles.toolBtn} onClick={handleWrapSubgraph}>
-            <Icon name="layers" size={12} />
-            <span>{tx("Subgraph")}</span>
-          </button>
+          {!inExpanded && (
+            <>
+              <button type="button" className={styles.toolBtn} onClick={() => handleAddNode("rect")}>
+                <Icon name="plus" size={12} />
+                <span>{tx("Add node")}</span>
+              </button>
+              <button type="button" className={styles.toolBtn} onClick={handleWrapSubgraph}>
+                <Icon name="layers" size={12} />
+                <span>{tx("Subgraph")}</span>
+              </button>
+            </>
+          )}
           <select
             className={styles.directionSelect}
             aria-label={tx("Diagram direction")}
@@ -2268,50 +2354,42 @@ export function MermaidVisualEditor({
 
       <span className={styles.toolbarSpacer} />
 
-      {inExpanded && (
-        <button
-          type="button"
-          className={clsx(styles.toolBtn, panMode && styles.toolBtnActive)}
-          aria-pressed={panMode}
-          onClick={() => setPanMode((v) => !v)}
-        >
-          <span>{tx("Pan")}</span>
-        </button>
+      {!inExpanded && (
+        <>
+          <div className={styles.toolbarGroup}>
+            <button
+              type="button"
+              className={styles.iconBtn}
+              aria-label={tx("Zoom out")}
+              title={tx("Zoom out")}
+              onClick={() => setZoom((z) => Number(Math.max(0.35, z - 0.15).toFixed(2)))}
+            >
+              <Icon name="zoom-out" size={12} />
+            </button>
+            <button
+              type="button"
+              className={styles.toolBtn}
+              aria-label={tx("Reset zoom")}
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }}
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              className={styles.iconBtn}
+              aria-label={tx("Zoom in")}
+              title={tx("Zoom in")}
+              onClick={() => setZoom((z) => Number(Math.min(3, z + 0.15).toFixed(2)))}
+            >
+              <Icon name="zoom-in" size={12} />
+            </button>
+          </div>
+          <span className={styles.toolbarSep} />
+        </>
       )}
-
-      <div className={styles.toolbarGroup}>
-        <button
-          type="button"
-          className={styles.iconBtn}
-          aria-label={tx("Zoom out")}
-          title={tx("Zoom out")}
-          onClick={() => setZoom((z) => Number(Math.max(0.35, z - 0.15).toFixed(2)))}
-        >
-          <Icon name="zoom-out" size={12} />
-        </button>
-        <button
-          type="button"
-          className={styles.toolBtn}
-          aria-label={tx("Reset zoom")}
-          onClick={() => {
-            setZoom(1);
-            setPan({ x: 0, y: 0 });
-          }}
-        >
-          {Math.round(zoom * 100)}%
-        </button>
-        <button
-          type="button"
-          className={styles.iconBtn}
-          aria-label={tx("Zoom in")}
-          title={tx("Zoom in")}
-          onClick={() => setZoom((z) => Number(Math.min(3, z + 0.15).toFixed(2)))}
-        >
-          <Icon name="zoom-in" size={12} />
-        </button>
-      </div>
-
-      <span className={styles.toolbarSep} />
 
       {inExpanded ? (
         <>
@@ -2922,7 +3000,7 @@ export function MermaidVisualEditor({
       {!expanded && renderCanvasContent(inlineSvgHostRef, false)}
 
       {/* Inline contextual inspector or structured/fallback strip */}
-      {!expanded && renderInspector()}
+      {!expanded && renderInspector(false)}
       {!expanded && renderStructuredOrFallbackStrip()}
 
       {/* Non-destructive error banner */}
@@ -2974,18 +3052,29 @@ export function MermaidVisualEditor({
                         <ShapeGlyph shape={shape} />
                       </button>
                     ))}
+                    <span className={styles.paletteSep} />
+                    <button
+                      type="button"
+                      className={styles.shapeBtn}
+                      aria-label={tx("Subgraph")}
+                      title={tx("Subgraph")}
+                      onClick={handleWrapSubgraph}
+                    >
+                      <Icon name="layers" size={13} />
+                    </button>
                   </div>
                 )}
 
                 <div className={styles.expandedCanvasWrap}>
+                  {renderInspector(true)}
                   {renderCanvasContent(expandedSvgHostRef, true)}
                   {mermaidError && (
                     <div className={styles.errorBanner} role="alert">
                       {mermaidError}
                     </div>
                   )}
-                  {renderInspector()}
                   {renderStructuredOrFallbackStrip()}
+                  {renderViewportHud()}
                 </div>
 
                 {showExpandedSource && (

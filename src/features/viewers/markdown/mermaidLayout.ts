@@ -527,6 +527,67 @@ function collectEdgeLabels(svg: SVGSVGElement): SVGGElement[] {
   );
 }
 
+function extractEdgeDataId(el: Element): string | null {
+  const direct = el.getAttribute("data-id")?.trim();
+  if (direct) return direct;
+  const child = el.querySelector("[data-id]")?.getAttribute("data-id")?.trim();
+  if (child) return child;
+  const rawId = (el.getAttribute("id") ?? "").replace(/^c\d+-/, "").replace(/^openidea-mermaid-\d+-/, "");
+  return /^L_/.test(rawId) ? rawId : null;
+}
+
+/**
+ * Matches Mermaid `<g class="edgeLabel">` elements to `<path>` elements in `edgePaths`.
+ * Mermaid v12 omits `<g class="edgeLabel">` for unlabeled edges and links each rendered
+ * label via `data-id="L_<from>_<to>_<n>"`; falls back to positional matching only for
+ * legacy/synthetic SVGs without `data-id`.
+ */
+function matchEdgeLabelsToPaths(
+  edgePaths: readonly SVGPathElement[],
+  edgeLabels: readonly SVGGElement[],
+  model: FlowchartModel,
+): Array<SVGGElement | undefined> {
+  const matched: Array<SVGGElement | undefined> = new Array(edgePaths.length);
+  if (edgeLabels.length === 0) return matched;
+
+  const byDataId = new Map<string, SVGGElement[]>();
+  const unlabeledById: SVGGElement[] = [];
+  for (const label of edgeLabels) {
+    const id = extractEdgeDataId(label);
+    if (id) {
+      const bucket = byDataId.get(id) ?? [];
+      bucket.push(label);
+      byDataId.set(id, bucket);
+    } else {
+      unlabeledById.push(label);
+    }
+  }
+
+  let matchedById = false;
+  for (let i = 0; i < edgePaths.length; i++) {
+    const id = extractEdgeDataId(edgePaths[i]!);
+    if (!id) continue;
+    const bucket = byDataId.get(id);
+    if (bucket && bucket.length > 0) {
+      matched[i] = bucket.shift();
+      matchedById = true;
+    }
+  }
+
+  if (!matchedById && unlabeledById.length > 0) {
+    if (unlabeledById.length === edgePaths.length) {
+      for (let i = 0; i < edgePaths.length; i++) matched[i] = unlabeledById[i];
+    } else {
+      let li = 0;
+      for (let i = 0; i < edgePaths.length && li < unlabeledById.length; i++) {
+        if (model.edges[i]?.label) matched[i] = unlabeledById[li++];
+      }
+    }
+  }
+
+  return matched;
+}
+
 /**
  * Applies `%% openidea-layout:` offsets (relative node offsets, pinned absolute node positions,
  * and custom edge routes/bends/ports) to a rendered Mermaid flowchart SVG in place.
@@ -631,7 +692,7 @@ export function applyMermaidLayoutToSvg(
   }
 
   const edgePaths = collectEdgePaths(svg);
-  const edgeLabels = collectEdgeLabels(svg);
+  const edgeLabels = matchEdgeLabelsToPaths(edgePaths, collectEdgeLabels(svg), model);
 
   let minX = Infinity;
   let minY = Infinity;
@@ -697,7 +758,14 @@ export function applyMermaidLayoutToSvg(
       for (const p of routed.points) includePoint(p);
 
       if (labelEl) {
-        labelEl.setAttribute("transform", replaceTransformTranslate(origLabelTransform, routed.mid.x, routed.mid.y));
+        const [parentTx, parentTy] = labelEl.parentElement
+          ? getCumulativeTranslate(labelEl.parentElement, svg)
+          : [0, 0];
+        labelEl.setAttribute(
+          "transform",
+          replaceTransformTranslate(origLabelTransform, routed.mid.x - parentTx, routed.mid.y - parentTy),
+        );
+        includePoint(routed.mid);
       }
     } else if (fromShifted && toShifted) {
       // Both endpoints shifted by the exact same translation (e.g., Dagre origin shifted under pinned `pos`):
@@ -719,6 +787,7 @@ export function applyMermaidLayoutToSvg(
           "transform",
           replaceTransformTranslate(origLabelTransform, lx + fromShift.dx, ly + fromShift.dy),
         );
+        includePoint({ x: lx + fromShift.dx, y: ly + fromShift.dy });
       }
     } else {
       path.setAttribute("d", origPathD);
