@@ -441,6 +441,10 @@ export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt
 export const YAML_RECURSIVE_ALIAS_PRODUCER = "yaml-recursive-alias";
 export const YAML_RECURSIVE_ALIAS_INSPECTION = "builtin:yaml-recursive-alias";
 
+/** PhpStorm's traditional array literal inspection (`editor/lsp/semantic/php/traditionalArrayLiteral.ts`). */
+export const PHP_TRADITIONAL_ARRAY_LITERAL_PRODUCER = "php-traditional-array-literal";
+export const PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION = "builtin:php-traditional-array-literal";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -613,6 +617,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports unnecessary return and continue statements that can be safely removed: a bare 'return;' that is the last statement of a function or method, and a bare 'continue;' that is the last statement of a loop. Alt+Enter removes the statement, together with its line when it is alone on it. Return or continue statements with an expression, unbraced loop bodies, statements inside nested blocks such as 'if', 'switch', 'try' or 'finally', closures and incomplete code are left alone. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION,
+    suppressId: "PhpTraditionalSyntaxArrayLiteralInspection",
+    producer: PHP_TRADITIONAL_ARRAY_LITERAL_PRODUCER,
+    name: "Traditional syntax array literal detected",
+    group: "PHP",
+    description:
+      "Reports traditional array syntax (array()) in array literals and suggests replacing it with short array syntax ([]), turning array(1, 2) into [1, 2] and converting the array() literals nested in it together. Short array literals, Foo::array(...) method calls, incomplete literals, and 'array' in comments, strings, types, attributes and named arguments are left alone. Alt+Enter offers Convert to short array syntax. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
   },
   {
     id: CUCUMBER_UNDEFINED_STEP_INSPECTION,
