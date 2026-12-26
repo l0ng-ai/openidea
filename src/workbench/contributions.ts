@@ -14,6 +14,7 @@ export * from "./contributions/shellServices";
 export * from "./contributions/services";
 export * from "./contributions/fileDecorations";
 export * from "./contributions/settings";
+export * from "./contributions/searchPlugins";
 export * from "./contributions/menus";
 export * from "./contributions/vcs";
 export * from "./contributions/runDebug";

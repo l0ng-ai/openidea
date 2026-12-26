@@ -414,6 +414,9 @@ pub type WatchRootsFn = dyn Fn(Vec<PathBuf>) + Send + Sync;
 
 pub type JdtlsSharedFn = dyn Fn() -> bool + Send + Sync;
 
+/// Whether the user blocked background network requests (`general.blockBackgroundRequests`).
+pub type RequestsBlockedFn = dyn Fn() -> bool + Send + Sync;
+
 /// Returns the active UI locale setting (`appearance.locale`, e.g. `"zh"` or `"en"`).
 pub type LocaleFn = dyn Fn() -> String + Send + Sync;
 
@@ -437,6 +440,7 @@ pub fn lsp_locale(setting: &str) -> String {
         "es" => "es-MX".into(),
         "tr" => "tr-TR".into(),
         "ru" => "ru".into(),
+        "it" => "it".into(),
         _ => normalized,
     }
 }
@@ -526,6 +530,7 @@ pub struct LspManager {
     watch_roots_hook: RwLock<Option<Arc<WatchRootsFn>>>,
     jdtls_shared_hook: RwLock<Option<Arc<JdtlsSharedFn>>>,
     locale_hook: RwLock<Option<Arc<LocaleFn>>>,
+    requests_blocked_hook: RwLock<Option<Arc<RequestsBlockedFn>>>,
     jdtls_workspace: Mutex<JdtlsWorkspace>,
     java_build_coordinator: RwLock<Arc<JavaBuildCoordinator>>,
     reconfigure_lock: tokio::sync::Mutex<()>,
@@ -852,6 +857,41 @@ fn merge_locations(first: Vec<Location>, more: Vec<Location>) -> Vec<Location> {
     out
 }
 
+/// Normalizes URIs and clamps positions on an incoming LSP 3.17 `$/progress` partial
+/// references payload, parsing per element so one malformed item never drops a whole batch.
+fn parse_partial_locations(mut val: Value, conv: &convert::Conv<'_>, server_name: &str) -> Vec<Location> {
+    virtual_doc::normalize_uris(&mut val);
+    convert::clamp_positions(&mut val);
+    let Value::Array(items) = val else {
+        if !val.is_null() {
+            tracing::warn!("{server_name}: ignoring non-array partial references payload");
+        }
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match serde_json::from_value::<lsp::Location>(item) {
+            Ok(loc) => {
+                if let Some(converted) = conv.location(&loc) {
+                    out.push(converted);
+                }
+            }
+            Err(e) => {
+                tracing::warn!("{server_name}: skipping invalid partial reference location: {e}");
+            }
+        }
+    }
+    out
+}
+
+/// Time between two updates of a streamed usage list. Every update carries the whole list, so the
+/// time grows with it: a search with tens of thousands of usages doesn't keep resending them.
+fn partial_interval(shown: usize) -> Duration {
+    const BASE: Duration = Duration::from_millis(60);
+    const LOCATIONS_PER_STEP: usize = 1000;
+    BASE * u32::try_from(shown / LOCATIONS_PER_STEP).unwrap_or(u32::MAX).clamp(1, 50)
+}
+
 fn goto_method(kind: GotoKind) -> (&'static str, &'static str, &'static str) {
     match kind {
         GotoKind::Definition => ("textDocument/definition", "definitionProvider", "go to definition"),
@@ -915,6 +955,7 @@ impl LspManager {
             watch_roots_hook: RwLock::new(None),
             jdtls_shared_hook: RwLock::new(None),
             locale_hook: RwLock::new(None),
+            requests_blocked_hook: RwLock::new(None),
             jdtls_workspace: Mutex::new(Default::default()),
             java_build_coordinator: RwLock::new(Arc::default()),
             reconfigure_lock: tokio::sync::Mutex::new(()),
@@ -1242,6 +1283,15 @@ impl LspManager {
     /// Callers invoke [`Self::reconfigure`] when the locale changes so running servers restart.
     pub fn set_locale_hook(&self, hook: Box<LocaleFn>) {
         *self.locale_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Read before each request to a package registry that the user did not ask for.
+    pub fn set_requests_blocked_hook(&self, hook: Box<RequestsBlockedFn>) {
+        *self.requests_blocked_hook.write() = Some(Arc::from(hook));
+    }
+
+    fn background_requests_blocked(&self) -> bool {
+        self.requests_blocked_hook.read().as_ref().is_some_and(|hook| hook())
     }
 
     fn current_locale(&self) -> String {
@@ -3885,24 +3935,174 @@ impl LspManager {
                 // files don't widen it.
                 let angular = t.server.name == angular::SERVER;
                 let in_libraries = java && libraries && java_library_usages::supported(t);
-                let query = || async move {
-                    let mut params = snap.pos_params(t, pos);
-                    params["context"] = json!({ "includeDeclaration": include_declaration });
-                    let timeout = if project_wide && (java || t.server.name == roslyn::NAME) {
-                        USAGES_TIMEOUT
-                    } else {
-                        LONG_TIMEOUT
-                    };
-                    let locs: Option<Vec<lsp::Location>> =
-                        self.call(t, "textDocument/references", params, Some(cancel), timeout).await?;
-                    let conv = self.conv(t.enc());
-                    Ok(locs.unwrap_or_default().iter().filter_map(|l| conv.location(l)).collect::<Vec<Location>>())
+                // Only project-wide single-server searches stream `partialResultToken` chunks;
+                // scoped Code Vision probes (`project_wide == false`) stay quiet single-shot calls.
+                let stream_partial =
+                    partial.filter(|_| project_wide && single && t.server.name != CSS_SERVER && !angular);
+                // Preserves pass-1 locations across `scope::widened`'s second pass so pass-2
+                // partial updates never shrink or replace already-shown usages in the UI.
+                let streamed_baseline: Mutex<Option<Vec<Location>>> = Mutex::new(None);
+                let query = || {
+                    let streamed_baseline = &streamed_baseline;
+                    async move {
+                        let mut params = snap.pos_params(t, pos);
+                        params["context"] = json!({ "includeDeclaration": include_declaration });
+                        let timeout = if project_wide && (java || t.server.name == roslyn::NAME) {
+                            USAGES_TIMEOUT
+                        } else {
+                            LONG_TIMEOUT
+                        };
+                        let conv = self.conv(t.enc());
+                        if let Some(on_partial) = stream_partial {
+                            let mut stream = t.server.begin_partial_results();
+                            params["partialResultToken"] = json!(stream.token());
+                            let baseline = streamed_baseline.lock().clone();
+                            let indexing_at_start = baseline.is_none() && t.server.indexing();
+                            let mut pass_deduper = convert::LocationDeduper::default();
+                            let mut pass_locs: Vec<Location> = Vec::new();
+                            let mut ui_deduper = convert::LocationDeduper::default();
+                            let mut ui_locs: Vec<Location> = Vec::new();
+                            if let Some(base) = baseline {
+                                for mut loc in base {
+                                    if ui_deduper.insert(&mut loc) {
+                                        ui_locs.push(loc);
+                                    }
+                                }
+                            }
+                            let mut has_workspace_loc = pass_locs.iter().any(|l| l.uri.is_none());
+                            let mut emitted_once = false;
+                            let mut dirty = false;
+                            let mut last_emit = tokio::time::Instant::now();
+                            let mut stream_closed = false;
+
+                            let ingest = |val: Value,
+                                              pass_deduper: &mut convert::LocationDeduper,
+                                              pass_locs: &mut Vec<Location>,
+                                              ui_deduper: &mut convert::LocationDeduper,
+                                              ui_locs: &mut Vec<Location>,
+                                              has_workspace_loc: &mut bool,
+                                              dirty: &mut bool| {
+                                let batch = parse_partial_locations(val, &conv, &t.server.name);
+                                if batch.is_empty() {
+                                    return;
+                                }
+                                let mut new_uris: Vec<Option<String>> = Vec::new();
+                                for mut loc in batch {
+                                    if loc.uri.is_none() {
+                                        *has_workspace_loc = true;
+                                    }
+                                    if pass_deduper.insert(&mut loc) {
+                                        let mut ui_loc = loc.clone();
+                                        pass_locs.push(loc);
+                                        if ui_deduper.insert(&mut ui_loc) {
+                                            new_uris.push(ui_loc.uri.clone());
+                                            ui_locs.push(ui_loc);
+                                            *dirty = true;
+                                        }
+                                    }
+                                }
+                                if !new_uris.is_empty() {
+                                    self.note_virtual(&t.server, new_uris.iter().map(Option::as_deref));
+                                }
+                            };
+
+                            let call = self.call::<_, Option<Vec<lsp::Location>>>(
+                                t,
+                                "textDocument/references",
+                                params,
+                                Some(cancel),
+                                timeout,
+                            );
+                            futures::pin_mut!(call);
+                            let final_locs = loop {
+                                let can_emit = dirty && !cancel.is_cancelled() && !(indexing_at_start && !has_workspace_loc);
+                                let flush_at = last_emit + partial_interval(ui_locs.len());
+                                let wait_flush = can_emit && emitted_once;
+                                tokio::select! {
+                                    biased;
+                                    res = &mut call => break res?,
+                                    maybe_val = stream.recv(), if !stream_closed => {
+                                        match maybe_val {
+                                            Some(val) => {
+                                                ingest(
+                                                    val,
+                                                    &mut pass_deduper,
+                                                    &mut pass_locs,
+                                                    &mut ui_deduper,
+                                                    &mut ui_locs,
+                                                    &mut has_workspace_loc,
+                                                    &mut dirty,
+                                                );
+                                                while let Some(more) = stream.try_recv() {
+                                                    ingest(
+                                                        more,
+                                                        &mut pass_deduper,
+                                                        &mut pass_locs,
+                                                        &mut ui_deduper,
+                                                        &mut ui_locs,
+                                                        &mut has_workspace_loc,
+                                                        &mut dirty,
+                                                    );
+                                                }
+                                                let ready_to_emit = dirty
+                                                    && !cancel.is_cancelled()
+                                                    && !(indexing_at_start && !has_workspace_loc)
+                                                    && (!emitted_once || last_emit.elapsed() >= partial_interval(ui_locs.len()));
+                                                if ready_to_emit {
+                                                    on_partial(References {
+                                                        locations: ui_locs.clone(),
+                                                        libraries_searched: in_libraries,
+                                                        ..Default::default()
+                                                    });
+                                                    emitted_once = true;
+                                                    dirty = false;
+                                                    last_emit = tokio::time::Instant::now();
+                                                }
+                                            }
+                                            None => stream_closed = true,
+                                        }
+                                    }
+                                    () = tokio::time::sleep_until(flush_at), if wait_flush => {
+                                        if dirty && !cancel.is_cancelled() && !(indexing_at_start && !has_workspace_loc) {
+                                            on_partial(References {
+                                                locations: ui_locs.clone(),
+                                                libraries_searched: in_libraries,
+                                                ..Default::default()
+                                            });
+                                            dirty = false;
+                                            last_emit = tokio::time::Instant::now();
+                                        }
+                                    }
+                                }
+                            };
+                            while let Some(val) = stream.try_recv() {
+                                for mut loc in parse_partial_locations(val, &conv, &t.server.name) {
+                                    if pass_deduper.insert(&mut loc) {
+                                        pass_locs.push(loc);
+                                    }
+                                }
+                            }
+                            if let Some(raw) = final_locs {
+                                for loc in raw.iter().filter_map(|l| conv.location(l)) {
+                                    let mut loc = loc;
+                                    if pass_deduper.insert(&mut loc) {
+                                        pass_locs.push(loc);
+                                    }
+                                }
+                            }
+                            return Ok(pass_locs);
+                        }
+                        let locs: Option<Vec<lsp::Location>> =
+                            self.call(t, "textDocument/references", params, Some(cancel), timeout).await?;
+                        Ok(locs.unwrap_or_default().iter().filter_map(|l| conv.location(l)).collect::<Vec<Location>>())
+                    }
                 };
                 let files =
                     |v: &Vec<Location>| v.iter().filter(|l| l.uri.is_none()).map(|l| l.path.to_path_buf()).collect();
                 // With one server, what it finds in its own scope is shown while the files beyond
                 // it are searched. The CSS server's answer still loses the rule's own selector.
                 let shown = |first: &Vec<Location>| {
+                    *streamed_baseline.lock() = Some(first.clone());
                     if let Some(partial) = partial
                         && single
                         && t.server.name != CSS_SERVER
@@ -6876,6 +7076,7 @@ impl LspManager {
                 && let Some(run) = s.running()
                 && without_settings(&next) == without_settings(&current)
                 && !jdtls::source_paths_removed(&current, &next)
+                && !jdtls::maven_settings_changed(&current, &next)
             {
                 s.set_effective_config(run.generation, next);
                 self.send_java_libraries(&s, &run, Some(&current));
@@ -7135,9 +7336,19 @@ impl LspManager {
     }
 
     pub fn servers(&self) -> Vec<ServerInfo> {
+        self.server_infos(|_| true)
+    }
+
+    /// The servers something has needed so far, also those that are down again or failed to start.
+    pub fn used_servers(&self) -> Vec<ServerInfo> {
+        self.server_infos(|s| s.generation() > 0)
+    }
+
+    fn server_infos(&self, listed: impl Fn(&Server) -> bool) -> Vec<ServerInfo> {
         self.servers
             .lock()
             .iter()
+            .filter(|s| listed(s))
             .map(|s| ServerInfo {
                 id: s.id,
                 name: s.name.clone(),
@@ -7155,6 +7366,8 @@ impl LspManager {
         self.docs.lock().get(&doc).map(|d| d.servers.iter().map(|a| a.server.id).collect()).unwrap_or_default()
     }
 
+    /// Starts `server` again. One nothing has needed yet stays down: its first start uses the
+    /// current settings anyway.
     pub async fn restart(&self, server: ide_core::ServerId) -> IdeResult<()> {
         let s = {
             // Only the restart itself holds the lock: a start can take minutes (a Gradle or
@@ -7173,6 +7386,9 @@ impl LspManager {
                     s.name,
                     s.root.display()
                 )));
+            }
+            if s.generation() == 0 {
+                return Ok(());
             }
             self.stop_instance(&s, false).await;
             s.reset_for_restart();
@@ -7420,6 +7636,19 @@ mod timeout_tests {
         assert!(!is_timeout(&rpc_err("jdtls", "workspace/executeCommand", RpcError::Protocol("bad".into()))));
         assert!(!is_timeout(&rpc_err("jdtls", "workspace/executeCommand", RpcError::Cancelled)));
         assert!(!is_timeout(&IdeError::new(ErrorKind::Protocol, "jdtls: NoSuchMethodError")));
+    }
+}
+
+#[cfg(test)]
+mod partial_interval_tests {
+    use super::*;
+
+    #[test]
+    fn long_usage_lists_are_resent_less_often() {
+        assert_eq!(partial_interval(0), Duration::from_millis(60));
+        assert_eq!(partial_interval(1999), Duration::from_millis(60));
+        assert_eq!(partial_interval(10_000), Duration::from_millis(600));
+        assert_eq!(partial_interval(usize::MAX), Duration::from_secs(3));
     }
 }
 
@@ -7730,6 +7959,7 @@ mod lsp_locale_tests {
             ("es", "es-MX"),
             ("tr", "tr-TR"),
             ("ru", "ru"),
+            ("it", "it"),
             ("zh-CN", "zh-CN"),
             ("ja_JP", "ja-JP"),
             ("", "en"),

@@ -28,6 +28,7 @@ import {
   type DbObjectKind,
   type DbPlanNode,
   type DbSchemaObjects,
+  type DbSkippedSource,
   type DbSourceFolder,
   type DbQueryResult,
   type DbStatementOutcome,
@@ -80,9 +81,9 @@ import { MANAGED_CONSOLE_PATH, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, type TableRef } from "./tableInput";
 import type { DiagramData } from "./erDiagram";
 import type { ExportData, ExportFormat } from "./export";
-import { canDrop, type DbObjectRef } from "./objects";
+import { canDrop, runsSql, type DbObjectRef } from "./objects";
 import type { SqlCatalog } from "./sql/complete";
-import { nameMatcher, sqlDriverOf } from "./sql/dialect";
+import { nameMatcher, sqlDriverOf, type SqlDriver } from "./sql/dialect";
 import { formatted } from "./sql/format";
 import { lex, type Token } from "./sql/lexer";
 import { bindParams, findParams, unbindRange } from "./sql/params";
@@ -637,6 +638,31 @@ function completionScopeKey(source: DataSource): string | undefined {
   ]);
 }
 
+let reportedSkipped = "";
+
+/** Says which data sources a newer version wrote, once until they change. */
+async function reportSkippedSources(current: () => boolean): Promise<void> {
+  if (!hostSupports("db_skipped_sources")) return;
+  let skipped: DbSkippedSource[];
+  try {
+    skipped = await call(commands.dbSkippedSources());
+  } catch {
+    return; // The sources this version can read are listed all the same.
+  }
+  if (!current()) return;
+  const names = skipped.map((s) => `${s.name || s.id} (${s.driver})`).join(", ");
+  const report = names && `${useProject.getState().project?.root}\n${names}`;
+  if (report === reportedSkipped) return;
+  reportedSkipped = report;
+  if (!names) return;
+  notifications().notify({
+    level: "warning",
+    title: "Some data sources were skipped",
+    body: tx`This version of OpenIDEA has no driver for ${names}. The entries stay in the data source file: update OpenIDEA to use them.`,
+    key: "db-sources-skipped",
+  });
+}
+
 export async function loadSources(): Promise<void> {
   // Closing the project resets `loaded` while its SQL consoles are still mounted.
   if (!useProject.getState().project) return;
@@ -680,6 +706,7 @@ export async function loadSources(): Promise<void> {
         : s.completion;
       return { sources, connected: new Set(live), completion, loaded: true };
     });
+    void reportSkippedSources(current);
   } catch (e) {
     if (request !== sourcesRequest || !current()) return;
     useDatabase.setState({ loaded: true });
@@ -1880,8 +1907,15 @@ export function consoleSource(path: string): string | null {
   return s.sources.length === 1 ? (s.sources[0]!.id ?? null) : null;
 }
 
+function lacksConsole(id: string): boolean {
+  if (runsSql(sourceById(id)?.driver)) return false;
+  notifications().notify({ level: "info", title: "MongoDB data sources have no query console yet" });
+  return true;
+}
+
 /** Opens (creating it on first use) the query console of data source `id`, switched to `schema` if given. */
 export async function openConsole(id: string, schema?: string): Promise<void> {
+  if (lacksConsole(id)) return;
   try {
     const path = await call(commands.dbConsolePath(id));
     if (!(await rebindConsole(path, id))) return;
@@ -1907,6 +1941,7 @@ export async function openConsoleFile(id: string, path: string, schema?: string)
 
 /** Creates and opens another query console of data source `id` (DataGrip's New › Query Console). */
 export async function newConsole(id: string, schema?: string): Promise<void> {
+  if (lacksConsole(id)) return;
   try {
     const before = new Set(await consoleFiles(id));
     const after = await call(commands.dbConsoles(id, true));
@@ -2251,7 +2286,7 @@ async function run(
   const current = databaseRequest(id);
   const wasConnected = useDatabase.getState().connected.has(id);
   // Only a query that is safe to run again has its cells cut: the whole value is read by running it again.
-  const driver = sourceById(id)?.driver ?? "sqlite";
+  const driver = sqlDriverOf(sourceById(id));
   const cellLimit = statements.every((s) => isReadOnlyQuery(s.text, driver)) ? CELL_LIMIT : null;
   // All rows are fetched progressively in chunks, never as one unbounded request.
   const fetchRows = maxRows === ALL_ROWS ? ALL_ROWS_CHUNK : maxRows;
@@ -2763,9 +2798,21 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
   return driver === "sqlite" ? formatted(text, driver) : text;
 }
 
+/** Writes a generated DDL file next to the console: on the project host in a remote window
+ * (`db_export_file` stays in the desktop shell, where the console's path does not exist), on
+ * this machine otherwise. */
+async function writeDdlFile(path: string, text: string): Promise<void> {
+  if (isRemoteWindow()) {
+    // Create Patch's writer: it replaces a file in one step, so a failed write keeps the old one.
+    await call(commands.vcsWritePatch(path, text, null));
+    return;
+  }
+  await call(commands.dbExportFile(path, text));
+}
+
 /** Writes a generated DDL file; its file lives outside the project, so an open editor is reloaded here. */
 async function writeDdl(path: string, text: string): Promise<void> {
-  await call(commands.dbExportFile(path, text));
+  await writeDdlFile(path, text);
   await executeActionQuietly("file.reloadFromDisk", [path]);
 }
 
@@ -2913,11 +2960,12 @@ export async function executeConsole(
     if (!inline) revealDatabaseResults(path);
     const pageSize = useDatabase.getState().maxRows;
     const runDriver = sourceById(id)?.driver ?? "sqlite";
+    const runDialect = sqlDriverOf(sourceById(id));
     const allRun =
       pageSize === ALL_ROWS &&
       statements.length === 1 &&
       supportsAllRows(runDriver) &&
-      isReadOnlyQuery(statements[0]?.text ?? "", runDriver);
+      isReadOnlyQuery(statements[0]?.text ?? "", runDialect);
     const allLoad = allRun ? String(request) : null;
     const source = sourceById(id);
     const schema =
@@ -2952,7 +3000,7 @@ export async function executeConsole(
         // All rows can be continued only for read-only statements; a mutating result keeps a
         // finite chunk page instead of pretending to be an All load.
         const tabPageSize =
-          pageSize === ALL_ROWS && !isReadOnlyQuery(outcome.statement.text, runDriver)
+          pageSize === ALL_ROWS && !isReadOnlyQuery(outcome.statement.text, runDialect)
             ? ALL_ROWS_CHUNK
             : pageSize === ALL_ROWS && !allRun
               ? ALL_ROWS_CHUNK
@@ -3234,7 +3282,7 @@ export async function openObjectDdl(id: string, schema: string, kind: DbObjectKi
     if (console === null) return openDialog({ kind: "ddlPreview", text });
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
-    await call(commands.dbExportFile(path, text));
+    await writeDdlFile(path, text);
     bindConsole(path, id);
     await editorService().openFile(path, { focus: true });
   } catch (e) {
@@ -3264,7 +3312,7 @@ export async function rerunResult(tabId: number): Promise<void> {
 
 /** Whether result tab `tab` can show other pages: running its query again only reads. */
 export function pageable(tab: ResultTab): boolean {
-  return !tab.plan && isReadOnlyQuery(tab.outcome.statement.text, sourceById(tab.sourceId)?.driver ?? "sqlite");
+  return !tab.plan && isReadOnlyQuery(tab.outcome.statement.text, sqlDriverOf(sourceById(tab.sourceId)));
 }
 
 /** Row `row` (from 0, over all pages) of result tab `tab`'s query, with its cells whole. */
@@ -3486,7 +3534,7 @@ async function loadConsoleAllRows(
   const driver = sourceById(id)?.driver ?? "sqlite";
   // Re-running a mutating statement could execute it again: only read-only queries can be
   // read past the first chunk by running them again.
-  if (!isReadOnlyQuery(tab.outcome.statement.text, driver) || !supportsAllRows(driver)) return;
+  if (!isReadOnlyQuery(tab.outcome.statement.text, sqlDriverOf(sourceById(id))) || !supportsAllRows(driver)) return;
   const schema = tab.schema ?? consoleSchema(path);
   const load: AllLoad = {
     cancelled: false,
@@ -3582,11 +3630,15 @@ async function loadConsoleAllRows(
 }
 
 /** `SELECT COUNT(*)` over a query, for queries that can be a subquery. */
-function countQuery(text: string, driver: DbDriver): string | null {
-  if (!/^\s*(\(|select\b|with\b|values\b|table\b)/i.test(text)) return null;
+function countQuery(text: string, driver: SqlDriver): string | null {
   const query = text.trim();
+  const { tokens } = lex(query, driver);
+  const first = tokens[0];
+  const canWrap =
+    first?.text === "(" || (first?.kind === "word" && ["SELECT", "WITH", "VALUES", "TABLE"].includes(first.upper));
+  if (!canWrap) return null;
   const { lead, counted, tail } =
-    driver === "sqlServer" ? sqlServerCount(query) : { lead: "", counted: query, tail: "" };
+    driver === "sqlServer" ? sqlServerCount(query, tokens) : { lead: "", counted: query, tail: "" };
   // `)` on its own line: a trailing line comment (`… from t -- note`) would swallow it.
   return `${lead}select count(*) from (\n${counted}\n) q${tail}`;
 }
@@ -3596,10 +3648,10 @@ function countQuery(text: string, driver: DbDriver): string | null {
  * neither a leading WITH (CTEs start a statement) nor an OPTION clause (it ends one), nor an ORDER BY
  * without TOP, OFFSET or FOR XML / JSON (error 1033); such an ORDER BY does not change the count.
  */
-function sqlServerCount(query: string): { lead: string; counted: string; tail: string } {
+function sqlServerCount(query: string, tokens: readonly Token[]): { lead: string; counted: string; tail: string } {
   const outer: Token[] = [];
   let depth = 0;
-  for (const t of lex(query, "sqlServer").tokens) {
+  for (const t of tokens) {
     if (t.text === ")") depth = Math.max(0, depth - 1);
     else if (depth === 0) outer.push(t);
     if (t.text === "(") depth++;
@@ -3623,18 +3675,21 @@ function sqlServerCount(query: string): { lead: string; counted: string; tail: s
   };
 }
 
-const resultDriver = (tab: ResultTab): DbDriver => sourceById(tab.sourceId)?.driver ?? "sqlite";
+function resultCountQuery(tab: ResultTab): string | null {
+  return pageable(tab) ? countQuery(tab.outcome.statement.text, sqlDriverOf(sourceById(tab.sourceId))) : null;
+}
 
 /** Whether the rows of result tab `tab` can be counted. */
 export function countable(tab: ResultTab): boolean {
-  return pageable(tab) && countQuery(tab.outcome.statement.text, resultDriver(tab)) !== null;
+  return resultCountQuery(tab) !== null;
 }
 
 /** Counts the rows of result tab `tabId`'s whole query (the pager's "of 501+"). */
 export async function countResult(tabId: number): Promise<number | null> {
   const tab = findResult(tabId);
-  if (!tab || tab.busy || !countable(tab)) return null;
-  const text = countQuery(tab.outcome.statement.text, resultDriver(tab))!;
+  if (!tab || tab.busy) return null;
+  const text = resultCountQuery(tab);
+  if (text === null) return null;
   patchResult(tabId, { busy: true });
   try {
     const [outcome] = await run(

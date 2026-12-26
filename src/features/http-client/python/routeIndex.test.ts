@@ -368,4 +368,37 @@ def x(): ...
     );
     expect(await urls()).toEqual(["GET /v1/x"]);
   });
+
+  it("keeps a DRF viewset module when it changes without Flask or Django URL imports", async () => {
+    dispose = registerPythonEndpointProvider();
+    const views = `from rest_framework import viewsets\nclass UserViewSet(viewsets.ModelViewSet): ...\n`;
+    const urlconf = `from rest_framework.routers import DefaultRouter
+from app.views import UserViewSet
+router = DefaultRouter()
+router.register(r"users", UserViewSet)
+urlpatterns = router.urls
+`;
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: ipcPath("/p/app/urls.py"), text: urlconf },
+        { path: ipcPath("/p/app/views.py"), text: views },
+      ],
+    });
+    expect(await urls()).toEqual([
+      "GET /users/",
+      "POST /users/",
+      "GET /users/{pk}/",
+      "PUT /users/{pk}/",
+      "PATCH /users/{pk}/",
+      "DELETE /users/{pk}/",
+    ]);
+
+    readText.mockResolvedValue({
+      status: "ok",
+      data: views.replace("ModelViewSet", "ReadOnlyModelViewSet"),
+    });
+    changed("modified", "/p/app/views.py");
+    expect(await urls()).toEqual(["GET /users/", "GET /users/{pk}/"]);
+  });
 });

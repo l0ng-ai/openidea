@@ -8,10 +8,13 @@ export interface EmbeddedSql {
   segments: Array<{ from: number; to: number }>;
   /** The statements, each up to past its `;`: coloured one by one (else the whole text is one). */
   statements?: Array<{ from: number; to: number }>;
+  /** The host's own syntax inside the segments (MyBatis' `#{id}`): what is typed in it is not SQL. */
+  parameters?: Array<{ from: number; to: number; closed: boolean }>;
   /** Statements taken by their look alone (no marker says they are SQL): their problems are warnings. */
   guessed?: Array<{ from: number; to: number }>;
 }
 
-/** Whether offset `pos` is in (or right after) the file's SQL text. */
+/** Whether offset `pos` is in (or right after) the file's SQL text, and not inside a parameter. */
 export const inEmbeddedSql = (sql: EmbeddedSql, pos: number): boolean =>
-  sql.segments.some((s) => pos >= s.from && pos <= s.to);
+  sql.segments.some((s) => pos >= s.from && pos <= s.to) &&
+  !sql.parameters?.some((p) => pos > p.from && (p.closed ? pos < p.to : pos <= p.to));

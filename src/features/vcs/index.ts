@@ -12,7 +12,7 @@ import { registerVcsToolWindow } from "./vcsToolWindow";
 import { installVcsArgContext } from "./vcsArgContext";
 import { installGitEnabledContext, whileVcsEnabled } from "@/platform/gitEnabled";
 import { useTodoSettings } from "@/platform/todo";
-import { editorsFor, registerEditorContribution } from "@/editor/api";
+import { registerEditorContribution } from "@/editor/api";
 import {
   notifications,
   onMergeResolved,
@@ -28,6 +28,7 @@ import { provideRevisionComparisonService } from "@/workbench/gitActions";
 import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { lazyComponent } from "@/ui";
 import { commitWindowFocused, registerVcsActions } from "./actions";
+import { listedGroup } from "./changes";
 import { installChangelists } from "./changelists";
 import { registerHistoryActions, trackOperationContext } from "./historyActions";
 import { registerLogPaneActions } from "./logPaneActions";
@@ -38,6 +39,7 @@ import {
   type BranchComparisonData,
 } from "./CompareBranches";
 import { registerPerforce } from "./perforce";
+import { useStagingArea } from "./staging";
 import {
   controlLabel,
   controlOperation,
@@ -191,8 +193,9 @@ export function trackCommitWindow(): () => void {
         headerContent: lazyComponent(() => import("./CommitView").then((m) => m.CommitTabs)),
         tabsReplaceTitle: true,
         useBadge: () => {
-          const n = useVcs((s) => s.status.length);
-          return n || null;
+          const staging = useStagingArea();
+          // A file added to the index, then deleted from disk is no change to list, except as staged.
+          return useVcs((s) => s.status.filter((f) => listedGroup(f, staging)).length || null);
         },
       });
       // The Git window's Local Changes / Shelf / Stash tabs are gone: back to its Log.
@@ -244,23 +247,21 @@ function registerGitContributions(): () => void {
       id: "vcs.changeMarkers",
       order: 60,
       extensions: (ctx) => [changeMarkers(ctx), blameSlot(), inlineBlame(ctx)],
+      findPreviewGutter: blameSlot(),
     }),
     registerMenuGroup({
       id: "vcs.gutter",
       menus: ["editorGutter"],
       order: 10,
-      items: (_menu, { paths: [path] }) => {
+      items: (_menu, { paths: [path], gutterView: view }) => {
         const action = getAction("vcs.annotate");
-        if (!path || !action || !isActionEnabled(action, undefined, path)) return [];
-        const editors = editorsFor(path);
-        const shown = editors.some((h) => annotationsShown(h.view));
-        const label = editors.some(({ view }) => hasLinkedHistory(view.state))
-          ? "Annotate with Git Blame"
-          : annotateLabel(path);
+        const target = { path, view };
+        if (!path || !view || !action || !isActionEnabled(action, undefined, target)) return [];
+        const label = hasLinkedHistory(view.state) ? "Annotate with Git Blame" : annotateLabel(path);
         return [
           {
-            label: shown ? "Close Annotations" : label,
-            run: () => void executeAction("vcs.annotate", path),
+            label: annotationsShown(view) ? "Close Annotations" : label,
+            run: () => void executeAction("vcs.annotate", target),
           },
         ];
       },

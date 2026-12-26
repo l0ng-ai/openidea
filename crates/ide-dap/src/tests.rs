@@ -193,6 +193,8 @@ struct Script {
     delay_initialize: Option<Duration>,
     initialized_delay: Duration,
     launch_delay: Duration,
+    /// Answer `configurationDone` this late, as CodeLLDB does while it loads the program's modules.
+    configuration_done_delay: Duration,
     /// Answer a child session's `launch` this long after its `configurationDone`, reading
     /// requests meanwhile. Like js-debug, one of `accept` that arrives in between is answered
     /// and has no effect: the log gets a `dropped` entry for it.
@@ -269,6 +271,7 @@ impl Default for Script {
             delay_initialize: None,
             initialized_delay: Duration::ZERO,
             launch_delay: Duration::ZERO,
+            configuration_done_delay: Duration::ZERO,
             child_launch_delay: Duration::ZERO,
             pending_startup: None,
             startup_error: None,
@@ -542,6 +545,7 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                     );
                     continue;
                 }
+                tokio::time::sleep(script.configuration_done_delay).await;
                 if !script.ignore_configuration_done {
                     ok!(msg, Value::Null);
                 }
@@ -981,6 +985,17 @@ async fn slow_launch_and_attach_follow_adapter_startup() {
             h.manager.stop(id).await.unwrap();
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_configuration_done_is_waited_for() {
+    let h = harness(Script { configuration_done_delay: Duration::from_secs(125), ..Script::default() });
+    let id = h
+        .start(LaunchConfig { adapter: "codelldb".into(), ..config() })
+        .await
+        .expect("the adapter answers once the program is loaded");
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    h.manager.stop(id).await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -1543,6 +1558,36 @@ fn java_stream_encoding_is_the_one_the_jvm_uses() {
     assert_eq!(java_stream_encoding(&argv, "stdout"), Some("GBK"));
     assert_eq!(java_stream_encoding(&argv, "stderr"), Some("Big5"));
     assert_eq!(java_stream_encoding(&v(&["java", "a.Main"]), "stdout"), None);
+}
+
+/// A library that writes standard error in the system's charset, whatever the JVM was told.
+#[test]
+fn debuggee_output_mixes_utf8_and_the_system_code_page() {
+    // `Execute SQL：SELECT 1` in GBK.
+    let gbk = b"Execute SQL\xa3\xbaSELECT 1\r\n";
+    let (tx, rx) = std::sync::mpsc::sync_channel(16);
+    let (out, seen) = std::sync::mpsc::channel();
+    let decoding = std::thread::spawn(move || {
+        crate::session::decode_piped_output(&rx, ide_run::OutputDecoder::mixed(Some(936)), |text| {
+            out.send(text).unwrap();
+        });
+    });
+    let utf8 = "初始化成功\n".as_bytes();
+    tx.send(utf8[..4].to_vec()).unwrap();
+    tx.send(utf8[4..].to_vec()).unwrap();
+    tx.send(gbk[..12].to_vec()).unwrap();
+    tx.send(gbk[12..].to_vec()).unwrap();
+    // A prompt shows without the end of its line.
+    tx.send("请输入：".as_bytes().to_vec()).unwrap();
+    let mut text = String::new();
+    while !text.ends_with("请输入：") {
+        text.push_str(&seen.recv_timeout(std::time::Duration::from_secs(10)).expect("the prompt is shown"));
+    }
+    assert_eq!(text, "初始化成功\nExecute SQL：SELECT 1\n请输入：");
+    tx.send(b"ok".to_vec()).unwrap();
+    drop(tx);
+    decoding.join().unwrap();
+    assert_eq!(seen.iter().collect::<String>(), "ok");
 }
 
 #[cfg(unix)]
@@ -2194,13 +2239,29 @@ async fn codelldb_console_evaluates_expressions() {
     };
     let launch = launch_with(json!({})).await;
     assert_eq!(launch["_adapterSettings"]["consoleMode"], "evaluate");
-    assert_eq!(launch["sourceLanguages"], json!(["rust"]));
+    assert_eq!(launch["sourceLanguages"], json!(["cpp"]));
 
     let launch =
         launch_with(json!({"_adapterSettings": {"consoleMode": "commands", "showDisassembly": "never"}})).await;
     assert_eq!(launch["_adapterSettings"], json!({"consoleMode": "commands", "showDisassembly": "never"}));
     let launch = launch_with(json!({"_adapterSettings": {"showDisassembly": "never"}})).await;
     assert_eq!(launch["_adapterSettings"], json!({"consoleMode": "evaluate", "showDisassembly": "never"}));
+}
+
+/// Rust formatters can crash CodeLLDB on C++ values: only a Cargo package's program gets them.
+#[test]
+fn codelldb_formats_rust_only_for_a_cargo_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let (package, game) = (dir.path().join("tool"), dir.path().join("game"));
+    std::fs::create_dir_all(package.join("target/debug")).unwrap();
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(package.join("Cargo.toml"), "").unwrap();
+    let program = package.join("target/debug/tool");
+    assert_eq!(codelldb_language(&game, &json!({"program": program})), "rust");
+    assert_eq!(codelldb_language(dir.path(), &json!({"program": "tool/target/debug/tool"})), "rust");
+    assert_eq!(codelldb_language(&package, &json!({"program": "/usr/bin/true"})), "rust");
+    assert_eq!(codelldb_language(&game, &json!({"program": game.join("game")})), "cpp");
+    assert_eq!(codelldb_language(&game, &json!({})), "cpp");
 }
 
 /// An adapter that is already listening (java-debug inside jdtls): the client

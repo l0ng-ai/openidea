@@ -510,7 +510,8 @@
 :global(html[data-phone-scanning]) body,
 :global(html[data-phone-scanning]) .panel,
 :global(html[data-phone-scanning]) .gate {
-  background: transparent;
+  /* public/splash.css sets the dark themes' page colour with a more specific selector. */
+  background: transparent !important;
 }
 .scanner {
   flex: 1;

@@ -72,7 +72,51 @@ pub enum ProviderKind {
     Injections,
     SyntaxDecorations,
     Rename,
+    RenamePolicy,
     RenderedDoc,
+}
+
+impl ProviderKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completion => "completion",
+            Self::InlineCompletion => "inline-completion",
+            Self::CodeActions => "code-actions",
+            Self::Definition => "definition",
+            Self::LineMarkers => "line-markers",
+            Self::SemanticTokens => "semantic-tokens",
+            Self::Hover => "hover",
+            Self::HoverAppend => "hover-append",
+            Self::InlayHints => "inlay-hints",
+            Self::Diagnostics => "diagnostics",
+            Self::Formatting => "formatting",
+            Self::SignatureHelp => "signature-help",
+            Self::DocumentHighlights => "document-highlights",
+            Self::DocumentLinks => "document-links",
+            Self::CodeLenses => "code-lenses",
+            Self::SelectionRanges => "selection-ranges",
+            Self::Folding => "folding",
+            Self::Colors => "colors",
+            Self::DocumentSymbols => "document-symbols",
+            Self::Implementation => "implementation",
+            Self::TypeDefinition => "type-definition",
+            Self::GutterActions => "gutter-actions",
+            Self::HoverActions => "hover-actions",
+            Self::Injections => "injections",
+            Self::SyntaxDecorations => "syntax-decorations",
+            Self::Rename => "rename",
+            Self::RenamePolicy => "rename-policy",
+            Self::RenderedDoc => "rendered-doc",
+        }
+    }
+}
+
+/// Whether an applicable policy permits the rename. A nonempty reason refuses it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenamePolicyCheck {
+    pub applies: bool,
+    pub reason: Option<String>,
 }
 
 /// One plugin's rename answer: text edits per file.
@@ -369,6 +413,9 @@ impl ExtensionPoint for ProvidersPoint {
         if d.kinds.contains(&ProviderKind::Rename) {
             pkg.manifest.needs_api("contributes.providers: rename", 21)?;
         }
+        if d.kinds.contains(&ProviderKind::RenamePolicy) {
+            pkg.manifest.needs_api("contributes.providers: rename-policy", 27)?;
+        }
         if d.kinds.contains(&ProviderKind::RenderedDoc) {
             pkg.manifest.needs_api("contributes.providers: rendered-doc", 25)?;
             if !pkg.manifest.capabilities.all().any(|cap| *cap == Capability::EditorRead) {
@@ -547,7 +594,7 @@ impl PluginHost {
         language: &str,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
-        self.edit_calls_plugins(self.provider_plugins(kind, language), f)
+        self.edit_calls_plugins(kind, self.provider_plugins(kind, language), f)
     }
 
     pub(super) fn document_calls<R: Send + 'static>(
@@ -575,7 +622,7 @@ impl PluginHost {
         keep: impl Fn(&str) -> bool,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
-        self.edit_calls_plugins(self.document_plugins(kind, doc, keep), f)
+        self.edit_calls_plugins(kind, self.document_plugins(kind, doc, keep), f)
     }
     /// [`Self::document_calls`] for navigation the user waits for, with its longer deadlines.
     pub(super) fn navigation_calls<R: Send + 'static>(
@@ -585,7 +632,7 @@ impl PluginHost {
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
         let deadlines = (self.limits.navigation_soft, self.limits.navigation_hard);
-        self.calls_plugins_late(self.document_plugins(kind, doc, |_| true), deadlines, f).0
+        self.calls_plugins_late(kind, self.document_plugins(kind, doc, |_| true), deadlines, f).0
     }
     /// [`Self::document_calls`], plus the ids of the plugins whose call was dropped as late.
     pub(super) fn document_calls_late<R: Send + 'static>(
@@ -594,7 +641,7 @@ impl PluginHost {
         doc: &ProviderDocument,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
-        self.edit_calls_plugins_late(self.document_plugins(kind, doc, |_| true), f)
+        self.edit_calls_plugins_late(kind, self.document_plugins(kind, doc, |_| true), f)
     }
     fn document_plugins(
         &self,
@@ -609,21 +656,24 @@ impl PluginHost {
     }
     fn edit_calls_plugins<R: Send + 'static>(
         &self,
+        kind: ProviderKind,
         plugins: Vec<Arc<LoadedPlugin>>,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
-        self.edit_calls_plugins_late(plugins, f).0
+        self.edit_calls_plugins_late(kind, plugins, f).0
     }
     /// [`Self::edit_calls_plugins`], plus the ids of the plugins whose call was dropped as late.
     fn edit_calls_plugins_late<R: Send + 'static>(
         &self,
+        kind: ProviderKind,
         plugins: Vec<Arc<LoadedPlugin>>,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
-        self.calls_plugins_late(plugins, (self.limits.edit_soft, self.limits.edit_hard), f)
+        self.calls_plugins_late(kind, plugins, (self.limits.edit_soft, self.limits.edit_hard), f)
     }
     fn calls_plugins_late<R: Send + 'static>(
         &self,
+        kind: ProviderKind,
         plugins: Vec<Arc<LoadedPlugin>>,
         (soft, hard): (Duration, Duration),
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
@@ -637,7 +687,7 @@ impl PluginHost {
                 }
                 let f = f.clone();
                 let started = Instant::now();
-                let call = actor.submit(Some(soft), move |rt| f(rt, hard));
+                let call = actor.submit_soft(kind.as_str(), soft, move |rt| f(rt, hard));
                 Some((plugin, actor, started, call))
             })
             .collect();
@@ -657,31 +707,40 @@ impl PluginHost {
 
     fn edit_calls_cancellable<R: Send + 'static>(
         &self,
+        kind: ProviderKind,
         plugins: impl IntoIterator<Item = Arc<LoadedPlugin>>,
         cancel: &CancellationToken,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
+        let call_name = kind.as_str();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         std::thread::scope(|scope| {
             let calls: Vec<_> = plugins
                 .into_iter()
                 .map(|plugin| {
                     let f = f.clone();
+                    let dispatch = dispatch.clone();
                     scope.spawn(move || {
-                        if cancel.is_cancelled() {
-                            return None;
-                        }
-                        let (actor, activated) = self.ensure_active(&plugin, None).ok()?;
-                        if activated {
-                            self.changed();
-                        }
-                        let started = Instant::now();
-                        let hard = self.limits.edit_hard;
-                        let result =
-                            actor.call_edit_cancellable(cancel, CANCEL_GRACE, self.limits.edit_soft, move |rt| {
-                                f(rt, hard)
-                            });
-                        let items = self.finish_provider_call(&plugin, &actor, started, result)?;
-                        (!cancel.is_cancelled()).then_some((plugin, items))
+                        tracing::dispatcher::with_default(&dispatch, || {
+                            if cancel.is_cancelled() {
+                                return None;
+                            }
+                            let (actor, activated) = self.ensure_active(&plugin, None).ok()?;
+                            if activated {
+                                self.changed();
+                            }
+                            let started = Instant::now();
+                            let hard = self.limits.edit_hard;
+                            let result = actor.call_edit_cancellable(
+                                call_name,
+                                cancel,
+                                CANCEL_GRACE,
+                                self.limits.edit_soft,
+                                move |rt| f(rt, hard),
+                            );
+                            let items = self.finish_provider_call(&plugin, &actor, started, result)?;
+                            (!cancel.is_cancelled()).then_some((plugin, items))
+                        })
                     })
                 })
                 .collect();
@@ -837,6 +896,49 @@ impl PluginHost {
             .collect()
     }
 
+    pub fn has_rename_policy_for(&self, doc: &ProviderDocument) -> bool {
+        !self.document_plugins(ProviderKind::RenamePolicy, doc, |_| true).is_empty()
+    }
+
+    /// A declared policy is an authoritative check, not a best-effort edit provider.
+    /// A failed/late check must not quietly permit an edit it could have refused.
+    pub fn check_rename_policy(
+        &self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        new_name: Option<&str>,
+        invocation: ide_plugin::Invocation,
+    ) -> ide_core::IdeResult<RenamePolicyCheck> {
+        use ide_plugin::RenamePolicyDecision;
+        let plugins = self.document_plugins(ProviderKind::RenamePolicy, doc, |_| true);
+        let expected = plugins.len();
+        let d = Arc::new(doc.clone());
+        let name = new_name.map(str::to_owned);
+        let answers = self.edit_calls_plugins(ProviderKind::RenamePolicy, plugins, move |rt, timeout| {
+            rt.check_rename_policy(&d, at, name.as_deref(), invocation.clone(), timeout)
+        });
+        let mut check = RenamePolicyCheck::default();
+        for (_, answer) in &answers {
+            match answer {
+                RenamePolicyDecision::NotApplicable => {}
+                RenamePolicyDecision::Allowed => check.applies = true,
+                RenamePolicyDecision::Rejected(reason) => {
+                    check.applies = true;
+                    check.reason = Some(if reason.trim().is_empty() {
+                        "The plugin refused the rename".into()
+                    } else {
+                        reason.clone()
+                    });
+                    return Ok(check);
+                }
+            }
+        }
+        if answers.len() != expected {
+            return Err(ide_core::IdeError::invalid("A rename policy could not complete. Try again before renaming."));
+        }
+        Ok(check)
+    }
+
     pub fn provide_prepare_rename(
         &self,
         doc: &ProviderDocument,
@@ -897,8 +999,9 @@ impl PluginHost {
     pub fn provide_line_markers(&self, doc: &ProviderDocument) -> (Vec<(String, LineMarker)>, Vec<String>) {
         let d = Arc::new(doc.clone());
         let plugins = self.provider_plugins(ProviderKind::LineMarkers, &doc.language);
-        let (answers, late) =
-            self.edit_calls_plugins_late(plugins, move |rt, timeout| rt.provide_line_markers(&d, timeout));
+        let (answers, late) = self.edit_calls_plugins_late(ProviderKind::LineMarkers, plugins, move |rt, timeout| {
+            rt.provide_line_markers(&d, timeout)
+        });
         let markers = answers
             .into_iter()
             .flat_map(|(p, markers)| markers.into_iter().map(move |m| (p.id().to_owned(), m)))
@@ -983,10 +1086,12 @@ impl PluginHost {
             return Vec::new();
         }
         let doc = Arc::new(doc.clone());
-        self.edit_calls_cancellable(plugins, cancel, move |rt, timeout| rt.provide_diagnostics(&doc, timeout))
-            .into_iter()
-            .map(|(plugin, items)| (plugin.id().to_owned(), items))
-            .collect()
+        self.edit_calls_cancellable(ProviderKind::Diagnostics, plugins, cancel, move |rt, timeout| {
+            rt.provide_diagnostics(&doc, timeout)
+        })
+        .into_iter()
+        .map(|(plugin, items)| (plugin.id().to_owned(), items))
+        .collect()
     }
 
     pub fn provide_hover(&self, doc: &ProviderDocument, at: ide_core::Pos) -> Vec<PluginHover> {
@@ -1088,7 +1193,7 @@ impl PluginHost {
         let owned_ranges = Arc::<[_]>::from(ranges);
         let owned_nodes = Arc::<[_]>::from(nodes);
         let d = Arc::new(doc.clone());
-        self.edit_calls_cancellable(plugins, cancel, move |rt, timeout| {
+        self.edit_calls_cancellable(ProviderKind::SyntaxDecorations, plugins, cancel, move |rt, timeout| {
             rt.provide_syntax_decorations(&d, &owned_ranges, &owned_nodes, timeout)
         })
         .into_iter()
@@ -1305,6 +1410,18 @@ optional = ["project.read"]
         assert!(providers.diagnostic_generations("text").is_empty());
         let _reloaded = declare("plugin-0", ProviderKind::Diagnostics, "text");
         assert_ne!(providers.diagnostic_generations("text")["plugin-0"], after["plugin-0"]);
+    }
+
+    #[test]
+    fn rename_policy_requires_api27() {
+        use ide_extension::{Manifest, Package};
+        let point = ProvidersPoint::new(Arc::new(Providers::default()));
+        for (api, valid) in [("^1.26", false), ("^1.27", true)] {
+            let source = format!("id='p'\nname='P'\nversion='1.0.0'\nwasm='p.wasm'\nengines.openidea='{api}'");
+            let pkg = Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"));
+            let decl = toml::from_str("kinds=['rename-policy']\nlanguages=['toml']").unwrap();
+            assert_eq!(point.prepare(&pkg, decl).is_ok(), valid, "{api}");
+        }
     }
 
     #[test]

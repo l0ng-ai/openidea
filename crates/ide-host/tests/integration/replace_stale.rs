@@ -123,6 +123,20 @@ async fn replace_after(text: &str, now: &str, q: &SearchQuery, at: &[usize]) -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn results_in_an_open_document_name_the_version_they_were_found_in() {
+    let p = Project::new(&[("closed.txt", b"price\n"), ("open.txt", b"price\n")]);
+    let docs = &p.host.project("main").unwrap().documents;
+    let id = docs.open(&p.root.join("open.txt")).unwrap().id;
+    docs.replace_all(id, "// 1\nprice\n").unwrap();
+    let mut found = p.search(&query("price")).await;
+    found.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    let version = docs.text_snapshot(id).unwrap().version;
+    assert_eq!(found[0].doc, None);
+    assert_eq!(found[1].doc, Some(ide_search::SearchedDoc { id, version }));
+    assert_eq!(found[1].matches[0].line, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_match_that_is_no_longer_there_is_skipped() {
     let q = query("price");
     let line = |n: u32| format!("log(price({n}));\n");
@@ -257,8 +271,8 @@ async fn a_match_after_a_lone_carriage_return_is_compared_on_its_line() {
 
 /// The search and the editor don't read every file alike. While a file has not changed, each match
 /// of it is replaced as it is by its position alone, wherever the search read it from.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nothing_of_an_unchanged_file_is_skipped() {
+/// One test per group of queries: opening a project takes a Windows runner seconds.
+async fn nothing_of_an_unchanged_file_is_skipped(chosen: std::ops::Range<usize>) {
     let text = "价格 tok\r\n中文注释说明 tok Tok\r\n// tok\r\n";
     let utf16: Vec<u8> = format!("\u{feff}{text}").encode_utf16().flat_map(u16::to_le_bytes).collect();
     let dashes = "-".repeat(550);
@@ -293,50 +307,80 @@ async fn nothing_of_an_unchanged_file_is_skipped() {
         regex(r"tok.*\n+.*tok"),
         regex(r"^|tok$"),
     ];
-    for (n, q) in queries.iter().enumerate() {
-        for (name, bytes) in &files {
+    for (n, q) in queries.iter().enumerate().filter(|(n, _)| chosen.contains(n)) {
+        // Opening a project takes most of the time: the files share one, unless a limit counts them together.
+        for files in files.chunks(if q.max_matches > 0 { 1 } else { files.len() }) {
             // Closed, opened by the preview after the search, or closed since the search.
             let states = [(false, false), (false, true), (true, false), (true, true)];
             for (before, after) in if n == 0 { &states[..] } else { &states[n % 4..][..1] } {
                 let mut results = Vec::new();
                 for compared in [false, true] {
-                    let p = Project::new(&[(name, bytes)]);
-                    let path = p.root.join(name);
+                    let contents: Vec<(&str, &[u8])> = files.iter().map(|(name, bytes)| (*name, &bytes[..])).collect();
+                    let p = Project::new(&contents);
                     let docs = &p.host.project("main").unwrap().documents;
                     let mut defaults = (*docs.file_defaults()).clone();
                     defaults.encoding = "iso-8859-15".into();
                     defaults.mappings.push((p.root.join("chosen-1252.txt"), "windows-1252".into()));
                     defaults.mappings.push((p.root.join("chosen-utf8.txt"), "utf-8".into()));
                     docs.set_file_defaults(defaults);
-                    let doc = before.then(|| docs.open(&path).unwrap().id);
+                    let paths: Vec<PathBuf> = files.iter().map(|(name, _)| p.root.join(name)).collect();
+                    let open: Vec<_> =
+                        paths.iter().filter(|_| *before).map(|path| docs.open(path).unwrap().id).collect();
                     let found = p.search(q).await;
-                    let Some(file) = found.first() else { continue };
-                    let count: usize = file.matches.iter().map(|m| m.ranges.len()).sum();
-                    match doc {
-                        Some(doc) if !*after => docs.close(doc),
-                        None if *after => drop(docs.open(&path).unwrap()),
-                        _ => {}
+                    if !*after {
+                        open.into_iter().for_each(|doc| docs.close(doc));
+                    } else if !*before {
+                        paths.iter().for_each(|path| drop(docs.open(path).unwrap()));
                     }
-                    let mut texts = Vec::new();
-                    // One, only previewed, then all.
-                    for (at, write) in [(vec![count - 1], false), ((0..count).collect(), true)] {
-                        let target = |found| ReplaceTarget { found, ..only(file, &at) };
-                        let target = target(only(file, &at).found.filter(|_| compared));
-                        let preview = p.preview(q, "item", target.clone()).await;
-                        if !write {
-                            texts.push((preview, 0, 0));
-                            continue;
+                    let mut outcomes = Vec::new();
+                    for ((name, _), path) in files.iter().zip(&paths) {
+                        let Some(file) = found.iter().find(|file| file.path.0 == *path) else { continue };
+                        let count: usize = file.matches.iter().map(|m| m.ranges.len()).sum();
+                        let mut texts = Vec::new();
+                        // One, only previewed, then all.
+                        for (at, write) in [(vec![count - 1], false), ((0..count).collect(), true)] {
+                            let target = |found| ReplaceTarget { found, ..only(file, &at) };
+                            let target = target(only(file, &at).found.filter(|_| compared));
+                            let preview = p.preview(q, "item", target.clone()).await;
+                            if !write {
+                                texts.push((preview, 0, 0));
+                                continue;
+                            }
+                            let summary = p.replace(q, "item", target).await;
+                            texts.push((preview, summary.replacements, summary.skipped));
                         }
-                        let summary = p.replace(q, "item", target).await;
-                        texts.push((preview, summary.replacements, summary.skipped));
+                        outcomes.push((*name, texts, std::fs::read(path).unwrap()));
                     }
-                    results.push((texts, std::fs::read(&path).unwrap()));
+                    results.push(outcomes);
                     p.host.close_project("main");
                 }
-                if let [by_position, compared] = &results[..] {
-                    assert!(by_position == compared, "{name} {n} {before} {after}: {:?}", compared.0);
+                let [by_position, compared] = &results[..] else { unreachable!() };
+                assert_eq!(by_position.len(), compared.len());
+                assert!(!compared.is_empty(), "{n}");
+                for (by_position, compared) in by_position.iter().zip(compared) {
+                    assert!(by_position == compared, "{} {n} {before} {after}: {:?}", compared.0, compared.1);
                 }
             }
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_of_an_unchanged_file_is_skipped_in_any_state() {
+    nothing_of_an_unchanged_file_is_skipped(0..1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_of_an_unchanged_file_is_skipped_whatever_the_case_or_context() {
+    nothing_of_an_unchanged_file_is_skipped(1..4).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_of_an_unchanged_file_is_skipped_past_a_limit_or_by_word() {
+    nothing_of_an_unchanged_file_is_skipped(4..6).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_of_an_unchanged_file_is_skipped_across_lines() {
+    nothing_of_an_unchanged_file_is_skipped(6..8).await;
 }

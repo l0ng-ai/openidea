@@ -27,6 +27,9 @@ pub struct HistoryEntry {
     /// `None` when the request failed.
     pub status: Option<u16>,
     pub total_ms: Option<f64>,
+    /// The status name a gRPC call ended with (`OK`, `NOT_FOUND`); `None` for HTTP requests.
+    #[serde(default)]
+    pub grpc_status: Option<String>,
     /// The `.http` file the request came from.
     pub file: Option<IpcPath>,
     pub error: Option<String>,
@@ -225,6 +228,7 @@ mod tests {
                 url: "http://x".into(),
                 status: Some(200),
                 total_ms: Some(3.0),
+                grpc_status: None,
                 file: None,
                 error: None,
             },
@@ -315,6 +319,7 @@ mod tests {
             stopped: false,
             ttfb_ms: 1.0,
             total_ms: 2.0,
+            grpc: None,
         });
         h.add(&bin_ex).unwrap();
 
@@ -338,6 +343,7 @@ mod tests {
             stopped: false,
             ttfb_ms: 1.0,
             total_ms: 2.0,
+            grpc: None,
         });
         h.add(&text_ex).unwrap();
         let txt_dest = tmp.path().join("out/data.json");
@@ -387,6 +393,7 @@ mod tests {
             stopped: false,
             ttfb_ms: 1.0,
             total_ms: 2.0,
+            grpc: None,
         });
         h.add(&ex).unwrap();
         let dest = tmp.path().join("out.txt");

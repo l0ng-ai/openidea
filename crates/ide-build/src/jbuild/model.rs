@@ -2,6 +2,8 @@
 //! recorded by the prepare run (`java/java-build` `BuildModel`, `gradle-build.init.gradle`), and when that run is due.
 use super::*;
 use std::fs;
+use std::hash::{Hash, Hasher};
+use std::path::Component;
 
 /// `model.json` of the prepare run (see `BuildModel.java`).
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -111,7 +113,8 @@ impl ProjectModel {
         if test { &self.test } else { &self.main }
     }
 
-    /// Why the IDE can't compile this project with javac itself, if it can't.
+    /// Why the IDE can't compile this project with javac itself, if it can't. What the POM alone
+    /// tells is also checked before a prepare run (`BuildModel.leavesToMaven`).
     pub fn unsupported(&self, test: bool, ignored_maven_compile_goals: &[String]) -> Option<String> {
         // What the build tool couldn't resolve or read: the model would be incomplete.
         if let Some(problem) = self.problems.first() {
@@ -156,10 +159,17 @@ impl ProjectModel {
     }
 }
 
-/// Where the IDE's build of the reactor at `top_dir` keeps its model and outputs.
+/// Where the IDE's build of the reactor at `top_dir` keeps its model and outputs: always inside
+/// `cache`, also for a project linked from outside the root, whose `top_dir` is absolute.
 pub(super) fn reactor_dir(cache: &Path, top_dir: &str) -> PathBuf {
     let base = cache.join("java-build");
-    if top_dir.is_empty() { base.join("_root") } else { base.join(top_dir) }
+    if top_dir.is_empty() {
+        base.join("_root")
+    } else if Path::new(top_dir).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        base.join(top_dir)
+    } else {
+        base.join("_linked").join(crate::gradle::dir_key(top_dir))
+    }
 }
 
 /// The outputs of the projects that don't compile into the build tool's own folders,
@@ -189,13 +199,19 @@ pub(super) fn prepare_fingerprint(
     linked: Vec<PathBuf>,
     cancel: &CancellationToken,
 ) -> IdeResult<Option<LaunchFingerprint>> {
-    let Some(mut inputs) = maven::model_inputs(root, reactor, local_repo) else { return Ok(None) };
+    let local_repo = fingerprint::named_repository(step).or(local_repo);
+    let Some(mut inputs) = maven::model_inputs(root, reactor, local_repo.clone()) else { return Ok(None) };
     inputs.extend(linked);
+    inputs.extend(fingerprint::named_settings(step));
     for project in reactor {
         // Decides whether the project compiles into Maven's own output folders.
         inputs.push(subdir(root, &project.dir).join(".project"));
         let src = subdir(root, &project.dir).join("src");
         for set in fs::read_dir(&src).into_iter().flatten().flatten() {
+            // `src` can be a module itself: the prepare run writes its outputs here.
+            if set.file_name() == "target" {
+                continue;
+            }
             for dir in fs::read_dir(set.path()).into_iter().flatten().flatten() {
                 let name = dir.file_name();
                 // Tomcat publishes the WAR's web root separately. Its edits need no Maven prepare run.
@@ -209,7 +225,7 @@ pub(super) fn prepare_fingerprint(
         }
     }
     for dir in step.cwd.ancestors() {
-        inputs.extend([dir.join(".mvn"), dir.join("mvnw"), dir.join("mvnw.cmd")]);
+        inputs.extend(fingerprint::launcher_inputs(dir));
         if dir == root {
             break;
         }
@@ -223,8 +239,13 @@ pub(super) fn prepare_fingerprint(
     }
     inputs.sort();
     inputs.dedup();
-    let parameters = serde_json::to_string(&(MODEL_VERSION, jar_version, &step.program, &step.args, &step.env))
-        .map_err(|e| IdeError::internal(e.to_string()))?;
+    // Hashed: the variables can hold credentials.
+    let mut options = std::hash::DefaultHasher::new();
+    (local_repo, fingerprint::option_vars(step)).hash(&mut options);
+    let options = options.finish();
+    let parameters =
+        serde_json::to_string(&(MODEL_VERSION, jar_version, &step.program, &step.args, &step.env, options))
+            .map_err(|e| IdeError::internal(e.to_string()))?;
     Ok(Some(LaunchFingerprint::new(parameters, fingerprint::scan_all(root, inputs, cancel)?)))
 }
 
@@ -294,6 +315,21 @@ pub(super) fn maven_step(
     step.args.extend(extra.iter().cloned());
     step.env = top.env.clone();
     step
+}
+
+/// What a prepare run is for, so that `BuildModel.leavesToMaven` can tell whether the IDE can build it.
+pub(super) fn maven_target_args(target: Target, ignored_goals: &[String]) -> [String; 2] {
+    let (kind, path) = match target {
+        Target::Launch { module, test: true, .. } => ("test", module),
+        Target::Launch { module, .. } | Target::File(module) => ("main", module),
+        Target::Module(path) => ("module", path),
+        Target::Project => ("project", Path::new("")),
+    };
+    let ignored: Vec<&str> = ignored_goals.iter().map(|goal| goal.trim()).collect();
+    [
+        format!("-Dopenidea.build.target={kind}:{}", path.display()),
+        format!("-Dopenidea.build.ignored={}", ignored.join(",")),
+    ]
 }
 
 /// The init script that gives a Gradle build the IDE's outputs and writes its model.

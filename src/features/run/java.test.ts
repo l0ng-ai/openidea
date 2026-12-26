@@ -234,6 +234,14 @@ describe("scanJvmTargets (Kotlin)", () => {
     expect(pick("package app\n\nfun main(args: Array<String>) {}", "src/main/kotlin/app/server.kt", true)).toEqual([
       [2, "main", "app.ServerKt", null, false],
     ]);
+    for (const [name, className] of [
+      ["order-service", "app.Order_serviceKt"],
+      ["9lives", "app._9livesKt"],
+      ["écho.v2", "app.Écho_v2Kt"],
+    ])
+      expect(pick("package app\nfun main() {}", `src/main/kotlin/app/${name}.kt`, true)).toEqual([
+        [1, "main", className, null, false],
+      ]);
     expect(pick('@file:JvmName("Boot")\npackage app\nfun main() {}', "src/main/kotlin/app/x.kt", true)).toEqual([
       [2, "main", "app.Boot", null, false],
     ]);

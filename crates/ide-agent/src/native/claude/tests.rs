@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::conversation::Conversation;
-use crate::model::AgentSubagentStatus;
+use crate::model::{AgentSubagentContext, AgentSubagentStatus};
 use crate::{AgentEntry, AgentTokens, AgentToolStatus, timeline::Timeline};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -2624,6 +2624,35 @@ fn tool_calls_plans_and_subagents() {
     assert_eq!(finished[1].update["senderSessionId"], "ag");
 }
 
+fn subagent_context(c: &Conversation) -> Option<AgentSubagentContext> {
+    c.main.entries.iter().find_map(|e| match e {
+        AgentEntry::Subagent { context, .. } => *context,
+        _ => None,
+    })
+}
+
+#[test]
+fn a_claude_subagent_reports_its_model_and_context_use_without_the_main_window() {
+    let mut t = Translator::new("root", PathBuf::from("/w"), true);
+    let mut c = Conversation::default();
+    apply_updates(&mut c, t.on_message(&agent_launch()));
+    let child = json!({"type": "assistant", "parent_tool_use_id": "child",
+        "message": {"id": "m1", "model": "claude-haiku-5-5", "content": [{"type": "text", "text": "hi"}],
+            "usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "output_tokens": 5}}});
+    apply_updates(&mut c, t.on_message(&child));
+    let AgentEntry::Subagent { model, .. } = &c.main.entries[0] else { panic!("{:?}", c.main.entries[0]) };
+    assert_eq!(model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(subagent_context(&c), Some(AgentSubagentContext { used: 105, size: None }));
+
+    // A result that reports only the main session's model learns no window for the subagent's model.
+    apply_updates(&mut c, t.on_result(&json!({"modelUsage": {"claude-sonnet-5-5": {"contextWindow": 1_000_000}}})));
+    assert_eq!(subagent_context(&c), Some(AgentSubagentContext { used: 105, size: None }));
+
+    // Its own model's window is reported once a result names it.
+    apply_updates(&mut c, t.on_result(&json!({"modelUsage": {"claude-haiku-5-5": {"contextWindow": 200_000}}})));
+    assert_eq!(subagent_context(&c), Some(AgentSubagentContext { used: 105, size: Some(200_000) }));
+}
+
 #[tokio::test]
 async fn questions_go_out_as_one_request() {
     let questions = json!([
@@ -3295,6 +3324,11 @@ async fn task_started_reports_the_agent_id() {
     }
 }
 
+/// `path` with the platform's separators, as a resolved relative tool path is reported.
+fn native_path(path: impl AsRef<Path>) -> String {
+    path.as_ref().components().collect::<PathBuf>().to_string_lossy().into_owned()
+}
+
 #[test]
 fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
     let mut tr = Translator::new("s", PathBuf::from("/repo"), true);
@@ -3324,8 +3358,14 @@ fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
             "type": "tool_use", "id": "t-read", "name": "Read", "input": {"file_path": "tests/test_web_x.py"}
         }] }
     }));
-    assert_eq!(read[0].update["locations"], json!([{"path": format!("{wt}/tests/test_web_x.py"), "line": 1}]));
-    assert_eq!(read[0].update["title"], "Read .claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py");
+    assert_eq!(
+        read[0].update["locations"],
+        json!([{"path": native_path(format!("{wt}/tests/test_web_x.py")), "line": 1}])
+    );
+    assert_eq!(
+        read[0].update["title"],
+        format!("Read {}", native_path(".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py"))
+    );
 
     // Unscoped Grep after EnterWorktree emits the worktree as its location so relative hits open in the worktree.
     let grep = tr.on_message(&json!({
@@ -3343,12 +3383,12 @@ fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
             "input": {"file_path": "tests/test_web_x.py", "old_string": "a", "new_string": "b"}
         }] }
     }));
-    assert_eq!(edit[0].update["content"][0]["path"], format!("{wt}/tests/test_web_x.py"));
+    assert_eq!(edit[0].update["content"][0]["path"], native_path(format!("{wt}/tests/test_web_x.py")));
     let edit_done = tr.on_message(&json!({
         "type": "user",
         "message": { "content": [{ "type": "tool_result", "tool_use_id": "t-edit", "content": "ok" }] }
     }));
-    assert_eq!(edit_done[0].update["content"][0]["path"], format!("{wt}/tests/test_web_x.py"));
+    assert_eq!(edit_done[0].update["content"][0]["path"], native_path(format!("{wt}/tests/test_web_x.py")));
 
     // A subagent spawned while the parent is inside EnterWorktree inherits the parent's worktree
     // cwd even if child messages omit `cwd`.
@@ -3366,7 +3406,10 @@ fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
             "type": "tool_use", "id": "t-inh", "name": "Read", "input": {"file_path": "tests/inherited.py"}
         }] }
     }));
-    assert_eq!(inherited_read[0].update["locations"], json!([{"path": format!("{wt}/tests/inherited.py"), "line": 1}]));
+    assert_eq!(
+        inherited_read[0].update["locations"],
+        json!([{"path": native_path(format!("{wt}/tests/inherited.py")), "line": 1}])
+    );
 
     // ExitWorktree restores relative path resolution to the session root.
     tr.on_message(&json!({
@@ -3403,7 +3446,7 @@ fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
         "message": { "id": "m7", "content": [] }
     }));
     let perm_call = tr.tool_call_in("child-1", "t-sub-read", "Read", &json!({"file_path": "tests/sub.py"}));
-    assert_eq!(perm_call["locations"], json!([{"path": format!("{wt}/tests/sub.py"), "line": 1}]));
+    assert_eq!(perm_call["locations"], json!([{"path": native_path(format!("{wt}/tests/sub.py")), "line": 1}]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3426,5 +3469,5 @@ async fn replay_forwards_message_cwd_for_relative_worktree_tool_paths() {
     let h = load_with_links(config.path(), cwd.path(), &transcript, json!([]), vec![resumed_process(vec![])]).await;
     let calls = h.updates("root", "tool_call");
     let read = calls.iter().find(|u| u["toolCallId"] == "t1").expect("replayed Read tool_call");
-    assert_eq!(read["locations"], json!([{"path": wt.join("tests/test_web_x.py"), "line": 1}]));
+    assert_eq!(read["locations"], json!([{"path": native_path(wt.join("tests/test_web_x.py")), "line": 1}]));
 }

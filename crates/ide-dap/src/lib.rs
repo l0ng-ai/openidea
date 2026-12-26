@@ -510,6 +510,21 @@ fn bundles_debug(gemfile: &Path) -> bool {
     std::fs::read_to_string(lockfile).is_ok_and(|text| text.lines().any(|l| l.starts_with("    debug (")))
 }
 
+/// The language CodeLLDB formats and evaluates in when the configuration names none: Rust for a
+/// program or project of a Cargo package, else C++. Rust formatters can crash it on C++ values.
+fn codelldb_language(cwd: &Path, arguments: &Value) -> &'static str {
+    let program = arguments.get("program").and_then(Value::as_str).map(PathBuf::from).or_else(|| {
+        let pid = arguments.get("pid").and_then(Value::as_u64)?;
+        attach::exe_path(u32::try_from(pid).ok()?).map(PathBuf::from)
+    });
+    let in_cargo_package = |path: &Path| path.ancestors().any(|dir| dir.join("Cargo.toml").is_file());
+    if program.is_some_and(|program| in_cargo_package(&cwd.join(program))) || in_cargo_package(cwd) {
+        "rust"
+    } else {
+        "cpp"
+    }
+}
+
 /// Whether the debugged project depends on the Flutter SDK, so it must go
 /// through `flutter debug_adapter` instead of the plain Dart one.
 ///
@@ -1366,7 +1381,7 @@ impl DebugManager {
         }
         if config.adapter == "codelldb" {
             if arguments.get("sourceLanguages").is_none() {
-                arguments["sourceLanguages"] = json!(["rust"]);
+                arguments["sourceLanguages"] = json!([codelldb_language(&cwd, &arguments)]);
             }
             // The Debug Console and Evaluate Expression take expressions, as with every other
             // debugger; LLDB commands still run with a leading backtick.
@@ -1862,6 +1877,24 @@ impl DebugManager {
         if s.supports("supportsConfigurationDoneRequest") {
             if s.adapter == kotlin::ADAPTER {
                 drop(s.conn.send_request("configurationDone", json!({})).await?);
+            } else if is_native(&s.adapter) {
+                // They answer once the program's modules are loaded, about a minute for Unreal: no
+                // time limit, as for the launch. After a failed launch the answer may never come.
+                let done = s.conn.request("configurationDone", Value::Null);
+                tokio::pin!(done);
+                match launch.as_mut().filter(|_| launch_result.is_none()) {
+                    Some(launch) => tokio::select! {
+                        r = &mut done => { r?; }
+                        r = launch => {
+                            r?;
+                            launch_result = Some(());
+                            done.await?;
+                        }
+                    },
+                    None => {
+                        done.await?;
+                    }
+                }
             } else {
                 s.conn.request_timeout("configurationDone", Value::Null, REQUEST_TIMEOUT).await?;
             }

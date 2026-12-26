@@ -18,7 +18,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { isUncommitted } from "./blame";
 import { committedPath } from "./changes";
-import { repoOf, statusOf, useVcs, vcsKindOf } from "./store";
+import { logOf, repoOf, statusOf, useVcs, vcsKindOf } from "./store";
 
 export function relativeBlameDate(timeMs: number | null, now = Date.now()): string {
   if (timeMs === null) return "";
@@ -563,16 +563,7 @@ export function inlineBlame(ctx: EditorDocContext): Extension {
         if (isUncommitted(line)) return Promise.resolve(tx("You, now · Uncommitted changes"));
         let message = this.messages.get(line.commit);
         if (!message) {
-          message = call(
-            commands.vcsLog(repoOf(ctx.path), {
-              branch: line.commit,
-              path: null,
-              author: null,
-              text: null,
-              skip: 0,
-              limit: 1,
-            }),
-          ).then(
+          message = logOf(line.commit, 1, null, repoOf(ctx.path)).then(
             (commits) => commits[0]?.message ?? line.summary,
             () => line.summary,
           );

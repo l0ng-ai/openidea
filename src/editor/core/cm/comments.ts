@@ -13,6 +13,7 @@ import {
 } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
 import { indentString, syntaxTree } from "@codemirror/language";
+import { tsxLanguage } from "@codemirror/lang-javascript";
 import type { SyntaxNode } from "@lezer/common";
 import { toggleBlockComment, toggleBlockCommentByLine, toggleComment } from "@codemirror/commands";
 import { offsetAtVisibleColumn, visibleColumn } from "./visibleColumn";
@@ -359,12 +360,38 @@ function unnestComments(state: EditorState, pair: CommentPair, from: number, to:
   return changes.length && !flatComments(state, pair, from) ? null : changes;
 }
 
-/** Whether the `{` at `pos` opens a JSX attribute's value, `icon={…}`, and so is no part of a comment. */
-function opensAttributeValue(state: EditorState, pos: number): boolean {
-  const node = syntaxTree(state).resolveInner(pos, 1);
-  const escape = node.name === "JSXEscape" ? node : node.parent;
-  return escape?.name === "JSXEscape" && escape.from === pos && escape.parent?.name === "JSXAttribute";
+/** Braces without code: `{/* … *\/}` or `{}`. */
+const EMPTY_BRACES = /\{(?:\s|\/\/.*|\/\*(?:[^*]|\*(?!\/))*\*\/)*\}/g;
+
+/**
+ * The innermost node after `pos`. The parser can read what follows a JSX child without code, `{/* … *\/}`, as the
+ * rest of that child's expression, so JSX with such braces is parsed again with a number in them.
+ */
+function jsxNodeAt(state: EditorState, pos: number): SyntaxNode {
+  const inner = syntaxTree(state).resolveInner(pos, 1);
+  let root: SyntaxNode | null = null;
+  for (let node: SyntaxNode | null = inner; node; node = node.parent) if (node.name === "JSXElement") root = node;
+  if (!root) return inner;
+  const { from, to } = root;
+  const text = state.sliceDoc(from, to);
+  const filled = text.replace(EMPTY_BRACES, (braces, at: number) => {
+    if (braces.length > 2) return `{0${" ".repeat(braces.length - 3)}}`;
+    // `{}` has no room for it. After `)` it is a function's body.
+    return from + at === pos || /\)\s*$/.test(text.slice(0, at)) ? braces : "0 ";
+  });
+  if (filled === text) return inner;
+  // Blanks in front keep the positions.
+  return tsxLanguage.parser.parse(" ".repeat(from) + filled).resolveInner(pos, 1);
 }
+
+/** Whether the `{` at `pos` opens the `{…}` of a JSX `parent`: an attribute's value, or a child of an element. */
+function opensJsxBraces(state: EditorState, pos: number, parent: "JSXAttribute" | "JSXElement"): boolean {
+  const node = jsxNodeAt(state, pos);
+  const escape = node.name === "JSXEscape" ? node : node.parent;
+  return escape?.name === "JSXEscape" && escape.from === pos && escape.parent?.name === parent;
+}
+
+const JSX_CHILD_COMMENT: CommentPair = { open: "{/*", close: "*/}" };
 
 /** The lines the selection touches, from their first non-blank column to their end. */
 function selectedLines(state: EditorState): { from: number; to: number }[] {
@@ -403,7 +430,18 @@ function uncommentBlock(view: EditorView, ranges: { from: number; to: number }[]
     let best: { pair: CommentPair; comment: BlockComment } | null = null;
     for (const pair of pairs) {
       const comment = findBlockComment(state, pair, r.from, r.to);
-      if (comment && pair.open === "{/*" && opensAttributeValue(state, comment.open - pair.open.length)) continue;
+      // `icon={/* … */}` is a value with a comment in it.
+      if (comment && pair.open === "{/*" && opensJsxBraces(state, comment.open - pair.open.length, "JSXAttribute"))
+        continue;
+      if (
+        comment &&
+        pair.open === "/*" &&
+        !pairs.some((p) => p.open === JSX_CHILD_COMMENT.open) &&
+        state.sliceDoc(comment.close, comment.close + 3) === JSX_CHILD_COMMENT.close &&
+        state.sliceDoc(comment.open - 3, comment.open) === JSX_CHILD_COMMENT.open &&
+        opensJsxBraces(state, comment.open - 3, "JSXElement")
+      )
+        pairs.push(JSX_CHILD_COMMENT);
       if (comment)
         for (const pos of [
           Math.max(0, comment.open - pair.open.length - 1),
@@ -476,7 +514,7 @@ function emptyBlockComment(view: EditorView): boolean {
 
 /** Whether a JSX element that is not a child of another one, `(<b/>)` or `{<b/>}`, starts at `pos`. */
 function startsJsxExpression(state: EditorState, pos: number): boolean {
-  let node = syntaxTree(state).resolveInner(pos, 1);
+  let node = jsxNodeAt(state, pos);
   while (node.name !== "JSXElement" && node.from === pos && node.parent) node = node.parent;
   return node.name === "JSXElement" && node.from === pos && node.parent?.name !== "JSXElement";
 }
@@ -492,8 +530,9 @@ export const commentBlock: Command = (view) => {
   );
   const bound = multiline ? lineBound(state, state.selection.main.from) : null;
   if (!bound && emptyBlockComment(view)) return true;
-  if (!bound && ranges.some((r) => startsJsxExpression(state, r.from) || hasNested(state, r)))
-    return commentRanges(view, ranges, true);
+  // The language's own tokens at these places are those of the other side of the braces.
+  const ownPair = (pos: number) => startsJsxExpression(state, pos) || opensJsxBraces(state, pos, "JSXElement");
+  if (!bound && ranges.some((r) => ownPair(r.from) || hasNested(state, r))) return commentRanges(view, ranges, true);
   if (!bound) return toggleBlockComment(view);
   const { open, close } = bound.multiline;
   view.dispatch(
@@ -512,10 +551,7 @@ export const commentBlock: Command = (view) => {
 /** `{/* … *\/}` is only a comment between JSX children; around an element used as a value it is an object. */
 function pairAt(state: EditorState, pos: number): CommentPair | undefined {
   if (startsJsxExpression(state, pos)) return { open: "/*", close: "*/" };
-  const node = syntaxTree(state).resolveInner(pos, 1);
-  const escape = node.name === "JSXEscape" ? node : node.parent;
-  if (escape?.name === "JSXEscape" && escape.from === pos && escape.parent?.name === "JSXElement")
-    return { open: "{/*", close: "*/}" };
+  if (opensJsxBraces(state, pos, "JSXElement")) return JSX_CHILD_COMMENT;
   return state.languageDataAt<{ block?: CommentPair }>("commentTokens", pos, 1)[0]?.block;
 }
 

@@ -401,3 +401,14 @@ a:hover {
 :root[data-theme="light"] .cm-plugin-fg {
   color: var(--plugin-fg-light);
 }
+
+/* macOS 12's system WebKit has no color-mix(): a token mixed with it leaves the button without a
+   background, so its light text disappears on hover. */
+@supports not (color: color-mix(in srgb, red 50%, blue)) {
+  :root,
+  :root[data-theme],
+  :root[data-color-theme] {
+    --accent-hover: var(--accent);
+    --bg-button-primary-hover: var(--bg-button-primary);
+  }
+}

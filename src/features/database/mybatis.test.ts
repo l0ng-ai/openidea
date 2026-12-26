@@ -137,6 +137,18 @@ describe("SQL in MyBatis mappers", () => {
     expect(await completionAt(v.state, doc.indexOf("namespace") + 4)).toBeNull();
   });
 
+  it("leaves completion inside #{…} to the XML file's sources", async () => {
+    const v = open(DOC);
+    const embeddedAt = (pos: number) =>
+      v.state
+        .languageDataAt<(state: EditorState, pos: number) => boolean>("openideaEmbeddedAt", pos)
+        .some((at) => at(v.state, pos));
+    const inside = DOC.indexOf("#{id}") + 3;
+    expect(embeddedAt(inside)).toBe(false);
+    expect(await completionAt(v.state, inside)).toBeNull();
+    expect(embeddedAt(DOC.indexOf("from users") + 2)).toBe(true);
+  });
+
   it("leaves a file over the code insight size limit alone", () => {
     view = new EditorView({
       parent: document.body,

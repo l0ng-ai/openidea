@@ -7,6 +7,7 @@ import { currentRoots, inFileSet, projectRelative, type ProjectFileSet } from "@
 import { isModuleFile } from "@/editor/api";
 import { IconButton, Select } from "@/ui";
 import type { Usage, UsageScope } from "./usages";
+import { useFindUsagesOptions } from "./findUsagesOptions";
 import styles from "./UsageAccessFilter.module.css";
 
 export interface UsageAccessOptions {
@@ -76,14 +77,20 @@ export function setUsageFileSet(root: string, set: ProjectFileSet) {
 /** The open project's file set right now (non-reactive); a search in Project and Libraries is not limited. */
 export function currentUsageFileSet(scope?: UsageScope | null): ProjectFileSet {
   if (scope === "libraries") return "all";
-  return useUsageFileSets.getState()[useProject.getState().project?.root ?? ""] ?? "all";
+  const root = useProject.getState().project?.root ?? "";
+  const saved = useUsageFileSets.getState()[root];
+  if (saved) return saved;
+  const preferred = useFindUsagesOptions.getState().scope;
+  return preferred === "libraries" ? "all" : preferred;
 }
 
 /** The open project's file set; a search in Project and Libraries is not limited. */
 export function useUsageFileSet(scope?: UsageScope | null): ProjectFileSet {
   const root = useProject((s) => s.project?.root ?? "");
-  const set = useUsageFileSets((s) => s[root] ?? "all");
-  return scope === "libraries" ? "all" : set;
+  const saved = useUsageFileSets((s) => s[root]);
+  const preferred = useFindUsagesOptions((s) => s.scope);
+  if (scope === "libraries") return "all";
+  return saved ?? (preferred === "libraries" ? "all" : preferred);
 }
 
 /** A usage on a line that begins an import statement (`import a.b.C;`, `from a import C`). */

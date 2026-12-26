@@ -24,12 +24,14 @@ pub enum SettingsSyncMode {
     ReplaceRemote,
 }
 
-/// The user's answer to [`SettingsSyncResult::needs_choice`], and the repository it is about.
+/// The user's answer to [`SettingsSyncResult::needs_choice`], or an overwrite chosen in
+/// Settings Sync, and the repository it is about.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsSyncAnswer {
     pub mode: SettingsSyncMode,
-    /// [`SettingsSyncResult::target`] of the question.
+    /// [`SettingsSyncResult::target`] of the question; empty names the repository configured
+    /// now, as an overwrite chosen against the current settings does.
     pub target: String,
 }
 
@@ -206,7 +208,8 @@ pub fn test_connection(host: &Host) -> IdeResult<()> {
 
 /// `storage`: the frontend's syncable entries by category (`templates`, `macros`, `ui`), and
 /// the installed plugins (`plugins`: id → name).
-/// `answer`: `None` unless the user answered [`SettingsSyncResult::needs_choice`].
+/// `answer`: `None` unless the user answered [`SettingsSyncResult::needs_choice`] or chose an
+/// overwrite in Settings Sync.
 /// `interactive`: whether git may ask for credentials (Sync Now) or must use saved ones.
 pub fn sync_now(
     host: &Host,
@@ -219,7 +222,8 @@ pub fn sync_now(
         return Err(IdeError::invalid("choose a settings repository first"));
     };
     // The answer was about the repository the question named; another one gets its own question.
-    if answer.as_ref().is_some_and(|a| a.target != target) {
+    // An empty target names the repository configured now: Settings Sync's overwrite entries.
+    if answer.as_ref().is_some_and(|a| !a.target.is_empty() && a.target != target) {
         return Err(IdeError::invalid(
             "The settings repository changed since you were asked. Sync again to answer for this one.",
         ));

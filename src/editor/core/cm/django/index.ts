@@ -4,7 +4,8 @@
  * document, an overlay as in JSP, so markup split by a tag still nests and
  * `href="{% url 'home' %}"` is an attribute with a hole. Block tags fold,
  * indent their content and match their end tags; typing `{%`, `{{` or `{#`
- * closes the pair, and finishing a block tag adds its end tag.
+ * closes the pair, finishing a block tag adds its end tag, and Enter between
+ * a block tag and its end tag opens an indented line.
  */
 import {
   LRLanguage,
@@ -24,6 +25,7 @@ import { styleTags, tags as t } from "@lezer/highlight";
 import { NodeProp, parseMixed, type SyntaxNode, type SyntaxNodeRef } from "@lezer/common";
 import { parser } from "./parser";
 import { BLOCK_TAGS } from "./tokens";
+import { djangoEnterBetweenTags } from "./enterBetweenTags";
 
 export { BLOCK_TAGS };
 
@@ -224,5 +226,6 @@ export function django(): LanguageSupport {
       baseHTML.language.data.of({ commentTokens: { block: COMMENT_TAG } }),
     ]),
     Prec.high([closePair, closeBlock]),
+    djangoEnterBetweenTags,
   ]);
 }

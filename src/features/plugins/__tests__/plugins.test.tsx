@@ -51,6 +51,7 @@ import { clearContext, evaluateWhen, getContext, setContext } from "@/platform/c
 import { SettingsPageFocusContext } from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { defineBuiltinUiPoints } from "../points";
+import { installDownloadedPluginUpdates } from "../autoUpdate";
 import { clearUiContributions, defineUiPoint, syncUiContributions } from "../projection";
 import { catalogState, filterCatalog, filterPlugins, NO_REPOSITORY, PluginsPage } from "../PluginsPage";
 import { ConsentDialogHost, capabilityDescription, provideConsentDialog } from "../consent";
@@ -2027,6 +2028,7 @@ describe("marketplace", () => {
       description: "",
       authors: [],
       hasCode: true,
+      gained: [],
       capabilities: [
         { id: "editor.read", description: "Read", risk: "low", optional: false, granted: true },
         { id: "net:a.example", description: "Net", risk: "medium", optional: true, granted: true },
@@ -2325,6 +2327,68 @@ describe("marketplace", () => {
       note.actions![0]!.run();
       await waitFor(() => expect(notes.at(-1)?.title).toBe("Updated 2 plugins"));
     });
+
+    describe("System Settings › Updates › Plugins", () => {
+      const settings = useProject.getState().settings;
+      const withUpdateSettings = (general: Record<string, boolean>) =>
+        useProject.setState({ settings: { ...settings, general: { ...settings?.general, ...general } } as never });
+      afterEach(() => useProject.setState({ settings }));
+      const both = [
+        { id: "a", name: "A", version: "1.1.0" },
+        { id: "b", name: "B", version: "2.0.0" },
+      ];
+
+      it("says nothing while checking for plugin updates is off", () => {
+        withUpdateSettings({ autoCheckPluginUpdates: false });
+        handlePluginEvent({ type: "updatesAvailable", updates: both });
+        expect(notes).toEqual([]);
+      });
+
+      it("downloads updates first when downloading is on, then offers to install them", async () => {
+        withUpdateSettings({ autoDownloadPluginUpdates: true });
+        const consents = updatesBackend({ a: preview("a", "1.1.0") });
+        const current = (await import("../backend")).pluginsBackend();
+        const downloads = vi.fn(async (id: string) => {
+          if (id === "b") throw new Error("offline");
+          return { id, name: id.toUpperCase(), version: "1.1.0", dir: id };
+        });
+        setPluginsBackend({ ...current, downloadUpdate: downloads });
+        handlePluginEvent({ type: "updatesAvailable", updates: both });
+        await waitFor(() => expect(notes).toHaveLength(2));
+        expect(downloads.mock.calls.map(([id]) => id)).toEqual(["a", "b"]);
+        expect(notes[0]).toMatchObject({
+          title: "Plugin updates are ready to install",
+          body: "A 1.1.0. They are installed the next time OpenIDEA starts.",
+        });
+        expect(notes[1]).toMatchObject({ title: "Plugin update available", body: "B 2.0.0" });
+        expect(consents).toEqual([]);
+        notes[0]!.actions![0]!.run();
+        await waitFor(() => expect(consents.map(([dir]) => dir)).toEqual(["a"]));
+      });
+
+      it("installs the updates downloaded ahead at startup, except those that ask something", async () => {
+        const asked: ConsentRequest[] = [];
+        setConsentPrompt(async (request) => {
+          asked.push(request);
+          return null;
+        });
+        const consents = updatesBackend({ a: preview("a", "1.1.0"), b: preview("b", "2.0.0", { needsConsent: true }) });
+        const current = (await import("../backend")).pluginsBackend();
+        const take = vi.fn(async () => both.map((u) => ({ ...u, dir: u.id })));
+        setPluginsBackend({ ...current, takeDownloadedUpdates: take });
+        const installed = await installDownloadedPluginUpdates();
+        expect(installed.map((u) => u.id)).toEqual(["a"]);
+        expect(consents.map(([dir]) => dir)).toEqual(["a"]);
+        expect(asked).toEqual([]);
+        expect(notes.map((n) => [n.title, n.body])).toEqual([
+          ["Plugins updated", "A 1.1.0"],
+          ["Plugin updates need your confirmation", "B 2.0.0"],
+        ]);
+        notes[1]!.actions![0]!.run();
+        await waitFor(() => expect(asked.map((r) => r.pluginId)).toEqual(["b"]));
+        setConsentPrompt(null);
+      });
+    });
   });
 
   it.each(["api.example.com", "::1", "ask"])(
@@ -2452,6 +2516,67 @@ describe("marketplace", () => {
     } finally {
       useI18n.setState({ texts: before });
     }
+  });
+
+  it("confirms a changed executable in place and shows the renewed path", async () => {
+    const user = userEvent.setup();
+    const path = "/opt/custom/git";
+    const base = createMemoryPluginsBackend([
+      plugin({
+        id: "review",
+        name: "Review",
+        capabilities: [{ id: "process:git", description: "Run Git", risk: "high", optional: true, granted: true }],
+      }),
+    ]);
+    let changed = true;
+    const reapproveProgram = vi.fn(async () => {
+      changed = false;
+    });
+    const chooseProgram = vi.fn(base.chooseProgram);
+    setPluginsBackend({
+      ...base,
+      program: async () => (changed ? { kind: "changed", path, revision: "v2" } : { kind: "ready", path }),
+      reapproveProgram,
+      chooseProgram,
+    });
+    render(
+      <>
+        <PluginsPage initialTab="installed" />
+        <MessagesHost />
+      </>,
+    );
+    const permissions = within(await screen.findByRole("list", { name: "Permissions" }));
+    const approve = () => permissions.getByRole("button", { name: "Approve new file" });
+    expect(await permissions.findByRole("alert")).toHaveTextContent("/opt/custom/git changed since you approved it");
+    await user.click(approve());
+    expect(screen.getByText(/Allow Review to run .*git\? This is equivalent to running arbitrary code/)).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(reapproveProgram).not.toHaveBeenCalled();
+    await user.click(approve());
+    await user.click(screen.getByRole("button", { name: "Allow" }));
+    expect(reapproveProgram).toHaveBeenCalledExactlyOnceWith("review", "git", "global", "v2");
+    expect(chooseProgram).not.toHaveBeenCalled();
+    expect(await permissions.findByText(path)).toBeDefined();
+    expect(permissions.queryByRole("alert")).toBeNull();
+    expect(permissions.queryByRole("button", { name: "Approve new file" })).toBeNull();
+  });
+
+  it("keeps Choose and Reset without offering to approve a missing executable", async () => {
+    setPluginsBackend({
+      ...createMemoryPluginsBackend([
+        plugin({
+          id: "review",
+          capabilities: [{ id: "process:git", description: "Run Git", risk: "high", optional: true, granted: true }],
+        }),
+      ]),
+      program: async () => ({ kind: "unavailable", path: "/opt/custom/git" }),
+    });
+    render(<PluginsPage initialTab="installed" />);
+    const permissions = within(await screen.findByRole("list", { name: "Permissions" }));
+    expect(await permissions.findByRole("alert")).toHaveTextContent("/opt/custom/git is unavailable");
+    expect(permissions.queryByRole("button", { name: "Approve new file" })).toBeNull();
+    expect(permissions.getByRole("button", { name: "Choose executable…" })).toBeEnabled();
+    expect(permissions.getByRole("button", { name: "Reset executable" })).toBeEnabled();
   });
 
   it("warns when a granted Java agent jar changed and can approve it again", async () => {

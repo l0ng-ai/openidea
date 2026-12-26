@@ -7,10 +7,11 @@ use crate::state::AppState;
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult};
 use ide_extension::ActivationEvent;
+use ide_extension::install_set::InstallSet;
 use ide_host::plugins::intellij::{self, InstalledIntellijTheme, IntellijThemeSource};
 use ide_host::plugins::{
-    ActiveTheme, CatalogPlugin, Consent, EventKind, HostWorkspace, InstallPreview, PackageFile, PluginEvent,
-    PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
+    ActiveTheme, CatalogPlugin, Consent, ConsentedPackage, EventKind, HostWorkspace, InstallPreview, PackageFile,
+    PluginEvent, PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
 };
 use ide_plugin::Limits;
 use parking_lot::Mutex;
@@ -330,6 +331,18 @@ pub async fn plugin_install_dir(state: State<'_, AppState>, path: PathBuf, conse
     blocking(move || host.install_from_dir(&path, &consent)).await
 }
 
+/// Installs `packages` in order, or none of them: a plugin after the plugins it depends on.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_install_set(
+    state: State<'_, AppState>,
+    packages: Vec<ConsentedPackage>,
+) -> IdeResult<Vec<PluginInfo>> {
+    let host = state.plugins.clone();
+    blocking(move || host.install_set(&packages)).await
+}
+
 /// Confirms a plugin waiting for consent (project plugins, new capabilities).
 #[desktop_command(trust = outside_restricted)]
 #[tauri::command]
@@ -639,13 +652,66 @@ pub fn plugin_set_market_url(state: State<'_, AppState>, url: Option<String>) {
     state.plugins.set_market_url(url);
 }
 
-/// Downloads and checks a marketplace plugin; returns the folder for the install page.
+/// What installing a marketplace plugin brings along, with the optional dependencies in `optional`.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_market_download(state: State<'_, AppState>, id: String) -> IdeResult<PathBuf> {
+pub async fn plugin_market_install_set(
+    state: State<'_, AppState>,
+    id: String,
+    optional: Vec<String>,
+) -> IdeResult<InstallSet> {
     let host = state.plugins.clone();
-    blocking(move || host.download_market_plugin(&id)).await
+    blocking(move || host.market_install_set(&id, &optional)).await
+}
+
+/// Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_market_download(
+    state: State<'_, AppState>,
+    id: String,
+    version: Option<String>,
+) -> IdeResult<PathBuf> {
+    let host = state.plugins.clone();
+    blocking(move || host.download_market_version(&id, version.as_deref())).await
+}
+
+/// Downloads the marketplace's newer version of the installed plugin `id` without installing it:
+/// it is installed the next time the IDE starts. `None` when no update of `id` is offered.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_download_update(
+    state: State<'_, AppState>,
+    id: String,
+) -> IdeResult<Option<ide_host::plugins::DownloadedPluginUpdate>> {
+    let host = state.plugins.clone();
+    blocking(move || host.download_plugin_update(&id)).await
+}
+
+/// Whether a window of this process took the downloaded plugin updates already: they are
+/// installed once, at startup.
+static DOWNLOADED_UPDATES_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The plugin updates downloaded ahead, for the first window of this process to install;
+/// later calls get none, so updates downloaded while the IDE runs wait for the next start.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_take_downloaded_updates(
+    state: State<'_, AppState>,
+) -> IdeResult<Vec<ide_host::plugins::DownloadedPluginUpdate>> {
+    if DOWNLOADED_UPDATES_TAKEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Ok(Vec::new());
+    }
+    // Switched off since the download: nothing is installed without asking any more.
+    if !state.global_settings.read_effective(|s| s.general.auto_download_plugin_updates) {
+        return Ok(Vec::new());
+    }
+    let host = state.plugins.clone();
+    blocking(move || Ok(host.downloaded_plugin_updates())).await
 }
 
 /// The screenshots of a marketplace plugin, downloaded and checked.
@@ -867,14 +933,17 @@ ide_command::desktop_domain!(
     plugin_approve_net_setting,
     plugin_assets,
     plugin_catalog,
+    plugin_download_update,
     plugin_forget_net_setting,
     plugin_grant,
     plugin_install_dir,
+    plugin_install_set,
     plugin_installed_intellij_themes,
     plugin_list,
     plugin_log_tab_spawn,
     plugin_market,
     plugin_market_download,
+    plugin_market_install_set,
     plugin_market_screenshots,
     plugin_market_url,
     plugin_net_setting_host,
@@ -895,6 +964,7 @@ ide_command::desktop_domain!(
     plugin_set_theme_frame,
     plugin_stage_package,
     plugin_subscribe,
+    plugin_take_downloaded_updates,
     plugin_uninstall,
     plugin_unpack_package,
     plugin_web_page,

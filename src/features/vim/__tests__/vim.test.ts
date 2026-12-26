@@ -187,6 +187,18 @@ describe("Vim engine", () => {
     }
   });
 
+  it("applies ignorecase and smartcase from the rc file until they are removed from it (#13717)", () => {
+    const apply = (rc: string) => {
+      const { commands, ignored } = parseVimrc(rc);
+      expect(ignored).toEqual([]);
+      expect(applyRcCommands(commands)).toEqual([]);
+      return [Vim.getOption("ignorecase"), Vim.getOption("smartcase")];
+    };
+    expect(apply("set ignorecase\nset smartcase\nset ic")).toEqual([true, true]);
+    expect(apply("set ic")).toEqual([true, false]);
+    expect(apply("")).toEqual([false, false]);
+  });
+
   it(":action runs OpenIDEA actions by IdeaVim or OpenIDEA id", async () => {
     const view = makeView();
     _handleEx(view, "action GotoDeclaration");
@@ -249,9 +261,9 @@ describe("Vim engine", () => {
       expect(problems).toEqual([]);
       expect(Vim.getOption("clipboard")).toBe("ideaput,autoselect,unnamed,unnamedplus");
       applyRcCommands(parseVimrc("set clipboard-=autoselect\nset clipboard^=unnamedplus").commands);
-      expect(Vim.getOption("clipboard")).toBe("ideaput,unnamed,unnamedplus");
+      expect(Vim.getOption("clipboard")).toBe("unnamedplus,ideaput");
       applyRcCommands(parseVimrc("set clipboard^=autoselect").commands);
-      expect(Vim.getOption("clipboard")).toBe("autoselect,ideaput,unnamed,unnamedplus");
+      expect(Vim.getOption("clipboard")).toBe("ideaput,autoselect");
       const timeout = Vim.getOption("insertModeEscKeysTimeout");
       applyRcCommands(
         parseVimrc(
@@ -689,14 +701,14 @@ describe("Vim engine", () => {
     });
     afterEach(() => vi.restoreAllMocks());
 
-    it("runs it as a Vim key when CodeMirror drops its keydown, before or after the cleanup", async () => {
+    it("runs it once as a Vim key when it arrives before or after the cleanup", async () => {
       for (const beforeCleanup of [false, true]) {
         const view = makeView();
         composeKorean(view);
         // oxlint-disable-next-line no-await-in-loop -- the tick must finish before dispatching this case's keydown
         if (!beforeCleanup) await tick();
-        view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
-        expect(view.state.selection.main.head).toBe(0);
+        view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
+        expect(view.state.selection.main.head).toBe(8);
         typeText(view, "j");
         // oxlint-disable-next-line no-await-in-loop -- assertions depend on this tick before the next case starts
         await tick();
@@ -740,7 +752,7 @@ describe("Vim engine", () => {
       view.destroy();
     });
 
-    it("leaves text input to the usual handlers once a keydown got through or the window passed", async () => {
+    it("never writes direct text input into a Normal-mode document", async () => {
       const view = makeView();
       composeKorean(view);
       await tick();
@@ -748,15 +760,317 @@ describe("Vim engine", () => {
       clock += 150;
       view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "l", bubbles: true }));
       expect(view.state.selection.main.head).toBe(1);
+      // Text input outside a composition (macOS Pinyin / Sogou) acts as a Vim key, not text.
       typeText(view, "j");
-      expect(view.state.doc.toString()).toBe("ojne two\nthree");
+      expect(view.state.doc.toString()).toBe("one two\nthree");
+      expect(view.state.selection.main.head).toBe(9);
 
       composeKorean(view);
       await tick();
       clock += 1000;
       typeText(view, "x");
-      expect(view.state.doc.toString()).toContain("x");
+      expect(view.state.doc.toString()).toBe("one two\ntree");
       view.destroy();
+    });
+  });
+
+  describe("macOS IME regressions", () => {
+    type ImeKeyInit = KeyboardEventInit & { keyCode?: number };
+    const press = (view: EditorView, init: ImeKeyInit) => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+      view.contentDOM.dispatchEvent(event);
+      return event;
+    };
+    const trailingCommitKey = (view: EditorView, key: string, code: string) =>
+      press(view, { key, code, keyCode: 229, isComposing: false });
+    const composition = (view: EditorView, type: string, data: string) =>
+      view.contentDOM.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+    const typeText = (view: EditorView, text: string) => {
+      const { from, to } = view.state.selection.main;
+      const insert = () => view.state.update({ changes: { from, to, insert: text }, userEvent: "input.type" });
+      if (!view.state.facet(EditorView.inputHandler).some((h) => h(view, from, to, text, insert))) {
+        view.dispatch(insert());
+      }
+    };
+    const enterInsert = (view: EditorView) => {
+      press(view, { key: "i", code: "KeyI" });
+      expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+    };
+
+    it.each([true, false])("exits Insert mode on Esc right after a commit (trailing key: %s)", (trailing) => {
+      let clock = 1000;
+      vi.spyOn(Date, "now").mockImplementation(() => clock);
+      const view = makeView();
+      try {
+        enterInsert(view);
+        view.dispatch({ selection: { anchor: 3 } });
+        composition(view, "compositionstart", "");
+        composition(view, "compositionend", "你");
+        if (trailing) expect(trailingCommitKey(view, " ", "Space").defaultPrevented).toBe(false);
+        clock += 20;
+        press(view, { key: "Escape", code: "Escape" });
+        expect(getCM(view)?.state.vim?.insertMode).toBe(false);
+        expect(view.state.doc.toString()).toBe("one two\nthree");
+      } finally {
+        vi.restoreAllMocks();
+        view.destroy();
+      }
+    });
+
+    it("runs inoremap jk right after a commit and trailing keyCode 229 key", () => {
+      let clock = 1000;
+      vi.spyOn(Date, "now").mockImplementation(() => clock);
+      applyRcCommands(parseVimrc("inoremap jk <esc>").commands);
+      const view = makeView();
+      try {
+        enterInsert(view);
+        composition(view, "compositionstart", "");
+        composition(view, "compositionend", "你");
+        trailingCommitKey(view, " ", "Space");
+        clock += 40;
+        press(view, { key: "j", code: "KeyJ", keyCode: 74 });
+        expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+        press(view, { key: "k", code: "KeyK", keyCode: 75 });
+        expect(getCM(view)?.state.vim?.insertMode).toBe(false);
+        expect(view.state.doc.toString()).toBe("one two\nthree");
+      } finally {
+        vi.restoreAllMocks();
+        view.destroy();
+      }
+    });
+
+    it.each(["i", "d", "a", "o", "c", "v", "r"])(
+      "does not replay a Pinyin %s commit as a Vim command in Normal mode",
+      async (letter) => {
+        const view = makeView();
+        try {
+          composition(view, "compositionstart", "");
+          view.dispatch({ changes: { from: 0, insert: letter }, userEvent: "input.type.compose.start" });
+          composition(view, "compositionend", letter);
+          await tick();
+          const cm = getCM(view)!;
+          expect(view.state.doc.toString()).toBe("one two\nthree");
+          expect(view.state.selection.main.head).toBe(0);
+          expect(cm.state.vim?.insertMode).toBe(false);
+          expect(cm.state.vim?.inputState.operator).toBeFalsy();
+          // The next key runs as a plain Normal-mode key, not inside Insert mode or an operator.
+          press(view, { key: "j", code: "KeyJ", keyCode: 74 });
+          expect(cm.state.vim?.insertMode).toBe(false);
+          expect(cm.state.vim?.visualMode).toBe(false);
+          expect(view.state.doc.toString()).toBe("one two\nthree");
+          expect(view.state.selection.main.head).toBe(8);
+        } finally {
+          view.destroy();
+        }
+      },
+    );
+
+    it("replays an ASCII letter committed by a dead-key composition", async () => {
+      const view = makeView();
+      try {
+        press(view, { key: "Dead", code: "Quote", keyCode: 229, isComposing: false });
+        composition(view, "compositionstart", "");
+        view.dispatch({ changes: { from: 0, insert: "a" }, userEvent: "input.type.compose.start" });
+        composition(view, "compositionend", "a");
+        await tick();
+        expect(getCM(view)?.state.vim?.insertMode).toBe(true);
+      } finally {
+        view.destroy();
+      }
+    });
+
+    it("does not insert direct ASCII input-method text or run trailing keyCode 229 keys twice", () => {
+      // macOS Pinyin (SCIM): digits and `/` arrive as plain insertText, then keydown 229.
+      const scim = makeView();
+      try {
+        scim.dispatch({ selection: { anchor: 0 } });
+        const cm = getCM(scim)!;
+        typeText(scim, "1");
+        expect(scim.state.doc.toString()).toBe("one two\nthree");
+        expect(cm.state.vim?.inputState.keyBuffer).toEqual(["1"]);
+        trailingCommitKey(scim, "1", "Digit1");
+        expect(scim.state.doc.toString()).toBe("one two\nthree");
+        expect(cm.state.vim?.inputState.keyBuffer).toEqual(["1"]);
+        typeText(scim, "/");
+        expect(scim.state.doc.toString()).toBe("one two\nthree");
+        trailingCommitKey(scim, "/", "Slash");
+        expect(scim.state.doc.toString()).toBe("one two\nthree");
+      } finally {
+        scim.destroy();
+      }
+
+      // Sogou: Space is direct insertText, then Shift (keyCode 229) and real keys.
+      const sogou = makeView();
+      try {
+        typeText(sogou, " ");
+        expect(sogou.state.doc.toString()).toBe("one two\nthree");
+        expect(sogou.state.selection.main.head).toBe(1);
+        trailingCommitKey(sogou, " ", "Space");
+        expect(sogou.state.selection.main.head).toBe(1);
+        trailingCommitKey(sogou, "Shift", "ShiftLeft");
+        press(sogou, { key: "j", code: "KeyJ", keyCode: 74 });
+        expect(sogou.state.doc.toString()).toBe("one two\nthree");
+        expect(sogou.state.selection.main.head).toBe(9);
+      } finally {
+        sogou.destroy();
+      }
+    });
+
+    it("preserves a multi-line Visual selection through an IME composition", async () => {
+      const transient: boolean[] = [];
+      const view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({
+          doc: "one two\nthree four\nfive six",
+          extensions: [
+            vimExtension(),
+            EditorView.updateListener.of((u) => {
+              for (const tr of u.transactions) if (tr.docChanged) transient.push(!!tr.annotation(transientChange));
+            }),
+          ],
+        }),
+      });
+      try {
+        const cm = getCM(view)!;
+        view.focus();
+        view.dispatch({ selection: { anchor: 0 } });
+        Vim.handleKey(cm as never, "v", "user");
+        Vim.handleKey(cm as never, "j", "user");
+        expect(cm.state.vim?.visualMode).toBe(true);
+        expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 9 });
+        transient.length = 0;
+
+        composition(view, "compositionstart", "");
+        composition(view, "compositionupdate", "n");
+        view.dispatch({ changes: { from: 0, to: 0, insert: "n" }, userEvent: "input.type.compose.start" });
+        view.dispatch({ changes: { from: 0, to: 1, insert: "你" }, userEvent: "input.type.compose" });
+        composition(view, "compositionend", "你");
+        await tick();
+
+        expect(view.state.doc.toString()).toBe("one two\nthree four\nfive six");
+        expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 9 });
+        expect(cm.state.vim?.visualMode).toBe(true);
+        // CodeMirror's selection deletion when the composition starts is temporary too.
+        expect(transient.length).toBeGreaterThan(0);
+        expect(transient.every(Boolean)).toBe(true);
+      } finally {
+        view.destroy();
+      }
+    });
+
+    it("stops the trailing commit key after a Visual-mode composition", async () => {
+      const view = makeView();
+      try {
+        const cm = getCM(view)!;
+        view.dispatch({ selection: { anchor: 0 } });
+        Vim.handleKey(cm as never, "v", "user");
+        Vim.handleKey(cm as never, "l", "user");
+        expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 2 });
+        composition(view, "compositionstart", "");
+        view.dispatch({ changes: { from: 0, to: 2, insert: "n" }, userEvent: "input.type.compose.start" });
+        view.dispatch({ changes: { from: 0, to: 1, insert: "你" }, userEvent: "input.type.compose" });
+        composition(view, "compositionend", "你");
+        await tick();
+        trailingCommitKey(view, " ", "Space");
+        expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 2 });
+        expect(view.state.doc.toString()).toBe("one two\nthree");
+        expect(cm.state.vim?.visualMode).toBe(true);
+      } finally {
+        view.destroy();
+      }
+    });
+
+    it("finishes a composition synchronously when a new one starts before its cleanup timer", async () => {
+      const view = makeView();
+      try {
+        view.dispatch({ selection: { anchor: 4 } });
+        composition(view, "compositionstart", "");
+        view.dispatch({ changes: { from: 4, insert: "你" }, userEvent: "input.type.compose.start" });
+        composition(view, "compositionend", "你");
+        // Before the setTimeout(0) cleanup runs, another composition begins.
+        composition(view, "compositionstart", "");
+        expect(view.state.doc.toString()).toBe("one two\nthree");
+        view.dispatch({ changes: { from: 4, insert: "好" }, userEvent: "input.type.compose.start" });
+        composition(view, "compositionend", "好");
+        await tick();
+        expect(view.state.doc.toString()).toBe("one two\nthree");
+        expect(view.state.selection.main.head).toBe(4);
+      } finally {
+        view.destroy();
+      }
+    });
+
+    it("drops direct non-ASCII text arriving before a finished composition's cleanup", async () => {
+      const view = makeView();
+      try {
+        view.dispatch({ selection: { anchor: 4 } });
+        composition(view, "compositionstart", "");
+        view.dispatch({ changes: { from: 4, insert: "你" }, userEvent: "input.type.compose.start" });
+        composition(view, "compositionend", "你");
+        // Chinese punctuation inserted directly before the setTimeout(0) cleanup.
+        typeText(view, "，");
+        await tick();
+        expect(view.state.doc.toString()).toBe("one two\nthree");
+        expect(view.state.selection.main.head).toBe(4);
+      } finally {
+        view.destroy();
+      }
+    });
+
+    it("restores the document when a candidate commits without compositionend", () => {
+      // WeChat Input Method commits `你好` with `insertReplacementText` and `isComposing: false`,
+      // and never fires `compositionend`; CodeMirror ends its composing state on `beforeinput`.
+      const view = makeView();
+      try {
+        view.dispatch({ selection: { anchor: 4 } });
+        composition(view, "compositionstart", "");
+        view.dispatch({ changes: { from: 4, insert: "ni'hao" }, userEvent: "input.type.compose.start" });
+        view.contentDOM.dispatchEvent(
+          new InputEvent("beforeinput", {
+            inputType: "insertReplacementText",
+            isComposing: false,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        expect(view.composing).toBe(false);
+        typeText(view, "你好");
+        expect(view.state.doc.toString()).toBe("one two\nthree");
+        expect(view.state.selection.main.head).toBe(4);
+        expect(getCM(view)?.state.vim?.insertMode).toBe(false);
+      } finally {
+        view.destroy();
+      }
+    });
+
+    it("keeps composition input temporary after CodeMirror drops its composing flag", async () => {
+      // WebKit sometimes skips compositionend; CodeMirror synthesizes one and labels the next
+      // composition update `input.type` instead of `input.type.compose`.
+      const transient: boolean[] = [];
+      const view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({
+          doc: "one two\nthree",
+          extensions: [
+            vimExtension(),
+            EditorView.updateListener.of((u) => {
+              for (const tr of u.transactions) if (tr.docChanged) transient.push(!!tr.annotation(transientChange));
+            }),
+          ],
+        }),
+      });
+      try {
+        composition(view, "compositionstart", "");
+        view.dispatch({ changes: { from: 0, insert: "n" }, userEvent: "input.type.compose.start" });
+        view.dispatch({ changes: { from: 1, insert: "i" }, userEvent: "input.type" });
+        composition(view, "compositionend", "ni");
+        await tick();
+        expect(transient.slice(0, 2)).toEqual([true, true]);
+        expect(transient.every(Boolean)).toBe(true);
+        expect(view.state.doc.toString()).toBe("one two\nthree");
+      } finally {
+        view.destroy();
+      }
     });
   });
 

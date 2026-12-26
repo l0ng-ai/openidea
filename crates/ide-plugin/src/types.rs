@@ -103,8 +103,20 @@ pub struct ProjectViewNativeNode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ProjectViewProjectionNode {
-    ExistingNode { id: String, parent: Option<String> },
-    VirtualFolder { id: String, parent: Option<String>, label: String, icon: Option<String> },
+    ExistingNode {
+        id: String,
+        parent: Option<String>,
+    },
+    VirtualFolder {
+        id: String,
+        parent: Option<String>,
+        label: String,
+        icon: Option<String>,
+    },
+    /// A folder whose children take its place.
+    InlineFolder {
+        path: String,
+    },
 }
 
 /// A failed host call, as the plugin sees it (WIT `types.error`).
@@ -1092,6 +1104,14 @@ pub struct PluginHover {
     pub range: Option<ide_core::Range>,
 }
 
+/// The optional rename policy's decision for one anchor and proposed name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenamePolicyDecision {
+    NotApplicable,
+    Allowed,
+    Rejected(String),
+}
+
 /// Target range and optional placeholder returned by `rename-provider.prepare-rename` (API 1.21).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1551,6 +1571,14 @@ pub struct CardAction {
     pub tooltip: Option<String>,
     pub command: String,
     pub argument: Option<String>,
+}
+/// A plugin banner above a file's text editors (API 1.27).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct EditorNotice {
+    pub level: String,
+    pub text: String,
+    pub icon: Option<String>,
+    pub actions: Vec<CardAction>,
 }
 /// A tree decoration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

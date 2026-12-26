@@ -276,7 +276,7 @@ impl Default for GitSettings {
             auto_update_on_push_rejected: false,
             warn_crlf: true,
             warn_detached_head: true,
-            incoming_check: "auto".into(),
+            incoming_check: "check".into(),
             incoming_check_interval: 15,
             fetch_tags_mode: FetchTagsMode::Auto,
             protected_branches: "master; main".into(),
@@ -336,8 +336,10 @@ pub struct CommitSettings {
     /// Team conventions for Generate Commit Message with Agent, added to its prompt.
     pub agent_instructions: String,
     /// The coding agent Generate Commit Message with Agent uses; empty follows the latest task's agent.
+    /// `service:<id>` asks a model of that provider directly, without an agent.
     pub agent: String,
     /// That agent's model for commit messages; empty keeps the model the agent would use.
+    /// `<protocol>:<model>` for a provider.
     pub agent_model: String,
     /// That model's thinking level for commit messages; empty keeps the agent's.
     pub agent_effort: String,
@@ -384,6 +386,8 @@ impl Default for CommitSettings {
 pub struct VcsConfirmationSettings {
     /// `ask` | `silently` | `never`.
     pub on_create: String,
+    /// Add files created outside OpenIDEA when `on_create` is `silently`.
+    pub apply_to_external_files: bool,
     pub on_delete: String,
     /// Update Project opens its options dialog first.
     pub show_update_options: bool,
@@ -396,6 +400,7 @@ impl Default for VcsConfirmationSettings {
     fn default() -> Self {
         Self {
             on_create: "ask".into(),
+            apply_to_external_files: false,
             on_delete: "ask".into(),
             show_update_options: true,
             confirm_drop_commits: true,

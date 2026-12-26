@@ -138,6 +138,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "find.usagesInFile": [],
   "find.showUsages": ["Shift+F12"],
   "find.recentUsages": [],
+  "find.usagesSettings": [],
   "find.highlightUsages": [],
 
   // Code
@@ -203,6 +204,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "code.transpose": [],
   "code.cycleCase": [],
   "code.pasteFromHistory": [],
+  "tool.pasteFromHistory": [],
   "code.sortLines": [],
   "code.reverseLines": [],
   "code.uniqueLines": [],

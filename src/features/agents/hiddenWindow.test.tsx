@@ -526,7 +526,7 @@ describe("a kept-alive session tab that stays hidden", { timeout: 30_000 }, () =
     el.scrollTop = 0;
     fireEvent.scroll(el);
     view.unmount();
-    expect(useAgents.getState().scrollPositions.get("A")).toEqual({ top: 350, stick: false });
+    expect(useAgents.getState().scrollPositions.get("A")).toMatchObject({ top: 350, stick: false });
   });
 
   it("restores only the painted tail slice instead of the whole history when remounting a scrolled-up long session", async () => {

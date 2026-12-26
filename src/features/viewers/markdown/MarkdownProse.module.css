@@ -98,15 +98,26 @@
 .prose :global(td) {
   padding: 4px 10px;
   border: 1px solid var(--border-strong);
-  overflow-wrap: normal;
-}
-.prose :global(td code),
-.prose :global(td a) {
-  overflow-wrap: anywhere;
+  vertical-align: top;
+  overflow-wrap: break-word;
 }
 .prose :global(th) {
   font-weight: 700;
   background: var(--bg-editor-inline, var(--bg-elev));
+}
+.prose :global(th code),
+.prose :global(td code) {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.prose :global(:is(th, td) [data-md-nowrap]) {
+  white-space: nowrap;
+}
+.prose :global(:is(th, td) [data-md-breakable]) {
+  overflow-wrap: anywhere;
+}
+.prose :global(:is(th, td):has([data-md-breakable])) {
+  min-width: 12ch;
 }
 .prose :global(hr) {
   border: none;

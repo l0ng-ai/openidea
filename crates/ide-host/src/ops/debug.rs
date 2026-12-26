@@ -124,6 +124,7 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
                     &mut config.args,
                     &mut config.extra_json,
                     &settings.languages.go.build_tags,
+                    config.elevated,
                 )?;
                 Ok(config)
             })
