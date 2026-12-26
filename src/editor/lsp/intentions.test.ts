@@ -646,7 +646,6 @@ describe("lightbulb lookup cancellation", () => {
     vi.useFakeTimers();
     const first = pending();
     lspCodeActionQuery.mockImplementationOnce(() => first.promise);
-    lspCodeActionQuery.mockResolvedValueOnce(queryAnswer([]));
     const view = mount();
     const firstId = await startLookup();
     view.dispatch({ changes: { from: 0, insert: "g();" } });
