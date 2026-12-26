@@ -1,0 +1,627 @@
+.root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  outline: none;
+}
+
+.root[data-edit-mode="inline"] {
+  border-top: 1px solid var(--accent);
+  background: var(--bg-editor, var(--bg-app));
+}
+
+/* Hover quick-action pill in Reading state */
+.quickPill {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: 2px var(--space-1);
+  border: 1px solid var(--border-popup);
+  border-radius: var(--radius-control);
+  background: var(--bg-popup);
+  box-shadow: var(--shadow-popup, 0 4px 12px color-mix(in srgb, var(--fg-strong) 12%, transparent));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.root:hover .quickPill,
+.root:focus-within .quickPill {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Compact editing toolbar (Inline Quick-Edit + Expanded top bar) */
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-1-5) var(--space-2);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.toolbarGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.toolbarSep {
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--space-1);
+  background: var(--border-strong);
+}
+
+.toolbarSpacer {
+  flex: 1;
+  min-width: var(--space-2);
+}
+
+.toolBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.toolBtn:hover:not(:disabled) {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+
+.toolBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.toolBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.toolBtnActive {
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+  border-color: var(--accent);
+}
+
+.toolBtnPrimary {
+  background: var(--accent);
+  color: var(--fg-on-accent, var(--bg-app));
+}
+
+.toolBtnPrimary:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--fg-on-accent, var(--bg-app));
+  opacity: 0.92;
+}
+
+.toolBtnDanger:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+.iconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+
+.iconBtn:hover:not(:disabled) {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+
+.iconBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.iconBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 20px;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.badgeAccent {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.directionSelect {
+  height: 24px;
+  padding: 0 var(--space-1-5);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-small);
+  background: var(--bg-input);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.directionSelect:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* Interactive canvas viewport */
+.viewport {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  overflow: auto;
+  padding: var(--space-3) var(--space-4);
+  min-height: 96px;
+}
+
+.viewportGrid {
+  background-image: radial-gradient(circle, var(--border-strong) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+.viewportPanning {
+  cursor: grab;
+}
+
+.viewportPanning:active {
+  cursor: grabbing;
+}
+
+.stageWrap {
+  position: relative;
+  display: inline-flex;
+  transform-origin: top center;
+}
+
+.svgHost {
+  display: block;
+  max-width: 100%;
+  user-select: none;
+}
+
+.svgHostDimmed {
+  opacity: 0.45;
+}
+
+.svgHost svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.overlaySvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: auto;
+}
+
+.nodeHit {
+  fill: transparent;
+  stroke: transparent;
+  stroke-width: 2;
+  cursor: grab;
+}
+
+.nodeHit:hover {
+  stroke: color-mix(in srgb, var(--accent) 60%, transparent);
+  stroke-dasharray: 4 3;
+}
+
+.nodeHitSelected {
+  fill: color-mix(in srgb, var(--accent) 8%, transparent);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.subgraphHit {
+  fill: transparent;
+  stroke: transparent;
+  stroke-width: 2;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.subgraphDropTarget {
+  fill: color-mix(in srgb, var(--accent) 12%, transparent);
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-dasharray: 5 3;
+  pointer-events: none;
+}
+
+.edgeHit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  cursor: pointer;
+}
+
+.edgeSelectedPath {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-dasharray: 5 3;
+  pointer-events: none;
+}
+
+.portHandle {
+  fill: var(--bg-popup);
+  stroke: var(--accent);
+  stroke-width: 1.75;
+  cursor: crosshair;
+}
+
+.portHandle:hover {
+  fill: var(--accent);
+}
+
+.bendHandle {
+  fill: var(--bg-popup);
+  stroke: var(--accent);
+  stroke-width: 2;
+  cursor: move;
+}
+
+.bendHandle:hover {
+  fill: var(--accent);
+}
+
+.connectPreview {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+  pointer-events: none;
+}
+
+.snapGuide {
+  stroke: var(--accent);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+
+.marquee {
+  fill: color-mix(in srgb, var(--accent) 12%, transparent);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 2;
+  pointer-events: none;
+}
+
+/* Inline label editing popover over node/edge/subgraph */
+.inlineLabelForm {
+  position: absolute;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-1);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-control);
+  background: var(--bg-popup);
+  box-shadow: var(--shadow-popup, 0 4px 12px color-mix(in srgb, var(--fg-strong) 16%, transparent));
+  transform: translate(-50%, -50%);
+}
+
+.inlineLabelInput {
+  min-width: 120px;
+  max-width: 260px;
+  height: 24px;
+  padding: 0 var(--space-1-5);
+  border: none;
+  background: var(--bg-input);
+  color: var(--fg-strong);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  border-radius: var(--radius-small);
+}
+
+.inlineLabelInput:focus {
+  outline: none;
+}
+
+/* Contextual floating inspector (Node / Edge properties) */
+.inspector {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2);
+  border-top: 1px solid var(--border);
+  background: var(--bg-popup);
+}
+
+.inspectorSection {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.inspectorLabel {
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  margin-right: var(--space-0-5);
+}
+
+.shapeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+
+.shapeBtn:hover {
+  border-color: var(--border-strong);
+  color: var(--fg-strong);
+}
+
+.shapeBtn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+}
+
+.shapeBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.swatchBtn {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 2px solid var(--swatch-stroke, var(--border-strong));
+  border-radius: 50%;
+  background: var(--swatch-fill, var(--bg-elev));
+  cursor: pointer;
+}
+
+.swatchBtn[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.swatchBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.colorInput {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-small);
+  background: transparent;
+  cursor: pointer;
+}
+
+/* Structured & Fallback item quick-editor bar */
+.itemStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1-5) var(--space-2);
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.itemChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-editor, var(--bg-app));
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.itemChip:hover {
+  border-color: var(--border-strong);
+}
+
+.itemChipSelected {
+  border-color: var(--accent);
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+}
+
+.itemEditForm {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.itemEditInput {
+  height: 24px;
+  min-width: 140px;
+  padding: 0 var(--space-1-5);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-small);
+  background: var(--bg-input);
+  color: var(--fg-strong);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.statusText {
+  padding: var(--space-2) var(--space-3);
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.errorBanner {
+  margin: var(--space-1-5) var(--space-2);
+  padding: var(--space-1-5) var(--space-2);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-small);
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg-elev));
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+
+/* Expanded Focus Canvas (Excalidraw-grade modal workspace) */
+.expandedBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4);
+  background: color-mix(in srgb, var(--bg-backdrop, var(--bg-app)) 76%, transparent);
+}
+
+.expandedDialog {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--border-window, var(--border-strong));
+  border-radius: var(--radius-dialog, 10px);
+  background: var(--bg-editor, var(--bg-app));
+  overflow: hidden;
+  box-shadow: var(--shadow-dialog, 0 18px 48px color-mix(in srgb, var(--fg-strong) 25%, transparent));
+}
+
+.expandedBody {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.paletteRail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-1-5);
+  border-right: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.paletteTitle {
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: var(--space-0-5);
+}
+
+.expandedCanvasWrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.expandedViewport {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-4);
+}
+
+.sourceDrawer {
+  display: flex;
+  flex-direction: column;
+  width: 340px;
+  max-width: 42%;
+  border-left: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.sourceDrawerHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-1-5) var(--space-2);
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-secondary);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sourceTextarea {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  padding: var(--space-2);
+  border: none;
+  resize: none;
+  background: var(--bg-input);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sourceTextarea:focus {
+  outline: none;
+}

@@ -13,7 +13,9 @@ import { localSvg } from "./localSvg";
 import { reid } from "./svgIds";
 import { svgElementSize } from "@/ui/svgSize";
 import { hostDrawing, hostedSvg, INLINE_DRAWING_MAX_WIDTH } from "./diagramHost";
+import { applyMermaidLayoutToSvg, shouldApplyMermaidLayout } from "./mermaidLayout";
 import { calibrateFrame, loadMermaidRealm, type MermaidRealm } from "./mermaidRealm";
+import { clearMermaidLayout } from "./mermaidVisualModel";
 
 export const MERMAID_SELECTOR = "[data-mermaid]";
 const OUTPUT_CLASS = "mermaid-output";
@@ -243,12 +245,13 @@ async function renderOne(source: string, key: string, live: () => boolean): Prom
 
 /** Resolves `null` when the pass was superseded before its turn came. */
 function enqueue(source: string, key: string, live: () => boolean): Promise<Result | null> {
-  const k = `${key}\n${source}`;
+  const baseSource = clearMermaidLayout(source);
+  const k = `${key}\n${baseSource}`;
   const p = queue.then(async () => {
     if (!live()) return null;
     const cached = cache.get(k);
     if (cached) return cached;
-    const result = await renderOne(source, key, live);
+    const result = await renderOne(baseSource, key, live);
     if (result) remember(k, result);
     return result;
   });
@@ -261,7 +264,7 @@ function remember(k: string, r: Result) {
   cache.set(k, r);
 }
 
-function show(block: HTMLElement, result: Result | null, stale?: Node) {
+function show(block: HTMLElement, result: Result | null, stale?: Node, source?: string) {
   block.querySelector(`:scope > .${OUTPUT_CLASS}`)?.remove();
   block.querySelector(`:scope > [${TOOLS_ATTR}]`)?.remove();
   const out = document.createElement("div");
@@ -274,6 +277,9 @@ function show(block: HTMLElement, result: Result | null, stale?: Node) {
       label.style.position = "static";
     }
     svg = drawing.querySelector("svg");
+    if (svg && source && shouldApplyMermaidLayout(source)) {
+      applyMermaidLayoutToSvg(svg, source);
+    }
     out.append(hostDrawing(drawing));
     block.setAttribute(RENDERED_ATTR, "ok");
   } else if (result) {
@@ -332,6 +338,9 @@ export async function renderMermaidSvg(
     label.style.position = "static";
   }
   const svgEl = frag.querySelector("svg");
+  if (svgEl && shouldApplyMermaidLayout(trimmed)) {
+    applyMermaidLayoutToSvg(svgEl, trimmed);
+  }
   const size = svgEl ? svgElementSize(svgEl) : null;
   const box = document.createElement("div");
   box.append(frag);
@@ -367,19 +376,21 @@ export function renderMermaidIn(
   const rendering = new Map<string, Promise<Result | null>>();
   blocks.forEach((block, i) => {
     const source = (block.querySelector("code")?.textContent ?? "").replace(/\n+$/, "");
-    const k = `${key}\n${source}`;
+    const baseSource = clearMermaidLayout(source);
+    const fullKey = `${key}\n${source}`;
+    const cacheKey = `${key}\n${baseSource}`;
     const keep = () => {
       const out = block.querySelector(`:scope > .${OUTPUT_CLASS}`);
       if (out && block.getAttribute(RENDERED_ATTR) === "ok") previous[i] = hostedSvg(out) ?? out.firstChild ?? out;
     };
-    if (drawn.get(block) === k && block.querySelector(`:scope > .${OUTPUT_CLASS}`)) {
+    if (drawn.get(block) === fullKey && block.querySelector(`:scope > .${OUTPUT_CLASS}`)) {
       keep();
       return;
     }
-    const cached = cache.get(k);
+    const cached = cache.get(cacheKey);
     if (cached) {
-      show(block, cached);
-      drawn.set(block, k);
+      show(block, cached, undefined, source);
+      drawn.set(block, fullKey);
       keep();
       return;
     }
@@ -390,16 +401,16 @@ export function renderMermaidIn(
       return;
     }
     show(block, null, previous[i]);
-    let result = rendering.get(k);
+    let result = rendering.get(cacheKey);
     if (!result) {
       result = enqueue(source, key, () => live && !defer?.(hasPrevious));
-      rendering.set(k, result);
+      rendering.set(cacheKey, result);
     }
     pending.push(
       result.then((r) => {
         if (!live || !r) return;
-        show(block, r);
-        drawn.set(block, k);
+        show(block, r, undefined, source);
+        drawn.set(block, fullKey);
         keep();
       }),
     );

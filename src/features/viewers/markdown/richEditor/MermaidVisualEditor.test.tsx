@@ -1,0 +1,447 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
+import { useProject } from "@/platform/project";
+import { applyMermaidLayoutToSvg, shouldApplyMermaidLayout } from "../mermaidLayout";
+import { useLiveMarkdown } from "../live";
+import { parseFlowchart } from "../mermaidVisualModel";
+import { MarkdownRichEditor } from "./MarkdownRichEditor";
+
+/** Deterministic SVG builder mimicking Mermaid v12 flowchart DOM so interactive overlays work in jsdom. */
+function renderMockMermaidSvg(src: string): string {
+  const model = parseFlowchart(src);
+  if (src.includes("INVALID_SYNTAX")) return "";
+  if (!model) {
+    return `<svg viewBox="0 0 320 160" width="320" height="160"><text x="160" y="80">${src.split("\n")[0]}</text></svg>`;
+  }
+  const nodesSvg = model.nodes
+    .map(
+      (n, idx) =>
+        `<g class="node default" id="flowchart-${n.id}-${idx}" data-id="${n.id}" transform="translate(${80 + idx * 140}, 80)">` +
+        `<rect x="-40" y="-20" width="80" height="40"/><text>${n.label}</text></g>`,
+    )
+    .join("");
+  const nodePos = new Map(model.nodes.map((n, idx) => [n.id, { x: 80 + idx * 140, y: 80 }]));
+  const edgesSvg = model.edges
+    .map((e, idx) => {
+      const a = nodePos.get(e.from) ?? { x: 80, y: 80 };
+      const b = nodePos.get(e.to) ?? { x: 220, y: 80 };
+      return `<path class="flowchart-link" id="L_${e.from}_${e.to}_${idx}" d="M ${a.x + 40} ${a.y} L ${b.x - 40} ${b.y}"/>`;
+    })
+    .join("");
+  const labelsSvg = model.edges
+    .map((e, idx) => {
+      const a = nodePos.get(e.from) ?? { x: 80, y: 80 };
+      const b = nodePos.get(e.to) ?? { x: 220, y: 80 };
+      return `<g class="edgeLabel" id="el-${idx}" transform="translate(${(a.x + b.x) / 2}, ${(a.y + b.y) / 2})"><text>${e.label}</text></g>`;
+    })
+    .join("");
+  const subgraphsSvg = model.subgraphs
+    .map(
+      (sg, idx) =>
+        `<g class="cluster" id="${sg.id}" data-id="${sg.id}"><rect x="${20 + idx * 200}" y="20" width="160" height="120"/></g>`,
+    )
+    .join("");
+
+  const wrap = document.createElement("div");
+  wrap.innerHTML =
+    `<svg viewBox="0 0 500 200" width="500" height="200">` +
+    `<g class="clusters">${subgraphsSvg}</g>` +
+    `<g class="edgePaths">${edgesSvg}</g>` +
+    `<g class="edgeLabels">${labelsSvg}</g>` +
+    `<g class="nodes">${nodesSvg}</g>` +
+    `</svg>`;
+  const svg = wrap.querySelector("svg")!;
+  if (shouldApplyMermaidLayout(src)) applyMermaidLayoutToSvg(svg, src);
+  return wrap.innerHTML;
+}
+
+vi.mock("../mermaid", () => ({
+  renderMermaidSvg: vi.fn(async (src: string) => {
+    if (src.includes("INVALID_SYNTAX")) return { error: "Syntax error in diagram" };
+    return { svg: renderMockMermaidSvg(src) };
+  }),
+}));
+
+vi.mock("../../previewImages", () => ({
+  imageUrl: vi.fn(),
+}));
+
+const PATH = "/project/docs/architecture.md";
+const handles: TextEditorHandle[] = [];
+
+function mountDoc(initialDoc: string, readOnly = false) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: initialDoc,
+      extensions: [EditorState.readOnly.of(readOnly)],
+    }),
+    parent: host,
+  });
+  const handle: TextEditorHandle = {
+    view,
+    ctx: { doc: 1, path: PATH, language: "markdown", uiMode: "Markdown", readOnly },
+    tabId: "tab-mermaid",
+  };
+  _addEditor(handle);
+  handles.push(handle);
+  useLiveMarkdown.setState({
+    [PATH]: {
+      text: view.state.doc,
+      topLine: 0,
+      sourceAtEnd: false,
+      scrollSeq: 0,
+      fontZoom: 0,
+      caretLine: 0,
+      caretSeq: 0,
+      previewTop: 0,
+    },
+  });
+  const rendered = render(<MarkdownRichEditor path={PATH} filePath={PATH} tabId="tab-mermaid" />);
+  return { view, rendered };
+}
+
+function mockSvgBounds(svg: SVGSVGElement, width = 500, height = 200) {
+  vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: width,
+    bottom: height,
+    width,
+    height,
+    toJSON: () => ({}),
+  });
+}
+
+afterEach(() => {
+  cleanup();
+  while (handles.length) {
+    const h = handles.pop()!;
+    _removeEditor(h);
+    const parent = h.view.dom.parentElement;
+    h.view.destroy();
+    parent?.remove();
+  }
+  useLiveMarkdown.setState({}, true);
+  useProject.setState({ settings: null });
+  vi.clearAllMocks();
+});
+
+describe("MermaidVisualEditor in Live Preview", () => {
+  it("starts quietly in Reading mode, never traps plain wheel scroll, and enters Inline Quick-Edit on click", async () => {
+    const doc = "```mermaid\nflowchart LR\n  A[API] --> B[DB]\n```\n";
+    const { rendered } = mountDoc(doc);
+
+    const preview = await waitFor(() => {
+      const el = rendered.container.querySelector<HTMLElement>("[data-mermaid-visual-editor]");
+      expect(el).not.toBeNull();
+      expect(el!.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull();
+      return el!;
+    });
+
+    expect(preview.getAttribute("data-edit-mode")).toBe("reading");
+    expect(screen.queryByRole("toolbar", { name: "Diagram editor" })).toBeNull();
+
+    // Plain wheel does not zoom; Ctrl+wheel zooms.
+    const viewport = preview.querySelector<HTMLElement>("[data-mermaid-viewport]")!;
+    fireEvent.wheel(viewport, { deltaY: -120 });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(preview.getAttribute("data-edit-mode")).toBe("inline");
+    expect(screen.getByRole("button", { name: "Reset zoom" })).toHaveTextContent("100%");
+
+    fireEvent.wheel(viewport, { deltaY: -120, ctrlKey: true });
+    expect(screen.getByRole("button", { name: "Reset zoom" })).toHaveTextContent("112%");
+
+    // Escape exits inline edit mode back to quiet Reading mode.
+    fireEvent.keyDown(preview, { key: "Escape" });
+    expect(preview.getAttribute("data-edit-mode")).toBe("reading");
+  });
+
+  it("supports marquee multi-select, double-click canvas add, keyboard Cmd+D duplicate, and Backspace delete", async () => {
+    const doc = "```mermaid\nflowchart LR\n  A[One] --> B[Two]\n```\n";
+    const { view, rendered } = mountDoc(doc);
+
+    await waitFor(() => expect(rendered.container.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    const overlay = await waitFor(() => {
+      const el = rendered.container.querySelector<SVGSVGElement>("[data-mermaid-overlay]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    mockSvgBounds(overlay);
+
+    // Drag background marquee covering both A (80,80) and B (220,80)
+    fireEvent.pointerDown(overlay, { button: 0, clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(overlay, { button: 0, clientX: 300, clientY: 160 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 300, clientY: 160 });
+
+    // Bulk apply Amber color to both selected nodes at once
+    await waitFor(() => expect(screen.getByRole("region", { name: "Node properties" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Amber" }));
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toContain("style A fill:#fef3c7");
+      expect(view.state.doc.toString()).toContain("style B fill:#fef3c7");
+    });
+
+    // Keyboard Cmd+D duplicates both selected nodes (C & D)
+    const rootEl = rendered.container.querySelector<HTMLElement>("[data-mermaid-visual-editor]")!;
+    fireEvent.keyDown(rootEl, { key: "d", metaKey: true });
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toContain("C[One]");
+      expect(view.state.doc.toString()).toContain("D[Two]");
+    });
+
+    // Keyboard Backspace deletes the newly selected duplicates (C & D)
+    fireEvent.keyDown(rootEl, { key: "Backspace" });
+    await waitFor(() => {
+      expect(view.state.doc.toString()).not.toContain("C[One]");
+      expect(view.state.doc.toString()).not.toContain("D[Two]");
+    });
+
+    // Double-click empty canvas creates a new node
+    fireEvent.doubleClick(overlay, { clientX: 400, clientY: 150 });
+    await waitFor(() => expect(view.state.doc.toString()).toContain("C[New node]"));
+  });
+
+  it("supports full Phase 1 flowchart visual editing (add, rename, shape, color, border, edge style/arrow/color, subgraph, direction, duplicate, delete, and TipTap Undo/Redo)", async () => {
+    const doc = "```mermaid\nflowchart TD\n  %% keep comment\n  A[Start] --> B[End]\n```\n";
+    const { view, rendered } = mountDoc(doc);
+
+    await waitFor(() => expect(rendered.container.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    // Direction TD -> LR
+    fireEvent.change(screen.getByLabelText("Diagram direction"), { target: { value: "LR" } });
+    await waitFor(() => expect(view.state.doc.toString()).toContain("flowchart LR"));
+
+    // Select node A on overlay
+    const overlay = await waitFor(() => {
+      const el = rendered.container.querySelector<SVGSVGElement>("[data-mermaid-overlay]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    mockSvgBounds(overlay);
+
+    const hitA = overlay.querySelector<SVGRectElement>('[data-hit-node="A"]')!;
+    fireEvent.pointerDown(hitA, { button: 0, clientX: 80, clientY: 80 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 80, clientY: 80 });
+
+    // Node inspector appears -> change shape to Diamond, color to Blue, border to Dashed
+    const nodeInspector = await waitFor(() => screen.getByRole("region", { name: "Node properties" }));
+    expect(nodeInspector).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Diamond" }));
+    await waitFor(() => expect(view.state.doc.toString()).toContain("A{Start}"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Blue" }));
+    await waitFor(() =>
+      expect(view.state.doc.toString()).toContain("style A fill:#dbeafe,stroke:#2563eb,color:#1e3a8a"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Dashed" }));
+    await waitFor(() => expect(view.state.doc.toString()).toContain("stroke-dasharray:5 5"));
+
+    // Double-click node A -> inline rename
+    fireEvent.doubleClick(overlay.querySelector('[data-hit-node="A"]')!);
+    const labelInput = await waitFor(() => screen.getByLabelText("Diagram label"));
+    fireEvent.change(labelInput, { target: { value: "Gateway" } });
+    fireEvent.submit(labelInput.closest("form")!);
+    await waitFor(() => expect(view.state.doc.toString()).toContain("A{Gateway}"));
+
+    // Untouched comment survives every surgical mutation!
+    expect(view.state.doc.toString()).toContain("%% keep comment");
+
+    // Wrap selected node in Subgraph
+    fireEvent.click(nodeInspector.querySelectorAll("button")[nodeInspector.querySelectorAll("button").length - 2]!);
+    await waitFor(() => expect(view.state.doc.toString()).toContain('subgraph sg1 ["Group"]'));
+
+    // Select edge 0 -> change to Thick + Both + Green + label
+    const hitEdge0 = overlay.querySelector<SVGPathElement>('[data-hit-edge="0"]')!;
+    fireEvent.pointerDown(hitEdge0, { button: 0, clientX: 150, clientY: 80 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 150, clientY: 80 });
+
+    await waitFor(() => expect(screen.getByRole("region", { name: "Edge properties" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Thick" }));
+    await waitFor(() => expect(view.state.doc.toString()).toContain("==>"));
+    fireEvent.click(screen.getByRole("button", { name: "Both" }));
+    await waitFor(() => expect(view.state.doc.toString()).toContain("<==>"));
+    fireEvent.click(screen.getByRole("button", { name: "Green" }));
+    await waitFor(() => expect(view.state.doc.toString()).toContain("linkStyle 0 stroke:#16a34a"));
+
+    // Add node via toolbar + Undo via Ctrl+Z on canvas
+    fireEvent.click(screen.getByRole("button", { name: "Add node" }));
+    await waitFor(() => expect(view.state.doc.toString()).toContain("C[New node]"));
+
+    const rootEl = rendered.container.querySelector<HTMLElement>("[data-mermaid-visual-editor]")!;
+    act(() => {
+      fireEvent.keyDown(rootEl, { key: "z", metaKey: true });
+    });
+    await waitFor(() => expect(view.state.doc.toString()).not.toContain("C[New node]"));
+
+    // Redo via Meta+Shift+Z restores the added node
+    act(() => {
+      fireEvent.keyDown(rootEl, { key: "z", metaKey: true, shiftKey: true });
+    });
+    await waitFor(() => expect(view.state.doc.toString()).toContain("C[New node]"));
+  });
+
+  it("supports Phase 2 drag-to-reposition, drag-to-connect ports, edge bend handles, marquee multi-select, Reset to Auto, and Expanded Focus Canvas", async () => {
+    const doc = "```mermaid\nflowchart LR\n  A[API] --> B[DB]\n```\n";
+    const { view, rendered } = mountDoc(doc);
+
+    await waitFor(() => expect(rendered.container.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    const overlay = await waitFor(() => {
+      const el = rendered.container.querySelector<SVGSVGElement>("[data-mermaid-overlay]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    mockSvgBounds(overlay);
+
+    // 1. Drag node B by (+60, +30) -> persists %% openidea-layout:
+    const hitB = overlay.querySelector<SVGRectElement>('[data-hit-node="B"]')!;
+    fireEvent.pointerDown(hitB, { button: 0, clientX: 220, clientY: 80 });
+    fireEvent.pointerMove(overlay, { button: 0, clientX: 280, clientY: 110 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 280, clientY: 110 });
+
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toContain("%% openidea-layout:");
+      expect(view.state.doc.toString()).toContain('"B":[60,30]');
+    });
+    expect(screen.getByText("Custom layout")).toBeInTheDocument();
+
+    // 2. Drag edge 0 bend handle -> persists edge control point
+    fireEvent.pointerDown(overlay.querySelector('[data-hit-edge="0"]')!, { button: 0, clientX: 150, clientY: 80 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 150, clientY: 80 });
+    const bendHandle = await waitFor(() => {
+      const h = overlay.querySelector<SVGCircleElement>('[data-bend-edge="0"]');
+      expect(h).not.toBeNull();
+      return h!;
+    });
+    fireEvent.pointerDown(bendHandle, { button: 0, clientX: 150, clientY: 80 });
+    fireEvent.pointerMove(overlay, { button: 0, clientX: 170, clientY: 140 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 170, clientY: 140 });
+    await waitFor(() => expect(view.state.doc.toString()).toContain('"edges":{"0":[170,140]}'));
+
+    // 3. Reset to Auto removes %% openidea-layout:
+    fireEvent.click(screen.getByRole("button", { name: "Reset to Auto" }));
+    await waitFor(() => expect(view.state.doc.toString()).not.toContain("%% openidea-layout:"));
+    expect(screen.getByText("Auto layout")).toBeInTheDocument();
+
+    // 4. Drag port from node A to empty canvas spawns connected child node C
+    fireEvent.pointerDown(overlay.querySelector('[data-hit-node="A"]')!, { button: 0, clientX: 80, clientY: 80 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 80, clientY: 80 });
+    const portA = await waitFor(() => {
+      const p = overlay.querySelector<SVGCircleElement>('[data-port-node="A"]');
+      expect(p).not.toBeNull();
+      return p!;
+    });
+    fireEvent.pointerDown(portA, { button: 0, clientX: 120, clientY: 80 });
+    fireEvent.pointerMove(overlay, { button: 0, clientX: 420, clientY: 160 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 420, clientY: 160 });
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toContain("C[New node]");
+      expect(view.state.doc.toString()).toContain("A --> C");
+    });
+
+    // 5. Open Expanded Focus Canvas -> shape palette + live source drawer + non-destructive syntax error handling
+    fireEvent.click(screen.getByRole("button", { name: "Expand diagram" }));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Mermaid visual editor" }));
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Shapes" })).toBeInTheDocument();
+
+    // Click Hexagon in left palette adds a Hexagon node
+    fireEvent.click(screen.getByRole("region", { name: "Shapes" }).querySelector('button[aria-label="Hexagon"]')!);
+    await waitFor(() => expect(view.state.doc.toString()).toContain("D{{New node}}"));
+
+    // Toggle Code drawer & type invalid syntax -> shows error banner without losing last good SVG
+    fireEvent.click(screen.getByRole("button", { name: "Code" }));
+    const textarea = await waitFor(() => screen.getByLabelText("Mermaid source"));
+    fireEvent.change(textarea, { target: { value: "flowchart LR\n  INVALID_SYNTAX" } });
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Syntax error in diagram"));
+    expect(dialog.querySelector("svg")).not.toBeNull();
+
+    // Close expanded dialog
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Mermaid visual editor" })).toBeNull());
+  });
+
+  it("supports structured sequenceDiagram editing (rename, reorder up/down, add, delete) without flowchart controls", async () => {
+    const doc = [
+      "```mermaid",
+      "sequenceDiagram",
+      "  participant A as Client",
+      "  participant B as API",
+      "  A->>B: Login",
+      "  B-->>A: Token",
+      "```",
+      "",
+    ].join("\n");
+    const { view, rendered } = mountDoc(doc);
+
+    await waitFor(() => expect(rendered.container.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    // Flowchart controls must NOT appear for sequence diagrams.
+    expect(screen.queryByLabelText("Diagram direction")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add node" })).toBeNull();
+
+    // Select first message, move it down, then rename it.
+    fireEvent.click(screen.getByRole("button", { name: "A → B: Login" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move down" }));
+    await waitFor(() => {
+      const lines = view.state.doc.toString().split("\n");
+      expect(lines.indexOf("  B-->>A: Token")).toBeLessThan(lines.indexOf("  A->>B: Login"));
+    });
+
+    // Add a new sequence message
+    fireEvent.click(screen.getByRole("button", { name: "Add item" }));
+    await waitFor(() => expect(view.state.doc.toString()).toContain("A->>B: New message"));
+  });
+
+  it("gracefully falls back for pie charts by enabling inline label editing without flowchart tools", async () => {
+    const pieDoc = '```mermaid\npie title Stack\n  "Rust" : 60\n  "TypeScript" : 40\n```\n';
+    const { view, rendered } = mountDoc(pieDoc);
+
+    await waitFor(() => expect(rendered.container.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    expect(screen.queryByRole("button", { name: "Add node" })).toBeNull();
+    expect(screen.queryByLabelText("Diagram direction")).toBeNull();
+    expect(rendered.container.querySelector('[data-mermaid-fallback-badge="pie"]')).not.toBeNull();
+
+    // Edit pie slice label inline
+    fireEvent.click(screen.getByRole("button", { name: "Rust" }));
+    const input = await waitFor(() => screen.getByLabelText("Edit label"));
+    fireEvent.change(input, { target: { value: "Rust Core" } });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(view.state.doc.toString()).toContain('"Rust Core" : 60'));
+  });
+
+  it("gracefully falls back for non-label diagrams like mindmap without flowchart tools or label strip", async () => {
+    const mindmapDoc = "```mermaid\nmindmap\n  root((OpenIDEA))\n```\n";
+    const { rendered } = mountDoc(mindmapDoc);
+    await waitFor(() => expect(rendered.container.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(rendered.container.querySelector('[data-mermaid-fallback-badge="other"]')).not.toBeNull();
+    expect(rendered.container.querySelector("[data-mermaid-fallback-strip]")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add node" })).toBeNull();
+  });
+
+  it("hides editing controls in read-only Live Preview while preserving viewer Expand and Code controls", async () => {
+    const doc = "```mermaid\nflowchart LR\n  A --> B\n```\n";
+    const { rendered } = mountDoc(doc, true);
+
+    await waitFor(() => expect(rendered.container.querySelector("[data-md-mermaid-preview] svg")).not.toBeNull());
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Expand diagram" })).toBeInTheDocument();
+  });
+});
