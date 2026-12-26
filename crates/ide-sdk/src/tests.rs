@@ -1631,8 +1631,9 @@ fn language_server_settings_disable_add_and_override() {
     );
     let defined = [server("basedpyright"), server("pylsp")];
     let names = |v: Vec<LanguageServerConfig>| v.into_iter().map(|c| c.name).collect::<Vec<_>>();
-    assert_eq!(names(language_servers("python", &defined, &s)), ["basedpyright", "pylyzer"]);
-    assert_eq!(names(language_servers("rust", &[server("rust-analyzer")], &s)), ["rust-analyzer"]);
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(names(language_servers("python", &defined, &s, root.path())), ["basedpyright", "pylyzer"]);
+    assert_eq!(names(language_servers("rust", &[server("rust-analyzer")], &s, root.path())), ["rust-analyzer"]);
 
     // Listed with the tools even while disabled.
     let mut langs = ide_language::LanguageRegistry::load(None).unwrap().all();
@@ -1669,7 +1670,7 @@ fn language_server_settings_disable_add_and_override() {
     );
     s.languages.ruff.configuration_directory = "ruff-config".into();
     let defined = [server("ruff")];
-    assert!(!language_servers("python", &defined, &s)[0].require_root_marker);
+    assert!(!language_servers("python", &defined, &s, root.path())[0].require_root_marker);
 
     s.language_servers.insert(
         "rust-analyzer".into(),
@@ -1769,6 +1770,209 @@ fn ruff_configuration_directory_resolves_files_and_validates_pyproject() {
     assert_eq!(
         cfg.settings.as_ref().and_then(|s| s.get("configuration")).and_then(|v| v.as_str()),
         Some(configured.as_str())
+    );
+}
+
+#[test]
+fn ruff_configuration_falls_back_to_pre_commit_hooks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let config = root.join("pre-commit").join("pyproject.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "[tool.ruff]\nline-length = 100\n").unwrap();
+    let other_dir = root.join("other");
+    let other = other_dir.join("ruff.toml");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    std::fs::write(&other, "line-length = 88\n").unwrap();
+    let write = |yaml: &str| std::fs::write(root.join(".pre-commit-config.yaml"), yaml).unwrap();
+
+    // No pre-commit file, then a hook whose target does not exist, then malformed YAML.
+    assert_eq!(ruff_configuration(root, "").unwrap(), None);
+    let missing = r#"repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    hooks:
+      - id: ruff-check
+        args: ["--config", "missing/pyproject.toml"]
+"#;
+    write(missing);
+    assert_eq!(ruff_configuration(root, "").unwrap(), None);
+    write("repos: [not closed\n");
+    assert_eq!(ruff_configuration(root, "").unwrap(), None);
+
+    // Flow style, quoted, with arguments around --config.
+    let flow = r#"repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.14.14
+    hooks:
+      - id: ruff-check
+        args: ["--config", "pre-commit/pyproject.toml", "--output-format", "github", "--fix"]
+        types: [python]
+      - id: ruff-format
+        args: ["--config=pre-commit/pyproject.toml"]
+"#;
+    write(flow);
+    assert_eq!(ruff_configuration(root, "").unwrap(), Some(config.clone()));
+
+    // Block style, single-quoted, CRLF, comments after the key and the value.
+    let block = r#"repos:
+  - repo: https://gitcode.com/gh_mirrors/ru/ruff-pre-commit
+    rev: v0.14.14
+    hooks:
+      - id: ruff
+        args: # config
+          - --config
+          - 'pre-commit/pyproject.toml'  # path
+"#;
+    write(&block.replace('\n', "\r\n"));
+    assert_eq!(ruff_configuration(root, "").unwrap(), Some(config.clone()));
+
+    // Unquoted flow value with a trailing comment, then unquoted --config=path.
+    let unquoted = r#"repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    hooks:
+      - id: ruff
+        args: [--config, pre-commit/pyproject.toml] # format
+"#;
+    write(unquoted);
+    assert_eq!(ruff_configuration(root, "").unwrap(), Some(config.clone()));
+    let equals = r#"repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    hooks:
+      - id: ruff
+        args: [--config=pre-commit/pyproject.toml]
+"#;
+    write(equals);
+    assert_eq!(ruff_configuration(root, "").unwrap(), Some(config.clone()));
+
+    #[cfg(windows)]
+    {
+        let backslash = r#"repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    hooks:
+      - id: ruff
+        args: ["--config", "pre-commit\\pyproject.toml"]
+"#;
+        write(backslash);
+        assert_eq!(ruff_configuration(root, "").unwrap(), Some(config.clone()));
+    }
+
+    // Hooks of other repositories are ignored, also when a Ruff repo follows.
+    let other_repo = r#"repos:
+  - repo: https://example.com/ruff
+    hooks:
+      - id: ruff
+        args: ["--config", "other/ruff.toml"]
+"#;
+    write(other_repo);
+    assert_eq!(ruff_configuration(root, "").unwrap(), None);
+    let mixed = r#"repos:
+  - repo: https://example.com/hooks
+    hooks:
+      - id: ruff
+        args: ["--config", "other/ruff.toml"]
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    hooks:
+      - id: ruff
+        args: ["--config", "pre-commit/pyproject.toml"]
+"#;
+    write(mixed);
+    assert_eq!(ruff_configuration(root, "").unwrap(), Some(config.clone()));
+
+    // The first hook with an existing target wins; a later hook is tried after one with none.
+    let multiple = r#"repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    hooks:
+      - id: ruff-check
+        args: ["--config", "missing.toml"]
+      - id: ruff-format
+        args: ["--config=pre-commit/pyproject.toml"]
+"#;
+    write(multiple);
+    assert_eq!(ruff_configuration(root, "").unwrap(), Some(config.clone()));
+
+    // A hook repeating --config uses the last one, as Ruff does.
+    let last_wins = r#"repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    hooks:
+      - id: ruff
+        args: ["--config", "other/ruff.toml", "--config", "pre-commit/pyproject.toml"]
+"#;
+    write(last_wins);
+    assert_eq!(ruff_configuration(root, "").unwrap(), Some(config.clone()));
+    let last_wins = r#"repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    hooks:
+      - id: ruff
+        args: ["--config", "pre-commit/pyproject.toml", "--config", "other/ruff.toml"]
+"#;
+    write(last_wins);
+    assert_eq!(ruff_configuration(root, "").unwrap(), Some(other.clone()));
+    let last_missing = r#"repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    hooks:
+      - id: ruff
+        args: ["--config", "pre-commit/pyproject.toml", "--config", "missing.toml"]
+"#;
+    write(last_missing);
+    assert_eq!(ruff_configuration(root, "").unwrap(), None);
+
+    // A configured directory or file still wins, and an invalid one still errors.
+    write(flow);
+    assert_eq!(ruff_configuration(root, &other_dir.to_string_lossy()).unwrap(), Some(other.clone()));
+    assert_eq!(ruff_configuration(root, &other.to_string_lossy()).unwrap(), Some(other));
+    let empty = root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    assert!(ruff_configuration(root, &empty.to_string_lossy()).unwrap_err().message.contains("has no"));
+}
+
+#[test]
+fn ruff_pre_commit_config_ungates_the_server() {
+    use crate::apply::language_servers;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let config = root.join("pre-commit").join("pyproject.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "[tool.ruff]\nline-length = 100\n").unwrap();
+    let mut defined = server("ruff");
+    defined.require_root_marker = true;
+    defined.root_markers = vec!["ruff.toml".into(), ".ruff.toml".into(), "pyproject.toml#tool.ruff".into()];
+    let s = Settings::default();
+
+    // Neither a root marker nor a referenced config: still gated.
+    assert!(language_servers("python", &[defined.clone()], &s, root)[0].require_root_marker);
+    let mut cfg = defined.clone();
+    configure_server(&mut cfg, root, root, &s);
+    assert!(cfg.settings.as_ref().and_then(|v| v.get("configuration")).is_none());
+    let missing = r#"repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    hooks:
+      - id: ruff
+        args: ["--config", "missing.toml"]
+"#;
+    std::fs::write(root.join(".pre-commit-config.yaml"), missing).unwrap();
+    assert!(language_servers("python", &[defined.clone()], &s, root)[0].require_root_marker);
+    let mut cfg = defined.clone();
+    configure_server(&mut cfg, root, root, &s);
+    assert!(cfg.settings.as_ref().and_then(|v| v.get("configuration")).is_none());
+
+    // A pre-commit-referenced config lets the server serve the project root itself.
+    let referenced = r#"repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    hooks:
+      - id: ruff-check
+        args: ["--config", "pre-commit/pyproject.toml"]
+"#;
+    std::fs::write(root.join(".pre-commit-config.yaml"), referenced).unwrap();
+    let servers = language_servers("python", &[defined.clone()], &s, root);
+    assert!(!servers[0].require_root_marker);
+    assert!(servers[0].root_markers.is_empty());
+    let mut cfg = defined;
+    configure_server(&mut cfg, root, root, &s);
+    let expected = config.to_string_lossy().into_owned();
+    assert_eq!(
+        cfg.settings.as_ref().and_then(|s| s.get("configuration")).and_then(|v| v.as_str()),
+        Some(expected.as_str())
     );
 }
 
