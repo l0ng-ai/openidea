@@ -2,9 +2,10 @@
 //! feature that works on that host (deployment, run targets, data sources).
 
 use crate::askpass::AuthPrompt;
+use crate::proxy::Proxy;
 use crate::secrets::{LegacyPasswordAction, SecretFile};
 use crate::session::{ConnectError, KeyPassphrases, PromptAnswer, Session, UnknownHostKey};
-use crate::target::{SshFiles, SshTarget};
+use crate::target::{SshFiles, SshTarget, known_address, split_address};
 use ide_core::remote_settings::{SshAuth, SshConfiguration};
 use ide_core::{IdeError, IdeResult};
 use parking_lot::{Mutex, RwLock};
@@ -32,6 +33,16 @@ pub struct SshManager {
     opening: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Host keys awaiting the user's trust, by key (configuration id or a caller's own).
     unknown: Mutex<HashMap<String, UnknownHostKey>>,
+}
+
+/// How a link's host names an SSH configuration, closest first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Match {
+    Id,
+    /// By the name or address in Settings.
+    Settings,
+    /// By the `HostName` in `~/.ssh/config`.
+    HostName,
 }
 
 impl SshManager {
@@ -80,12 +91,7 @@ impl SshManager {
         let old = std::mem::replace(&mut *self.configs.write(), configs.clone());
         for o in old {
             match configs.iter().find(|c| c.id == o.id) {
-                Some(n)
-                    if n.host == o.host
-                        && n.port == o.port
-                        && n.user == o.user
-                        && n.auth == o.auth
-                        && n.key_file == o.key_file => {}
+                Some(n) if SshTarget::from(n) == SshTarget::from(&o) => {}
                 Some(_) => {
                     self.retire(&o.id);
                 }
@@ -93,6 +99,9 @@ impl SshManager {
                     self.retire(&o.id);
                     self.entered.lock().remove(&o.id);
                     self.saved.delete(&o.id);
+                    let proxy = proxy_password_id(&o.id);
+                    self.entered.lock().remove(&proxy);
+                    self.saved.delete(&proxy);
                 }
             }
         }
@@ -153,6 +162,49 @@ impl SshManager {
             .find(|c| c.id == id)
             .cloned()
             .ok_or_else(|| IdeError::not_found(format!("no SSH configuration {id}")))
+    }
+
+    /// The configuration a link means by `host`: its id, else its name or address
+    /// (`[user@]host[:port]`), else the address `~/.ssh/config` gives its host. A link can come from
+    /// any web page, so `host` is only compared with what the user set up: a host without a
+    /// configuration, or with several, is an error and never connected to.
+    pub fn find_config(&self, host: &str) -> IdeResult<SshConfiguration> {
+        let mut found: Vec<(Match, SshConfiguration)> =
+            self.configs().into_iter().filter_map(|c| Some((self.matches(&c, host)?, c))).collect();
+        let closest = found.iter().map(|(m, _)| *m).min();
+        found.retain(|(m, _)| Some(*m) == closest);
+        match found.as_slice() {
+            [] => Err(IdeError::not_found(format!(
+                "No SSH configuration matches \"{host}\". Add the host in Settings › Tools › SSH Configurations."
+            ))),
+            [(_, config)] => Ok(config.clone()),
+            _ => {
+                let names: Vec<_> = found.iter().map(|(_, c)| c.name.as_str()).collect();
+                Err(IdeError::invalid(format!(
+                    "Several SSH configurations match \"{host}\": {}. Use the name of one in the link.",
+                    names.join(", ")
+                )))
+            }
+        }
+    }
+
+    fn matches(&self, config: &SshConfiguration, host: &str) -> Option<Match> {
+        if config.id == host {
+            return Some(Match::Id);
+        }
+        let address = known_address(&SshTarget::from(config), self.files.config.as_deref());
+        // A plain IPv6 address has colons too, so the whole text is compared as a host first.
+        if config.name == host || address.host.eq_ignore_ascii_case(host) {
+            return Some(Match::Settings);
+        }
+        let (user, name, port) = split_address(host);
+        if user.is_some_and(|u| u != address.user) || port.is_some_and(|p| p != address.port) {
+            None
+        } else if address.host.eq_ignore_ascii_case(name) {
+            Some(Match::Settings)
+        } else {
+            address.host_name.eq_ignore_ascii_case(name).then_some(Match::HostName)
+        }
     }
 
     /// Remembers the password / passphrase of configuration `id` for the session,
@@ -229,7 +281,7 @@ impl SshManager {
             let epoch = self.epoch(id);
             let config = self.config(id)?;
             let secret = self.secret_async(&config).await;
-            let session = match self.connect(id, &SshTarget::from(&config), secret.as_deref()).await {
+            let session = match self.connect_config(&config, secret.as_deref(), None).await {
                 Ok(session) => Arc::new(session),
                 Err(_) if self.epoch(id) != epoch => continue,
                 Err(e) => return Err(e),
@@ -274,6 +326,58 @@ impl SshManager {
         }
     }
 
+    /// Connects with `config`, looking up its proxy's password (else asking for it).
+    async fn connect_config(
+        &self,
+        config: &SshConfiguration,
+        secret: Option<&str>,
+        proxy_password: Option<String>,
+    ) -> IdeResult<Session> {
+        let mut target = SshTarget::from(config);
+        let password_id = proxy_password_id(&config.id);
+        if let Some(proxy) = target.proxy.as_mut().filter(|p| !p.login.is_empty()) {
+            proxy.password = match proxy_password {
+                Some(password) => Some(password),
+                None => match self.proxy_password(&password_id).await {
+                    Some(password) => Some(password),
+                    None => self.ask_proxy_password(&password_id, proxy).await?,
+                },
+            };
+        }
+        let session = self.connect(&config.id, &target, secret).await;
+        if session.as_ref().is_err_and(|e| target.proxy.as_ref().is_some_and(|p| p.is_login_refused(e))) {
+            // Asked for again on the next connection.
+            self.entered.lock().remove(&password_id);
+        }
+        session
+    }
+
+    /// `None` when nobody can be asked.
+    async fn ask_proxy_password(&self, id: &str, proxy: &Proxy) -> IdeResult<Option<String>> {
+        let Some(prompt) = self.prompt.read().clone() else { return Ok(None) };
+        let answer = prompt(format!("Password for proxy {}:", proxy.label()), true).await;
+        let (password, save) = answer.ok_or_else(IdeError::cancelled)?;
+        self.entered.lock().insert(id.to_owned(), password.clone());
+        if save {
+            let (saved, id, password) = (self.saved.clone(), id.to_owned(), password.clone());
+            let result = tokio::task::spawn_blocking(move || saved.set(&id, &password)).await;
+            if let Ok(Err(e)) = result {
+                tracing::warn!("SSH proxy password kept for this session only: {}", e.message);
+            }
+        }
+        Ok(Some(password))
+    }
+
+    /// The password entered this session, else the saved one.
+    async fn proxy_password(&self, id: &str) -> Option<String> {
+        if let Some(s) = self.entered.lock().get(id) {
+            return Some(s.clone());
+        }
+        // Off the async threads: the OS store may wait for the user.
+        let (saved, id) = (self.saved.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || saved.get(&id)).await.ok().flatten()
+    }
+
     /// A private session to `target`; an unknown host key is kept under `key`
     /// for [`SshManager::trust_host`].
     pub async fn connect(&self, key: &str, target: &SshTarget, secret: Option<&str>) -> IdeResult<Session> {
@@ -289,12 +393,17 @@ impl SshManager {
     }
 
     /// Connects with `config` as given (not necessarily saved) and describes the host.
-    pub async fn test(&self, config: &SshConfiguration, secret: Option<String>) -> IdeResult<String> {
+    pub async fn test(
+        &self,
+        config: &SshConfiguration,
+        secret: Option<String>,
+        proxy_password: Option<String>,
+    ) -> IdeResult<String> {
         let secret = match secret {
             Some(s) => Some(s),
             None => self.secret_async(config).await,
         };
-        let session = self.connect(&config.id, &SshTarget::from(config), secret.as_deref()).await?;
+        let session = self.connect_config(config, secret.as_deref(), proxy_password).await?;
         let out = session.exec("uname -srm 2>/dev/null || ver", None).await?;
         let os = out.stdout_str().trim().to_owned();
         Ok(if os.is_empty() {
@@ -322,6 +431,16 @@ impl SshManager {
         unused
     }
 
+    /// Connects anew for the next caller instead of sharing `session`, whose host has stopped
+    /// answering. Its other holders keep it: the keepalive ends it if the connection is gone.
+    pub fn forget(&self, id: &str, session: &Arc<Session>) {
+        let mut sessions = self.sessions.lock();
+        if sessions.get(id).is_some_and(|(_, s)| Arc::ptr_eq(s, session)) {
+            sessions.remove(id);
+            session.abort_config_listeners();
+        }
+    }
+
     /// Ids of the configurations with an open session.
     pub fn connected(&self) -> Vec<String> {
         self.sessions.lock().iter().filter(|(_, (_, s))| !s.is_closed()).map(|(k, _)| k.clone()).collect()
@@ -331,6 +450,11 @@ impl SshManager {
     pub fn needs_secret(&self, config: &SshConfiguration) -> bool {
         config.auth == SshAuth::Password && self.secret(config).is_none()
     }
+}
+
+/// Where the password of configuration `id`'s proxy is kept, beside the configurations' secrets.
+fn proxy_password_id(id: &str) -> String {
+    format!("ssh-proxy:{id}")
 }
 
 /// Where the passphrase of identity file `key` is kept, beside the configurations' secrets.
@@ -445,6 +569,7 @@ mod tests {
             key_file: String::new(),
             save_secret: true,
             start_directory: String::new(),
+            ..Default::default()
         };
 
         let worker_id = std::thread::current().id();
@@ -452,6 +577,124 @@ mod tests {
         assert_eq!(secret.as_deref(), Some("secret"));
         let store_thread = vault.thread_on_get.lock().take().expect("vault should be read");
         assert_ne!(store_thread, worker_id, "credential store read on the tokio worker");
+    }
+
+    fn config(id: &str, name: &str, auth: SshAuth, user: &str, host: &str, port: Option<u16>) -> SshConfiguration {
+        SshConfiguration {
+            id: id.into(),
+            name: name.into(),
+            host: host.into(),
+            port,
+            user: user.into(),
+            auth,
+            ..Default::default()
+        }
+    }
+
+    /// A manager with `configs`, and `ssh_config` as `~/.ssh/config`.
+    fn with_configs(dir: &Path, ssh_config: &str, configs: Vec<SshConfiguration>) -> SshManager {
+        let config = dir.join("config");
+        std::fs::write(&config, ssh_config).unwrap();
+        let files = SshFiles { known_hosts: dir.join("known_hosts"), config: Some(config) };
+        let manager = SshManager::with_files(dir.join("ssh-passwords.json"), files);
+        manager.set_configs(configs);
+        manager
+    }
+
+    #[test]
+    fn a_link_host_finds_the_configuration_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = with_configs(
+            dir.path(),
+            "Host dev\n  HostName 10.0.0.5\n  User ops\n  Port 2222\nHost gw\n  HostName 10.0.0.9\n",
+            vec![
+                config("ssh-1", "DevBox", SshAuth::OpenSsh, "", "dev", None),
+                config("ssh-2", "Build Server", SshAuth::KeyPair, "ci", "build.example.com", None),
+                config("ssh-3", "Direct", SshAuth::Password, "root", "10.0.0.9", Some(2200)),
+                config("ssh-4", "Gateway", SshAuth::OpenSsh, "me", "gw", None),
+                config("ssh-5", "IPv6", SshAuth::Password, "me", "fe80::1", None),
+            ],
+        );
+        for (host, id) in [
+            ("ssh-1", "ssh-1"),
+            ("DevBox", "ssh-1"),
+            ("dev", "ssh-1"),
+            // User, port and address come from `~/.ssh/config`.
+            ("ops@dev", "ssh-1"),
+            ("ops@dev:2222", "ssh-1"),
+            ("10.0.0.5", "ssh-1"),
+            ("ops@10.0.0.5", "ssh-1"),
+            ("Build Server", "ssh-2"),
+            ("BUILD.example.com", "ssh-2"),
+            ("ci@build.example.com:22", "ssh-2"),
+            // An address written in Settings is closer than one an alias stands for.
+            ("10.0.0.9", "ssh-3"),
+            ("root@10.0.0.9:2200", "ssh-3"),
+            ("me@10.0.0.9", "ssh-4"),
+            ("fe80::1", "ssh-5"),
+        ] {
+            assert_eq!(manager.find_config(host).unwrap().id, id, "{host}");
+        }
+        for host in [
+            "",
+            "other.example.com",
+            "build",
+            "example.com",
+            "root@dev",
+            "dev:22",
+            "ops@10.0.0.5:22",
+            "ci@build.example.com:2222",
+            // Only OpenSSH authentication reads the aliases, so `gw` is no address of ssh-3.
+            "root@gw",
+            "devbox;id",
+        ] {
+            let error = manager.find_config(host).unwrap_err();
+            assert_eq!(error.kind, ide_core::error::ErrorKind::NotFound, "{host}");
+        }
+    }
+
+    #[test]
+    fn a_link_host_with_several_configurations_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = with_configs(
+            dir.path(),
+            "Host a b\n  HostName 10.0.0.5\n",
+            vec![
+                config("ssh-1", "Me", SshAuth::Password, "me", "devbox", None),
+                config("ssh-2", "Root", SshAuth::Password, "root", "devbox", None),
+                config("ssh-3", "A", SshAuth::OpenSsh, "me", "a", None),
+                config("ssh-4", "B", SshAuth::OpenSsh, "me", "b", None),
+            ],
+        );
+        for (host, names) in [("devbox", "Me, Root"), ("10.0.0.5", "A, B")] {
+            let error = manager.find_config(host).unwrap_err();
+            assert!(error.message.contains(names), "{}", error.message);
+        }
+        assert_eq!(manager.find_config("root@devbox").unwrap().id, "ssh-2");
+        assert_eq!(manager.find_config("B").unwrap().id, "ssh-4");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn finding_a_link_host_runs_no_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran");
+        let touch = format!("touch {}", marker.display());
+        let manager = with_configs(
+            dir.path(),
+            &format!(
+                "Match exec \"{touch}\"\n  HostName 10.0.0.6\nMatch exec \"test %h = %n\"\n  User x\n\
+                 Host *\n  ProxyCommand {touch}; nc %h %p\n  HostName 10.0.0.5\n"
+            ),
+            vec![config("ssh-1", "DevBox", SshAuth::OpenSsh, "me", "dev", None)],
+        );
+        for host in ["10.0.0.5", "me@dev"] {
+            assert_eq!(manager.find_config(host).unwrap().id, "ssh-1");
+        }
+        for host in [format!("$({touch})"), format!("x;{touch}"), "10.0.0.6".into(), "-oProxyCommand=id".into()] {
+            assert!(manager.find_config(&host).is_err(), "{host}");
+        }
+        assert!(!marker.exists());
     }
 
     #[test]

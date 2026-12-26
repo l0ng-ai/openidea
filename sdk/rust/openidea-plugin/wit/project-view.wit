@@ -1,4 +1,4 @@
-package openidea:plugin@1.26.0;
+package openidea:plugin@1.27.0;
 
 /// Nodes of the native Project tree (API 1.21).
 interface project-view-types {
@@ -52,4 +52,20 @@ interface project-view-provider {
 
     /// `settings` is the current view options as a JSON object.
     modify-children: func(view-id: string, parent: native-node, children: list<native-node>, settings: string, ctx: borrow<invocation>) -> option<list<projection-node>>;
+}
+
+/// Optional export next to `project-view-provider`: folders the pane shows as
+/// their contents (API 1.27).
+interface project-view-inline-provider {
+    use project-view-types.{native-node};
+    use invocation.{invocation};
+
+    /// Paths of the folders below `parent` whose own children take their place, such as
+    /// a module's `src`. Naming a folder merged into a compacted child splits that row
+    /// there, and an inlined folder's children start their own rows. A project root may
+    /// name itself. A folder that is empty, still loading or cannot be read keeps its row,
+    /// and so do all of them when the call fails or exceeds the limits of `modify-children`.
+    /// New, Paste and a drop on the row of `parent` act on `parent`, not on an inlined folder.
+    /// The pane asks for an inlined folder's children as for an expanded folder's.
+    inline-folders: func(view-id: string, parent: native-node, children: list<native-node>, settings: string, ctx: borrow<invocation>) -> list<string>;
 }

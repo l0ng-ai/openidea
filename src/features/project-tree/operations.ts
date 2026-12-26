@@ -182,8 +182,23 @@ export async function openFile(
   }
 }
 
+/**
+ * The file a project view node stands for, when Jump to Source or its row opens it: a file's own
+ * path, the project or solution file of a generated root (`menuPath`), or the file of a leaf node
+ * (a project reference's `.csproj`).
+ */
+export function jumpFile(node: ProjectNode): string | null {
+  if (node.placeholder || node.virtualFolder) return null;
+  if (node.menuPath) return node.menuPath;
+  if (node.target) return node.target;
+  return node.dir || node.group ? null : node.path;
+}
+
 export function openSelection() {
-  for (const n of selectedNodes()) if (!n.dir) void openFile(n.path);
+  for (const n of selectedNodes()) {
+    const file = jumpFile(n);
+    if (file) void openFile(file);
+  }
 }
 
 /** Files among the selected nodes, for actions that open them. */

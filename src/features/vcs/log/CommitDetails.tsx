@@ -71,6 +71,11 @@ const LogDiffPreview = lazyComponent(() => import("../DiffEditor").then((m) => m
 /** Keyboard moves through several files quickly: preview the one the selection settles on. */
 const PREVIEW_DELAY = 120;
 
+/** The last diff shown from a log's commit. Selecting another commit remounts the pane, which moves this diff on. */
+let lastLogDiff: { scope: string | null; key: string } | null = null;
+
+const previewedKey = () => maybeEditorService()?.activeInput?.({ previewOnly: true })?.key;
+
 /** Key of the single root node wrapping every changed file (IDEA's changes browser root). */
 const CHANGES_ROOT = "changes:root";
 
@@ -329,9 +334,19 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     if (shown?.kind !== DIFF_KIND || !ordered.some((c) => diffInput(c.diff).key === shown.key)) return;
     const file = fileNodeAt(tree, [...sel][0]!)?.file;
     if (!file || diffInput(file.diff).key === shown.key) return;
+    previewInstead(shown.key, file);
+  };
+  const previewInstead = (shownKey: string, file: LogChange) => {
     previewTimer.current = setTimeout(() => {
-      if (!useToolWindowLayout.getState().maximized && editor?.activeInput?.({ previewOnly: true })?.key === shown.key)
-        void showChangesDiff([file], true, ordered).catch(() => undefined);
+      if (useToolWindowLayout.getState().maximized || previewedKey() !== shownKey) return;
+      void showChangesDiff([file], true, ordered).then(
+        () => {
+          // A merge's diff is not a DIFF_KIND input: note it here for the next commit.
+          const key = previewedKey();
+          if (key && key !== shownKey) lastLogDiff = { scope, key };
+        },
+        () => undefined,
+      );
     }, PREVIEW_DELAY);
   };
 
@@ -345,6 +360,7 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
       if (input?.kind !== DIFF_KIND) return;
       const change = ordered.find((c) => diffInput(c.diff).key === input.key);
       if (!change) return;
+      lastLogDiff = { scope, key: input.key };
       clearTimeout(previewTimer.current);
       const rel = changeTreePath(change);
       const key = `f:${rel}`;
@@ -364,7 +380,23 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
       offWindow();
       offEditor?.();
     };
-  }, [active, ordered, allDirs, changeTreePath]);
+  }, [active, ordered, allDirs, changeTreePath, scope]);
+
+  const revealFile = useGitLog((s) => s.revealFile);
+  // The preview tab still shows the previous selection's diff: move it on to the first file of this
+  // one, or close it when there is none.
+  const followCommit = useEffectEvent(() => {
+    if (!files || !active || !preview || fileHistory || diffLocation !== "editor") return;
+    const shownKey = previewedKey();
+    if (!shownKey || lastLogDiff?.scope !== scope || lastLogDiff.key !== shownKey) return;
+    const first = ordered[0];
+    if (!first) {
+      previewTimer.current = setTimeout(() => {
+        if (previewedKey() === shownKey) void maybeEditorService()?.closeInput?.(shownKey);
+      }, PREVIEW_DELAY);
+    } else if (!revealFile && !ordered.some((c) => diffInput(c.diff).key === shownKey)) previewInstead(shownKey, first);
+  });
+  useEffect(() => followCommit(), [ordered]);
 
   // Tree.reveal needs the expanded rows to have rendered. Suppress the reverse
   // preview update so it cannot reopen the diff and lose its requested chunk.
@@ -377,7 +409,6 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
 
   // A blame click navigates to the commit and preselects the annotated file, as IDEA's
   // changes browser does. Consume the request once this commit's files are in.
-  const revealFile = useGitLog((s) => s.revealFile);
   const consumeRevealFile = useEffectEvent((path: string) => {
     const hit = (files ?? []).find(
       (f) =>
@@ -671,14 +702,15 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
 export function changesMenu(changes: LogChange[], source?: { commit: Commit; total: number }): MenuItem[] {
   const one = changes.length === 1 ? changes[0]! : null;
   const edit = source ? { arg: { commit: source.commit, changes }, disabled: changes.length >= source.total } : null;
-  const pluginPaths = [
-    ...new Set(
-      changes
-        .filter((change) => change.after !== null)
-        .map((change) => absolutePath(change.path, change.repo ?? undefined)),
-    ),
-  ];
-  const contributed = pluginPaths.length ? menuGroupItems("gitLogChanges", { paths: pluginPaths }) : [];
+  // A file listed more than once (against each parent of a merge) is offered once.
+  const byPath = new Map<string, string | null>();
+  for (const change of changes) {
+    const path = absolutePath(change.path, change.repo ?? undefined);
+    if (!byPath.has(path)) byPath.set(path, change.after);
+  }
+  const revisions = [...byPath].map(([path, revision]) => ({ path, revision }));
+  const paths = revisions.filter((file) => file.revision !== null).map((file) => file.path);
+  const contributed = paths.length ? menuGroupItems("gitLogChanges", { paths, revisions }) : [];
   return [
     { kind: "action", action: "vcs.log.changes.showDiff", arg: changes },
     { kind: "action", action: "vcs.log.changes.compareWithLocal", arg: changes, disabled: !one?.after || one.readOnly },

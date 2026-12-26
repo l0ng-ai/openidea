@@ -7,6 +7,9 @@ import type {
   CapabilityInfo,
   CatalogPlugin,
   Consent,
+  InstallPreview,
+  InstallProblem,
+  InstallSet,
   MarketPlugin,
   PluginInfo,
   PluginStatus,
@@ -109,6 +112,44 @@ function askConsent(req: ConsentRequest): Promise<Consent | null> {
   if (consentPrompt) return consentPrompt(req);
   return Promise.resolve(req.capabilities.length === 0 ? { optional: [] } : null);
 }
+
+/** An install set with its packages downloaded: `previews` in the order of `set.plugins`. */
+export interface StagedSet {
+  set: InstallSet;
+  previews: InstallPreview[];
+}
+
+/** The install page of a plugin and the plugins it needs. */
+export interface InstallSetRequest {
+  /** The plugin the user chose; the others come along. */
+  pluginId: string;
+  staged: StagedSet;
+  /** Resolves and downloads again with these optional dependencies. */
+  stage: (optional: string[]) => Promise<StagedSet>;
+}
+
+/** What to install and the user's answer for each plugin of it. */
+export interface InstallSetAnswer {
+  staged: StagedSet;
+  consents: Readonly<Record<string, Consent>>;
+}
+
+export interface InstallSetPrompt {
+  ask(req: InstallSetRequest): Promise<InstallSetAnswer | null>;
+  /** Says why `name` can't be installed with what it needs. */
+  explain(name: string, problem: InstallProblem): Promise<void>;
+}
+
+let installSetPrompt: InstallSetPrompt | null = null;
+
+export function setInstallSetPrompt(prompt: InstallSetPrompt | null) {
+  installSetPrompt = prompt;
+}
+
+/** The consent of an install with nothing to confirm: the optional capabilities it has. */
+const keptConsent = (preview: InstallPreview): Consent => ({
+  optional: preview.capabilities.filter((c) => c.optional && c.granted).map((c) => c.id),
+});
 
 // --- loading ------------------------------------------------------------------
 
@@ -317,9 +358,106 @@ function nextInstall<T>(install: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/** Downloads of one install, each kept until `release`. */
+function stagedDownloads(id: string) {
+  const backend = pluginsBackend();
+  const folders = new Map<string, Promise<string>>();
+  const resolveSet = async (optional: string[]) => {
+    const set = await backend.marketInstallSet(id, optional);
+    const dirs = set.plugins.map((p) => {
+      const key = `${p.id}@${p.version}`;
+      const dir = folders.get(key) ?? backend.marketDownload(p.id, p.version);
+      folders.set(key, dir);
+      // Tried again when asked for again.
+      dir.catch(() => folders.delete(key));
+      return dir;
+    });
+    return { set, dirs: await Promise.all(dirs) };
+  };
+  return {
+    download: async () => void (await resolveSet([])),
+    stage: async (optional: string[]): Promise<StagedSet> => {
+      const { set, dirs } = await resolveSet(optional);
+      return { set, previews: await Promise.all(dirs.map((dir) => backend.previewInstall(dir))) };
+    },
+    folder: (p: { id: string; version: string }) => folders.get(`${p.id}@${p.version}`)!,
+    release: async () => {
+      const done = await Promise.allSettled(folders.values());
+      const dirs = done.flatMap((d) => (d.status === "fulfilled" ? [d.value] : []));
+      await Promise.allSettled(dirs.map((dir) => backend.releasePackagePreview(dir)));
+    },
+  };
+}
+
+/** Installs a marketplace plugin with the plugins it needs, from one install page. */
+async function installWithDependencies(id: string, options: InstallOptions): Promise<string | null> {
+  const downloads = stagedDownloads(id);
+  try {
+    await downloads.download();
+    return await nextInstall(async () => {
+      usePlugins.setState({ installing: true });
+      let installed: string | null = null;
+      try {
+        // Resolved again: an install before this one may have brought some of it.
+        let staged = await downloads.stage([]);
+        if (staged.set.problem) {
+          await explainProblem(id, staged.set.problem);
+          return null;
+        }
+        let consents: InstallSetAnswer["consents"];
+        if (staged.set.optional.length > 0 || staged.previews.some((p) => p.needsConsent)) {
+          const answer = await installSetPrompt?.ask({ pluginId: id, staged, stage: downloads.stage });
+          if (!answer) return null;
+          ({ staged, consents } = answer);
+        } else {
+          consents = Object.fromEntries(staged.previews.map((p) => [p.id, keptConsent(p)]));
+        }
+        const packages = await Promise.all(
+          staged.set.plugins.map(async (p) => ({ path: await downloads.folder(p), consent: consents[p.id]! })),
+        );
+        const infos = await pluginsBackend().installSet(packages);
+        const root = infos.find((p) => p.id === id);
+        const failed = infos.find((p) => p.status === "failed");
+        installed = root && root.status !== "failed" ? id : null;
+        if (root && (failed || !options.quiet)) {
+          const others = infos.filter((p) => p !== root).map((p) => `${p.name} ${p.version}`);
+          const along = others.join(", ");
+          notifications().notify({
+            group: "plugins",
+            level: failed ? "warning" : "info",
+            title: `Installed ${root.name} ${root.version}`,
+            body: failed
+              ? (failed.error ?? "The plugin failed to start.")
+              : others.length > 0
+                ? tx`Installed with it: ${along}`
+                : undefined,
+          });
+        }
+        return id;
+      } finally {
+        usePlugins.setState({ installing: false });
+        await refreshPlugins();
+        if (installed) announcePluginsChanged();
+        if (installed) await adoptIconTheme(installed);
+      }
+    });
+  } catch (e) {
+    notifications().notify({ group: "plugins", level: "error", title: "Could not install plugin", body: errorText(e) });
+    return null;
+  } finally {
+    void downloads.release();
+  }
+}
+
+async function explainProblem(id: string, problem: InstallProblem): Promise<void> {
+  const name = usePlugins.getState().market?.find((p) => p.id === id)?.name ?? id;
+  await installSetPrompt?.explain(name, problem);
+}
+
 /**
  * Downloads (and checks) a marketplace plugin, then the install page as from disk. Several
- * plugins download at once; their install pages follow one another.
+ * plugins download at once; their install pages follow one another. The plugins it needs
+ * install with it.
  */
 export async function installFromMarket(id: string, options: InstallOptions = {}): Promise<string | null> {
   if (usePlugins.getState().downloading[id]) return null;
@@ -327,6 +465,16 @@ export async function installFromMarket(id: string, options: InstallOptions = {}
   try {
     let dir: string;
     try {
+      const set = await pluginsBackend().marketInstallSet(id, []);
+      if (set.problem) {
+        await explainProblem(id, set.problem);
+        return null;
+      }
+      if (set.plugins.length > 1 || set.optional.length > 0) {
+        const installed = await installWithDependencies(id, options);
+        void refreshMarket(false);
+        return installed;
+      }
       dir = await pluginsBackend().marketDownload(id);
     } catch (e) {
       notifications().notify({
@@ -359,7 +507,11 @@ export async function updateAllPlugins(): Promise<number> {
   await refreshMarket(true);
   const updates = (usePlugins.getState().market ?? []).filter(isUpdate);
   let updated = 0;
-  for (const entry of updates) if (await installFromMarket(entry.id, { quiet: true })) updated++;
+  for (const entry of updates) {
+    // An earlier update may have brought this one along.
+    const current = usePlugins.getState().plugins.find((p) => p.id === entry.id)?.version;
+    if (current === entry.version || (await installFromMarket(entry.id, { quiet: true }))) updated++;
+  }
   if (updated > 0) {
     notifications().notify({ group: "plugins", level: "info", title: `Updated ${updated} plugins` });
   }
@@ -414,6 +566,16 @@ async function packageFolder(backend: PluginsBackend, picked: string): Promise<s
 interface InstallOptions {
   /** No notification when it installs (a batch reports once). */
   quiet?: boolean;
+  /**
+   * Installs only what needs nothing confirmed (an update installed at startup): when the
+   * install page would ask something, nothing is installed and this runs instead.
+   */
+  onNeedsConsent?: () => void;
+}
+
+/** Installs the unpacked package in `dir` (a downloaded update), after the installs already queued. */
+export function installPluginFrom(dir: string, options: InstallOptions = {}): Promise<string | null> {
+  return nextInstall(() => installFromDisk(dir, false, options));
 }
 
 /**
@@ -447,6 +609,10 @@ export async function installFromDisk(
   let installed: string | null = null;
   try {
     const preview = await backend.previewInstall(dir);
+    if (preview.needsConsent && options.onNeedsConsent) {
+      options.onNeedsConsent();
+      return null;
+    }
     const consent: Consent | null = preview.needsConsent
       ? await askConsent({
           pluginId: preview.id,
@@ -459,7 +625,7 @@ export async function installFromDisk(
           signerChanged: preview.signerChanged,
           warnings: preview.warnings,
         })
-      : { optional: preview.capabilities.filter((c) => c.optional && c.granted).map((c) => c.id) };
+      : keptConsent(preview);
     if (!consent) return null;
     const info = await backend.installDir(dir, consent);
     installed = info.status === "failed" ? null : info.id;

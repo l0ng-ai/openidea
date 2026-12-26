@@ -3,7 +3,8 @@
  * LSP workspace symbols, outline items). Mirrors the index's ordering:
  * exact > prefix > contiguous > camel-hump > subsequence; shorter wins ties.
  */
-import { createFuzzyMatcher } from "@/ui";
+import { createExactFuzzyMatcher } from "@/ui";
+import { layoutAlternative } from "@/platform/keyboardLayout";
 
 export interface LocalMatch {
   score: number;
@@ -27,7 +28,7 @@ interface PreparedPart {
 }
 
 function partOf(query: string, wordAligned: boolean): PreparedPart {
-  const fuzzy = createFuzzyMatcher(query);
+  const fuzzy = createExactFuzzyMatcher(query);
   return {
     text: query,
     lower: query.toLowerCase(),
@@ -45,6 +46,21 @@ function partOf(query: string, wordAligned: boolean): PreparedPart {
  * and token split are shared across candidates instead of redone for each.
  */
 export function createTextMatcher(query: string, opts: MatchOptions = {}): (text: string) => LocalMatch | null {
+  const direct = createMatcher(query, opts);
+  const alternate = layoutAlternative(query.trim());
+  const layout = alternate ? createMatcher(alternate, opts) : null;
+  return (text) => {
+    const hit = direct(text);
+    if (hit || !layout) return hit;
+    const viaLayout = layout(text);
+    return viaLayout ? { ...viaLayout, score: viaLayout.score - LAYOUT_PENALTY } : null;
+  };
+}
+
+/** Local matches found through the keyboard layout rank after every match of the typed query. */
+const LAYOUT_PENALTY = 10_000;
+
+function createMatcher(query: string, opts: MatchOptions = {}): (text: string) => LocalMatch | null {
   const q = query.trim();
   if (!q) return () => ({ score: 0, indices: [] });
   const wordAligned = !!opts.wordAligned;

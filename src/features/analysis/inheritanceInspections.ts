@@ -171,8 +171,8 @@ class ProjectView {
     const subclasses = await this.deps.subclasses();
     const seen = new Set<string>();
     const queue = [cls.decl];
-    while (queue.length) {
-      for (const sub of subclasses.get(declarationKey(queue.shift()!)) ?? []) {
+    for (const decl of queue) {
+      for (const sub of subclasses.get(declarationKey(decl)) ?? []) {
         const key = declarationKey(sub);
         if (seen.has(key)) continue;
         seen.add(key);

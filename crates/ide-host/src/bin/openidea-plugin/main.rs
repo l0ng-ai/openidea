@@ -699,6 +699,7 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                 updated_at: None,
                 featured: false,
                 suggest: Vec::new(),
+                depends: m.depends.iter().map(Into::into).collect(),
             })
         })();
         let entry = entry.map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1165,6 +1166,14 @@ optional = ["clipboard.read"]
 [capabilities.reasons]
 "java.agent" = "Captures SQL."
 
+[[depends]]
+id = "acme.base"
+version = "^1.2"
+
+[[depends]]
+id = "acme.extra"
+optional = true
+
 [[contributes.javaAgents]]
 path = "agent.jar"
 
@@ -1194,6 +1203,9 @@ command = "acme-tool"
             index.plugins[0].capabilities,
             ["project.read", "clipboard.read", "java.agent", "process:acme-tool"]
         );
+        let depends: Vec<_> =
+            index.plugins[0].depends.iter().map(|d| (d.id.as_str(), d.version.as_deref(), d.optional)).collect();
+        assert_eq!(depends, [("acme.base", Some("^1.2"), false), ("acme.extra", None, true)]);
     }
 
     #[test]

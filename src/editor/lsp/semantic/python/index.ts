@@ -30,8 +30,13 @@ import { pythonNegateComparisonIntentions } from "./negateComparison";
 import { pythonConditionalIntentions } from "./conditional";
 import { pythonSplitIfIntentions } from "./splitIf";
 import { pythonLambdaIntentions } from "./lambdaToFunction";
+import { pythonComprehensionIntentions } from "./comprehension";
 import { pythonLibraryImports } from "./libraryImports";
+import { pythonImportStyleIntentions } from "./relativeImport";
 import { pythonYieldFromIntentions } from "./yieldFrom";
+import { pythonTypeCommentIntentions } from "./typeComment";
+import { pythonMethodToPropertyIntentions } from "./methodToProperty";
+import { pythonTemplateStringIntentions } from "./templateString";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
 const VARIABLE_KINDS = new Set<PythonSymbolKind>([
@@ -91,11 +96,21 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonSplitIfIntentions(view),
       ...pythonLambdaIntentions(view),
       ...pythonYieldFromIntentions(view),
+      ...pythonMethodToPropertyIntentions(view),
+      ...pythonComprehensionIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,
   asyncIntentions: async (view, signal) =>
-    (await Promise.all([pythonTypeHintIntentions(view, signal), pythonLibraryImports(view, signal)])).flat(),
+    (
+      await Promise.all([
+        pythonTypeHintIntentions(view, signal),
+        pythonTypeCommentIntentions(view, signal),
+        pythonLibraryImports(view, signal),
+        pythonImportStyleIntentions(view, signal),
+        pythonTemplateStringIntentions(view, signal),
+      ])
+    ).flat(),
   implementMethods: implementPythonAbstractMethods,
   overrideMethods: overridePythonMethods,
   generate: pythonGenerateEntries,

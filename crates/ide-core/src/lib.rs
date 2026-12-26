@@ -20,6 +20,7 @@ pub mod input;
 pub mod inspection_settings;
 pub mod ipc_bytes;
 pub mod ipc_path;
+pub mod jar_manifest;
 pub mod java_runtime;
 pub mod jsonc;
 pub mod maven_config;

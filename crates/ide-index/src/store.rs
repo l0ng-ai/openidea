@@ -1,6 +1,6 @@
 //! Persistence of file records in redb, so a restart only re-parses changed files.
 
-use crate::data::{Containers, FileEntry, FileRecord, IndexData, Span, SpanSymbol, StoredSymbol};
+use crate::data::{Containers, FileRecord, IndexData, NewFile, Span, SpanSymbol, StoredSymbol};
 use crate::filter::{PathFilter, mtime_of};
 use ide_core::{Range, SymbolKind, TypeFlavor};
 use parking_lot::RwLock;
@@ -11,8 +11,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
-/// Bump when [`FileRecord`] or its encoding changes. 5: a symbol's definition flag.
-const SCHEMA: &str = "openidea-index-6";
+/// Bump when [`FileRecord`], its encoding or the meaning of a snapshot column changes.
+/// 7: a folder or ignore file the snapshot must not trust has the mtime [`STALE`].
+const SCHEMA: &str = "openidea-index-7";
+/// Recorded instead of the mtime of a folder or ignore file that may have changed unseen. No
+/// file has it, so the next start always finds it changed.
+pub(crate) const STALE: u64 = u64::MAX;
+pub(crate) const IGNORE_FILES: [&str; 2] = [".gitignore", ".ignore"];
+/// A repository nested in the project stops the ignore files above it, so the snapshot records
+/// which folders hold one. Only their presence counts.
+pub(crate) const REPO_MARKERS: [&str; 2] = [".git", ".jj"];
 /// redb's page cache, which otherwise grows to 1 GiB. Queries run on the in-memory snapshot;
 /// the database is read once at startup and written incrementally.
 const DB_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -41,6 +49,12 @@ fn insert_git_inputs(out: &mut std::collections::BTreeSet<std::path::PathBuf>, g
         out.insert(common.join("config"));
         out.insert(common.join("info/exclude"));
     }
+}
+
+/// A path as text that no other path has, for comparing only, never to be read back as a path:
+/// `Debug` escapes what is not UTF-8.
+pub(crate) fn exact_text(path: &Path) -> String {
+    format!("{path:?}")
 }
 
 /// External ignore/config inputs, including candidates that do not exist yet.
@@ -79,22 +93,24 @@ pub(crate) fn external_ignore_candidates(root: &Path) -> Vec<std::path::PathBuf>
                 .join("git/config"),
         );
     }
+    #[cfg(test)]
+    out.extend(EXTRA_IGNORE.with(|extra| extra.borrow().clone()));
     out.into_iter().collect()
 }
 
-/// Existing per-directory ignore files. Adding/removing one changes the
-/// directory mtime, which the manifest already validates before this list is used.
+/// Existing per-directory ignore files and repository markers. Adding one changes the
+/// directory mtime, so a start looks for new ones only in folders it re-lists.
 fn per_dir_ignore_candidates(root: &Path, dirs: &[String]) -> Vec<std::path::PathBuf> {
-    const NAMES: [&str; 2] = [".gitignore", ".ignore"];
     let dir = |rel: &String| if rel.is_empty() { root.to_owned() } else { root.join(rel) };
-    // One bit per name found: almost every folder holds neither.
+    // One bit per name found: almost every folder holds none.
     let found = par_map(dirs, |rel| {
         let dir = dir(rel);
-        NAMES.iter().enumerate().filter(|(_, name)| dir.join(name).is_file()).fold(0u8, |bits, (i, _)| bits | 1 << i)
+        let names = IGNORE_FILES.iter().chain(&REPO_MARKERS);
+        names.enumerate().filter(|(_, name)| has_ignore_input(&dir, name)).fold(0u8, |bits, (i, _)| bits | 1 << i)
     });
     let mut out = std::collections::BTreeSet::new();
     for (rel, bits) in dirs.iter().zip(found) {
-        for (i, name) in NAMES.iter().enumerate() {
+        for (i, name) in IGNORE_FILES.iter().chain(&REPO_MARKERS).enumerate() {
             if bits & 1 << i != 0 {
                 out.insert(dir(rel).join(name));
             }
@@ -103,12 +119,20 @@ fn per_dir_ignore_candidates(root: &Path, dirs: &[String]) -> Vec<std::path::Pat
     out.into_iter().collect()
 }
 
+/// Whether `dir` holds the ignore file or repository marker `name`.
+pub(crate) fn has_ignore_input(dir: &Path, name: &str) -> bool {
+    let path = dir.join(name);
+    if REPO_MARKERS.contains(&name) { path.exists() } else { path.is_file() }
+}
+
 /// Folders above which their stats run on several threads: each is an independent round trip,
 /// and a large tree has hundreds of thousands.
 const PARALLEL_STAT_DIRS: usize = 1024;
 
 #[cfg(test)]
 thread_local! {
+    /// One more outside ignore input for this thread, so a test need not set environment variables.
+    pub(crate) static EXTRA_IGNORE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
     /// Stat threads `par_map` started on this thread; `None` makes every start fail.
     pub(crate) static STAT_THREADS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(Some(0)) };
 }
@@ -414,7 +438,7 @@ impl Snapshot {
     }
 
     /// One file without its symbols.
-    pub(crate) fn file_entry(&self, file: usize, root: &Path) -> FileEntry {
+    pub(crate) fn file_entry(&self, file: usize, root: &Path) -> NewFile {
         let meta = self.meta[file];
         let rel = self.rel(file);
         let record = FileRecord {
@@ -424,12 +448,12 @@ impl Snapshot {
             symbols: Vec::new(),
             ignored: meta.ignored,
         };
-        FileEntry::new(root.join(rel), rel.to_owned(), record).0
+        NewFile::new(root.join(rel), rel.to_owned(), record).0
     }
 
     /// Fills an empty index with the snapshot's folders and `files`, each with the number it
     /// has here. The snapshot's text moves into the index; the rest of it is freed.
-    pub(crate) fn load_into(self, data: &mut IndexData, files: Vec<(FileEntry, usize)>, root: &Path) {
+    pub(crate) fn load_into(self, data: &mut IndexData, files: Vec<(NewFile, usize)>, root: &Path) {
         let dirs: Vec<(Box<str>, PathBuf, u32)> = (0..self.dirs_len())
             .filter_map(|i| {
                 let rel = self.dir(i);
@@ -444,7 +468,7 @@ impl Snapshot {
         data.load_bulk(files, text, move |i, text| symbols[i].spans(text), dirs);
     }
 
-    pub(crate) fn entry(&self, file: usize, root: &Path) -> (FileEntry, Vec<StoredSymbol>) {
+    pub(crate) fn entry(&self, file: usize, root: &Path) -> (NewFile, Vec<StoredSymbol>) {
         let meta = self.meta[file];
         let symbols = self
             .symbol_range(file)
@@ -471,7 +495,7 @@ impl Snapshot {
             })
             .collect();
         let rel = self.rel(file);
-        FileEntry::new(
+        NewFile::new(
             root.join(rel),
             rel.to_owned(),
             FileRecord { mtime: meta.mtime, size: meta.size, hash: meta.hash, symbols, ignored: meta.ignored },
@@ -566,8 +590,8 @@ impl Store {
             tracing::warn!("index cache {}: {e}", cache_dir.display());
             return None;
         }
-        // `Debug` escapes what is not UTF-8, so roots whose names read alike get different stamps.
-        let stamp = format!("{SCHEMA}\n{}\n{fingerprint}\n{root:?}", env!("INDEX_SOURCE_HASH"));
+        // Roots whose names read alike get different stamps.
+        let stamp = format!("{SCHEMA}\n{}\n{fingerprint}\n{}", env!("INDEX_SOURCE_HASH"), exact_text(root));
         Some(Self {
             db: RwLock::new(None),
             snapshot: cache_dir.join("index.snapshot"),
@@ -580,6 +604,7 @@ impl Store {
         self.snapshot.is_file()
     }
 
+    #[cfg(test)]
     pub(crate) fn remove_snapshot(&self) {
         let _ = std::fs::remove_file(&self.snapshot);
     }
@@ -681,15 +706,9 @@ impl Store {
     /// Only records persisted below `root` are included; content roots outside it
     /// are rescanned, as they are for the per-file records.
     ///
-    /// Returns the folder or ignore file (relative to the root, `""` for the root) whose change
-    /// after `not_after` would make the snapshot stale; nothing is written then, and the caller
-    /// decides whether a snapshot already on disk stays.
-    pub(crate) fn save_snapshot(
-        &self,
-        data: &IndexData,
-        filter: &PathFilter,
-        not_after: SystemTime,
-    ) -> Result<Option<String>> {
+    /// A folder or ignore file changed at or after `not_after`, or whose mtime cannot be read,
+    /// is recorded as [`STALE`], which the next start re-lists. Returns how many folders are.
+    pub(crate) fn save_snapshot(&self, data: &IndexData, filter: &PathFilter, not_after: SystemTime) -> Result<usize> {
         let guard = not_after.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
         let root = filter.root();
         let mut snap = Snapshot { filter: filter.stamp(), stamp: self.stamp.clone(), ..Default::default() };
@@ -706,24 +725,31 @@ impl Store {
         snap.rel_ends.reserve_exact(data.file_count as usize);
         snap.meta.reserve_exact(data.file_count as usize);
         snap.symbols.reserve_exact(data.symbol_count as usize);
+        // Ignore files the scan saw: one deleted since still shaped the index.
+        let mut indexed_ignores: std::collections::BTreeSet<std::path::PathBuf> = Default::default();
         // Where each container of the file being written is in `snap.text`.
         let mut containers = Containers::new();
-        for e in data.files.iter().flatten() {
+        for (slot, e) in data.files.iter().enumerate() {
+            let Some(e) = e else { continue };
+            let rel = data.rel_of(slot as u32);
             // Loading joins the saved name to the root, which has to give this file back.
-            if !filter.is_saved_as(&e.path, &e.rel) {
+            if !filter.is_saved_as(&e.path, rel) {
                 // A file of an outside content root is never saved, so it is not one left out.
                 snap.files_left_out |= e.path.starts_with(root);
                 continue;
             }
             containers.clear();
             // Siblings share a directory: allocate only when it is not already known.
-            let dir = e.dir().trim_end_matches('/');
+            let dir = data.dir_of(slot as u32).trim_end_matches('/');
             if !dirs.contains(dir) {
                 dirs.insert(dir.to_owned());
             }
-            snap.rels.push_str(&e.rel);
+            if IGNORE_FILES.iter().any(|name| rel.ends_with(name) && e.path.ends_with(name)) {
+                indexed_ignores.insert(e.path.to_path_buf());
+            }
+            snap.rels.push_str(rel);
             snap.rel_ends.push(fit(snap.rels.len())?);
-            for s in data.symbols_of(e) {
+            for s in data.symbols_of(slot as u32) {
                 let name_start = fit(snap.text.len())?;
                 snap.text.push_str(s.name);
                 let (container_start, container_len) = match s.container {
@@ -756,37 +782,11 @@ impl Store {
                 mtime: e.mtime,
                 size: e.size,
                 hash: e.hash,
-                ignored: e.ignored,
+                ignored: data.ignored_of(slot as u32),
                 sym_end: fit(snap.symbols.len())?,
             });
         }
         let dir_list: Vec<String> = dirs.into_iter().collect();
-        let stat = |path: &Path| std::fs::symlink_metadata(path).ok().map(|m| mtime_of(&m)).unwrap_or(0);
-        // The root changes most often (a file added at the top): checked before any thread starts.
-        let root_mtime = stat(root);
-        if root_mtime > guard {
-            return Ok(Some(String::new()));
-        }
-        // Once one folder changed after the scan the snapshot is dropped: stat no further.
-        let stale = std::sync::atomic::AtomicUsize::new(usize::MAX);
-        let mtimes = par_map(&dir_list, |rel| {
-            if rel.is_empty() {
-                return root_mtime;
-            }
-            if stale.load(std::sync::atomic::Ordering::Relaxed) != usize::MAX {
-                return 0;
-            }
-            let mtime = stat(&root.join(rel));
-            if mtime > guard {
-                let at = dir_list.binary_search(rel).unwrap_or(0);
-                stale.fetch_min(at, std::sync::atomic::Ordering::Relaxed);
-            }
-            mtime
-        });
-        let stale = stale.into_inner();
-        if stale != usize::MAX {
-            return Ok(Some(dir_list[stale].clone()));
-        }
         for rel in &dir_list {
             let count = if rel.is_empty() {
                 0
@@ -798,31 +798,41 @@ impl Store {
             snap.dir_ends.push(fit(snap.dirs.len())?);
             snap.dir_counts.push(count);
         }
-        snap.dir_mtimes = mtimes;
         let external: std::collections::BTreeSet<std::path::PathBuf> =
             external_ignore_candidates(root).into_iter().collect();
         let mut candidates: std::collections::BTreeSet<std::path::PathBuf> =
             per_dir_ignore_candidates(root, &dir_list).into_iter().collect();
         candidates.extend(external.iter().cloned());
+        candidates.extend(indexed_ignores.iter().cloned());
         for path in candidates {
             let meta = std::fs::metadata(&path).ok();
-            let present = meta.is_some();
-            let mtime = meta.as_ref().map_or(0, mtime_of);
-            if mtime > guard {
-                let changed = path.strip_prefix(root).unwrap_or(&path);
-                return Ok(Some(changed.to_string_lossy().replace('\\', "/")));
-            }
+            let marker = path.file_name().is_some_and(|name| REPO_MARKERS.iter().any(|marker| name == *marker));
+            // A deleted one the index still holds counts as present, so that its absence is a change.
+            let present = meta.is_some() || indexed_ignores.contains(&path);
+            let mtime = match &meta {
+                Some(meta) if !marker => Some(mtime_of(meta)).filter(|&mtime| mtime < guard).unwrap_or(STALE),
+                None if present => STALE,
+                _ => 0,
+            };
             // One below the root is in a listed folder, so it has a saved name; an external one is
             // only compared, since the next start lists the same paths.
             let is_external = external.contains(&path);
             let saved = filter.saved_name(&path).filter(|_| !is_external);
-            snap.ignore_paths.push_str(&saved.unwrap_or_else(|| path.to_string_lossy()));
+            snap.ignore_paths.push_str(&saved.unwrap_or_else(|| exact_text(&path).into()));
             snap.ignore_ends.push(fit(snap.ignore_paths.len())?);
-            snap.ignore_mtimes.push(if present { mtime } else { 0 });
-            snap.ignore_sizes.push(if present { meta.as_ref().map_or(0, |m| m.len()) } else { 0 });
+            snap.ignore_mtimes.push(mtime);
+            snap.ignore_sizes.push(meta.as_ref().filter(|_| !marker).map_or(0, |m| m.len()));
             snap.ignore_present.push(present);
             snap.ignore_external.push(is_external);
         }
+        // Last: a repository marker removed before it was looked for leaves its folder STALE.
+        let mtimes = par_map(&dir_list, |rel| {
+            let path = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
+            let mtime = std::fs::symlink_metadata(path).ok().map_or(0, |m| mtime_of(&m));
+            if mtime == 0 || mtime >= guard { STALE } else { mtime }
+        });
+        let stale = mtimes.iter().filter(|&&mtime| mtime == STALE).count();
+        snap.dir_mtimes = mtimes;
         fit(snap.rels.len())?;
         fit(snap.text.len())?;
         fit(snap.dirs.len())?;
@@ -845,7 +855,7 @@ impl Store {
         }
         let _ = std::fs::remove_file(&self.snapshot);
         std::fs::rename(&tmp, &self.snapshot).map_err(err)?;
-        Ok(None)
+        Ok(stale)
     }
 
     /// The columnar start-up snapshot, if it was written and still decodes.
@@ -949,6 +959,26 @@ impl Store {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn paths_that_read_alike_have_different_exact_texts() {
+        use std::os::unix::ffi::OsStrExt;
+        let names: [&[u8]; 4] = [b"a\xfe", b"a\xff", "a\u{fffd}".as_bytes(), br"a\xFF"];
+        let texts: std::collections::BTreeSet<String> =
+            names.iter().map(|name| exact_text(Path::new(std::ffi::OsStr::from_bytes(name)))).collect();
+        assert_eq!(texts.len(), names.len(), "{texts:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paths_that_read_alike_have_different_exact_texts() {
+        use std::os::windows::ffi::OsStringExt;
+        let wide = |unit: u16| std::ffi::OsString::from_wide(&[u16::from(b'a'), unit]);
+        let names = [wide(0xD800), wide(0xD801), wide(0xFFFD), r"a\u{d800}".into()];
+        let texts: std::collections::BTreeSet<String> = names.iter().map(|name| exact_text(Path::new(name))).collect();
+        assert_eq!(texts.len(), names.len(), "{texts:?}");
+    }
+
     #[test]
     fn roundtrip_and_reset_on_new_fingerprint() {
         let dir = tempfile::tempdir().unwrap();
@@ -1026,7 +1056,7 @@ mod tests {
 
     #[test]
     fn snapshot_roundtrips_and_is_invalidated_by_changes() {
-        use crate::data::{FileEntry, IndexData, StoredSymbol};
+        use crate::data::{IndexData, NewFile, StoredSymbol};
         use ide_core::{Range, SymbolKind};
 
         let dir = tempfile::tempdir().unwrap();
@@ -1046,12 +1076,11 @@ mod tests {
             ..Default::default()
         };
         let mut data = IndexData::default();
-        let (entry, symbols) =
-            FileEntry::new(std::path::PathBuf::from("/p/src/Order.rs"), "src/Order.rs".into(), record);
+        let (entry, symbols) = NewFile::new(std::path::PathBuf::from("/p/src/Order.rs"), "src/Order.rs".into(), record);
         data.insert(entry, symbols);
         // Content roots outside the project root are rescanned, not snapshotted.
         let (entry, symbols) =
-            FileEntry::new(std::path::PathBuf::from("/elsewhere/x.rs"), "x.rs".into(), FileRecord::default());
+            NewFile::new(std::path::PathBuf::from("/elsewhere/x.rs"), "x.rs".into(), FileRecord::default());
         data.insert(entry, symbols);
         store
             .save_snapshot(&data, &PathFilter::new(Path::new("/p"), &Vec::new().into(), &[]), SystemTime::now())

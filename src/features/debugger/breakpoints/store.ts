@@ -4,6 +4,7 @@
  * The backend keeps them across sessions and returns verification states.
  */
 import { create } from "zustand";
+import { markedFilesSettled } from "@/editor/core/markedFiles";
 import { movedPath } from "@/platform/fileOps";
 import { useProject } from "@/platform/project";
 import { call, commands, isTauri, type FileMove } from "@/platform/ipc";
@@ -143,12 +144,16 @@ export function flushBreakpoints(): Promise<void> {
 }
 
 async function drainBreakpoints() {
+  const marked = () => Object.keys(withLost(useBreakpoints.getState()));
+  await markedFilesSettled(marked);
   let paths = new Set([...timers.keys(), ...inFlight.keys(), ...Object.keys(useBreakpoints.getState().byFile)]);
   while (paths.size) {
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
     // oxlint-disable-next-line no-await-in-loop -- the debounce drain must repeat: syncing can schedule new timers, so the next batch is recomputed only after this one settles
     await Promise.all([...paths].map((path) => syncFile(path)));
+    // oxlint-disable-next-line no-await-in-loop -- a file can change again meanwhile, and its lines are sent then
+    await markedFilesSettled(marked);
     paths = new Set([...timers.keys(), ...inFlight.keys()]);
   }
   // The new session gets exactly the files listed here, even if a removal never reached the

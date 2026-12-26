@@ -451,7 +451,7 @@ export function pythonSymbolKinds(tree: Tree, doc: Text): Map<string, PythonSymb
     const start = node.parent?.name === "FunctionDefinition" ? scope(node.parent.parent) : scope(node);
     const resolved = resolve(node, name, start);
     if (resolved) return resolved;
-    if (isConstantName(name) && !BUILTIN_NAMES.has(name)) return "constant";
+    if (isConstantName(name) && !PYTHON_BUILTIN_NAMES.has(name)) return "constant";
     return undefined;
   };
 
@@ -569,7 +569,7 @@ export function pythonSyntaxRanges(
   return ranges;
 }
 
-const BUILTIN_NAMES = new Set(
+export const PYTHON_BUILTIN_NAMES = new Set(
   "abs aiter all anext any ascii bin bool breakpoint bytearray bytes callable chr classmethod compile complex delattr dict dir divmod enumerate eval exec filter float format frozenset getattr globals hasattr hash help hex id input int isinstance issubclass iter len list locals map max memoryview min next object oct open ord pow print property range repr reversed round set setattr slice sorted staticmethod str sum super tuple type vars zip __import__ BaseException Exception ArithmeticError AssertionError AttributeError EOFError ImportError IndexError KeyError LookupError NameError NotImplementedError OSError OverflowError RuntimeError StopIteration SyntaxError TypeError UnboundLocalError ValueError ZeroDivisionError".split(
     " ",
   ),
@@ -774,7 +774,7 @@ export function pythonFallbackRanges(
       const name = doc.sliceString(node.from, node.to);
       const kind =
         symbols.get(`${node.from}:${node.to}`) ??
-        (node.name === "VariableName" && BUILTIN_NAMES.has(name) ? "builtin" : undefined);
+        (node.name === "VariableName" && PYTHON_BUILTIN_NAMES.has(name) ? "builtin" : undefined);
       if (!kind) return;
       const local = kind === "parameter" || kind === "localVariable";
       ranges.push({
