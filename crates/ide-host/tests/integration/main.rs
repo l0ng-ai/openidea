@@ -54,6 +54,7 @@ mod network_images;
 mod open_project;
 mod plugin_agent_limits;
 mod plugin_clipboard;
+mod plugin_code_actions;
 mod plugin_code_semantics;
 mod plugin_commit;
 mod plugin_commit_svn;
