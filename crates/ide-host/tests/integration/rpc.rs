@@ -440,6 +440,7 @@ async fn local_deployment_runs_on_the_project_host() {
     for cmd in [
         "deploy_coverage",
         "deploy_upload",
+        "deploy_commit",
         "deploy_download",
         "deploy_delete_remote",
         "deploy_compare",
@@ -543,6 +544,65 @@ async fn local_deployment_runs_on_the_project_host() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "host download");
     invoke(&peer, "deploy_delete_remote", json!({"paths":[file]})).await.unwrap();
     assert!(!target.join("local.txt").exists());
+    invoke(&peer, "close_project", json!({})).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deploy_commit_uploads_commit_contents_into_the_configured_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    let target = tmp.path().join("mounted");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(&project).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(project.join("app.txt"), "v1").unwrap();
+    std::fs::write(project.join("gone.txt"), "old").unwrap();
+    git(&["add", "."]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"]);
+    let first = git(&["rev-parse", "HEAD"]).trim().to_owned();
+    std::fs::write(project.join("app.txt"), "v2").unwrap();
+    std::fs::write(project.join("new.txt"), "new").unwrap();
+    git(&["rm", "-q", "gone.txt"]);
+    git(&["add", "."]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "second"]);
+    let second = git(&["rev-parse", "HEAD"]).trim().to_owned();
+    // Uncommitted content must not be what gets deployed.
+    std::fs::write(project.join("app.txt"), "working tree").unwrap();
+    let project = ide_core::canonicalize(project).unwrap();
+    let slot = Arc::new(OnceLock::new());
+    let host = Arc::new(Host::new(common::host_config(tmp.path())));
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(host, Dispatcher::standard(), slot, sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let peer = Peer::connect(cr, cw, Arc::new(Client::default()));
+    invoke(&peer, "project_trust_set", json!({"path": project, "trusted": true, "folder": false})).await.unwrap();
+    invoke(&peer, "open_project", json!({"path": project})).await.unwrap();
+    let deployment = json!({"servers": [{"id":"local", "kind":"local", "rootPath":target}], "defaultServer":"local"});
+    invoke(&peer, "settings_set", json!({"scope":"project", "key":"deployment", "value":deployment.to_string()}))
+        .await
+        .unwrap();
+    let report =
+        invoke(&peer, "deploy_commit", json!({"repo": null, "commit": first, "server": null, "request": 1001}))
+            .await
+            .unwrap();
+    assert_eq!((report["files"].as_u64(), report["skipped"].as_u64()), (Some(2), Some(0)), "{report}");
+    assert_eq!(std::fs::read_to_string(target.join("app.txt")).unwrap(), "v1");
+    assert_eq!(std::fs::read_to_string(target.join("gone.txt")).unwrap(), "old");
+    assert!(!target.join("new.txt").exists());
+    let report =
+        invoke(&peer, "deploy_commit", json!({"repo": null, "commit": second, "server": "local", "request": 1002}))
+            .await
+            .unwrap();
+    assert_eq!((report["files"].as_u64(), report["skipped"].as_u64()), (Some(2), Some(1)), "{report}");
+    assert_eq!(std::fs::read_to_string(target.join("app.txt")).unwrap(), "v2");
+    assert_eq!(std::fs::read_to_string(target.join("new.txt")).unwrap(), "new");
+    assert_eq!(std::fs::read_to_string(project.join("app.txt")).unwrap(), "working tree");
     invoke(&peer, "close_project", json!({})).await.unwrap();
 }
 

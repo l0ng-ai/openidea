@@ -375,6 +375,7 @@ debug_threads                                trusted            project_host bin
 debug_unity_processes                        trusted            project_host bindings async
 debug_variables                              trusted            project_host bindings async
 dependency_versions                          trusted            project_host bindings async
+deploy_commit                                trusted            project_host bindings async
 deploy_compare                               trusted            project_host bindings async
 deploy_coverage                              always             project_host bindings async
 deploy_delete_remote                         trusted            project_host bindings async

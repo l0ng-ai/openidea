@@ -4,7 +4,7 @@ import type { SyncEntry } from "@/platform/ipc";
 import { hasIcon } from "@/ui/icons";
 
 const mocks = vi.hoisted(() => ({
-  actions: [] as { id: string; icon?: string; hidden?: boolean; run: (context: { arg: string[] }) => unknown }[],
+  actions: [] as { id: string; icon?: string; hidden?: boolean; run: (context: { arg: unknown }) => unknown }[],
   servers: [] as DeploymentServerValid[],
   groups: [] as { id: string; name: string; servers: string[] }[],
   defaultServer: "one",
@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   choose: vi.fn(),
   notify: vi.fn(),
   upload: vi.fn(),
+  deployCommit: vi.fn(),
   compare: vi.fn(),
   probe: vi.fn(),
   entryKind: vi.fn(),
@@ -73,6 +74,7 @@ vi.mock("@/platform/ipc", () => ({
   commands: {
     deployCoverage: async () => mocks.coverage,
     deployUpload: mocks.upload,
+    deployCommit: mocks.deployCommit,
     deployCompare: mocks.compare,
     fsProbe: mocks.probe,
     fsEntryKind: mocks.entryKind,
@@ -110,6 +112,7 @@ beforeEach(() => {
   ];
   mocks.choose.mockResolvedValue(null);
   mocks.upload.mockResolvedValue({ files: 1, skipped: 1, errors: [] });
+  mocks.deployCommit.mockResolvedValue({ files: 2, skipped: 1, errors: [] });
   mocks.compare.mockResolvedValue([]);
   mocks.probe.mockResolvedValue({ size: 8, binary: false, tooLarge: false });
   mocks.remoteOpen.mockResolvedValue("/cache/a");
@@ -199,6 +202,46 @@ describe("no default server", () => {
   it("turns automatic upload on with a default server", () => {
     start("deployment.toggleAutoUpload");
     expect(mocks.settingsSet).toHaveBeenCalledWith("project", "deployment.autoUpload", '"always"');
+  });
+});
+describe("deploy commit", () => {
+  const commit = { id: "abc123", repo: "/repo" };
+
+  it("deploys a commit to each server of a chosen group and reports each result", async () => {
+    mocks.groups = [{ id: "g", name: "Production", servers: ["one", "two"] }];
+    mocks.choose.mockResolvedValue("Production (group)");
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg: commit });
+    expect(mocks.choose).toHaveBeenCalledWith({
+      title: "Deploy Commit to",
+      items: ["one", "two", "Production (group)"],
+    });
+    expect(mocks.deployCommit.mock.calls).toEqual([
+      ["/repo", "abc123", "one", 1],
+      ["/repo", "abc123", "two", 1],
+    ]);
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Uploaded 2 files to one" }));
+  });
+
+  it("uses the default repository when the commit has none", async () => {
+    mocks.choose.mockResolvedValue("one");
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg: { id: "abc123" } });
+    expect(mocks.deployCommit).toHaveBeenCalledWith(null, "abc123", "one", 1);
+  });
+
+  it("warns when no server is configured", async () => {
+    mocks.servers = [];
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg: commit });
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "No deployment server configured" }));
+    expect(mocks.choose).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed server and continues with the rest of the group", async () => {
+    mocks.groups = [{ id: "g", name: "Production", servers: ["one", "two"] }];
+    mocks.choose.mockResolvedValue("Production (group)");
+    mocks.deployCommit.mockRejectedValueOnce(new Error("connection refused"));
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg: commit });
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Cannot upload to one" }));
+    expect(mocks.deployCommit).toHaveBeenCalledTimes(2);
   });
 });
 describe("deployment eligibility", () => {
@@ -490,6 +533,7 @@ describe("toolbar customization eligibility", () => {
 
   it("keeps internal actions hidden and Automatic Upload iconless", () => {
     for (const id of [
+      "deployment.deployCommit",
       "deployment.uploadLocalInto",
       "deployment.uploadFiles",
       "deployment.uploadFolder",

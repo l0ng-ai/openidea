@@ -61,6 +61,63 @@ pub async fn deploy_upload(
 }
 
 #[command(trust = trusted)]
+pub async fn deploy_commit(
+    window: &str,
+    host: &Host,
+    repo: Option<PathBuf>,
+    commit: String,
+    server: Option<String>,
+    request: RequestId,
+) -> IdeResult<TransferReport> {
+    // Deploys the files changed in `commit` with their contents at that commit.
+    let project = host.project(window)?;
+    let project_root = project.root.clone();
+    let read_project = project.clone();
+    let read_commit = commit.clone();
+    let (files, skipped) = crate::ops::blocking(move || {
+        read_project.with_log_repo_at(repo.as_deref(), |r| {
+            let repo_root = r.root().to_path_buf();
+            let mut files = Vec::new();
+            let mut skipped = 0u32;
+            for change in r.commit_files(&read_commit)? {
+                if matches!(change.kind, ide_vcs::ChangeKind::Deleted) {
+                    skipped += 1;
+                    continue;
+                }
+                let local = repo_root.join(&change.path);
+                if !local.starts_with(&project_root) {
+                    skipped += 1;
+                    continue;
+                }
+                let rev = Some(read_commit.as_str());
+                let mode = r.file_mode_at(&local, rev)?;
+                if matches!(mode.as_deref(), Some("120000" | "160000")) {
+                    skipped += 1;
+                    continue;
+                }
+                match r.file_bytes_at(&local, rev)? {
+                    Some(data) => files.push((local, data)),
+                    None => skipped += 1,
+                }
+            }
+            Ok((files, skipped))
+        })
+    })
+    .await?;
+    let token = host.begin_request(request);
+    let (mut report, done) = progress(project.sink.clone(), "Uploading", token.clone());
+    let r = host
+        .remote
+        .upload_data(&project.settings.effective(), &project.root, server.as_deref(), &files, token, &mut report)
+        .await;
+    done();
+    host.end_request(request);
+    let mut report = r?;
+    report.skipped += skipped;
+    Ok(report)
+}
+
+#[command(trust = trusted)]
 pub async fn deploy_download(
     window: &str,
     host: &Host,
@@ -257,6 +314,7 @@ pub async fn remote_upload_into(
 
 ide_command::domain!(
     deploy:
+    deploy_commit,
     deploy_compare,
     deploy_coverage,
     deploy_delete_remote,
