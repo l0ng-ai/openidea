@@ -1047,6 +1047,7 @@ export const commands = {
 	deploySync: (steps: SyncStep[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_sync", { steps, server, request })),
 	deployTestConnection: (connection: FsConnection, path: string, password: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("deploy_test_connection", { connection, path, password })),
 	deployUpload: (paths: IpcPath[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_upload", { paths, server, request })),
+	deployUploadRevisions: (files: RevisionFile[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_upload_revisions", { files, server, request })),
 	/**
 	 *  Show Diff in External Tool: starts the tool set in the global settings (never a
 	 *  project's, which a cloned repository could carry) on the two sides, on this machine
@@ -21423,6 +21424,13 @@ export type RevisionComparison = {
 	right: string,
 	leftLabel: string | null,
 	rightLabel: string | null,
+};
+
+/**  A file as it was in a commit. */
+export type RevisionFile = {
+	path: IpcPath,
+	/**  `None`: the commit deleted the file. */
+	revision: string | null,
 };
 
 export type RewrittenCommit = {
