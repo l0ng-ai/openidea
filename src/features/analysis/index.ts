@@ -24,6 +24,7 @@ import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
 import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
+import { pythonAugmentAssignmentExtension } from "./pythonAugmentAssignment";
 import { pythonMethodFirstArgAssignmentExtension } from "./pythonMethodFirstArgAssignment";
 import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
 import { pythonChainedComparisonsExtension } from "./pythonChainedComparisons";
@@ -223,6 +224,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-shadowing-builtins",
       extensions: pythonShadowingBuiltinsExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.python-augment-assignment",
+      extensions: pythonAugmentAssignmentExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());

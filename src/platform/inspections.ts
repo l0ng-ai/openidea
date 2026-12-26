@@ -405,6 +405,8 @@ export const PYTHON_DICT_CREATION_PRODUCER = "python-dict-creation";
 export const PYTHON_DICT_CREATION_INSPECTION = "builtin:python-dict-creation";
 export const PYTHON_SHADOWING_BUILTINS_PRODUCER = "python-shadowing-builtins";
 export const PYTHON_SHADOWING_BUILTINS_INSPECTION = "builtin:python-shadowing-builtins";
+export const PYTHON_AUGMENT_ASSIGNMENT_PRODUCER = "python-augment-assignment";
+export const PYTHON_AUGMENT_ASSIGNMENT_INSPECTION = "builtin:python-augment-assignment";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -1007,6 +1009,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports a function, class, parameter or assignment target that uses the name of a Python built-in, such as 'def list():' or 'list = []'. Built-in names are the ones the highlighter knows. Names with a single leading underscore, definitions directly in a class body, attribute and subscript targets and imports are left alone; a name that also shadows an outer-scope binding is reported by this check as well as by 'Shadowing names from outer scopes'. Alt+Enter renames the element. PyCharm's option to ignore a custom list of names is not available.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_AUGMENT_ASSIGNMENT_INSPECTION,
+    suppressId: "PyAugmentAssignment",
+    producer: PYTHON_AUGMENT_ASSIGNMENT_PRODUCER,
+    name: "Assignment can be replaced with augmented assignment",
+    group: "Python",
+    description:
+      "Reports an assignment that repeats its target on one side of a binary expression with a literal on the other, such as 'x = x + 1', and offers to replace it with the augmented assignment 'x += 1'. Works for +, -, *, /, //, %, **, &, |, ^, << and >>; the target must be a plain variable name, and for +, *, | and & it may also be the right operand. The literal must be a number, a string (including prefixed strings and plain f-strings without placeholders), True, False or None, since the check reads only the syntax tree and x += y can mutate a list in place where x = x + y creates a new one. Collection literals, negative numbers, strings with interpolations, parenthesized expressions, attributes and subscripts, annotated and chained assignments, assignments with a line continuation, and incomplete code are left alone. The inspection is off by default, as in PyCharm.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
   },
 ];
 
