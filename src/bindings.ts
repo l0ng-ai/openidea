@@ -10809,6 +10809,11 @@ export type DbTableInfo = {
 	kind: DbTableKind,
 	/**  The table's or view's comment; `None` when it has none, or the engine keeps no comments. */
 	comment?: string | null,
+	/**
+	 *  For a PostgreSQL declarative partition, its parent partitioned table as `schema.name`.
+	 *  `None` for plain tables and views; the parent may live in another schema.
+	 */
+	parent?: string | null,
 };
 
 export type DbTableKind = "table" | "view" | "materializedView";

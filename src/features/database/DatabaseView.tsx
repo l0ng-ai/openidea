@@ -70,6 +70,7 @@ import {
   type Loaded,
 } from "./store";
 import { DB_COLUMNS_DRAG } from "./columnDrop";
+import { partitionsOf, topLevelTables } from "./partitions";
 import { DB_VIEW_FOCUS, databaseTree, openTableData } from "./treeActions";
 import { newMenu, nodeMenu } from "./treeMenu";
 import styles from "./Database.module.css";
@@ -78,6 +79,7 @@ import { databaseRequest } from "./requests";
 
 const GROUP_LABELS: Record<Group, string> = {
   columns: "columns",
+  partitions: "partitions",
   keys: "keys",
   foreignKeys: "foreign keys",
   indexes: "indexes",
@@ -149,8 +151,10 @@ function status<T>(key: string, l: Loaded<T> | undefined, map: (v: T) => Node[])
 const primaryKey = (d: DbTableDetails) => d.columns.filter((c) => c.primaryKey).map((c) => c.name);
 
 /** Rows under a table: IDEA's columns / keys / foreign keys / indexes / checks folders (empty ones left out). */
-function groupsOf(d: DbTableDetails): Group[] {
+function groupsOf(d: DbTableDetails, partitions: number): Group[] {
   const g: Group[] = ["columns"];
+  // A partitioned table's partitions sit with its columns and indexes (issue #13735).
+  if (partitions) g.push("partitions");
   if (primaryKey(d).length) g.push("keys");
   if (d.foreignKeys.length) g.push("foreignKeys");
   if (d.indexes.length) g.push("indexes");
@@ -161,6 +165,7 @@ function groupsOf(d: DbTableDetails): Group[] {
 
 function groupSize(d: DbTableDetails, g: Group): number {
   if (g === "columns") return d.columns.length;
+  if (g === "partitions") return 0; // counted from the schema's table list, not the details
   if (g === "keys") return primaryKey(d).length ? 1 : 0;
   if (g === "foreignKeys") return d.foreignKeys.length;
   if (g === "checks") return d.checks?.length ?? 0;
@@ -300,7 +305,9 @@ export function DatabaseView() {
       ).length;
     if (folder === "packages") return packagesOf(id, schema).length;
     if (folder === "sequences") return sequencesOf(id, schema).length;
-    return (tablesOf(id, schema) ?? []).filter((t) => tableFolder(t.kind) === folder).length;
+    const tables = (tablesOf(id, schema) ?? []).filter((t) => tableFolder(t.kind) === folder);
+    // A partition whose parent is shown counts under that parent's partitions group, not here.
+    return folder === "tables" ? topLevelTables(schema, tables).length : tables.length;
   };
   const detailsOf = (id: string, schema: string, table: string, catalog?: string) => {
     const d = st.details[detailsKey(id, schema, table, catalog)];
@@ -415,15 +422,21 @@ export function DatabaseView() {
             sequence,
             ...at,
           }));
-        return (tablesOf(n.id, n.schema, n.catalog) ?? [])
-          .filter((t) => tableFolder(t.kind) === n.folder)
-          .map((table) => ({ kind: "table", key: `${n.key}/${treeIdentifier(table.name, n.catalog)}`, table, ...at }));
+        const tables = (tablesOf(n.id, n.schema, n.catalog) ?? []).filter((t) => tableFolder(t.kind) === n.folder);
+        return (n.folder === "tables" ? topLevelTables(n.schema, tables) : tables).map((table) => ({
+          kind: "table",
+          key: `${n.key}/${treeIdentifier(table.name, n.catalog)}`,
+          table,
+          ...at,
+        }));
       }
       case "table": {
         const d = st.details[detailsKey(n.id, n.schema, n.table.name, n.catalog)];
         if (!d || d.status === "loading") return undefined;
         if (d.status === "error") return [{ kind: "message", key: `${n.key}/err`, text: d.message, error: true }];
-        return groupsOf(d.value).map((group) => ({
+        const parentTables = tablesOf(n.id, n.schema, n.catalog) ?? [];
+        const partitions = partitionsOf(`${n.schema}.${n.table.name}`, parentTables).length;
+        return groupsOf(d.value, partitions).map((group) => ({
           kind: "group",
           key: `${n.key}/${group}`,
           id: n.id,
@@ -439,6 +452,15 @@ export function DatabaseView() {
         const fkCols = new Set(d.foreignKeys.flatMap((k) => k.columns));
         const at = { id: n.id, schema: n.schema, table: n.table, catalog: n.catalog };
         switch (n.group) {
+          case "partitions":
+            return partitionsOf(`${n.schema}.${n.table}`, tablesOf(n.id, n.schema, n.catalog) ?? []).map((table) => ({
+              kind: "table" as const,
+              key: `${n.key}/${treeIdentifier(table.name, n.catalog)}`,
+              id: n.id,
+              schema: n.schema,
+              catalog: n.catalog,
+              table,
+            }));
           case "columns":
             return d.columns.map((column) => ({
               kind: "column",
@@ -734,6 +756,8 @@ export function DatabaseView() {
       case "trigger":
         return `${n.trigger.timing} ${n.trigger.events}`.trim();
       case "group": {
+        if (n.group === "partitions")
+          return String(partitionsOf(`${n.schema}.${n.table}`, tablesOf(n.id, n.schema, n.catalog) ?? []).length);
         const d = detailsOf(n.id, n.schema, n.table, n.catalog);
         if (!d) return undefined;
         const size = groupSize(d, n.group);
