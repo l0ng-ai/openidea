@@ -17,9 +17,8 @@
  * annotations in place; only its keyword modifiers are checked and sorted, so `static public
  * @Nullable String f()` becomes `public static @Nullable String f()` while `public @Nullable
  * String f()` is left alone. With the option off, annotations always stay in their slots and only
- * the keyword modifiers are sorted. The "TYPE_USE annotations follow generation options" option
- * (`typeUseWithType`, off by default) is stored in the profile like the JetBrains option, but has
- * no effect here: the conservative rule above applies whether it is on or off.
+ * the keyword modifiers are sorted. The JetBrains option "TYPE_USE annotations follow generation
+ * options" needs `@Target` and is not offered.
  *
  * A comment between modifiers keeps the list from being reported or fixed, since moving modifier
  * tokens could move the comment. The fix reorders the modifier tokens (and rearranges safe
@@ -51,9 +50,8 @@ import { offsetsToRange } from "../../positions";
 const INTENTION_ID = "java.sortModifiers";
 const INSPECT_DELAY = 300;
 const SOURCE = "Java";
-/** JetBrains option field names. */
+/** JetBrains option field name. */
 const OPTION_REQUIRE_ANNOTATIONS_FIRST = "m_requireAnnotationsFirst";
-const OPTION_TYPE_USE_WITH_TYPE = "typeUseWithType";
 /** The canonical modifier order from JetBrains' `ModifierListUtil`. */
 const MODIFIER_ORDER = [
   "public",
@@ -120,14 +118,11 @@ const SAFE_PARENTS = new Set([
 export interface MissortedModifiersOptions {
   /** Require annotations before keyword modifiers (JetBrains' `m_requireAnnotationsFirst`). */
   requireAnnotationsFirst: boolean;
-  /** JetBrains' `typeUseWithType`; stored, but OpenIDEA cannot resolve `@Target`. */
-  typeUseWithType: boolean;
 }
 
 /** The option defaults from the inspection spec. */
 export const DEFAULT_MISSORTED_MODIFIERS_OPTIONS: MissortedModifiersOptions = {
   requireAnnotationsFirst: true,
-  typeUseWithType: false,
 };
 
 /** A modifier list that is not in canonical order; offsets are in the document. */
@@ -162,7 +157,6 @@ export function missortedModifiersOptions(profile: ProfileOverrides = inspection
       JAVA_MISSORTED_MODIFIERS_INSPECTION,
       OPTION_REQUIRE_ANNOTATIONS_FIRST,
     ),
-    typeUseWithType: inspectionOption(profile, JAVA_MISSORTED_MODIFIERS_INSPECTION, OPTION_TYPE_USE_WITH_TYPE),
   };
 }
 

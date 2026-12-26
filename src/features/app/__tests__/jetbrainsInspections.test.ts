@@ -643,7 +643,7 @@ it("carries the missorted modifiers inspection and its options over", () => {
     "builtin:java-missorted-modifiers": {
       enabled: true,
       severity: "none",
-      options: { m_requireAnnotationsFirst: false, typeUseWithType: true },
+      options: { m_requireAnnotationsFirst: false },
     },
   });
   expect(result.unmapped).toEqual([]);

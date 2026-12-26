@@ -29,7 +29,6 @@ const ID = JAVA_MISSORTED_MODIFIERS_INSPECTION;
 const INTENTION_ID = "java.sortModifiers";
 const LABEL = "Sort modifiers";
 const OPTION = "m_requireAnnotationsFirst";
-const TYPE_USE_OPTION = "typeUseWithType";
 const PATH = "/p/A.java";
 const OTHER_PRODUCER = "other-producer";
 
@@ -356,7 +355,7 @@ describe("annotations", () => {
 });
 
 describe("Check annotation order", () => {
-  const off: MissortedModifiersOptions = { requireAnnotationsFirst: false, typeUseWithType: false };
+  const off: MissortedModifiersOptions = { requireAnnotationsFirst: false };
 
   it("does not require annotations before keywords when off", () => {
     expect(findingsOf("class A { public @Deprecated void f() {} }", off)).toEqual([]);
@@ -373,14 +372,6 @@ describe("Check annotation order", () => {
       "class A { public final @Deprecated void f() {} }",
     );
     expect(findingsOf("class A { public @Deprecated final void f() {} }", off)).toEqual([]);
-  });
-
-  it("keeps the conservative rule when typeUseWithType is on", () => {
-    const withTypeUse: MissortedModifiersOptions = { requireAnnotationsFirst: true, typeUseWithType: true };
-    expect(findingsOf("class A { public @Nullable String f() { return null; } }", withTypeUse)).toEqual([]);
-    expect(sorted("class A { public @Deprecated void f() {} }", withTypeUse)).toBe(
-      "class A { @Deprecated public void f() {} }",
-    );
   });
 });
 
@@ -582,15 +573,14 @@ describe("quick fixes", () => {
 
 describe("options", () => {
   it("uses the JetBrains option defaults", () => {
-    expect(DEFAULT_MISSORTED_MODIFIERS_OPTIONS).toEqual({ requireAnnotationsFirst: true, typeUseWithType: false });
+    expect(DEFAULT_MISSORTED_MODIFIERS_OPTIONS).toEqual({ requireAnnotationsFirst: true });
     expect(inspectionOption({}, ID, OPTION)).toBe(true);
-    expect(inspectionOption({}, ID, TYPE_USE_OPTION)).toBe(false);
     expect(missortedModifiersOptions({})).toEqual(DEFAULT_MISSORTED_MODIFIERS_OPTIONS);
   });
 
   it("reads the options from the profile", () => {
-    const profile = { [ID]: { options: { [OPTION]: false, [TYPE_USE_OPTION]: true } } };
-    expect(missortedModifiersOptions(profile)).toEqual({ requireAnnotationsFirst: false, typeUseWithType: true });
+    const profile = { [ID]: { options: { [OPTION]: false } } };
+    expect(missortedModifiersOptions(profile)).toEqual({ requireAnnotationsFirst: false });
   });
 });
 
@@ -686,16 +676,6 @@ describe("the inspection", () => {
     setOptions({ [OPTION]: true });
     await settle();
     expect(diagnosticsFor(PATH)).toHaveLength(1);
-  });
-
-  it("leaves the conservative rule in place when typeUseWithType is on", async () => {
-    open(
-      "class A {\n" + "  public @Nullable String f() { return null; }\n" + "  public @Deprecated void g() {}\n" + "}\n",
-    );
-    setOptions({ [TYPE_USE_OPTION]: true });
-    await settle();
-    expect(diagnosticsFor(PATH)).toHaveLength(1);
-    expect(diagnosticsFor(PATH)[0]?.message).toBe("Missorted modifiers @Deprecated public");
   });
 
   it("publishes nothing while it is off, and again once it is on", async () => {

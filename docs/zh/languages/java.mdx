@@ -151,7 +151,7 @@ Maven 模块会编译到 Maven 自己的输出目录（`target/classes`、`targe
 
 报告不符合规范顺序的 Java 修饰符列表，例如 `static public final` 或 `public @Deprecated void`：关键字修饰符必须按 `public`、`protected`、`private`、`abstract`、`default`、`static`、`final`、`transient`、`volatile`、`synchronized`、`native`、`strictfp`、`transitive`、`sealed`、`non-sealed` 的顺序排列，`non-sealed` 视为一个修饰符。检查类、接口、枚举、record、注解类型、方法、字段、常量、构造方法、紧凑构造方法、局部变量、参数、资源和类型模式上的修饰符。修饰符之间有注释时不报告也不修复；不检查 `module-info` 中 `requires` 语句的修饰符。
 
-开启 **检查注解顺序**（默认开启）时，位于关键字修饰符之后的注解需要移到关键字之前，例如 `public @Deprecated void f()` 变为 `@Deprecated public void f()`。由于 OpenIDEA 无法解析 `@Target`，紧挨类型的注解永远不会被移动：`public @Nullable String f()` 保持不变，而 `static public @Nullable String f()` 这类列表只排序关键字修饰符（得到 `public static @Nullable String f()`）。关闭该选项后，注解保持原位，只排序关键字修饰符。**TYPE_USE 注解遵循生成选项**与 JetBrains 一样会被保存，但在这里没有效果：无论开启与否都采用上述保守规则。
+开启 **检查注解顺序**（默认开启）时，位于关键字修饰符之后的注解需要移到关键字之前，例如 `public @Deprecated void f()` 变为 `@Deprecated public void f()`。由于 OpenIDEA 无法解析 `@Target`，紧挨类型的注解永远不会被移动：`public @Nullable String f()` 保持不变，而 `static public @Nullable String f()` 这类列表只排序关键字修饰符（得到 `public static @Nullable String f()`）。关闭该选项后，注解保持原位，只排序关键字修饰符。
 
 **排序修饰符**（Alt+Enter）会原地重排修饰符记号，保留各修饰符位置之间的空白，文件的其他部分不变。此检查默认启用，级别为 INFORMATION，在编辑器中显示为提示（`none` 级别），Alt+Enter 仍会提供修复；在 **设置 › 编辑器 › 检查** 中提高级别后会高亮修饰符列表。此检查只读取语法树。
 

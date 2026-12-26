@@ -1344,17 +1344,10 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     name: "Missorted modifiers",
     group: "Java",
     description:
-      "Reports Java modifier lists that are not in JetBrains' canonical order, such as 'static public final' or 'public @Deprecated void', and offers 'Sort modifiers' to rewrite them as 'public static final' or '@Deprecated public void'. Keyword modifiers follow the order public, protected, private, abstract, default, static, final, transient, volatile, synchronized, native, strictfp, transitive, sealed, non-sealed. With 'Check annotation order' on (the default), annotations after keyword modifiers are moved before them only when they are not directly before a type, so 'public @Deprecated void f()' is fixed to '@Deprecated public void f()' while 'public @Nullable String f()' is left alone; a type-adjacent annotation list still has its keyword modifiers sorted. With the option off, annotations stay in place and only keyword modifiers are sorted. The option 'TYPE_USE annotations follow generation options' is stored like in JetBrains but has no effect, since OpenIDEA cannot resolve '@Target'; the conservative rule applies either way. A comment between modifiers keeps the list from being reported or fixed, and module 'requires' modifiers are not checked. The inspection is on by default at JetBrains' INFORMATION level, which OpenIDEA shows with the 'none' (hint) level; Alt+Enter offers the fix. The check reads only the syntax tree.",
+      "Reports Java modifier lists that are not in JetBrains' canonical order, such as 'static public final' or 'public @Deprecated void', and offers 'Sort modifiers' to rewrite them as 'public static final' or '@Deprecated public void'. Keyword modifiers follow the order public, protected, private, abstract, default, static, final, transient, volatile, synchronized, native, strictfp, transitive, sealed, non-sealed. With 'Check annotation order' on (the default), annotations after keyword modifiers are moved before them only when they are not directly before a type, so 'public @Deprecated void f()' is fixed to '@Deprecated public void f()' while 'public @Nullable String f()' is left alone; a type-adjacent annotation list still has its keyword modifiers sorted. With the option off, annotations stay in place and only keyword modifiers are sorted. A comment between modifiers keeps the list from being reported or fixed, and module 'requires' modifiers are not checked. The inspection is on by default at JetBrains' INFORMATION level, which OpenIDEA shows with the 'none' (hint) level; Alt+Enter offers the fix. The check reads only the syntax tree.",
     // As in JetBrains, INFORMATION means no highlighting by default (`none` maps to the hint severity).
     defaultLevel: "none",
-    options: [
-      { key: "m_requireAnnotationsFirst", label: "Check annotation order", default: true },
-      {
-        key: "typeUseWithType",
-        label: "TYPE_USE annotations follow generation options",
-        default: false,
-      },
-    ],
+    options: [{ key: "m_requireAnnotationsFirst", label: "Check annotation order", default: true }],
   },
 ];
 
