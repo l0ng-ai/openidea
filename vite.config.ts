@@ -190,8 +190,8 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     target: "safari15.4",
-    // Vite's default preloads every dynamic chunk on page load (920 `<link>` tags in this
-    // app), which delays first paint and adds hundreds of DOM nodes. Features load on demand.
+    // Preloading adds a `<link>` for every chunk a dynamic import needs, about 800 while the
+    // features start. The files are local, so it saves nothing. Styles still load with their chunk.
     modulePreload: false,
     // No source maps in the shipped bundle: Tauri embeds every file in `dist/`,
     // and the maps added ~17 MB (brotli-compressed) to the app for no runtime benefit.
