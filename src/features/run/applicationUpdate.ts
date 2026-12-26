@@ -177,13 +177,33 @@ export async function updateClasses(configId: string): Promise<void> {
 }
 
 /**
- * Asks how to update the application. From a toolbar button the chooser opens under it; from the
- * action (shortcut, Find Action) it opens in the middle of the window.
+ * The configuration a toolbar contribution asks to update: `ContributedToolbar` passes its
+ * `defaultArg` as a JSON string (`{ id, configId, kind, running, debug }`).
  */
-export function showApplicationUpdate(sessionId?: string, anchor?: HTMLElement): void {
+export function updateTargetConfigId(arg: unknown): string | undefined {
+  let value = arg;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return value && typeof value === "object" && "configId" in value && typeof value.configId === "string"
+    ? value.configId
+    : undefined;
+}
+
+/**
+ * Asks how to update the application. From a toolbar button the chooser opens under it; from the
+ * action (shortcut, Find Action) it opens in the middle of the window. `target` is a session id
+ * (`run1`, `debug:2`) or a configuration id from a toolbar contribution.
+ */
+export function showApplicationUpdate(target?: string, anchor?: HTMLElement): void {
   const state = useRun.getState();
   const candidates = updatableSessions();
-  const session = candidates.find((s) => s.id === (sessionId || state.activeSession)) ?? candidates[0];
+  const wanted = target || state.activeSession;
+  const session = candidates.find((s) => s.id === wanted || s.config.id === wanted) ?? candidates[0];
   if (!session) return;
   const policy = params(session)?.onUpdate ?? "ask";
   if (policy !== "ask" && updateAllowed(session.config, policy)) {

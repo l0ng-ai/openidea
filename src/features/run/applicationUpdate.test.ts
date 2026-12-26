@@ -85,6 +85,7 @@ import {
   updateOnDeactivation,
   updatableSessions,
   updateClasses,
+  updateTargetConfigId,
   useApplicationUpdates,
 } from "./applicationUpdate";
 const outputs = { classFiles: ["/out/A.class"], outputDirs: ["/out"] };
@@ -297,6 +298,23 @@ describe("Spring Boot application updates", () => {
     expect(mocks.menu.mock.calls[0]![2]).toEqual({ owner: button });
     showApplicationUpdate(boot.id);
     expect(mocks.menu.mock.calls[1]![0]).toBe("center");
+  });
+  it("updates the configuration a debug toolbar contribution names", () => {
+    mocks.state.sessions = [boot];
+    // The slot item's defaultArg is the JSON payload ContributedToolbar passes to the action.
+    const payload = JSON.stringify({
+      id: "7",
+      configId: boot.config.id,
+      kind: "spring-boot",
+      running: true,
+      debug: true,
+    });
+    showApplicationUpdate(updateTargetConfigId(payload));
+    expect(mocks.menu).toHaveBeenCalledTimes(1);
+    expect(updateTargetConfigId(payload)).toBe("boot");
+    expect(updateTargetConfigId({ configId: "tomcat:one" })).toBe("tomcat:one");
+    expect(updateTargetConfigId("not json")).toBeUndefined();
+    expect(updateTargetConfigId(undefined)).toBeUndefined();
   });
   it("uses current saved policies and defaults deactivation to doing nothing", async () => {
     mocks.state.sessions = [boot];
