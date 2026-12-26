@@ -8,7 +8,6 @@ import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import { updatePolicyDefaults, updatePolicyFields } from "./updatePolicies";
 import { enhancedRedefinitionField } from "./jvmTypes";
 import { runUpdateBuild, updateBuildError } from "./buildUpdate";
-import { enhancedRedefinitionField } from "./jvmTypes";
 
 const validatePort = (value: string) =>
   /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= 65535 ? null : "Port must be between 1 and 65535";
@@ -105,7 +104,6 @@ export const tomcatType: RunConfigTypeContribution = {
     },
     enhancedRedefinitionField,
     { key: "vmOptions", label: "VM options", control: "textarea", rows: 2, mono: true },
-    enhancedRedefinitionField,
     {
       key: "httpPort",
       label: "HTTP port",
