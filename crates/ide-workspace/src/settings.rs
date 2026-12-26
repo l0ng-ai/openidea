@@ -2113,6 +2113,22 @@ mod tests {
     }
 
     #[test]
+    fn completion_show_full_method_signatures_is_a_known_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let store = SettingsStore::load(&cfg, Some(&proj));
+
+        // Failed on main: the frontend setting key was missing from the backend `Settings`
+        // defaults, so writing it reported "unknown setting" and the toggle never applied.
+        let s = store.set(SettingsScope::Global, "editor.completion.showFullMethodSignatures", json!(true)).unwrap();
+        assert!(s.editor.completion.show_full_method_signatures);
+        let s = store.set(SettingsScope::Global, "editor.completion.showFullMethodSignatures", json!(false)).unwrap();
+        assert!(!s.editor.completion.show_full_method_signatures);
+    }
+
+    #[test]
     fn set_preserves_comments_and_validates() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
