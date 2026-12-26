@@ -453,6 +453,10 @@ export const PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION = "builtin:php-traditional
 export const PROPERTIES_TRAILING_SPACES_PRODUCER = "properties-trailing-spaces";
 export const PROPERTIES_TRAILING_SPACES_INSPECTION = "builtin:properties-trailing-spaces";
 
+/** JetBrains' "Redundant closing tag" inspection (`features/analysis/htmlExtraClosingTag.ts`). */
+export const HTML_EXTRA_CLOSING_TAG_PRODUCER = "html-extra-closing-tag";
+export const HTML_EXTRA_CLOSING_TAG_INSPECTION = "builtin:html-extra-closing-tag";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -747,6 +751,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "HTML",
     description:
       "Reports an HTML area, img, applet or input[type=image] element that has no alt attribute. Custom elements (tag names with a hyphen), input elements whose type is missing or is not image, and files in other languages are left alone. Alt+Enter inserts an empty alt attribute before the end of the tag, reusing the quote style of the tag's existing attributes. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: HTML_EXTRA_CLOSING_TAG_INSPECTION,
+    suppressId: "HtmlExtraClosingTag",
+    producer: HTML_EXTRA_CLOSING_TAG_PRODUCER,
+    name: "Redundant closing tag",
+    group: "HTML",
+    description:
+      "Reports closing tags of HTML void elements, such as </br> after <br> or </img> after <img>, that never take a closing tag. The closing tag must directly follow its element, with only whitespace between; standalone closing tags, closing tags whose element is not right before them, non-void elements, custom elements, namespaced names and content inside SVG or MathML are left alone. Alt+Enter removes the extra closing tag. The check reads only the syntax tree.",
     defaultLevel: "warning",
   },
   {
