@@ -1500,18 +1500,20 @@ fn declaring_pom(
     )))
 }
 
-/// The `.toml` of a version catalog the build imports as `group:artifact:version`, once a
-/// build has downloaded it.
+/// The `.toml` of a version catalog the build in `build_dir` imports as `group:artifact:version`,
+/// once a build has downloaded it.
 #[command(trust = trusted)]
 pub async fn gradle_published_catalog(
     host: &Host,
     window: &str,
     coordinates: String,
+    // Clients before it send none: the window's settings.
+    #[default] build_dir: ide_core::IpcPath,
 ) -> IdeResult<Option<ide_core::IpcPath>> {
     let project = host.project(window)?;
     blocking_value(move || {
-        ide_sdk::libraries::published_version_catalog(&project.root, &project.settings.effective(), &coordinates)
-            .map(Into::into)
+        let scope = workspace::pom_scope(&project, &build_dir);
+        ide_sdk::libraries::published_version_catalog(&scope.root, &scope.settings, &coordinates).map(Into::into)
     })
     .await
 }

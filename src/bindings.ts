@@ -1426,10 +1426,10 @@ export const commands = {
 	gradleDependencies: (gradlePath: string, configuration: string, offline: boolean, request: RequestId, buildDir: string | null) => typedError<GradleDependency[], IdeError>(__TAURI_INVOKE("gradle_dependencies", { gradlePath, configuration, offline, request, buildDir })),
 	gradleLinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_link_projects", { paths })),
 	/**
-	 *  The `.toml` of a version catalog the build imports as `group:artifact:version`, once a
-	 *  build has downloaded it.
+	 *  The `.toml` of a version catalog the build in `build_dir` imports as `group:artifact:version`,
+	 *  once a build has downloaded it.
 	 */
-	gradlePublishedCatalog: (coordinates: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("gradle_published_catalog", { coordinates })),
+	gradlePublishedCatalog: (coordinates: string, buildDir: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("gradle_published_catalog", { coordinates, buildDir })),
 	gradleUnlinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_unlink_projects", { paths })),
 	/**  Shows a GTK file chooser attached to `window`. `None` when the user cancels. */
 	gtkPickPaths: (options: GtkPickOptions) => typedError<IpcPath[] | null, IdeError>(__TAURI_INVOKE("gtk_pick_paths", { options })),
