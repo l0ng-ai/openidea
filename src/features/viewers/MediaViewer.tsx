@@ -7,6 +7,8 @@
 import { useEffect, useRef, useState } from "react";
 import { executeAction, getAction } from "@/platform/actions";
 import { canOpenWithSystemApp } from "@/platform/fileManager";
+import { useCanPhoneDownload } from "@/platform/phoneDownload";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { tx } from "@/platform/i18n";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { IconButton, T } from "@/ui";
@@ -36,6 +38,7 @@ export function MediaViewer({ input }: { input: EditorInput }) {
   const [unplayable, setUnplayable] = useState(false);
   const [meta, setMeta] = useState<Metadata | null>(null);
   const [reload, setReload] = useState(0);
+  const canDownloadToPhone = useCanPhoneDownload();
   const mediaRef = useRef<HTMLVideoElement & HTMLAudioElement>(null);
   useForwardFocus(mediaRef);
 
@@ -91,6 +94,14 @@ export function MediaViewer({ input }: { input: EditorInput }) {
             setReload((n) => n + 1);
           }}
         />
+        {canDownloadToPhone && !isVirtualUri(path) && getAction("file.downloadToPhone") && (
+          <IconButton
+            icon="download"
+            size="small"
+            title="Download"
+            onClick={() => void executeAction("file.downloadToPhone", path)}
+          />
+        )}
         <span className={styles.info}>{src ? details.join(" · ") : formatSize(size)}</span>
         <div className={styles.spacer} />
         <button

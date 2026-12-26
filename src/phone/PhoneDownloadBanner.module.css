@@ -1,0 +1,71 @@
+.stack {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 var(--island-gap) var(--island-gap);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2) var(--space-1-5) var(--space-3);
+  border-radius: var(--island-radius);
+  background: var(--bg-island);
+  border: 1px solid var(--border);
+  font-size: var(--fs-small);
+  color: var(--fg);
+}
+
+.icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--fg-strong);
+}
+
+.detail {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.progress {
+  width: 100%;
+}
+
+.cancel {
+  position: relative;
+  flex: none;
+}
+
+.cancel::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}

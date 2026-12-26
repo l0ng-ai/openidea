@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { useRemote } from "./remote";
 
 /** A phone connects to a desktop or directly to a host without entering desktop remote mode. */
-type PairedHost = { commands: string[]; host: boolean };
+type PairedHost = { connection?: number; view?: number; commands: string[]; host: boolean };
 export const usePairedHost = create<PairedHost | null>(() => null);
 
 const projects = new WeakMap<PairedHost, { commands: string[] }>();

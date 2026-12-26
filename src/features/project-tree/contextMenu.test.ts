@@ -1,4 +1,6 @@
+import { setCommandsRunElsewhere } from "@/platform/choosePath";
 import { clearContext, setContext } from "@/platform/context";
+import { usePairedHost } from "@/platform/hostCommands";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerActions, registerArgContext } from "@/platform/actions";
 import { useBuildModel } from "@/platform/buildModel";
@@ -96,6 +98,8 @@ afterEach(() => {
   useProjectTree.setState({ root: null });
   useProjectRoots.setState({ root: null, detected: [] });
   useRemote.setState({ session: null });
+  usePairedHost.setState(null);
+  setCommandsRunElsewhere(false);
 });
 
 describe("project view context menu", () => {
@@ -839,6 +843,22 @@ it("hands contributions the context their menu was prepared with", async () => {
     expect(labels(contextMenuItems([root], "center", { contributionContext }))).toContain("Prepared");
     // The empty area's menu is built without preparing.
     expect(labels(contextMenuItems([root]))).not.toContain("Prepared");
+  } finally {
+    off();
+  }
+});
+
+it("offers single-file Download to Downloads on a paired phone", () => {
+  const off = registerActions([{ id: "file.downloadToPhone", title: "Download", run: () => undefined }]);
+  try {
+    setCommandsRunElsewhere(true);
+    usePairedHost.setState({ connection: 1, view: 1, host: false, commands: ["fs_probe", "fs_read_range"] });
+    const file = node(`${ROOT}/report.pdf`);
+    const dir = node(`${ROOT}/src`, true);
+    expect(labels(contextMenuItems([file]))).toContain("Download");
+    expect(labels(contextMenuItems([file]))).not.toContain("Download to…");
+    expect(labels(contextMenuItems([dir]))).not.toContain("Download");
+    expect(labels(contextMenuItems([file, node(`${ROOT}/other.txt`)]))).not.toContain("Download");
   } finally {
     off();
   }

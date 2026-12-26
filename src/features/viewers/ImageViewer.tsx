@@ -15,8 +15,11 @@ import {
 } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
+import { executeAction, getAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
+import { useCanPhoneDownload } from "@/platform/phoneDownload";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { IconButton, showContextMenu, T, type MenuItem } from "@/ui";
 import { ColorPicker, rememberColor } from "@/ui/ColorPicker";
@@ -159,6 +162,7 @@ export function ImageViewer({ input, source }: { input: EditorInput; source?: st
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   const [reload, setReload] = useState(0);
+  const canDownloadToPhone = useCanPhoneDownload();
   const chessboard = useImageViewers((s) => s.chessboard);
   const grid = useImageViewers((s) => s.grid);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -374,6 +378,14 @@ export function ImageViewer({ input, source }: { input: EditorInput; source?: st
                   setError(null);
                   setReload((n) => n + 1);
                 }}
+              />
+            )}
+            {!live && canDownloadToPhone && !isVirtualUri(path) && getAction("file.downloadToPhone") && (
+              <IconButton
+                icon="download"
+                size="small"
+                title="Download"
+                onClick={() => void executeAction("file.downloadToPhone", path)}
               />
             )}
           </div>

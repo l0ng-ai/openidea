@@ -17,6 +17,8 @@ import clsx from "clsx";
 import { executeAction, getAction } from "@/platform/actions";
 import { canOpenWithSystemApp } from "@/platform/fileManager";
 import { call, commands } from "@/platform/ipc";
+import { useCanPhoneDownload } from "@/platform/phoneDownload";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { Icon, T } from "@/ui";
 import { formatSize, type BinaryInputData } from "./fileKinds";
@@ -111,6 +113,7 @@ export function HexViewer({ input }: { input: EditorInput }) {
   const data = input.data as BinaryInputData | undefined;
   const [total, setTotal] = useState(data?.size ?? 0);
   const [error, setError] = useState<string | null>(null);
+  const canDownloadToPhone = useCanPhoneDownload();
   const [pages, setPages] = useState<ReadonlyMap<number, Uint8Array>>(() => new Map());
   /** Pages requested or loaded (read in callbacks only). */
   const requested = useRef(new Set<number>());
@@ -251,6 +254,15 @@ export function HexViewer({ input }: { input: EditorInput }) {
         {canOpenWithSystemApp() && getAction(OPEN_WITH_APP) && (
           <button type="button" className={styles.textButton} onClick={() => void executeAction(OPEN_WITH_APP, path)}>
             <T>Open in Associated Application</T>
+          </button>
+        )}
+        {canDownloadToPhone && !isVirtualUri(path) && getAction("file.downloadToPhone") && (
+          <button
+            type="button"
+            className={styles.textButton}
+            onClick={() => void executeAction("file.downloadToPhone", path)}
+          >
+            <T>Download</T>
           </button>
         )}
       </div>
