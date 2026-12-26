@@ -67,6 +67,14 @@ fn assert_filename_only(idx: &ProjectIndex, path: &str) {
     assert_eq!(data.hot.rows[slot].sym_len, 0, "{path} must not have symbols");
 }
 
+/// Hash, mtime, size and symbol count of the indexed file at `rel`.
+fn file_entry(idx: &ProjectIndex, rel: &str) -> ([u8; 32], u64, u64, u32) {
+    let data = idx.shared.data.read();
+    let slot = data.hot.rows.iter().position(|row| row.live && row.rel(data.hot.text()) == rel).unwrap();
+    let entry = data.files[slot].as_ref().unwrap();
+    (entry.hash, entry.mtime, entry.size, data.hot.rows[slot].sym_len)
+}
+
 #[test]
 fn exact_file_names_keep_all_source_candidates() {
     let f = Fixture::new(&[
@@ -586,6 +594,83 @@ fn binary_files_are_classified_from_their_head_and_text_is_read_past_it() {
     let slot = data.hot.rows.iter().position(|row| row.live && row.rel(data.hot.text()) == "img/logo.rs").unwrap();
     let logo = data.files[slot].as_ref().unwrap();
     assert_eq!(logo.hash, [0; 32], "a binary file is not read whole to be hashed");
+}
+
+#[test]
+fn unsupported_files_are_listed_without_hash_or_symbols_and_survive_a_restart() {
+    let fx = Fixture::new(&[
+        ("src/app.py", "def greet():\n    pass\n"),
+        ("data.json", "{\"answer\": 42}\n"),
+        ("notes.txt", "plain notes\n"),
+    ]);
+    let check = |idx: &ProjectIndex| {
+        assert_eq!(symbols(idx, "greet", SymbolFilter::All), ["greet"]);
+        assert_eq!(files(idx, "data.json"), ["data.json"]);
+        assert_eq!(files(idx, "notes.txt"), ["notes.txt"]);
+        for rel in ["data.json", "notes.txt"] {
+            let (hash, _, _, syms) = file_entry(idx, rel);
+            assert_eq!(hash, [0; 32], "{rel} must not be content-hashed");
+            assert_eq!(syms, 0, "{rel} must not have symbols");
+        }
+        let (hash, _, _, syms) = file_entry(idx, "src/app.py");
+        assert_ne!(hash, [0; 32], "a supported file is content-hashed");
+        assert!(syms > 0);
+    };
+    let idx = fx.open();
+    check(&idx);
+    drop(idx);
+    let (idx, walked) = reopen(&fx);
+    assert!(!walked, "the unsupported files were not in the snapshot");
+    check(&idx);
+}
+
+#[test]
+fn a_shebang_only_script_is_indexed_from_its_head() {
+    let fx = Fixture::new(&[("scripts/run", "#!/usr/bin/env python3\ndef scripted():\n    pass\n")]);
+    let idx = fx.open();
+    assert_eq!(symbols(&idx, "scripted", SymbolFilter::All), ["scripted"]);
+    let (hash, _, _, syms) = file_entry(&idx, "scripts/run");
+    assert_ne!(hash, [0; 32]);
+    assert!(syms > 0);
+}
+
+#[test]
+fn a_multibyte_character_cut_by_the_head_sniff_keeps_shebang_detection() {
+    let line = format!("#!/usr/bin/env python3 {}\n", "é".repeat(5000));
+    let script = format!("{line}def after_long_line():\n    pass\n");
+    assert!(script.len() > 8192);
+    let fx = Fixture::new(&[("scripts/long", &script)]);
+    let idx = fx.open();
+    assert_eq!(symbols(&idx, "after_long_line", SymbolFilter::All), ["after_long_line"]);
+}
+
+#[test]
+fn unsupported_files_store_updated_metadata_on_touch_and_watcher_edits() {
+    let fx = Fixture::new(&[("notes.txt", "one\n")]);
+    let idx = fx.open();
+    let notes = fx.root.join("notes.txt");
+    let stored_mtime = |path: &Path| crate::filter::mtime_of(&std::fs::metadata(path).unwrap());
+    let first = file_entry(&idx, "notes.txt");
+    assert_eq!(first.1, stored_mtime(&notes));
+    assert_eq!((first.0, first.2, first.3), ([0; 32], 4, 0));
+
+    // Touched without new content: a stale record must get its new mtime, not stay stale forever.
+    let base = std::time::SystemTime::now() + Duration::from_secs(1_000);
+    write_at(&notes, "one\n", base);
+    idx.update(std::slice::from_ref(&notes), &[]);
+    assert!(idx.wait_idle(WAIT));
+    let touched = file_entry(&idx, "notes.txt");
+    assert_eq!(touched.1, stored_mtime(&notes));
+    assert_ne!(touched.1, first.1);
+    assert_eq!((touched.0, touched.2, touched.3), ([0; 32], 4, 0));
+
+    // Edited via a watcher event: both mtime and size are stored.
+    write_at(&notes, "one changed\n", base + Duration::from_secs(10));
+    idx.update(std::slice::from_ref(&notes), &[]);
+    assert!(idx.wait_idle(WAIT));
+    let edited = file_entry(&idx, "notes.txt");
+    assert_eq!(edited.1, stored_mtime(&notes));
+    assert_eq!((edited.0, edited.2, edited.3), ([0; 32], 12, 0));
 }
 
 #[test]

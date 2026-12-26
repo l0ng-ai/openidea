@@ -1368,6 +1368,8 @@ pub struct Repo {
     ignored: std::sync::RwLock<IgnoredNames>,
     /// Working-tree status from `git status` instead of gitoxide.
     cli_status: std::sync::atomic::AtomicBool,
+    /// Untracked folders the last full status named as a whole.
+    untracked_folders: std::sync::RwLock<Vec<String>>,
     /// Set once the worktree or its git directory is no longer valid so callers stop retrying it.
     stale: std::sync::atomic::AtomicBool,
     automatic_shelf: std::sync::RwLock<Option<shelf::AutomaticShelf>>,

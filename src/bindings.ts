@@ -1427,10 +1427,10 @@ export const commands = {
 	gradleDependencies: (gradlePath: string, configuration: string, offline: boolean, request: RequestId, buildDir: string | null) => typedError<GradleDependency[], IdeError>(__TAURI_INVOKE("gradle_dependencies", { gradlePath, configuration, offline, request, buildDir })),
 	gradleLinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_link_projects", { paths })),
 	/**
-	 *  The `.toml` of a version catalog the build imports as `group:artifact:version`, once a
-	 *  build has downloaded it.
+	 *  The `.toml` of a version catalog the build in `build_dir` imports as `group:artifact:version`,
+	 *  once a build has downloaded it.
 	 */
-	gradlePublishedCatalog: (coordinates: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("gradle_published_catalog", { coordinates })),
+	gradlePublishedCatalog: (coordinates: string, buildDir: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("gradle_published_catalog", { coordinates, buildDir })),
 	gradleUnlinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("gradle_unlink_projects", { paths })),
 	/**  Shows a GTK file chooser attached to `window`. `None` when the user cancels. */
 	gtkPickPaths: (options: GtkPickOptions) => typedError<IpcPath[] | null, IdeError>(__TAURI_INVOKE("gtk_pick_paths", { options })),
@@ -2160,7 +2160,7 @@ export const commands = {
 	 *  `doc` (its workspace member's, else the project's): PyCharm's "Import this name" for library
 	 *  symbols, which basedpyright offers for the project and the standard library only. The first
 	 *  request indexes the interpreter's `site-packages` in the background, and a change there
-	 *  re-indexes it; a request waits for the index until cancelled.
+	 *  re-indexes it; until the index is ready, a request reads the files containing `name`.
 	 */
 	navPythonLibraryImports: (doc: DocId, name: string, request: RequestId) => typedError<PythonImportCandidate[], IdeError>(__TAURI_INVOKE("nav_python_library_imports", { doc, name, request })),
 	/**  Like [`nav_resolve_module`], also in the installed packages and the standard library. */
@@ -3041,7 +3041,7 @@ export const commands = {
 	runTomcatHome: (home: string) => typedError<TomcatHome_Serialize, IdeError>(__TAURI_INVOKE("run_tomcat_home", { home })),
 	runTomcatInstallations: () => typedError<TomcatInstallation_Serialize[], IdeError>(__TAURI_INVOKE("run_tomcat_installations")),
 	runTomcatLog: (config: RunConfig_Deserialize, logKind: string, currentFile: string | null, offset: number) => typedError<TomcatLogChunk_Serialize, IdeError>(__TAURI_INVOKE("run_tomcat_log", { config, logKind, currentFile, offset })),
-	runTomcatSync: (config: RunConfig_Deserialize, module: string, classPaths: string[], resourcesOnly: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("run_tomcat_sync", { config, module, classPaths, resourcesOnly })),
+	runTomcatSync: (config: RunConfig_Deserialize, module: string, classPaths: string[], resourcesOnly: boolean) => typedError<TomcatSyncResult, IdeError>(__TAURI_INVOKE("run_tomcat_sync", { config, module, classPaths, resourcesOnly })),
 	runTomcatUpdate: (config: RunConfig_Deserialize, mode: string) => typedError<null, IdeError>(__TAURI_INVOKE("run_tomcat_update", { config, mode })),
 	/**  Temporary configurations as they are kept between sessions: without what settings derived. */
 	runWithoutDerived: (configs: RunConfig_Deserialize[]) => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_without_derived", { configs })),
@@ -24546,6 +24546,17 @@ export type TomcatLogChunk_Serialize = {
 	text: string,
 	nextOffset: number,
 	reset: boolean,
+};
+
+/**  Result of [`sync_outputs`]. */
+export type TomcatSyncResult = {
+	/**  The deployment now carries the module's current classes and web resources. */
+	synced: boolean,
+	/**
+	 *  A class was added or removed, or a resource inside a dependency module's archive changed:
+	 *  HotSwap cannot apply it, so the webapp needs a reload.
+	 */
+	reload: boolean,
 };
 
 /**  How tool calls between messages show. */

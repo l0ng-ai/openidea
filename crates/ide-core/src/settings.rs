@@ -18,6 +18,8 @@ pub struct Settings {
     pub general: GeneralSettings,
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
+    /// The active keymap of this operating system (see [`keymap_for_host_os`]).
+    #[serde(deserialize_with = "keymap_for_host_os")]
     pub keymap: String,
     pub files: FileSettings,
     /// Per-action keybinding overrides on top of the `keymap` preset: action id →
@@ -1322,6 +1324,36 @@ impl Default for Settings {
 /// IDEA's keymap for the OS (`src/platform/keymaps/`).
 fn default_keymap() -> &'static str {
     if cfg!(target_os = "macos") { "intellij-macos" } else { "intellij-windows" }
+}
+
+/// The operating systems the settings file keeps an active keymap for.
+pub const KEYMAP_OS: [&str; 3] = ["macos", "windows", "linux"];
+
+/// This system's entry in the `keymap` table.
+pub const HOST_KEYMAP_OS: &str = if cfg!(target_os = "macos") {
+    "macos"
+} else if cfg!(target_os = "windows") {
+    "windows"
+} else {
+    "linux"
+};
+
+/// The file holds one id for every system, or an id per system (`keymap = { macos = "custom.x" }`),
+/// so that a synced file doesn't switch the keymap of the others. A system without an entry has
+/// its default.
+fn keymap_for_host_os<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Id(String),
+        PerOs(BTreeMap<String, String>),
+    }
+    Ok(match Value::deserialize(d)? {
+        Value::Id(id) => id,
+        Value::PerOs(mut ids) => {
+            ids.remove(HOST_KEYMAP_OS).filter(|id| !id.trim().is_empty()).unwrap_or_else(|| default_keymap().into())
+        }
+    })
 }
 
 /// A named set of files: `file:src//*.ts && !file:*.test.ts` (project-relative path patterns
@@ -3709,6 +3741,16 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"editor":{"fontWeight":300,"boldFontWeight":600}}"#).unwrap();
         assert_eq!((s.editor.font_weight, s.editor.bold_font_weight), (300, 600));
         assert_eq!(s.editor.font_size, 13.0);
+    }
+
+    #[test]
+    fn keymap_per_os_table_resolves_to_the_host_os_entry() {
+        let table = serde_json::json!({ "keymap": { HOST_KEYMAP_OS: "custom.x", "other": "custom.y" } });
+        assert_eq!(serde_json::from_value::<Settings>(table).unwrap().keymap, "custom.x");
+        let without = serde_json::json!({ "keymap": { "other": "custom.y" } });
+        assert_eq!(serde_json::from_value::<Settings>(without).unwrap().keymap, default_keymap());
+        let plain = serde_json::json!({ "keymap": "eclipse-windows" });
+        assert_eq!(serde_json::from_value::<Settings>(plain).unwrap().keymap, "eclipse-windows");
     }
 
     #[test]

@@ -120,6 +120,7 @@ import {
   listenForApplicationDeactivation,
   showApplicationUpdate,
   updateClasses,
+  updateTargetConfigId,
   updatableSessions,
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
@@ -676,6 +677,15 @@ export function activate(): () => void {
       order: 7,
       component: lazyComponent(() => import("./UnitTestsView").then((m) => m.UnitTestsView)),
     }),
+    // The Debug tool window's console toolbar shows the Update button for debugged application
+    // configurations; the Run view has its own button. `ContributedToolbar` passes the session's
+    // `defaultArg` ({ id, configId, kind, running, debug }) to `run.updateApplication`.
+    registerMenuSlotItem("runConsole.toolbar", {
+      action: "run.updateApplication",
+      label: "Update Application",
+      icon: "refresh",
+      when: 'runDebug && runActive && (runConfigKind == "tomcat" || runConfigKind == "spring-boot")',
+    }),
     registerActions([
       {
         id: "unitTests.run",
@@ -843,7 +853,7 @@ export function activate(): () => void {
         category: "Run",
         icon: "refresh",
         when: "run.updatableRunning",
-        run: () => showApplicationUpdate(),
+        run: ({ arg }) => showApplicationUpdate(updateTargetConfigId(arg)),
       },
       {
         id: "run.updateClasses",

@@ -457,7 +457,7 @@ pub async fn nav_python_library_classes(
             return Ok(Vec::new());
         };
         let libraries = python_libraries_of(&config_dir, &project, &path);
-        let related = ide_index::python_library::classes_related_to(&libraries, &name, &syntax, &token);
+        let related = PYTHON_LIBRARIES.classes_related_to(&libraries, &name, &syntax, &token);
         if token.is_cancelled() {
             return Err(ide_core::IdeError::cancelled());
         }
@@ -837,7 +837,7 @@ static PYTHON_LIBRARIES: std::sync::LazyLock<PythonLibraries> = std::sync::LazyL
 /// `doc` (its workspace member's, else the project's): PyCharm's "Import this name" for library
 /// symbols, which basedpyright offers for the project and the standard library only. The first
 /// request indexes the interpreter's `site-packages` in the background, and a change there
-/// re-indexes it; a request waits for the index until cancelled.
+/// re-indexes it; until the index is ready, a request reads the files containing `name`.
 #[command(trust = always)]
 pub async fn nav_python_library_imports(
     host: &Host,
@@ -867,7 +867,7 @@ pub async fn nav_python_library_imports(
             return Ok(Vec::new());
         };
         let roots = interpreter_site_packages(&python);
-        Ok(PYTHON_LIBRARIES.index(&roots, &syntax, &token).map(|index| index.candidates(&name)).unwrap_or_default())
+        Ok(PYTHON_LIBRARIES.candidates(&roots, &syntax, &name, &token).unwrap_or_default())
     })
     .await;
     host.end_request(request);
