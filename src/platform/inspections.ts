@@ -619,6 +619,7 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports traditional array syntax (array()) in array literals and suggests replacing it with short array syntax ([]), turning array(1, 2) into [1, 2] and converting the array() literals nested in it together. Short array literals, Foo::array(...) method calls, incomplete literals, and 'array' in comments, strings, types, attributes and named arguments are left alone. Alt+Enter offers Convert to short array syntax. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
+    defaultEnabled: false,
   },
   {
     id: CUCUMBER_UNDEFINED_STEP_INSPECTION,

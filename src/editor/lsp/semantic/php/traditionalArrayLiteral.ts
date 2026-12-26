@@ -26,7 +26,7 @@ import { isMethodName, shortArrayChanges, traditionalArray } from "./shortArray"
 const INTENTION_ID = "php.shortArray";
 const INSPECT_DELAY = 300;
 
-/** On by default; a profile can turn it off. */
+/** Off by default; a profile can turn it on. */
 const isOn = () =>
   inspectionProfile()[PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION]?.enabled ??
   enabledByDefault(PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION);

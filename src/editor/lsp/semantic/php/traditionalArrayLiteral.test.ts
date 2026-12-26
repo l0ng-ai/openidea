@@ -309,13 +309,13 @@ describe("the inspection", () => {
     expect(phpTraditionalArrayLiteralFixes(view, from, to)).toHaveLength(1);
   });
 
-  it("is on by default", async () => {
+  it("is off by default", async () => {
     useProject.setState({ settings: null });
     const view = open("$a = array(1);\n");
     await settle();
-    expect(diagnosticsFor(PATH)).toHaveLength(1);
+    expect(diagnosticsFor(PATH)).toHaveLength(0);
     const { from, to } = offsetsOf(view, "array(1)");
-    expect(phpTraditionalArrayLiteralFixes(view, from, to)).toHaveLength(1);
+    expect(phpTraditionalArrayLiteralFixes(view, from, to)).toHaveLength(0);
   });
 
   it("reports nothing in a library source", async () => {
