@@ -476,9 +476,8 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
         }
-        match rx.try_recv() {
-            Ok(Ok(stream)) => break stream,
-            Ok(Err(_)) | Err(_) => {}
+        if let Ok(Ok(stream)) = rx.try_recv() {
+            break stream;
         }
         if std::time::Instant::now() >= deadline {
             return Err(IdeError::unavailable(
