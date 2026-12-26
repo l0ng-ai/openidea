@@ -799,10 +799,13 @@ struct Resolver {
     own: HashMap<(String, String, String), PathBuf>,
     /// The BOMs of `own` being read.
     importing: Vec<PathBuf>,
-    /// The open POMs that stand in for a parent Maven looks for in the repositories only, by coordinates.
-    parents: HashMap<String, PathBuf>,
+    /// The open POMs that stand in for a parent Maven looks for in the repositories only, by
+    /// coordinates; none for those of several POMs.
+    parents: HashMap<String, Option<PathBuf>>,
     /// Maven looks for a parent in the repositories only.
     parent_sought: bool,
+    /// The local repository doesn't have a parent that Maven looks for there.
+    parent_missing: bool,
 }
 
 /// `~/.m2/repository`, or `<localRepository>` from `~/.m2/settings.xml`.
@@ -1052,6 +1055,7 @@ impl Resolver {
             importing: Vec::new(),
             parents: HashMap::new(),
             parent_sought: false,
+            parent_missing: false,
             incomplete: false,
         }
     }
@@ -1121,6 +1125,7 @@ impl Resolver {
         if let Some(path) = self.repo_pom(&parent.group_id, &parent.artifact_id, &parent.version) {
             return Some(path);
         }
+        self.parent_missing = true;
         if let Some(path) = self.local_parent(dir, parent) {
             return Some(path);
         }
@@ -1138,7 +1143,7 @@ impl Resolver {
         if self.local_repo.as_ref().is_some_and(|repo| dir.starts_with(repo)) {
             return None;
         }
-        self.parents.get(&parent.coordinates()).cloned()
+        self.parents.get(&parent.coordinates()).cloned().flatten()
     }
 
     /// The open POMs that Maven can take as a parent, by coordinates: the only linked project with
@@ -1148,7 +1153,7 @@ impl Resolver {
         root: &Path,
         model: &MavenModel,
         settings: &ide_core::settings::MavenSettings,
-    ) -> HashMap<String, PathBuf> {
+    ) -> HashMap<String, Option<PathBuf>> {
         let unlinked = UnlinkedProjects::from_model(model, settings);
         // Two copies: nothing says which one is meant, and Maven takes one POM per coordinates.
         let mut found: HashMap<String, Option<PathBuf>> = HashMap::new();
@@ -1168,7 +1173,37 @@ impl Resolver {
                 found.entry(coordinates).or_insert(Some(path));
             }
         }
-        found.into_iter().filter_map(|(coordinates, pom)| Some((coordinates, pom?))).collect()
+        found
+    }
+
+    /// Takes the parents above `pom` that neither its project nor the local repository has from the
+    /// `others` open, also in place of a POM above the project that one of them hides.
+    fn add_other_parents(&mut self, root: &Path, pom: &Path, others: &OpenParents) {
+        let mut path = pom.to_path_buf();
+        let mut seen = HashSet::new();
+        loop {
+            path = self.maven_parents(&path).pop().unwrap_or(path);
+            if !seen.insert(path.clone()) {
+                return;
+            }
+            let Some(parent) = self.pom_ref(&path).and_then(|p| p.parent.clone()) else { return };
+            if self.repo_pom(&parent.group_id, &parent.artifact_id, &parent.version).is_some() {
+                return;
+            }
+            let coordinates = parent.coordinates();
+            if let Some(Some(above)) = self.parents.get(&coordinates)
+                && others.hides(root, above)
+            {
+                self.parents.remove(&coordinates);
+            }
+            // A property can have another value in the other project.
+            if !coordinates.contains("${") && !self.parents.contains_key(&coordinates) {
+                let found = others.find(root, &coordinates);
+                self.parents.insert(coordinates, found);
+            }
+            let Some(next) = self.local_parent(path.parent().unwrap_or(Path::new("")), &parent) else { return };
+            path = crate::gradle::normalize(&next);
+        }
     }
 
     /// The parents above `pom` from the first one that only [`Resolver::local_parent`] finds, and all
@@ -1894,7 +1929,7 @@ pub fn load_linked_skipping(
 ) -> MavenModel {
     let activation = ProfileActivation::new(root, settings, &[], None);
     let poms = project_poms(root, &settings.linked_projects, settings.auto_discover, skip_dir);
-    load_from_poms(root, default_local_repo(), &activation, settings, poms)
+    load_from_poms(root, default_local_repo(), &activation, settings, poms, &OpenParents::default())
 }
 
 pub(crate) fn load_with_repo(root: &Path, local_repo: Option<PathBuf>) -> MavenModel {
@@ -2129,6 +2164,8 @@ struct ReactorScan {
     dirs: Vec<PathBuf>,
     members: Vec<PathBuf>,
     poms: Vec<PathBuf>,
+    /// Those of `poms` that can be a parent, by coordinates.
+    parents: Vec<(String, PathBuf)>,
 }
 
 /// Folders of the modules that the reactor of `root/pom.xml` lists outside `root`
@@ -2173,6 +2210,7 @@ fn scan_reactor(root: &Path, first: &Path, activation: &ProfileActivation, unlin
         dirs: Vec::new(),
         members: Vec::new(),
         poms: Vec::new(),
+        parents: Vec::new(),
     };
     let mut stamped: HashSet<PathBuf> = HashSet::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
@@ -2189,6 +2227,7 @@ fn scan_reactor(root: &Path, first: &Path, activation: &ProfileActivation, unlin
         let dir = path.parent().unwrap_or(root).to_path_buf();
         let dir_canon = ide_core::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
         scan.members.push(dir_canon.clone());
+        scan.parents.extend(pom.parent_coordinates().map(|coordinates| (coordinates, canonical.clone())));
         scan.poms.push(canonical);
         if !dir_canon.starts_with(&canonical_root) {
             if canonical_root.starts_with(&dir_canon) {
@@ -2294,7 +2333,68 @@ pub fn load_with_activation(
     linked: &[String],
 ) -> MavenModel {
     let settings = ide_core::settings::MavenSettings { linked_projects: linked.to_vec(), ..Default::default() };
-    load_from_poms(root, local_repo, activation, &settings, project_poms(root, linked, true, |_| false))
+    let poms = project_poms(root, linked, true, |_| false);
+    load_from_poms(root, local_repo, activation, &settings, poms, &OpenParents::default())
+}
+
+/// The POMs of the project at `root` that can be a parent, by coordinates.
+pub fn parent_candidates(
+    root: &Path,
+    settings: &ide_core::settings::MavenSettings,
+    activation: &ProfileActivation,
+    skip_dir: impl Fn(&Path) -> bool,
+) -> Vec<(String, PathBuf)> {
+    let unlinked = UnlinkedProjects::load(root, settings);
+    let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    project_poms(root, &settings.linked_projects, settings.auto_discover, skip_dir)
+        .iter()
+        .flat_map(|pom| reactor(root, pom, activation, &[]).parents)
+        .filter(|(_, pom)| !unlinked.contains(&project_rel(&canonical_root, pom)))
+        .collect()
+}
+
+/// A project open in the window and its [`parent_candidates`].
+pub type OpenProject = (PathBuf, Vec<(String, PathBuf)>);
+
+/// The projects open in a window, read once a project looks for a parent that neither it nor the
+/// local repository has. The loads of one operation share it.
+#[derive(Debug)]
+pub struct OpenParents(std::sync::LazyLock<Vec<OpenProject>, Box<dyn FnOnce() -> Vec<OpenProject> + Send>>);
+
+impl Default for OpenParents {
+    fn default() -> Self {
+        Self::new(Vec::new)
+    }
+}
+
+impl OpenParents {
+    pub fn new(read: impl FnOnce() -> Vec<OpenProject> + Send + 'static) -> Self {
+        Self(std::sync::LazyLock::new(Box::new(read)))
+    }
+
+    /// The innermost open project `pom` is in.
+    fn owner(&self, pom: &Path) -> Option<&OpenProject> {
+        self.0.iter().filter(|(dir, _)| pom.starts_with(dir)).max_by_key(|(dir, _)| dir.components().count())
+    }
+
+    /// The only POM with these coordinates in the projects other than `root`.
+    fn find(&self, root: &Path, coordinates: &str) -> Option<PathBuf> {
+        let mut found = BTreeSet::new();
+        for (dir, parents) in self.0.iter().filter(|(dir, _)| dir != root) {
+            let same = parents.iter().filter(|(c, _)| c == coordinates).map(|(_, pom)| pom);
+            found.extend(same.filter(|pom| self.owner(pom).is_none_or(|(owner, _)| owner == dir)));
+        }
+        if found.len() == 1 { found.pop_first().cloned() } else { None }
+    }
+
+    /// Whether `pom`, above the project `root`, is in another open project that doesn't list it.
+    fn hides(&self, root: &Path, pom: &Path) -> bool {
+        if !pom.parent().is_some_and(|dir| dir != root && root.starts_with(dir)) {
+            return false;
+        }
+        let real = ide_core::canonicalize(pom).unwrap_or_else(|_| pom.to_path_buf());
+        self.owner(pom).is_some_and(|(_, parents)| parents.iter().all(|(_, listed)| *listed != real))
+    }
 }
 
 pub(crate) fn load_from_poms(
@@ -2303,6 +2403,7 @@ pub(crate) fn load_from_poms(
     activation: &ProfileActivation,
     settings: &ide_core::settings::MavenSettings,
     tops: Vec<PathBuf>,
+    others: &OpenParents,
 ) -> MavenModel {
     let linked = &settings.linked_projects;
     let mut resolver = Resolver::new(local_repo.clone(), activation.clone());
@@ -2310,8 +2411,16 @@ pub(crate) fn load_from_poms(
     if !resolver.parent_sought {
         return model;
     }
+    let missing = resolver.parent_missing;
     resolver.parents = resolver.open_parents(root, &model, settings);
-    if model.projects.iter().all(|p| resolver.local_parents(&root.join(&p.pom)).0.is_empty()) {
+    let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let poms: Vec<PathBuf> = model.projects.iter().map(|p| root.join(&p.pom)).collect();
+    if missing {
+        for pom in &poms {
+            resolver.add_other_parents(&canonical_root, pom, others);
+        }
+    }
+    if poms.iter().all(|pom| resolver.local_parents(pom).0.is_empty()) {
         return model;
     }
     let mut resolver = Resolver { parents: resolver.parents, ..Resolver::new(local_repo, activation.clone()) };
@@ -5155,6 +5264,46 @@ mod tests {
             assert_eq!(model.option_files, [root.join(".mvn").join(name)], "{name}");
             assert_eq!(build_files(&root, &model), [root.join("pom.xml")], "{name}");
         }
+    }
+
+    #[test]
+    fn other_projects_are_read_only_for_a_missing_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let write = |path: &str, text: String| {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), text).unwrap();
+        };
+        let pom = |id: &str, rest: &str| {
+            format!("<project><groupId>g</groupId><artifactId>{id}</artifactId><version>1</version>{rest}</project>")
+        };
+        let child = |parent: &str, rest: &str| {
+            let parent = format!(
+                "<parent><groupId>g</groupId><artifactId>{parent}</artifactId><version>1</version>{rest}</parent>"
+            );
+            pom("app", &parent)
+        };
+        write("repo/g/installed/1/installed-1.pom", pom("installed", "<packaging>pom</packaging>"));
+        write("near/pom.xml", pom("near", "<packaging>pom</packaging>"));
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let load = |text: String| {
+            write("app/pom.xml", text);
+            let count = reads.clone();
+            let others = OpenParents::new(move || {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Vec::new()
+            });
+            let (app, tops) = (root.join("app"), vec![root.join("app/pom.xml")]);
+            let repo = Some(root.join("repo"));
+            load_from_poms(&app, repo, &ProfileActivation::default(), &Default::default(), tops, &others);
+            reads.swap(0, std::sync::atomic::Ordering::Relaxed)
+        };
+        assert_eq!(load(pom("app", "")), 0);
+        assert_eq!(load(child("installed", "<relativePath/>")), 0);
+        write("pom.xml", pom("installed", "<packaging>pom</packaging>"));
+        assert_eq!(load(child("installed", "<relativePath/>")), 0);
+        assert_eq!(load(child("near", "<relativePath>../near/pom.xml</relativePath>")), 0);
+        assert_eq!(load(child("missing", "<relativePath/>")), 1);
     }
 
     #[test]

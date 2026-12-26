@@ -1,10 +1,40 @@
 use super::*;
+use ide_build::maven::{OpenParents, ProfileActivation, parent_candidates};
+use ide_workspace::ProjectSettingsReader;
 use std::path::PathBuf;
 
-pub(in crate::ops) struct Scope {
+pub(crate) struct Scope {
     pub root: PathBuf,
     pub cache: PathBuf,
     pub settings: Settings,
+    /// The projects of its window. Every load of the project needs them: one that finds other
+    /// parent POMs than its last sync takes that for out of date.
+    pub others: Arc<OpenParents>,
+}
+
+impl Scope {
+    /// A project with no other one in its window.
+    pub fn alone(root: PathBuf, cache: PathBuf, settings: Settings) -> Self {
+        Self { root, cache, settings, others: Default::default() }
+    }
+}
+
+/// The projects of the window at `root`, which can have each other's parent POMs. `cache` is the
+/// window's.
+pub(crate) fn open_parents(root: &Path, cache: &Path, mut settings: ProjectSettingsReader) -> Arc<OpenParents> {
+    let (window_root, cache) = (root.to_owned(), cache.to_owned());
+    Arc::new(OpenParents::new(move || {
+        let Ok(Some(workspace)) = ide_workspace::workspace::Workspace::load(&window_root) else { return Vec::new() };
+        let mut parents = |root: &Path| {
+            let settings = settings.effective_if_readable(root)?;
+            let maven = &settings.languages.java.maven;
+            let profiles = ide_build::maven_profiles(&cache_at(&window_root, &cache, root));
+            let activation = ProfileActivation::new(root, maven, &profiles, maven_jdk_version(root, &settings));
+            Some(parent_candidates(root, maven, &activation, skip_build_dir(root, &settings)))
+        };
+        let projects = workspace.projects.into_iter().filter(|p| p.is_dir());
+        projects.map(|root| (root.clone(), parents(&root).unwrap_or_default())).collect()
+    }))
 }
 
 pub(in crate::ops) fn scope_for(project: &Project, path: &Path) -> IdeResult<Scope> {
@@ -33,6 +63,11 @@ fn member_of<'a>(members: &'a [PathBuf], path: &Path) -> Option<&'a PathBuf> {
     members.iter().filter(|p| path.starts_with(p)).max_by_key(|p| p.components().count())
 }
 
+/// The scope of the window's own folder.
+pub(crate) fn window_scope(project: &Project) -> Scope {
+    scope_at(project, &project.root)
+}
+
 fn scope_at(project: &Project, root: &PathBuf) -> Scope {
     Scope {
         cache: cache_at(&project.root, &project.build_cache_dir(), root),
@@ -41,11 +76,12 @@ fn scope_at(project: &Project, root: &PathBuf) -> Scope {
         } else {
             project.settings.effective_for(root)
         },
+        others: open_parents(&project.root, &project.build_cache_dir(), project.settings.reader()),
         root: root.clone(),
     }
 }
 
-pub(in crate::ops) fn cache_at(window_root: &Path, cache: &Path, root: &Path) -> PathBuf {
+pub(crate) fn cache_at(window_root: &Path, cache: &Path, root: &Path) -> PathBuf {
     if root == window_root { cache.to_owned() } else { cache.join(crate::project::project_key(root)) }
 }
 
@@ -55,8 +91,9 @@ pub(super) fn scopes(project: &Project, config: &Path) -> IdeResult<Vec<Scope>> 
 
 /// [`scopes`] of the window at `root`, for callers that hold no [`Project`].
 pub(in crate::ops) fn scopes_in(root: &Path, cache: &Path, config: &Path, settings: Settings) -> IdeResult<Vec<Scope>> {
-    let mut reader = ide_workspace::ProjectSettingsReader::new(config);
-    scopes_at(root, cache, settings, |_| true, |root| reader.effective(root))
+    let mut reader = ProjectSettingsReader::new(config);
+    let others = open_parents(root, cache, ProjectSettingsReader::new(config));
+    scopes_at(root, cache, settings, others, |_| true, |root| reader.effective(root))
 }
 
 /// The [`scopes`] a reload of `dir` runs ([`selected`]), without reading the settings of the
@@ -67,22 +104,24 @@ pub(super) fn selected_scopes(
     tool: BuildTool,
     dir: Option<&str>,
 ) -> IdeResult<Vec<Scope>> {
-    let mut reader = ide_workspace::ProjectSettingsReader::new(config);
-    let settings = project.settings.effective();
-    selected_scopes_at(&project.root, &project.build_cache_dir(), settings, tool, dir, |root| reader.effective(root))
+    let mut reader = ProjectSettingsReader::new(config);
+    let (root, cache, settings) = (&project.root, project.build_cache_dir(), project.settings.effective());
+    let others = open_parents(root, &cache, ProjectSettingsReader::new(config));
+    selected_scopes_at(root, &cache, settings, others, tool, dir, |root| reader.effective(root))
 }
 
 fn selected_scopes_at(
     root: &Path,
     cache: &Path,
     settings: Settings,
+    others: Arc<OpenParents>,
     tool: BuildTool,
     dir: Option<&str>,
     member_settings: impl FnMut(&Path) -> Settings,
 ) -> IdeResult<Vec<Scope>> {
     // A Maven member is picked by its folder alone; a Gradle build needs the member's model.
     let candidate = |member: &Path| tool != BuildTool::Maven || dir.is_none_or(|dir| maven_selected(member, dir));
-    let scopes = scopes_at(root, cache, settings, candidate, member_settings)?;
+    let scopes = scopes_at(root, cache, settings, others, candidate, member_settings)?;
     Ok(scopes.into_iter().filter(|scope| selected(scope, root, tool, dir)).collect())
 }
 
@@ -92,6 +131,7 @@ fn scopes_at(
     root: &Path,
     cache: &Path,
     settings: Settings,
+    others: Arc<OpenParents>,
     candidate: impl Fn(&Path) -> bool,
     mut member_settings: impl FnMut(&Path) -> Settings,
 ) -> IdeResult<Vec<Scope>> {
@@ -101,9 +141,14 @@ fn scopes_at(
             .projects
             .into_iter()
             .filter(|p| p.is_dir() && candidate(p))
-            .map(|root| Scope { cache: cache_at(window_root, cache, &root), settings: member_settings(&root), root })
+            .map(|root| Scope {
+                cache: cache_at(window_root, cache, &root),
+                settings: member_settings(&root),
+                others: others.clone(),
+                root,
+            })
             .collect(),
-        None => vec![Scope { root: root.to_owned(), cache: cache.to_owned(), settings }],
+        None => vec![Scope { root: root.to_owned(), cache: cache.to_owned(), settings, others }],
     })
 }
 
@@ -122,7 +167,7 @@ fn needs_maven_reload(maven: &ide_build::MavenModel) -> bool {
 }
 
 pub(super) fn load_scopes(root: &Path, scopes: &[Scope]) -> BuildModel {
-    load_scopes_with(root, scopes, |scope| load(&scope.root, &scope.cache, &scope.settings))
+    load_scopes_with(root, scopes, load)
 }
 
 /// [`load_scopes`] with each member's model from `load`.
@@ -204,10 +249,7 @@ pub(super) fn selected(scope: &Scope, window_root: &Path, tool: BuildTool, dir: 
     let Some(dir) = dir else { return true };
     match tool {
         BuildTool::Maven => maven_selected(&scope.root, dir),
-        BuildTool::Gradle => load(&scope.root, &scope.cache, &scope.settings)
-            .gradle
-            .iter()
-            .any(|g| window_root.join(dir) == scope.root.join(&g.dir)),
+        BuildTool::Gradle => load(scope).gradle.iter().any(|g| window_root.join(dir) == scope.root.join(&g.dir)),
     }
 }
 
@@ -476,7 +518,7 @@ mod tests {
         assert!(!selected(&scopes[1], &workspace, BuildTool::Gradle, Some(&model.gradle[0].dir)));
         assert_eq!(ide_build::maven_profiles(&scopes[1].cache), Vec::<String>::new());
         let standalone = scopes_in(&members[0], &cache, &config, Settings::default()).unwrap();
-        assert_eq!(load_scopes(&members[0], &standalone), load(&members[0], &cache, &Settings::default()));
+        assert_eq!(load_scopes(&members[0], &standalone), load(&standalone[0]));
         ide_workspace::workspace::Workspace::save(&workspace, "Workspace", vec![members[1].clone()], false).unwrap();
         let scopes = scopes_in(&workspace, &cache, &config, Settings::default()).unwrap();
         let model = load_scopes(&workspace, &scopes);
@@ -502,11 +544,12 @@ mod tests {
         let cache = base.join("cache");
         let reload = |tool, dir: Option<&str>| {
             let mut read = Vec::new();
-            let scopes = selected_scopes_at(&workspace, &cache, Settings::default(), tool, dir, |root| {
-                read.push(root.to_owned());
-                Settings::default()
-            })
-            .unwrap();
+            let scopes =
+                selected_scopes_at(&workspace, &cache, Settings::default(), Default::default(), tool, dir, |root| {
+                    read.push(root.to_owned());
+                    Settings::default()
+                })
+                .unwrap();
             (scopes.into_iter().map(|s| s.root).collect::<Vec<_>>(), read)
         };
         let first = absolute(&members[0], "");
@@ -531,8 +574,8 @@ mod tests {
         std::fs::write(root.join("pom.xml"), "<project><artifactId>parent</artifactId><packaging>pom</packaging><modules><module>enabled</module><module>hidden</module></modules></project>").unwrap();
         let mut settings = Settings::default();
         settings.languages.java.maven.unlinked_projects = vec!["hidden/pom.xml".into()];
-        let scope = Scope { root: root.clone(), cache: root.join("cache"), settings };
-        let model = load(&scope.root, &scope.cache, &scope.settings);
+        let scope = Scope::alone(root.clone(), root.join("cache"), settings);
+        let model = load(&scope);
         assert_eq!(update_files(&root, &[scope], &model, BuildTool::Maven, None), [root.join("enabled/pom.xml")]);
     }
 }

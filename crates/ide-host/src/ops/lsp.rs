@@ -1794,7 +1794,7 @@ async fn download_maven_sources(
             .ok_or_else(|| IdeError::unavailable("Maven local repository is unavailable"))?;
         let artifact = ide_build::maven::sources::artifact(&jar, &repository)
             .ok_or_else(|| IdeError::invalid("not an artifact in the Maven local repository"))?;
-        let model = super::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let model = super::build::load(&super::build::workspace::window_scope(&project));
         let maven = model.maven.ok_or_else(|| IdeError::unavailable("no Maven project"))?;
         let owns = |p: &&ide_build::maven::MavenProject| {
             p.dependencies.iter().any(|d| d.group_id == artifact.group && d.artifact_id == artifact.name)

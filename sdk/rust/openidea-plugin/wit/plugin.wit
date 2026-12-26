@@ -44,6 +44,7 @@ world plugin {
     import mcp;
     import settings;
     import extensions;
+    import plugin-apis;
     import agents;
 
     export lifecycle;

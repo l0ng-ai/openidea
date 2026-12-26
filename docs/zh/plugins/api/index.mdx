@@ -27,6 +27,7 @@ description: "openidea:plugin WIT 包中的每个 interface：一句话说明及
 | `ui`               | [host.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/host.wit)               | 通知（API 1.5 起可只发给某个项目）、状态栏项、上下文键、选择器、输入框、确认框、文件夹选择、剪贴板、打开 URL、界面语言、浅色/深色外观（API 1.26）、Run/Debug 控制台高亮规则（API 1.12） |
 | `storage`          | [host.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/host.wit)               | 插件的持久键值存储（64 MiB）                                                                                                                                                            |
 | `command-runner`   | [host.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/host.wit)               | 运行 IDE 操作和其他插件的命令（API 1.4，`ide.commands`）                                                                                                                                |
+| `plugin-apis`      | [plugin-apis.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/plugin-apis.wit) | 调用其他插件公开的 API（API 1.27，`plugin:<API id>`）                                                                                                                                   |
 | `language-servers` | [host.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/host.wit)               | 向正在运行的语言服务器发送请求和通知，仅限服务器自己的方法（API 1.9，`lsp:<server>`）                                                                                                   |
 | `output`           | [host.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/host.wit)               | 每个插件的具名只读 输出 标签页（API 1.4）                                                                                                                                               |
 | `workspace`        | [workspace.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/workspace.wit)     | 打开的项目：读写、查找和搜索文件，符号，路径所属项目，打开项目                                                                                                                          |
@@ -88,6 +89,7 @@ description: "openidea:plugin WIT 包中的每个 interface：一句话说明及
 | `run-configuration-completion` | [exports.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/exports.wit)                       | 补全插件自己运行配置的“实参”字段（API 1.18）                                      |
 | `test-results`                 | [run.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/run.wit)                               | 解析测试输出、选择要重新运行的测试（API 1.4）                                     |
 | `mcp-provider`                 | [mcp.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/mcp.wit)                               | 插件为内置 MCP 服务器提供的工具（API 1.4）                                        |
+| `api-provider`                 | [plugin-apis.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/plugin-apis.wit)               | 响应对插件在 `[[exports]]` 中声明的 API 的调用（API 1.27）                        |
 
 ## 其他语言
 
