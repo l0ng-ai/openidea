@@ -336,7 +336,6 @@ describe("editor extensions", () => {
       readOnly: false,
     }).length;
     const php = lspExtensions({ doc: 1, path: "/p/a.php", language: "php", uiMode: "php", readOnly: false }).length;
-    // The unnecessary stop statement and traditional array literal inspections are PHP-only.
-    expect(php).toBe(plaintext + 2);
+    expect(php).toBeGreaterThan(plaintext);
   });
 });

@@ -28,6 +28,7 @@ import {
   PYTHON_REQUIREMENTS_INSPECTION,
   SPELLING_INSPECTION,
   YAML_RECURSIVE_ALIAS_INSPECTION,
+  XML_EMPTY_TAG_BODY_INSPECTION,
   newProfileKey,
   validateInspections,
   type CustomProfiles,
@@ -64,6 +65,8 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["HtmlRequiredTitleElement", HTML_REQUIRED_TITLE_ELEMENT_INSPECTION],
   // The short name already ends in "Inspection": the suppressId rule below would append a second one.
   ["PhpUnnecessaryDoubleQuotesInspection", PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION],
+  // XML's short name does not end in "Inspection", so the built-in mapping below cannot find it.
+  ["CheckTagEmptyBody", XML_EMPTY_TAG_BODY_INSPECTION],
   // PyCharm's short names are the `# noinspection` id plus "Inspection".
   ...BUILTIN_INSPECTIONS.flatMap((b) => (b.suppressId ? [[`${b.suppressId}Inspection`, b.id] as const] : [])),
 ]);

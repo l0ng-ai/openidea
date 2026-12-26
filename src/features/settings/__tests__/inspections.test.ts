@@ -143,6 +143,7 @@ describe("inspections tree", () => {
       "Thymeleaf",
       "TypeScript",
       "Version control",
+      "XML",
       "YAML",
     ]);
     const python = find(tree, "group:Python")!;
