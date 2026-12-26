@@ -407,18 +407,17 @@ async fn build_project_keeps_the_warnings_of_projects_it_leaves_out() {
     let temp = tempfile::tempdir().unwrap();
     let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
+    // `c` is linked from outside the opened folder.
+    let dirs = [root.join("a"), root.join("b"), base.join("c")];
     let source = |name: &str, warnings: usize| {
+        let dir = dirs.iter().find(|dir| dir.ends_with(name)).unwrap();
         let fields: String = (0..warnings).map(|i| format!("  Object o{i} = new Integer({i});\n")).collect();
-        write(
-            &root,
-            &format!("{name}/src/main/java/{name}/C.java"),
-            &format!("package {name};\nclass C {{\n{fields}}}\n"),
-        );
+        write(dir, &format!("src/main/java/{name}/C.java"), &format!("package {name};\nclass C {{\n{fields}}}\n"));
     };
-    for name in ["a", "b"] {
+    for (name, dir) in ["a", "b", "c"].iter().zip(&dirs) {
         write(
-            &root,
-            &format!("{name}/pom.xml"),
+            dir,
+            "pom.xml",
             &format!(
                 "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>{name}</artifactId><version>1</version>
                 <properties><maven.compiler.source>11</maven.compiler.source><maven.compiler.target>11</maven.compiler.target>
@@ -435,9 +434,16 @@ async fn build_project_keeps_the_warnings_of_projects_it_leaves_out() {
             .unwrap();
     }
     global.set(SettingsScope::Global, "languages.java.maven.delegateBuild", serde_json::json!(true)).unwrap();
-    let files = ["a", "b"].map(|name| root.join(name).join("src/main/java").join(name).join("C.java"));
+    global
+        .set(
+            SettingsScope::Global,
+            "languages.java.maven.linkedProjects",
+            serde_json::json!(dirs.each_ref().map(|dir| dir.join("pom.xml"))),
+        )
+        .unwrap();
+    let files = dirs.each_ref().map(|dir| dir.join("src/main/java").join(dir.file_name().unwrap()).join("C.java"));
     // The warnings Problems shows in each file.
-    let shown = Arc::new(Mutex::new([0, 0]));
+    let shown = Arc::new(Mutex::new([0, 0, 0]));
     let (seen, watched) = (shown.clone(), files.clone());
     let sink = Arc::new(move |event: ide_core::IdeEvent| {
         if let ide_core::IdeEvent::Diagnostics { path, source, items } = event
@@ -457,7 +463,7 @@ async fn build_project_keeps_the_warnings_of_projects_it_leaves_out() {
     let previous = Mutex::new(Vec::new());
     let build = |module: Option<usize>| {
         let (host, shown, previous) = (&host, &shown, &previous);
-        let file = module.map(|i| files[i].clone());
+        let file = module.map(|i| dirs[i].clone());
         let (fix, b) = (fix_meanwhile.clone(), files[1].clone());
         let events = ops::Channel::new(move |e: BuildEvent| {
             if matches!(e, BuildEvent::Step { .. }) && fix.swap(false, Ordering::Relaxed) {
@@ -474,23 +480,28 @@ async fn build_project_keeps_the_warnings_of_projects_it_leaves_out() {
             *shown.lock().unwrap()
         }
     };
-    assert_eq!(build(None).await, [1, 1]);
+    assert_eq!(build(None).await, [1, 1, 1]);
     source("a", 2);
-    assert_eq!(build(None).await, [2, 1]);
-    assert_eq!(build(None).await, [2, 1], "nothing changed");
+    assert_eq!(build(None).await, [2, 1, 1]);
+    assert_eq!(build(None).await, [2, 1, 1], "nothing changed");
     source("b", 0);
-    assert_eq!(build(None).await, [2, 0]);
+    assert_eq!(build(None).await, [2, 0, 1]);
     source("b", 1);
-    assert_eq!(build(None).await, [2, 1]);
+    assert_eq!(build(None).await, [2, 1, 1]);
     source("a", 1);
-    assert_eq!(build(None).await, [1, 1]);
+    assert_eq!(build(None).await, [1, 1, 1]);
     source("b", 0);
     assert_eq!(build(Some(1)).await[1], 0, "Build Module");
     source("b", 1);
     assert_eq!(build(None).await[1], 1);
     source("a", 2);
     fix_meanwhile.store(true, Ordering::Relaxed);
-    assert_eq!(build(None).await, [2, 1]);
+    assert_eq!(build(None).await[..2], [2, 1]);
     assert_eq!(build(None).await[1], 0, "fixed while `a` was built");
+    source("c", 2);
+    assert_eq!(build(Some(2)).await[2], 2);
+    assert_eq!(build(Some(2)).await[2], 2, "Build Module, nothing changed");
+    source("c", 0);
+    assert_eq!(build(None).await[2], 0);
     host.shutdown().await;
 }
