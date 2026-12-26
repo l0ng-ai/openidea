@@ -520,9 +520,18 @@ fn bundles_debug(gemfile: &Path) -> bool {
 /// The language CodeLLDB formats and evaluates in when the configuration names none: Rust for a
 /// program or project of a Cargo package, else C++. Rust formatters can crash it on C++ values.
 fn codelldb_language(cwd: &Path, arguments: &Value) -> &'static str {
-    let program = arguments.get("program").and_then(Value::as_str).map(PathBuf::from).or_else(|| {
-        let pid = arguments.get("pid").and_then(Value::as_u64)?;
-        attach::exe_path(u32::try_from(pid).ok()?).map(PathBuf::from)
+    let program = arguments.get("program").and_then(Value::as_str).map(PathBuf::from);
+    #[cfg(any(target_os = "macos", windows))]
+    let program = program.or_else(|| {
+        let pid = u32::try_from(arguments.get("pid").and_then(Value::as_u64)?).ok()?;
+        #[cfg(target_os = "macos")]
+        {
+            ide_workspace::memory::exe_path(pid)
+        }
+        #[cfg(windows)]
+        {
+            attach::exe_path(pid).map(PathBuf::from)
+        }
     });
     let in_cargo_package = |path: &Path| path.ancestors().any(|dir| dir.join("Cargo.toml").is_file());
     if program.is_some_and(|program| in_cargo_package(&cwd.join(program))) || in_cargo_package(cwd) {
