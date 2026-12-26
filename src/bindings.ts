@@ -1007,7 +1007,7 @@ export const commands = {
 	debugSetVariable: (session: DebugSessionId, container: number, name: string, evaluateName: string | null, frameId: number | null, value: string) => typedError<Variable_Serialize, IdeError>(__TAURI_INVOKE("debug_set_variable", { session, container, name, evaluateName, frameId, value })),
 	debugStackTrace: (session: DebugSessionId, threadId: number) => typedError<StackFrame_Serialize[], IdeError>(__TAURI_INVOKE("debug_stack_trace", { session, threadId })),
 	/**  Starts a session owned by this window: its events (and those of child sessions) go here only. */
-	debugStart: (config: LaunchConfig) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start", { config })),
+	debugStart: (config: LaunchConfig_Deserialize) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start", { config })),
 	debugStep: (session: DebugSessionId, threadId: number, kind: StepKind) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step", { session, threadId, kind })),
 	debugStepInTarget: (session: DebugSessionId, threadId: number, targetId: number) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step_in_target", { session, threadId, targetId })),
 	/**  Smart Step Into: the calls on the current line of `frame_id`. */
@@ -10809,6 +10809,11 @@ export type DbTableInfo = {
 	kind: DbTableKind,
 	/**  The table's or view's comment; `None` when it has none, or the engine keeps no comments. */
 	comment?: string | null,
+	/**
+	 *  For a PostgreSQL declarative partition, its parent partitioned table as `schema.name`.
+	 *  `None` for plain tables and views; the parent may live in another schema.
+	 */
+	parent?: string | null,
 };
 
 export type DbTableKind = "table" | "view" | "materializedView";
@@ -16559,7 +16564,9 @@ export type LargeCommitFile = {
 /**  What a freshly opened window should do once its frontend is up. */
 export type Launch = Launch_Serialize | Launch_Deserialize;
 
-export type LaunchConfig = {
+export type LaunchConfig = LaunchConfig_Serialize | LaunchConfig_Deserialize;
+
+export type LaunchConfig_Deserialize = {
 	name: string,
 	/**  DAP adapter name from `languages/*.toml` (or a built-in: codelldb, debugpy, js-debug, delve, netcoredbg). */
 	adapter: string,
@@ -16569,6 +16576,31 @@ export type LaunchConfig = {
 	args: string[],
 	cwd: IpcPath | null,
 	env: { [key in string]: string },
+	/**  Start the debug adapter (and the program it launches) as administrator. */
+	elevated?: boolean,
+	/**
+	 *  Adapter specific extra arguments as JSON text, merged into the launch request.
+	 *  A `"cargo": {"args": [...], "filter": {"name", "kind"}}` entry builds with cargo
+	 *  and launches the produced executable; `"debugServer": <port>` connects to an
+	 *  adapter already listening on that local port (e.g. java-debug inside jdtls)
+	 *  instead of starting one, `"debugServer": "host:port"` to one on another machine
+	 *  (`dlv --headless`, `debugpy --listen`).
+	 */
+	extraJson: string | null,
+};
+
+export type LaunchConfig_Serialize = {
+	name: string,
+	/**  DAP adapter name from `languages/*.toml` (or a built-in: codelldb, debugpy, js-debug, delve, netcoredbg). */
+	adapter: string,
+	/**  `launch` or `attach`. */
+	request: string,
+	program: string | null,
+	args: string[],
+	cwd: IpcPath | null,
+	env: { [key in string]: string },
+	/**  Start the debug adapter (and the program it launches) as administrator. */
+	elevated?: boolean,
 	/**
 	 *  Adapter specific extra arguments as JSON text, merged into the launch request.
 	 *  A `"cargo": {"args": [...], "filter": {"name", "kind"}}` entry builds with cargo
@@ -21616,6 +21648,8 @@ export type RunExtras_Deserialize = {
 	 *  (colours, line editing, full-screen programs); the console renders it as a terminal.
 	 */
 	emulateTerminal?: boolean,
+	/**  "Run with elevated privileges": start the process as administrator (UAC on Windows). */
+	elevated?: boolean,
 	/**
 	 *  Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
 	 *  with the run's working directory and environment.
@@ -21674,6 +21708,8 @@ export type RunExtras_Serialize = {
 	 *  (colours, line editing, full-screen programs); the console renders it as a terminal.
 	 */
 	emulateTerminal?: boolean,
+	/**  "Run with elevated privileges": start the process as administrator (UAC on Windows). */
+	elevated?: boolean,
 	/**
 	 *  Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
 	 *  with the run's working directory and environment.

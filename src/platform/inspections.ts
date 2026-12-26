@@ -250,6 +250,22 @@ export const JAVA_SERIAL_VERSION_INSPECTION = "java:missing-serial-version";
 export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_PRODUCER = "java-unnecessary-label-on-break-statement";
 export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_INSPECTION = "builtin:java-unnecessary-label-on-break-statement";
 
+/** IDEA's `ForLoopReplaceableByWhile` inspection (`editor/lsp/semantic/java/forLoopReplaceableByWhile.ts`). */
+export const JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_PRODUCER = "java-for-loop-replaceable-by-while";
+export const JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION = "builtin:java-for-loop-replaceable-by-while";
+
+/** Producer key of the unnecessary block statement inspection's diagnostics. */
+export const JAVA_UNNECESSARY_BLOCK_STATEMENT_PRODUCER = "java-unnecessary-block-statement";
+export const JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION = "builtin:java-unnecessary-block-statement";
+
+/** Producer key of the multiple variables in one declaration inspection's diagnostics. */
+export const JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_PRODUCER = "java-multiple-variables-in-declaration";
+export const JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION = "builtin:java-multiple-variables-in-declaration";
+
+/** Producer key of the default not last case in switch inspection's diagnostics. */
+export const JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_PRODUCER = "java-default-not-last-case-in-switch";
+export const JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_INSPECTION = "builtin:java-default-not-last-case-in-switch";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -393,6 +409,17 @@ export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenati
 /** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
 export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
 export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
+/** PhpStorm's unnecessary double quotes inspection (`editor/lsp/semantic/php/unnecessaryDoubleQuotes.ts`). */
+export const PHP_UNNECESSARY_DOUBLE_QUOTES_PRODUCER = "php-unnecessary-double-quotes";
+export const PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION = "builtin:php-unnecessary-double-quotes";
+
+/** PhpStorm's isset nested access inspection (`editor/lsp/semantic/php/issetNestedAccess.ts`). */
+export const PHP_ISSET_NESTED_ACCESS_PRODUCER = "php-isset-nested-access";
+export const PHP_ISSET_NESTED_ACCESS_INSPECTION = "builtin:php-isset-nested-access";
+
+/** PhpStorm's 'array_push()' with single element inspection (`editor/lsp/semantic/php/arrayPushSingleElement.ts`). */
+export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_PRODUCER = "php-array-push-single-element";
+export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION = "builtin:php-array-push-single-element";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -432,6 +459,37 @@ export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argume
 /** PyCharm's "Division by zero" inspection (`features/analysis/pythonDivisionByZero.ts`). */
 export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
 export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
+
+/** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
+export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
+export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
+
+/** JetBrains' YAML "Recursive alias" inspection (`features/analysis/yamlRecursiveAlias.ts`). */
+export const YAML_RECURSIVE_ALIAS_PRODUCER = "yaml-recursive-alias";
+export const YAML_RECURSIVE_ALIAS_INSPECTION = "builtin:yaml-recursive-alias";
+
+/** PhpStorm's traditional array literal inspection (`editor/lsp/semantic/php/traditionalArrayLiteral.ts`). */
+export const PHP_TRADITIONAL_ARRAY_LITERAL_PRODUCER = "php-traditional-array-literal";
+export const PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION = "builtin:php-traditional-array-literal";
+
+/** JetBrains' "Trailing spaces in property" inspection (`features/analysis/propertiesTrailingSpaces.ts`). */
+export const PROPERTIES_TRAILING_SPACES_PRODUCER = "properties-trailing-spaces";
+export const PROPERTIES_TRAILING_SPACES_INSPECTION = "builtin:properties-trailing-spaces";
+
+/** JetBrains' "Redundant closing tag" inspection (`features/analysis/htmlExtraClosingTag.ts`). */
+export const HTML_EXTRA_CLOSING_TAG_PRODUCER = "html-extra-closing-tag";
+export const HTML_EXTRA_CLOSING_TAG_INSPECTION = "builtin:html-extra-closing-tag";
+
+/**
+ * JetBrains' "Missing required 'title' element" accessibility inspection
+ * (`features/analysis/htmlRequiredTitleElement.ts`).
+ */
+export const HTML_REQUIRED_TITLE_ELEMENT_PRODUCER = "html-required-title-element";
+export const HTML_REQUIRED_TITLE_ELEMENT_INSPECTION = "builtin:html-required-title-element";
+
+/** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
+export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
+export const XML_EMPTY_TAG_BODY_INSPECTION = "builtin:xml-empty-tag-body";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -587,6 +645,35 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION,
+    suppressId: "ForLoopReplaceableByWhile",
+    producer: JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_PRODUCER,
+    name: "'for' loop may be replaced by 'while' loop",
+    group: "Java",
+    description:
+      "Reports 'for' loops that have no initializer and no update and whose condition is not 'true', such as 'for (; it.hasNext(); )'. The option Ignore 'infinite' for loops without conditions (on by default) leaves loops without a condition ('for (;;)') and loops whose condition is 'true' ('for (; true; )') alone; with the option off they are reported too. The quick fix Replace with 'while' rewrites the loop as a braced 'while' loop, keeping the condition and the body: 'for (; cond; ) body' becomes 'while (cond) { body }' and an empty body becomes '{}'. Loops with an initializer or update are left alone (JetBrains also registers an INFORMATION-level on-the-fly action for them, moving the initializer before the loop and the update into the body, which is not implemented). The check reads only the syntax tree.",
+    defaultLevel: "warning",
+    options: [
+      {
+        key: "m_ignoreLoopsWithoutConditions",
+        label: "Ignore 'infinite' for loops without conditions",
+        default: true,
+      },
+    ],
+  },
+  {
+    id: JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION,
+    suppressId: "UnnecessaryCodeBlock",
+    producer: JAVA_UNNECESSARY_BLOCK_STATEMENT_PRODUCER,
+    name: "Unnecessary code block",
+    group: "Java",
+    description:
+      "Reports a block statement directly inside a method, constructor, initializer or lambda body, or directly after a 'case' or 'default' label of a 'switch' statement, since the braces can be removed without changing the code. Blocks that are the body of an 'if', 'else', loop, 'try', 'catch', 'finally', 'synchronized', method, constructor, initializer, lambda or 'switch' rule, labeled blocks, incomplete code and blocks declaring variables that conflict with the enclosing block are left alone. The option Ignore branches of 'switch' statements skips blocks directly after a 'case' or 'default' label. Alt+Enter offers 'Unwrap block' to replace the braces with the statements inside, keeping comments and indentation. The inspection is on by default at JetBrains' INFORMATION level, which OpenIDEA shows with the 'none' (hint) level; the check reads only the syntax tree.",
+    // As in JetBrains, INFORMATION means no highlighting by default (`none` maps to the hint severity).
+    defaultLevel: "none",
+    options: [{ key: "ignoreSwitchBranches", label: "Ignore branches of 'switch' statements", default: false }],
+  },
+  {
     id: "builtin:phpstan",
     producer: "phpstan",
     name: "PHPStan",
@@ -605,6 +692,28 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports unnecessary return and continue statements that can be safely removed: a bare 'return;' that is the last statement of a function or method, and a bare 'continue;' that is the last statement of a loop. Alt+Enter removes the statement, together with its line when it is alone on it. Return or continue statements with an expression, unbraced loop bodies, statements inside nested blocks such as 'if', 'switch', 'try' or 'finally', closures and incomplete code are left alone. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION,
+    suppressId: "PhpTraditionalSyntaxArrayLiteralInspection",
+    producer: PHP_TRADITIONAL_ARRAY_LITERAL_PRODUCER,
+    name: "Traditional syntax array literal detected",
+    group: "PHP",
+    description:
+      "Reports traditional array syntax (array()) in array literals and suggests replacing it with short array syntax ([]), turning array(1, 2) into [1, 2] and converting the array() literals nested in it together. Short array literals, Foo::array(...) method calls, incomplete literals, and 'array' in comments, strings, types, attributes and named arguments are left alone. Alt+Enter offers Convert to short array syntax. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
+  },
+  {
+    id: PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION,
+    suppressId: "PhpUnnecessaryDoubleQuotesInspection",
+    producer: PHP_UNNECESSARY_DOUBLE_QUOTES_PRODUCER,
+    name: "Double quotes are unnecessary",
+    group: "PHP",
+    description:
+      "Reports double-quoted string literals that do not contain string interpolation, escape sequences or single quotes, so they can be written with single quotes instead. Any backslash counts as an escape sequence, even before another backslash, a double quote or a dollar sign, so strings with escapes are left alone; interpolated variables such as $name, {$name} or ${name}, strings containing a single quote, heredoc and nowdoc literals, and strings in embedded non-PHP code are left alone too. The 'Replace unnecessary double quotes' quick fix rewrites the literal with single quotes, keeping its value. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
   },
   {
     id: CUCUMBER_UNDEFINED_STEP_INSPECTION,
@@ -690,6 +799,36 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "SQL",
     description:
       "Reports tables, columns and aliases in query consoles that the data source's schema does not contain.",
+  },
+  {
+    id: HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION,
+    suppressId: "HtmlRequiredAltAttribute",
+    producer: HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER,
+    name: "Missing required 'alt' attribute",
+    group: "HTML",
+    description:
+      "Reports an HTML area, img, applet or input[type=image] element that has no alt attribute. Custom elements (tag names with a hyphen), input elements whose type is missing or is not image, and files in other languages are left alone. Alt+Enter inserts an empty alt attribute before the end of the tag, reusing the quote style of the tag's existing attributes. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: HTML_EXTRA_CLOSING_TAG_INSPECTION,
+    suppressId: "HtmlExtraClosingTag",
+    producer: HTML_EXTRA_CLOSING_TAG_PRODUCER,
+    name: "Redundant closing tag",
+    group: "HTML",
+    description:
+      "Reports closing tags of HTML void elements, such as </br> after <br> or </img> after <img>, that never take a closing tag. The closing tag must directly follow its element, with only whitespace between; standalone closing tags, closing tags whose element is not right before them, non-void elements, custom elements, namespaced names and content inside SVG or MathML are left alone. Alt+Enter removes the extra closing tag. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: HTML_REQUIRED_TITLE_ELEMENT_INSPECTION,
+    suppressId: "HtmlRequiredTitleElement",
+    producer: HTML_REQUIRED_TITLE_ELEMENT_PRODUCER,
+    name: "Missing required 'title' element",
+    group: "HTML",
+    description:
+      "Reports an HTML <head> element that has no direct <title> child. Tag names are matched ignoring case, and a title nested inside another element does not count. Custom elements (tag names with a hyphen) and files in other languages are left alone; a self-closing <head/> is reported too, since browsers treat it as an open head. Alt+Enter adds <title></title> before </head>, on its own line one indent step deeper than the head when the closing tag is alone on its line, and expands <head/> to <head><title></title></head>; a head with no closing tag gets no quick fix. The check reads only the syntax tree.",
+    defaultLevel: "warning",
   },
   {
     id: HTTP_JSON_BODY_INSPECTION,
@@ -1115,6 +1254,84 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Django",
     description: "Reports missing whitespaces before and after comparison operators in Django templates.",
     defaultLevel: "warning",
+  },
+  {
+    id: YAML_RECURSIVE_ALIAS_INSPECTION,
+    suppressId: "YAMLRecursiveAlias",
+    producer: YAML_RECURSIVE_ALIAS_PRODUCER,
+    name: "Recursive alias",
+    group: "YAML",
+    description:
+      "Reports a YAML alias (*name) whose anchor (&name) has a value that contains the alias, such as 'x: &an {y: *an}', an indented block below the anchor with 'y: *an', a sequence item '*a', a merge key '<<: *a' or an alias inside a tagged value: expanding it would never end. Aliases outside the anchored value, aliases with no matching anchor and aliases whose anchor is in another document are left alone. An alias resolves to the last anchor of the same name before it in its document. The check reads only the syntax tree. This is a syntax-only check with no quick fix.",
+    defaultLevel: "error",
+  },
+  {
+    id: PROPERTIES_TRAILING_SPACES_INSPECTION,
+    suppressId: "TrailingSpacesInProperty",
+    producer: PROPERTIES_TRAILING_SPACES_PRODUCER,
+    name: "Trailing spaces in property",
+    group: "Properties files",
+    description:
+      "Reports trailing whitespace at the end of a property key or value, including escaped whitespace: a backslash before a space, or \\t, \\n, \\r, \\f or \\uXXXX for a whitespace character. In a key, whitespace must be escaped to be part of the key, so the spaces and tabs between a key and its separator are not reported; comments and blank lines are skipped. Alt+Enter removes the reported whitespace. The check reads only the text. JetBrains' 'Ignore visible whitespaces' option is not exposed, as JetBrains stores it as an attribute of the inspection in its profile XML rather than as an option, so imported profiles cannot carry it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: XML_EMPTY_TAG_BODY_INSPECTION,
+    suppressId: "CheckTagEmptyBody",
+    producer: XML_EMPTY_TAG_BODY_PRODUCER,
+    name: "Empty element content",
+    group: "XML",
+    description:
+      "Reports an XML element whose opening tag is immediately followed by its closing tag, such as <a></a>, with no text, whitespace, comment, child element or other content between them. Alt+Enter offers 'Collapse empty tag', which rewrites <a></a> as <a/> and <a b=1></a> as <a b=1 /> so the slash stays out of an unquoted attribute value. Self-closing, incomplete and mismatched tags are not reported. Only XML files are checked; XAML (.axaml) and UXML files and the XML syntax in HTML or other markup are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PHP_ISSET_NESTED_ACCESS_INSPECTION,
+    suppressId: "PhpIssetCanCheckNestedAccessDirectlyInspection",
+    producer: PHP_ISSET_NESTED_ACCESS_PRODUCER,
+    name: "'isset' can check nested array access and sub properties directly",
+    group: "PHP",
+    description:
+      "Reports constructions like `isset($a['a']) && isset($a['a']['b']) && isset($b) && isset($b->b)` that can be replaced with `isset($a['a']['b']) && isset($b->b)`.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_INSPECTION,
+    suppressId: "MultipleVariablesInDeclaration",
+    producer: JAVA_MULTIPLE_VARIABLES_IN_DECLARATION_PRODUCER,
+    name: "Multiple variables in one declaration",
+    group: "Java",
+    description:
+      "Reports a local variable declaration or field that declares two or more variables at once, such as 'int a = 1, b = 2;'. Enum constants, enhanced 'for' declarations and try-with-resources declarations are left alone. At the default level nothing is highlighted and Alt+Enter offers the fix; a higher level highlights the first variable's name. With \"Ignore 'for' loop declarations\" on (the default), a 'for' loop initializer is not reported. With \"Only warn on different array dimensions in a single declaration\" on, only a declaration whose variables differ in array dimensions is reported. Alt+Enter offers 'Split into separate declarations': modifiers, annotations and comments between declarators are kept, C-style array brackets move into the type, and a 'for' initializer keeps its first variable in the header (its last when a later variable's initializer refers to an earlier variable) and moves the others before the loop, wrapping a loop that is not already in a block. The inspection reads only the syntax tree.",
+    defaultLevel: "none",
+    options: [
+      { key: "ignoreForLoopDeclarations", label: "Ignore 'for' loop declarations", default: true },
+      {
+        key: "onlyWarnArrayDimensions",
+        label: "Only warn on different array dimensions in a single declaration",
+        default: false,
+      },
+    ],
+  },
+  {
+    id: JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_INSPECTION,
+    suppressId: "DefaultNotLastCaseInSwitch",
+    producer: JAVA_DEFAULT_NOT_LAST_CASE_IN_SWITCH_PRODUCER,
+    name: "'default' not last case in 'switch'",
+    group: "Java",
+    description:
+      "Reports a 'default' label in a 'switch' statement that is followed by another case label. Alt+Enter offers the fix to move the default branch to the end of the switch: the text from the 'default' label to the next label, comments included, is moved to the end of the switch body. Arrow rules always offer the fix. For old-style 'default:' labels the direct statement before the next label must be a 'break' or 'yield' statement, the direct statement before 'default' must also be one when another label precedes it, and the last branch must end with 'break', 'return', 'throw', 'continue' or 'yield', so moving 'default' past it cannot change which branch runs. Switch expressions, guard clauses, incomplete switches and switches with syntax errors are left alone. The inspection reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION,
+    suppressId: "PhpArrayPushWithOneElementInspection",
+    producer: PHP_ARRAY_PUSH_SINGLE_ELEMENT_PRODUCER,
+    name: "'array_push()' with single element",
+    group: "PHP",
+    description:
+      "Reports 'array_push()' calls that add a single element to an array, since '$array[] = $value' does the same without the overhead of calling a function. Only a call that is a whole expression statement with exactly two arguments and no spread or named arguments is reported: the first argument must be a writable variable, property or subscript and the second a single element. Calls whose return value is used, calls with more or fewer elements, calls with a relative namespace name (such as 'Foo\\array_push'), method calls, non-writable targets, calls with comments inside and incomplete code are left alone. Alt+Enter offers 'Replace with array append' to rewrite the call as '$array[] = $value'. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
   },
 ];
 

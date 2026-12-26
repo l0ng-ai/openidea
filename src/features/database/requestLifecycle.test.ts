@@ -619,6 +619,40 @@ describe("connection and metadata continuations", () => {
     },
   );
 
+  it("reveals a partition of a partition inside its parents' groups", async () => {
+    const partition = (name: string, parent?: string) => ({ name, kind: "table" as const, parent });
+    useDatabase.setState({
+      databases: { pg: { status: "ok", value: { current: "app", names: ["app"] } } },
+      schemas: { pg: { status: "ok", value: ["public"] } },
+      tables: {
+        "pg\u0000public": {
+          status: "ok",
+          value: [
+            partition("orders"),
+            partition("orders_2026", "public.orders"),
+            partition("orders_2026_01", "public.orders_2026"),
+            partition("elsewhere", "archive.orders"),
+          ],
+        },
+      },
+    });
+    await revealInTree("pg", "public", "orders_2026_01", undefined);
+    const tail = () =>
+      useDatabase
+        .getState()
+        .treeReveal!.path.slice(-5)
+        .map((key) => key.replace(/^.*\/tables(?=\/|$)/, ""));
+    expect(tail()).toEqual([
+      "/orders",
+      "/orders/partitions",
+      "/orders/partitions/orders_2026",
+      "/orders/partitions/orders_2026/partitions",
+      "/orders/partitions/orders_2026/partitions/orders_2026_01",
+    ]);
+    await revealInTree("pg", "public", "elsewhere", undefined);
+    expect(tail().slice(-2)).toEqual(["", "/elsewhere"]);
+  });
+
   it("infers a view's folder while revealing a current table editor", async () => {
     useDatabase.setState({
       databases: { pg: { status: "ok", value: { current: "app", names: ["app"] } } },

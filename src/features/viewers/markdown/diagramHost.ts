@@ -13,10 +13,17 @@ const HIGHLIGHT_CSS =
   "::highlight(markdown-find),::highlight(markdown-preview-find){background-color:var(--bg-search-match,color-mix(in srgb,var(--warning) 30%,transparent));color:var(--fg-search-match,inherit)}" +
   "::highlight(markdown-find-current),::highlight(markdown-preview-find-current){background-color:var(--bg-search-match-current,color-mix(in srgb,var(--warning) 48%,transparent));color:var(--fg-search-match,inherit)}";
 
-/** A drawing in the page flow, sized by `./mermaid` through `--diagram-width`. */
+/**
+ * A drawing in the page flow: its natural width (`--diagram-units`, set by `./mermaid`) at the
+ * host's `--diagram-unit` per pixel, never wider than the page (`INLINE_DRAWING_MAX_WIDTH`).
+ * Not `calc(min(…) * n)`: WebKit applies the page zoom to that twice.
+ */
 export const INLINE_DRAWING_CSS =
-  "svg[data-natural-width]{display:block;margin:0 var(--mermaid-margin-right,auto) 0 var(--mermaid-margin-left,auto);width:calc(min(var(--diagram-width),100%) * var(--markdown-zoom-scale,1));height:auto}" +
+  "svg[data-natural-width]{display:block;margin:0 var(--mermaid-margin-right,auto) 0 var(--mermaid-margin-left,auto);width:calc(var(--diagram-units) * var(--diagram-unit,1px) * var(--markdown-zoom-scale,1));height:auto}" +
   HIGHLIGHT_CSS;
+
+/** Set inline, over the `max-width` Mermaid writes there. */
+export const INLINE_DRAWING_MAX_WIDTH = "calc(100% * var(--markdown-zoom-scale, 1))";
 
 /** A drawing with its size set in attributes (the full-screen view). */
 export const SIZED_DRAWING_CSS = "svg{display:block}";

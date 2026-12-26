@@ -91,6 +91,10 @@ describe("PHPStan inspections", () => {
       "lsp:intelephense",
       "builtin:phpstan",
       "builtin:php-unnecessary-stop-statement",
+      "builtin:php-traditional-array-literal",
+      "builtin:php-unnecessary-double-quotes",
+      "builtin:php-isset-nested-access",
+      "builtin:php-array-push-single-element",
     ]);
     const phpstan = find(tree, "PHP/builtin:phpstan")!;
     expect(phpstan.children.map((n) => [n.id, n.name])).toEqual([
@@ -125,6 +129,7 @@ describe("inspections tree", () => {
       "Gherkin",
       "GitHub Actions",
       "Gradle",
+      "HTML",
       "HTTP Client",
       "Java",
       "JavaScript",
@@ -134,11 +139,14 @@ describe("inspections tree", () => {
       "Other",
       "PHP",
       "Proofreading",
+      "Properties files",
       "Python",
       "SQL",
       "Thymeleaf",
       "TypeScript",
       "Version control",
+      "XML",
+      "YAML",
     ]);
     const python = find(tree, "group:Python")!;
     expect(python.children.map((n) => n.id)).toEqual([
