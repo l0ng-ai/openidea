@@ -157,7 +157,12 @@ pub(crate) struct Session {
     /// `runInTerminal`, Kotlin), held back until then: the console shows the line actually run,
     /// with its shortened classpath, as Run's does. See [`Session::print_launch_echo`].
     pub(crate) launch_echo: Mutex<Option<String>>,
+    /// Recent Debug console output, kept for MCP agents after the session ends.
+    pub output_tail: Mutex<String>,
 }
+
+/// Upper bound of the console output kept per session for MCP.
+const OUTPUT_TAIL_BYTES: usize = 64 * 1024;
 
 struct TempFile(PathBuf);
 
@@ -411,6 +416,7 @@ impl Session {
             stream_trace: parking_lot::Mutex::new(None),
             stream_trace_done: parking_lot::Mutex::new(None),
             quirks: kotlin_lsp::Quirks::default(),
+            output_tail: Mutex::new(String::new()),
             unity_startup_activity: Mutex::new(Instant::now()),
             temp_files: Mutex::new(Vec::new()),
             launch_echo: Mutex::new(None),
@@ -438,6 +444,19 @@ impl Session {
     }
 
     pub fn emit(&self, event: DebugEvent) {
+        if let DebugEvent::Output { category, output } = &event
+            && category != "telemetry"
+        {
+            let mut tail = self.output_tail.lock();
+            tail.push_str(output);
+            if tail.len() > OUTPUT_TAIL_BYTES {
+                let mut start = tail.len() - OUTPUT_TAIL_BYTES;
+                while start < tail.len() && !tail.is_char_boundary(start) {
+                    start += 1;
+                }
+                tail.drain(..start);
+            }
+        }
         self.owner.sink.emit(IdeEvent::Debug { session: self.id, event });
     }
 

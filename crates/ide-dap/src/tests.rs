@@ -4871,6 +4871,21 @@ async fn an_unbound_native_breakpoint_says_why() {
 }
 
 #[tokio::test]
+async fn console_output_tail_is_kept_for_mcp() {
+    let h = harness(Script::default());
+    let id = h.start(config()).await.unwrap();
+    h.wait_event(
+        |e| matches!(e, DebugEvent::Output { category, output } if category == "stdout" && output == "hello\n"),
+    )
+    .await;
+    let output = h.manager.console_output(id, 10).unwrap();
+    assert_eq!(output.output, "hello");
+    assert!(!output.truncated);
+    let tail = tail_console_output("a\nb\nc\n", 2);
+    assert_eq!((tail.output.as_str(), tail.truncated), ("b\nc", true));
+}
+
+#[tokio::test]
 async fn cell_breakpoints_go_only_to_their_notebooks_kernel_session() {
     use crate::jvm_memory::test_support::bare_session_of;
     use std::path::Path;

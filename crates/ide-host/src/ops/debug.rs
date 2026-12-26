@@ -909,6 +909,11 @@ pub fn debug_breakpoints(
     host.debugger.breakpoints(host.owner_window(window))
 }
 
+/// Recent Debug console output of a live or recently ended session, for MCP agents.
+pub fn debug_console_output(host: &Host, session: DebugSessionId, max_lines: usize) -> Option<SessionConsoleOutput> {
+    host.debugger.console_output(session, max_lines)
+}
+
 /// Whether a live session is suspended; `None` once it has ended. Used by tools that wait for a pause.
 pub fn debug_session_suspended(host: &Host, session: DebugSessionId) -> Option<bool> {
     host.debugger.session_suspended(session)

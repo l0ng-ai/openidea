@@ -38,6 +38,7 @@ static BREAKPOINT_EDITS: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tok
 pub fn tools() -> Vec<Tool> {
     vec![
         get_debugger_status(),
+        get_console_output(),
         start_debugger_session(),
         control_session(),
         list_breakpoints(),
@@ -197,6 +198,54 @@ must not be reused. Pass the returned `id` as `sessionId` to the other debugger 
     )
 }
 
+fn get_console_output() -> Tool {
+    Tool::new(
+        "xdebug_get_console_output",
+        "Returns the last `lines` lines (default 100, maximum 1000) of the Debug console output of a debug \
+session, including stdout, stderr and adapter diagnostics. It also works for a session that has already stopped, \
+so after xdebug_start_debugger_session reports `stopped` this shows why the program failed. Pass `sessionId` from \
+xdebug_start_debugger_session or xdebug_get_debugger_status; it may be omitted when one session is active.",
+        |call| async move {
+            let max_lines = call.opt_i64("lines")?.unwrap_or(100).clamp(1, 1000) as usize;
+            let raw = call.opt_str("sessionId")?;
+            let all = sessions(&call)?;
+            let id = match raw.as_deref() {
+                Some(value) => match resolve_session(&all, Some(value)) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        let numeric = value.parse::<u32>().ok().map(DebugSessionId);
+                        match numeric {
+                            Some(id) if ops::debug::debug_console_output(&call.host(), id, 1).is_some() => id,
+                            _ => return Err(error),
+                        }
+                    }
+                },
+                None => resolve_session(&all, None)?,
+            };
+            let output = ops::debug::debug_console_output(&call.host(), id, max_lines).ok_or_else(|| {
+                IdeError::not_found("no Debug console output is kept for this session")
+            })?;
+            let public = all.iter().find(|session| session.id == id).map(|session| public_id(&all, session));
+            Output::json(json!({
+                "sessionId": public,
+                "id": id.0,
+                "output": output.output,
+                "truncated": output.truncated,
+            }))
+        },
+    )
+    .param(Param::optional(
+        "sessionId",
+        ParamType::String,
+        "Session id from xdebug_start_debugger_session or xdebug_get_debugger_status; optional when exactly one session is active.",
+    ))
+    .param(Param::optional(
+        "lines",
+        ParamType::Integer,
+        "How many trailing console lines to return (default 100, maximum 1000).",
+    ))
+}
+
 // ---------------------------------------------------------------- starting
 
 fn start_debugger_session() -> Tool {
@@ -212,7 +261,8 @@ the configuration reports `supportsDynamicLaunchOverrides=true`, as other config
 empty string keeps the configured value; a whitespace-only string clears it for this launch.\n\
 In OpenIDEA the user is asked first, then the IDE's own Debug action starts the configuration: the same launch, \
 before-launch tasks and Debug tool window as when you press Debug. This needs a project window (it does not work \
-for a background project without one). Program output goes to the Debug console, not into this tool's result.",
+for a background project without one). Program output goes to the Debug console; when the session stops during the \
+grace wait, the result includes its `consoleOutput` tail, and `xdebug_get_console_output` returns more lines.",
         |call| async move {
             call.needs_window()?;
             let target =
@@ -268,13 +318,21 @@ for a background project without one). Program output goes to the Debug console,
             }
             let all = sessions(&call)?;
             let started = session_of(&all, id);
-            Output::json(json!({
+            let status = session_status(&call, id);
+            let mut result = json!({
                 "sessionId": started.map(|s| public_id(&all, s)),
                 "id": id.0,
                 "name": started.map(|s| s.name.as_str()).unwrap_or(config.name.as_str()),
-                "status": session_status(&call, id),
+                "status": status,
                 "runConfigurationName": config.name,
-            }))
+            });
+            if status == "stopped"
+                && let Some(output) = ops::debug::debug_console_output(&call.host(), id, 100)
+            {
+                result["consoleOutput"] = json!(output.output);
+                result["consoleOutputTruncated"] = json!(output.truncated);
+            }
+            Output::json(result)
         },
     )
     .write()

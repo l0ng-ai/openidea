@@ -404,6 +404,22 @@ pub struct SessionInfo {
     pub parent: Option<DebugSessionId>,
 }
 
+/// Trailing Debug console output for MCP agents.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionConsoleOutput {
+    pub output: String,
+    pub truncated: bool,
+}
+
+fn tail_console_output(text: &str, max_lines: usize) -> SessionConsoleOutput {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= max_lines {
+        return SessionConsoleOutput { output: lines.join("\n"), truncated: false };
+    }
+    SessionConsoleOutput { output: lines[lines.len() - max_lines..].join("\n"), truncated: true }
+}
+
 /// One owner's breakpoints, kept without a session and sent when one of its sessions starts.
 #[derive(Default)]
 struct OwnerBreakpoints {
@@ -450,6 +466,8 @@ pub struct DebugManager {
     exception_classes: Mutex<Vec<ExceptionClassBreakpoint>>,
     /// In-flight stops, by session: a second Stop sets `stop_force`, the waiting one kills.
     stopping: Mutex<HashMap<DebugSessionId, Arc<Session>>>,
+    /// Console output of recently closed sessions, so an agent can read why a launch failed.
+    finished_output: Mutex<HashMap<DebugSessionId, String>>,
     jvm_finder: Mutex<jvm_memory::JvmFinder>,
 }
 
@@ -1103,6 +1121,7 @@ impl DebugManager {
             exception_conditions: Mutex::default(),
             exception_classes: Mutex::default(),
             stopping: Mutex::default(),
+            finished_output: Mutex::default(),
             jvm_finder: Mutex::new(Arc::new(jvm_memory::find_local_jvm)),
         })
     }
@@ -1156,6 +1175,15 @@ impl DebugManager {
     /// `None` when the session has ended.
     pub fn session_suspended(&self, s: DebugSessionId) -> Option<bool> {
         self.sessions.lock().get(&s).map(|session| session.suspended.get())
+    }
+
+    /// Last `max_lines` lines of `s`'s Debug console output, for a live or recently ended session.
+    pub fn console_output(&self, s: DebugSessionId, max_lines: usize) -> Option<SessionConsoleOutput> {
+        let text = match self.sessions.lock().get(&s) {
+            Some(session) => session.output_tail.lock().clone(),
+            None => self.finished_output.lock().get(&s).cloned()?,
+        };
+        Some(tail_console_output(&text, max_lines.max(1)))
     }
 
     /// The thread of `s`'s most recent stop, when the adapter named one.
@@ -1941,7 +1969,18 @@ impl DebugManager {
     /// The connection dropped (adapter exited or `shutdown` finished).
     pub(crate) fn session_closed(&self, s: &Arc<Session>) {
         s.kill_processes();
+        let output = s.output_tail.lock().clone();
         let removed = self.sessions.lock().remove(&s.id).is_some();
+        if removed {
+            let mut finished = self.finished_output.lock();
+            if finished.len() >= 32
+                && !finished.contains_key(&s.id)
+                && let Some(old) = finished.keys().next().copied()
+            {
+                finished.remove(&old);
+            }
+            finished.insert(s.id, output);
+        }
         self.order.lock().retain(|id| *id != s.id);
         if removed && !s.terminated.swap(true, Ordering::AcqRel) {
             crate::session::report_stop_exit(s);
