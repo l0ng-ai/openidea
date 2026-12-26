@@ -7,7 +7,7 @@ import { useMemo } from "react";
 import { useActions } from "@/platform/actions";
 import { call, commands, isTauri } from "@/platform/ipc";
 import type { Keymap } from "@/platform/keymap";
-import { PRESETS, resolveKeymapSetting } from "@/platform/keymap";
+import { PRESETS } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { validateSettings } from "../model/schema";
 import {
@@ -24,13 +24,13 @@ import { useAssignShortcut } from "./assignShortcutStore";
 export { showAssignShortcut, useAssignShortcut } from "./assignShortcutStore";
 
 interface KeymapSettings {
-  keymap: string | Record<string, string>;
+  keymap: string;
   keymapOverrides: Keymap;
   customKeymaps: ReturnType<typeof validateSettings>["customKeymaps"];
 }
 
 export function draftOf(s: KeymapSettings): KeymapDraft {
-  return activeDraft(resolveKeymapSetting(s.keymap), s.keymapOverrides, s.customKeymaps);
+  return activeDraft(s.keymap, s.keymapOverrides, s.customKeymaps);
 }
 
 /** The settings key and value that add `binding` to `actionId` in the active keymap. */
@@ -44,10 +44,9 @@ export function assignedSetting(
   const draft = draftOf(s);
   const base = removeOthers ? { ...draft, overrides: removeConflicts(draft, conflicts) } : draft;
   const overrides = addBinding(base, actionId, binding);
-  const id = resolveKeymapSetting(s.keymap);
-  const custom = !PRESETS[id] && !!s.customKeymaps[id];
+  const custom = !PRESETS[s.keymap] && !!s.customKeymaps[s.keymap];
   return custom
-    ? { key: "customKeymaps", value: withCustomOverrides(s.customKeymaps, id, overrides) }
+    ? { key: "customKeymaps", value: withCustomOverrides(s.customKeymaps, s.keymap, overrides) }
     : { key: "keymapOverrides", value: overrides };
 }
 

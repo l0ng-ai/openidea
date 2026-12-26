@@ -6,7 +6,7 @@
 import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { keymapSettingForOs, PRESET_TITLES, resolveKeymapSetting } from "@/platform/keymap";
+import { defaultPreset, PRESET_TITLES } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { Checkbox, Select, type SelectOption, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
@@ -56,7 +56,7 @@ export function customizeView(settings: ReturnType<typeof useProject.getState>["
     syncWithOs: a.syncWithOs === true || a.theme === "system",
     accent: typeof a.accent === "string" ? a.accent.toLowerCase() : DEFAULT_ACCENT,
     fontSize: custom ? size : DEFAULT_UI_FONT_SIZE,
-    keymap: resolveKeymapSetting(settings?.keymap),
+    keymap: typeof settings?.keymap === "string" && settings.keymap ? settings.keymap : defaultPreset(),
   };
 }
 
@@ -176,9 +176,7 @@ export function CustomizePage() {
             value={shown.keymap}
             options={keymaps}
             aria-label="Keymap"
-            onChange={(k) =>
-              update("keymap", k, () => setGlobalSetting("keymap", keymapSettingForOs(settings?.keymap, k)))
-            }
+            onChange={(k) => update("keymap", k, () => setGlobalSetting("keymap", k))}
           />
           <button type="button" className={styles.link} onClick={() => void executeAction("settings.keymap")}>
             <T>Configure…</T>

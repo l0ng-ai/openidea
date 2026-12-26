@@ -18,8 +18,7 @@ pub struct Settings {
     pub general: GeneralSettings,
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
-    /// The backend reads the keymap only for defaults and validation: the active preset
-    /// stays the frontend's, so a per-OS `keymap` table resolves to this OS's entry.
+    /// The active keymap of this operating system (see [`keymap_for_host_os`]).
     #[serde(deserialize_with = "keymap_for_host_os")]
     pub keymap: String,
     pub files: FileSettings,
@@ -1327,28 +1326,34 @@ fn default_keymap() -> &'static str {
     if cfg!(target_os = "macos") { "intellij-macos" } else { "intellij-windows" }
 }
 
-/// A per-OS active keymap (`keymap = { macos = "custom.x" }`), the frontend's format for
-/// #14083: the entry of the host OS wins, a missing one falls back to the OS default.
+/// The operating systems the settings file keeps an active keymap for.
+pub const KEYMAP_OS: [&str; 3] = ["macos", "windows", "linux"];
+
+/// This system's entry in the `keymap` table.
+pub const HOST_KEYMAP_OS: &str = if cfg!(target_os = "macos") {
+    "macos"
+} else if cfg!(target_os = "windows") {
+    "windows"
+} else {
+    "linux"
+};
+
+/// The file holds one id for every system, or an id per system (`keymap = { macos = "custom.x" }`),
+/// so that a synced file doesn't switch the keymap of the others. A system without an entry has
+/// its default.
 fn keymap_for_host_os<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     #[derive(serde::Deserialize)]
     #[serde(untagged)]
     enum Value {
         Id(String),
-        PerOs { macos: Option<String>, windows: Option<String>, linux: Option<String> },
+        PerOs(BTreeMap<String, String>),
     }
-    let entry = match Value::deserialize(d)? {
-        Value::Id(id) => return Ok(id),
-        Value::PerOs { macos, windows, linux } => {
-            if cfg!(target_os = "macos") {
-                macos
-            } else if cfg!(target_os = "windows") {
-                windows
-            } else {
-                linux
-            }
+    Ok(match Value::deserialize(d)? {
+        Value::Id(id) => id,
+        Value::PerOs(mut ids) => {
+            ids.remove(HOST_KEYMAP_OS).filter(|id| !id.trim().is_empty()).unwrap_or_else(|| default_keymap().into())
         }
-    };
-    Ok(entry.filter(|id| !id.trim().is_empty()).unwrap_or_else(|| default_keymap().into()))
+    })
 }
 
 /// A named set of files: `file:src//*.ts && !file:*.test.ts` (project-relative path patterns
@@ -3740,19 +3745,12 @@ mod tests {
 
     #[test]
     fn keymap_per_os_table_resolves_to_the_host_os_entry() {
-        let s: Settings =
-            serde_json::from_str(r#"{"keymap":{"macos":"custom.m","windows":"vscode-windows"}}"#).unwrap();
-        let expected = if cfg!(target_os = "macos") {
-            "custom.m"
-        } else if cfg!(target_os = "windows") {
-            "vscode-windows"
-        } else {
-            default_keymap()
-        };
-        assert_eq!(s.keymap, expected);
-        // A plain id still reads the same as before, and no entry falls back to the OS default.
-        let plain: Settings = serde_json::from_str(r#"{"keymap":"eclipse-windows"}"#).unwrap();
-        assert_eq!(plain.keymap, "eclipse-windows");
+        let table = serde_json::json!({ "keymap": { HOST_KEYMAP_OS: "custom.x", "other": "custom.y" } });
+        assert_eq!(serde_json::from_value::<Settings>(table).unwrap().keymap, "custom.x");
+        let without = serde_json::json!({ "keymap": { "other": "custom.y" } });
+        assert_eq!(serde_json::from_value::<Settings>(without).unwrap().keymap, default_keymap());
+        let plain = serde_json::json!({ "keymap": "eclipse-windows" });
+        assert_eq!(serde_json::from_value::<Settings>(plain).unwrap().keymap, "eclipse-windows");
     }
 
     #[test]

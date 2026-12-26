@@ -61,35 +61,6 @@ export function defaultPreset(): string {
   return isMacHost() ? "intellij-macos" : "intellij-windows";
 }
 
-/** Per-OS entries of the active keymap: `"keymap": {"macos": "custom.x", …}` (#14083). */
-export type KeymapPerOs = { macos?: string; windows?: string; linux?: string };
-/** The `keymap` setting: a plain id (applies to every OS) or per-OS entries. */
-export type KeymapSetting = string | KeymapPerOs;
-
-/** The host OS in `KeymapPerOs` spelling (`web` behaves as Linux). */
-export function keymapOs(): "macos" | "windows" | "linux" {
-  return isMacHost() ? "macos" : usePlatform.getState().os === "windows" ? "windows" : "linux";
-}
-
-/** The active preset for the running OS: its entry, a plain string, or the OS default. */
-export function resolveKeymapSetting(value: unknown): string {
-  if (typeof value === "string" && value.trim()) return value;
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const entry = (value as KeymapPerOs)[keymapOs()];
-    if (typeof entry === "string" && entry.trim()) return entry;
-  }
-  return defaultPreset();
-}
-
-/** `value` with the entry of the running OS set to `id`; other OSes' entries stay. */
-export function keymapSettingForOs(value: unknown, id: string): KeymapPerOs {
-  const base: KeymapPerOs =
-    value && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value as KeymapPerOs).filter(([, v]) => typeof v === "string" && !!v.trim()))
-      : {};
-  return { ...base, [keymapOs()]: id };
-}
-
 export const PRESETS: Record<string, Keymap> = {
   "intellij-macos": intellijMacos,
   "intellij-classic-macos": intellijClassicMacos,

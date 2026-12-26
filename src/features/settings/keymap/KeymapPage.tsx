@@ -12,16 +12,7 @@ import clsx from "clsx";
 import { useFormFactor } from "@/platform/formFactor";
 import { abbreviationMatches, type ActionAbbreviations } from "@/platform/actionAbbreviations";
 import { useActions, type Action } from "@/platform/actions";
-import {
-  defaultPreset,
-  formatBinding,
-  keymapSettingForOs,
-  type Keymap,
-  type KeymapSetting,
-  PRESET_TITLES,
-  PRESETS,
-  resolveKeymapSetting,
-} from "@/platform/keymap";
+import { defaultPreset, formatBinding, type Keymap, PRESET_TITLES, PRESETS } from "@/platform/keymap";
 import { shortcutParent } from "@/platform/keymaps/shortcutInheritance";
 import { readDesktopText, writeDesktopText } from "@/platform/desktopFiles";
 import { overlayQuickListActions } from "../quickLists";
@@ -197,11 +188,7 @@ type NameDialog = { mode: "duplicate" | "rename"; initial: string } | null;
 
 export function KeymapPage() {
   const phone = useFormFactor((s) => s.formFactor === "phone");
-  const [selectedRaw, setSelectedRaw] = useSetting<KeymapSetting>("keymap", "global");
-  // The active keymap belongs to this OS (#14083): its entry, a plain legacy id, or the default.
-  const selected = resolveKeymapSetting(selectedRaw);
-  /** Selecting a keymap writes only this OS's entry; other OSes keep theirs. */
-  const selectRaw = (id: string) => setSelectedRaw(keymapSettingForOs(selectedRaw, id));
+  const [selected, setSelected] = useSetting<string>("keymap", "global");
   const [overrides, setOverrides] = useSetting<Keymap>("keymapOverrides", "global");
   const [customsRaw, setCustoms] = useSetting<CustomKeymaps | undefined>("customKeymaps", "global");
   const [rawAbbreviations, setAbbreviations] = useSetting<ActionAbbreviations | undefined>(
@@ -312,10 +299,10 @@ export function KeymapPage() {
     if (PRESETS[id] && !isCustom) {
       // Bundled → bundled: carry the modifications over (re-based on the new preset).
       const next = switchPreset(draft, id);
-      selectRaw(next.preset);
+      setSelected(next.preset);
       setOverrides(next.overrides);
     } else {
-      selectRaw(id);
+      setSelected(id);
     }
   };
 
@@ -342,7 +329,7 @@ export function KeymapPage() {
       return;
     const next = deleteKeymap(customs, selectedId);
     setCustoms(next.customs);
-    selectRaw(next.selected);
+    setSelected(next.selected);
   };
 
   const importIdeaKeymap = async () => {
@@ -359,7 +346,7 @@ export function KeymapPage() {
     const name = validateKeymapName(parsed.name, customs) ? copyName(parsed.name, customs) : parsed.name;
     const next = duplicateKeymap({ preset: parsed.parent, overrides: parsed.overrides }, customs, name);
     setCustoms(next.customs);
-    selectRaw(next.id);
+    setSelected(next.id);
     const unknown = parsed.unknownActions;
     await ask({
       title: tx("Import Keymap"),
@@ -691,7 +678,7 @@ export function KeymapPage() {
             if (nameDialog.mode === "duplicate") {
               const dup = duplicateKeymap(draft, customs, name);
               setCustoms(dup.customs);
-              selectRaw(dup.id);
+              setSelected(dup.id);
             } else {
               setCustoms(renameKeymap(customs, selectedId, name));
             }

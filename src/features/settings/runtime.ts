@@ -13,7 +13,7 @@ import { applyActionAbbreviations } from "@/platform/actionAbbreviations";
 import { registerActions } from "@/platform/actions";
 import { installMonoStack } from "@/platform/fonts";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
-import { applyKeymapSettings, resolveKeymapSetting } from "@/platform/keymap";
+import { applyKeymapSettings } from "@/platform/keymap";
 import { loadSettings, useProject } from "@/platform/project";
 import { quickListToAction, type QuickListValid } from "./quickLists";
 import { contributedThemeAppearance, useContributedThemes } from "@/platform/themes";
@@ -36,7 +36,7 @@ export function applyRuntimeSettings(
   opts: { probeSystemHotkeys?: boolean } = {},
 ): void {
   const s = validateSettings(raw);
-  applyKeymapSettings(resolveKeymapSetting(s.keymap), s.keymapOverrides, s.customKeymaps);
+  applyKeymapSettings(s.keymap, s.keymapOverrides, s.customKeymaps);
   applyActionAbbreviations(s.actionAbbreviations);
   // The keymap just took effect: probe it once for OS-grabbed shortcuts.
   if (opts.probeSystemHotkeys) void maybeWarnSystemHotkeys();
