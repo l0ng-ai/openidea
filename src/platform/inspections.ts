@@ -433,6 +433,10 @@ export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argume
 export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
 export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
 
+/** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
+export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
+export const XML_EMPTY_TAG_BODY_INSPECTION = "builtin:xml-empty-tag-body";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -1114,6 +1118,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     name: "Invalid comparison expression in Django template",
     group: "Django",
     description: "Reports missing whitespaces before and after comparison operators in Django templates.",
+    defaultLevel: "warning",
+  },
+  {
+    id: XML_EMPTY_TAG_BODY_INSPECTION,
+    suppressId: "CheckTagEmptyBody",
+    producer: XML_EMPTY_TAG_BODY_PRODUCER,
+    name: "Empty element content",
+    group: "XML",
+    description:
+      "Reports an XML element whose opening tag is immediately followed by its closing tag, such as <a></a>, with no text, whitespace, comment, child element or other content between them. Alt+Enter offers 'Collapse empty tag', which rewrites <a></a> as <a/> and <a b=1></a> as <a b=1 /> so the slash stays out of an unquoted attribute value. Self-closing, incomplete and mismatched tags are not reported. Only XML files are checked; XAML (.axaml) and UXML files and the XML syntax in HTML or other markup are left alone.",
     defaultLevel: "warning",
   },
 ];

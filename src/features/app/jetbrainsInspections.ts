@@ -19,6 +19,7 @@ import {
   MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
   PYTHON_REQUIREMENTS_INSPECTION,
   SPELLING_INSPECTION,
+  XML_EMPTY_TAG_BODY_INSPECTION,
   newProfileKey,
   validateInspections,
   type CustomProfiles,
@@ -41,6 +42,8 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["MarkdownMissingHeaderSpace", MARKDOWN_HEADER_SPACE_INSPECTION],
   ["MarkdownUnusedLinkDefinition", MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION],
   ["MarkdownDuplicateLinkDefinition", MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION],
+  // XML's short name does not end in "Inspection", so the built-in mapping below cannot find it.
+  ["CheckTagEmptyBody", XML_EMPTY_TAG_BODY_INSPECTION],
   // PyCharm's short names are the `# noinspection` id plus "Inspection".
   ...BUILTIN_INSPECTIONS.flatMap((b) => (b.suppressId ? [[`${b.suppressId}Inspection`, b.id] as const] : [])),
 ]);
