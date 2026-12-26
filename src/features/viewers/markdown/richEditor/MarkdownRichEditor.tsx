@@ -23,7 +23,7 @@ import { imageName, saveImage } from "@/editor/core/cm/markdownImages";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
 import { openExternalUrl as openPlatformExternalUrl } from "@/platform/openUrl";
-import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
+import { useMarkdownBalanceTableColumns, useMarkdownPreviewFontSize } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
@@ -41,6 +41,7 @@ import {
 import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
 import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
 import { headingLine, resolveLink } from "../render";
+import { syncBalancedTableColumns } from "../tableAutoBalance";
 import {
   matchSourceBlocks,
   minimalTextDiff,
@@ -130,6 +131,11 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   const liveText = useLiveMarkdown((s) => s[path]?.text);
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
+  const balanceTableColumns = useMarkdownBalanceTableColumns();
+  const balanceTableColumnsRef = useRef(balanceTableColumns);
+  useLayoutEffect(() => {
+    balanceTableColumnsRef.current = balanceTableColumns;
+  }, [balanceTableColumns]);
   const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
   const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(
     path,
@@ -265,10 +271,27 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
         blockLinesRef.current = nextBlockLines;
         dirtyAnchorRef.current = true;
         syncToBackingEditorRef.current(nextMd);
+        if (scrollRef.current) syncBalancedTableColumns(scrollRef.current, balanceTableColumnsRef.current);
       },
     },
     [extensions],
   );
+
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !editor) return;
+    syncBalancedTableColumns(root, balanceTableColumns);
+    if (!window.ResizeObserver) return;
+    let lastWidth = root.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = root.clientWidth;
+      if (nextWidth === lastWidth) return;
+      lastWidth = nextWidth;
+      syncBalancedTableColumns(root, balanceTableColumnsRef.current);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [editor, balanceTableColumns, fontSize, fontZoom]);
 
   useLayoutEffect(() => {
     if (!editor || loadedRef.current?.editor === editor) return;
@@ -301,6 +324,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     try {
       editor.commands.setContent(next.doc, { emitUpdate: false });
       loadedRef.current = loadedSource(editor, next.layout);
+      if (scrollRef.current) syncBalancedTableColumns(scrollRef.current, balanceTableColumnsRef.current);
     } finally {
       suppressEmitRef.current = false;
     }

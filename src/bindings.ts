@@ -17179,6 +17179,11 @@ export type MarkdownSettings = {
 	/**  How single newlines inside a paragraph are rendered in the Markdown preview. */
 	softLineBreaks?: MarkdownSoftLineBreaks,
 	/**
+	 *  Balance wide Markdown table columns using √(content area) `<colgroup>` hints so a single
+	 *  long outlier cell does not squeeze neighboring columns.
+	 */
+	balanceTableColumns?: boolean,
+	/**
 	 *  Whether `.mdx` previews ask before running JSX components/imports, run automatically in
 	 *  trusted projects, or stay in static safe mode.
 	 */

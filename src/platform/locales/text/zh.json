@@ -11822,6 +11822,8 @@
   "Soft": "软",
   "Soft Wraps": "软换行",
   "Soft line breaks": "软换行",
+  "Balance table column widths": "均衡表格列宽",
+  "Distributes wide table columns by content density so a single long cell does not squeeze neighboring columns. Turn off to use standard browser table layout.": "按内容密度分配宽表格列宽，避免单个过长单元格挤压相邻列。关闭后将使用浏览器默认的表格布局。",
   "Soft-Wrap": "软换行",
   "Soft-wrap": "软换行",
   "Soft-wrap files": "软换行文件",

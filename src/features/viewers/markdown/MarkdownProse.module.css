@@ -94,6 +94,22 @@
   overflow-x: auto;
   border-collapse: collapse;
 }
+.prose :global(:is([data-line], .tableWrapper):has(> table[data-col-balanced])) {
+  overflow-x: auto;
+  max-width: 100%;
+  margin-bottom: 1em;
+}
+.prose :global(:is([data-line], .tableWrapper) > table[data-col-balanced]:last-child) {
+  margin-bottom: 0;
+}
+.prose :global(table[data-col-balanced]:not([data-col-resized])) {
+  display: table;
+  width: 100%;
+  table-layout: auto;
+}
+.prose :global(table[data-col-balanced]:not([data-col-resized]) col[data-md-auto-col]) {
+  width: var(--md-auto-col-width);
+}
 .prose :global(th),
 .prose :global(td) {
   padding: 4px 10px;

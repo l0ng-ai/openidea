@@ -72,6 +72,11 @@ export function MarkdownPage() {
             aria-label="Soft line breaks"
           />
         </Row>
+        <SettingToggle
+          k="languages.markdown.balanceTableColumns"
+          label="Balance table column widths"
+          hint="Distributes wide table columns by content density so a single long cell does not squeeze neighboring columns. Turn off to use standard browser table layout."
+        />
         <Row
           label="MDX component execution"
           hint="Evaluates JSX expressions and workspace imports inside a sandboxed frame. Disabled in Restricted Mode."

@@ -308,6 +308,8 @@ export interface LanguagesValid {
     previewFontSize: number | null;
     /** How single newlines inside a paragraph are rendered in Markdown previews and notebook Markdown cells. */
     softLineBreaks: MarkdownSoftLineBreaks;
+    /** Balance wide Markdown table columns by √(content area) so one long cell doesn't squeeze neighboring columns. */
+    balanceTableColumns: boolean;
     /** Whether `.mdx` previews ask before running JSX, run automatically in trusted projects, or stay disabled. */
     mdxExecution: MdxExecutionPolicy;
     /** Run icons on shell code blocks and command lines. */
@@ -450,6 +452,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     previewLayout: "sideBySide",
     previewFontSize: null,
     softLineBreaks: "standard",
+    balanceTableColumns: true,
     mdxExecution: "ask",
     runCommands: true,
     commandDirectory: null,
@@ -721,6 +724,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       previewLayout: markdownPreviewLayout(markdown.previewLayout),
       previewFontSize: previewSize(markdown.previewFontSize),
       softLineBreaks: markdownSoftLineBreaks(markdown.softLineBreaks),
+      balanceTableColumns: bool(markdown.balanceTableColumns, d.markdown.balanceTableColumns),
       mdxExecution: mdxExecutionPolicy(markdown.mdxExecution),
       runCommands: bool(markdown.runCommands, d.markdown.runCommands),
       commandDirectory:
@@ -772,6 +776,12 @@ export function useMarkdownPreviewLayout(): MarkdownPreviewLayout {
 
 export function useMarkdownSoftLineBreaks(): MarkdownSoftLineBreaks {
   return useProject((s) => markdownSoftLineBreaks(s.settings?.languages?.markdown?.softLineBreaks));
+}
+
+export function useMarkdownBalanceTableColumns(): boolean {
+  return useProject((s) =>
+    bool(s.settings?.languages?.markdown?.balanceTableColumns, DEFAULT_LANGUAGES.markdown.balanceTableColumns),
+  );
 }
 
 export function useMdxExecutionPolicy(): MdxExecutionPolicy {

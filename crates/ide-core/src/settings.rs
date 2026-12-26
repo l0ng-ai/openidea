@@ -2237,6 +2237,9 @@ pub struct MarkdownSettings {
     pub preview_font_size: Option<u32>,
     /// How single newlines inside a paragraph are rendered in the Markdown preview.
     pub soft_line_breaks: MarkdownSoftLineBreaks,
+    /// Balance wide Markdown table columns using √(content area) `<colgroup>` hints so a single
+    /// long outlier cell does not squeeze neighboring columns.
+    pub balance_table_columns: bool,
     /// Whether `.mdx` previews ask before running JSX components/imports, run automatically in
     /// trusted projects, or stay in static safe mode.
     pub mdx_execution: MdxExecutionPolicy,
@@ -2254,6 +2257,7 @@ impl Default for MarkdownSettings {
             preview_layout: MarkdownPreviewLayout::default(),
             preview_font_size: None,
             soft_line_breaks: MarkdownSoftLineBreaks::default(),
+            balance_table_columns: true,
             mdx_execution: MdxExecutionPolicy::default(),
             run_commands: true,
             command_directory: None,
@@ -3350,18 +3354,21 @@ mod tests {
         assert_eq!(old.languages.markdown.preview_layout, MarkdownPreviewLayout::SideBySide);
         assert_eq!(old.languages.markdown.preview_font_size, Some(16));
         assert_eq!(old.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Standard);
+        assert!(old.languages.markdown.balance_table_columns);
 
         let stacked: Settings = serde_json::from_str(
-            r#"{"languages":{"markdown":{"defaultViewMode":"preview","previewLayout":"stacked","softLineBreaks":"break"}}}"#,
+            r#"{"languages":{"markdown":{"defaultViewMode":"preview","previewLayout":"stacked","softLineBreaks":"break","balanceTableColumns":false}}}"#,
         )
         .unwrap();
         assert_eq!(stacked.languages.markdown.default_view_mode, MarkdownDefaultViewMode::Preview);
         assert_eq!(stacked.languages.markdown.preview_layout, MarkdownPreviewLayout::Stacked);
         assert_eq!(stacked.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Break);
+        assert!(!stacked.languages.markdown.balance_table_columns);
         let saved = serde_json::to_value(&stacked).unwrap();
         assert_eq!(saved["languages"]["markdown"]["defaultViewMode"], "preview");
         assert_eq!(saved["languages"]["markdown"]["previewLayout"], "stacked");
         assert_eq!(saved["languages"]["markdown"]["softLineBreaks"], "break");
+        assert_eq!(saved["languages"]["markdown"]["balanceTableColumns"], false);
         assert_eq!(serde_json::from_value::<Settings>(saved).unwrap().languages.markdown, stacked.languages.markdown);
     }
 

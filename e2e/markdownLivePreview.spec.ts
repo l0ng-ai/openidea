@@ -528,3 +528,90 @@ test("switches Markdown layout from an inactive split while a non-text tab is ac
   await expect(liveBtn).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("[data-markdown-rich-editor]")).toBeVisible();
 });
+
+test("balances wide Markdown table columns by default and honors the Settings toggle in Preview Only and Live Preview", async ({
+  workbench: page,
+}) => {
+  const sample = [
+    "# Engine Comparison",
+    "",
+    "| Dimension | Option A: Dedicated Engine (`cluster-west-staging`) | Option B: Native Cloud Tables (`analytics-db.west`) |",
+    "| --- | --- | --- |",
+    "| **Query Latency** | **10–30 ms** dedicated (100% hot in worker RAM) | ~100–300 ms (and `< 10 ms` behind API cache) |",
+    "| **Mergeable Sketches** | Native `AGGREGATE KEY` (`HLL_UNION`, `PERCENTILE_UNION`) | Native `hll_merge` + `merge_tdigest` |",
+    "| **Self-Service Iteration** | Full DDL control in your own namespace today | Needs `infra-config` PR (`tables.tf`) for DB/Admin/Ingestor grants |",
+    "| **Co-location & Ops** | Runs 1 FE + 1 BE + 200 GiB PVC in cluster (isolated DB) | **Zero DB ops**; co-located with `ClusterState`, `EventTelemetry.PartitionUsageByDirectory` (tombstones!), and `MetricsStore.AccountSummaryV3` |",
+    "",
+    "| Metric | Value |",
+    "| --- | --- |",
+    "| Latency | `12.4 ms` |",
+    "",
+  ].join("\n");
+
+  await openSample(page, sample);
+
+  const measure = (rootSelector: string) =>
+    page.locator(rootSelector).evaluate((root) => {
+      const [comp, small] = [...root.querySelectorAll("table")];
+      const compCols = [...comp!.rows[0]!.cells].map((c) => Math.round(c.getBoundingClientRect().width));
+      const compTotal = compCols.reduce((a, b) => a + b, 0);
+      return {
+        compBalanced: comp!.hasAttribute("data-col-balanced"),
+        compCols,
+        compRatios: compCols.map((w) => w / compTotal),
+        smallBalanced: small!.hasAttribute("data-col-balanced"),
+      };
+    });
+
+  const toggleBalanceSetting = async (checked: boolean) => {
+    await page.keyboard.press("Meta+,");
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByRole("textbox", { name: "Search settings" }).fill("Balance table");
+    await settings.getByRole("treeitem", { name: "Markdown", exact: true, level: 2 }).click();
+    const toggle = settings.getByRole("checkbox", { name: "Balance table column widths", exact: true });
+    await expect(toggle).toBeVisible();
+    if ((await toggle.isChecked()) !== checked) await toggle.click();
+    await expect(toggle).toBeChecked({ checked });
+    await settings.getByRole("button", { name: "OK", exact: true }).click();
+    await expect(settings).toBeHidden();
+  };
+
+  const previewSelector = '[role="document"][aria-label="Markdown preview"]';
+  const liveSelector = '[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]';
+
+  // 1) Default ON: comparison table is balanced in Preview Only and Live Preview; compact table stays untouched.
+  const previewBtn = page.getByRole("button", { name: "Preview Only", exact: true });
+  await previewBtn.click();
+  await expect(page.locator(".cm-content")).toBeHidden();
+  await expect(page.locator(previewSelector).locator("table")).toHaveCount(2);
+  await expect
+    .poll(async () => (await measure(previewSelector)).compCols.reduce((a, b) => a + b, 0))
+    .toBeGreaterThan(800);
+
+  const previewOn = await measure(previewSelector);
+  expect(previewOn.compBalanced).toBe(true);
+  expect(previewOn.smallBalanced).toBe(false);
+  expect(previewOn.compRatios[2]! - previewOn.compRatios[1]!).toBeLessThan(0.12);
+
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  await expect(page.locator(liveSelector).locator("table")).toHaveCount(2);
+  const liveOn = await measure(liveSelector);
+  expect(liveOn.compBalanced).toBe(true);
+  expect(liveOn.smallBalanced).toBe(false);
+  expect(liveOn.compRatios[2]! - liveOn.compRatios[1]!).toBeLessThan(0.12);
+
+  // 2) Turning the setting OFF reverts both Live Preview and Preview Only to standard table-layout: auto.
+  await toggleBalanceSetting(false);
+  await expect.poll(async () => (await measure(liveSelector)).compBalanced).toBe(false);
+  const liveOff = await measure(liveSelector);
+  expect(liveOff.compRatios[2]! - liveOff.compRatios[1]!).toBeGreaterThan(0.2);
+
+  await previewBtn.click();
+  await expect.poll(async () => (await measure(previewSelector)).compBalanced).toBe(false);
+  const previewOff = await measure(previewSelector);
+  expect(previewOff.compRatios[2]! - previewOff.compRatios[1]!).toBeGreaterThan(0.2);
+
+  // 3) Turning the setting back ON re-balances immediately.
+  await toggleBalanceSetting(true);
+  await expect.poll(async () => (await measure(previewSelector)).compBalanced).toBe(true);
+});

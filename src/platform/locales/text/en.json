@@ -6546,6 +6546,8 @@
   "Snippets": "Snippets",
   "Snowflake authentication": "Snowflake authentication",
   "Soft line breaks": "Soft line breaks",
+  "Balance table column widths": "Balance table column widths",
+  "Distributes wide table columns by content density so a single long cell does not squeeze neighboring columns. Turn off to use standard browser table layout.": "Distributes wide table columns by content density so a single long cell does not squeeze neighboring columns. Turn off to use standard browser table layout.",
   "Soft-Wrap": "Soft-Wrap",
   "Soft-wrap": "Soft-wrap",
   "Solution": "Solution",

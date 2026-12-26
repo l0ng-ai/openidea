@@ -302,6 +302,12 @@ describe("languages settings", () => {
     expect(validateLanguages({ markdown: { softLineBreaks: "other" } }).markdown.softLineBreaks).toBe("standard");
   });
 
+  it("defaults Markdown table column balancing to true and accepts false", () => {
+    expect(validateLanguages({}).markdown.balanceTableColumns).toBe(true);
+    expect(validateLanguages({ markdown: { balanceTableColumns: false } }).markdown.balanceTableColumns).toBe(false);
+    expect(validateLanguages({ markdown: { balanceTableColumns: "no" } }).markdown.balanceTableColumns).toBe(true);
+  });
+
   it("detects Markdown commands by default and asks for their folder until one is chosen", () => {
     expect(validateLanguages({}).markdown).toMatchObject({ runCommands: true, commandDirectory: null });
     expect(validateLanguages({ markdown: { runCommands: false, commandDirectory: "file" } }).markdown).toMatchObject({

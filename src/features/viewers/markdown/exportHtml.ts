@@ -27,6 +27,7 @@ import {
   slugify,
 } from "./render";
 import { yieldPreviewWork } from "./previewTasks";
+import { syncBalancedTableColumns } from "./tableAutoBalance";
 import { hasPreviewMathMarkup, markTableMath } from "./tableMath";
 
 /** Attributes only the preview reads. */
@@ -208,7 +209,13 @@ export interface ExportedPage {
 }
 
 /** The page for `text` of the Markdown file `path`, to be saved as `saveAs`, in the colours of the preview. */
-export async function markdownPage(text: string, path: string, saveAs: string, breaks: boolean): Promise<ExportedPage> {
+export async function markdownPage(
+  text: string,
+  path: string,
+  saveAs: string,
+  breaks: boolean,
+  balanceTableColumns = true,
+): Promise<ExportedPage> {
   const [file, page] = [plainPath(path), plainPath(saveAs)];
   const blocks = parseMarkdownBlocks(text, markdownFenceMarker, breaks);
   const markup = await createMarkdownMarkupRenderer({ breaks }).renderAsync(blocks, new AbortController().signal);
@@ -243,6 +250,7 @@ export async function markdownPage(text: string, path: string, saveAs: string, b
     }
   }
   adjustLinks(root, file, page);
+  if (balanceTableColumns) syncBalancedTableColumns(root, true);
   const missing = await embedImages(root, file, page);
   for (const name of PREVIEW_ATTRIBUTES) for (const el of root.querySelectorAll(`[${name}]`)) el.removeAttribute(name);
   // The class name of a CSS module ends in a hash; the page has one element with these rules.
@@ -285,8 +293,10 @@ export async function exportMarkdown() {
     });
     if (!chosen) return;
     const target = ipcPath(chosen);
-    const breaks = useProject.getState().settings?.languages?.markdown?.softLineBreaks === "break";
-    const { html, missing } = await markdownPage(text, file, target, breaks);
+    const markdownSettings = useProject.getState().settings?.languages?.markdown;
+    const breaks = markdownSettings?.softLineBreaks === "break";
+    const balanceTableColumns = markdownSettings?.balanceTableColumns !== false;
+    const { html, missing } = await markdownPage(text, file, target, breaks, balanceTableColumns);
     // The save dialog has asked about an existing file.
     if (!(await writeExportedFile(target, html, { title: failed, failed, key, confirmed: true }))) return;
     const images = missing.join(", ");
