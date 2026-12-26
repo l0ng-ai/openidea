@@ -414,6 +414,9 @@ export const PYTHON_SHADOWING_BUILTINS_PRODUCER = "python-shadowing-builtins";
 export const PYTHON_SHADOWING_BUILTINS_INSPECTION = "builtin:python-shadowing-builtins";
 export const PYTHON_AUGMENT_ASSIGNMENT_PRODUCER = "python-augment-assignment";
 export const PYTHON_AUGMENT_ASSIGNMENT_INSPECTION = "builtin:python-augment-assignment";
+/** PyCharm's mutable default argument inspection (`features/analysis/pythonDefaultArgument.ts`). */
+export const PYTHON_DEFAULT_ARGUMENT_PRODUCER = "python-default-argument";
+export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argument";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -1027,6 +1030,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports an assignment that repeats its target on one side of a binary expression with a literal on the other, such as 'x = x + 1', and offers to replace it with the augmented assignment 'x += 1'. Works for +, -, *, /, //, %, **, &, |, ^, << and >>; the target must be a plain variable name, and for +, *, | and & it may also be the right operand. The literal must be a number, a string (including prefixed strings and plain f-strings without placeholders), True, False or None, since the check reads only the syntax tree and x += y can mutate a list in place where x = x + y creates a new one. Collection literals, negative numbers, strings with interpolations, parenthesized expressions, attributes and subscripts, annotated and chained assignments, assignments with a line continuation, and incomplete code are left alone. The inspection is off by default, as in PyCharm.",
     defaultLevel: "weakWarning",
     defaultEnabled: false,
+  },
+  {
+    id: PYTHON_DEFAULT_ARGUMENT_INSPECTION,
+    suppressId: "PyDefaultArgument",
+    producer: PYTHON_DEFAULT_ARGUMENT_PRODUCER,
+    name: "The default argument is mutable",
+    group: "Python",
+    description:
+      "Reports a function parameter whose default value is syntactically mutable: a list, dictionary or set literal, a list, dictionary or set comprehension, or an unshadowed list(), dict() or set() call without arguments. Immutable defaults such as (), numbers, strings, None, True, False, tuple() and frozenset(), custom mutable types and aliases such as MyList() or collections.defaultdict(), lambda parameters, calls with arguments, attribute calls, generator expressions, functions whose file binds or imports list, dict or set, and defaults containing comments or syntax errors are left alone. Alt+Enter replaces the parameter with name=None and inserts 'if name is None: name = <default value>' at the top of the function body, after a docstring and leading __init__() calls; an annotated parameter loses its annotation, a pass placeholder is replaced and a simple one-line suite is expanded. The inspection reads only the syntax tree.",
+    defaultLevel: "warning",
   },
   {
     id: DJANGO_EXTENDS_TAG_POSITION_INSPECTION,

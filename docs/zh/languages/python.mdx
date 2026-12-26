@@ -296,6 +296,20 @@ d['b'] = 2
 
 将光标放在该赋值语句中，按 `⌥⏎` / `Alt+Enter` 可选择 **将赋值替换为增强赋值**。该检查默认关闭，可在 **设置 › 编辑器 › 检查** 中的 **赋值可以替换为增强赋值** 开启（PyCharm 也默认关闭），也可使用 `# noinspection PyAugmentAssignment` 在语句级别抑制。
 
+### 默认参数可变
+
+如果函数参数的默认值在语法上是可变的，会在默认值处报告警告 **默认参数值可变**：
+
+- 列表、字典和集合字面量，如 `[]`、`{}` 和 `{1, 2}`，包括带圆括号的 `([])`；
+- 列表、字典和集合推导式，如 `[x for x in xs]`、`{x: y for x in xs}` 和 `{x for x in xs}`；
+- 文件中没有绑定或导入这些名称时的无参数裸调用 `list()`、`dict()` 和 `set()`。
+
+不可变的默认值（如 `()`、数字、字符串、`None`、`True`、`False`、`tuple()` 和 `frozenset()`）、自定义可变类型及别名（如 `MyList()`、`collections.defaultdict()` 或 `List()`）、lambda 参数、带参数的调用（`list(x)`、`dict(a=1)`）、属性调用（`builtins.list()`）、生成器表达式，以及包含注释或语法错误的默认值不作提示。由于该检查只读取语法树，它不解析类型，因此不会报告来自函数、子类或别名的可变值，而 PyCharm 的检查可能推断出这些类型。文件中任意位置绑定的名称（包括通过导入绑定的名称）不会被当作内置名称。
+
+将光标放在被报告的默认值或其参数上，按 `⌥⏎` / `Alt+Enter` 可选择 **替换可变默认参数**。它会把该参数直到默认值的内容替换为 `name=None`——参数上的类型注解会被去掉，因此 `def f(x: list = [])` 会变为 `def f(x=None)`——并在函数体开头插入 `if name is None: name = <default value>`，保留默认值原文。该保护语句会放在开头的文档字符串以及开头的 `super().__init__()` 或 `__init__()` 调用之后；`pass` 占位符会被替换，`def f(x=[]): return x` 这样的简单单行函数体也会被展开。当函数体或缩进无法安全改写时不提供修复，例如包含多条语句或注释的单行函数体、缺少函数体或函数体含语法错误。单行形式的函数仍会被报告。
+
+该检查默认开启，只读取语法树，不依赖 basedpyright 或 Ruff；可使用 `# noinspection PyDefaultArgument` 抑制。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：
