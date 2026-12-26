@@ -127,11 +127,12 @@ async fn run_metrics_follow_a_cargo_run_and_stop_with_it() {
     .await;
     ops::run::run_stop(&project.host, "main", run.id).unwrap();
     let events = received.unwrap_or_else(|_| panic!("no sample, output {log}"));
+    // The OS can start extra threads alongside main and the four parked workers.
     assert!(
         matches!(
             events.as_slice(),
             [RunMetricsEvent::Started { id: started, kind, .. },
-             RunMetricsEvent::Sample { id: sample, resident_bytes: Some(_), threads: Some(5), .. }]
+             RunMetricsEvent::Sample { id: sample, resident_bytes: Some(_), threads: Some(5..), .. }]
             if started == &id && kind == "run" && sample == &id
         ),
         "{events:?}"
