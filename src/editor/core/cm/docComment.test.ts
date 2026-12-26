@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { resetCodeTemplate, saveCodeTemplate } from "@/features/templates/files/store";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { undo, history } from "@codemirror/commands";
@@ -655,6 +656,38 @@ describe("Java documentation stub tags", () => {
   it("adds only the summary line above an enum constant with arguments", () => {
     expect(enter("enum Color {\n  /**|\n  RED(1),\n  GREEN(2);\n}", "java", java().extension).text).toBe(
       "enum Color {\n  /**\n   * |\n   */\n  RED(1),\n  GREEN(2);\n}",
+    );
+  });
+});
+
+describe("editable JavaDoc code templates", () => {
+  const names = [
+    "JavaDoc Class",
+    "JavaDoc Constructor",
+    "JavaDoc Field",
+    "JavaDoc Method",
+    "JavaDoc Overriding Method",
+  ];
+  afterEach(() => names.forEach(resetCodeTemplate));
+
+  it("follows a custom method template with extra fields", () => {
+    saveCodeTemplate(
+      "JavaDoc Method",
+      "$COMMENT_PREFIX @author Alice\n#foreach($param in $PARAMS)\n $COMMENT_PREFIX @param $param\n#end\n",
+    );
+    expect(enter("/**|\nvoid run(int a) {", "java", java().extension).text).toBe(
+      "/**\n * |\n * @author Alice\n * @param a\n */\nvoid run(int a) {",
+    );
+  });
+
+  it("chooses overriding-method and field templates", () => {
+    saveCodeTemplate("JavaDoc Overriding Method", "$COMMENT_PREFIX @since 1.0\n");
+    saveCodeTemplate("JavaDoc Field", "$COMMENT_PREFIX @see Foo\n");
+    expect(enter("/**|\n@Override\npublic String f(int a) {", "java", java().extension).text).toBe(
+      "/**\n * |\n * @since 1.0\n */\n@Override\npublic String f(int a) {",
+    );
+    expect(enter("/**|\nprivate int count;", "java", java().extension).text).toBe(
+      "/**\n * |\n * @see Foo\n */\nprivate int count;",
     );
   });
 });

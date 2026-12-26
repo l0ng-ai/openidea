@@ -6,6 +6,7 @@
  */
 import { useContributedFileTemplates } from "@/workbench/contributions";
 export { addContributedFileTemplate } from "@/workbench/contributions";
+import { registerJavaDocTemplateSource } from "@/platform/javaDocTemplates";
 import { create } from "zustand";
 import { useProject } from "@/platform/project";
 import { loadJson, saveJson } from "../storage";
@@ -120,6 +121,7 @@ function snapshot(root: string | null): FileTemplatesState {
 }
 
 export const useFileTemplates = create<FileTemplatesState>(() => snapshot(projectRoot()));
+registerJavaDocTemplateSource(() => useFileTemplates.getState().codeTemplates);
 useContributedFileTemplates.subscribe(() => {
   useFileTemplates.setState((s) => ({ templates: mergeFileTemplates(s.custom) }));
 });
