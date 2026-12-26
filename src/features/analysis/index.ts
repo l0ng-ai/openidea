@@ -21,6 +21,7 @@ import {
 import { AnalysisDialogHost } from "./dialogs";
 import { resetDuplicates, showDuplicatesDiff } from "./duplicates";
 import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
+import { htmlRequiredTitleElementExtension } from "./htmlRequiredTitleElement";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
 import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
@@ -243,6 +244,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.python-division-by-zero",
       extensions: pythonDivisionByZeroExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.html-required-title-element",
+      extensions: htmlRequiredTitleElementExtension,
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());

@@ -433,6 +433,13 @@ export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argume
 export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
 export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
 
+/**
+ * JetBrains' "Missing required 'title' element" accessibility inspection
+ * (`features/analysis/htmlRequiredTitleElement.ts`).
+ */
+export const HTML_REQUIRED_TITLE_ELEMENT_PRODUCER = "html-required-title-element";
+export const HTML_REQUIRED_TITLE_ELEMENT_INSPECTION = "builtin:html-required-title-element";
+
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
   code: "processCode",
@@ -690,6 +697,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "SQL",
     description:
       "Reports tables, columns and aliases in query consoles that the data source's schema does not contain.",
+  },
+  {
+    id: HTML_REQUIRED_TITLE_ELEMENT_INSPECTION,
+    suppressId: "HtmlRequiredTitleElement",
+    producer: HTML_REQUIRED_TITLE_ELEMENT_PRODUCER,
+    name: "Missing required 'title' element",
+    group: "HTML",
+    description:
+      "Reports an HTML <head> element that has no direct <title> child. Tag names are matched ignoring case, and a title nested inside another element does not count. Custom elements (tag names with a hyphen) and files in other languages are left alone; a self-closing <head/> is reported too, since browsers treat it as an open head. Alt+Enter adds <title></title> before </head>, on its own line one indent step deeper than the head when the closing tag is alone on its line, and expands <head/> to <head><title></title></head>; a head with no closing tag gets no quick fix. The check reads only the syntax tree.",
+    defaultLevel: "warning",
   },
   {
     id: HTTP_JSON_BODY_INSPECTION,
