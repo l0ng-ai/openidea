@@ -24,7 +24,7 @@ pub mod python_library;
 mod store;
 mod worker;
 
-pub use filter::walk_skips;
+pub use filter::{ignore_boundary, walk_skips};
 pub use worker::MAX_SYMBOL_FILE;
 use worker::{Job, MAX_RECENT, Shared};
 

@@ -260,8 +260,8 @@ pub(crate) fn search_project(
             ide_search::SearchScope::Directory { path } => dir.join(&path.0),
             _ => dir.to_path_buf(),
         };
-        let nested_roots: Vec<&Path> =
-            content_roots.iter().map(PathBuf::as_path).filter(|r| *r != dir && r.starts_with(dir)).collect();
+        let nested_roots: Vec<PathBuf> =
+            content_roots.iter().filter(|r| *r != dir && r.starts_with(dir)).cloned().collect();
         let dir_open_files: Vec<PathBuf> = if prioritize {
             open_files
                 .iter()
@@ -304,6 +304,8 @@ pub(crate) fn search_project(
             open_files: &dir_open_files,
             indexed_priority_files: &indexed_files,
             defer_non_priority,
+            nested_roots: &nested_roots,
+            project_root: Some(ide_index::ignore_boundary(root, !workspace, dir)),
         });
 
         let filter =

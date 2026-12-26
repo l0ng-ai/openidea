@@ -74,9 +74,8 @@ pub fn is_linked_worktree(dir: &Path) -> bool {
     gitdir.parent().and_then(Path::file_name).is_some_and(|name| name == "worktrees")
 }
 
-/// The common `.git` directory of the repository a linked worktree in `dir` belongs to.
-/// `None` when the gitdir target is unavailable, so the owning repository cannot be told.
-fn worktree_common_dir(dir: &Path) -> Option<PathBuf> {
+/// The existing gitdir that the `.git` file in `dir` names.
+fn gitfile_dir(dir: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(dir.join(".git")).ok()?;
     let raw = text.lines().find_map(|line| line.strip_prefix("gitdir:"))?.trim();
     if raw.is_empty() {
@@ -84,9 +83,19 @@ fn worktree_common_dir(dir: &Path) -> Option<PathBuf> {
     }
     let target = Path::new(raw);
     let gitdir = if target.is_absolute() { target.to_path_buf() } else { dir.join(target) };
-    if !gitdir.is_dir() {
-        return None;
-    }
+    gitdir.is_dir().then_some(gitdir)
+}
+
+/// The Git directory that holds what all checkouts of the repository at `dir` share.
+pub fn repository_git_dir(dir: &Path) -> Option<PathBuf> {
+    let git = dir.join(".git");
+    if git.is_dir() { Some(git) } else { worktree_common_dir(dir).or_else(|| gitfile_dir(dir)) }
+}
+
+/// The common `.git` directory of the repository a linked worktree in `dir` belongs to.
+/// `None` when the gitdir target is unavailable, so the owning repository cannot be told.
+fn worktree_common_dir(dir: &Path) -> Option<PathBuf> {
+    let gitdir = gitfile_dir(dir)?;
     let common_raw = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
     let common_raw = common_raw.trim();
     if common_raw.is_empty() {

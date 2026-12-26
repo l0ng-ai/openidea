@@ -272,8 +272,11 @@ impl DirFilter {
 
     /// True when [`fs_read_dir`] would mark `path` as `ignored` or `excluded`.
     pub(crate) fn is_ignored_or_excluded(&self, path: &Path, is_dir: bool) -> bool {
-        let rel = path.strip_prefix(&self.exclude_base).unwrap_or(path);
-        self.excludes.is_excluded(rel) || self.gitignore.is_ignored(path, is_dir)
+        self.is_excluded(path) || self.gitignore.is_ignored(path, is_dir)
+    }
+
+    pub(crate) fn is_excluded(&self, path: &Path) -> bool {
+        self.excludes.is_excluded(path.strip_prefix(&self.exclude_base).unwrap_or(path))
     }
 }
 
