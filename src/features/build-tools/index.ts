@@ -34,6 +34,7 @@ import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
 import { unresolvedCatalogReferences } from "./unresolvedCatalogReferences";
 import { versionCatalogExtension } from "./versionCatalog";
 import { registerBuildReloadBanner } from "./reloadBanner";
+import { registerUnlinkedBuilds } from "./unlinkedBuild";
 import { registerUnlinkedPom } from "./unlinkedPom";
 import { openMavenSettingsXml } from "./settingsXml";
 import {
@@ -336,6 +337,7 @@ export function activate(): () => void {
     registerRunAnythingProvider(buildToolsRunAnything),
     registerBuildToolLaunch(beforeLaunchBuildConfig),
     registerUnlinkedPom(),
+    registerUnlinkedBuilds(),
     registerBuildReloadBanner(),
     registerEditorKind({
       kind: ANALYZER_KIND,

@@ -27,6 +27,7 @@ import {
 import { buildToolRecovery } from "@/platform/buildToolRecovery";
 import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
+import { canHoldJvmBuild } from "@/platform/projectFiles";
 import { hostOs } from "@/platform/remote";
 import { editorService, maybeEditorService, notifications, notifyBuildSynced } from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
@@ -48,6 +49,8 @@ export interface BuildSettings {
   gradle: GradleRunOptions;
   /** Unlinked `pom.xml` files (project-relative) whose "not loaded" banner was skipped, with their subfolders. */
   skippedPoms: string[];
+  /** The same for Gradle and sbt: skipped folders, project-relative. */
+  skippedBuilds: string[];
   /** Maven tool window › Show Basic Phases Only (IDEA: on): Lifecycle lists 9 phases instead of all of them. */
   basicPhasesOnly: boolean;
 }
@@ -56,6 +59,7 @@ export const DEFAULT_SETTINGS: BuildSettings = {
   maven: { offline: false, skipTests: false, profiles: {} },
   gradle: { offline: false, skipTests: false },
   skippedPoms: [],
+  skippedBuilds: [],
   basicPhasesOnly: true,
 };
 
@@ -131,6 +135,7 @@ export function readSettings(root: string): BuildSettings {
       maven: { ...DEFAULT_SETTINGS.maven, ...raw?.maven, profiles: { ...raw?.maven?.profiles } },
       gradle: { ...DEFAULT_SETTINGS.gradle, ...raw?.gradle },
       skippedPoms: Array.isArray(raw?.skippedPoms) ? raw.skippedPoms.filter((p) => typeof p === "string") : [],
+      skippedBuilds: Array.isArray(raw?.skippedBuilds) ? raw.skippedBuilds.filter((p) => typeof p === "string") : [],
       basicPhasesOnly: raw?.basicPhasesOnly !== false,
     };
   } catch {
@@ -464,9 +469,6 @@ function setPomsSkipped(poms: readonly string[], skipped: boolean) {
   if (after.length !== before.length) updateSettings((s) => ({ ...s, skippedPoms: after }));
 }
 
-/** Folders whose `pom.xml` files are build output, dependencies or test data, not projects to load. */
-const NOT_PROJECT_DIRS = new Set(["target", "build", "out", "node_modules", ".git", ".mvn", "src"]);
-
 /**
  * The project-relative (or, outside the opened project, absolute) `pom.xml` at `path`
  * when Maven doesn't load it: neither a linked project nor a module of one.
@@ -479,11 +481,10 @@ export function unlinkedPom(path: string): string | null {
   return classifyPickedPoms(root, [path]).link[0] ?? null;
 }
 
-/** Whether to offer loading the unlinked `pom` above its editor: inside the project, not under build output or sources, not skipped. */
+/** Whether to offer loading the unlinked `pom` above its editor: inside the project, not under build output or source sets, not skipped. */
 export function suggestsLoadingPom(pom: string, skipped: readonly string[]): boolean {
   if (pom.startsWith("/") || /^[A-Za-z]:\//.test(pom)) return false;
-  const dirs = pom.split("/").slice(0, -1);
-  if (dirs.some((d) => NOT_PROJECT_DIRS.has(d))) return false;
+  if (!canHoldJvmBuild(pom.split("/").slice(0, -1).join("/"))) return false;
   return !skipped.some((s) => {
     const dir = s.split("/").slice(0, -1).join("/");
     return s === pom || dir === "" || pom.startsWith(`${dir}/`);
@@ -782,13 +783,15 @@ export async function linkGradleProjects() {
 }
 
 /** Links the Gradle builds of `paths` (settings or build scripts) into the project at `root`. */
-async function linkGradleBuildFiles(root: string, paths: string[]) {
+export async function linkGradleBuildFiles(root: string, paths: string[]) {
   const gen = generation;
   if (useProject.getState().project?.trusted === false) return;
   const before = new Set(useBuild.getState().model?.gradle?.map((g) => g.dir));
   const model = await call(commands.gradleLinkProjects(paths));
   if (useProject.getState().project?.root !== root || gen !== generation) return;
-  for (const build of model.gradle ?? []) if (!before.has(build.dir)) linkedByUser.add(`gradle:${build.dir}`);
+  const added = (model.gradle ?? []).map((b) => b.dir).filter((dir) => !before.has(dir));
+  updateSettings((s) => ({ ...s, skippedBuilds: s.skippedBuilds.filter((dir) => !added.includes(dir)) }));
+  for (const dir of added) linkedByUser.add(`gradle:${dir}`);
   const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation)
     useBuild.setState((s) => ({
@@ -799,6 +802,11 @@ async function linkGradleBuildFiles(root: string, paths: string[]) {
         gradle: new Set([...s.expanded.gradle, ...initialExpanded("gradle", model)]),
       },
     }));
+}
+
+/** Skip on the "not loaded" banner: stop offering this build and the ones under it. */
+export function setBuildSkipped(dir: string) {
+  updateSettings((s) => ({ ...s, skippedBuilds: [...new Set([...s.skippedBuilds, dir])] }));
 }
 
 export async function unlinkGradleProjects(buildDir: string | null) {
@@ -833,6 +841,7 @@ export async function unlinkGradleProjects(buildDir: string | null) {
     throw e;
   }
   if (useProject.getState().project?.root !== root || gen !== generation) return;
+  setBuildSkipped(build.dir);
   const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root !== root || gen !== generation) return;
   useBuild.setState((s) => ({
@@ -866,6 +875,13 @@ export async function linkSbtProjects() {
     filters: [{ name: tx`sbt build files`, extensions: ["sbt"] }],
   });
   if (!paths.length || useProject.getState().project?.root !== root || gen !== generation) return;
+  await linkSbtBuildFiles(root, paths);
+}
+
+/** Links the sbt builds of `paths` (`build.sbt` files) into the project at `root`. */
+export async function linkSbtBuildFiles(root: string, paths: string[]) {
+  const gen = generation;
+  if (useProject.getState().project?.trusted === false) return;
   const model = await call(commands.sbtLinkProjects(paths));
   if (useProject.getState().project?.root !== root || gen !== generation) return;
   const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
@@ -908,6 +924,7 @@ export async function unlinkSbtProjects(buildDir: string | null) {
     throw e;
   }
   if (useProject.getState().project?.root !== root || gen !== generation) return;
+  setBuildSkipped(build.dir);
   const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation) {
     useBuild.setState((s) => ({

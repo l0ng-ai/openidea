@@ -103,7 +103,7 @@ pub fn project_libraries_stream(
 ) -> Vec<LibraryGroup> {
     type Detect = fn(&Path, &Path, &Settings, &CancellationToken) -> Vec<LibraryGroup>;
     let detectors: [Detect; 6] = [python_groups, jdk_groups, node_groups, go_groups, ruby_groups, zig_groups];
-    let roots = library_project_roots(root, skip_dir, cancel);
+    let roots = library_project_roots(root, skip_dir, &settings.project_structure.linked_dirs(root), cancel);
     let settings = module_settings(root, settings);
     std::thread::scope(|s| {
         let handles: Vec<_> = detectors
@@ -185,13 +185,18 @@ pub fn project_libraries_stream(
     })
 }
 
-fn library_project_roots(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, cancel: &CancellationToken) -> Vec<PathBuf> {
+fn library_project_roots(
+    root: &Path,
+    skip_dir: &dyn Fn(&Path) -> bool,
+    linked: &[PathBuf],
+    cancel: &CancellationToken,
+) -> Vec<PathBuf> {
     use ide_core::project_roots::{SEARCH_DEPTH, discover_matching_skipping, expand_members, node_workspace_members};
     // The walk itself never skips where it starts.
     if skip_dir(root) {
         return Vec::new();
     }
-    let mut roots = discover_matching_skipping(root, SEARCH_DEPTH, false, cancel, skip_dir, |dir| {
+    let marked = |dir: &Path| {
         [
             "package.json",
             "pnpm-workspace.yaml",
@@ -213,7 +218,9 @@ fn library_project_roots(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, cancel: 
         .any(|name| dir.join(name).is_file())
             || [".venv", "venv", ".pixi"].iter().any(|name| dir.join(name).is_dir())
             || dir == root
-    });
+    };
+    let mut roots = discover_matching_skipping(root, SEARCH_DEPTH, false, cancel, skip_dir, marked);
+    roots.extend(linked.iter().filter(|dir| marked(dir)).cloned());
     // A workspace lists its members explicitly below. Standalone modules can live
     // deeper than the other ecosystems' discovery limit.
     if !root.join("go.work").is_file() {
@@ -2584,7 +2591,7 @@ mod go_cache_tests {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join("go.mod"), "module example.com/test\n").unwrap();
         }
-        let roots = || library_project_roots(root, &|dir| dir.ends_with("excluded"), &CancellationToken::new());
+        let roots = || library_project_roots(root, &|dir| dir.ends_with("excluded"), &[], &CancellationToken::new());
         assert_eq!(roots(), [root.to_path_buf(), api.clone(), shared]);
         std::fs::write(root.join("go.work"), "go 1.22\nuse ./services/team/notes/api\n").unwrap();
         assert_eq!(roots(), [root.to_path_buf(), api]);
@@ -2602,7 +2609,7 @@ mod go_cache_tests {
             std::fs::create_dir_all(&member).unwrap();
             std::fs::write(member.join(marker), "").unwrap();
         }
-        let roots = library_project_roots(root, &|_| false, &CancellationToken::new());
+        let roots = library_project_roots(root, &|_| false, &[], &CancellationToken::new());
         for member in ["packages/web", "crates/api", "go"] {
             assert!(roots.contains(&root.join("nested/very/deep").join(member)), "{member}");
         }
