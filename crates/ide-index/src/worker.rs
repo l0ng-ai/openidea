@@ -2604,12 +2604,15 @@ mod metric_tests {
     fn an_ignore_file_with_an_unreadable_path_above_the_project_keeps_it_warm() {
         let dir = tempfile::tempdir().unwrap();
         let parent = unreadable_parent(dir.path());
-        let root = project_at(parent.join("proj"), &["main.rs", "sub/.gitignore"]);
+        let root = project_at(parent.join("proj"), &["main.rs", "sub/.gitignore", "sub/deep/a.rs"]);
         std::fs::write(parent.join(".ignore"), "").unwrap();
         let open = scanned(root.clone(), dir.path().join("cache"));
         assert_eq!(open().try_fast_start(), Ok(()));
-        write_while_closed(root.join("sub/.gitignore"), "*.tmp\n");
-        assert_eq!(open().try_fast_start(), Err("ignore files changed"));
+        write_while_closed(root.join("sub/.gitignore"), "*.rs\n");
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        let data = index.data.read();
+        assert!(data.ignored_of(data.slot(&root.join("sub/deep/a.rs")).unwrap()));
     }
 
     /// What `run` does when the warm start is refused.
