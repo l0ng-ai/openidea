@@ -3123,7 +3123,7 @@ mod tests {
         let wsl = RemoteTarget::Wsl { distro: "Ubuntu".into() };
         assert_eq!(
             local_import_destination("/home/me/app", &wsl),
-            Some(std::path::PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\app"))
+            Some(ide_core::wsl::share_root("Ubuntu").join("home").join("me").join("app"))
         );
         assert_eq!(local_import_destination("/home/me/app", &RemoteTarget::Ssh { config: "box".into() }), None);
     }
