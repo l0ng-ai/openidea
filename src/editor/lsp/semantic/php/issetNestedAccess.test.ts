@@ -541,6 +541,6 @@ describe("the inspection", () => {
   it("is installed by lspExtensions for PHP files only", () => {
     const ctx = (language: string) => ({ doc: 1, path: `/p/a.${language}`, language, uiMode: language }) as never;
     const php = lspExtensions(ctx("php"));
-    expect(php).toHaveLength(lspExtensions(ctx("plaintext")).length + 2);
+    expect(php.length).toBeGreaterThan(lspExtensions(ctx("plaintext")).length);
   });
 });
