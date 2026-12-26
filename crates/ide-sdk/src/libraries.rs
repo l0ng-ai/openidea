@@ -338,6 +338,14 @@ struct FailedCargo {
 
 static FAILED_CARGO_CACHE: LazyLock<Mutex<HashMap<PathBuf, FailedCargo>>> = LazyLock::new(Default::default);
 
+struct CachedPythonProbe {
+    stamp: Stamp,
+    output: String,
+}
+
+const PYTHON_PROBE_CACHE_LIMIT: usize = 32;
+static PYTHON_PROBE_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedPythonProbe>>> = LazyLock::new(Default::default);
+
 /// The sources that make a folder without a manifest a project of a language: their file
 /// extensions, and how many entries are looked at to find one.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -737,26 +745,70 @@ pub fn python_libraries(python: &Path, root: Option<&Path>, folders: &[PathBuf])
     python_libraries_cancellable(python, root, folders, &CancellationToken::new())
 }
 
+/// Raw [`PYTHON_PATHS`] output from `python`, shared across project module roots and refreshes
+/// until the interpreter or its virtualenv configuration changes. `None` when it cannot run or
+/// was cancelled.
+fn python_probe_output(python: &Path, cancel: &CancellationToken) -> Option<String> {
+    cached_python_probe(python, cancel, || {
+        // In a neutral directory and without the IDE's own `PYTHONPATH`: the working directory
+        // comes first on `sys.path` for `-c`, and neither belongs to the interpreter.
+        let dir = crate::python::neutral_dir();
+        match dir.as_ref() {
+            Some(dir) => query_in_cancellable(
+                python,
+                &["-c", PYTHON_PATHS],
+                dir.path(),
+                &[("PYTHONPATH", "")],
+                QUERY_TIMEOUT,
+                cancel,
+            ),
+            None => query_in(python, &["-c", PYTHON_PATHS], None, &[("PYTHONPATH", "")], QUERY_TIMEOUT),
+        }
+    })
+}
+
+/// Cache lookup for `probe`, keyed by the interpreter and the files whose changes can alter its
+/// output (`python` and, in a virtualenv, `pyvenv.cfg`). Uncached when their metadata is
+/// unavailable; failures and cancelled probes are not stored.
+fn cached_python_probe(
+    python: &Path,
+    cancel: &CancellationToken,
+    probe: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let mut files = vec![python.to_path_buf()];
+    files.extend(crate::venv_of(python).map(|venv| venv.join("pyvenv.cfg")));
+    let now = stamp(&files);
+    if now.iter().any(|(_, meta)| meta.is_none()) {
+        let output = probe()?;
+        return (!cancel.is_cancelled()).then_some(output);
+    }
+    if let Some(cached) =
+        PYTHON_PROBE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(python).filter(|c| c.stamp == now)
+    {
+        return Some(cached.output.clone());
+    }
+    let output = probe()?;
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let mut cache = PYTHON_PROBE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= PYTHON_PROBE_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(python.to_path_buf(), CachedPythonProbe { stamp: now, output: output.clone() });
+    Some(output)
+}
+
 fn python_libraries_cancellable(
     python: &Path,
     root: Option<&Path>,
     folders: &[PathBuf],
     cancel: &CancellationToken,
 ) -> Option<LibraryGroup> {
-    // In a neutral directory and without the IDE's own `PYTHONPATH`: the working directory comes
-    // first on `sys.path` for `-c`, and neither belongs to the interpreter.
-    let dir = crate::python::neutral_dir();
-    let out = match dir.as_ref() {
-        Some(dir) => query_in_cancellable(
-            python,
-            &["-c", PYTHON_PATHS],
-            dir.path(),
-            &[("PYTHONPATH", "")],
-            QUERY_TIMEOUT,
-            cancel,
-        )?,
-        None => query_in(python, &["-c", PYTHON_PATHS], None, &[("PYTHONPATH", "")], QUERY_TIMEOUT)?,
-    };
+    let out = python_probe_output(python, cancel)?;
     if cancel.is_cancelled() {
         return None;
     }
@@ -786,22 +838,25 @@ fn is_python_version(version: &str) -> bool {
         && version.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The `sys.path` and `sysconfig` path lists [`PYTHON_PATHS`] printed, in that order. Hook output
+/// may add lines; the last two `[`-prefixed lines are the probe's own.
+fn python_probe_paths(out: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut lists = out.lines().filter(|l| l.trim_start().starts_with('[')).rev().take(2).map(parse_python_paths);
+    (lists.next().unwrap_or_default(), lists.next().unwrap_or_default())
+}
+
 /// The paths [`PYTHON_PATHS`] printed: the `sysconfig` folders, then the `sys.path` ones outside
 /// `folders` (an editable install's `.pth` puts the project's own sources there).
 pub(crate) fn python_library_paths(out: &str, folders: &[PathBuf]) -> Vec<PathBuf> {
-    let mut lists = out.lines().filter(|l| l.trim_start().starts_with('[')).rev().take(2).map(parse_python_paths);
-    let (sys_path, sysconfig) = (lists.next().unwrap_or_default(), lists.next().unwrap_or_default());
+    let (sys_path, sysconfig) = python_probe_paths(out);
     sysconfig.into_iter().chain(outside_folders(sys_path, folders)).collect()
 }
 
-/// `sys.path` of `python` started on its own; `None` when it cannot run or was cancelled.
+/// `sys.path` of `python`, from the same cached probe `python_libraries` uses; `None` when it
+/// cannot run or was cancelled.
 pub fn python_sys_path(python: &Path, cancel: &CancellationToken) -> Option<Vec<PathBuf>> {
-    // In a neutral directory and without the IDE's own `PYTHONPATH`: neither belongs to the
-    // interpreter. `-c` puts `''` first for the working directory; a hook may add non-strings.
-    let dir = crate::python::neutral_dir()?;
-    let script = "import json,sys;print(json.dumps([p for p in sys.path if isinstance(p,str) and p]))";
-    let out = query_in_cancellable(python, &["-c", script], dir.path(), &[("PYTHONPATH", "")], QUERY_TIMEOUT, cancel)?;
-    Some(parse_python_paths(&out))
+    let out = python_probe_output(python, cancel)?;
+    Some(python_probe_paths(&out).0)
 }
 
 pub(crate) fn parse_python_paths(out: &str) -> Vec<PathBuf> {
@@ -2126,6 +2181,16 @@ mod python_tests {
         python
     }
 
+    /// A fake interpreter that answers `PYTHON_PATHS` and rejects other queries.
+    #[cfg(unix)]
+    fn probe_body(sysconfig: &[PathBuf], sys_path: &[PathBuf], version: &str) -> String {
+        let sysconfig = serde_json::to_string(sysconfig).unwrap();
+        let sys_path = serde_json::to_string(sys_path).unwrap();
+        let prefix = "if [ \"$1\" = '-c' ]; then\ncat <<'PY'\n";
+        let suffix = "PY\nelse\nexit 1\nfi";
+        format!("{prefix}{sysconfig}\n{sys_path}\nPython {version}\n{suffix}")
+    }
+
     /// Cold project cache: paths and version come from one interpreter spawn.
     #[cfg(unix)]
     #[test]
@@ -2180,6 +2245,151 @@ mod python_tests {
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert!(calls[0].starts_with("-c "), "{calls:?}");
         assert_eq!(calls[1], "--version");
+    }
+
+    /// Module roots sharing an interpreter spawn it once; each root filters its own folders.
+    #[cfg(unix)]
+    #[test]
+    fn python_probe_output_is_shared_across_module_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root_a = base.join("shop/backend");
+        let root_b = base.join("shop/frontend");
+        let venv = root_a.join(".venv");
+        let stdlib = base.join("lib/python3.12");
+        let site = stdlib.join("site-packages");
+        let src_a = root_a.join("src");
+        let src_b = root_b.join("src");
+        for dir in [&site, &src_a, &src_b, &venv.join("bin")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        let log = base.join("calls.log");
+        let body = probe_body(
+            &[stdlib.clone(), site.clone()],
+            &[stdlib.clone(), site.clone(), src_a.clone(), src_b.clone()],
+            "3.12.3",
+        );
+        let python = fake_python(&venv.join("bin"), &log, &body);
+        let group_a = python_libraries(&python, Some(&root_a), &[root_a.clone()]).unwrap();
+        let group_b = python_libraries(&python, Some(&root_b), &[root_b.clone()]).unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        assert_eq!(group_a.name, "Python 3.12 (backend)");
+        assert_eq!(group_b.name, "Python 3.12 (.venv)");
+        let roots =
+            |group: &LibraryGroup| group.roots.iter().map(|r| Path::new(&*r.path).to_path_buf()).collect::<Vec<_>>();
+        let (a, b) = (roots(&group_a), roots(&group_b));
+        assert!(a.contains(&site) && a.contains(&src_b) && !a.contains(&src_a), "{a:?}");
+        assert!(b.contains(&site) && b.contains(&src_a) && !b.contains(&src_b), "{b:?}");
+    }
+
+    /// Rewriting the interpreter or a virtualenv's `pyvenv.cfg` invalidates the shared probe.
+    #[cfg(unix)]
+    #[test]
+    fn python_probe_output_follows_interpreter_and_venv_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let bin = base.join("bin");
+        let stdlib = base.join("lib/python3.12");
+        let site = stdlib.join("site-packages");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&site).unwrap();
+        let log = base.join("calls.log");
+        let calls = |log: &Path| std::fs::read_to_string(log).unwrap_or_default().lines().count();
+        let body = probe_body(&[stdlib.clone(), site.clone()], &[stdlib.clone(), site.clone()], "3.12.3");
+        let python = fake_python(&bin, &log, &body);
+        assert_eq!(python_libraries(&python, None, &[]).unwrap().name, "Python 3.12");
+        assert_eq!(calls(&log), 1);
+
+        // Same path, rewritten with a different length and version: spawn again.
+        let stdlib_13 = base.join("lib/python3.13");
+        let site_13 = stdlib_13.join("site-packages");
+        let dynload = stdlib_13.join("lib-dynload");
+        std::fs::create_dir_all(&site_13).unwrap();
+        std::fs::create_dir_all(&dynload).unwrap();
+        let body_13 = probe_body(
+            &[stdlib_13.clone(), site_13.clone()],
+            &[stdlib_13.clone(), site_13.clone(), dynload.clone()],
+            "3.13.0",
+        );
+        assert_ne!(body.len(), body_13.len());
+        fake_python(&bin, &log, &body_13);
+        let group = python_libraries(&python, None, &[]).unwrap();
+        assert_eq!(group.name, "Python 3.13");
+        assert!(group.roots.iter().any(|r| r.name == "lib-dynload"), "{group:?}");
+        assert_eq!(calls(&log), 2);
+
+        // A virtualenv's pyvenv.cfg is part of the key too.
+        let venv = base.join(".venv");
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        let cfg = venv.join("pyvenv.cfg");
+        std::fs::write(&cfg, "home = /usr/bin\n").unwrap();
+        let venv_log = base.join("venv-calls.log");
+        let venv_body =
+            probe_body(&[stdlib_13.clone(), site_13.clone()], &[stdlib_13.clone(), site_13.clone()], "3.13.0");
+        let venv_python = fake_python(&venv.join("bin"), &venv_log, &venv_body);
+        assert_eq!(python_libraries(&venv_python, None, &[]).unwrap().name, "Python 3.13 (.venv)");
+        assert_eq!(calls(&venv_log), 1);
+        std::fs::write(&cfg, "home = /usr/bin\nversion = 3.13.0\n").unwrap();
+        assert_eq!(python_libraries(&venv_python, None, &[]).unwrap().name, "Python 3.13 (.venv)");
+        assert_eq!(calls(&venv_log), 2);
+    }
+
+    #[test]
+    fn cached_python_probe_shares_output_until_metadata_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let venv = tmp.path().join(".venv");
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        let python = venv.join("bin/python");
+        std::fs::write(&python, "one").unwrap();
+        let cfg = venv.join("pyvenv.cfg");
+        std::fs::write(&cfg, "home = /usr/bin\n").unwrap();
+        let calls = std::cell::Cell::new(0);
+        let probe = || {
+            calls.set(calls.get() + 1);
+            Some(format!("output {}", calls.get()))
+        };
+        let cancel = CancellationToken::new();
+        assert_eq!(cached_python_probe(&python, &cancel, probe).as_deref(), Some("output 1"));
+        assert_eq!(cached_python_probe(&python, &cancel, probe).as_deref(), Some("output 1"));
+        assert_eq!(calls.get(), 1);
+
+        // A rewritten interpreter (new length) invalidates the cached output.
+        std::fs::write(&python, "version two").unwrap();
+        assert_eq!(cached_python_probe(&python, &cancel, probe).as_deref(), Some("output 2"));
+        assert_eq!(calls.get(), 2);
+
+        // A rewritten virtualenv configuration invalidates it too.
+        std::fs::write(&cfg, "home = /usr/bin\nversion = 3.13.0\n").unwrap();
+        assert_eq!(cached_python_probe(&python, &cancel, probe).as_deref(), Some("output 3"));
+        assert_eq!(calls.get(), 3);
+
+        // Cancelling skips both the probe and the cached output.
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert_eq!(cached_python_probe(&python, &cancelled, probe), None);
+        assert_eq!(calls.get(), 3);
+
+        // Failures and probes cancelled before returning an output are not cached.
+        let fresh = tmp.path().join("fresh/python");
+        std::fs::create_dir_all(fresh.parent().unwrap()).unwrap();
+        std::fs::write(&fresh, "one").unwrap();
+        assert_eq!(cached_python_probe(&fresh, &cancel, || None), None);
+        assert_eq!(cached_python_probe(&fresh, &cancel, probe).as_deref(), Some("output 4"));
+        assert_eq!(calls.get(), 4);
+
+        let later = tmp.path().join("later/python");
+        std::fs::create_dir_all(later.parent().unwrap()).unwrap();
+        std::fs::write(&later, "one").unwrap();
+        let stop = CancellationToken::new();
+        let cancelling = || {
+            stop.cancel();
+            Some("late".to_owned())
+        };
+        assert_eq!(cached_python_probe(&later, &stop, cancelling), None);
+        assert_eq!(cached_python_probe(&later, &CancellationToken::new(), probe).as_deref(), Some("output 5"));
+        assert_eq!(calls.get(), 5);
     }
 }
 
