@@ -296,6 +296,32 @@ The other operand must be a literal — a number, a string (prefixed strings and
 
 With the caret in the assignment, `⌥⏎` / `Alt+Enter` offers **Replace assignment with augmented assignment**. The inspection is off by default, as **Assignment can be replaced with augmented assignment** under **Settings › Editor › Inspections** (PyCharm also disables it by default), and `# noinspection PyAugmentAssignment` suppresses it for a statement.
 
+### Class-specific decorator outside a class
+
+A decorator written exactly as `@classmethod` or `@staticmethod` on a function outside any class is reported as a warning **Decorator @classmethod on a method outside the class** (or `@staticmethod`). A function counts as outside a class when its nearest enclosing class or function is not a class: module-level functions, functions inside a module-level `if`, `try` or `with` block, and functions nested in another function or method. Methods in a class body — including inside class-level `if` or `try` blocks and nested classes — and decorators on classes are left alone. Only the exact decorator text is matched: `@classmethod()`, `@builtins.classmethod`, aliased names, decorators with arguments and decorators with a trailing comment are not reported, and functions with syntax errors in their signature are skipped. With the caret on the reported decorator, `⌥⏎` / `Alt+Enter` offers **Remove decorator**, which deletes the decorator's line without leaving a blank line or removing comments on the following line; the fix is offered only when the decorator occupies a line of its own. The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDecorator` suppresses it.
+
+### Default argument is mutable
+
+A function parameter whose default value is syntactically mutable is reported as a warning **Default argument value is mutable** on the default value:
+
+- list, dictionary and set literals such as `[]`, `{}` and `{1, 2}`, including parenthesized ones such as `([])`;
+- list, dictionary and set comprehensions such as `[x for x in xs]`, `{x: y for x in xs}` and `{x for x in xs}`;
+- bare `list()`, `dict()` and `set()` calls without arguments when the file does not bind or import those names.
+
+Immutable defaults such as `()`, numbers, strings, `None`, `True`, `False`, `tuple()` and `frozenset()`, custom mutable types and aliases such as `MyList()`, `collections.defaultdict()` or `List()`, lambda parameters, calls with arguments (`list(x)`, `dict(a=1)`), attribute calls (`builtins.list()`), generator expressions, and defaults containing comments or syntax errors are left alone. Because the check reads only the syntax tree, it does not resolve types and does not report mutable values coming from a function, a subclass or an alias, where PyCharm's inspection may infer the type. Names bound anywhere in the file, including by imports, are not treated as the builtins.
+
+With the caret on the reported default value or its parameter, `⌥⏎` / `Alt+Enter` offers **Replace mutable default argument**. It replaces the parameter through its default with `name=None` — an annotation on the parameter is dropped, so `def f(x: list = [])` becomes `def f(x=None)` — and inserts `if name is None: name = <default value>` at the top of the function body, preserving the default text. The guard goes after a leading docstring and after leading `super().__init__()` or `__init__()` calls; a `pass` placeholder is replaced, and a simple one-line suite such as `def f(x=[]): return x` is expanded. No fix is offered when the body or indentation cannot be rewritten safely, such as a multi-statement or commented one-line suite, a missing body or a body with syntax errors. The function's one-line form is still reported.
+
+The inspection is on by default, reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDefaultArgument` suppresses it.
+
+### Division by zero
+
+A division, floor division or remainder by a syntactically known zero — `/`, `//`, `%`, `/=`, `//=` and `%=` — is reported as a warning **Division by zero** when the dividend is syntactically known to be a built-in number. The dividend may be a numeric literal (an integer or float for all three operators, or a complex literal such as `1j` only for `/`), a unary `+` or `-` or parenthesized numeric literal, or a same-scope name assigned a numeric literal or annotated `int`, `float` or `complex`. The divisor may be a zero literal in any numeric format (`0`, `0.0`, `0e0`, `0j`, `0x0`, `0o0`, `0b0`, underscores included), `False`, a unary `+` or `-` or parenthesized zero, or a same-scope name assigned a zero literal; `True` is not zero.
+
+Names assigned conditionally or in another block, names declared `global` or `nonlocal`, outer-scope names, attributes and call results such as `f(x) / 0` are left alone, so `def f(x): return x / 0` is not reported. `%` is not reported when the dividend is a string, bytes or bytearray literal (including an f-string) or a same-scope name assigned or annotated as one, since `'%d' % 0` and `b'%d' % 0` are formatting rather than division. The reported range is the division expression or the augmented assignment, and no quick fix is offered.
+
+The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDivisionByZero` suppresses it. It does not constant-fold expressions, and unlike PyCharm it does not use type inference for the dividend or check calls such as `divmod(x, 0)`, `operator.floordiv` or `Fraction(x, 0)`.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
@@ -402,7 +428,7 @@ Warnings:
 - A name in `{% extends %}` or `{% include %}` that resolves to no template is highlighted as a warning, and Alt+Enter offers **Create template '…'**, which creates it under the project's `templates` folder and opens it.
 - A quoted URL name in `{% url %}` that no project `urls.py` defines is highlighted as a warning; URL names under an unknown namespace, or whose URL configuration is dynamic, external or could not be read completely, are left alone.
 - A `{% partial name %}` with no `{% partialdef name %}` in the same template is highlighted as a warning, and Alt+Enter offers **Create partial '…'**, which inserts `{% partialdef name %}{% endpartialdef %}` after the tag.
-- A tag or filter used without a matching `{% load %}` that a project app's `templatetags` library defines is highlighted as a warning; Alt+Enter offers **Load from …**, which inserts `{% load … %}` after `{% extends %}` (or at the top of the template).
+- A tag or filter used without a matching `{% load %}` that a project app's `templatetags` library or one of Django's bundled libraries (`cache`, `humanize`, `i18n`, `l10n`, `static`, `tz`) defines is highlighted as a warning; libraries listed in `TEMPLATES['OPTIONS']['builtins']` count as loaded. Alt+Enter offers **Load from …**, which inserts `{% load … %}` after `{% extends %}` (or at the top of the template).
 - Block tags with no matching end tag or with a mismatched or stray end tag, and one-line comments with an unpaired `{#` or `#}`, are highlighted as warnings.
 - A `{% block %}` name used more than once in a template, and an `{% endblock %}` or `{% endpartialdef %}` name that does not match its opening tag, are highlighted as warnings.
 - A quoted `{% static 'path' %}` reference that matches no file in the project's static folders is highlighted as a warning.

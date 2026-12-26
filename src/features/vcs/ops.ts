@@ -124,6 +124,18 @@ export interface OpOptions<T> {
   onError?: (message: string, error: unknown) => boolean | Promise<boolean>;
 }
 
+let stageQueue: Promise<void> = Promise.resolve();
+
+/** Serial only the index-writing `vcsStage` calls; the rest of each Git operation stays independent. */
+export function stageInOrder<T>(task: () => Promise<T>): Promise<T> {
+  const run = stageQueue.then(task, task);
+  stageQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /** Runs `fn`, logging to the console and reporting failures. `undefined` on error. */
 export async function runOp<T>(title: string, fn: () => Promise<T>, opts: OpOptions<T> = {}): Promise<T | undefined> {
   logConsole("cmd", title);

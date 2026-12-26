@@ -246,6 +246,10 @@ export interface BuiltinInspection {
 /** Turned on, the Java language server's compiler reports it (`ide-sdk` `SERIAL_VERSION_INSPECTION`). */
 export const JAVA_SERIAL_VERSION_INSPECTION = "java:missing-serial-version";
 
+/** Producer key of the unnecessary label on break statement inspection's diagnostics. */
+export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_PRODUCER = "java-unnecessary-label-on-break-statement";
+export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_INSPECTION = "builtin:java-unnecessary-label-on-break-statement";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -318,7 +322,7 @@ export const JINJA_MISSING_TEMPLATE_INSPECTION = "builtin:jinja-missing-template
 /** Django template URL names in `{% url %}` that no project URLconf defines (`features/django/urlInspections.ts`). */
 export const DJANGO_UNRESOLVED_URL_PRODUCER = "django-unresolved-url";
 export const DJANGO_UNRESOLVED_URL_INSPECTION = "builtin:django-unresolved-url";
-/** Django template tags used without `{% load %}` that a project templatetags library defines (`features/django/templateLoadInspections.ts`). */
+/** Django template tags used without `{% load %}` that a project or bundled library defines (`features/django/templateLoadInspections.ts`). */
 export const DJANGO_UNLOADED_TAG_PRODUCER = "django-unloaded-tag";
 export const DJANGO_UNLOADED_TAG_INSPECTION = "builtin:django-unloaded-tag";
 export const DJANGO_UNLOADED_FILTER_PRODUCER = "django-unloaded-filter";
@@ -386,6 +390,9 @@ export const JS_ARROW_FUNCTION_BRACES_INSPECTION = "builtin:js-arrow-function-br
 /** WebStorm's string concatenation inspection (`editor/lsp/semantic/javascript/stringConcatenation.ts`). */
 export const JS_STRING_CONCATENATION_PRODUCER = "js-string-concatenation-template";
 export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenation-template";
+/** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
+export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
+export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -414,6 +421,17 @@ export const PYTHON_SHADOWING_BUILTINS_PRODUCER = "python-shadowing-builtins";
 export const PYTHON_SHADOWING_BUILTINS_INSPECTION = "builtin:python-shadowing-builtins";
 export const PYTHON_AUGMENT_ASSIGNMENT_PRODUCER = "python-augment-assignment";
 export const PYTHON_AUGMENT_ASSIGNMENT_INSPECTION = "builtin:python-augment-assignment";
+/** Python class-specific decorators used outside a class (`features/analysis/pythonDecoratorOutsideClass.ts`). */
+export const PYTHON_DECORATOR_OUTSIDE_CLASS_PRODUCER = "python-decorator-outside-class";
+export const PYTHON_DECORATOR_OUTSIDE_CLASS_INSPECTION = "builtin:python-decorator-outside-class";
+
+/** PyCharm's mutable default argument inspection (`features/analysis/pythonDefaultArgument.ts`). */
+export const PYTHON_DEFAULT_ARGUMENT_PRODUCER = "python-default-argument";
+export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argument";
+
+/** PyCharm's "Division by zero" inspection (`features/analysis/pythonDivisionByZero.ts`). */
+export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
+export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
 
 /** IDEA's Typo options: which parts of source files are checked (plain text always is). */
 export const SPELLING_OPTIONS = {
@@ -523,20 +541,22 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
   },
   {
     id: DJANGO_UNLOADED_TAG_INSPECTION,
+    suppressId: "DjangoUnresolvedTag",
     producer: DJANGO_UNLOADED_TAG_PRODUCER,
     name: "Unresolved Django template tag",
     group: "Django",
     description:
-      "Reports tags used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
+      "Reports tags used in a Django template without a {% load %} of a project app's templatetags library or one of Django's bundled libraries that defines them. Libraries listed in the TEMPLATES settings' builtins option count as loaded. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
     defaultLevel: "warning",
   },
   {
     id: DJANGO_UNLOADED_FILTER_INSPECTION,
+    suppressId: "DjangoUnresolvedFilter",
     producer: DJANGO_UNLOADED_FILTER_PRODUCER,
     name: "Unresolved Django template filter",
     group: "Django",
     description:
-      "Reports filters used in a Django template without a {% load %} of the project app's templatetags library that defines them. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
+      "Reports filters used in a Django template without a {% load %} of a project app's templatetags library or one of Django's bundled libraries that defines them. Libraries listed in the TEMPLATES settings' builtins option count as loaded. Alt+Enter offers 'Load from <library>' to insert the load tag after {% extends %} or at the top of the template.",
     defaultLevel: "warning",
   },
   {
@@ -557,6 +577,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultEnabled: false,
   },
   {
+    id: JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_INSPECTION,
+    suppressId: "UnnecessaryLabelOnBreakStatement",
+    producer: JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_PRODUCER,
+    name: "Unnecessary label on 'break' statement",
+    group: "Java",
+    description:
+      "Reports a labeled 'break' statement whose label names the innermost loop or 'switch' that directly wraps it, since the break already leaves it without the label. Labels needed to leave an outer loop, switch or block, and breaks inside lambdas or classes, are left alone. Alt+Enter offers 'Remove label' to write 'break;'. The inspection reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
     id: "builtin:phpstan",
     producer: "phpstan",
     name: "PHPStan",
@@ -565,6 +595,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Errors the project's vendor/bin/phpstan reports in a PHP file when it is saved, shown at their lines. PHPStan reads phpstan.neon, phpstan.neon.dist or phpstan.dist.neon from the project root, or the configuration file chosen in Settings › Languages & Frameworks › PHP. Each rule PHPStan has reported is listed below by its identifier and can be turned off or re-graded on its own.",
     defaultLevel: "warning",
     byCode: true,
+  },
+  {
+    id: PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION,
+    suppressId: "PhpUnnecessaryStopStatement",
+    producer: PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER,
+    name: "Unnecessary 'return/continue' statement",
+    group: "PHP",
+    description:
+      "Reports unnecessary return and continue statements that can be safely removed: a bare 'return;' that is the last statement of a function or method, and a bare 'continue;' that is the last statement of a loop. Alt+Enter removes the statement, together with its line when it is alone on it. Return or continue statements with an expression, unbraced loop bodies, statements inside nested blocks such as 'if', 'switch', 'try' or 'finally', closures and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
   },
   {
     id: CUCUMBER_UNDEFINED_STEP_INSPECTION,
@@ -1027,6 +1067,36 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports an assignment that repeats its target on one side of a binary expression with a literal on the other, such as 'x = x + 1', and offers to replace it with the augmented assignment 'x += 1'. Works for +, -, *, /, //, %, **, &, |, ^, << and >>; the target must be a plain variable name, and for +, *, | and & it may also be the right operand. The literal must be a number, a string (including prefixed strings and plain f-strings without placeholders), True, False or None, since the check reads only the syntax tree and x += y can mutate a list in place where x = x + y creates a new one. Collection literals, negative numbers, strings with interpolations, parenthesized expressions, attributes and subscripts, annotated and chained assignments, assignments with a line continuation, and incomplete code are left alone. The inspection is off by default, as in PyCharm.",
     defaultLevel: "weakWarning",
     defaultEnabled: false,
+  },
+  {
+    id: PYTHON_DECORATOR_OUTSIDE_CLASS_INSPECTION,
+    suppressId: "PyDecorator",
+    producer: PYTHON_DECORATOR_OUTSIDE_CLASS_PRODUCER,
+    name: "Class-specific decorator is used outside the class",
+    group: "Python",
+    description:
+      "Reports a decorator written exactly as '@classmethod' or '@staticmethod' on a function outside any class, such as a module-level function, a function inside a module-level 'if', 'try' or 'with' block, or a function nested in another function or method. Methods in a class body, including inside class-level 'if' or 'try' blocks and nested classes, and decorators on classes are left alone. Only the exact decorator text is matched: '@classmethod()', '@builtins.classmethod', aliased names, decorators with arguments and decorators with a trailing comment are not reported, and functions with syntax errors in their signature are skipped. Alt+Enter removes the decorator's line when the decorator is on a line of its own. This is a syntax-only check.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_DEFAULT_ARGUMENT_INSPECTION,
+    suppressId: "PyDefaultArgument",
+    producer: PYTHON_DEFAULT_ARGUMENT_PRODUCER,
+    name: "The default argument is mutable",
+    group: "Python",
+    description:
+      "Reports a function parameter whose default value is syntactically mutable: a list, dictionary or set literal, a list, dictionary or set comprehension, or an unshadowed list(), dict() or set() call without arguments. Immutable defaults such as (), numbers, strings, None, True, False, tuple() and frozenset(), custom mutable types and aliases such as MyList() or collections.defaultdict(), lambda parameters, calls with arguments, attribute calls, generator expressions, functions whose file binds or imports list, dict or set, and defaults containing comments or syntax errors are left alone. Alt+Enter replaces the parameter with name=None and inserts 'if name is None: name = <default value>' at the top of the function body, after a docstring and leading __init__() calls; an annotated parameter loses its annotation, a pass placeholder is replaced and a simple one-line suite is expanded. The inspection reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_DIVISION_BY_ZERO_INSPECTION,
+    suppressId: "PyDivisionByZero",
+    producer: PYTHON_DIVISION_BY_ZERO_PRODUCER,
+    name: "Division by zero",
+    group: "Python",
+    description:
+      "Reports a division, floor division, remainder or corresponding augmented assignment whose divisor is a syntactically known zero and whose dividend is a syntactically known built-in number: a numeric literal, a unary or parenthesized numeric literal, or a same-scope name assigned a numeric literal or annotated int, float or complex. Zero divisors include zero literals in any numeric format, False, unary + or - and parenthesized zeros, and same-scope names assigned a zero literal; complex dividends are reported only for '/'. Names assigned conditionally, names rebound via global or nonlocal, outer-scope names, attributes and call results are left alone, and '%' is skipped when the dividend is a string, bytes or bytearray literal or a same-scope name assigned or annotated as one. The check reads only the syntax tree. This is a syntax-only check with no quick fix and no constant folding: PyCharm's type evaluation of the dividend and its checks for divmod, operator functions and Fraction are not available. '# noinspection PyDivisionByZero' suppresses it.",
+    defaultLevel: "warning",
   },
   {
     id: DJANGO_EXTENDS_TAG_POSITION_INSPECTION,
