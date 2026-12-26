@@ -136,6 +136,15 @@ describe("in the editor", () => {
     views = [];
   });
 
+  it("keeps the warning when the settings around an included build mention the name", async () => {
+    files.current["/p/shop/settings.gradle.kts"] =
+      'versionCatalogs { create("tools") { from(files("logic/gradle/tools.versions.toml")); library("core", "g:aa:1") } }';
+    files.current["/p/shop/logic/settings.gradle.kts"] = 'rootProject.name = "logic"';
+    const path = "/p/shop/logic/gradle/tools.versions.toml";
+    mount(TEXT, { path });
+    await vi.waitFor(() => expect(messages(path)).toEqual(["Version 'core' is not declared in this catalog"]));
+  });
+
   it("accepts entries the settings script adds to the catalog", async () => {
     files.current["/p/settings.gradle.kts"] =
       'dependencyResolutionManagement { versionCatalogs { create("libs") { from(files("gradle/libs.versions.toml")); version("co-re", "2") } } }';

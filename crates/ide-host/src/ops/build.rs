@@ -2070,17 +2070,17 @@ pub async fn maven_dependency_completion(
                 return Ok(None);
             }
             if snap.path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("toml")) {
-                let (settings_text, _) = gradle_project_files(&project, &snap.path);
+                let (dir, settings_text, _) = gradle_project_files(&project, &snap.path);
                 if !is_declared_gradle_catalog(&settings_text, &snap.path) {
                     return Ok(None);
                 }
                 let Some(target) = ide_workspace::dependencies::gradle::completion_target(&snap.text, offset) else {
                     return Ok(None);
                 };
-                let settings = project.settings.effective();
-                let repo = ide_sdk::apply::maven_local_repository(&project.root, &settings)
+                let scope = workspace::pom_scope(&project, &dir);
+                let repo = ide_sdk::apply::maven_local_repository(&scope.root, &scope.settings)
                     .or_else(ide_build::maven::default_local_repo);
-                let gradle_cache = gradle_modules_cache(&project.root, &settings);
+                let gradle_cache = gradle_modules_cache(&scope.root, &scope.settings);
                 let mut options = local_catalog_options(repo.as_deref(), gradle_cache.as_deref(), &target);
                 let remote = if !central {
                     Vec::new()
