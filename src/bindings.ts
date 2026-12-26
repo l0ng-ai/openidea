@@ -20250,7 +20250,9 @@ export type ProjectViewNativeNode = {
 
 export type ProjectViewNodeKind = "file" | "directory";
 
-export type ProjectViewProjectionNode = { kind: "existingNode"; id: string; parent: string | null } | { kind: "virtualFolder"; id: string; parent: string | null; label: string; icon: string | null };
+export type ProjectViewProjectionNode = { kind: "existingNode"; id: string; parent: string | null } | { kind: "virtualFolder"; id: string; parent: string | null; label: string; icon: string | null } | 
+/**  A folder whose children take its place. */
+{ kind: "inlineFolder"; path: string };
 
 /**  Payload for promoting an auto-memory note into `AGENTS.md`. */
 export type PromoteAgentMemoryInput = {
