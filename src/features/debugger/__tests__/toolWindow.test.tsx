@@ -167,6 +167,29 @@ describe("debug tool window", () => {
     expect(hot()).toEqual([true, true]);
   });
 
+  it("shows Update Application for launched sessions only (#14127)", () => {
+    const runConfig = {
+      id: "tomcat:web",
+      name: "web",
+      kind: "tomcat",
+      command: "",
+      args: [],
+      cwd: null,
+      env: {},
+      detected: false,
+      isTest: false,
+      debugAdapter: "java-debug",
+      params: {},
+    } as RunConfig;
+    useDebug.setState({ sessions: { 1: { ...session, status: "running", runConfig } }, active: 1 });
+    const { unmount } = render(<DebugToolWindow />);
+    expect(screen.getByRole("button", { name: /update ?application/i })).toBeTruthy();
+    unmount();
+    useDebug.setState({ sessions: { 1: { ...session, status: "running" } }, active: 1 });
+    render(<DebugToolWindow />);
+    expect(screen.queryByRole("button", { name: /update ?application/i })).toBeNull();
+  });
+
   it("shows the Memory tab only for sessions with jvmMemory", async () => {
     const withCaps = (jvmMemory: boolean) => ({ ...session, caps: { jvmMemory } as DebugSession["caps"] });
     useDebug.setState({ sessions: { 1: withCaps(false) }, active: 1 });

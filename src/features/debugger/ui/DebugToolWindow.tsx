@@ -356,6 +356,8 @@ function DebugView({ consolePane, sideDocked = false }: { consolePane?: ReactNod
       <div className={styles.toolbar}>
         <Toolbar className={styles.actions} aria-label="Debugger actions">
           <ToolButton action="debug.rerun" icon="rerun" />
+          {/* Launched sessions can update the running application, like the Run view's toolbar (#14127). */}
+          {rootSession?.runConfig && <ToolButton action="run.updateApplication" icon="refresh" />}
           <ToolButton action="debug.stop" icon="stop" tone="danger" />
           <span className={styles.sep} aria-hidden />
           <ToolButton action="debug.resume" icon="resume" />
