@@ -25,6 +25,19 @@ it.each(["ENUM", "enum('001','1')"])("keeps numeric-looking %s labels as text in
   );
 });
 
+it("exports PostgreSQL booleans as true and false, and as the stored literals in SQL", () => {
+  const flags: ExportData = {
+    columns: [{ name: "ok", type: "boolean" }],
+    rows: [["t"], ["f"], [null]],
+    table: "flags",
+    driver: "postgres",
+  };
+  expect(exportData("csv", flags)).toBe('ok\r\ntrue\r\nfalse\r\n""');
+  expect(JSON.parse(exportData("json", flags))).toEqual([{ ok: "true" }, { ok: "false" }, { ok: null }]);
+  expect(exportData("onerow", flags)).toBe("'t', 'f', NULL");
+  expect(exportData("sql", { ...flags, rows: [["t"]] })).toBe("INSERT INTO flags (ok) VALUES ('t');");
+});
+
 it("keeps Markdown headers and cells on one line for CR, LF and CRLF", () => {
   const result: ExportData = {
     driver: "sqlite",
