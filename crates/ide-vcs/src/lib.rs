@@ -1360,6 +1360,9 @@ pub struct Repo {
     execution_allowed: std::sync::atomic::AtomicBool,
     git_executable: std::sync::RwLock<Option<std::sync::Arc<Path>>>,
     root: PathBuf,
+    /// The file system `root` was on when it was opened.
+    #[cfg(unix)]
+    device: Option<u64>,
     git_dir: PathBuf,
     inner: std::sync::Mutex<repo::Cache>,
     ignored: std::sync::RwLock<IgnoredNames>,
