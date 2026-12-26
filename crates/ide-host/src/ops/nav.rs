@@ -3,8 +3,8 @@ use super::pytest_fixtures::{
     fixture_usages, rename_fixture,
 };
 use super::python_stubs::{
-    PythonStubLinks, counterpart_candidates, interpreter_site_packages, match_declarations, module_name, site_packages,
-    stub_path,
+    PythonStubLinks, counterpart_candidates, interpreter_site_packages, match_declarations, module_name,
+    outline_cached, site_packages, stub_path,
 };
 use super::string_keys::{StringKeys, string_keys};
 use super::{blocking, library_files};
@@ -457,7 +457,7 @@ pub async fn nav_python_library_classes(
             return Ok(Vec::new());
         };
         let libraries = python_libraries_of(&config_dir, &project, &path);
-        let related = ide_index::python_library::classes_related_to(&libraries, &name, &syntax, &token);
+        let related = PYTHON_LIBRARIES.classes_related_to(&libraries, &name, &syntax, &token);
         if token.is_cancelled() {
             return Err(ide_core::IdeError::cancelled());
         }
@@ -806,7 +806,9 @@ pub async fn nav_python_stubs(host: &Host, window: &str, doc: DocId) -> IdeResul
         };
         let links = other
             .map(|other| {
-                match_declarations(&syntax.outline(&snap.language, &snap.text), &syntax.outline(&snap.language, &other))
+                let doc_outline = project.syntax.outline(doc, &snap.language, snap.version, &snap.text);
+                let other_outline = outline_cached(&syntax, &snap.language, &counterpart, &other);
+                match_declarations(&doc_outline, &other_outline)
             })
             .unwrap_or_default();
         Ok(PythonStubLinks { counterpart: Some(IpcPath::from(counterpart)), links, candidates: watched })
@@ -837,7 +839,7 @@ static PYTHON_LIBRARIES: std::sync::LazyLock<PythonLibraries> = std::sync::LazyL
 /// `doc` (its workspace member's, else the project's): PyCharm's "Import this name" for library
 /// symbols, which basedpyright offers for the project and the standard library only. The first
 /// request indexes the interpreter's `site-packages` in the background, and a change there
-/// re-indexes it; a request waits for the index until cancelled.
+/// re-indexes it; until the index is ready, a request reads the files containing `name`.
 #[command(trust = always)]
 pub async fn nav_python_library_imports(
     host: &Host,
@@ -867,7 +869,7 @@ pub async fn nav_python_library_imports(
             return Ok(Vec::new());
         };
         let roots = interpreter_site_packages(&python);
-        Ok(PYTHON_LIBRARIES.index(&roots, &syntax, &token).map(|index| index.candidates(&name)).unwrap_or_default())
+        Ok(PYTHON_LIBRARIES.candidates(&roots, &syntax, &name, &token).unwrap_or_default())
     })
     .await;
     host.end_request(request);

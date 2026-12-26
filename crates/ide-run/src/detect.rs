@@ -1070,10 +1070,17 @@ fn spring_boot_class(src: &str, file: &Path, annotations: &mut BootAnnotations) 
         let jvm_name =
             code.lines().find_map(|l| l.trim().strip_prefix("@file:JvmName(")?.split('"').nth(1).map(str::to_owned));
         let facade = jvm_name.unwrap_or_else(|| {
-            let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            // Kotlin's package part name replaces non-letters/non-digits and prefixes a leading digit.
+            static INVALID: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| regex::Regex::new(r"[^\p{L}0-9]").unwrap());
+            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+            let stem = INVALID.replace_all(&stem, "_");
             let mut chars = stem.chars();
-            let upper: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-            format!("{upper}Kt")
+            match chars.next() {
+                Some(c) if c.is_ascii_digit() => format!("_{stem}Kt"),
+                Some(c) => format!("{}{}Kt", c.to_uppercase(), chars.as_str()),
+                None => "Kt".into(),
+            }
         });
         return Some(qualify(&facade));
     }
@@ -1358,15 +1365,17 @@ fn uses_pytest(root: &Path) -> bool {
 /// Whether the project's test modules (`test*.py` at the root and in `tests/` / `test/`) use the
 /// standard library's unittest and none of them pytest.
 fn uses_unittest(root: &Path) -> bool {
+    const MAX_TEST_MODULES: usize = 50;
     let mut found = false;
     for dir in [root.to_path_buf(), root.join("tests"), root.join("test")] {
         let Ok(entries) = fs::read_dir(&dir) else { continue };
-        // ponytail: the first 50 modules of each folder decide; enough to tell a project's style.
-        for entry in entries.flatten().take(50) {
+        // Filter to `test*.py` before taking the bounded window, so cache, metadata and data
+        // files cannot push the test modules out of it.
+        let modules = entries.flatten().filter(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with("test") || !name.ends_with(".py") {
-                continue;
-            }
+            name.starts_with("test") && name.ends_with(".py")
+        });
+        for entry in modules.take(MAX_TEST_MODULES) {
             let Some(text) = read(&entry.path()) else { continue };
             if text
                 .lines()
@@ -1457,7 +1466,9 @@ fn detect_python(top: &Path, root: &Path, out: &mut Vec<RunConfig>) {
         ));
     }
     // Only an environment of the folder itself makes it a pytest project: one borrowed from a
-    // parent would give every folder with a `requirements.txt` its own pytest run.
+    // parent would give every folder with a `requirements.txt` its own pytest run. Runner
+    // environments (uv, poetry, pdm) are recognized when pytest is declared, via `uses_pytest`,
+    // since `has_tool` only inspects a local virtualenv.
     let own_pytest = matches!(env, PyEnv::Venv(ref v) if !v.starts_with("../")) && env.has_tool(root, "pytest");
     if uses_pytest(root) || own_pytest {
         out.push(py_config("pytest".into(), "pytest".into(), "pytest", env.tool(root, "pytest"), &[]).test());
@@ -2067,5 +2078,77 @@ mod tests {
         // A Dart package has no `lib/main.dart` entry point, so it is not a Flutter app.
         fs::write(dir.path().join("pubspec.yaml"), "dependencies:\n  flutter:\n    sdk: flutter\n").unwrap();
         assert!(!hides_detected_kind(dir.path(), "make"));
+    }
+
+    fn write_file(root: &Path, path: &str, text: &str) {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn unittest_detection_ignores_more_than_fifty_non_test_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_file(root, "pyproject.toml", "[project]\nname = \"x\"\n");
+        write_file(root, "tests/__pycache__/test_cached.cpython-312.pyc", "");
+        write_file(root, "tests/conftest.py", "");
+        for i in 0..60 {
+            write_file(root, &format!("tests/fixture_{i:02}.txt"), "");
+            write_file(root, &format!("tests/helper_{i:02}.py"), "");
+        }
+        write_file(root, "tests/test_app.py", "import unittest\n\nclass T(unittest.TestCase):\n    pass\n");
+        assert!(uses_unittest(root));
+        assert!(!uses_pytest(root));
+        let ids: Vec<_> = detect(root).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec!["unittest".to_owned()]);
+    }
+
+    #[test]
+    fn a_pytest_import_wins_over_unittest_after_many_non_test_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_file(root, "pyproject.toml", "[project]\nname = \"x\"\n");
+        write_file(root, "tests/conftest.py", "");
+        for i in 0..60 {
+            write_file(root, &format!("tests/fixture_{i:02}.txt"), "");
+        }
+        write_file(root, "tests/test_a.py", "import unittest\n");
+        write_file(root, "tests/test_b.py", "import pytest\n");
+        assert!(!uses_unittest(root));
+        let ids: Vec<_> = detect(root).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec!["pytest".to_owned()]);
+    }
+
+    #[test]
+    fn runner_environments_detect_pytest_from_declared_dependencies() {
+        const POETRY: &str = "[tool.poetry]\nname = \"x\"\n[tool.poetry.group.dev.dependencies]\npytest = \"^8\"\n";
+        const PDM: &str = "[tool.pdm]\nname = \"x\"\n[tool.pdm.dev-dependencies]\ndev = [\"pytest\"]\n";
+        for (runner, lock, pyproject) in [
+            ("uv", "uv.lock", "[project]\nname = \"x\"\ndependencies = [\"pytest\"]\n"),
+            ("poetry", "poetry.lock", POETRY),
+            ("pdm", "pdm.lock", PDM),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            write_file(root, "pyproject.toml", pyproject);
+            write_file(root, lock, "");
+            let configs = detect(root);
+            let pytest = configs.iter().find(|c| c.id == "pytest").expect("pytest config");
+            assert_eq!(pytest.command.as_str(), runner);
+            assert_eq!(pytest.args.iter().map(String::as_str).collect::<Vec<_>>(), ["run", "pytest"]);
+            assert!(pytest.is_test);
+        }
+    }
+
+    #[test]
+    fn a_runner_environment_with_unittest_tests_stays_unittest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_file(root, "pyproject.toml", "[project]\nname = \"x\"\n");
+        write_file(root, "uv.lock", "");
+        write_file(root, "tests/test_x.py", "import unittest\n");
+        let ids: Vec<_> = detect(root).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec!["unittest".to_owned()]);
     }
 }

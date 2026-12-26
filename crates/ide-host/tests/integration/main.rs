@@ -8,6 +8,8 @@ mod agent_mcp;
 #[cfg(unix)]
 mod agent_model_refresh;
 #[cfg(unix)]
+mod agent_review;
+#[cfg(unix)]
 mod android_problems;
 #[cfg(unix)]
 mod android_resources;
@@ -37,6 +39,7 @@ mod groovy_excluded_classpath;
 mod ij_svn_roots;
 mod ilspy;
 mod java_analyzer_encoding;
+mod java_analyzer_exclusions;
 mod java_build;
 mod java_builds_while_open;
 mod jdtls_excluded_checkout;
@@ -53,7 +56,9 @@ mod nav_string_keys;
 mod network_images;
 mod open_project;
 mod plugin_agent_limits;
+mod plugin_apis;
 mod plugin_clipboard;
+mod plugin_code_actions;
 mod plugin_code_semantics;
 mod plugin_commit;
 mod plugin_commit_svn;
@@ -68,6 +73,7 @@ mod plugin_indexing;
 mod plugin_inlay_hints;
 mod plugin_inline_completion;
 mod plugin_input_method;
+mod plugin_install_set;
 mod plugin_language_features;
 mod plugin_merge_editor;
 mod plugin_net_start;

@@ -766,10 +766,10 @@ test("intentions separate quick fixes from other actions and navigate across the
         data: null,
         server: 1,
       });
-      window.__ipc.handlers.lsp_code_actions = () => [
-        action(refactor, "refactor.extract", "ExtractedOrder"),
-        action(fix, "quickfix", "CorrectOrder"),
-      ];
+      window.__ipc.handlers.lsp_code_action_query = () => ({
+        actions: [action(refactor, "refactor.extract", "ExtractedOrder"), action(fix, "quickfix", "CorrectOrder")],
+        advertisedKinds: null,
+      });
       window.__ipc.handlers.lsp_execute_code_action = () => [];
     },
     { file: FILE, edit: range(20, 19, 24), fix, refactor },
@@ -813,28 +813,31 @@ test("intention previews fit narrow windows and wrap long code lines", async ({ 
   const replacement = "com.acme.orders." + "SharedDevelopmentOrderModel".repeat(6);
   await page.evaluate(
     ({ file, replacement, edit }) => {
-      window.__ipc.handlers.lsp_code_actions = () => [
-        {
-          title: "Replace Order with the fully qualified shared development order model",
-          kind: "quickfix",
-          isPreferred: true,
-          disabledReason: null,
-          edit: { files: [{ kind: "edit", path: file, edits: [{ range: edit, new_text: replacement }] }] },
-          command: null,
-          data: null,
-          server: 1,
-        },
-        ...Array.from({ length: 11 }, (_, i) => ({
-          title: `Create alternative Order model ${i + 1}`,
-          kind: "quickfix",
-          isPreferred: false,
-          disabledReason: null,
-          edit: null,
-          command: null,
-          data: null,
-          server: 1,
-        })),
-      ];
+      window.__ipc.handlers.lsp_code_action_query = () => ({
+        actions: [
+          {
+            title: "Replace Order with the fully qualified shared development order model",
+            kind: "quickfix",
+            isPreferred: true,
+            disabledReason: null,
+            edit: { files: [{ kind: "edit", path: file, edits: [{ range: edit, new_text: replacement }] }] },
+            command: null,
+            data: null,
+            server: 1,
+          },
+          ...Array.from({ length: 11 }, (_, i) => ({
+            title: `Create alternative Order model ${i + 1}`,
+            kind: "quickfix",
+            isPreferred: false,
+            disabledReason: null,
+            edit: null,
+            command: null,
+            data: null,
+            server: 1,
+          })),
+        ],
+        advertisedKinds: null,
+      });
       window.__ipc.handlers.lsp_execute_code_action = () => [];
     },
     { file: FILE, replacement, edit: range(20, 19, 24) },
@@ -896,11 +899,14 @@ async function openPreviewedIntentions(page: Page, viewport: { width: number; he
         data: newText,
         server: 1,
       });
-      window.__ipc.handlers.lsp_code_actions = () => [
-        action("Use the qualified type", "com.acme.orders.Order"),
-        action("Expand the type", "Order<\n" + "    Any,\n".repeat(14) + ">"),
-        action("Leave it", null),
-      ];
+      window.__ipc.handlers.lsp_code_action_query = () => ({
+        actions: [
+          action("Use the qualified type", "com.acme.orders.Order"),
+          action("Expand the type", "Order<\n" + "    Any,\n".repeat(14) + ">"),
+          action("Leave it", null),
+        ],
+        advertisedKinds: null,
+      });
       window.__ipc.handlers.lsp_resolve_code_action = async (args) => {
         const { action } = args as { action: { data: string | null } };
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -954,7 +960,7 @@ for (const [layout, viewport] of [
   ["below the caret, preview on the left", { width: 1050, height: 900 }],
   ["above the caret", { width: 1400, height: 480 }],
   ["below the caret, stacked", { width: 640, height: 1100 }],
-  ["above the caret, stacked", { width: 640, height: 480 }],
+  ["above the caret, stacked", { width: 640, height: 540 }],
 ] as const) {
   test(`moving the mouse over the intentions never moves the list (${layout})`, async ({ workbench: page }) => {
     const { popup, preview, row, caretLine } = await openPreviewedIntentions(page, viewport);
@@ -1038,41 +1044,44 @@ test("diagnostics underline the range and ⌥⏎ applies the preferred quick fix
   const editor = await openSample(page);
   await page.evaluate(
     ({ file, bad }) => {
-      window.__ipc.handlers.lsp_code_actions = () => [
-        {
-          title: "Import 'com.acme.orders.model.Order'",
-          kind: "quickfix",
-          isPreferred: true,
-          disabledReason: null,
-          edit: {
-            files: [
-              {
-                kind: "edit",
-                path: file,
-                edits: [
-                  {
-                    range: { start: { line: 4, col: 0 }, end: { line: 4, col: 0 } },
-                    new_text: "import com.acme.orders.model.Order\n",
-                  },
-                ],
-              },
-            ],
+      window.__ipc.handlers.lsp_code_action_query = () => ({
+        actions: [
+          {
+            title: "Import 'com.acme.orders.model.Order'",
+            kind: "quickfix",
+            isPreferred: true,
+            disabledReason: null,
+            edit: {
+              files: [
+                {
+                  kind: "edit",
+                  path: file,
+                  edits: [
+                    {
+                      range: { start: { line: 4, col: 0 }, end: { line: 4, col: 0 } },
+                      new_text: "import com.acme.orders.model.Order\n",
+                    },
+                  ],
+                },
+              ],
+            },
+            command: null,
+            data: null,
+            server: "kotlin",
           },
-          command: null,
-          data: null,
-          server: "kotlin",
-        },
-        {
-          title: "Create class 'Order'",
-          kind: "quickfix",
-          isPreferred: false,
-          disabledReason: null,
-          edit: null,
-          command: null,
-          data: null,
-          server: "kotlin",
-        },
-      ];
+          {
+            title: "Create class 'Order'",
+            kind: "quickfix",
+            isPreferred: false,
+            disabledReason: null,
+            edit: null,
+            command: null,
+            data: null,
+            server: "kotlin",
+          },
+        ],
+        advertisedKinds: null,
+      });
       window.__ipc.emit({
         type: "diagnostics",
         path: file,
@@ -1127,9 +1136,9 @@ test("⌥⏎ opens the list before a slow server answers, then fills it", async 
       // The server's answer is held until the test releases it, so "the popup is up while the
       // server is still thinking" is a fact and not a race against a timer.
       window.__releaseActions = null;
-      window.__ipc.handlers.lsp_code_actions = () =>
+      window.__ipc.handlers.lsp_code_action_query = () =>
         new Promise((resolve) => {
-          window.__releaseActions = () => resolve([action]);
+          window.__releaseActions = () => resolve({ actions: [action], advertisedKinds: null });
         });
       window.__ipc.handlers.lsp_execute_code_action = () => [];
       window.__ipc.emit({
@@ -1148,7 +1157,7 @@ test("⌥⏎ opens the list before a slow server answers, then fills it", async 
   await page.keyboard.press("Alt+Enter");
   await expect(popup).toBeVisible();
   await expect(popup).toHaveAttribute("aria-busy", "true");
-  expect(await ipcCalls(page, "lsp_code_actions")).toHaveLength(1);
+  expect(await ipcCalls(page, "lsp_code_action_query")).toHaveLength(1);
   // Only now does the server answer.
   await page.evaluate(() => window.__releaseActions?.());
   const fix = page.getByRole("option", { name: /Import 'com\.acme\.orders\.model\.Order'/ });
@@ -1173,7 +1182,7 @@ test("lazy plugin actions resolve only when invoked, never for their intention p
       data: { plugin: "test.interactive-actions", data: "pick", file: false },
       server: 0,
     };
-    window.__ipc.handlers.lsp_code_actions = () => [action];
+    window.__ipc.handlers.lsp_code_action_query = () => ({ actions: [action], advertisedKinds: null });
     window.__ipc.handlers.lsp_resolve_code_action = () => ({ ...action, data: null, edit: { files: [] } });
     window.__ipc.handlers.lsp_execute_code_action = () => [];
   });

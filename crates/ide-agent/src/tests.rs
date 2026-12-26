@@ -95,6 +95,7 @@ fn shell_script_leaves_other_commands_alone() {
 /// Says "Hi", edits a file, asks to run a command and reports what it was allowed.
 #[derive(Default)]
 struct FakeAgent {
+    report_plan_before_config_reply: bool,
     /// Every connection's agent side, kept open.
     servers: Mutex<Vec<Peer>>,
     calls: Mutex<Vec<String>>,
@@ -641,6 +642,9 @@ impl Handler for FakeAgent {
                 }
             }
             "session/set_config_option" | "session/set_mode" => {
+                if self.report_plan_before_config_reply && params["configId"] == "mode" {
+                    self.update(&session, json!({"sessionUpdate":"current_mode_update","currentModeId":"plan"}));
+                }
                 if method == "session/set_config_option" && !self.delay_config.is_zero() {
                     *self.config_entered.lock() = Some(std::time::Instant::now());
                     std::thread::sleep(self.delay_config);
@@ -8911,6 +8915,14 @@ fn opencode_child(agent: &FakeAgent, child: &str, status: &str) {
     agent.latest().notify("opencode/session/child_update", params).unwrap();
 }
 
+fn opencode_child_asks(agent: &FakeAgent, child: &str) {
+    let call = json!({"toolCallId": format!("{child}:t"), "name": "fetch", "title": "Explore",
+        "_meta": {"opencode/child-session": {"id": child, "title": "Explore"}}});
+    let options = json!([{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]);
+    let request = json!({"sessionId": "s1", "toolCall": call, "options": options});
+    agent.ask_aside("permission", "session/request_permission", request);
+}
+
 fn subagent_statuses(mgr: &AgentManager, id: &str) -> Vec<AgentSubagentStatus> {
     let status = |e: &AgentEntry| match e {
         AgentEntry::Subagent { status, .. } => Some(*status),
@@ -8926,19 +8938,16 @@ async fn an_opencode_child_keeps_its_request_and_its_agent_past_the_turn() {
     let _down = ShutDown(&mgr);
     let live = || mgr.task(&id).unwrap().live.lock().as_ref().is_some_and(|l| !l.peer.is_closed());
     opencode_child(&agent, "c1", "created");
-    agent.ask_aside(
-        "permission",
-        "session/request_permission",
-        json!({"sessionId": "s1", "toolCall": {"toolCallId": "c1:t1", "name": "fetch", "title": "Explore",
-            "_meta": {"opencode/child-session": {"id": "c1", "title": "Explore"}}},
-            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}),
-    );
+    opencode_child_asks(&agent, "c1");
     let request = open_requests(&mgr, &id, 1).await[0];
     mgr.prompt(&id, text("silent"), false).await.unwrap();
-    wait_for(&mgr, &id, AgentStatus::Ready).await;
+    until(|| agent.prompts.lock().len() == 2).await;
+    turn_over(&mgr, &id).await;
+    assert_eq!(status_of(&mgr, &id).0, AgentStatus::NeedsInput);
     mgr.respond(&id, request, Some("yes".into())).unwrap();
     until(|| !agent.aside.lock().is_empty()).await;
     assert_eq!(aside_answers(&agent)[0].1["outcome"]["optionId"], "yes");
+    wait_for(&mgr, &id, AgentStatus::Running).await;
 
     mgr.set_idle_release(Duration::from_millis(200));
     tokio::time::sleep(Duration::from_millis(600)).await;
@@ -8965,16 +8974,38 @@ async fn opencode_children_end_with_their_agent() {
         let (agent, mgr, id) = opencode_task(tmp.path(), FakeAgent::default()).await;
         let _down = ShutDown(&mgr);
         opencode_child(&agent, "c1", "created");
-        until(|| subagent_statuses(&mgr, &id) == [AgentSubagentStatus::Running]).await;
+        opencode_child(&agent, "c2", "created");
+        until(|| subagent_statuses(&mgr, &id) == [AgentSubagentStatus::Running; 2]).await;
+        wait_for(&mgr, &id, AgentStatus::Running).await;
+        let events = watch(&mgr);
         match end {
             "dies" => agent.latest().kill(),
             "archived" => mgr.archive(&id).unwrap(),
             _ => mgr.task(&id).unwrap().move_to(None),
         }
-        until(|| subagent_statuses(&mgr, &id) == [AgentSubagentStatus::Cancelled] && !mgr.has_live_work()).await;
-        assert_eq!(subagent_statuses(&mgr, &id), [AgentSubagentStatus::Cancelled], "{end}");
+        until(|| subagent_statuses(&mgr, &id) == [AgentSubagentStatus::Cancelled; 2] && !mgr.has_live_work()).await;
+        let ended = if end == "archived" { AgentStatus::Archived } else { AgentStatus::Ready };
+        assert_eq!(status_of(&mgr, &id).0, ended, "{end}");
+        assert_eq!(subagent_statuses(&mgr, &id), [AgentSubagentStatus::Cancelled; 2], "{end}");
         assert!(!mgr.has_live_work(), "{end}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(attention_reasons(&events.lock()).len(), usize::from(end != "archived"), "{end}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_the_turn_of_working_opencode_children_does_not_finish_the_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (agent, mgr, id) = opencode_task(tmp.path(), FakeAgent::default()).await;
+    let _down = ShutDown(&mgr);
+    opencode_child(&agent, "c1", "created");
+    opencode_child(&agent, "c2", "created");
+    wait_for(&mgr, &id, AgentStatus::Running).await;
+    let events = watch(&mgr);
+    mgr.rollback(&id, 0, false).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(status_of(&mgr, &id).0, AgentStatus::Ready);
+    assert!(attention_reasons(&events.lock()).is_empty());
 }
 
 /// An archived task closes its agent in the background, and can be back at work before that is done.
@@ -8993,10 +9024,283 @@ async fn a_replaced_agent_does_not_end_the_opencode_children_of_the_next() {
     wait_for(&mgr, &id, AgentStatus::Ready).await;
     opencode_child(&agent, "c2", "created");
     until(|| subagent_statuses(&mgr, &id).len() == 2).await;
+    wait_for(&mgr, &id, AgentStatus::Running).await;
     until(|| first.is_closed()).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(subagent_statuses(&mgr, &id), [AgentSubagentStatus::Cancelled, AgentSubagentStatus::Running]);
     assert!(mgr.has_live_work());
+}
+
+/// The reported status, and whether the task is unread.
+fn status_of(mgr: &AgentManager, id: &str) -> (AgentStatus, bool) {
+    let task = mgr.task_snapshot(id).unwrap();
+    (task.status, task.unread)
+}
+
+/// Waits until task `id` has no turn, then for what the turn's end still reports.
+async fn turn_over(mgr: &AgentManager, id: &str) {
+    until(|| !mgr.task(id).unwrap().state.lock().busy).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!mgr.task(id).unwrap().state.lock().busy);
+}
+
+fn watch(mgr: &AgentManager) -> Arc<Mutex<Vec<AgentEvent>>> {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
+    events
+}
+
+fn reported(events: &Mutex<Vec<AgentEvent>>) -> Vec<AgentStatus> {
+    let status = |e: &AgentEvent| match e {
+        AgentEvent::Task { task } => Some(task.status),
+        _ => None,
+    };
+    events.lock().iter().filter_map(status).collect()
+}
+
+/// An OpenCode task in its second turn, which runs subagent `c1` and lasts until `go` is 1 ("hold")
+/// or it is cancelled ("wait").
+async fn opencode_turn(dir: &Path, agent: FakeAgent, turn: &str) -> (Arc<FakeAgent>, AgentManager, String) {
+    let (agent, mgr, id) = opencode_task(dir, agent).await;
+    mgr.prompt(&id, text(turn), false).await.unwrap();
+    until(|| agent.prompts.lock().len() == 2).await;
+    opencode_child(&agent, "c1", "created");
+    until(|| subagent_statuses(&mgr, &id) == [AgentSubagentStatus::Running]).await;
+    (agent, mgr, id)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_runs_until_its_last_opencode_child_ends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (agent, mgr, id) = opencode_turn(tmp.path(), FakeAgent::default(), "hold").await;
+    let _down = ShutDown(&mgr);
+    let events = watch(&mgr);
+    agent.go.store(1, Ordering::Release);
+    turn_over(&mgr, &id).await;
+    assert_eq!(status_of(&mgr, &id), (AgentStatus::Running, false));
+    assert!(mgr.task_snapshot(&id).unwrap().turn_ended);
+    for task in [
+        mgr.set_mcp_overrides(&id, BTreeMap::new()),
+        mgr.set_skill_overrides(&id, BTreeMap::new()),
+        mgr.set_memory_overrides(&id, AgentMemoryOverrides::default()),
+    ] {
+        let task = task.unwrap();
+        assert_eq!((task.status, task.turn_ended), (AgentStatus::Running, true));
+    }
+    let refused = mgr.checkout_branch(&id, "other", false).await.unwrap_err();
+    assert!(refused.to_string().contains("stop the current turn"), "{refused}");
+
+    mgr.prompt(&id, text("silent"), false).await.unwrap();
+    until(|| agent.prompts.lock().len() == 3).await;
+    turn_over(&mgr, &id).await;
+    let nested = json!({"rootSessionId": "s1", "parentSessionId": "c1", "childSessionId": "c2", "type": "status",
+        "status": "created"});
+    agent.latest().notify("opencode/session/child_update", nested).unwrap();
+    opencode_child(&agent, "c1", "completed");
+    until(|| subagent_statuses(&mgr, &id) == [AgentSubagentStatus::Done]).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(status_of(&mgr, &id), (AgentStatus::Running, false), "a nested child still works");
+    assert!(!reported(&events).contains(&AgentStatus::Ready));
+    assert_eq!(attention_reasons(&events.lock()), []);
+
+    opencode_child(&agent, "c2", "completed");
+    wait_for_attention(&events, AgentAttentionReason::Finished).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(attention_reasons(&events.lock()), [AgentAttentionReason::Finished]);
+    assert_eq!(status_of(&mgr, &id), (AgentStatus::Ready, true));
+    assert!(!mgr.has_live_work());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_child_that_asks_or_ends_as_the_turn_does_finishes_the_task_once() {
+    for asks in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (agent, mgr, id) = opencode_turn(tmp.path(), FakeAgent::default(), "hold").await;
+        let _down = ShutDown(&mgr);
+        let task = mgr.task(&id).unwrap();
+        // It already outlived a turn.
+        agent.go.store(1, Ordering::Release);
+        turn_over(&mgr, &id).await;
+        agent.go.store(0, Ordering::Release);
+        mgr.prompt(&id, text("hold"), false).await.unwrap();
+        until(|| agent.prompts.lock().len() == 3).await;
+        if asks {
+            let events = watch(&mgr);
+            opencode_child_asks(&agent, "c1");
+            open_requests(&mgr, &id, 1).await;
+            // The request is listed before it is saved, and its notification follows the save.
+            wait_for_attention(&events, AgentAttentionReason::Input).await;
+            assert_eq!(attention_reasons(&events.lock()), [AgentAttentionReason::Input]);
+        }
+        let events = watch(&mgr);
+        {
+            // Between the end of the turn and the status it leaves.
+            let _file = task.file.lock();
+            agent.go.store(1, Ordering::Release);
+            agent.wait_until(|_| !task.state.lock().busy);
+            opencode_child(&agent, "c1", "completed");
+            agent.wait_until(|_| task.state.lock().background_tasks.is_empty());
+        }
+        wait_for_attention(&events, AgentAttentionReason::Finished).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(attention_reasons(&events.lock()), [AgentAttentionReason::Finished], "asks: {asks}");
+        assert_eq!(status_of(&mgr, &id), (AgentStatus::Ready, true), "asks: {asks}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_ends_the_opencode_children_with_their_session() {
+    for stop in ["in the turn", "as the turn ends", "after the turn", "while it asks"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let turn = if stop == "in the turn" { "wait" } else { "hold" };
+        let agent = FakeAgent { advertise_close: true, ..FakeAgent::default() };
+        let (agent, mgr, id) = opencode_turn(tmp.path(), agent, turn).await;
+        let _down = ShutDown(&mgr);
+        opencode_child(&agent, "c2", "created");
+        until(|| subagent_statuses(&mgr, &id).len() == 2).await;
+        let task = mgr.task(&id).unwrap();
+        let mut events = watch(&mgr);
+        match stop {
+            "in the turn" => {
+                mgr.prompt(&id, text("silent"), false).await.unwrap();
+                mgr.cancel(&id, None).unwrap();
+            }
+            "as the turn ends" => {
+                let file = task.file.lock();
+                agent.go.store(1, Ordering::Release);
+                agent.wait_until(|_| !task.state.lock().busy);
+                std::thread::scope(|scope| {
+                    scope.spawn(|| mgr.cancel(&id, None).unwrap());
+                    agent.wait_until(|_| task.state.lock().task.status == AgentStatus::Ready);
+                    drop(file);
+                });
+            }
+            _ => {
+                agent.go.store(1, Ordering::Release);
+                turn_over(&mgr, &id).await;
+                if stop == "while it asks" {
+                    opencode_child_asks(&agent, "c1");
+                    wait_for(&mgr, &id, AgentStatus::NeedsInput).await;
+                    events = watch(&mgr);
+                }
+                mgr.cancel(&id, None).unwrap();
+            }
+        }
+        wait_for(&mgr, &id, AgentStatus::Ready).await;
+        until(|| agent.latest().is_closed()).await;
+        turn_over(&mgr, &id).await;
+        assert_eq!(subagent_statuses(&mgr, &id), [AgentSubagentStatus::Cancelled; 2], "{stop}");
+        assert_eq!(status_of(&mgr, &id), (AgentStatus::Ready, stop == "while it asks"), "{stop}");
+        let mut statuses = reported(&events);
+        statuses.dedup();
+        assert_eq!(statuses.iter().filter(|s| **s == AgentStatus::Ready).count(), 1, "{stop}: {statuses:?}");
+        assert_eq!(attention_reasons(&events.lock()), [], "{stop}");
+        let ends: Vec<_> = agent.calls.lock().iter().filter(|c| c.starts_with("session/c")).cloned().collect();
+        let queued = mgr.task_snapshot(&id).unwrap().queue.len();
+        if stop == "in the turn" {
+            assert_eq!((ends, queued), (vec!["session/cancel".into(), "session/close".into()], 1), "{stop}");
+        } else {
+            assert_eq!((ends, queued), (vec!["session/close".to_owned()], 0), "{stop}");
+        }
+
+        // The next message goes on with the same session.
+        mgr.prompt(&id, text("again"), false).await.unwrap();
+        wait_for_attention(&events, AgentAttentionReason::Finished).await;
+        assert!(agent.calls.lock().contains(&"session/load".to_owned()), "{stop}");
+        assert_eq!(turn_starts(&mgr.entries(&id, None).unwrap()).len(), if queued == 1 { 4 } else { 3 }, "{stop}");
+    }
+}
+
+/// On one thread, the turn starts only once the test waits.
+#[tokio::test]
+async fn a_stop_before_the_turn_starts_ends_the_opencode_children() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (agent, mgr, id) = opencode_turn(tmp.path(), FakeAgent::default(), "hold").await;
+    let _down = ShutDown(&mgr);
+    agent.go.store(1, Ordering::Release);
+    turn_over(&mgr, &id).await;
+    mgr.prompt(&id, text("silent"), false).await.unwrap();
+    assert!(mgr.task(&id).unwrap().state.lock().busy);
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+    assert_eq!(subagent_statuses(&mgr, &id), [AgentSubagentStatus::Cancelled]);
+    assert_eq!(agent.prompts.lock().len(), 2, "the message was not sent");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_keeps_the_session_without_working_children_or_a_way_to_load_it() {
+    for no_load in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = FakeAgent { advertise_close: true, no_load, ..FakeAgent::default() };
+        let (agent, mgr, id) = opencode_turn(tmp.path(), agent, "wait").await;
+        let _down = ShutDown(&mgr);
+        let events = watch(&mgr);
+        if !no_load {
+            opencode_child(&agent, "c1", "completed");
+            until(|| subagent_statuses(&mgr, &id) == [AgentSubagentStatus::Done]).await;
+        }
+        mgr.cancel(&id, None).unwrap();
+        turn_over(&mgr, &id).await;
+        assert!(!agent.calls.lock().contains(&"session/close".to_owned()), "no_load: {no_load}");
+        assert!(!agent.latest().is_closed());
+        if no_load {
+            assert_eq!(status_of(&mgr, &id).0, AgentStatus::Running, "its subagent works on");
+            opencode_child(&agent, "c1", "completed");
+        }
+        wait_for(&mgr, &id, AgentStatus::Ready).await;
+        assert_eq!(attention_reasons(&events.lock()), []);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_keeps_the_opencode_children() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (agent, mgr, id) = opencode_turn(tmp.path(), FakeAgent::default(), "wait").await;
+    let _down = ShutDown(&mgr);
+    let task = mgr.task(&id).unwrap();
+    mgr.prompt(&id, text("silent"), false).await.unwrap();
+    // As Send now does when the agent can't take the message in its turn.
+    task.send_now.store(true, Ordering::Release);
+    task.cancel();
+    until(|| agent.prompts.lock().len() == 3).await;
+    turn_over(&mgr, &id).await;
+    assert_eq!(subagent_statuses(&mgr, &id), [AgentSubagentStatus::Running]);
+    assert_eq!(status_of(&mgr, &id).0, AgentStatus::Running);
+}
+
+/// A run of an automation completes when its task is reported `Ready`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_ends_with_opencode_children_at_work_is_never_reported_ready() {
+    for (end, last) in [
+        ("archive", Some(AgentStatus::Archived)),
+        ("delete", Some(AgentStatus::Archived)),
+        ("limit", Some(AgentStatus::Limited)),
+    ] {
+        for asks in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (agent, mgr, id) = opencode_turn(tmp.path(), FakeAgent::default(), "hold").await;
+            let _down = ShutDown(&mgr);
+            opencode_child(&agent, "c2", "created");
+            agent.go.store(1, Ordering::Release);
+            turn_over(&mgr, &id).await;
+            if asks {
+                opencode_child_asks(&agent, "c1");
+                wait_for(&mgr, &id, AgentStatus::NeedsInput).await;
+            }
+            let events = watch(&mgr);
+            match end {
+                "archive" => mgr.archive(&id).unwrap(),
+                "delete" => mgr.delete(&id, false, false).await.unwrap(),
+                _ => mgr.prompt(&id, text("limit"), false).await.unwrap(),
+            }
+            until(|| reported(&events).last().copied() == last).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(reported(&events).last().copied(), last, "{end}, asks: {asks}");
+            assert!(!reported(&events).contains(&AgentStatus::Ready), "{end}, asks: {asks}");
+            assert!(!attention_reasons(&events.lock()).contains(&AgentAttentionReason::Finished), "{end}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -12654,6 +12958,46 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
     mgr.prompt(&task.id, text("again"), false).await.unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     assert!(agent.mcp_calls.lock().last().unwrap().1.contains(&"github".to_string()));
+    mgr.shutdown();
+}
+
+/// The turn frees the task before it saves it, so the last background task can end while the
+/// save runs. Holding the task's file lock keeps the end of the turn there.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::await_holding_lock)]
+async fn a_background_task_ending_during_the_turns_save_keeps_the_session_for_its_report() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = idle_task(&mgr, "background").await;
+    let handle = mgr.task(&task.id).unwrap();
+    mgr.prompt(&task.id, text("wait"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    let job = json!([{"task_id": "job", "task_type": "local_bash"}]);
+    agent.update("s1", json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": job}));
+    let working = || !handle.state.lock().background_tasks.is_empty();
+    until(working).await;
+    assert!(working());
+    mgr.set_mcp_overrides(&task.id, BTreeMap::from([("slack".into(), false)])).unwrap();
+
+    let file = handle.file.lock();
+    mgr.cancel(&task.id, None).unwrap();
+    until(|| !handle.state.lock().busy).await;
+    assert!(!handle.state.lock().busy);
+    agent.update("s1", json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": []}));
+    until(|| !working()).await;
+    assert!(!working());
+    // The report and the end of the turn each schedule the idle release once past the save.
+    let scheduled = handle.idle_epoch.load(Ordering::Acquire) + 2;
+    drop(file);
+    let past_the_turn = || handle.idle_epoch.load(Ordering::Acquire) >= scheduled;
+    until(|| agent.latest().is_closed() || past_the_turn()).await;
+    assert!(!agent.latest().is_closed(), "it may still report on the task");
+    assert!(past_the_turn());
+
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert_eq!(agent.mcp_calls.lock().last().unwrap().0, "session/load");
     mgr.shutdown();
 }
 
@@ -16981,6 +17325,22 @@ async fn mark_read_defers_and_coalesces_persistence() {
     assert!(!saved["task"]["unread"].as_bool().unwrap_or(false));
 }
 
+/// `/dev/null` takes the write but not the flush. On Linux it answers EINVAL, which
+/// `ide_vfs::sync` accepts from filesystems without fsync, so this runs on macOS only.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_save_that_cannot_be_flushed_keeps_the_previous_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("task.json");
+    write_file(&path, b"previous").unwrap();
+    std::os::unix::fs::symlink("/dev/null", path.with_extension("json.tmp")).unwrap();
+
+    let saved = write_file(&path, b"next");
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"previous");
+    assert!(saved.is_err());
+}
+
 /// An immediate shutdown right after `mark_read` still flushes the cleared unread flag to disk.
 #[tokio::test(flavor = "multi_thread")]
 async fn mark_read_flushes_on_immediate_shutdown() {
@@ -17268,4 +17628,428 @@ async fn sequential_unreported_edit_on_same_file_is_still_attributed_to_later_ta
 
     assert_eq!(changed(&mgr, &b).await, ["shared.txt"]);
     assert_eq!(turn_changed(&mgr, &b).await.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["shared.txt"]);
+}
+
+mod review {
+    use super::*;
+    use crate::review::Origin;
+
+    async fn start(mgr: &AgentManager) -> String {
+        mgr.set_review_setting_hook(|| true);
+        let task = mgr
+            .create(NewAgentTask { prompt: text("edit"), provider: "claude".into(), ..Default::default() })
+            .await
+            .unwrap();
+        wait_for(mgr, &task.id, AgentStatus::NeedsInput).await;
+        mode(mgr, &task.id, "acceptEdits");
+        task.id
+    }
+
+    fn mode(mgr: &AgentManager, id: &str, value: &str) {
+        let task = mgr.task(id).unwrap();
+        task.on_update(
+            None,
+            &json!({"sessionUpdate":"config_option_update", "configOptions":[{
+                "id":"mode","category":"mode","type":"select","currentValue":value,
+                "options":[{"value":"plan"},{"value":"acceptEdits"},{"value":"bypassPermissions"}]
+            }]}),
+        );
+    }
+
+    fn setup() -> (Checkout, AgentManager) {
+        let repo = Checkout::new(Eol::Lf);
+        repo.write("a", "old\ngap\nlast\n");
+        repo.write("b", "old\n");
+        repo.commit("initial");
+        let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+        (repo, mgr)
+    }
+
+    fn write(repo: &Checkout, mgr: &AgentManager, name: &str, after: &str) {
+        let before = repo.read(name);
+        repo.write(name, after);
+        mgr.review_edit(&repo.dir.join(name), Origin::AgentTool, &before, after);
+    }
+
+    async fn finish(mgr: &AgentManager, id: &str) {
+        mgr.cancel(id, None).unwrap();
+        wait_for(mgr, id, AgentStatus::Ready).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn agent_review_foreign_writes_missing_call_time() {
+        let (repo, mgr) = setup();
+        let id = start(&mgr).await;
+        let task = mgr.task(&id).unwrap();
+        task.on_update(
+            None,
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"command",
+            "kind":"execute", "title":"Write", "status":"completed"}),
+        );
+        {
+            let mut state = task.state.lock();
+            let entries = &mut state.history.conversation.main.entries;
+            let call = entries
+                .iter_mut()
+                .find_map(|entry| match entry {
+                    AgentEntry::Tool { id, started_ms, .. } if id == "command" => Some(started_ms),
+                    _ => None,
+                })
+                .unwrap();
+            *call = None;
+            assert!(unreported_writes(entries, Some(now_ms())).is_none());
+        }
+        repo.write("b", "changed\n");
+        finish(&mgr, &id).await;
+        assert_eq!(mgr.review_hunks(&repo.dir.join("b")).unwrap().hunks[0].old_text, "old\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_subagents_edit_card_vouches_for_the_new_file() {
+        let (repo, mgr) = setup();
+        let id = start(&mgr).await;
+        let task = mgr.task(&id).unwrap();
+        task.on_update(
+            None,
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "c1", "title": "Explore", "state": {"state": "running"}}),
+        );
+        task.on_update(
+            Some("c1"),
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "sub-edit", "kind": "edit", "title": "Write",
+            "status": "completed", "locations": [{"path": repo.dir.join("made")}]}),
+        );
+        repo.write("made", "agent\n");
+        finish(&mgr, &id).await;
+        let files = mgr.review_files();
+        assert_eq!(files.len(), 1);
+        assert!(!files[0].unconfirmed);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mode_switch_empty_reply_reapplies_the_selected_mode() {
+        let repo = Checkout::new(Eol::Lf);
+        repo.write("a", "base\n");
+        repo.commit("initial");
+        let agent = Arc::new(FakeAgent { report_plan_before_config_reply: true, ..Default::default() });
+        let mgr = manager(&repo.dir, agent.clone());
+        let id = start(&mgr).await;
+        mode(&mgr, &id, "plan");
+        mgr.set_config(&id, "mode", "acceptEdits".into()).await.unwrap();
+        assert!(agent.calls.lock().contains(&"session/set_config_option \"acceptEdits\"".to_owned()));
+        write(&repo, &mgr, "a", "changed\n");
+        assert_eq!(mgr.review_files().len(), 1);
+        finish(&mgr, &id).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn undo_is_exact_where_git_converts_line_endings() {
+        for eol in EOLS {
+            let repo = Checkout::new(eol);
+            repo.write("a", "old\nlast\n");
+            repo.commit("initial");
+            let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+            let id = start(&mgr).await;
+            let path = repo.dir.join("a");
+            repo.write("a", "new\nlast\n");
+            mgr.review_edit(&path, Origin::AgentTool, "old\nlast\n", "new\nlast\n");
+            assert!(mgr.review_hunks(&path).unwrap().exact, "{eol:?}");
+            finish(&mgr, &id).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn revoked_trust_stops_the_agents_without_running_git() {
+        let (repo, mgr) = setup();
+        let id = start(&mgr).await;
+        write(&repo, &mgr, "a", "agent\ngap\nlast\n");
+        mgr.task(&id).unwrap().on_update(
+            None,
+            &json!({"sessionUpdate":"openidea_background_tasks", "tasks":[{"task_id":"job","task_type":"shell"}]}),
+        );
+        assert_eq!(mgr.review_files().len(), 1);
+        let ran = Arc::new(AtomicU32::new(0));
+        mgr.set_git_executable_hook(Arc::new({
+            let ran = ran.clone();
+            move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+        }));
+        mgr.set_repo_trust_hook(Arc::new(|_| false));
+        mgr.shutdown();
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+        assert_eq!(mgr.shared.review.records(), 0);
+    }
+
+    /// The Git processes of a reviewed turn that changes `files` files and makes as many, and of
+    /// the commit that takes them.
+    #[cfg(unix)]
+    async fn git_launches(files: usize) -> Vec<String> {
+        use std::os::unix::fs::PermissionsExt;
+        // With `core.autocrlf` the committed bytes are not the checkout's: Git converts them.
+        let repo = Checkout::new(Eol::Crlf);
+        let names: Vec<_> = (0..files).map(|i| format!("f{i}")).collect();
+        for name in &names {
+            repo.write(name, "old\n");
+        }
+        repo.commit("initial");
+        let tools = tempfile::tempdir().unwrap();
+        let (git, log) = (tools.path().join("git"), tools.path().join("log"));
+        std::fs::write(&git, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n", log.display())).unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+        mgr.set_git_executable_hook(Arc::new(move || Some(git.clone())));
+        let id = start(&mgr).await;
+        mgr.task(&id).unwrap().on_update(
+            None,
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"command",
+            "kind":"execute", "title":"Write", "status":"in_progress"}),
+        );
+        for name in &names {
+            repo.write(name, "new\n");
+            repo.write(&format!("made-{name}"), "new\n");
+        }
+        std::fs::write(&log, "").unwrap();
+        finish(&mgr, &id).await;
+        assert_eq!(mgr.review_files().len(), 2 * files);
+        repo.commit("the user's");
+        assert!(mgr.review_files().is_empty());
+        std::fs::read_to_string(&log).unwrap().lines().map(str::to_owned).collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn git_processes_do_not_grow_with_the_number_of_files() {
+        let few = git_launches(2).await;
+        let many = git_launches(20).await;
+        assert!(many.iter().any(|line| line.contains("cat-file")), "{many:#?}");
+        assert!(many.len() <= few.len() + 2, "{} for 2 files, {} for 20: {many:#?}", few.len(), many.len());
+    }
+
+    fn counting_git(mgr: &AgentManager) -> Arc<AtomicU32> {
+        let ran = Arc::new(AtomicU32::new(0));
+        mgr.set_git_executable_hook(Arc::new({
+            let ran = ran.clone();
+            move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+        }));
+        ran
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn option_off_what_an_undo_left_to_remember_costs_nothing() {
+        let (repo, mgr) = setup();
+        let ran = counting_git(&mgr);
+        // What a turn runs Git for without review.
+        let plain = start_with_option_off(&mgr).await;
+        repo.write("b", "plain\n");
+        finish(&mgr, &plain).await;
+        let without_review = ran.swap(0, Ordering::SeqCst);
+        let id = start(&mgr).await;
+        write(&repo, &mgr, "a", "agent\ngap\nlast\n");
+        finish(&mgr, &id).await;
+        // Undo, from the editor.
+        repo.write("a", "old\ngap\nlast\n");
+        mgr.review_edit(&repo.dir.join("a"), Origin::User, "agent\ngap\nlast\n", "old\ngap\nlast\n");
+        assert!(mgr.review_files().is_empty());
+        mgr.set_review_setting_hook(|| false);
+        mgr.review_setting_changed();
+        // What makes every document copy its text for review.
+        assert!(!mgr.observing_review());
+        // Typing elsewhere copies nothing.
+        assert!(!mgr.watches_review(&repo.dir.join("b")));
+        assert!(mgr.watches_review(&repo.dir.join("a")));
+        ran.store(0, Ordering::SeqCst);
+        let next = start_with_option_off(&mgr).await;
+        repo.write("b", "unreviewed\n");
+        finish(&mgr, &next).await;
+        assert_eq!(ran.load(Ordering::SeqCst), without_review);
+        // Cmd/Ctrl+Z brings the change back to wait.
+        repo.write("a", "agent\ngap\nlast\n");
+        mgr.review_edit(&repo.dir.join("a"), Origin::User, "old\ngap\nlast\n", "agent\ngap\nlast\n");
+        until(|| mgr.review_files().len() == 1).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn option_off_a_background_command_is_not_recorded() {
+        let (repo, mgr) = setup();
+        let _ = &repo;
+        let id = start_with_option_off(&mgr).await;
+        let ran = counting_git(&mgr);
+        mgr.task(&id).unwrap().on_update(
+            None,
+            &json!({"sessionUpdate":"openidea_background_tasks", "tasks":[{"task_id":"job","task_type":"shell"}]}),
+        );
+        assert!(!mgr.shared.review_under_way());
+        mgr.shutdown();
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+    }
+
+    async fn start_with_option_off(mgr: &AgentManager) -> String {
+        mgr.set_review_setting_hook(|| false);
+        let task = mgr
+            .create(NewAgentTask { prompt: text("edit"), provider: "claude".into(), ..Default::default() })
+            .await
+            .unwrap();
+        wait_for(mgr, &task.id, AgentStatus::NeedsInput).await;
+        mode(mgr, &task.id, "acceptEdits");
+        task.id
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn option_off_a_turn_keeps_no_review_record_until_it_is_switched_on() {
+        let (repo, mgr) = setup();
+        let id = start_with_option_off(&mgr).await;
+        // Making the record is what looks for repositories and runs Git.
+        assert_eq!(mgr.shared.review.records(), 0, "a record was made with the option off");
+        write(&repo, &mgr, "a", "unreviewed\ngap\nlast\n");
+        repo.write("b", "unreviewed\n");
+        mgr.set_review_setting_hook(|| true);
+        mgr.review_setting_changed();
+        assert!(mgr.review_files().is_empty());
+        write(&repo, &mgr, "a", "unreviewed\ngap\nreviewed\n");
+        // A command under way vouches for what no edit card names.
+        mgr.task(&id).unwrap().on_update(
+            None,
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"command",
+            "kind":"execute", "title":"Write", "status":"in_progress"}),
+        );
+        repo.write("b", "reviewed\n");
+        repo.write("made", "agent\n");
+        finish(&mgr, &id).await;
+        assert_eq!(mgr.review_hunks(&repo.dir.join("a")).unwrap().hunks[0].old_text, "last\n");
+        assert_eq!(mgr.review_hunks(&repo.dir.join("b")).unwrap().hunks[0].old_text, "unreviewed\n");
+        assert_eq!(mgr.review_files().len(), 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn option_off_a_task_begun_before_a_reviewed_one_is_not_reviewed() {
+        let (repo, mgr) = setup();
+        let first = start_with_option_off(&mgr).await;
+        repo.write("b", "unreviewed\n");
+        mode(&mgr, &first, "bypassPermissions");
+        let second = start(&mgr).await;
+        assert!(mgr.review_files().is_empty());
+        finish(&mgr, &second).await;
+        finish(&mgr, &first).await;
+        assert!(mgr.review_files().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn option_off_a_plan_reply_leaves_the_mode_to_the_agent() {
+        let (repo, mgr) = setup();
+        let _ = &repo;
+        let id = start_with_option_off(&mgr).await;
+        mode(&mgr, &id, "plan");
+        let task = mgr.task(&id).unwrap();
+        let (reply, answer) = std::sync::mpsc::channel();
+        task.permissions
+            .lock()
+            .insert(999, PendingRequest { session: None, rpc_id: None, elicitation_id: None, explicit: true, reply });
+        let current = || {
+            let config = task.state.lock().task.config.clone();
+            config.iter().find(|o| o.id == "mode").and_then(|o| o.current.clone())
+        };
+        mgr.respond(&id, 999, Some("plan-accept-edits".into())).unwrap();
+        assert_eq!(
+            answer.recv_timeout(std::time::Duration::from_secs(10)).unwrap().as_deref(),
+            Some("plan-accept-edits")
+        );
+        assert_eq!(current().as_deref(), Some("plan"));
+        finish(&mgr, &id).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mode_switch_plan_accept_bypass_and_toggle() {
+        let (repo, mgr) = setup();
+        let id = start(&mgr).await;
+        mode(&mgr, &id, "plan");
+        write(&repo, &mgr, "a", "plan\ngap\nlast\n");
+        mode(&mgr, &id, "acceptEdits");
+        write(&repo, &mgr, "a", "edit\ngap\nlast\n");
+        mode(&mgr, &id, "bypassPermissions");
+        write(&repo, &mgr, "a", "edit\ngap\nother\n");
+        mode(&mgr, &id, "acceptEdits");
+        mgr.set_review_setting_hook(|| false);
+        mgr.review_setting_changed();
+        write(&repo, &mgr, "b", "other\n");
+        let hunks = mgr.review_hunks(&repo.dir.join("a")).unwrap().hunks;
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].old_text, "plan\n");
+        assert_eq!(mgr.review_files().len(), 1);
+        finish(&mgr, &id).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shared_two_tasks_and_deletion_keep_the_first_base() {
+        let (repo, mgr) = setup();
+        let first = start(&mgr).await;
+        write(&repo, &mgr, "a", "first\ngap\nlast\n");
+        finish(&mgr, &first).await;
+        let second = start(&mgr).await;
+        write(&repo, &mgr, "a", "second\ngap\nlast\n");
+        finish(&mgr, &second).await;
+        mgr.delete(&first, false, false).await.unwrap();
+        mgr.delete(&second, false, false).await.unwrap();
+        assert_eq!(mgr.review_files().len(), 1);
+        assert_eq!(mgr.review_hunks(&repo.dir.join("a")).unwrap().hunks[0].old_text, "old\n");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rollback_of_a_kept_edit_leaves_the_file_out_of_the_queue() {
+        // The chat's rollback of the turn, then the Changes tab's of the file.
+        for chat in [true, false] {
+            let (repo, mgr) = setup();
+            let id = start(&mgr).await;
+            write(&repo, &mgr, "b", "changed\n");
+            let file = mgr.review_files().remove(0);
+            let keep = crate::review::AgentReviewKeep { path: file.path, revision: file.revision, hunk: None };
+            assert!(mgr.review_keep(&[keep]).is_empty());
+            finish(&mgr, &id).await;
+            if chat {
+                mgr.rollback(&id, 0, true).await.unwrap();
+            } else {
+                mgr.rollback_changes(&id, Some(vec!["b".into()]), AgentChangesView::LastTurn).await.unwrap();
+            }
+            assert_eq!(repo.read("b"), "old\n", "chat: {chat}");
+            assert!(mgr.review_files().is_empty(), "chat: {chat}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rollback_card_selected_file_changes_and_all() {
+        for view in [AgentChangesView::LastTurn, AgentChangesView::Group, AgentChangesView::SinceStart] {
+            let (repo, mgr) = setup();
+            let id = start(&mgr).await;
+            write(&repo, &mgr, "a", "first\ngap\nlast\n");
+            write(&repo, &mgr, "b", "second\n");
+            finish(&mgr, &id).await;
+            assert_eq!(mgr.review_files().len(), 2);
+            mgr.rollback_changes(&id, Some(vec!["a".into()]), view).await.unwrap();
+            let files = mgr.review_files();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].path.0, repo.dir.join("b"));
+            mgr.rollback_changes(&id, None, view).await.unwrap();
+            assert!(mgr.review_files().is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rollback_turn_keeps_previous_hunks() {
+        let (repo, mgr) = setup();
+        let id = start(&mgr).await;
+        write(&repo, &mgr, "a", "first\ngap\nlast\n");
+        finish(&mgr, &id).await;
+        mgr.prompt(&id, text("ask"), false).await.unwrap();
+        wait_for(&mgr, &id, AgentStatus::NeedsInput).await;
+        mode(&mgr, &id, "acceptEdits");
+        write(&repo, &mgr, "a", "first\ngap\nsecond\n");
+        finish(&mgr, &id).await;
+        assert_eq!(mgr.review_files()[0].hunks, 2);
+        mgr.rollback(&id, 1, true).await.unwrap();
+        assert_eq!(mgr.review_files()[0].hunks, 1);
+        assert_eq!(mgr.review_hunks(&repo.dir.join("a")).unwrap().hunks[0].start, 0);
+    }
 }

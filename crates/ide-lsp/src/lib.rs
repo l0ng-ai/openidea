@@ -440,6 +440,7 @@ pub fn lsp_locale(setting: &str) -> String {
         "es" => "es-MX".into(),
         "tr" => "tr-TR".into(),
         "ru" => "ru".into(),
+        "it" => "it".into(),
         _ => normalized,
     }
 }
@@ -1893,6 +1894,13 @@ impl LspManager {
                     ide_core::event::ServerStatus::Crashed,
                     Some(message),
                 ) {
+                    let cfg = server.instance_config();
+                    if let Some(pin) = cfg.pinned {
+                        self.sink.emit(ide_core::IdeEvent::PluginServerLaunchFailed {
+                            plugin_id: pin.plugin,
+                            program: cfg.command,
+                        });
+                    }
                     self.fallbacks_take_over().await;
                 }
                 return;
@@ -4501,6 +4509,20 @@ impl LspManager {
         self.workspace_symbols_of(servers, query, cancel).await
     }
 
+    pub(crate) async fn target_symbols(
+        &self,
+        t: &Target,
+        query: &str,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> IdeResult<Vec<WorkspaceSymbol>> {
+        let params = json!({ "query": query });
+        let r = self
+            .call::<_, Option<lsp::WorkspaceSymbolResponse>>(t, "workspace/symbol", params, Some(cancel), timeout)
+            .await?;
+        Ok(r.map(|r| convert::workspace_symbols(&self.conv(t.enc()), r)).unwrap_or_default())
+    }
+
     pub(crate) async fn workspace_symbols_of(
         &self,
         servers: Vec<Arc<Server>>,
@@ -4513,29 +4535,14 @@ impl LspManager {
         }
         let requests = targets.iter().map(|t| {
             let cancel = &cancel;
-            async move {
-                let r = self
-                    .call::<_, Option<lsp::WorkspaceSymbolResponse>>(
-                        t,
-                        "workspace/symbol",
-                        json!({ "query": query }),
-                        Some(cancel),
-                        DEFAULT_TIMEOUT,
-                    )
-                    .await;
-                (t, r)
-            }
+            async move { (t, self.target_symbols(t, query, cancel, DEFAULT_TIMEOUT).await) }
         });
         let mut out = Outcome::new();
         for (t, r) in join_all(requests).await {
             match r {
-                Ok(r) => {
-                    let acc = out.value.get_or_insert_with(Vec::new);
-                    if let Some(r) = r {
-                        let syms = convert::workspace_symbols(&self.conv(t.enc()), r);
-                        self.note_virtual(&t.server, syms.iter().map(|s| s.location.uri.as_deref()));
-                        acc.extend(syms);
-                    }
+                Ok(syms) => {
+                    self.note_virtual(&t.server, syms.iter().map(|s| s.location.uri.as_deref()));
+                    out.value.get_or_insert_with(Vec::new).extend(syms);
                 }
                 Err(e) => out.fail(e),
             }
@@ -6978,6 +6985,21 @@ impl LspManager {
     /// The server's base configuration with the settings hook applied.
     fn configured(&self, server: &Server) -> LanguageServerConfig {
         let mut cfg = server.config.clone();
+        // A server instance can outlive a pin. Reconfigure from the owner's
+        // current grant, never from a same-named executable on PATH.
+        if let Some(previous) = &cfg.pinned {
+            let current =
+                server.languages().into_iter().flat_map(|language| self.language_servers(&language)).find(|c| {
+                    c.name == cfg.name
+                        && c.command == cfg.command
+                        && c.pinned.as_ref().is_some_and(|p| p.plugin == previous.plugin)
+                });
+            let Some(current) = current else {
+                cfg.launch_error = Some("The plugin's language server is no longer approved".into());
+                return cfg;
+            };
+            cfg.pinned = current.pinned;
+        }
         if !self.execution_allowed.load(Ordering::Acquire) {
             cfg.launch_error = Some("Project is in Restricted Mode".into());
             return cfg;
@@ -7075,6 +7097,7 @@ impl LspManager {
                 && let Some(run) = s.running()
                 && without_settings(&next) == without_settings(&current)
                 && !jdtls::source_paths_removed(&current, &next)
+                && !jdtls::maven_settings_changed(&current, &next)
             {
                 s.set_effective_config(run.generation, next);
                 self.send_java_libraries(&s, &run, Some(&current));
@@ -7334,9 +7357,19 @@ impl LspManager {
     }
 
     pub fn servers(&self) -> Vec<ServerInfo> {
+        self.server_infos(|_| true)
+    }
+
+    /// The servers something has needed so far, also those that are down again or failed to start.
+    pub fn used_servers(&self) -> Vec<ServerInfo> {
+        self.server_infos(|s| s.generation() > 0)
+    }
+
+    fn server_infos(&self, listed: impl Fn(&Server) -> bool) -> Vec<ServerInfo> {
         self.servers
             .lock()
             .iter()
+            .filter(|s| listed(s))
             .map(|s| ServerInfo {
                 id: s.id,
                 name: s.name.clone(),
@@ -7354,6 +7387,8 @@ impl LspManager {
         self.docs.lock().get(&doc).map(|d| d.servers.iter().map(|a| a.server.id).collect()).unwrap_or_default()
     }
 
+    /// Starts `server` again. One nothing has needed yet stays down: its first start uses the
+    /// current settings anyway.
     pub async fn restart(&self, server: ide_core::ServerId) -> IdeResult<()> {
         let s = {
             // Only the restart itself holds the lock: a start can take minutes (a Gradle or
@@ -7372,6 +7407,9 @@ impl LspManager {
                     s.name,
                     s.root.display()
                 )));
+            }
+            if s.generation() == 0 {
+                return Ok(());
             }
             self.stop_instance(&s, false).await;
             s.reset_for_restart();
@@ -7942,6 +7980,7 @@ mod lsp_locale_tests {
             ("es", "es-MX"),
             ("tr", "tr-TR"),
             ("ru", "ru"),
+            ("it", "it"),
             ("zh-CN", "zh-CN"),
             ("ja_JP", "ja-JP"),
             ("", "en"),

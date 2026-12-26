@@ -1049,6 +1049,20 @@ describe("rows held for Java usages", () => {
     return { name, kind, detail: null, range: r, selection_range: r, children: [] };
   };
 
+  it("keeps Java usages and the author when only Inheritors is disabled", async () => {
+    await loadLanguageInfos({ languages: async () => [javaInfo(["jdtls"])] } as never);
+    const inlay = { codeVision: true, codeVisionUsages: true, codeVisionAuthor: true, codeVisionInheritors: false };
+    useProject.setState({ settings: { editor: { inlay } } as never });
+    const blame = { commit: "c1", author: "Ann", timeMs: 1, summary: "init" };
+    ipc.vcsBlame.mockResolvedValue(ok(source.split("\n").map(() => blame)));
+    ipc.docOutline.mockResolvedValue(ok([nameAt("run", "method", 4, 9)]));
+    const view = javaEditor();
+    await settle();
+    const shown = view.state.facet(codeLenses);
+    expect(shown.find((l) => l.kind === "usages" && !l.placeholder)?.title).toBe("2 usages");
+    expect(shown.find((l) => l.kind === "author")?.title).toContain("Ann");
+  });
+
   it("finds the declarations from the syntax tree, at their names, but none inside a body", () => {
     const state = EditorState.create({ doc: source, extensions: [java()] });
     const held = placeholderLenses(state);

@@ -11,7 +11,8 @@ import { commands, type ClassInheritance, type Location, type OutlineItem } from
 import { lspRequest } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
 import { readManyFileLines } from "@/editor/lsp/files";
-import { openEditorPaths } from "@/editor/api";
+import { onEditorEvent, openEditorPaths } from "@/editor/api";
+import { followEdits } from "@/editor/resultPositions";
 import { useTasks } from "@/workbench/tasks";
 import { baseName } from "./structureNav";
 
@@ -22,10 +23,30 @@ import { baseName } from "./structureNav";
  */
 let cache: { root: string; promise: Promise<ClassInheritance[]> } | null = null;
 
+/** Python files edited since the cached graph read them. */
+const edited = new Set<string>();
+/** Python files edited since they were saved. */
+const unsaved = new Set<string>();
+/** Those of them whose unsaved classes the cached graph has: closed without a save, they would stay in it. */
+const ahead = new Set<string>();
+// Not `docChanged`, which is told only once the backend has the edit.
+followEdits((path) => {
+  if (!isPythonFile(path)) return [];
+  unsaved.add(path);
+  if (cache) edited.add(path);
+  return [];
+});
+onEditorEvent((e) => {
+  if (e.type !== "docSaved" && e.type !== "docClosed") return;
+  unsaved.delete(e.path);
+  if (ahead.delete(e.path) && e.type === "docClosed") forgetInheritanceGraph();
+});
+
 /** Forgets the cached graph and everything derived from it (files changed, a server settled, or tests). */
 export function forgetInheritanceGraph() {
   cache = null;
   indexCache = null;
+  ahead.clear();
 }
 
 // A partial graph can outlive the editor or Structure popup that requested it.
@@ -34,7 +55,7 @@ useTasks.subscribe((state, previous) => {
 });
 
 /** A Python source file: the only kind that changes the inheritance graph. */
-const isPythonFile = (path: string) => path.endsWith(".py") || path.endsWith(".pyi");
+export const isPythonFile = (path: string) => path.endsWith(".py") || path.endsWith(".pyi");
 
 /**
  * The changed files the graph was just patched for: the gutter and the inspections both hear one
@@ -78,12 +99,23 @@ export function updateInheritanceGraphForChanged(paths: readonly string[]) {
   });
 }
 
+/** Brings the cached graph up to date with edits that aren't saved yet, for its lines to be those of the open files. */
+export function updateInheritanceGraphForEdits() {
+  // A closed file's save has been patched in already, or drops the graph once it is reported.
+  const open = openEditorPaths();
+  const paths = [...edited].filter((path) => open.includes(path));
+  edited.clear();
+  updateInheritanceGraphForChanged(paths);
+  for (const path of paths) if (unsaved.has(path)) ahead.add(path);
+}
+
 /** The project's classes and their base names, fetched once per project and invalidation. */
 export function pythonInheritanceGraph(): Promise<ClassInheritance[]> {
   const root = useProject.getState().project?.root ?? "";
   if (!cache || cache.root !== root) {
     const promise = lspRequest(() => commands.navInheritance());
     cache = { root, promise };
+    edited.clear();
     // A failed request must not stick: the next caller retries it.
     promise.catch(() => {
       if (cache?.promise === promise) cache = null;

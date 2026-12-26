@@ -58,6 +58,7 @@ import {
 import { surroundEntries, surroundersFor, type Surrounder } from "./live/surrounders";
 import { liveTemplates, newTemplateId, saveTemplate, useLiveTemplateOptions } from "./live/store";
 import { inCommentOrString, templateFunctions } from "./editorContext";
+import { pythonTemplateContexts } from "./live/python";
 import {
   candidatesFor,
   findPostfixTarget,
@@ -849,6 +850,10 @@ export function templateEditorExtension(ctx: EditorDocContext): Extension {
   const assembly = ctx.language === "jsonc" && /\.(asmdef|asmref)$/i.exec(ctx.path)?.[1]?.toLowerCase();
   if (hasEmmet(ctx.language) && useEmmetSettings.getState().enabled) void loadEmmet().catch(() => {});
   if (isTauri()) void loadUserName();
+  const contextProvider: ContextProvider = (state, pos) => [
+    ...(state.facet(templateDoc).language === "python" ? pythonTemplateContexts(state, pos) : []),
+    ...(assembly && useProject.getState().project?.unity ? [`unity-${assembly}`] : []),
+  ];
   return [
     templateDoc.of({ path: ctx.path, language: ctx.language }),
     fieldCompletion,
@@ -859,7 +864,7 @@ export function templateEditorExtension(ctx: EditorDocContext): Extension {
     endTemplateLookup,
     EditorState.languageData.of(() => [
       {
-        [TEMPLATE_CONTEXT_KEY]: () => (assembly && useProject.getState().project?.unity ? [`unity-${assembly}`] : []),
+        [TEMPLATE_CONTEXT_KEY]: contextProvider,
         [EXTRA_COMPLETION_KEY]: templateCompletionSource,
         [EXCLUSIVE_COMPLETION_KEY]: (state: EditorState) =>
           state.field(templateLookup, false) ? templateLookupSource : null,

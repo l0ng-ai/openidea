@@ -427,3 +427,77 @@ test("retains the reading position when switching between Preview Only and Live 
     )
     .toBeLessThan(4);
 });
+
+test("keeps short code tokens intact and wraps long paths cleanly in Preview Only and Live Preview tables", async ({
+  workbench: page,
+}) => {
+  const sample = [
+    "| Column | Type | Used For |",
+    "| --- | --- | --- |",
+    "| `time`, `ArrivalHour` | `datetime` | Event timestamp & hourly `y=.../h=...` archive folder partition |",
+    "| `Tenant`, `Namespace`, `Workspace` | `string` | Archive partition keys (**lowercase** in `EventLog`; uppercase in `MetricSummary`) |",
+    "| `operationName`, `statusCode`, `statusText` | `string` | `FetchItem` / `ListItems` / `GetItemMetadata`; `206` (range) vs `200` (full-body) |",
+    "| `--dry-run`, `--strict` | `boolean` | Preview actions without modifying remote state |",
+    "",
+    "| Method | Source Path | Status | Notes |",
+    "| :--- | --- | :---: | ---: |",
+    "| `GET` | `packages/checkout-api/src/handlers/inventory/ReservationController.ts` | `200` | Long path wraps instead of overflowing |",
+    "| `POST` | https://example.com/docs/guides/markdown/tables/column-width-layout | `201` | Long URLs wrap cleanly |",
+    "",
+  ].join("\n");
+
+  await page.setViewportSize({ width: 920, height: 760 });
+  await openSample(page, sample);
+
+  const inspectTables = async (rootSelector: string) =>
+    page.locator(rootSelector).evaluate((root) => {
+      const [schema, paths] = [...root.querySelectorAll("table")];
+      const lineCount = (el: Element) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+        return tops.size;
+      };
+      const shortCodeLines = [...schema!.querySelectorAll("td code")].map((code) => ({
+        text: code.textContent,
+        lines: lineCount(code),
+      }));
+      const alignOf = (th: Element) => getComputedStyle(th).textAlign.replace(/^-webkit-/, "");
+      const schemaHeaders = [...schema!.querySelectorAll("th")].map(alignOf);
+      const pathHeaders = [...paths!.querySelectorAll("th")].map(alignOf);
+      const cellVerticalAlign = [...schema!.querySelectorAll("td")].map((td) => getComputedStyle(td).verticalAlign);
+      const longPathLines = lineCount(paths!.querySelectorAll("td code")[1]!);
+      return {
+        schemaOverflow: schema!.scrollWidth - schema!.clientWidth,
+        pathsOverflow: paths!.scrollWidth - paths!.clientWidth,
+        shortCodeLines,
+        schemaHeaders,
+        pathHeaders,
+        cellVerticalAlign,
+        longPathLines,
+      };
+    });
+
+  for (const [buttonName, rootSelector] of [
+    ["Preview Only", '[role="document"][aria-label="Markdown preview"]'],
+    ["Live Preview", '[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]'],
+  ] as const) {
+    const modeButton = page.getByRole("button", { name: buttonName, exact: true });
+    await modeButton.click();
+    await expect(modeButton).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".cm-content")).toBeHidden();
+    await expect(page.locator(rootSelector).locator("table")).toHaveCount(2);
+
+    await expect.poll(async () => (await inspectTables(rootSelector)).schemaOverflow).toBeLessThanOrEqual(1);
+    const result = await inspectTables(rootSelector);
+    expect(result.schemaOverflow).toBeLessThanOrEqual(1);
+    expect(result.pathsOverflow).toBeLessThanOrEqual(1);
+    for (const token of result.shortCodeLines) {
+      expect(token.lines, `${buttonName}: \`${token.text}\` should stay on one line`).toBe(1);
+    }
+    expect(result.schemaHeaders).toEqual(["center", "center", "center"]);
+    expect(result.pathHeaders).toEqual(["left", "center", "center", "right"]);
+    expect(result.cellVerticalAlign.every((v) => v === "top")).toBe(true);
+    expect(result.longPathLines).toBeGreaterThanOrEqual(2);
+  }
+});

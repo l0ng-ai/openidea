@@ -7,12 +7,21 @@
 import { create } from "zustand";
 import { movedPath } from "@/platform/fileOps";
 import { useProject } from "@/platform/project";
-import { call, commands, isTauri, type DataBreakpoint, type FileMove, type FunctionBreakpoint } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  isTauri,
+  type BreakpointState,
+  type DataBreakpoint,
+  type DebugCapabilities,
+  type FileMove,
+  type FunctionBreakpoint,
+} from "@/platform/ipc";
 import { sameLineMark, sanitizeLineMark, type LineMark } from "@/platform/lineMark";
 import { changesDebugger, newBreakpointId, type BreakpointStatus } from "./model";
 import { useBreakpoints } from "./store";
 
-interface Common extends Pick<LineMark, "was"> {
+interface Common extends Pick<LineMark, "was" | "adrift"> {
   id: string;
   /**
    * Source location (gutter icon, Go to Source); null for watchpoints made from a value. A path without
@@ -69,7 +78,7 @@ function common(raw: Record<string, unknown>): Common {
     condition: str(raw.condition),
     hitCondition: str(raw.hitCondition),
     ...(typeof raw.description === "string" && raw.description ? { description: raw.description } : {}),
-    ...sanitizeLineMark({ was: raw.was }),
+    ...sanitizeLineMark({ was: raw.was, adrift: raw.adrift }),
   };
 }
 
@@ -107,6 +116,7 @@ function persist() {
 export function toFunctionBreakpoints(list: readonly MethodBreakpoint[], muted: boolean): FunctionBreakpoint[] {
   return list.map((m) => ({
     name: m.name.trim(),
+    path: m.path,
     condition: m.condition?.trim() || null,
     hitCondition: m.hitCondition?.trim() || null,
     enabled: m.enabled && !muted,
@@ -116,6 +126,7 @@ export function toFunctionBreakpoints(list: readonly MethodBreakpoint[], muted: 
 export function toDataBreakpoints(list: readonly FieldWatchpoint[], muted: boolean): DataBreakpoint[] {
   return list.map((f) => ({
     dataId: f.dataId,
+    path: f.path,
     accessType: f.accessType,
     condition: f.condition?.trim() || null,
     hitCondition: f.hitCondition?.trim() || null,
@@ -127,31 +138,64 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 
 function scheduleSync() {
   clearTimeout(timer);
-  timer = setTimeout(() => void syncSpecial(), 120);
+  timer = setTimeout(() => void flushSpecialBreakpoints(), 120);
 }
 
-export async function syncSpecial() {
+/** Sends a pending edit now: a starting session takes the lists the backend has. */
+export async function flushSpecialBreakpoints() {
+  if (timer === undefined) return;
+  clearTimeout(timer);
+  timer = undefined;
+  await syncSpecial();
+}
+
+/** The latest request of each kind: a session can end while an older one is on its way. */
+const latest = { methods: 0, fields: 0 };
+
+/** Sends the lists to the backend and takes over their states; `kinds` leaves one of them alone. */
+export async function syncSpecial(kinds = { methods: true, fields: true }) {
   if (!isTauri() || !useSpecialBreakpoints.getState().root || useProject.getState().project?.trusted === false) return;
   const { methods, fields } = useSpecialBreakpoints.getState();
   const muted = useBreakpoints.getState().muted;
+  const sent = { methods: kinds.methods && ++latest.methods, fields: kinds.fields && ++latest.fields };
   try {
     const [m, f] = await Promise.all([
-      call(commands.debugSetFunctionBreakpoints(toFunctionBreakpoints(methods, muted))),
-      call(commands.debugSetDataBreakpoints(toDataBreakpoints(fields, muted))),
+      kinds.methods ? call(commands.debugSetFunctionBreakpoints(toFunctionBreakpoints(methods, muted))) : [],
+      kinds.fields ? call(commands.debugSetDataBreakpoints(toDataBreakpoints(fields, muted))) : [],
     ]);
     useSpecialBreakpoints.setState((s) => {
       const status = { ...s.status };
-      methods.forEach(
-        (b, i) => m[i] && (status[b.id] = { verified: m[i].verified, message: m[i].message, line: b.line ?? 0 }),
-      );
-      fields.forEach(
-        (b, i) => f[i] && (status[b.id] = { verified: f[i].verified, message: f[i].message, line: b.line ?? 0 }),
-      );
+      const take = (b: SpecialBreakpoint, st: BreakpointState | undefined) => {
+        if (st) status[b.id] = { verified: st.verified, message: st.message, line: b.line ?? 0 };
+      };
+      if (sent.methods === latest.methods) methods.forEach((b, i) => take(b, m[i]));
+      if (sent.fields === latest.fields) fields.forEach((b, i) => take(b, f[i]));
       return { status };
     });
   } catch (e) {
     console.warn("syncing method breakpoints / watchpoints failed", e);
   }
+}
+
+/** No session runs any more. */
+export function resetSpecialStatuses() {
+  latest.methods++;
+  latest.fields++;
+  useSpecialBreakpoints.setState({ status: {} });
+}
+
+/**
+ * A session ended beside those with `remaining` capabilities (null: not known yet): when none supports
+ * a kind, its breakpoints now say so. Otherwise their states hold, and sending a debugger the same list
+ * again could restart its hit counts.
+ */
+export function sessionEnded(remaining: readonly (DebugCapabilities | null)[]) {
+  const { methods, fields } = useSpecialBreakpoints.getState();
+  const kinds = {
+    methods: methods.length > 0 && !remaining.some((caps) => !caps || caps.functionBreakpoints),
+    fields: fields.length > 0 && !remaining.some((caps) => !caps || caps.dataBreakpoints),
+  };
+  if (kinds.methods || kinds.fields) void syncSpecial(kinds);
 }
 
 export function loadSpecialBreakpoints(root: string | null) {
@@ -272,7 +316,13 @@ export function specialMarks(path: string): SpecialMark[] {
   const { methods, fields } = useSpecialBreakpoints.getState();
   return [...methods, ...fields]
     .filter((b) => b.path === path)
-    .map(({ id, line, was }) => ({ id, line: line ?? 0, ...(line === null ? { lost: true } : {}), was }));
+    .map(({ id, line, was, adrift }) => ({
+      id,
+      line: line ?? 0,
+      ...(line === null ? { lost: true } : {}),
+      was,
+      adrift,
+    }));
 }
 
 /** Toggles the method breakpoint on `path:line` (adds `name` when there is none). */
@@ -307,9 +357,9 @@ export function setSpecialLines(path: string, moved: readonly SpecialMark[]) {
     if (b.path !== path) return b;
     const mark = marks.get(b.id);
     // Merged away by the edit (its line was deleted together with another breakpoint's).
-    if (!mark) return { ...b, path: null, line: null, was: undefined };
+    if (!mark) return { ...b, path: null, line: null, was: undefined, adrift: undefined };
     if (sameLineMark(mark, before.get(b.id)!)) return b;
-    return { ...b, line: mark.lost ? null : mark.line, was: mark.was };
+    return { ...b, line: mark.lost ? null : mark.line, was: mark.was, adrift: mark.adrift };
   };
   const nextMethods = methods.map(touch);
   const nextFields = fields.map(touch);

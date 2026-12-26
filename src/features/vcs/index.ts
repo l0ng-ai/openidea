@@ -12,7 +12,7 @@ import { registerVcsToolWindow } from "./vcsToolWindow";
 import { installVcsArgContext } from "./vcsArgContext";
 import { installGitEnabledContext, whileVcsEnabled } from "@/platform/gitEnabled";
 import { useTodoSettings } from "@/platform/todo";
-import { editorsFor, registerEditorContribution } from "@/editor/api";
+import { registerEditorContribution } from "@/editor/api";
 import {
   notifications,
   onMergeResolved,
@@ -82,6 +82,7 @@ import { installDraftRevision, provideCommit } from "./commitSelection";
 import { activate as activateConflictBanner } from "./conflictBanner";
 import { registerWorktreeIncludeEditor } from "./worktreeInclude";
 import { activate as activateConflictMarkers } from "./conflictMarkers";
+import { activate as activateShallowBanner } from "./shallowBanner";
 import { MergeRebaseWidget } from "./MergeRebaseWidget";
 import { installFileConfirmations } from "./confirmations";
 import { installIgnoredAdditions } from "./ignoredAdditions";
@@ -93,6 +94,7 @@ import {
   annotateLabel,
   existsOnDisk,
   installVcsStore,
+  lostRoots,
   trackOtherVcsRoots,
   onConflictsChanged,
   onConflictsCleared,
@@ -239,6 +241,7 @@ function registerGitContributions(): () => void {
     registerOverlay({ id: "vcs.branches", component: BranchesPopupHost }),
     registerOverlay({ id: "vcs.syncCommits", component: SyncCommitsPopupHost }),
     activateConflictBanner(),
+    activateShallowBanner(),
     trackCommitWindow(),
     registerVcsToolWindow(),
     installVcsArgContext(),
@@ -247,23 +250,21 @@ function registerGitContributions(): () => void {
       id: "vcs.changeMarkers",
       order: 60,
       extensions: (ctx) => [changeMarkers(ctx), blameSlot(), inlineBlame(ctx)],
+      findPreviewGutter: blameSlot(),
     }),
     registerMenuGroup({
       id: "vcs.gutter",
       menus: ["editorGutter"],
       order: 10,
-      items: (_menu, { paths: [path] }) => {
+      items: (_menu, { paths: [path], gutterView: view }) => {
         const action = getAction("vcs.annotate");
-        if (!path || !action || !isActionEnabled(action, undefined, path)) return [];
-        const editors = editorsFor(path);
-        const shown = editors.some((h) => annotationsShown(h.view));
-        const label = editors.some(({ view }) => hasLinkedHistory(view.state))
-          ? "Annotate with Git Blame"
-          : annotateLabel(path);
+        const target = { path, view };
+        if (!path || !view || !action || !isActionEnabled(action, undefined, target)) return [];
+        const label = hasLinkedHistory(view.state) ? "Annotate with Git Blame" : annotateLabel(path);
         return [
           {
-            label: shown ? "Close Annotations" : label,
-            run: () => void executeAction("vcs.annotate", path),
+            label: annotationsShown(view) ? "Close Annotations" : label,
+            run: () => void executeAction("vcs.annotate", target),
           },
         ];
       },
@@ -366,9 +367,9 @@ export function installUnavailableReposNotice(): () => void {
       });
     }
   };
-  sync(useVcs.getState().unavailableRoots);
+  sync(lostRoots(useVcs.getState()));
   const unsub = useVcs.subscribe((s, prev) => {
-    if (s.unavailableRoots !== prev.unavailableRoots) sync(s.unavailableRoots);
+    if (s.unavailableRoots !== prev.unavailableRoots || s.deletedRoots !== prev.deletedRoots) sync(lostRoots(s));
   });
   return () => {
     unsub();

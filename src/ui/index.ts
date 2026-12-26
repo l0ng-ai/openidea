@@ -42,7 +42,14 @@ export { Scrollbar, hideNativeScrollbar } from "./Scrollbar";
 export * from "./SourcePreview";
 export * from "./Feedback";
 export * from "./HighlightedText";
-export { createFuzzyMatcher, fuzzyMatch, wordMatch } from "./match";
+export {
+  createExactFuzzyMatcher,
+  createFuzzyMatcher,
+  fuzzyMatch,
+  fuzzyMatchHit,
+  wordMatch,
+  type FuzzyHit,
+} from "./match";
 export { badgeKind } from "./symbolKind";
 export { acquirePopup, isPopupOpen } from "./popupState";
 export * from "./BarButton";
@@ -51,6 +58,7 @@ export { Given, T } from "./T";
 export { selectableText, copyMenuFor, copyText, textFieldMenuFor } from "./selectableText";
 export { selectReadingPane, useSelectionBoundary, useSelectionVisibility } from "./useSelectionBoundary";
 export { lockDragCursor, type DragCursor } from "./dragCursor";
+export { pointerRests } from "./pointerRests";
 export { useSanitizedField } from "./useSanitizedField";
 export { useFrozenWhileWindowResizes } from "./useFrozenWhileWindowResizes";
 export * from "./rowSelection";

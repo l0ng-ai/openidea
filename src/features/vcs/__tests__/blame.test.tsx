@@ -199,6 +199,7 @@ describe("git blame gutter and commit popup", () => {
     expect(screen.queryByRole("button", { name: "deadbeef" })).not.toBeInTheDocument();
     expect(screen.getByText(/Aleks Zlateski <azlateski@microsoft\.com>/)).toBeInTheDocument();
     expect(screen.getByText(/Makes the native extension opt-in/)).toBeInTheDocument();
+    expect(mocks.log).toHaveBeenCalledWith("/repo", expect.objectContaining({ branch: sha, limit: 1, listOnly: true }));
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: sha }));

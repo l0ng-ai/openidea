@@ -37,7 +37,7 @@ pub use detect::cmake::{build_configs as cmake_build_configs, file_api as cmake_
 pub use process::{CondaEnvironment, DetachedProcessKills, DirectStop, ProcessManager, RunClient, StartOptions};
 pub use utf8::OutputDecoder;
 #[cfg(windows)]
-pub use windows_console::run_interrupt_helper;
+pub use windows_console::{interrupt, run_interrupt_helper};
 
 use ide_core::{IdeResult, RunId};
 use serde::{Deserialize, Serialize};
@@ -202,6 +202,10 @@ pub struct RunExtras {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub emulate_terminal: bool,
+    /// "Run with elevated privileges": start the process as administrator (UAC on Windows).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub elevated: bool,
     /// Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
     /// with the run's working directory and environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,6 +259,7 @@ impl Default for RunExtras {
             open_tool_window: None,
             focus_tool_window: false,
             emulate_terminal: false,
+            elevated: false,
             stop_command: None,
             target: None,
             compose_override: None,

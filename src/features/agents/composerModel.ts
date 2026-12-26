@@ -837,6 +837,15 @@ export const hasMention = (text: string, mention: string) =>
 export const isMentioned = (text: string, rel: string) =>
   new RegExp(`@${escapeRe(rel)}(?![\\w./-])|@${escapeRe(rel)}:`).test(text);
 
+/** A selection chip needs both a registered file and a line mention still in the draft. */
+export function hasLineReference(draft: ComposerDraft, file: FileRef): boolean {
+  if (!draft.files.some((ref) => ref.path === file.path && ref.rel === file.rel)) return false;
+  return messageTokens(draft.text).some((token) => {
+    const mention = token.kind === "file" ? parseMention(token.value) : null;
+    return mention?.rel === file.rel && !!mention.lines;
+  });
+}
+
 /** The prompt to send: attached files, files still mentioned in the text (each once), and the images. */
 export function toPrompt(draft: ComposerDraft): AgentPrompt {
   const seen = new Set<string>();

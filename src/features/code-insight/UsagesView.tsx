@@ -6,14 +6,12 @@ import { openCodeLocation } from "@/editor/api";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
-import { useFileTabSize } from "@/editor/core/fileTabSize";
-import { previewColors, tokenSpans, useLineTokens } from "@/editor/lineTokens";
-import { ResultLine, currentRange, resultEdits } from "@/editor/resultPositions";
+import { CodePreview } from "@/editor/CodePreview";
+import { tokenSpans, useLineTokens } from "@/editor/lineTokens";
+import { ResultLine, currentRange } from "@/editor/resultPositions";
 import { save } from "@/platform/dialog";
 import { writeDesktopText } from "@/platform/desktopFiles";
 import { formatMessage, tx, useTx } from "@/platform/i18n";
-import { useEditorPrefs } from "@/platform/editorSettings";
-import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import { formatBinding, shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, useProject } from "@/platform/project";
 import type { RootFolder } from "@/platform/languageSettings";
@@ -23,7 +21,6 @@ import {
   EmptyState,
   Icon,
   IconButton,
-  SourcePreview,
   SplitGroup,
   SplitHandle,
   SplitPanel,
@@ -37,7 +34,6 @@ import {
   type TreeRowState,
   T,
 } from "@/ui";
-import { previewText } from "./ipc";
 import {
   activeUsageSearch,
   closeUsageTab,
@@ -605,64 +601,23 @@ function UsagesSplit({ preview, children }: { preview: ReactNode; children: Reac
 
 function UsagesPreview({ node, files }: { node: Node | null; files: readonly Node[] }) {
   const usage = node?.kind === "usage" ? node.usage : node?.kind === "file" ? (node.group.usages[0] ?? null) : null;
-  const settings = useProject((s) => s.settings?.editor);
-  const { fallbackFont } = useEditorPrefs();
-  const family = settings?.fontFamily;
-  const fontFamily =
-    (family && family !== BUNDLED_MONO_FAMILY) || fallbackFont.trim()
-      ? monoFontFamily(family, fallbackFont, "var(--font-mono)")
-      : undefined;
-  const [loaded, setLoaded] = useState<{ path: string; edits: number } | null>(null);
-  const latestLoad = useRef(0);
-  const load = useCallback(async (path: string) => {
-    const id = ++latestLoad.current;
-    const edits = resultEdits(path);
-    const text = await previewText(path);
-    // `SourcePreview` drops the text of an earlier load that ends late.
-    if (id === latestLoad.current) setLoaded({ path, edits });
-    return text;
-  }, []);
-  // Loaded again when a usage is selected, or the filters change, after its file was edited.
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- as of the selection
-  const version = useMemo(() => (usage ? resultEdits(usage.path) : 0), [usage, files]);
-  // Where the usages are in the text shown: as of its load, or of the selection when it was loaded before.
-  const places = useMemo(() => {
-    const file = usage && files.find((f) => f.key === usage.path);
-    return {
-      line: usage ? currentRange(usage).line : 0,
-      highlights: (file ? nodeUsages(file, files) : []).map(currentRange).map((u) => ({
-        line: u.line,
-        ranges: [[u.col, u.endCol] as const],
-      })),
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- as of the load
-  }, [usage, files, loaded]);
-  // The text from before the edit keeps its marks until the edited one is there.
-  const [shown, setShown] = useState(places);
-  const outdated = loaded !== null && loaded.path === usage?.path && loaded.edits < version;
-  if (!outdated && shown !== places) setShown(places);
-  const { line, highlights } = outdated ? shown : places;
-  const tabSize = useFileTabSize(usage?.path ?? null);
+  const file = usage && files.find((f) => f.key === usage.path);
+  const locate = () => ({
+    ...(usage ? currentRange(usage) : { line: 0 }),
+    highlights: (file ? nodeUsages(file, files) : []).map(currentRange).map((u) => ({
+      line: u.line,
+      ranges: [[u.col, u.endCol] as const],
+    })),
+  });
+  // Only a different result should move the caret. Resolve its live coordinates when showing it.
   return (
-    <div
-      className={styles.sourcePreview}
-      style={{
-        fontFamily,
-        fontSize: settings?.fontSize ?? undefined,
-        lineHeight: settings?.lineHeight != null ? `${settings.lineHeight}px` : undefined,
-      }}
-    >
-      <SourcePreview
-        path={usage?.path ?? null}
-        line={line}
-        version={version}
-        highlights={highlights}
-        load={load}
-        colorize={previewColors}
-        editorLayout
-        tabSize={tabSize}
-        className={styles.sourceText}
-      />
-    </div>
+    <CodePreview
+      source="usages"
+      path={usage?.path ?? null}
+      line={usage?.line ?? 0}
+      col={usage?.col}
+      highlights={locate().highlights}
+      locate={locate}
+    />
   );
 }

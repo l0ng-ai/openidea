@@ -176,6 +176,8 @@ pub struct CompletionSettings {
     pub documentation_delay: u32,
     pub parameter_info: bool,
     pub parameter_info_delay: u32,
+    /// Parameter Info › Show full method signatures: the method name and return type along with the parameters.
+    pub show_full_method_signatures: bool,
 }
 
 impl Default for CompletionSettings {
@@ -192,6 +194,7 @@ impl Default for CompletionSettings {
             documentation_delay: 500,
             parameter_info: true,
             parameter_info_delay: 1000,
+            show_full_method_signatures: false,
         }
     }
 }
@@ -203,6 +206,10 @@ pub struct AutoImportSettings {
     pub add_unambiguous: bool,
     pub optimize_on_the_fly: bool,
     pub imports_on_paste: ImportsOnPaste,
+    /// Python: show the import popup while the caret is on an unresolved name.
+    pub show_import_popup: bool,
+    /// Python: rank the preferred import statement first when a server offers both styles.
+    pub preferred_import_style: PreferredImportStyle,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -212,6 +219,15 @@ pub enum ImportsOnPaste {
     Ask,
     Always,
     Never,
+}
+
+/// PyCharm's Python preferred import style: `from <module> import <name>` or `import <module>.<name>`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PreferredImportStyle {
+    #[default]
+    From,
+    Import,
 }
 
 /// Editor › General › Code Folding.
@@ -470,6 +486,8 @@ pub struct InlayHintsSettings {
     pub code_vision: bool,
     /// Code vision: usages above declarations.
     pub code_vision_usages: bool,
+    /// Code vision: counts of inheritors, implementations and overrides above declarations.
+    pub code_vision_inheritors: bool,
     /// Code vision: last author of a declaration (VCS blame) beside its usages.
     pub code_vision_author: bool,
     /// Code vision: "no usages" on declarations nothing uses (IDEA shows it; clicking searches everywhere).
@@ -502,6 +520,7 @@ impl Default for InlayHintsSettings {
             disabled_languages: Vec::new(),
             code_vision: true,
             code_vision_usages: true,
+            code_vision_inheritors: true,
             code_vision_author: true,
             code_vision_no_usages: true,
             code_vision_usages_position: CodeVisionPosition::Top,
@@ -595,6 +614,19 @@ pub struct LanguageCodeStyle {
     pub wrap_values: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub align_columns: Option<bool>,
+    /// SQL query layout. Unset fields preserve the original formatter defaults.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subquery_indentation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cte_indentation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closing_parenthesis: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub join_indentation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub select_columns_wrapping: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blank_lines_around_union: Option<String>,
     /// Java: organize imports switches to a wildcard import once this many
     /// classes of one package are used (jdtls `starThreshold`; IDEA's default
     /// 5; unset keeps the language server's default).
@@ -719,6 +751,22 @@ impl Default for EncodingSettings {
 }
 
 #[cfg(test)]
+mod completion_settings_tests {
+    use super::CompletionSettings;
+
+    #[test]
+    fn show_full_method_signatures_is_kept_from_settings() {
+        let settings: CompletionSettings =
+            serde_json::from_str(r#"{"parameterInfo":true,"showFullMethodSignatures":true}"#).unwrap();
+        assert!(settings.parameter_info);
+        assert!(settings.show_full_method_signatures);
+
+        let without: CompletionSettings = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(!without.show_full_method_signatures);
+    }
+}
+
+#[cfg(test)]
 mod smart_keys_tests {
     use super::SmartKeysSettings;
 
@@ -754,13 +802,15 @@ mod encoding_mappings_tests {
 
 #[cfg(test)]
 mod auto_import_tests {
-    use super::{AutoImportSettings, ImportsOnPaste};
+    use super::{AutoImportSettings, ImportsOnPaste, PreferredImportStyle};
 
     #[test]
     fn imports_on_paste_defaults_to_ask_for_existing_settings() {
         let settings: AutoImportSettings = serde_json::from_str(r#"{"addUnambiguous":true}"#).unwrap();
         assert!(settings.add_unambiguous);
         assert_eq!(settings.imports_on_paste, ImportsOnPaste::Ask);
+        assert!(!settings.show_import_popup);
+        assert_eq!(settings.preferred_import_style, PreferredImportStyle::From);
     }
 
     #[test]
@@ -770,6 +820,20 @@ mod auto_import_tests {
             let settings: AutoImportSettings = serde_json::from_value(json).unwrap();
             assert_eq!(serde_json::to_value(settings).unwrap()["importsOnPaste"], mode);
         }
+    }
+
+    #[test]
+    fn python_import_popup_options_round_trip() {
+        let json = serde_json::json!({ "showImportPopup": true, "preferredImportStyle": "import" });
+        let settings: AutoImportSettings = serde_json::from_value(json).unwrap();
+        assert!(settings.show_import_popup);
+        assert_eq!(settings.preferred_import_style, PreferredImportStyle::Import);
+        let out = serde_json::to_value(settings).unwrap();
+        assert_eq!(out["showImportPopup"], true);
+        assert_eq!(out["preferredImportStyle"], "import");
+        let default_style: AutoImportSettings =
+            serde_json::from_value(serde_json::json!({ "preferredImportStyle": "from" })).unwrap();
+        assert_eq!(default_style.preferred_import_style, PreferredImportStyle::From);
     }
 }
 
@@ -847,6 +911,9 @@ mod sql_wrapping_tests {
             json!({"keywordCase": "lower", "hardWrapAt": 90}),
             json!({"keepExistingLineBreaks": true, "wrapColumns": true, "wrapValues": false,
                    "alignColumns": false, "hardWrapAt": 80}),
+            json!({"subqueryIndentation": "indent", "cteIndentation": "indent", "indent": 4,
+                   "closingParenthesis": "parent", "joinIndentation": "from",
+                   "selectColumnsWrapping": "ifLong", "blankLinesAroundUnion": "preserve"}),
         ] {
             let decoded: LanguageCodeStyle = serde_json::from_value(style.clone()).unwrap();
             assert_eq!(serde_json::to_value(decoded).unwrap(), style);

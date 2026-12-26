@@ -44,6 +44,8 @@ pub(crate) struct Session {
     pub port: Option<u16>,
     pub caps: Mutex<Value>,
     pub adapter_process: Mutex<Option<Child>>,
+    /// The administrator helper running the adapter and its program (elevated sessions).
+    pub elevated: Mutex<Option<Arc<ide_core::elevated::ElevatedProcess>>>,
     /// Processes started for `runInTerminal`.
     pub debuggees: Mutex<Vec<Child>>,
     /// The terminal a `runInTerminal` program runs in: typed input goes to it.
@@ -337,6 +339,7 @@ impl Session {
         spec: AdapterSpec,
         port: Option<u16>,
         child: Option<Child>,
+        elevated: Option<Arc<ide_core::elevated::ElevatedProcess>>,
     ) -> Self {
         // Before `child` moves into the session: the adapter is the root of the job, so
         // everything it starts (java-debug's JVM) is in there by inheritance.
@@ -354,6 +357,7 @@ impl Session {
             port,
             caps: Mutex::new(Value::Null),
             adapter_process: Mutex::new(child),
+            elevated: Mutex::new(elevated),
             debuggees: Mutex::new(Vec::new()),
             program: Mutex::new(None),
             #[cfg(windows)]
@@ -657,6 +661,9 @@ impl Session {
             }
             let _ = c.start_kill();
         }
+        if let Some(elevated) = self.elevated.lock().take() {
+            elevated.kill();
+        }
         for mut c in std::mem::take(&mut *self.debuggees.lock()) {
             let _ = c.start_kill();
         }
@@ -674,6 +681,9 @@ pub(crate) const DEBUGGEE_EXIT_WAIT: Duration = Duration::from_secs(10);
 const DEBUGGEE_KILL_WAIT: Duration = Duration::from_secs(5);
 
 pub(crate) async fn remember_debuggee(s: &Arc<Session>) {
+    if s.elevated.lock().is_some() {
+        return;
+    }
     #[cfg(windows)]
     {
         let Ok(pid) = u32::try_from(s.debuggee_pid.load(Ordering::Acquire)) else { return };
@@ -693,6 +703,21 @@ pub(crate) async fn remember_debuggee(s: &Arc<Session>) {
 /// tree, because the reported pid may die before its program does.
 pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
     if s.request != "launch" {
+        return;
+    }
+    if let Some(elevated) = s.elevated.lock().clone() {
+        #[cfg(unix)]
+        if force {
+            elevated.kill();
+        } else {
+            elevated.terminate();
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = force;
+            elevated.kill();
+        }
+        s.stop_exit_code.store(if force { 1 } else { 143 }, Ordering::Release);
         return;
     }
     #[cfg(not(windows))]
@@ -735,9 +760,10 @@ pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
     }
     #[cfg(windows)]
     {
-        // Console programs have no external graceful signal; the adapter gets its chance
-        // first. The job ends the program and everything it started, members included
-        // that the captured tree never saw.
+        // The graceful path (`windows_console::interrupt`) has already asked the program
+        // itself to exit; a forced stop has no external signal left, so the job ends the
+        // program and everything it started, members included that the captured tree
+        // never saw.
         if force {
             s.stop_exit_code.store(1, Ordering::Release);
             if let Some(job) = s.job.lock().as_ref() {
@@ -787,6 +813,9 @@ fn launch_groups(s: &Session) -> Vec<libc::pid_t> {
 /// otherwise the session's job (the adapter and everything it started).
 #[cfg(windows)]
 fn launch_running(s: &Arc<Session>) -> bool {
+    if let Some(elevated) = s.elevated.lock().as_ref() {
+        return elevated.try_exit_code().is_none();
+    }
     if let Some(tree) = s.stop_tree.lock().as_ref() {
         tree.is_running()
     } else {
@@ -829,6 +858,25 @@ pub(crate) async fn wait_for_debuggee(s: &Arc<Session>, terminate: bool) {
     {
         use std::time::Instant;
         remember_debuggee(s).await;
+        // A console program can run its signal handlers if asked nicely first: send
+        // Ctrl+C the way Run does (`windows_console::interrupt`), and the loop below
+        // forces the job only when the program ignores it or the wait runs out. A program
+        // suspended at a breakpoint cannot handle the interrupt, so it keeps the old
+        // behaviour: the force below ends it.
+        if !s.suspended.get()
+            && let Ok(pid) = u32::try_from(pid)
+            && pid > 0
+        {
+            // `interrupt` spawns a helper process and waits for it: run that wait off the
+            // async threads, taking the job lock inside the blocking task.
+            let session = s.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(job) = session.job.lock().as_ref() {
+                    let _ = ide_run::interrupt(job, pid);
+                }
+            })
+            .await;
+        }
         let deadline = Instant::now() + DEBUGGEE_EXIT_WAIT;
         let mut killed: Option<Instant> = None;
         // The captured tree is the oracle when it was captured; otherwise the job (every
@@ -1435,7 +1483,12 @@ fn program_started(
     json!({ "processId": pid })
 }
 
-/// One output pipe of the program, decoded as `encoding` (`\r\n` as `\n`; colours are kept).
+/// How long part of a line whose encoding is not known yet waits for the rest of the line.
+const HELD_LINE: Duration = Duration::from_millis(30);
+
+/// One output pipe of the program, decoded as the Run console decodes it: as `encoding`, on
+/// Windows with the system's code page for lines that are not UTF-8 (`\r\n` as `\n`; colours are
+/// kept).
 fn forward_piped_output(
     s: &Session,
     mut reader: impl std::io::Read + Send + 'static,
@@ -1444,33 +1497,66 @@ fn forward_piped_output(
 ) -> std::io::Result<()> {
     let session = s.id;
     let sink = s.owner.sink.clone();
-    let mut decoder = ide_run::OutputDecoder::for_label(encoding);
+    let decoder = ide_run::OutputDecoder::for_pipes(encoding);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(16);
     std::thread::Builder::new().name(format!("openidea-debuggee-{category}-{}", session.0)).spawn(move || {
-        let emit = |output: String| {
-            if !output.is_empty() {
-                sink.emit(IdeEvent::Debug { session, event: DebugEvent::Output { category: category.into(), output } });
-            }
-        };
+        decode_piped_output(&rx, decoder, |output| {
+            sink.emit(IdeEvent::Debug { session, event: DebugEvent::Output { category: category.into(), output } });
+        });
+    })?;
+    std::thread::Builder::new().name(format!("openidea-debuggee-{category}-read-{}", session.0)).spawn(move || {
         let mut buf = vec![0u8; 8192];
-        let mut text = String::new();
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => decoder.decode_into(&buf[..n], &mut text),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => {
                     tracing::warn!(%session, "debuggee {category}: {e}");
                     break;
                 }
             }
-            // A `\r` at the end may start a `\r\n`.
-            let rest = if text.ends_with('\r') { text.split_off(text.len() - 1) } else { String::new() };
-            emit(std::mem::replace(&mut text, rest).replace("\r\n", "\n"));
         }
-        text.push_str(&decoder.finish());
-        emit(text.replace("\r\n", "\n"));
     })?;
     Ok(())
+}
+
+/// Emits what arrives on `rx` as text until its sender is gone.
+pub(crate) fn decode_piped_output(
+    rx: &std::sync::mpsc::Receiver<Vec<u8>>,
+    mut decoder: ide_run::OutputDecoder,
+    emit: impl Fn(String),
+) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let emit = |text: String| {
+        let text = text.replace("\r\n", "\n");
+        if !text.is_empty() {
+            emit(text);
+        }
+    };
+    let mut text = String::new();
+    loop {
+        let bytes = if decoder.holds() {
+            rx.recv_timeout(HELD_LINE)
+        } else {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match bytes {
+            Ok(bytes) => decoder.decode_into(&bytes, &mut text),
+            // Nothing more came: show a held prompt.
+            Err(RecvTimeoutError::Timeout) => decoder.release(&mut text),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        // A `\r` at the end may start a `\r\n`.
+        let rest = if text.ends_with('\r') { text.split_off(text.len() - 1) } else { String::new() };
+        emit(std::mem::replace(&mut text, rest));
+    }
+    text.push_str(&decoder.finish());
+    emit(text);
 }
 
 /// A terminal's cursor position query (DSR). ConPTY sends one when it starts and runs the program

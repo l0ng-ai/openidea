@@ -84,6 +84,7 @@ export const intellijMacos: Record<string, string[]> = {
   "find.usagesInFile": ["Meta+F7"],
   "find.showUsages": ["Meta+Alt+F7"],
   "find.recentUsages": [],
+  "find.usagesSettings": ["Meta+Alt+Shift+F7"],
   "find.highlightUsages": ["Meta+Shift+F7"],
 
   // Code
@@ -436,6 +437,12 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.reformatCommitMessage": ["Meta+Alt+L"],
   "vcs.update": ["Meta+T"],
   "vcs.rollback": ["Meta+Alt+Z"],
+  // The agent's change at the caret (keyWhen).
+  "agents.review.undoChange": ["Alt+Shift+Backspace"],
+  "agents.review.keepChange": [],
+  "agents.review.keepFile": [],
+  "agents.review.nextChange": ["Alt+Shift+PageDown"],
+  "agents.review.previousChange": ["Alt+Shift+PageUp"],
   "vcs.addToVcs": ["Meta+Alt+A"],
   "vcs.showDiff": ["Meta+D"],
   "vcs.log.changes.showDiff": ["Meta+D"],

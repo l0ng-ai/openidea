@@ -59,6 +59,7 @@ import { formatPushOutcomes, partialPushReport, type RepoPushOutcome } from "./p
 import {
   currentRepo,
   currentRepoRoot,
+  logOf,
   notifySvnProjectUpdated,
   refreshNow,
   repoName,
@@ -241,9 +242,6 @@ function UpdateDialog({ repos, onClose }: UpdateDialogProps) {
     </Dialog>
   );
 }
-
-const logOf = (branch: string, limit: number, range: string | null = null, repo = currentRepo()) =>
-  call(commands.vcsLog(repo, { branch, path: null, author: null, text: null, range, skip: 0, limit, listOnly: true }));
 
 type PushSource = Pick<BranchInfo, "head" | "headCommit" | "upstream" | "outgoing">;
 
@@ -1023,7 +1021,7 @@ function MultiPushDialog({
                 }
                 handleRef={tree}
                 rowHeight={rowHeight}
-                aria-label="Outgoing commits"
+                aria-label={tx("Outgoing commits")}
                 className={styles.boxList}
                 empty={
                   <span>
@@ -1453,7 +1451,7 @@ function PushDialog({
           activeIndex={shownCommit}
           onActiveChange={setShownCommit}
           rowHeight={rowHeight}
-          aria-label="Outgoing commits"
+          aria-label={tx("Outgoing commits")}
           className={styles.boxList}
           empty={<span>{upstream ? tx("Everything is up to date") : tx("No commits")}</span>}
           renderItem={(c) => <PushCommitSubject commit={c} />}

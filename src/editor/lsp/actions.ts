@@ -32,6 +32,7 @@ import { expressionTypeInfo } from "./typeInfo";
 import { showMacroExpansion } from "./macroExpansion";
 import { findUsagesInFile, gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
 import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
+import { acceptImportHint } from "./importPopup";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
 import { alsoInDiff, docOf, lspRequest, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
@@ -47,7 +48,7 @@ import {
   formatDocument,
   reformatCode,
   reformatDialog,
-  snapshotImportsCleanup,
+  snapshotImports,
   vcsChangedRanges,
   type FormatResult,
 } from "./format";
@@ -190,6 +191,15 @@ const optimizeImports = async (v: EditorView) => {
  * as the file it will be written to (`formatAsFile`), like Reformat Code there.
  */
 export async function optimizeSnapshotImports(view: EditorView, path: string): Promise<void> {
+  const incomplete = view.state
+    .facet(snapshotImports)
+    .map((s) => s.incomplete?.(view.state))
+    .find(Boolean);
+  if (incomplete) {
+    runSnapshotImports(view, "organize");
+    showHint(view, incomplete);
+    return;
+  }
   const start = view.state.doc;
   let text = start;
   let changes = ChangeSet.empty(start.length);
@@ -206,20 +216,20 @@ export async function optimizeSnapshotImports(view: EditorView, path: string): P
       text = step.apply(text);
     }
   } catch (e) {
-    // Without the server, the local clean-ups still apply; report only when they changed nothing.
-    if (!cleanUpSnapshotImports(view)) reportLspError(view, e, true);
+    // Without the server, imports are still organized locally; report only when that changed nothing.
+    if (!runSnapshotImports(view, "organize")) reportLspError(view, e, true);
     return;
   }
   // Typed over while the server worked: the edits no longer fit.
   if (view.state.doc === start && !changes.empty) view.dispatch({ changes, userEvent: "input.format" });
-  cleanUpSnapshotImports(view);
+  runSnapshotImports(view, "cleanUp");
 }
 
-/** Runs the `snapshotImportsCleanup` steps on the current text; true when one changed it. */
-function cleanUpSnapshotImports(view: EditorView): boolean {
+/** Runs a local `snapshotImports` step on the current text; true when it changed it. */
+function runSnapshotImports(view: EditorView, step: "cleanUp" | "organize"): boolean {
   let changed = false;
-  for (const cleanUp of view.state.facet(snapshotImportsCleanup)) {
-    const spec = cleanUp(view.state);
+  for (const imports of view.state.facet(snapshotImports)) {
+    const spec = imports[step]?.(view.state);
     if (!spec) continue;
     view.dispatch({ ...spec, userEvent: "input.format" });
     changed = true;
@@ -471,9 +481,15 @@ export function registerLspActions(): () => void {
         keywords: ["type declaration", "preview"],
       },
     ),
-    editorAction("code.showIntentions", "Show Context Actions", "Code", showIntentions, {
-      keywords: ["intention", "quick fix", "lightbulb"],
-    }),
+    editorAction(
+      "code.showIntentions",
+      "Show Context Actions",
+      "Code",
+      (v) => (acceptImportHint(v) ? undefined : showIntentions(v)),
+      {
+        keywords: ["intention", "quick fix", "lightbulb"],
+      },
+    ),
     editorAction("code.applyQuickFix", "Apply Quick Fix", "Code", applyQuickFix, {
       keywords: ["fix error", "problem", "lightbulb"],
     }),

@@ -204,14 +204,12 @@ const CASES: Record<string, Case> = {
       { execute: "args[0] = args[1]; book.size();", observe: ["args[0]", /^"after"$/] },
     ],
   },
+  // The pinned kotlin-lsp opens a debug server but refuses to debug.
   kotlin: {
     ...kotlin,
-    tools: ["kotlin-lsp"],
-    adapter: "kotlin-lsp",
-    // kotlin-lsp evaluates for itself after each stop, which the inspector's link waits out.
-    retryTimedOut: true,
-    // First "Collecting data…", then the `toString` kotlin-lsp invokes.
-    filledValue: /Library@/,
+    tools: ["kotlin-lsp", "kotlin-debug-adapter"],
+    adapter: "kotlin-debug-adapter",
+    notice: "Debugging Kotlin with kotlin-debug-adapter",
   },
   "kotlin-fwcd": {
     ...kotlin,
@@ -343,7 +341,7 @@ async function open(c: Case): Promise<string> {
 }
 
 async function install(tool: string) {
-  const tools = await call(commands.toolsList());
+  const tools = await call(commands.toolsList(null));
   // CI puts its pinned kotlin-lsp on `PATH`: that one is tested, not the latest release.
   const status = tools.find((t) => t.name === tool)?.status;
   if (status === "installed" || status === "onPath") return;

@@ -40,7 +40,7 @@ pub use encoding::{
     encode_properties_ascii, save_file, save_file_strict, save_properties_text, sync, sync_file, write_atomic,
     write_atomic_private, write_atomic_strict, write_atomic_unsynced,
 };
-pub use packages::find_package_dir;
+pub use packages::{archive_top_folders, find_package_dir};
 pub use private::create_private_dir;
 pub use rules::{ExcludeMatcher, GitignoreStack};
 #[cfg(windows)]
@@ -317,6 +317,12 @@ pub fn create_file(path: &Path) -> IdeResult<()> {
 /// Creates a binary file exclusively, including missing parent directories.
 pub fn create_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
     ops::create_file_bytes(path, data)
+}
+
+/// Writes a file in one step, replacing an existing one (or a link, not what it points to), which
+/// keeps its mode and is still there when the write fails. Creates missing parent directories.
+pub fn replace_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
+    ops::replace_file_bytes(path, data)
 }
 
 /// Creates a directory and missing parents; `AlreadyExists` if present.

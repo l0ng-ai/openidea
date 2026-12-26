@@ -74,7 +74,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
           : { branch, destination: mocks.destination(repo) ?? null };
         return ok({ destinations: [], ...target });
       },
-      vcsInspectPush: (_repo: string | null, _request: number, selection: PushSelection, live: boolean) =>
+      vcsInspectPush: async (_repo: string | null, _request: number, selection: PushSelection, live: boolean) =>
         ok(mocks.inspect(selection, live)),
       vcsRemote: (repo: string | null, _request: number, op: RemoteOp) => {
         mocks.remote(op);
@@ -113,7 +113,7 @@ beforeEach(() => {
   });
   mocks.failure.mockReset();
   mocks.ask.mockReset();
-  useProject.setState({ settings: null });
+  useProject.setState({ project: null, settings: null });
   provideNotificationService({ notify: () => {}, expire: () => {} });
   useVcs.setState({
     root: "/p",
@@ -688,6 +688,36 @@ it("checks a configured destination and fetches its history before falling back 
 
   expect(await screen.findByRole("dialog", { name: "Push Commits to origin/review/feature" })).toBeInTheDocument();
   expect(mocks.remote.mock.calls).toEqual([[{ op: "fetchPushTarget", selection }]]);
+});
+
+it.each(["destination", "remote"])("does nothing in the project opened during the %s check", async (step) => {
+  useProject.setState({
+    project: { root: "/p" } as never,
+    settings: { vcs: { git: { showPushDialog: false } } } as Settings,
+  });
+  const selection = { branch: "feature", revision: null, remote: "origin", target: "review/feature" };
+  const openOther = () => {
+    useProject.setState({ project: { root: "/q" } as never });
+    useVcs.setState({ root: "/q", repo: null, roots: [], kinds: {} });
+  };
+  mocks.destination.mockReturnValue({ selection, setUpstream: false });
+  if (step === "destination")
+    mocks.destination.mockImplementationOnce(() => {
+      openOther();
+      return null;
+    });
+  else
+    mocks.inspect.mockImplementationOnce(() => {
+      openOther();
+      // Closing a project cancels its remote check.
+      throw new Error("Cancelled");
+    });
+  render(<VcsDialogHost />);
+  await act(() => pushAfterCommit([{ repo: "/p", id: "c2" }]));
+
+  expect(useProject.getState().project?.root).toBe("/q");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(mocks.remote).not.toHaveBeenCalled();
 });
 
 it("pushes the checked source and destination directly when the committed tip can be pushed", async () => {

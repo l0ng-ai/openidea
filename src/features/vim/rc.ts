@@ -128,7 +128,13 @@ const SUPPORTED_OPTIONS = new Set([
   "nu",
   "relativenumber",
   "rnu",
+  "ignorecase",
+  "ic",
+  "smartcase",
+  "scs",
 ]);
+/** Options the engine has no switch for because it always works that way: turning them on is no problem to report. */
+const ALWAYS_ON_OPTIONS = new Set(["hlsearch", "hls", "incsearch", "is"]);
 /** Flags stand before the left-hand side only, in any order, with or without spaces: `<nowait><silent>gd`. */
 const MAP_FLAGS_RE = /^(?:\s*<(?:silent|unique|nowait|buffer|expr|script|special)>)*/i;
 
@@ -204,6 +210,7 @@ export function parseVimrc(text: string, sources?: ReadonlyMap<string, string | 
           const negated = !SUPPORTED_OPTIONS.has(opt) && opt.startsWith("no") && SUPPORTED_OPTIONS.has(opt.slice(2));
           cmd = { kind: "set", name: negated ? opt.slice(2) : opt, value: !negated };
         }
+        if (ALWAYS_ON_OPTIONS.has(opt)) continue;
         if (!cmd) ignore(`unsupported option syntax: ${opt}`);
         else if (!SUPPORTED_OPTIONS.has(cmd.name)) ignore(`option not supported: ${cmd.name}`);
         else commands.push(cmd);

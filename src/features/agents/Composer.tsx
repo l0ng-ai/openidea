@@ -99,6 +99,7 @@ import {
   fenceExitBeforeAt,
   fenceForwardDeleteAt,
   formatAttachmentSize,
+  hasLineReference,
   indentLineChange,
   insideFencedBlock,
   isPathQuery,
@@ -152,6 +153,7 @@ import {
   useAgents,
   type StashedPrompt,
 } from "./store";
+import { firstEntry } from "./historyPage";
 import { age, branchLabel } from "./model";
 import { withoutBrokenTail } from "./reveal";
 import { ImagePreview } from "./ImagePreview";
@@ -415,22 +417,23 @@ export function Composer(props: ComposerProps) {
   const taskCapabilities = useAgents((s) => s.tasks.get(id)?.capabilities);
   const capabilities = props.capabilities !== undefined ? props.capabilities : (taskCapabilities ?? null);
   const currentFile =
-    settings.attachOpenFile && editorPath && !id.startsWith("edit:") && !automation ? refOf(editorPath)?.rel : null;
+    settings.attachOpenFile && editorPath && !id.startsWith("edit:") && !automation ? refOf(editorPath) : null;
   const chip =
     currentFile &&
     !removed?.untilSend &&
     removed?.path !== editorPath &&
+    !(draft && hasLineReference(draft, currentFile)) &&
     !text.startsWith("!") &&
     !/^\s*\/[a-zA-Z][\w:.-]*(?:\s|$)/.test(text)
-      ? currentFile
+      ? currentFile.rel
       : null;
   const dirty = useDocMeta((s) => !!editorPath && !!s[editorPath]?.dirty);
   useEditorChip(id, chip ? editorPath : null, dirty);
   useEffect(() => {
-    if (removed && !removed.untilSend && currentFile && editorPath !== removed.path) {
+    if (removed && !removed.untilSend && currentFile?.rel && editorPath !== removed.path) {
       updateComposer(id, { removedEditor: undefined });
     }
-  }, [id, removed, currentFile, editorPath]);
+  }, [id, removed, currentFile?.rel, editorPath]);
   const draftImages = draft?.images ?? NO_IMAGES;
   const unplacedImages = useMemo(() => draftImages.filter((image) => image.inlineNumber == null), [draftImages]);
   const draftFiles = draft?.files;
@@ -1063,7 +1066,9 @@ export function Composer(props: ComposerProps) {
       const expectedToken = view.state.doc.sliceString(at.from, at.to);
       const cached = useAgents.getState().entries.get(item.task.id);
       const loadEntries =
-        cached !== undefined ? Promise.resolve(cached) : readEntries(item.task.id, null).catch(() => []);
+        cached !== undefined && !firstEntry(cached)
+          ? Promise.resolve(cached)
+          : readEntries(item.task.id, null).catch(() => []);
       void loadEntries.then((entries) => {
         if (!view.dom.isConnected || view.state.readOnly) return;
         const doc = view.state.doc;

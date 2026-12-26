@@ -155,10 +155,7 @@ pub fn run() {
 
     let app = tauri::Builder::default().manage(WindowsState::default()).channel_interceptor(
         |_webview, _callback, _index, body| {
-            ipc_trace::note_channel(match body {
-                tauri::ipc::InvokeResponseBody::Json(json) => json.len(),
-                tauri::ipc::InvokeResponseBody::Raw(bytes) => bytes.len(),
-            });
+            ipc_trace::note_channel(ipc_trace::body_len(body));
             // Not handled here: the channel sends it as usual.
             false
         },
@@ -370,6 +367,7 @@ pub fn run() {
                 // Any window can be the one a plugin is asking, an auxiliary one included:
                 // without this its prompt survives the window and the plugin waits forever.
                 state.plugins.forget_client(window.label());
+                state.new_project_hosts.lock().remove(window.label());
             }
             window_zoom::forget(window.label());
             if let Some(menu_state) = window.try_state::<menu::MenuState>() {

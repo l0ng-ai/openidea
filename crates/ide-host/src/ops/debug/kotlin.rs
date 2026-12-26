@@ -27,6 +27,7 @@ const NOT_STARTED: &str = "kotlin-lsp did not start: {detail}";
 const STILL_IMPORTING: &str =
     "kotlin-lsp is still importing the project. Debug again once the import has finished to use its debugger.";
 const IMPORT_FAILED: &str = "kotlin-lsp could not import the project.";
+const UNSUPPORTED: &str = "This version of kotlin-lsp does not support debugging.";
 const FAILED: &str = "kotlin-lsp could not start its debugger: {detail}";
 
 /// `config` for kotlin-lsp's debug server on `port`; the rest of the launch stays as it is.
@@ -46,6 +47,7 @@ pub(super) fn fallback_notice(reason: &KotlinDebugUnavailable) -> (&'static str,
         KotlinDebugUnavailable::NotStarted(detail) => ("notStarted", NOT_STARTED.replace("{detail}", detail)),
         KotlinDebugUnavailable::StillImporting => ("stillImporting", STILL_IMPORTING.into()),
         KotlinDebugUnavailable::ImportFailed => ("importFailed", IMPORT_FAILED.into()),
+        KotlinDebugUnavailable::Unsupported => ("unsupported", UNSUPPORTED.into()),
         KotlinDebugUnavailable::Failed(detail) => ("failed", FAILED.replace("{detail}", detail)),
     }
 }
@@ -71,6 +73,11 @@ pub(super) async fn choose_kotlin_debugger(host: &Host, window: &str, config: La
     let path = debug_path(&config).unwrap_or_else(|| project.root.clone());
     let lsp = project.lsp.clone();
     let chosen = wait_for_debug_server(&project.sink, |cancel| async move {
+        let server = lsp.kotlin_debug_server(&path, KOTLIN_IMPORT_WAIT, &cancel).await?;
+        if ide_dap::kotlin_lsp::refuses_debugging(server.port).await {
+            return Err(KotlinDebugUnavailable::Unsupported);
+        }
+        // The question used that debug server up.
         lsp.kotlin_debug_server(&path, KOTLIN_IMPORT_WAIT, &cancel).await
     })
     .await;
@@ -197,6 +204,7 @@ mod tests {
             cwd: Some("/cwd".into()),
             env: Default::default(),
             extra_json: Some(extra.to_string()),
+            elevated: false,
         }
     }
 

@@ -19,14 +19,17 @@ use crate::types::{
     FieldValue, ServiceLog, ServiceLogToggle, ServicePane, ServiceTab, TableSort, View, ViewBody, ViewButton,
     ViewEvent, ViewField, ViewListItem, ViewTable, ViewTreeItem, Viewport,
 };
+use crate::wit_host::api_provider_bindings::exports::openidea::plugin::api_provider as wit_api_provider;
 use crate::wit_host::completion_list_bindings::exports::openidea::plugin::completion_list_provider as wit_cl;
 use crate::wit_host::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as wit_cr;
 use crate::wit_host::hover_actions_bindings::exports::openidea::plugin::hover_actions as wit_hia;
 use crate::wit_host::injections_bindings::exports::openidea::plugin::injections as wit_inj;
 use crate::wit_host::inline_suggestions_bindings::exports::openidea::plugin::inline_suggestions_provider as wit_is;
 use crate::wit_host::language_features_bindings::exports::openidea::plugin::language_features as wit_lf;
+use crate::wit_host::project_view_bindings::exports::openidea::plugin::project_view_inline_provider as wit_pvi;
 use crate::wit_host::project_view_bindings::exports::openidea::plugin::project_view_provider as wit_pvp;
 use crate::wit_host::rename_bindings::exports::openidea::plugin::rename_provider as wit_rename;
+use crate::wit_host::rename_policy_bindings::exports::openidea::plugin::rename_policy_provider as wit_rename_policy;
 use crate::wit_host::run_anything_bindings::exports::openidea::plugin::run_anything_provider as wit_ra;
 use crate::wit_host::run_config_completion_bindings::exports::openidea::plugin::run_configuration_completion as wit_rcc;
 use crate::wit_host::run_target_validation_bindings::exports::openidea::plugin::run_target_validation as wit_rtv;
@@ -40,6 +43,7 @@ use ide_core::CancellationToken;
 use ide_core::ipc_path::to_ipc;
 use ide_extension::Capability;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -76,7 +80,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.26";
+pub const API_VERSION: &str = "1.27";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -206,6 +210,22 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<String, HostError>;
+    /// Calls `method` of `api`, which another plugin exposes, for the project at `root` (API 1.27).
+    /// `invocation` is the running call's. `params` and the answer are JSON. Checks everything:
+    /// that the plugin lists the API, that the user granted it, that the project is trusted.
+    #[allow(clippy::too_many_arguments)]
+    fn plugin_api_call(
+        &self,
+        _invocation: &Invocation,
+        _root: &Path,
+        api: &str,
+        _method: &str,
+        _params: Option<String>,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<String, HostError> {
+        Err(HostError::NotFound(format!("{api} is not available")))
+    }
     /// Read-only semantic definition query via running LSPs (`code.semantics`, API 1.21).
     fn lsp_definition(
         &self,
@@ -392,6 +412,7 @@ pub trait HostApi: Send + Sync {
         cwd: Option<String>,
         cancel: &CancellationToken,
         timeout: Duration,
+        review: Option<&crate::ProcessReview<'_>>,
     ) -> Result<String, HostError>;
     /// Writes only to an owned, live terminal.
     fn write_terminal(
@@ -490,6 +511,13 @@ pub trait HostApi: Send + Sync {
     fn problems(&self, client: &str, path: Option<&Path>) -> Result<Vec<crate::FileProblems>, HostError>;
     /// Replace or clear an editor decoration set.
     fn decorations(&self, path: Option<&Path>, set: &str, items: Vec<crate::Decoration>) -> Result<(), HostError>;
+    /// Replace a file notice, or clear it on one or all files.
+    fn editor_notice(
+        &self,
+        path: Option<&Path>,
+        id: &str,
+        notice: Option<crate::EditorNotice>,
+    ) -> Result<(), HostError>;
     /// Replace or clear a tree decoration set.
     fn file_decorations(
         &self,
@@ -653,6 +681,8 @@ pub trait HostApi: Send + Sync {
     fn refresh_tab_titles(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
     /// Ask visible editors for this plugin's rendered documentation again (API 1.25).
     fn refresh_rendered_docs(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
+    /// Ask visible editors for this plugin's inlay hints again (API 1.27).
+    fn refresh_inlay_hints(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError>;
     /// Applies edits to the open document at `path` if it is still at `version`.
     fn apply_edits(
         &self,
@@ -808,6 +838,7 @@ pub trait HostApi: Send + Sync {
         timeout: Duration,
     ) -> Result<ProcessOutput, HostError>;
     /// Runs `cmd` with configurable capture options (API 1.15).
+    #[allow(clippy::too_many_arguments)]
     fn run_process_with_options(
         &self,
         cmd: ProcessCommand,
@@ -816,6 +847,7 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
         timeout: Duration,
         options: Option<crate::types::ProcessOptions>,
+        review: Option<&crate::ProcessReview<'_>>,
     ) -> Result<ProcessOutput, HostError>;
     /// Read the current OS input source for this window, if the desktop can supply it.
     fn current_input_method(&self, _client: &str) -> Result<Option<crate::InputMethodSnapshot>, HostError> {
@@ -859,6 +891,7 @@ pub trait HostApi: Send + Sync {
         cwd: Option<&Path>,
         client: Option<&str>,
         options: Option<crate::types::ProcessOptions>,
+        review: Option<&crate::ProcessReview<'_>>,
     ) -> Result<u64, HostError>;
     /// What process `id` printed since the last call, each stream at most
     /// `max` bytes (the rest waits for the next call), and its status once it
@@ -916,11 +949,19 @@ pub trait HostApi: Send + Sync {
         program: &str,
         args: Vec<String>,
         cwd: Option<&Path>,
+        review: Option<&crate::ProcessReview<'_>>,
     ) -> Result<(), HostError>;
     fn open_location(&self, client: Option<&str>, path: &Path, line: u32, column: u32) -> Result<(), HostError>;
     /// Opens a log tab `key` in `client`'s window following `log` (already
     /// checked against the plugin's grants and limits).
-    fn open_log_tab(&self, client: &str, key: String, title: String, log: ServiceLog) -> Result<(), HostError>;
+    fn open_log_tab(
+        &self,
+        client: &str,
+        key: String,
+        title: String,
+        log: ServiceLog,
+        review: Option<&crate::ProcessReview<'_>>,
+    ) -> Result<(), HostError>;
     /// Opens or focuses a plugin web tab in `client`'s window (API 1.23).
     fn open_web_tab(&self, client: &str, tab: crate::WebTab) -> Result<(), HostError>;
     /// Updates an open web tab's title, icon, params, or trailing badge (API 1.23).
@@ -1093,6 +1134,12 @@ impl PluginEngine {
         bindings::PluginIndices::new(&pre).map_err(|e| link_error(&format!("{e:#}")))?;
         Ok(built_for)
     }
+
+    /// Whether the component exports the optional `interface` of the plugin API (`api-provider`).
+    pub fn exports(&self, component: &Component, interface: &str) -> bool {
+        let name = format!("{PLUGIN_PACKAGE_PREFIX}{interface}@");
+        component.component_type().exports(&self.engine).any(|(export, _)| export.starts_with(&name))
+    }
 }
 
 /// Explains a component that doesn't link against this host's plugin API.
@@ -1202,15 +1249,55 @@ impl CallCancel {
 #[derive(Clone, Copy)]
 pub(crate) enum CallerDeadline {
     None,
-    Soft(Instant),
+    Soft { call: Option<&'static str>, queued_at: Instant, budget: Duration, deadline: Instant },
     Bounded(Instant),
 }
 
 impl CallerDeadline {
+    pub(crate) fn soft(call: Option<&'static str>, budget: Duration) -> Self {
+        let queued_at = Instant::now();
+        Self::Soft { call, queued_at, budget, deadline: queued_at + budget }
+    }
+
     pub(crate) fn answer_by(self) -> Option<Instant> {
         match self {
             Self::None => None,
-            Self::Soft(t) | Self::Bounded(t) => Some(t),
+            Self::Soft { deadline, .. } | Self::Bounded(deadline) => Some(deadline),
+        }
+    }
+}
+
+/// Minimum interval between soft-budget warning lines for the same `(plugin, call)`.
+const SOFT_BUDGET_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy)]
+struct SoftBudgetWarnEntry {
+    last_logged: Instant,
+    suppressed: u32,
+}
+
+/// Rate-limits soft-budget warnings to one line per call kind per [`SOFT_BUDGET_LOG_INTERVAL`],
+/// shared across runtime restarts of the same loaded plugin.
+#[derive(Clone, Default)]
+pub struct SoftBudgetLogThrottle(Arc<Mutex<HashMap<&'static str, SoftBudgetWarnEntry>>>);
+
+impl SoftBudgetLogThrottle {
+    pub(crate) fn allow(&self, call: &'static str, now: Instant) -> Option<u32> {
+        let mut entries = self.0.lock();
+        match entries.get_mut(call) {
+            Some(entry) if now.saturating_duration_since(entry.last_logged) < SOFT_BUDGET_LOG_INTERVAL => {
+                entry.suppressed = entry.suppressed.saturating_add(1);
+                None
+            }
+            Some(entry) => {
+                let suppressed = entry.suppressed;
+                *entry = SoftBudgetWarnEntry { last_logged: now, suppressed: 0 };
+                Some(suppressed)
+            }
+            None => {
+                entries.insert(call, SoftBudgetWarnEntry { last_logged: now, suppressed: 0 });
+                Some(0)
+            }
         }
     }
 }
@@ -1233,6 +1320,19 @@ impl HostCallTrace {
         self.total = self.total.saturating_add(elapsed);
         self.last = Some((op, elapsed));
         if self.slowest.is_none_or(|(_, prev)| elapsed > prev) {
+            self.slowest = Some((op, elapsed));
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.count = self.count.saturating_add(other.count);
+        self.total = self.total.saturating_add(other.total);
+        if other.last.is_some() {
+            self.last = other.last;
+        }
+        if let Some((op, elapsed)) = other.slowest
+            && self.slowest.is_none_or(|(_, prev)| elapsed > prev)
+        {
             self.slowest = Some((op, elapsed));
         }
     }
@@ -1263,6 +1363,13 @@ pub struct StoreData {
     pub(crate) timed_out: bool,
     /// Host-import timing summary accumulated during the running call.
     pub(crate) host_calls: HostCallTrace,
+    /// Most recent Wasm guest call started on this instance.
+    pub(crate) last_call: &'static str,
+    /// Guest call summary across the active actor job (which may invoke more than one export).
+    pub(crate) job_call: Option<&'static str>,
+    pub(crate) job_started: Option<Instant>,
+    pub(crate) job_host_calls: HostCallTrace,
+    pub(crate) soft_budget_log: SoftBudgetLogThrottle,
     pub(crate) cancel: Arc<CallCancel>,
     pub(crate) limits: Limits,
     wasi: WasiCtx,
@@ -1271,6 +1378,9 @@ pub struct StoreData {
     stderr: PluginStderr,
     pub(crate) plugin_id: String,
     pub(crate) granted: Vec<Capability>,
+    /// The plugin is answering another one (`api-provider`): `granted` is cut down to what
+    /// the called API uses.
+    pub(crate) answering: bool,
     pub(crate) subject: ide_extension::ledger::Subject,
     pub(crate) host: Arc<dyn HostApi>,
     review_activation: Option<review::Activation>,
@@ -1416,6 +1526,7 @@ pub struct RuntimeSetup {
     pub subject: ide_extension::ledger::Subject,
     pub host: Arc<dyn HostApi>,
     pub limits: Limits,
+    pub soft_budget_log: SoftBudgetLogThrottle,
 }
 
 pub mod review;
@@ -1444,6 +1555,7 @@ struct Exports {
     review: Option<review::provider::Guest>,
     views: Option<wit_view::Guest>,
     project_view: Option<wit_pvp::Guest>,
+    project_view_inline: Option<wit_pvi::Guest>,
     semantic: Option<wit_sem::Guest>,
     details: Option<wit_detail::Guest>,
     diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest>,
@@ -1461,6 +1573,8 @@ struct Exports {
     inline_suggestions: Option<wit_is::Guest>,
     completion_resolve: Option<wit_cr::Guest>,
     rename: Option<wit_rename::Guest>,
+    rename_policy: Option<wit_rename_policy::Guest>,
+    api_provider: Option<wit_api_provider::Guest>,
     run_configurations: Option<wit_configs::Guest>,
     launch_configurations: Option<wit_launch::Guest>,
     execution_configurations: Option<wit_exec::Guest>,
@@ -1614,6 +1728,11 @@ impl Runtime {
             call_started: now,
             timed_out: false,
             host_calls: HostCallTrace::default(),
+            last_call: "none",
+            job_call: None,
+            job_started: None,
+            job_host_calls: HostCallTrace::default(),
+            soft_budget_log: setup.soft_budget_log,
             cancel: Arc::default(),
             limits: setup.limits,
             wasi,
@@ -1622,6 +1741,7 @@ impl Runtime {
             stderr,
             plugin_id: setup.plugin_id,
             granted: setup.granted,
+            answering: false,
             subject: setup.subject,
             host: setup.host,
             review_activation: None,
@@ -1680,11 +1800,14 @@ impl Runtime {
         let endpoint_indices = wit_endpoints::GuestIndices::new(&pre).ok();
         let search_indices = wit_search::GuestIndices::new(&pre).ok();
         let project_view_indices = wit_pvp::GuestIndices::new(&pre).ok();
+        let project_view_inline_indices = wit_pvi::GuestIndices::new(&pre).ok();
         let hover_actions_indices = wit_hia::GuestIndices::new(&pre).ok();
         let completion_list_indices = wit_cl::GuestIndices::new(&pre).ok();
         let inline_suggestions_indices = wit_is::GuestIndices::new(&pre).ok();
         let completion_resolve_indices = wit_cr::GuestIndices::new(&pre).ok();
         let rename_indices = wit_rename::GuestIndices::new(&pre).ok();
+        let api_provider_indices = wit_api_provider::GuestIndices::new(&pre).ok();
+        let rename_policy_indices = wit_rename_policy::GuestIndices::new(&pre).ok();
         let configs_indices = wit_configs::GuestIndices::new(&pre).ok();
         let launch_indices = wit_launch::GuestIndices::new(&pre).ok();
         let exec_indices = wit_exec::GuestIndices::new(&pre).ok();
@@ -1767,6 +1890,8 @@ impl Runtime {
         };
         let search = search_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let project_view = project_view_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let project_view_inline =
+            project_view_inline_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let hover_actions =
             hover_actions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_list =
@@ -1776,6 +1901,9 @@ impl Runtime {
         let completion_resolve =
             completion_resolve_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let rename = rename_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let api_provider = api_provider_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let rename_policy =
+            rename_policy_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let endpoints = match endpoint_indices {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
             None => None,
@@ -1796,6 +1924,7 @@ impl Runtime {
                 providers,
                 views,
                 project_view,
+                project_view_inline,
                 indexer,
                 semantic,
                 details,
@@ -1814,6 +1943,8 @@ impl Runtime {
                 inline_suggestions,
                 completion_resolve,
                 rename,
+                rename_policy,
+                api_provider,
                 run_configurations,
                 launch_configurations,
                 execution_configurations,
@@ -2097,7 +2228,8 @@ impl Runtime {
         text: &str,
         timeout: Duration,
     ) -> Result<Vec<SyntaxToken>, CallError> {
-        let tokens = self.syntax_call(timeout, |s, store| s.call_highlights(store, language, text))?;
+        let tokens =
+            self.syntax_call("syntax.highlights", timeout, |s, store| s.call_highlights(store, language, text))?;
         Ok(tokens
             .into_iter()
             .take(MAX_SYNTAX_ITEMS)
@@ -2111,7 +2243,7 @@ impl Runtime {
         text: &str,
         timeout: Duration,
     ) -> Result<Vec<SyntaxSymbol>, CallError> {
-        let symbols = self.syntax_call(timeout, |s, store| s.call_outline(store, language, text))?;
+        let symbols = self.syntax_call("syntax.outline", timeout, |s, store| s.call_outline(store, language, text))?;
         Ok(symbols
             .into_iter()
             .take(MAX_SYNTAX_ITEMS)
@@ -2134,7 +2266,7 @@ impl Runtime {
         text: &str,
         timeout: Duration,
     ) -> Result<Vec<SyntaxFold>, CallError> {
-        let folds = self.syntax_call(timeout, |s, store| s.call_folding(store, language, text))?;
+        let folds = self.syntax_call("syntax.folding", timeout, |s, store| s.call_folding(store, language, text))?;
         Ok(folds
             .into_iter()
             .take(MAX_SYNTAX_ITEMS)
@@ -2144,13 +2276,14 @@ impl Runtime {
 
     fn syntax_call<R>(
         &mut self,
+        call: &'static str,
         timeout: Duration,
         f: impl FnOnce(&wit_syntax::Guest, &mut Store<StoreData>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
         if self.exports.syntax.is_none() {
             return Err(CallError::missing_export("syntax-provider"));
         }
-        self.call("syntax", Invocation::default(), timeout, |exports, store| {
+        self.call(call, Invocation::default(), timeout, |exports, store| {
             f(exports.syntax.as_ref().expect("checked"), store)
         })
     }
@@ -2202,6 +2335,7 @@ impl Runtime {
 
     fn provider_call<R>(
         &mut self,
+        call: &'static str,
         path: &Path,
         timeout: Duration,
         f: impl FnOnce(&wit_prov::Guest, &mut Store<StoreData>) -> wasmtime::Result<R>,
@@ -2210,7 +2344,7 @@ impl Runtime {
             return Err(CallError::missing_export("providers"));
         }
         let invocation = self.invocation_for_path(path);
-        self.call("provider", invocation, timeout, |e, store| f(e.providers.as_ref().expect("checked"), store))
+        self.call(call, invocation, timeout, |e, store| f(e.providers.as_ref().expect("checked"), store))
     }
 
     pub fn provide_completion(
@@ -2270,7 +2404,9 @@ impl Runtime {
             return Ok((items, list.incomplete));
         }
         let d = doc_to_wit(doc);
-        let items = self.provider_call(&doc.path, timeout, |p, s| p.call_completion(s, &d, pos_to_wit(at), trigger))?;
+        let items = self.provider_call("completion", &doc.path, timeout, |p, s| {
+            p.call_completion(s, &d, pos_to_wit(at), trigger)
+        })?;
         Ok((items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect(), false))
     }
 
@@ -2417,7 +2553,9 @@ impl Runtime {
             list.into_iter().map(|s| (s.insert_text, s.replace)).collect()
         } else {
             let d = doc_to_wit(doc);
-            let s = self.provider_call(&doc.path, timeout, |p, s| p.call_inline_completion(s, &d, pos_to_wit(at)))?;
+            let s = self.provider_call("inline-completion", &doc.path, timeout, |p, s| {
+                p.call_inline_completion(s, &d, pos_to_wit(at))
+            })?;
             s.into_iter().map(|s| (s.insert_text, s.replace)).collect()
         };
         Ok(found
@@ -2439,8 +2577,9 @@ impl Runtime {
         let mut out = Vec::new();
         if self.exports.providers.is_some() {
             let d = doc_to_wit(doc);
-            let actions =
-                self.provider_call(&doc.path, timeout, |p, s| p.call_code_actions(s, &d, range_to_wit(selection)))?;
+            let actions = self.provider_call("code-actions", &doc.path, timeout, |p, s| {
+                p.call_code_actions(s, &d, range_to_wit(selection))
+            })?;
             out.extend(actions.into_iter().take(MAX_PROVIDER_ITEMS).map(code_action_from_wit));
         }
         if self.exports.file_actions.is_some() {
@@ -2501,7 +2640,8 @@ impl Runtime {
         timeout: Duration,
     ) -> Result<Vec<Location>, CallError> {
         let d = doc_to_wit(doc);
-        let locations = self.provider_call(&doc.path, timeout, |p, s| p.call_definition(s, &d, pos_to_wit(at)))?;
+        let locations =
+            self.provider_call("definition", &doc.path, timeout, |p, s| p.call_definition(s, &d, pos_to_wit(at)))?;
         Ok(locations.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect())
     }
 
@@ -2511,7 +2651,7 @@ impl Runtime {
         timeout: Duration,
     ) -> Result<Vec<LineMarker>, CallError> {
         let d = doc_to_wit(doc);
-        let markers = self.provider_call(&doc.path, timeout, |p, s| p.call_line_markers(s, &d))?;
+        let markers = self.provider_call("line-markers", &doc.path, timeout, |p, s| p.call_line_markers(s, &d))?;
         Ok(markers
             .into_iter()
             .take(MAX_PROVIDER_ITEMS)
@@ -2551,6 +2691,36 @@ impl Runtime {
                 modifiers: t.modifiers.into_iter().take(MAX_TOKEN_MODIFIERS).map(|m| clip(m, 32)).collect(),
             })
             .collect())
+    }
+
+    /// The separately exported policy may refuse a rename or validate its proposed name.
+    pub fn check_rename_policy(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        new_name: Option<&str>,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<crate::RenamePolicyDecision, CallError> {
+        if self.exports.rename_policy.is_none() {
+            return Err(CallError::missing_export("rename-policy-provider"));
+        }
+        let d = wit_rename_policy::Document {
+            path: to_ipc(&doc.path),
+            language: doc.language.clone(),
+            version: doc.version,
+            text: doc.text.clone(),
+        };
+        let decision = self.call("rename.policy", invocation, timeout, |e, store| {
+            e.rename_policy.as_ref().expect("checked").call_check(store, &d, pos_to_wit(at), new_name)
+        })?;
+        Ok(match decision {
+            wit_rename_policy::Decision::NotApplicable => crate::RenamePolicyDecision::NotApplicable,
+            wit_rename_policy::Decision::Allowed => crate::RenamePolicyDecision::Allowed,
+            wit_rename_policy::Decision::Rejected(reason) => {
+                crate::RenamePolicyDecision::Rejected(clip(reason, MAX_TITLE))
+            }
+        })
     }
 
     /// Checks whether `at` can be renamed by this plugin (`rename-provider`, API 1.21).
@@ -2829,7 +2999,8 @@ impl Runtime {
         let children: Vec<_> = children.iter().map(project_view_node_to_wit).collect();
         let result = self.call("project-view", invocation, timeout, |exports, store| {
             let ctx = store.data_mut().new_invocation()?;
-            let result = exports.project_view.as_ref().expect("checked").call_modify_children(
+            let provider = exports.project_view.as_ref().expect("checked");
+            let nodes = provider.call_modify_children(
                 &mut *store,
                 view,
                 &parent,
@@ -2837,11 +3008,28 @@ impl Runtime {
                 settings,
                 Resource::new_borrow(ctx.rep()),
             );
+            let inline = match &exports.project_view_inline {
+                Some(provider) if nodes.is_ok() => provider.call_inline_folders(
+                    &mut *store,
+                    view,
+                    &parent,
+                    &children,
+                    settings,
+                    Resource::new_borrow(ctx.rep()),
+                ),
+                _ => Ok(Vec::new()),
+            };
             store.data_mut().drop_invocation(ctx);
-            result
+            Ok((nodes?, inline?))
         })?;
-        let Some(nodes) = result.filter(|nodes| nodes.len() <= MAX_PROVIDER_ITEMS) else { return Ok(None) };
-        Ok(Some(nodes.into_iter().map(project_view_node_from_wit).collect()))
+        let (nodes, inline) = result;
+        let nodes = nodes.filter(|nodes| nodes.len() <= MAX_PROVIDER_ITEMS);
+        let inline = Some(inline).filter(|paths| !paths.is_empty() && paths.len() <= MAX_PROVIDER_ITEMS);
+        if nodes.is_none() && inline.is_none() {
+            return Ok(None);
+        }
+        let inline = inline.into_iter().flatten().map(|path| crate::ProjectViewProjectionNode::InlineFolder { path });
+        Ok(Some(nodes.into_iter().flatten().map(project_view_node_from_wit).chain(inline).collect()))
     }
 
     pub fn activate(&mut self) -> Result<(), CallError> {
@@ -3096,10 +3284,66 @@ impl Runtime {
     }
 
     pub(crate) fn with_caller_deadline<R>(&mut self, deadline: CallerDeadline, run: impl FnOnce(&mut Self) -> R) -> R {
-        self.store.data_mut().caller_deadline = deadline;
+        {
+            let data = self.store.data_mut();
+            data.caller_deadline = deadline;
+            data.job_call = None;
+            data.job_started = None;
+            data.job_host_calls = HostCallTrace::default();
+        }
         let result = run(self);
         self.store.data_mut().caller_deadline = CallerDeadline::None;
         result
+    }
+
+    pub(crate) fn log_discarded_soft_answer(
+        &self,
+        hint: Option<&'static str>,
+        queued_at: Instant,
+        budget: Duration,
+        done: Instant,
+    ) {
+        let data = self.store.data();
+        let Some(call) = hint.or(data.job_call) else { return };
+        let Some(suppressed) = data.soft_budget_log.allow(call, done) else { return };
+        let started = data.job_started.unwrap_or(done);
+        let elapsed = done.saturating_duration_since(started);
+        let queued = started.saturating_duration_since(queued_at);
+        let host_calls = data.job_host_calls;
+        tracing::warn!(
+            plugin = %data.plugin_id,
+            call,
+            budget_ms = budget.as_millis() as u64,
+            elapsed_ms = elapsed.as_millis() as u64,
+            queued_ms = queued.as_millis() as u64,
+            host_calls = host_calls.count,
+            host_ms = host_calls.total.as_millis() as u64,
+            slowest_host = host_calls.slowest.map_or("none", |(op, _)| op),
+            slowest_host_ms = host_calls.slowest.map_or(0, |(_, d)| d.as_millis() as u64),
+            suppressed = (suppressed > 0).then_some(suppressed),
+            "plugin provider answer discarded after exceeding soft budget"
+        );
+    }
+
+    pub(crate) fn log_skipped_soft_call(
+        &self,
+        call: Option<&'static str>,
+        queued_at: Instant,
+        budget: Duration,
+        now: Instant,
+    ) {
+        let data = self.store.data();
+        let call = call.unwrap_or("provider");
+        let Some(suppressed) = data.soft_budget_log.allow(call, now) else { return };
+        tracing::warn!(
+            plugin = %data.plugin_id,
+            call,
+            budget_ms = budget.as_millis() as u64,
+            queued_ms = now.saturating_duration_since(queued_at).as_millis() as u64,
+            behind = data.last_call,
+            suppressed = (suppressed > 0).then_some(suppressed),
+            "plugin provider call skipped after waiting in queue past soft budget"
+        );
     }
 
     fn call<R>(
@@ -3110,7 +3354,13 @@ impl Runtime {
         f: impl FnOnce(&Exports, &mut Store<StoreData>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
         arm(&mut self.store, &self.limits, timeout).map_err(|e| CallError::Trap(e.to_string()))?;
-        self.store.data_mut().invocation = invocation;
+        {
+            let data = self.store.data_mut();
+            data.last_call = call;
+            data.job_call.get_or_insert(call);
+            data.job_started.get_or_insert(data.call_started);
+            data.invocation = invocation;
+        }
         let result = f(&self.exports, &mut self.store);
         let fuel_remaining = self.store.get_fuel().unwrap_or(0);
         let data = self.store.data_mut();
@@ -3135,6 +3385,7 @@ impl Runtime {
         let elapsed = data.call_started.elapsed();
         let timeout_budget = data.timeout;
         let host_calls = data.host_calls;
+        data.job_host_calls.merge(host_calls);
         let plugin_id = data.plugin_id.clone();
         match result {
             Ok(r) => Ok(r),
@@ -3802,15 +4053,17 @@ fn parameter_label_from(v: wit_lf::ParameterLabel) -> crate::language_features::
 impl Runtime {
     fn language_feature_call<R>(
         &mut self,
+        call: &'static str,
         timeout: Duration,
         f: impl FnOnce(&wit_lf::Guest, &mut Store<StoreData>) -> wasmtime::Result<R>,
     ) -> Result<R, CallError> {
-        self.language_feature_call_in(None, timeout, f)
+        self.language_feature_call_in(call, None, timeout, f)
     }
     /// [`Self::language_feature_call`] for an editor of the project at `project`, which the
     /// call has as its invocation's project (`workspace.project-of` prefers it).
     fn language_feature_call_in<R>(
         &mut self,
+        call: &'static str,
         project: Option<&Path>,
         timeout: Duration,
         f: impl FnOnce(&wit_lf::Guest, &mut Store<StoreData>) -> wasmtime::Result<R>,
@@ -3819,7 +4072,7 @@ impl Runtime {
             return Err(CallError::missing_export("language-features"));
         }
         let invocation = Invocation { workspace_root: project.map(Path::to_path_buf), ..Default::default() };
-        self.call("language-features", invocation, timeout, |e, s| f(e.language_features.as_ref().expect("checked"), s))
+        self.call(call, invocation, timeout, |e, s| f(e.language_features.as_ref().expect("checked"), s))
     }
     pub fn language_format(
         &mut self,
@@ -3835,7 +4088,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call_in(project, timeout, |p, s| {
+        let result = self.language_feature_call_in("formatting", project, timeout, |p, s| {
             p.call_format(
                 s,
                 &d,
@@ -3858,7 +4111,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_signature_help(s, &d, pos_to_wit(at)))?;
+        let result =
+            self.language_feature_call("signature-help", timeout, |p, s| p.call_signature_help(s, &d, pos_to_wit(at)))?;
         Ok(result.map(signature_help_from))
     }
     pub fn language_document_highlights(
@@ -3873,7 +4127,9 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_document_highlights(s, &d, pos_to_wit(at)))?;
+        let result = self.language_feature_call("document-highlights", timeout, |p, s| {
+            p.call_document_highlights(s, &d, pos_to_wit(at))
+        })?;
         Ok(result.into_iter().take(10000).map(highlight_from).collect())
     }
     pub fn language_document_links(
@@ -3887,7 +4143,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_document_links(s, &d))?;
+        let result = self.language_feature_call("document-links", timeout, |p, s| p.call_document_links(s, &d))?;
         Ok(result.into_iter().take(10000).map(document_link_from).collect())
     }
     pub fn language_code_lenses(
@@ -3901,7 +4157,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_code_lenses(s, &d))?;
+        let result = self.language_feature_call("code-lenses", timeout, |p, s| p.call_code_lenses(s, &d))?;
         Ok(result.into_iter().take(10000).map(code_lens_from).collect())
     }
     pub fn language_selection_ranges(
@@ -3916,7 +4172,9 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_selection_ranges(s, &d, pos_to_wit(at)))?;
+        let result = self.language_feature_call("selection-ranges", timeout, |p, s| {
+            p.call_selection_ranges(s, &d, pos_to_wit(at))
+        })?;
         Ok(result.into_iter().take(10000).map(range_from_wit).collect())
     }
     pub fn language_folding(
@@ -3930,7 +4188,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_folding(s, &d))?;
+        let result = self.language_feature_call("folding", timeout, |p, s| p.call_folding(s, &d))?;
         Ok(result.into_iter().take(10000).map(fold_range_from).collect())
     }
     pub fn language_colors(
@@ -3944,7 +4202,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_colors(s, &d))?;
+        let result = self.language_feature_call("colors", timeout, |p, s| p.call_colors(s, &d))?;
         Ok(result.into_iter().take(10000).map(color_info_from).collect())
     }
     pub fn language_color_presentations(
@@ -3959,7 +4217,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| {
+        let result = self.language_feature_call("color-presentations", timeout, |p, s| {
             p.call_color_presentations(
                 s,
                 &d,
@@ -3985,7 +4243,7 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_document_symbols(s, &d))?;
+        let result = self.language_feature_call("document-symbols", timeout, |p, s| p.call_document_symbols(s, &d))?;
         Ok(result.into_iter().take(10000).map(document_symbol_from).collect())
     }
     pub fn language_implementation(
@@ -4000,7 +4258,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_implementation(s, &d, pos_to_wit(at)))?;
+        let result =
+            self.language_feature_call("implementation", timeout, |p, s| p.call_implementation(s, &d, pos_to_wit(at)))?;
         Ok(result.into_iter().take(10000).map(location_from_wit).collect())
     }
     pub fn language_type_definition(
@@ -4015,7 +4274,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call(timeout, |p, s| p.call_type_definition(s, &d, pos_to_wit(at)))?;
+        let result = self
+            .language_feature_call("type-definition", timeout, |p, s| p.call_type_definition(s, &d, pos_to_wit(at)))?;
         Ok(result.into_iter().take(10000).map(location_from_wit).collect())
     }
     /// Gutter actions of `doc`, open in an editor of the project at `project`.
@@ -4031,7 +4291,8 @@ impl Runtime {
             version: doc.version,
             text: doc.text.clone(),
         };
-        let result = self.language_feature_call_in(project, timeout, |p, s| p.call_gutter_actions(s, &d))?;
+        let result =
+            self.language_feature_call_in("gutter-actions", project, timeout, |p, s| p.call_gutter_actions(s, &d))?;
         Ok(result.into_iter().take(10000).map(gutter_action_from).collect())
     }
 
@@ -4086,7 +4347,61 @@ impl Runtime {
     }
 }
 
+/// A call to one of the plugin's `[[exports]]`.
+#[derive(Clone, Debug)]
+pub struct ApiCall {
+    /// The calling plugin's id.
+    pub caller: String,
+    pub root: PathBuf,
+    pub api: String,
+    pub method: String,
+    /// JSON.
+    pub params: Option<String>,
+    /// All the plugin may use while it answers.
+    pub granted: Vec<Capability>,
+}
+
+/// Most bytes an API's answer may have.
+const MAX_API_ANSWER: usize = 4 << 20;
+
 impl Runtime {
+    /// The optional `api-provider` export (API 1.27). The inner error is the API's own answer.
+    pub fn api_call(
+        &mut self,
+        call: &ApiCall,
+        invocation: Invocation,
+    ) -> Result<Result<String, GuestError>, CallError> {
+        if self.exports.api_provider.is_none() {
+            return Err(CallError::missing_export("api-provider"));
+        }
+        let data = self.store.data_mut();
+        let granted = std::mem::replace(&mut data.granted, call.granted.clone());
+        data.answering = true;
+        let result = self.call("api", invocation, self.limits.timeout, |e, store| {
+            let project = store.data_mut().new_project(call.root.clone())?;
+            let result = e.api_provider.as_ref().expect("checked").call_call(
+                &mut *store,
+                wasmtime::component::Resource::new_borrow(project.rep()),
+                &call.caller,
+                &call.api,
+                &call.method,
+                call.params.as_deref(),
+            );
+            store.data_mut().drop_project(project);
+            result
+        });
+        let data = self.store.data_mut();
+        data.granted = granted;
+        data.answering = false;
+        let invalid = |what: &str| Ok(Err(GuestError::Failed(format!("{}: the answer {what}", call.api))));
+        match result? {
+            Ok(answer) if answer.len() > MAX_API_ANSWER => invalid("exceeds 4 MiB"),
+            Ok(answer) if serde_json::from_str::<serde::de::IgnoredAny>(&answer).is_err() => invalid("is not JSON"),
+            Ok(answer) => Ok(Ok(answer)),
+            Err(e) => Ok(Err(e.into())),
+        }
+    }
+
     /// Optional MCP export, with the same wall-clock and fuel budgets as commands.
     pub fn mcp_call(&mut self, tool: &str, arguments: &str, invocation: Invocation) -> Result<String, CallError> {
         if self.exports.mcp.is_none() {
@@ -4457,6 +4772,33 @@ mod tests {
         assert_eq!(trace.total, Duration::from_millis(4_917));
         assert_eq!(trace.slowest, Some(("storage.set", Duration::from_millis(4_900))));
         assert_eq!(trace.last, Some(("views.post-message", Duration::from_millis(15))));
+
+        let mut second = HostCallTrace::default();
+        second.record("project.read-file", Duration::from_millis(20));
+        trace.merge(second);
+        assert_eq!(trace.count, 4);
+        assert_eq!(trace.total, Duration::from_millis(4_937));
+        assert_eq!(trace.slowest, Some(("storage.set", Duration::from_millis(4_900))));
+        assert_eq!(trace.last, Some(("project.read-file", Duration::from_millis(20))));
+    }
+
+    #[test]
+    fn soft_budget_log_throttle_limits_per_call_kind_for_a_minute() {
+        let throttle = SoftBudgetLogThrottle::default();
+        let t0 = Instant::now();
+
+        assert_eq!(throttle.allow("code-actions", t0), Some(0));
+        assert_eq!(throttle.allow("code-actions", t0 + Duration::from_millis(20)), None);
+        assert_eq!(throttle.allow("code-actions", t0 + Duration::from_millis(59_999)), None);
+
+        // Other call kinds on the same plugin still log immediately.
+        assert_eq!(throttle.allow("completion", t0 + Duration::from_millis(30)), Some(0));
+        assert_eq!(throttle.allow("completion", t0 + Duration::from_secs(1)), None);
+
+        // Once a minute has passed, the next drop logs again with the suppressed count.
+        assert_eq!(throttle.allow("code-actions", t0 + Duration::from_secs(60)), Some(2));
+        assert_eq!(throttle.allow("code-actions", t0 + Duration::from_secs(61)), None);
+        assert_eq!(throttle.allow("code-actions", t0 + Duration::from_secs(120)), Some(1));
     }
 
     #[cfg(windows)]

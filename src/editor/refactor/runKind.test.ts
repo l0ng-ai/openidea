@@ -3,8 +3,9 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { CodeAction } from "@/bindings";
 
-let answer: () => unknown = () => ({ status: "ok", data: [] });
-const lspCodeActions = vi.fn(async () => answer());
+const offer = (actions: CodeAction[]) => ({ status: "ok", data: { actions, advertisedKinds: null } });
+let answer: () => unknown = () => offer([]);
+const lspCodeActionQuery = vi.fn(async () => answer());
 // applyCodeAction resolves the picked action, then executes it (interactive command support).
 const lspResolveCodeAction = vi.fn(async (_doc: number, action: CodeAction) => ({ status: "ok", data: action }));
 const lspExecuteCodeAction = vi.fn(async () => ({ status: "ok", data: [] }));
@@ -14,7 +15,7 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...actual,
     isTauri: () => true,
-    commands: { ...actual.commands, lspCodeActions, lspResolveCodeAction, lspExecuteCodeAction },
+    commands: { ...actual.commands, lspCodeActionQuery, lspResolveCodeAction, lspExecuteCodeAction },
   };
 });
 const showHint = vi.fn();
@@ -34,21 +35,22 @@ const action = (title: string, disabledReason: string | null = null): CodeAction
   server: 1,
 });
 
-let view: EditorView | null = null;
+const views: EditorView[] = [];
 afterEach(() => {
-  view?.destroy();
+  views.splice(0).forEach((v) => v.destroy());
   showHint.mockClear();
   lspResolveCodeAction.mockClear();
   lspExecuteCodeAction.mockClear();
 });
 
 function run(fallback: (reason: "notReady" | "error" | "empty") => Promise<boolean>) {
-  view = new EditorView({
+  const view = new EditorView({
     state: EditorState.create({
       doc: "const a = 1;",
       extensions: [lspDoc.of({ doc: 1, path: "/a.ts", language: "typescript", uiMode: null, readOnly: false })],
     }),
   });
+  views.push(view);
   return runKindAction(view, "refactor.extract", {
     title: /constant/i,
     none: "Nothing",
@@ -59,7 +61,7 @@ function run(fallback: (reason: "notReady" | "error" | "empty") => Promise<boole
 
 describe("runKindAction fallback", () => {
   it("uses the server's action when there is one", async () => {
-    answer = () => ({ status: "ok", data: [action("Extract to constant")] });
+    answer = () => offer([action("Extract to constant")]);
     const fallback = vi.fn(async () => true);
     await run(fallback);
     expect(fallback).not.toHaveBeenCalled();
@@ -78,7 +80,7 @@ describe("runKindAction fallback", () => {
   });
 
   it("asks the fallback on an empty answer and keeps the server's reason when it declines", async () => {
-    answer = () => ({ status: "ok", data: [action("Extract to constant", "Cannot extract empty range")] });
+    answer = () => offer([action("Extract to constant", "Cannot extract empty range")]);
     const fallback = vi.fn(async () => false);
     await run(fallback);
     expect(fallback).toHaveBeenCalledWith("empty");

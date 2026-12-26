@@ -810,6 +810,8 @@
 }
 
 .markdown {
+  /* Mermaid labels are 16px: draw diagrams at the size that makes them match the chat text. */
+  --diagram-unit: calc(var(--agent-fs-ui, var(--fs-ui)) / 16);
   line-height: var(--agent-chat-line-height);
   overflow-wrap: anywhere;
 }
@@ -1878,6 +1880,9 @@
   background: none;
   cursor: zoom-in;
 }
+.imageButtonRetry {
+  cursor: default;
+}
 .image {
   display: block;
   max-width: 240px;
@@ -1894,6 +1899,32 @@
   color: var(--fg-muted);
   border: 1px solid var(--border);
   border-radius: var(--radius-small);
+}
+.mobileThumbnailError {
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+}
+.imageButtonRetry:hover .mobileThumbnailError,
+.imageButtonRetry:focus-visible .mobileThumbnailError {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+.mobileThumbnailRetry {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  max-width: 100%;
+  font-size: var(--fs-small);
+  line-height: 1.2;
+}
+.mobileThumbnailRetryLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 .mobileThumbnail img {
   position: absolute;
@@ -2276,13 +2307,9 @@
 .subagentChip {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1-5);
-  max-width: 240px;
+  max-width: 340px;
   height: 22px;
-  padding: 0 var(--space-1);
-  border: 0;
   border-radius: var(--radius-toolbar-button);
-  background: transparent;
   color: var(--fg-secondary);
   font: inherit;
   font-size: var(--fs-small);
@@ -2290,6 +2317,43 @@
 .subagentChip:hover {
   background: var(--bg-toolbar-hover);
   color: var(--fg);
+}
+.subagentChipMain,
+.subagentChipDetails {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.subagentChipMain {
+  min-width: 0;
+  gap: var(--space-1-5);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-toolbar-button) 0 0 var(--radius-toolbar-button);
+}
+.subagentChipDetails {
+  flex-shrink: 0;
+  gap: var(--space-1);
+  max-width: 168px;
+  padding: 0 var(--space-1-5) 0 var(--space-1);
+  border-left: 1px solid var(--border);
+  border-radius: 0 var(--radius-toolbar-button) var(--radius-toolbar-button) 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+}
+.subagentChipMain:hover,
+.subagentChipDetails:hover {
+  color: var(--fg);
+}
+.subagentChipDetailsText {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .subagentChipTitle,
 .subagentChipType {
@@ -2958,6 +3022,12 @@
 .sessionInfoValue {
   color: var(--fg);
   font-size: var(--fs-small);
+}
+.subagentInfoActivity {
+  min-width: 0;
+  max-width: 200px;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 .sessionInfoPercent {
   color: var(--fg);

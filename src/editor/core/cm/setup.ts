@@ -19,7 +19,6 @@ import {
   bracketMatching,
   indentOnInput,
   indentUnit,
-  syntaxHighlighting,
   type LanguageSupport,
   type MatchResult,
 } from "@codemirror/language";
@@ -31,7 +30,7 @@ import { editorPrefs, lineCommentStyleFor, type EditorExtras } from "@/platform/
 import { usePlatform } from "@/platform/platformInfo";
 import { editorContributions, HEAVY_LIMIT, type EditorDocContext } from "@/editor/api";
 import { distractionFreeWidth, isDistractionFree } from "@/workbench/distractionFree";
-import { openideaHighlightStyle } from "./highlight";
+import { boundedSyntaxHighlighting } from "./boundedHighlighting";
 import { bottomSpace, openideaTheme, textCursorFor } from "./theme";
 import { caretRowHighlight } from "./caretRow";
 import { selectionMatches } from "./selectionMatches";
@@ -67,6 +66,7 @@ import { bracketBlockSelect } from "./bracketBlockSelect";
 import { visibleGoalColumns } from "./verticalMotion";
 import { deletePairBackward, tabKeymap } from "./smartKeys";
 import { joinBraceReformat } from "./reformatOnBrace";
+import { saveCleanupHistory } from "./saveCleanupHistory";
 import { editorBaseKeymap } from "./baseKeymap";
 import { recordedInput } from "./inputRecorder";
 import { occurrenceSearch } from "./editing";
@@ -428,9 +428,10 @@ export function baseExtensions(o: SetupOptions): Extension {
     localAppearanceField,
     compartments.font.of(fontExtension(o.settings)),
     bottomSpace,
-    openideaTheme,
     // Windows: WebView2 loses the system (inverted) I-beam after a scroll; the editor draws its own.
+    // Before the theme, whose `cursor` it replaces: of two themes the earlier extension wins.
     textCursorFor(usePlatform.getState().os),
+    openideaTheme,
     compartments.lineNumbers.of(lineNumbersExtension(o.settings)),
     // New UI order: numbers | contributed icon gutters | VCS bar | fold chevrons.
     Prec.lowest(changeLane),
@@ -439,6 +440,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     highlightSpecialChars(),
     zeroWidthJoiners,
     history({ joinToEvent: joinBraceReformat }),
+    saveCleanupHistory,
     compartments.caret.of(caretFor(o.settings)),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
@@ -459,7 +461,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     indentOnInput(),
     syntaxHighlightField,
     highlightingLevelField,
-    compartments.highlighting.of(syntaxHighlighting(openideaHighlightStyle)),
+    compartments.highlighting.of(boundedSyntaxHighlighting()),
     closeBrackets(),
     caretRowHighlight,
     fontZoom,
