@@ -2,7 +2,7 @@
   "name": "openidea",
   "private": true,
   "description": "An open-source IDE inspired by IntelliJ IDEA",
-  "version": "0.1.63",
+  "version": "0.1.64-nightly.20261226",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
