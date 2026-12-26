@@ -112,6 +112,19 @@ pub struct ToolInfo {
     pub companion: bool,
 }
 
+/// Identity of one tool for the Language Servers page list, without installation probing.
+#[derive(Clone, Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCatalogEntry {
+    pub name: String,
+    pub display_name: String,
+    pub kind: ToolKind,
+    pub command: String,
+    pub languages: Vec<String>,
+    pub alternatives: Vec<String>,
+    pub companion: bool,
+}
+
 /// Streamed install progress.
 #[derive(Clone, Debug, Serialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -459,6 +472,49 @@ fn usages(langs: &[LanguageConfig]) -> BTreeMap<String, Usage> {
         }
     }
     map
+}
+
+/// Lists each tool's identity and languages without probing installed executables.
+pub fn catalog(langs: &[LanguageConfig]) -> Vec<ToolCatalogEntry> {
+    let usage = usages(langs);
+    let mut names: Vec<String> = TOOLS.iter().map(|t| t.name.to_string()).collect();
+    for name in usage.keys() {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    let mut out: Vec<ToolCatalogEntry> = names
+        .into_iter()
+        .filter_map(|name| {
+            let used = usage.get(&name);
+            match registry::find(&name) {
+                Some(spec) => Some(ToolCatalogEntry {
+                    name: spec.name.to_string(),
+                    display_name: spec.display.to_string(),
+                    kind: spec.kind,
+                    command: used.and_then(|u| u.command.clone()).unwrap_or_else(|| spec.commands[0].to_string()),
+                    languages: used.map(|u| u.languages.clone()).unwrap_or_default(),
+                    alternatives: used.map(|u| u.alternatives.clone()).unwrap_or_default(),
+                    companion: used.is_some_and(|u| u.companion),
+                }),
+                None => {
+                    let u = used?;
+                    let command = u.command.clone()?;
+                    Some(ToolCatalogEntry {
+                        name: name.clone(),
+                        display_name: name,
+                        kind: u.kind.unwrap_or(ToolKind::LanguageServer),
+                        command,
+                        languages: u.languages.clone(),
+                        alternatives: u.alternatives.clone(),
+                        companion: u.companion,
+                    })
+                }
+            }
+        })
+        .collect();
+    out.sort_by_key(|a| a.display_name.to_lowercase());
+    out
 }
 
 /// Extracts the first version-looking token (`1.2.3`, `v0.16.1`, `2024-12-18`) from tool output.
@@ -1113,10 +1169,19 @@ impl Tools {
                 names.push(name.clone());
             }
         }
+        self.statuses(&names, &usage)
+    }
+
+    /// [`Self::list`] for `names` only, without probing the other tools. Unknown names are left out.
+    pub fn list_named(&self, names: &[String], langs: &[LanguageConfig]) -> Vec<ToolInfo> {
+        self.statuses(names, &usages(langs))
+    }
+
+    fn statuses(&self, names: &[String], usage: &BTreeMap<String, Usage>) -> Vec<ToolInfo> {
         let next = AtomicUsize::new(0);
         let results: Mutex<Vec<ToolInfo>> = Mutex::new(Vec::with_capacity(names.len()));
         std::thread::scope(|s| {
-            for _ in 0..8 {
+            for _ in 0..names.len().min(8) {
                 s.spawn(|| {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
@@ -1494,18 +1559,6 @@ impl Tools {
             None => {}
         }
         run_streamed_picking(c, cancel, emit, dotnet::nuget_errors)?;
-        // The tool's apphost looks for .NET in the default location only; a
-        // Homebrew / user-local SDK must be named through DOTNET_ROOT.
-        let root = self.dotnet_root(&dotnet);
-        for cmd in spec.commands {
-            let exe = self
-                .exe_in(&tool, cmd)
-                .ok_or_else(|| IdeError::new(ErrorKind::Io, format!("{package} did not install `{cmd}`")))?;
-            match &root {
-                Some(root) => archive::env_wrapper(&dir.join("bin"), cmd, &exe, &[("DOTNET_ROOT", root)])?,
-                None => archive::link_executable(&dir.join("bin"), cmd, &exe)?,
-            };
-        }
         // `Package Id      Version      Commands` table.
         let mut c = self.command(&dotnet);
         c.args(["tool", "list", "--tool-path"]).arg(&tool);
@@ -1516,6 +1569,20 @@ impl Tools {
                 cols.next().map(String::from)
             })
         });
+        // The tool's apphost looks for .NET in the default location only; a
+        // Homebrew / user-local SDK must be named through DOTNET_ROOT.
+        let root = self.dotnet_root(&dotnet);
+        for cmd in spec.commands {
+            let exe = self
+                .exe_in(&tool, cmd)
+                .ok_or_else(|| IdeError::new(ErrorKind::Io, format!("{package} did not install `{cmd}`")))?;
+            let short = if self.platform.os == Os::Windows { dotnet::move_out_of_store(&dir, cmd) } else { None };
+            let exe = short.unwrap_or(exe);
+            match &root {
+                Some(root) => archive::env_wrapper(&dir.join("bin"), cmd, &exe, &[("DOTNET_ROOT", root)])?,
+                None => archive::link_executable(&dir.join("bin"), cmd, &exe)?,
+            };
+        }
         self.write_manifest(spec.name, &Manifest { version, source: Some(format!("nuget:{package}")) })
     }
 

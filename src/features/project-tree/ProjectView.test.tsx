@@ -7,6 +7,8 @@ import { getContext, setContext } from "@/platform/context";
 import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { usePlatform } from "@/platform/platformInfo";
 import {
+  projectViewFolders,
+  projectViewSelection,
   provideEditorService,
   registerDocumentLabel,
   registerFileEditorProvider,
@@ -179,6 +181,15 @@ function setup() {
 }
 
 describe("ProjectView", () => {
+  it("tells which of the selected paths are folders", async () => {
+    const { rows, row } = setup();
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    fireEvent.mouseDown(row("src"));
+    fireEvent.mouseDown(row("README.md"), { metaKey: true });
+    expect(projectViewSelection()).toEqual([ROOT + "/src", ROOT + "/README.md"]);
+    expect(projectViewFolders()).toEqual([ROOT + "/src"]);
+  });
+
   it("displays the original name, preserves the archive path and honors the suffix setting", async () => {
     const path = ROOT + "/Plan.md.packed";
     fs = new MemoryFs({ [path]: "archive" }, ROOT);
@@ -2080,6 +2091,36 @@ describe("Show Members", () => {
     expect(opts).toMatchObject({ focus: true, selection: { line: 10, col: 0 } });
   });
 
+  it("opens a file or a class with members on double click and Enter without expanding it", async () => {
+    ipc.docOpen.mockResolvedValue(ok({ id: 7 }));
+    ipc.docClose.mockResolvedValue(ok(null));
+    ipc.docOutline.mockResolvedValue(
+      ok([item("App", "class", 3, [item("render", "method", 4)]), item("main", "function", 10)]),
+    );
+    const { tree, row, rows } = setup();
+    act(() => useProjectTree.setState({ expanded: new Set([ROOT, "/w/acme/src"]) }));
+    await waitFor(() => expect(rows()).toContain("App.kt"));
+    act(() => setViewOption("showMembers", true));
+    fireEvent.doubleClick(row("App.kt"));
+    await waitFor(() => expect(openFile.mock.calls.at(-1)).toEqual([APP, expect.objectContaining({ focus: true })]));
+    expect(rows()).not.toContain("App");
+
+    openFile.mockClear();
+    fireEvent.mouseDown(row("App.kt"));
+    fireEvent.keyDown(tree, { key: "Enter" });
+    await waitFor(() => expect(openFile).toHaveBeenCalledWith(APP, expect.objectContaining({ focus: true })));
+    expect(rows()).not.toContain("App");
+
+    expand(tree, "App.kt", row);
+    await waitFor(() => expect(rows()).toContain("App"));
+    const member = within(tree)
+      .getAllByRole("treeitem")
+      .find((r) => r.textContent === "App")!;
+    fireEvent.doubleClick(member);
+    await waitFor(() => expect(openFile.mock.calls.at(-1)![1]).toMatchObject({ selection: { line: 3 } }));
+    expect(rows()).not.toContain("render");
+  });
+
   it.each([true, false])(
     "loads restored expanded files when Show Members becomes enabled (initially %s)",
     async (enabled) => {
@@ -2438,6 +2479,104 @@ it("offers the Solution view, lists logical projects/references/packages and ope
   } finally {
     disposeRoot();
     act(() => setViewMode("project"));
+  }
+});
+
+it("opens a .NET project's project file and its solution file with Jump to Source (F4) and the context menu", async () => {
+  act(() => setViewOption("showMembers", false));
+  fs = new MemoryFs(
+    {
+      "/w/acme/App.sln": "",
+      "/w/acme/App/App.csproj": "<Project />",
+      "/w/acme/App/Program.cs": "class Program {}",
+    },
+    ROOT,
+  );
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const disposeRoot = registerProjectViewRoot({
+    id: "dotnetSolution:/w/acme/App.sln",
+    label: "Solution 'App'",
+    icon: "project-dotnet",
+    menuPath: "/w/acme/App.sln",
+    beforeProject: true,
+    children: [
+      {
+        id: "dotnetProject:/w/acme/App/App.csproj",
+        label: "App",
+        icon: "project-dotnet",
+        path: "/w/acme/App",
+        menuPath: "/w/acme/App/App.csproj",
+        excludeNames: ["bin", "obj"],
+      },
+      { id: "reference", label: "Core", icon: "project-dotnet", leaf: true, target: "/w/acme/Core/Core.csproj" },
+    ],
+  });
+  try {
+    dispatchViaKeymap();
+    const { tree, row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("Solution 'App'"));
+    fireEvent.doubleClick(row("Solution 'App'"));
+    await waitFor(() => expect(rows()).toContain("App"));
+
+    // F4 on the project node opens its project file instead of opening module settings.
+    fireEvent.mouseDown(row("App"));
+    tree.focus();
+    fireEvent.keyDown(tree, { key: "F4", code: "F4" });
+    await waitFor(() =>
+      expect(openFile).toHaveBeenLastCalledWith("/w/acme/App/App.csproj", expect.objectContaining({ focus: true })),
+    );
+    // The context menu offers Jump to Source for the same project file.
+    openFile.mockClear();
+    fireEvent.contextMenu(row("App"));
+    const projectJump = () => {
+      const items = useContextMenuStore.getState().menu?.items ?? [];
+      return items.find((i) => "label" in i && i.label === "Jump to Source");
+    };
+    await waitFor(() => expect(projectJump()).toBeTruthy());
+    act(() => {
+      const item = projectJump();
+      if (item && "run" in item) item.run?.();
+    });
+    await waitFor(() =>
+      expect(openFile).toHaveBeenLastCalledWith("/w/acme/App/App.csproj", expect.objectContaining({ focus: true })),
+    );
+    act(() => hideContextMenu());
+
+    // F4 and the context menu of the solution node open the .sln file.
+    openFile.mockClear();
+    fireEvent.mouseDown(row("Solution 'App'"));
+    tree.focus();
+    fireEvent.keyDown(tree, { key: "F4", code: "F4" });
+    await waitFor(() =>
+      expect(openFile).toHaveBeenLastCalledWith("/w/acme/App.sln", expect.objectContaining({ focus: true })),
+    );
+    openFile.mockClear();
+    fireEvent.contextMenu(row("Solution 'App'"));
+    const solutionJump = () => {
+      const items = useContextMenuStore.getState().menu?.items ?? [];
+      return items.find((i) => "label" in i && i.label === "Jump to Source");
+    };
+    await waitFor(() => expect(solutionJump()).toBeTruthy());
+    act(() => {
+      const item = solutionJump();
+      if (item && "run" in item) item.run?.();
+    });
+    await waitFor(() =>
+      expect(openFile).toHaveBeenLastCalledWith("/w/acme/App.sln", expect.objectContaining({ focus: true })),
+    );
+
+    // A project reference leaf opens the project file it stands for, not its tree key.
+    openFile.mockClear();
+    fireEvent.mouseDown(row("Core"));
+    tree.focus();
+    fireEvent.keyDown(tree, { key: "F4", code: "F4" });
+    await waitFor(() =>
+      expect(openFile).toHaveBeenLastCalledWith("/w/acme/Core/Core.csproj", expect.objectContaining({ focus: true })),
+    );
+  } finally {
+    act(() => hideContextMenu());
+    disposeRoot();
   }
 });
 

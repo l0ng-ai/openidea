@@ -190,6 +190,89 @@ describe("highlights of the element at the caret", () => {
     await vi.waitFor(() => expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(0));
   });
 
+  it("applies the LSP answer only after the pointer is released, so the line DOM is not repainted mid-press (#13716)", async () => {
+    cmd.lspDocumentHighlights.mockImplementation(() =>
+      ok([
+        { range: range(5, 13, 5, 14), kind: "write" },
+        { range: range(6, 11, 6, 12), kind: "read" },
+      ]),
+    );
+    const v = editor(0);
+    // A native click: the pointer goes down first, then CodeMirror moves the caret.
+    v.contentDOM.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    click(v, at(6, 11));
+    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 30));
+    // The answer has arrived, but the DOM under the pressed pointer is left alone.
+    expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(0);
+    expect(v.state.selection.main.head).toBe(at(6, 11));
+    document.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
+    await vi.waitFor(() => expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(2));
+    expect(v.state.selection.main.head).toBe(at(6, 11));
+  });
+
+  it("holds the remembered usages preview until the pointer is released", async () => {
+    const a = [
+      { range: range(5, 13, 5, 14), kind: "write" as const },
+      { range: range(6, 11, 6, 12), kind: "read" as const },
+    ];
+    cmd.lspDocumentHighlights.mockImplementationOnce(() => ok(a));
+    const v = editor(0);
+    click(v, at(6, 11));
+    await vi.waitFor(() => expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(2));
+    click(v, at(1, 4));
+    await vi.waitFor(() => expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(0));
+    // The server is slow now: only the cached preview could repaint the line DOM mid-press.
+    cmd.lspDocumentHighlights.mockImplementation(() => new Promise(() => {}));
+    v.contentDOM.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    click(v, at(5, 13));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(0);
+    document.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
+    await vi.waitFor(() => expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(2));
+  });
+
+  it("drops the answer when the caret moved again before the pointer was released", async () => {
+    cmd.lspDocumentHighlights
+      .mockImplementationOnce(() => ok([{ range: range(6, 11, 6, 12), kind: "read" }]))
+      .mockImplementation(() => ok([]));
+    const v = editor(0);
+    v.contentDOM.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    click(v, at(6, 11));
+    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 30));
+    // The caret is somewhere else by the time the click finishes (a drag, a selection sync).
+    v.dispatch({ selection: { anchor: at(1, 4) }, userEvent: "select" });
+    document.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(0);
+  });
+
+  it("drops a pending answer when the editor goes away while the pointer is down", async () => {
+    cmd.lspDocumentHighlights.mockImplementation(() => ok([{ range: range(6, 11, 6, 12), kind: "read" }]));
+    const v = editor(0);
+    v.contentDOM.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    click(v, at(6, 11));
+    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 30));
+    const dispatch = vi.spyOn(v, "dispatch");
+    v.destroy();
+    document.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("flushes a pending answer when the window loses focus", async () => {
+    cmd.lspDocumentHighlights.mockImplementation(() => ok([{ range: range(6, 11, 6, 12), kind: "read" }]));
+    const v = editor(0);
+    v.contentDOM.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    click(v, at(6, 11));
+    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(0);
+    window.dispatchEvent(new Event("blur"));
+    await vi.waitFor(() => expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(1));
+  });
+
   it("forgets them after an edit", async () => {
     cmd.lspDocumentHighlights.mockImplementationOnce(() => ok([{ range: range(6, 11, 6, 12), kind: "read" }]));
     const v = editor(0);

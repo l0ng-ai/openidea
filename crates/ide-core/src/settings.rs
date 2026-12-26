@@ -26,6 +26,9 @@ pub struct Settings {
     /// User keymaps (Keymap › Duplicate…): id → name, parent preset and the
     /// keymap's own overrides. `keymap` may name one of these ids.
     pub custom_keymaps: BTreeMap<String, CustomKeymap>,
+    /// Keymap › action abbreviations (global only): action id → short codes that
+    /// find the action in Search Everywhere and Find Action.
+    pub action_abbreviations: BTreeMap<String, Vec<String>>,
     pub notifications: NotificationSettings,
     /// System Settings › HTTP Proxy (global only).
     pub proxy: ProxySettings,
@@ -1275,6 +1278,7 @@ impl Default for Settings {
             files: FileSettings::default(),
             keymap_overrides: BTreeMap::new(),
             custom_keymaps: BTreeMap::new(),
+            action_abbreviations: BTreeMap::new(),
             notifications: NotificationSettings::default(),
             proxy: ProxySettings::default(),
             languages: LanguagesSettings::default(),
@@ -1429,6 +1433,14 @@ pub struct GeneralSettings {
     /// `stable` | `nightly`; defaults to the running build's channel.
     pub update_channel: String,
     pub auto_check_updates: bool,
+    /// System Settings › Updates › Plugins: announce the marketplace's newer versions of installed
+    /// plugins. The daily marketplace read (revocations) happens either way.
+    pub auto_check_plugin_updates: bool,
+    /// Download those updates without asking; they are installed the next time OpenIDEA starts.
+    pub auto_download_plugin_updates: bool,
+    /// System Settings › Block background network requests: OpenIDEA itself connects only for what
+    /// the user opened or started. The settings of the individual checks keep their values.
+    pub block_background_requests: bool,
     /// System Settings › Updates: open the What's New page after the app starts a new version.
     pub show_whats_new_after_update: bool,
     /// The version the app last started with, so the first start after an update is recognisable.
@@ -1457,6 +1469,9 @@ impl Default for GeneralSettings {
             update_source: "auto".into(),
             update_channel: crate::updates::UpdateChannel::of_version(env!("CARGO_PKG_VERSION")).as_str().into(),
             auto_check_updates: true,
+            auto_check_plugin_updates: true,
+            auto_download_plugin_updates: false,
+            block_background_requests: false,
             show_whats_new_after_update: true,
             last_run_version: String::new(),
         }
@@ -1859,7 +1874,11 @@ pub struct EditorSettings {
     #[serde(deserialize_with = "code_insight_limit_mb")]
     #[specta(type = u8)]
     pub max_code_insight_file_size_mb: u8,
+    /// In pixels.
     pub line_height: f32,
+    /// Line height as a multiple of the font's own height, as in IntelliJ IDEA: Settings keeps
+    /// `line_height` at it when the font changes. `0`: `line_height` was set in pixels.
+    pub line_spacing: f32,
     pub tab_size: u32,
     pub insert_spaces: bool,
     pub soft_wrap: bool,
@@ -1935,6 +1954,7 @@ impl Default for EditorSettings {
             font_size: 13.0,
             max_code_insight_file_size_mb: DEFAULT_CODE_INSIGHT_LIMIT_MB,
             line_height: 22.0,
+            line_spacing: 0.0,
             tab_size: 4,
             insert_spaces: true,
             soft_wrap: true,
@@ -3110,6 +3130,13 @@ mod tests {
     }
 
     #[test]
+    fn editor_line_spacing_survives_a_save_and_defaults_to_pixels() {
+        let saved: Settings = serde_json::from_str(r#"{"editor":{"lineHeight":27,"lineSpacing":1.5}}"#).unwrap();
+        assert_eq!(serde_json::to_value(&saved).unwrap()["editor"]["lineSpacing"], 1.5);
+        assert_eq!(Settings::default().editor.line_spacing, 0.0);
+    }
+
+    #[test]
     fn php_formatter_choice_defaults_to_auto_and_an_unknown_one_keeps_the_other_php_settings() {
         let old: Settings =
             serde_json::from_str(r#"{"languages":{"php":{"phpstanConfig":"build/phpstan.neon"}}}"#).unwrap();
@@ -3705,6 +3732,16 @@ mod tests {
         assert_eq!((k.name.as_str(), k.parent.as_str()), ("Mine", "vscode-macos"));
         assert!(k.overrides["file.save"].is_empty());
         assert_eq!(serde_json::to_value(Settings::default()).unwrap()["customKeymaps"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn action_abbreviations_round_trip() {
+        let s: Settings =
+            serde_json::from_str(r#"{"actionAbbreviations":{"file.save":["save","s"],"vcs.commit":[]}}"#).unwrap();
+        assert_eq!(s.action_abbreviations["file.save"], vec!["save", "s"]);
+        assert!(s.action_abbreviations["vcs.commit"].is_empty());
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["actionAbbreviations"], serde_json::json!({}));
     }
 
     #[test]

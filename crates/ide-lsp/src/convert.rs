@@ -948,16 +948,24 @@ pub fn goto_response(conv: &Conv, r: lsp::GotoDefinitionResponse) -> Vec<Locatio
     out
 }
 
-/// Canonicalizes ordinary file locations for project membership and collapses aliases. Roslyn's
-/// generated metadata sources keep their spelling so Roslyn recognizes them when opened.
-pub fn dedup_locations(v: &mut Vec<Location>) {
-    let mut canonical = HashMap::new();
-    let mut seen = std::collections::HashSet::new();
-    v.retain_mut(|location| {
+/// Incremental location canonicalizer and deduplicator shared across whole-list
+/// and streaming reference passes so each unique path is canonicalized at most once.
+#[derive(Default)]
+pub(crate) struct LocationDeduper {
+    canonical: HashMap<ide_core::IpcPath, Option<PathBuf>>,
+    seen: std::collections::HashSet<Location>,
+}
+
+impl LocationDeduper {
+    /// Canonicalizes `location` (preserving Roslyn metadata source spellings) and
+    /// returns `true` when this location has not been seen before.
+    pub(crate) fn insert(&mut self, location: &mut Location) -> bool {
         let mut key = location.clone();
         if location.uri.is_none() {
-            let real =
-                canonical.entry(location.path.clone()).or_insert_with(|| ide_core::canonicalize(&location.path).ok());
+            let real = self
+                .canonical
+                .entry(location.path.clone())
+                .or_insert_with(|| ide_core::canonicalize(&location.path).ok());
             if let Some(real) = real {
                 key.path = real.clone().into();
                 if !roslyn_metadata_source(&location.path) || !roslyn_metadata_source(real) {
@@ -965,8 +973,15 @@ pub fn dedup_locations(v: &mut Vec<Location>) {
                 }
             }
         }
-        seen.insert(key)
-    });
+        self.seen.insert(key)
+    }
+}
+
+/// Canonicalizes ordinary file locations for project membership and collapses aliases. Roslyn's
+/// generated metadata sources keep their spelling so Roslyn recognizes them when opened.
+pub fn dedup_locations(v: &mut Vec<Location>) {
+    let mut deduper = LocationDeduper::default();
+    v.retain_mut(|location| deduper.insert(location));
 }
 
 fn roslyn_metadata_source(path: &Path) -> bool {

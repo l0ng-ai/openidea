@@ -16,6 +16,7 @@ export interface ExecutorLaunch {
   /**
    * For an Application or Spring Boot configuration: gives the command to start once the module is
    * built and the classpath and JDK are resolved. The IDE starts it itself then, not through Gradle.
+   * For any other one: once its before-launch tasks have finished.
    * Throwing stops the launch with that message.
    */
   resolved?(launch: RunConfig): Promise<RunConfig>;
@@ -172,7 +173,12 @@ export interface RunConfigTypeContribution {
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
   prepareLaunch?(
     config: RunConfig,
-    options?: { mode?: "run" | "debug"; report?: (text: string, kind?: "system" | "stderr") => void },
+    options?: {
+      mode?: "run" | "debug";
+      report?: (text: string, kind?: "system" | "stderr") => void;
+      /** Aborted when the user stops the run before its process starts. */
+      signal?: AbortSignal;
+    },
   ): Promise<RunConfig>;
   /**
    * Called once the run's process ended with `code`. Docker uses it for what outlives the

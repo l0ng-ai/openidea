@@ -276,12 +276,10 @@ impl SecretFile {
 
 fn read_secret(path: &Path) -> io::Result<[u8; 32]> {
     let bytes = std::fs::read(path)?;
+    let secret = <[u8; 32]>::try_from(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid elevation secret"))?;
+    // Only once it is known to be a secret: the path comes from the command line.
     let _ = std::fs::remove_file(path);
-    if bytes.len() != 32 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid elevation secret"));
-    }
-    let mut secret = [0u8; 32];
-    secret.copy_from_slice(&bytes);
     Ok(secret)
 }
 

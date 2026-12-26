@@ -39,9 +39,21 @@ import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
 import { implementationsLens } from "./implementationLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
+import { unnecessaryBlockStatementExtension } from "./semantic/java/unnecessaryBlockStatement";
+import { unnecessaryLabelOnBreakStatementExtension } from "./semantic/java/unnecessaryLabelOnBreakStatement";
+import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctionBraces";
+import { forLoopReplaceableByWhileExtension } from "./semantic/java/forLoopReplaceableByWhile";
+import { operatorAssignmentExtension } from "./semantic/javascript/operatorAssignment";
+import { shorthandPropertyExtension } from "./semantic/javascript/shorthandProperty";
+import { stringConcatenationExtension } from "./semantic/javascript/stringConcatenation";
+import { traditionalArrayLiteralExtension } from "./semantic/php/traditionalArrayLiteral";
+import { phpUnnecessaryDoubleQuotesExtension } from "./semantic/php/unnecessaryDoubleQuotes";
+import { phpUnnecessaryStopStatementExtension } from "./semantic/php/unnecessaryStopStatement";
 import { autoImportExtension } from "./autoImport";
+import { importPopupExtension } from "./importPopup";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
 import { docCommentStubExtension } from "./docCommentStub";
+import { pythonDocstringCompletionExtension } from "./semantic/python/docstringCompletion";
 import { formatBlockRange } from "./format";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
@@ -84,6 +96,8 @@ import {
 
 /** Languages clangd serves: their prototypes without a definition are greyed out. */
 const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
+/** Languages the JavaScript grammar reads: their built-in JavaScript inspections run. */
+const JS_FAMILY = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact", "svelte"]);
 
 const useTypeFromJsonOpen = () => useTypeFromJson((s) => s.request !== null);
 
@@ -108,9 +122,26 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     usagesLensExtension(),
     implementationsLens(),
     ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
+    ...(JS_FAMILY.has(ctx.language ?? "")
+      ? [
+          shorthandPropertyExtension(),
+          operatorAssignmentExtension(),
+          arrowFunctionBracesExtension(),
+          stringConcatenationExtension(),
+        ]
+      : []),
+    ...(ctx.language === "java"
+      ? [unnecessaryLabelOnBreakStatementExtension(), unnecessaryBlockStatementExtension()]
+      : []),
+    ...(ctx.language === "php" ? [phpUnnecessaryStopStatementExtension()] : []),
+    ...(ctx.language === "php" ? [traditionalArrayLiteralExtension()] : []),
+    ...(ctx.language === "php" ? [phpUnnecessaryDoubleQuotesExtension()] : []),
     autoImportExtension(),
+    ...(ctx.language === "python" ? [importPopupExtension()] : []),
+    ...(ctx.language === "java" ? [forLoopReplaceableByWhileExtension()] : []),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
+    ...(ctx.language === "python" ? [pythonDocstringCompletionExtension()] : []),
     blockRangeFormatter.of(formatBlockRange),
     importsOnPasteExtension(),
     unresolvedReferences(),
@@ -136,6 +167,7 @@ export function cellLspExtensions(ctx: EditorDocContext): Extension[] {
     completionExtension(),
     navigationExtension(),
     intentionsExtension(),
+    ...(ctx.language === "python" ? [pythonDocstringCompletionExtension()] : []),
   ];
 }
 
@@ -166,6 +198,7 @@ function editableDiffLspExtensions(ctx: EditorDocContext): Extension[] {
     signatureExtension(),
     completionExtension(),
     autoImportExtension(),
+    ...(ctx.language === "python" ? [importPopupExtension()] : []),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
     importsOnPasteExtension(),

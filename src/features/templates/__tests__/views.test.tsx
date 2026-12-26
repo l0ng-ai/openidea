@@ -16,7 +16,16 @@ import { BUILTIN_TEMPLATES } from "../live/builtins";
 import { removeTemplate, saveTemplate, useLiveTemplates } from "../live/store";
 import { updatePostfixSettings, usePostfixSettings } from "../postfix/store";
 import { EMMET_KEY, updateEmmetSettings, useEmmetSettings } from "../emmet/store";
-import { reloadFileTemplates, resetInclude, saveInclude, setTemplateScheme, useFileTemplates } from "../files/store";
+import {
+  reloadFileTemplates,
+  removeFileTemplate,
+  resetInclude,
+  saveFileTemplate,
+  saveInclude,
+  setTemplateScheme,
+  useFileTemplates,
+} from "../files/store";
+import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import type { ProjectInfo } from "@/platform/ipc";
 
@@ -175,13 +184,69 @@ describe("settings pages", () => {
       expect(screen.getByLabelText("Description")).toBeEnabled();
       expect(screen.getByLabelText("Group")).toHaveValue(source.group);
       expect(screen.getByLabelText("Template text")).toHaveValue(source.body);
-      expect(screen.getByLabelText("Contexts")).toHaveValue(source.contexts.join(", "));
+      expect(screen.getByText("TypeScript, SQL: Statement")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Define" }));
+      const dialog = screen.getByRole("dialog", { name: "Contexts" });
+      const languages = within(dialog).getByRole("group", { name: "Languages" });
+      expect(within(languages).getByRole("checkbox", { name: "TypeScript" })).toBeChecked();
+      expect(within(languages).getByRole("checkbox", { name: "Python" })).not.toBeChecked();
+      expect(
+        within(within(dialog).getByRole("group", { name: "SQL" })).getByRole("checkbox", { name: "Statement" }),
+      ).toBeChecked();
       expect(screen.getByLabelText("NAME default value")).toHaveValue('"name"');
       expect(screen.getByLabelText("VALUE default value")).toHaveValue('"value"');
     } finally {
       view.unmount();
       removeTemplate(source.id);
       if (copyId) removeTemplate(copyId);
+    }
+  });
+
+  it("picks known contexts and round-trips custom ones", () => {
+    const id = "user.context-picker";
+    saveTemplate({
+      id,
+      group: "User",
+      abbrev: "ctx-picker",
+      description: "",
+      body: "$END$",
+      contexts: ["python-statement", "plugin.custom"],
+    });
+    const contexts = () => useLiveTemplates.getState().templates.find((t) => t.id === id)?.contexts;
+    const view = render(<LiveTemplatesPage />);
+    try {
+      fireEvent.click(screen.getByText("ctx-picker"));
+      expect(screen.getByText("Python: Statement, plugin.custom")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Define" }));
+      const dialog = screen.getByRole("dialog", { name: "Contexts" });
+      const python = within(dialog).getByRole("group", { name: "Python" });
+      expect(within(python).getByRole("checkbox", { name: "Statement" })).toBeChecked();
+      expect(within(python).getByRole("checkbox", { name: "Expression" })).not.toBeChecked();
+      expect(within(dialog).getByLabelText("Custom contexts")).toHaveValue("plugin.custom");
+
+      fireEvent.click(within(python).getByRole("checkbox", { name: "Expression" }));
+      expect(contexts()).toEqual(["python-statement", "plugin.custom", "python-expression"]);
+      fireEvent.click(within(python).getByRole("checkbox", { name: "Statement" }));
+      expect(contexts()).toEqual(["plugin.custom", "python-expression"]);
+
+      fireEvent.change(within(dialog).getByLabelText("Custom contexts"), {
+        target: { value: "plugin.custom, feature.scope" },
+      });
+      expect(contexts()).toEqual(["python-expression", "plugin.custom", "feature.scope"]);
+      expect(screen.getByText("Python: Expression, plugin.custom, feature.scope")).toBeInTheDocument();
+
+      // Closing and reopening keeps the selected boxes and the custom ids.
+      fireEvent.click(screen.getByRole("button", { name: "Define" }));
+      expect(screen.queryByRole("dialog", { name: "Contexts" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Define" }));
+      const reopened = screen.getByRole("dialog", { name: "Contexts" });
+      expect(within(reopened).getByLabelText("Custom contexts")).toHaveValue("plugin.custom, feature.scope");
+      expect(
+        within(within(reopened).getByRole("group", { name: "Python" })).getByRole("checkbox", { name: "Expression" }),
+      ).toBeChecked();
+    } finally {
+      view.unmount();
+      removeTemplate(id);
     }
   });
 
@@ -670,6 +735,7 @@ it("shows plugin snippets as read-only live templates and duplicates them as edi
     expect(screen.getByLabelText("Description")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Remove Template" })).toBeDisabled();
     expect(screen.getByLabelText("Enable selectrows")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Define" })).toBeDisabled();
 
     const duplicate = screen.getByRole("button", { name: "Duplicate Template" });
     expect(duplicate).toBeEnabled();
@@ -701,5 +767,26 @@ it("shows plugin snippets as read-only live templates and duplicates them as edi
     act(() => off());
     view.unmount();
     if (copyId) removeTemplate(copyId);
+  }
+});
+
+it("translates built-in templates and keeps the texts of the user's own", async () => {
+  const live = { ...BUILTIN_TEMPLATES[0]!, id: "mine", abbrev: "mine", group: "User", description: "Python File" };
+  const file = { ...useFileTemplates.getState().templates[0]!, id: "mine", name: "Stylesheet" };
+  saveTemplate(live);
+  saveFileTemplate(file);
+  try {
+    await setLocale("zh");
+    const page = render(<LiveTemplatesPage />);
+    expect(screen.getByRole("group", { name: "HTTP 请求" })).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "User" })).getByText("Python File")).toBeInTheDocument();
+    page.unmount();
+    render(<FileTemplatesPage />);
+    expect(screen.getByText("Java 类")).toBeInTheDocument();
+    expect(screen.getByText("Stylesheet")).toBeInTheDocument();
+  } finally {
+    _resetI18nForTests();
+    removeTemplate("mine");
+    removeFileTemplate("mine");
   }
 });

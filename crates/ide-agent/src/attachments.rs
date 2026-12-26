@@ -83,10 +83,16 @@ pub(crate) fn stage_bytes(dir: &Path, raw_name: &str, bytes: &[u8]) -> IdeResult
     Ok(StagedFile { path: target, name, size: bytes.len() as u64, mime_type })
 }
 
-/// Copies a local file outside the workspace into `dir` as a read-only snapshot.
+/// Copies a file outside the workspace, or one inside an archive (a library's source in its
+/// jar, `/m2/lib-sources.jar!/a/B.java`), into `dir` as a read-only snapshot.
 pub(crate) fn stage_external_file(dir: &Path, source: &Path, allowed_roots: &[PathBuf]) -> IdeResult<StagedFile> {
     if !ide_vfs::content_path_allowed(source, allowed_roots) {
         return Err(IdeError::invalid("external attachment path is not on an allowed drive or share"));
+    }
+    let name = source.file_name().and_then(|n| n.to_str()).unwrap_or("attachment");
+    if let Some((archive, entry)) = ide_vfs::split_archive_path(source) {
+        let (bytes, _) = ide_vfs::read_archive_entry(&archive, &entry)?;
+        return stage_bytes(dir, name, &bytes);
     }
     let meta = std::fs::metadata(source)?;
     if !meta.is_file() {
@@ -96,7 +102,6 @@ pub(crate) fn stage_external_file(dir: &Path, source: &Path, allowed_roots: &[Pa
         return Err(IdeError::invalid("attachment exceeds maximum staged file size"));
     }
     let bytes = std::fs::read(source)?;
-    let name = source.file_name().and_then(|n| n.to_str()).unwrap_or("attachment");
     stage_bytes(dir, name, &bytes)
 }
 
@@ -153,6 +158,9 @@ fn set_readonly(path: &Path, readonly: bool) {
 mod tests {
     use super::*;
 
+    /// An archive with one stored entry: `a/B.java`, `class B {}`.
+    const LIB_JAR: &[u8] = b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00!P<\xa4`z\x0b\x00\x00\x00\x0b\x00\x00\x00\x08\x00\x00\x00a/B.javaclass B {}\nPK\x01\x02\x14\x03\x14\x00\x00\x00\x00\x00\x00\x00!P<\xa4`z\x0b\x00\x00\x00\x0b\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x01\x00\x00\x00\x00a/B.javaPK\x05\x06\x00\x00\x00\x00\x01\x00\x01\x006\x00\x00\x001\x00\x00\x00\x00\x00";
+
     #[test]
     fn sanitizes_unsafe_filenames() {
         assert_eq!(sanitize_filename("../../etc/passwd"), "passwd");
@@ -200,5 +208,18 @@ mod tests {
         assert_eq!(staged.mime_type, Some("text/csv"));
         assert_eq!(std::fs::read(&staged.path).unwrap(), b"x,y\n1,2\n");
         assert!(std::fs::metadata(&staged.path).unwrap().permissions().readonly());
+    }
+
+    #[test]
+    fn stages_a_library_source_inside_its_jar() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = dir.path().join("lib-sources.jar");
+        std::fs::write(&jar, LIB_JAR).unwrap();
+        let stage = task_dir(dir.path(), "t3");
+        let entry = |name| ide_vfs::archive_entry_path(&jar, name);
+        let staged = stage_external_file(&stage, &entry("a/B.java"), &[]).unwrap();
+        assert_eq!(staged.name, "B.java");
+        assert_eq!(std::fs::read(&staged.path).unwrap(), b"class B {}\n");
+        assert!(stage_external_file(&stage, &entry("a/Missing.java"), &[]).is_err());
     }
 }

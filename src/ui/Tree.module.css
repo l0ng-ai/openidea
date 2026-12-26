@@ -101,6 +101,9 @@
   border-radius: var(--radius-selection) 0 0 var(--radius-selection);
 }
 .wrap[data-row-flush] .wideRow:not(.popout) {
+  /* The same with and without the vertical scrollbar: rows that got narrower with it could fit,
+     which hides both scrollbars, brings the wider rows back, and never settles. */
+  padding-right: var(--tree-inset, 12px);
   width: max-content;
   min-width: calc(100% + var(--tree-inset-end, 12px) - 2px);
 }
@@ -113,6 +116,14 @@
   min-width: 0;
   border-radius: var(--radius-selection);
   box-shadow: var(--shadow-popup);
+}
+/* Reset the native popover box without overriding the row inset or height. */
+.popout[popover] {
+  inset: auto;
+  margin: 0;
+  border: 0;
+  padding-block: 0;
+  overflow: visible;
 }
 /* The wrapper rises above the neighbouring panes the popped row reaches over, while the
    tree itself stops clipping at the pane edge. */

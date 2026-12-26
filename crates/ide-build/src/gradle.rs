@@ -141,6 +141,9 @@ pub struct GradleProject {
     #[serde(default)]
     #[specta(optional)]
     pub android: bool,
+    /// The selected build variant of an Android module that has some.
+    #[serde(skip)]
+    pub android_variant: Option<String>,
 }
 
 /// A `Test` task and the source folders of the source sets whose test classes it runs.
@@ -485,6 +488,7 @@ fn project_at(root: &Path, path: String, name: String, pdir: &Path) -> GradlePro
         build: None,
         test_tasks: None,
         android: false,
+        android_variant: None,
     }
 }
 
@@ -590,8 +594,8 @@ fn claim(
 
 /// Source roots of the reported source sets: `(absolute folder, role, absolute folder of its project)`.
 /// Android modules contribute the folders of the variant `variants` maps their Gradle path to.
-pub fn reported_source_roots(
-    reported: &[ReportedProject],
+pub fn reported_source_roots<'a>(
+    reported: impl IntoIterator<Item = &'a ReportedProject>,
     variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, ReportedRoot, PathBuf)> {
     let mut out: Vec<(PathBuf, ReportedRoot, PathBuf)> = Vec::new();
@@ -788,7 +792,11 @@ pub fn internal_build_dirs(root: &Path, settings: &ide_core::settings::GradleSet
     let base = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut out = Vec::new();
     for dir in linked_dirs_cached(root, settings) {
-        let Ok(path) = ide_core::canonicalize(base.join(dir)) else { continue };
+        let path = base.join(dir);
+        if !crate::may_be_inside(&base, &path) {
+            continue;
+        }
+        let Ok(path) = ide_core::canonicalize(path) else { continue };
         if path != base && path.starts_with(&base) && !out.contains(&path) {
             out.push(path);
         }
@@ -868,8 +876,13 @@ pub fn cache_dir(cache: &Path, build_dir: &str) -> PathBuf {
     if build_dir.is_empty() {
         return cache.to_path_buf();
     }
-    let hash = build_dir.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
-    cache.join("gradle").join(format!("{hash:016x}"))
+    cache.join("gradle").join(dir_key(build_dir))
+}
+
+/// A folder name standing for the path `dir`.
+pub(crate) fn dir_key(dir: &str) -> String {
+    let hash = dir.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    format!("{hash:016x}")
 }
 
 /// `JavaLanguageVersion.of(21)` / `sourceCompatibility = JavaVersion.VERSION_17` in a build script.

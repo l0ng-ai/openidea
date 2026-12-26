@@ -215,6 +215,7 @@ fn file_masks() {
     assert_eq!(with(&["*.kt"], &[]), ["src/Main.kt", "src/MainTest.kt"]);
     assert_eq!(with(&["*.kt, *.java, !*Test.kt"], &[]), ["src/Main.kt", "src/Util.java"]);
     assert_eq!(with(&["*.kt", "*.java"], &["*Test.kt"]), ["src/Main.kt", "src/Util.java"]);
+    assert_eq!(with(&["*.{kt,java}, !*Test.kt"], &[]), ["src/Main.kt", "src/Util.java"]);
     assert_eq!(with(&["src/**/*.ts"], &[]), ["src/web/app.ts"]);
     assert_eq!(with(&["*.ts"], &["src/**"]), ["lib/other.ts"]);
     assert_eq!(with(&["!*.md"], &[]).len(), 5);

@@ -15,7 +15,7 @@ import {
   EditorState,
   Prec,
   StateEffect,
-  type Transaction,
+  Transaction,
   type ChangeSet,
   type TransactionSpec,
 } from "@codemirror/state";
@@ -45,13 +45,14 @@ import {
   type LocalAppearanceKey,
 } from "../cm/prefs";
 import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/localAppearance";
-import { openideaHighlightStyle } from "../cm/highlight";
-import { syntaxHighlighting } from "@codemirror/language";
+import { boundedSyntaxHighlighting } from "../cm/boundedHighlighting";
 import { markdownImageFolds } from "../cm/folding";
 import { keepRevealed, revealAnchor } from "../cm/revealAnchor";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
+import { isRemote } from "../cm/lineMarks";
 import { restoresVcsText, type DocModel } from "./document";
+import { TransientDoc } from "./transient";
 import type { WorkspaceHistoryTarget } from "./workspaceHistory";
 import { isNavigation } from "./navHistory";
 
@@ -144,6 +145,8 @@ export class EditorSlot {
   disposed = false;
   /** Focus the view as soon as it is mounted. */
   wantsFocus = false;
+  /** Temporary changes (an IME composition's preedit) carried by the view but not the model. */
+  private readonly transient = new TransientDoc();
   /** View update observers (find bar counter, etc.). */
   readonly listeners = new Set<(u: ViewUpdate) => void>();
 
@@ -245,7 +248,7 @@ export class EditorSlot {
   setHighlightingLevel(level: HighlightingLevel): void {
     this.reconfigure([
       setHighlightingLevel.of(level),
-      compartments.highlighting.reconfigure(level === "none" ? [] : syntaxHighlighting(openideaHighlightStyle)),
+      compartments.highlighting.reconfigure(level === "none" ? [] : boundedSyntaxHighlighting()),
     ]);
   }
 
@@ -368,6 +371,7 @@ export class EditorSlot {
   unmount(keep = true) {
     const view = this.view;
     if (!view) return;
+    this.restoreTransient(view);
     if (this.handle) _removeEditor(this.handle);
     this.handle = null;
     this.view = null;
@@ -391,6 +395,7 @@ export class EditorSlot {
   private release() {
     const view = this.kept;
     if (!view) return;
+    this.restoreTransient(view);
     this.kept = null;
     const i = keptSlots.indexOf(this);
     if (i >= 0) keptSlots.splice(i, 1);
@@ -439,16 +444,19 @@ export class EditorSlot {
           navigatedFrom = { line: line.number - 1, col: head - line.from };
         }
       }
-      if (tr.docChanged && !isExternalChange(tr) && !tr.annotation(transientChange)) {
-        this.model.onLocal(tr.changes, this, restoresVcsText(tr));
-        if (
-          tr.isUserEvent("input") ||
-          tr.isUserEvent("delete") ||
-          tr.isUserEvent("move") ||
-          tr.isUserEvent("undo") ||
-          tr.isUserEvent("redo")
-        )
-          this.host.onUserEdit(this, tr);
+      if (tr.docChanged && !isExternalChange(tr)) {
+        const changes = this.transient.local(tr, this.model.sync.localText);
+        if (changes && !changes.empty) {
+          this.model.onLocal(changes, this, restoresVcsText(tr), isRemote(tr));
+          if (
+            tr.isUserEvent("input") ||
+            tr.isUserEvent("delete") ||
+            tr.isUserEvent("move") ||
+            tr.isUserEvent("undo") ||
+            tr.isUserEvent("redo")
+          )
+            this.host.onUserEdit(this, tr);
+        }
       }
       if (rewritesIndents(tr)) reindented = true;
       if (tr.selection || tr.docChanged) selection = true;
@@ -465,13 +473,29 @@ export class EditorSlot {
     }
     const tr = "startState" in spec ? spec : this.stored.update(spec);
     this.stored = tr.state;
-    if (tr.docChanged) this.model.onLocal(tr.changes, this, restoresVcsText(tr));
+    if (tr.docChanged) this.model.onLocal(tr.changes, this, restoresVcsText(tr), isRemote(tr));
     if (rewritesIndents(tr)) this.model.redetectIndent();
+  }
+
+  /** Removes a composition's temporary preedit before the view is detached or discarded. */
+  private restoreTransient(view: EditorView) {
+    if (!this.transient.active) return;
+    const changes = this.transient.restore(this.model.sync.localText);
+    if (!changes || changes.empty) {
+      this.transient.reset();
+      return;
+    }
+    view.dispatch({
+      changes,
+      userEvent: "input.type.compose",
+      annotations: [Transaction.addToHistory.of(false), transientChange.of(true)],
+    });
   }
 
   /** Applies changes that are already in the model (other slot / backend). */
   applyExternal(changes: ChangeSet, annotations: Annotation<unknown>[]) {
-    const spec: TransactionSpec = { changes, annotations };
+    const viewChanges = this.transient.external(changes);
+    const spec: TransactionSpec = { changes: viewChanges, annotations };
     if (this.live) this.live.dispatch(spec);
     else this.stored = this.stored.update(spec).state;
   }

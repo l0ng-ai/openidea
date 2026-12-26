@@ -1,7 +1,7 @@
 /** Agent tasks of the open project, mirrored from `ide-agent` through `agentSubscribe`. */
 import { firstEntry, historyPage, withHistoryTimeout, withPage } from "./historyPage";
 import { bindMobileImages, clearMobileImages, originalImages } from "./mobileImages";
-import { hostSupports } from "@/platform/hostCommands";
+import { commandSession, hostSupports } from "@/platform/hostCommands";
 import { phoneServes } from "@/phone/route";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { Channel } from "@tauri-apps/api/core";
@@ -41,6 +41,7 @@ import {
   taskDiffComments,
 } from "./diffReviewComments";
 import { clearDismissedAssets } from "./sessionAssetsModel";
+import { forgetHiddenEdits } from "./hiddenEdits";
 import { useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
@@ -1384,6 +1385,7 @@ function onEvent(e: AgentEvent) {
       });
       clearAgentTaskFontZoom(sessionKey(e.id));
       clearDismissedAssets(e.id);
+      forgetHiddenEdits(e.id);
       closeTaskTabs(e.id);
       break;
     }
@@ -1501,29 +1503,99 @@ async function decodeSnapshot<T>(encoded: string): Promise<T> {
   return new Response(stream).json();
 }
 
+/** Most entries requested per explicit range page so even older servers stay well under the JSON-RPC wire budget. */
+const MAX_HISTORY_PAGE_RANGE = 500;
+
+function isMissingRemoteCommand(error: unknown, command: string): boolean {
+  return error instanceof Error && error.message.includes(`command ${command} is not available remotely`);
+}
+
 async function readPage(task: string, subagent: string | null, before: number | null, from: number | null) {
-  const page = await call(commands.agentEntriesMobile(task, subagent, before, from));
+  const page = await withHistoryTimeout(call(commands.agentEntriesMobile(task, subagent, before, from)));
   const entries = await decodeSnapshot<AgentEntry[]>(page.entries);
   bindMobileImages(task, subagent, entries, page.images, page.start);
   return { entries, start: page.start, earlier: page.earlier };
 }
 
-/** The whole conversation. When it has too many images for one response, they are read as they are shown. */
-export async function readEntries(task: string, subagent: string | null): Promise<AgentEntry[]> {
-  // A host built before the command sends every image in the response.
-  if (!hostSupports("agent_conversation")) return call(commands.agentEntries(task, subagent));
-  const { entries, images } = await call(commands.agentConversation(task, subagent));
-  bindMobileImages(task, subagent, entries, images, 0);
-  return entries;
+/** Over a network, pages arrive compressed and images are read as they are shown. */
+function pagesHistory() {
+  return (
+    phoneServes("agent_entries_mobile") ||
+    (!!commandSession() && hostSupports("agent_entries_mobile") && typeof DecompressionStream !== "undefined")
+  );
 }
 
-async function readConversation(task: string, subagent: string | null) {
-  if (!phoneServes("agent_entries_mobile")) return readEntries(task, subagent);
-  const saved = useAgents.getState().scrollPositions.get(entriesKey(task, subagent));
-  const from = saved?.stick === false ? (saved.from ?? null) : null;
-  let { entries, start, earlier } = await readPage(task, subagent, null, from);
-  if (from && !entries.length) ({ entries, start, earlier } = await readPage(task, subagent, null, null));
-  return withPage(entries, { start, earlier });
+async function readUnpagedEntries(task: string, subagent: string | null): Promise<AgentEntry[]> {
+  // A host built before the command sends every image in the response.
+  if (hostSupports("agent_conversation")) {
+    try {
+      const { entries, images } = await call(commands.agentConversation(task, subagent));
+      bindMobileImages(task, subagent, entries, images, 0);
+      return entries;
+    } catch (error) {
+      if (!isMissingRemoteCommand(error, "agent_conversation")) throw error;
+    }
+  }
+  return call(commands.agentEntries(task, subagent));
+}
+
+async function readRangeBefore(
+  task: string,
+  subagent: string | null,
+  before: number,
+  from: number,
+  isCurrent: () => boolean = () => true,
+): Promise<{ entries: AgentEntry[]; start: number }> {
+  const chunks: AgentEntry[][] = [];
+  let cursor = before;
+  while (cursor > from && isCurrent()) {
+    const target = Math.max(from, cursor - MAX_HISTORY_PAGE_RANGE);
+    // oxlint-disable-next-line no-await-in-loop -- pages are read sequentially backwards so each reply stays within the wire budget
+    const older = await readPage(task, subagent, cursor, target);
+    if (older.start + older.entries.length !== cursor || !older.entries.length) {
+      throw new Error(tx("Unknown error"));
+    }
+    chunks.push(older.entries);
+    cursor = older.start;
+  }
+  return { entries: chunks.length ? chunks.reverse().flat() : [], start: cursor };
+}
+
+/** The whole conversation. When it has too many images for one response, they are read as they are shown. */
+export async function readEntries(task: string, subagent: string | null): Promise<AgentEntry[]> {
+  if (pagesHistory()) {
+    try {
+      const first = await readPage(task, subagent, null, null);
+      if (first.start === 0) return first.entries;
+      const older = await readRangeBefore(task, subagent, first.start, 0);
+      return older.entries.concat(first.entries);
+    } catch (error) {
+      if (!isMissingRemoteCommand(error, "agent_entries_mobile")) throw error;
+    }
+  }
+  return readUnpagedEntries(task, subagent);
+}
+
+async function readConversation(task: string, subagent: string | null, isCurrent: () => boolean) {
+  if (pagesHistory()) {
+    try {
+      const saved = useAgents.getState().scrollPositions.get(entriesKey(task, subagent));
+      const from = saved?.stick === false ? (saved.from ?? null) : null;
+      let { entries, start, earlier } = await readPage(task, subagent, null, null);
+      if (from !== null && from < start) {
+        const older = await readRangeBefore(task, subagent, start, from, isCurrent);
+        if (older.entries.length) {
+          entries = older.entries.concat(entries);
+          start = older.start;
+          earlier = earlier.filter(([i]) => i < start);
+        }
+      }
+      return withPage(entries, { start, earlier });
+    } catch (error) {
+      if (!isMissingRemoteCommand(error, "agent_entries_mobile")) throw error;
+    }
+  }
+  return withHistoryTimeout(readUnpagedEntries(task, subagent));
 }
 
 /** Read only the missing range, keeping live updates to the tail while the request is in flight. */
@@ -1533,31 +1605,40 @@ export async function loadEarlierEntries(
   from: number | null = null,
 ): Promise<void> {
   const key = entriesKey(task, subagent);
-  const page = historyPage(useAgents.getState().entries.get(key));
-  if (!page || (from !== null && from >= page.start)) return;
-  if (page.loading) {
+  while (true) {
+    const page = historyPage(useAgents.getState().entries.get(key));
+    if (!page || (from !== null && from >= page.start)) return;
+    if (page.loading) {
+      const before = page.start;
+      // oxlint-disable-next-line no-await-in-loop -- coalesce with the in-flight page before deciding whether another chunk is needed
+      await page.loading;
+      if (from === null || (historyPage(useAgents.getState().entries.get(key))?.start ?? 0) >= before) return;
+      continue;
+    }
+    const target = from !== null ? Math.max(from, page.start - MAX_HISTORY_PAGE_RANGE) : null;
+    let advanced = false;
+    page.loading = readPage(task, subagent, page.start, target)
+      .then(({ entries, start }) => {
+        const state = useAgents.getState();
+        const tail = state.entries.get(key);
+        if (!tail || historyPage(tail) !== page || state.entryLoads.has(key)) return;
+        if (start + entries.length !== page.start || !entries.length) throw new Error(tx("Unknown error"));
+        const combined = withPage(entries.concat(tail), { start, earlier: page.earlier.filter(([i]) => i < start) });
+        useAgents.setState({ entries: new Map(state.entries).set(key, combined) });
+        advanced = true;
+      })
+      .catch((error) => {
+        if (historyPage(useAgents.getState().entries.get(key)) === page) {
+          notifications().notify({ level: "error", title: tx`Couldn't load the conversation: ${String(error)}` });
+        }
+      })
+      .finally(() => {
+        delete page.loading;
+      });
+    // oxlint-disable-next-line no-await-in-loop -- each chunk advances `page.start` before requesting the next slice
     await page.loading;
-    if (from !== null) await loadEarlierEntries(task, subagent, from);
-    return;
+    if (!advanced || from === null) return;
   }
-  page.loading = withHistoryTimeout(readPage(task, subagent, page.start, from))
-    .then(({ entries, start }) => {
-      const state = useAgents.getState();
-      const tail = state.entries.get(key);
-      if (!tail || historyPage(tail) !== page || state.entryLoads.has(key)) return;
-      if (start + entries.length !== page.start || !entries.length) throw new Error(tx("Unknown error"));
-      const combined = withPage(entries.concat(tail), { start, earlier: page.earlier.filter(([i]) => i < start) });
-      useAgents.setState({ entries: new Map(state.entries).set(key, combined) });
-    })
-    .catch((error) => {
-      if (historyPage(useAgents.getState().entries.get(key)) === page) {
-        notifications().notify({ level: "error", title: tx`Couldn't load the conversation: ${String(error)}` });
-      }
-    })
-    .finally(() => {
-      delete page.loading;
-    });
-  await page.loading;
 }
 
 /** Loads the entries of the task's conversation, or of its subagent `subagent`'s. */
@@ -1569,7 +1650,7 @@ export async function loadEntries(task: string, subagent: string | null = null):
     entryLoads: new Map(s.entryLoads).set(key, load),
   }));
   try {
-    const entries = await withHistoryTimeout(readConversation(task, subagent));
+    const entries = await readConversation(task, subagent, () => useAgents.getState().entryLoads.get(key) === load);
     if (useAgents.getState().entryLoads.get(key) !== load) return;
     let loaded = entries;
     for (const event of arrivedWhileLoading.get(key) ?? []) loaded = applyEntryEvent(loaded, event) ?? loaded;
@@ -1579,6 +1660,8 @@ export async function loadEntries(task: string, subagent: string | null = null):
       entryLoads.delete(key);
       return { entries: new Map(s.entries).set(key, loaded), entryLoads };
     });
+    // The desktop's assets, usage and prompt history cover the whole conversation.
+    if (!phoneServes("agent_entries_mobile")) void loadEarlierEntries(task, subagent, 0);
     if (subagent === null) {
       const taskMeta = useAgents.getState().tasks.get(task);
       if (
@@ -2947,13 +3030,10 @@ export const resendMessage = (task: string, text: string) =>
 export async function editQueued(task: string, queued: string): Promise<void> {
   const item = await call(commands.agentUnqueue(task, queued));
   const prior = useAgents.getState().queuedEdits.get(task);
-  if (prior) {
-    const status = useAgents.getState().tasks.get(task)?.status;
-    if (status && isBusy(status)) {
-      await call(commands.agentPrompt(task, prior.original.prompt, false)).catch(() => {
-        /* best-effort re-queue of prior item before opening the next one */
-      });
-    }
+  if (prior && turnActive(task)) {
+    await call(commands.agentPrompt(task, prior.original.prompt, false)).catch(() => {
+      /* best-effort re-queue of prior item before opening the next one */
+    });
   }
   const current = composerDraft(task);
   const cwd = useAgents.getState().tasks.get(task)?.cwd ?? "";
@@ -2980,10 +3060,9 @@ export async function editQueued(task: string, queued: string): Promise<void> {
 export async function cancelQueuedEdit(task: string): Promise<void> {
   const edit = useAgents.getState().queuedEdits.get(task);
   if (!edit) return;
-  const status = useAgents.getState().tasks.get(task)?.status;
-  // Only re-queue when the task is still running/busy; if the task went idle while editing,
-  // calling `agentPrompt` would unexpectedly start a new turn instead of canceling.
-  if (status && isBusy(status)) {
+  // Only re-queue while the turn still runs; once it has ended, calling `agentPrompt` would
+  // unexpectedly start a new turn instead of canceling.
+  if (turnActive(task)) {
     await call(commands.agentPrompt(task, edit.original.prompt, false));
   }
   useAgents.setState((s) => {

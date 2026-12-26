@@ -489,7 +489,7 @@ export function registerProjectActions(): () => void {
         // F4 / ⌘↓ on a module folder opens its settings instead.
         const nodes = selectedNodes();
         const only = nodes.length === 1 ? nodes[0]! : null;
-        if (only && isModuleNode(only)) void executeAction("project.openModuleSettings", only.path);
+        if (only && isModuleNode(only) && !only.menuPath) void executeAction("project.openModuleSettings", only.path);
         else openSelection();
       },
     },

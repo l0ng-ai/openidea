@@ -19,7 +19,6 @@ import {
   bracketMatching,
   indentOnInput,
   indentUnit,
-  syntaxHighlighting,
   type LanguageSupport,
   type MatchResult,
 } from "@codemirror/language";
@@ -31,8 +30,8 @@ import { editorPrefs, lineCommentStyleFor, type EditorExtras } from "@/platform/
 import { usePlatform } from "@/platform/platformInfo";
 import { editorContributions, HEAVY_LIMIT, type EditorDocContext } from "@/editor/api";
 import { distractionFreeWidth, isDistractionFree } from "@/workbench/distractionFree";
-import { openideaHighlightStyle } from "./highlight";
-import { openideaTheme, textCursorFor } from "./theme";
+import { boundedSyntaxHighlighting } from "./boundedHighlighting";
+import { bottomSpace, openideaTheme, textCursorFor } from "./theme";
 import { caretRowHighlight } from "./caretRow";
 import { selectionMatches } from "./selectionMatches";
 import { changeLane, overviewLane } from "./lanes";
@@ -427,6 +426,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     tooltipSpace,
     localAppearanceField,
     compartments.font.of(fontExtension(o.settings)),
+    bottomSpace,
     openideaTheme,
     // Windows: WebView2 loses the system (inverted) I-beam after a scroll; the editor draws its own.
     textCursorFor(usePlatform.getState().os),
@@ -458,7 +458,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     indentOnInput(),
     syntaxHighlightField,
     highlightingLevelField,
-    compartments.highlighting.of(syntaxHighlighting(openideaHighlightStyle)),
+    compartments.highlighting.of(boundedSyntaxHighlighting()),
     closeBrackets(),
     caretRowHighlight,
     fontZoom,

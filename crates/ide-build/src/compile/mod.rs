@@ -466,19 +466,26 @@ fn gradle_steps(root: &Path, model: &BuildModel, kind: BuildKind, module: Option
 }
 
 fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Option<&Path>) -> Vec<BuildStep> {
-    let prefix = module
-        .and_then(|m| {
-            let rel = rel_str(root, m);
-            g.projects.iter().filter(|p| p.dir == rel).map(|p| p.path.clone()).next()
-        })
-        .filter(|p| p != ":")
-        .map(|p| format!("{p}:"))
-        .unwrap_or_default();
-    let tasks: Vec<String> = match kind {
-        BuildKind::Build => vec![format!("{prefix}classes"), format!("{prefix}testClasses")],
-        BuildKind::Rebuild => {
-            vec![format!("{prefix}clean"), format!("{prefix}classes"), format!("{prefix}testClasses")]
+    let project = module.and_then(|m| {
+        let rel = rel_str(root, m);
+        g.projects.iter().find(|p| p.dir == rel)
+    });
+    let prefix = project.filter(|p| p.path != ":").map(|p| format!("{}:", p.path)).unwrap_or_default();
+    let compile = || {
+        let compiled: Vec<&crate::GradleProject> = match project {
+            Some(p) => vec![p],
+            // A task name alone runs in every project of the opened build that has it.
+            None => g.projects.iter().filter(|p| p.build.is_none()).collect(),
+        };
+        if compiled.iter().any(|p| p.android) {
+            compiled.into_iter().flat_map(android_build_tasks).collect()
+        } else {
+            vec![format!("{prefix}classes"), format!("{prefix}testClasses")]
         }
+    };
+    let tasks: Vec<String> = match kind {
+        BuildKind::Build => compile(),
+        BuildKind::Rebuild => std::iter::once(format!("{prefix}clean")).chain(compile()).collect(),
         BuildKind::Artifacts => vec![format!("{prefix}assemble")],
     };
     let mut s = BuildStep::new(&g.command, &["--console=plain"], &subdir(root, &g.dir), Format::Gradle);
@@ -486,6 +493,21 @@ fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Opt
     s.env = g.env.clone();
     s.gradle_build = Some(g.dir.clone());
     vec![s]
+}
+
+/// The tasks that build `project` of a build with Android modules, which have no `classes`:
+/// the selected variant of an Android module, the classes of a JVM one.
+fn android_build_tasks(project: &crate::GradleProject) -> Vec<String> {
+    let path = project.path.trim_end_matches(':');
+    let has = |name: &str| project.tasks.iter().any(|t| t.name == name);
+    if !project.android {
+        return ["classes", "testClasses"].into_iter().filter(|t| has(t)).map(|t| format!("{path}:{t}")).collect();
+    }
+    let Some(variant) = project.android_variant.as_deref().map(crate::android::cap) else {
+        return vec![format!("{path}:assemble")];
+    };
+    let tests = Some(format!("compile{variant}UnitTestSources")).filter(|t| has(t));
+    std::iter::once(format!("assemble{variant}")).chain(tests).map(|t| format!("{path}:{t}")).collect()
 }
 
 fn sbt_project_for_module<'a>(
@@ -1544,19 +1566,91 @@ fn maven_upstream_projects<'a>(
             {
                 continue;
             }
-            if let Some(upstream) = reactor.iter().find(|u| {
-                u.group_id == dep.group_id
-                    && u.artifact_id == dep.artifact_id
-                    && dep.version.as_ref().is_none_or(|v| *v == u.version)
-            }) {
+            if let Some(upstream) = reactor_dependency(&reactor, dep) {
                 if matches!(dep.classifier.as_deref(), None | Some("" | "tests")) || dep.kind == "test-jar" {
                     classes.insert(&upstream.pom);
                 }
-                pending.push(*upstream);
+                pending.push(upstream);
             }
         }
     }
     projects.into_iter().map(|p| (p, classes.contains(&p.pom))).collect()
+}
+
+fn reactor_dependency<'a>(
+    reactor: &[&'a maven::MavenProject],
+    dep: &maven::MavenDependency,
+) -> Option<&'a maven::MavenProject> {
+    reactor.iter().copied().find(|u| {
+        u.group_id == dep.group_id
+            && u.artifact_id == dep.artifact_id
+            && dep.version.as_ref().is_none_or(|v| *v == u.version)
+    })
+}
+
+/// Plugins can resolve test dependencies of any module built by -am, including upstream
+/// modules whose tests do not belong on the launch classpath (#13612).
+fn has_reactor_test_jar(root: &Path, model: &BuildModel, module: &Path) -> bool {
+    let Some(m) = &model.maven else { return false };
+    let test_jar = |dep: &maven::MavenDependency| {
+        matches!(
+            (dep.kind.as_str(), dep.classifier.as_deref()),
+            ("test-jar", None | Some("tests")) | ("jar" | "", Some("tests"))
+        )
+    };
+    if !m.projects.iter().flat_map(|p| &p.dependencies).any(test_jar) {
+        return false;
+    }
+    let rel = rel_str(root, module);
+    let Some(top) = maven_reactor(m, &rel) else { return false };
+    let reactor = reactor_projects(m, top);
+    let mut pending: Vec<_> = reactor.iter().copied().filter(|p| top.dir == rel || p.dir == rel).collect();
+    let mut seen = HashSet::new();
+    while let Some(project) = pending.pop() {
+        if !seen.insert(&project.pom) {
+            continue;
+        }
+        for dep in &project.dependencies {
+            if !dep.resolved() || dep.scope == "system" {
+                continue;
+            }
+            let Some(upstream) = reactor_dependency(&reactor, dep) else { continue };
+            if test_jar(dep) {
+                return true;
+            }
+            pending.push(upstream);
+        }
+    }
+    false
+}
+
+const LAUNCH_TEST_JARS: &str = "-Dopenidea.launch.testJars=true";
+
+/// The same extension as the IDE's Java build, here only to extend the producers' lifecycle.
+fn add_test_jar_extension(args: &mut Vec<String>) -> IdeResult<()> {
+    use std::io::Write;
+
+    const JAR: &[u8] = include_bytes!("../../../../java/java-build/openidea-java-build.jar");
+    let dir = ide_core::private_temp::dir("maven-launch")?;
+    let jar = dir.join(format!("{}.jar", blake3::hash(JAR)));
+    if std::fs::read(&jar).as_deref().ok() != Some(JAR) {
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(JAR)?;
+        ide_core::replace::persist(file, &jar)?;
+    }
+    let mut extensions = vec![jar];
+    args.retain(|arg| {
+        if let Some(paths) = arg.strip_prefix("-Dmaven.ext.class.path=") {
+            extensions.extend(std::env::split_paths(paths));
+            false
+        } else {
+            true
+        }
+    });
+    let paths = std::env::join_paths(extensions).map_err(|e| IdeError::invalid(e.to_string()))?;
+    args.push(format!("-Dmaven.ext.class.path={}", paths.to_string_lossy()));
+    args.push(LAUNCH_TEST_JARS.into());
+    Ok(())
 }
 
 /// Whether a launch requires the external JVM compiler. Maven includes upstream
@@ -1586,6 +1680,9 @@ fn launch_plan(
         for step in &mut plan.steps {
             if let Some(goal) = step.args.last_mut() {
                 *goal = if test { "process-test-classes" } else { "process-classes" }.into();
+            }
+            if !test && has_reactor_test_jar(root, model, module) {
+                add_test_jar_extension(&mut step.args)?;
             }
         }
     }
@@ -1633,6 +1730,9 @@ fn merged_launch_plan(
             Some(i) => selection.push(one.steps[0].args[i + 1].clone()),
             // The reactor root itself builds every module.
             None => return Ok(one),
+        }
+        if one.steps[0].args.iter().any(|arg| arg == LAUNCH_TEST_JARS) {
+            plan.steps = one.steps;
         }
     }
     selection.sort();
@@ -2973,6 +3073,40 @@ mod tests {
     }
 
     #[test]
+    fn maven_launch_compiles_reactor_test_jars_in_the_selected_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["app", "unrelated"] {
+            write(root, &format!("{dir}/pom.xml"), "<project/>");
+        }
+        let mut model = reactor_model();
+        let cancel = CancellationToken::new();
+        let launch = |model: &BuildModel, dirs: &[&str]| {
+            let modules = dirs.iter().map(|d| root.join(d)).collect::<Vec<_>>();
+            let plan = merged_launch_plan(root, model, &modules, false, BuildKind::Rebuild, &cancel).unwrap();
+            let args = &plan.steps[0].args;
+            assert!(args.windows(2).any(|a| a == ["clean", "process-classes"]), "{args:?}");
+            args.iter().any(|arg| arg == LAUNCH_TEST_JARS)
+        };
+        let projects = &mut model.maven.as_mut().unwrap().projects;
+        projects[3].dependencies.clear();
+        projects[3].version = "3.1.0-local".into();
+        let dep = &mut projects[2].dependencies[0];
+        dep.version = Some("3.1.0-local".into());
+        dep.kind = "test-jar".into();
+        dep.scope = "test".into();
+        assert!(!launch(&model, &["unrelated"]));
+        assert!(launch(&model, &["unrelated", "app"]));
+        let dep = &mut model.maven.as_mut().unwrap().projects[2].dependencies[0];
+        dep.kind = "jar".into();
+        dep.scope = "compile".into();
+        dep.classifier = Some("tests".into());
+        assert!(launch(&model, &["app"]));
+        model.maven.as_mut().unwrap().projects[2].dependencies[0].version = Some("3.1.0".into());
+        assert!(!launch(&model, &["app"]));
+    }
+
+    #[test]
     fn sbt_launch_compiles_tests_only_for_a_test_launch() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -3050,6 +3184,43 @@ mod tests {
         assert_eq!(args(&app, true, BuildKind::Build), ["--console=plain", ":app:classes", ":app:testClasses"]);
         assert_eq!(args(&root, false, BuildKind::Build), ["--console=plain", "classes"]);
         assert_eq!(args(&root, true, BuildKind::Build), ["--console=plain", "classes", "testClasses"]);
+    }
+
+    #[test]
+    fn gradle_builds_the_selected_variant_of_android_modules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("g");
+        write(&root, "settings.gradle", "include 'app', 'lib', 'docs', 'shared'");
+        write(&root, "app/build.gradle", "plugins { id 'com.android.application' }");
+        write(&root, "lib/build.gradle", "plugins { id 'java-library' }");
+        write(&root, "docs/build.gradle", "");
+        write(&root, "shared/build.gradle", "plugins { id 'com.android.kotlin.multiplatform.library' }");
+        let mut model = crate::load(&root, &tmp.path().join("cache"), None);
+        let args = |model: &BuildModel, module: Option<&str>, kind| {
+            let module = module.map(|m| root.join(m));
+            let plan = super::plan(&root, model, kind, module.as_deref(), None, None, &CancellationToken::new());
+            plan.unwrap().steps[0].args[1..].to_vec()
+        };
+        assert_eq!(args(&model, None, BuildKind::Build), ["classes", "testClasses"]);
+
+        // What a sync reports (`android::add_unit_test_tasks` and the task list).
+        for p in &mut model.gradle[0].projects {
+            p.android = ["app", "shared"].contains(&p.dir.as_str());
+            if p.dir == "app" {
+                p.android_variant = Some("freeDebug".into());
+                p.tasks =
+                    vec![crate::GradleTask { name: "compileFreeDebugUnitTestSources".into(), ..Default::default() }];
+            }
+        }
+        let app = [":app:assembleFreeDebug", ":app:compileFreeDebugUnitTestSources"];
+        let lib = [":lib:classes", ":lib:testClasses"];
+        assert_eq!(args(&model, Some("app"), BuildKind::Build), app);
+        assert_eq!(args(&model, Some("app"), BuildKind::Rebuild), [&[":app:clean"], &app[..]].concat());
+        assert_eq!(args(&model, Some("lib"), BuildKind::Build), lib);
+        // A module without variants has only `assemble`; one without classes (root, docs) nothing.
+        let all = [&app[..], &lib, &[":shared:assemble"]].concat();
+        assert_eq!(args(&model, None, BuildKind::Build), all);
+        assert_eq!(args(&model, None, BuildKind::Rebuild), [&["clean"], &all[..]].concat());
     }
 
     #[test]

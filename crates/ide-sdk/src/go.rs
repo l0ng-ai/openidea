@@ -300,8 +300,9 @@ pub fn apply_to_debug(
             merge_flags(&mut args, &flags);
         }
         if elevated && !args.iter().any(|arg| arg == "-buildvcs=false") {
-            // An elevated Delve runs Go as root: git refuses the user's repository as "dubious
-            // ownership" during VCS stamping, so skip VCS metadata for this debug build.
+            // An elevated Delve can run Go as another user (root on Unix): git refuses the user's
+            // repository as "dubious ownership" during VCS stamping, so skip VCS metadata for
+            // this debug build.
             args.push("-buildvcs=false".into());
         }
         resolve_debug_target(program, env, &mut extra, &mut args)?;
@@ -373,9 +374,15 @@ mod command_tests {
         assert_eq!(program.as_deref(), root.join("a").to_str());
         let value: Value = serde_json::from_str(extra.as_deref().unwrap()).unwrap();
         assert!(value.get("__goTargets").is_none());
-        let error =
-            apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut launch("./..."), &GoBuildTags::default(), false)
-                .unwrap_err();
+        let error = apply_to_debug(
+            &mut env,
+            &mut program,
+            &mut Vec::new(),
+            &mut launch("./..."),
+            &GoBuildTags::default(),
+            false,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("requires one package"), "{error}");
         std::fs::write(root.join("main.go"), "package main\nfunc main(){helper()}\n").unwrap();
         std::fs::write(root.join("helper.go"), "package main\nfunc helper(){}\n").unwrap();

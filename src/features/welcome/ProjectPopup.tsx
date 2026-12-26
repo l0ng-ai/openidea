@@ -7,7 +7,17 @@ import { phoneServes } from "@/phone/route";
 import { onPhoneProjectsChanged } from "@/phone/project";
 import { executeAction, useActions } from "@/platform/actions";
 import { call, commands, isTauri, type OpenProject } from "@/platform/ipc";
-import { HighlightedText, Icon, IconButton, PickerPopup, SearchField, showContextMenu, type IconName, T } from "@/ui";
+import {
+  HighlightedText,
+  Icon,
+  IconButton,
+  PickerPopup,
+  pointerRests,
+  SearchField,
+  showContextMenu,
+  type IconName,
+  T,
+} from "@/ui";
 import type { ProjectPopupProps } from "@/workbench/contributions";
 import { askRemoveRecent, openProjectMenu, ProjectBadge, recentMenu, unavailableTitle } from "./RecentList";
 import { RemoteKindTag } from "@/workbench/ProjectBadge";
@@ -183,7 +193,7 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
               aria-selected={i === current}
               data-index={i}
               className={clsx(styles.row, e.kind === "project" && styles.projectRow, i === current && styles.active)}
-              onMouseMove={() => i !== current && setActive(i)}
+              onMouseMove={(ev) => i !== current && !pointerRests(ev) && setActive(i)}
               onClick={(ev) => activate(e, projectWindowOverride(ev))}
               onContextMenu={(ev) => {
                 if (e.kind !== "project") return;

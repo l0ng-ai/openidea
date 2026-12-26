@@ -1,5 +1,5 @@
-import type { DbDriver } from "@/platform/ipc";
 import { lex, type Token } from "./lexer";
+import type { SqlDriver } from "./dialect";
 
 /** Statements that only read. */
 const READ_VERBS = new Set(["SELECT", "WITH", "VALUES", "TABLE", "SHOW", "DESCRIBE", "DESC", "EXPLAIN"]);
@@ -43,6 +43,8 @@ const SQLITE_READ_PRAGMAS = new Set([
 
 /** Snowflake's stage listings read too. */
 const SNOWFLAKE_READ_VERBS = new Set(["LIST", "LS"]);
+/** DuckDB's FROM-first form (`FROM t SELECT …`) is a SELECT in a different word order; SUMMARIZE profiles a table. */
+const DUCKDB_READ_VERBS = new Set(["FROM", "SUMMARIZE"]);
 /** Snowflake functions that act on the account or depend on the statements run before. */
 const SNOWFLAKE_WRITES = /^(SYSTEM\$.*|LAST_QUERY_ID|RESULT_SCAN)$/;
 
@@ -70,7 +72,7 @@ function sqlitePragmaReadOnly(tokens: readonly Token[], first: number): boolean 
 }
 
 /** Whether running `text` again only reads (paging a result re-runs its query). */
-export function isReadOnlyQuery(text: string, driver: DbDriver): boolean {
+export function isReadOnlyQuery(text: string, driver: SqlDriver): boolean {
   const lexed = lex(text, driver);
   const tokens = lexed.tokens;
   const first = tokens.find((t) => t.text !== "(");
@@ -83,6 +85,11 @@ export function isReadOnlyQuery(text: string, driver: DbDriver): boolean {
   if (first.upper === "PRAGMA") {
     return driver === "sqlite" && !writes && sqlitePragmaReadOnly(tokens, tokens.indexOf(first));
   }
-  if (!READ_VERBS.has(first.upper) && !(snowflake && SNOWFLAKE_READ_VERBS.has(first.upper))) return false;
+  if (
+    !READ_VERBS.has(first.upper) &&
+    !(snowflake && SNOWFLAKE_READ_VERBS.has(first.upper)) &&
+    !(driver === "duckdb" && DUCKDB_READ_VERBS.has(first.upper))
+  )
+    return false;
   return !writes;
 }

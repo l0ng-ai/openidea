@@ -21,7 +21,7 @@ crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, mi
 crates/ide-host/src/bin/openidea-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.26.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.27.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -329,6 +329,17 @@ dependency never blocks; when present it starts first. A plugin that lists a
 plugin as optional and contributes to its points has those contributions
 applied when that plugin is installed or enabled later, without a restart.
 
+**Installing from the marketplace.** A plugin installs together with the
+required plugins that are missing or too old, and with what those require, from
+one install page that lists each plugin with its own permissions. If one of them
+cannot be downloaded or installed, none is, and the versions in use before stay.
+The plugin's own optional dependencies are offered unchecked. When a required
+plugin is not in the marketplace, no version suits every plugin that needs it,
+or plugins require each other, the IDE names them and installs nothing.
+`openidea-plugin index` writes each package's `[[depends]]` to the index for
+this; with an entry that lists none, the plugin installs alone. So does a plugin
+installed from disk.
+
 **Reading contributions.** The plugin that declares a point reads what others
 contributed with `host::extension_contributions(point)` (see _API 1.5_), and
 hears `EventKind::ExtensionsChanged` when that changes. A contribution is data:
@@ -489,7 +500,7 @@ are always available. Calling a gated function without its capability returns
 
 ### API 1.26
 
-API 1.26.0 is in development on `main`. Use `engines.openidea = "^1.26"` and the
+API 1.26.0 is frozen in the 0.1.63 nightly. Use `engines.openidea = "^1.26"` and the
 matching SDK. Plugins for 1.25 and earlier keep working.
 
 **Gated status bar items.** `when` on a `[[contributes.statusBar]]` entry hides the
@@ -689,7 +700,8 @@ and an optional reset time. Subscribe to `agent-limits-changed` to read them
 again when the cache changes or clears. The event carries only the provider ID.
 
 A line marker provider can call `Project::refresh_line_markers` when a background
-index is ready. Pass a relative file path or `None` for the whole project.
+index is ready. Pass a relative file path or `None` for the whole project. An inlay
+hint provider has `Project::refresh_inlay_hints` for the same purpose (API 1.27).
 
 Call `host::set_web_tab_badge(tab_id, key, tone, text, tooltip)`
 (`views.set-web-tab-badge`) to display a compact count or short label pill
@@ -1384,6 +1396,7 @@ then run `openidea-plugin check`.
 | `host::open_editor(path, selection)`                                                                           | `editor.open`                                | API 1.4: open/select a project file (`project.read`), plugin-dir file, or install-directory file (read-only); same path rules as `views.open-location`. Commands/events of a window only.                                                                                                                                                                                                                                                   |
 | `Project::refresh_line_markers(path)`                                                                          | `editor.refresh-line-markers`                | API 1.24: ask again for line markers in a trusted project, for a project-relative file or all declared languages (`None`). No extra capability.                                                                                                                                                                                                                                                                                             |
 | `Project::refresh_rendered_docs(path)`                                                                         | `editor.refresh-rendered-docs`               | API 1.25: ask again for rendered documentation in a trusted project, for a project-relative file or all open editors of the declared languages (`None`). No extra capability; requires a `rendered-doc` provider declaration.                                                                                                                                                                                                               |
+| `Project::refresh_inlay_hints(path)`                                                                           | `editor.refresh-inlay-hints`                 | API 1.27: ask again for inlay hints in a trusted project, for a project-relative file or all open editors of the declared languages (`None`). No extra capability; requires an `inlay-hints` provider declaration.                                                                                                                                                                                                                          |
 | `TextEditor::set_selections(ranges)`, `reveal(range)`                                                          | `editor.text-editor`                         | API 1.4: selections or scrolling in this window's already open editor; no capability. Commands/events only, UTF-16 coordinates.                                                                                                                                                                                                                                                                                                             |
 | `host::set_decorations`, `clear_decorations`                                                                   | `decorations.{set,clear}`                    | API 1.4: project-scoped editor annotations cleared on plugin stop. Requires `project.read`.                                                                                                                                                                                                                                                                                                                                                 |
 | `host::set_markdown_decorations`                                                                               | `decorations.set-markdown`                   | API 1.16: the same sets with `markdown_hover` cards; shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                                                                                                                             |
@@ -1393,6 +1406,8 @@ then run `openidea-plugin check`.
 | `host::set_font_decorations`                                                                                   | `decorations.set-fonts`                      | API 1.26: editor decorations with a `font` override (`family`, `size_percent` 50–200, `weight`, `style`); unset dimensions keep normal styling, empty overrides are dropped, and an out-of-range size fails the call. Shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                            |
 | `host::set_font_labels`                                                                                        | `decorations.set-label-fonts`                | API 1.26: inline labels with a `font` override for the label text; the characters under it are unchanged. Shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                                                                        |
 | `host::set_file_decoration`, `clear_file_decorations`                                                          | `decorations.{set-file,clear-file}`          | API 1.4: project-tree badges/styles. Requires `project.read`.                                                                                                                                                                                                                                                                                                                                                                               |
+| `host::set_editor_notice`                                                                                      | `decorations.set-editor-notice`              | API 1.27: file banners with up to three command links. Requires `project.read`.                                                                                                                                                                                                                                                                                                                                                             |
+| `host::clear_editor_notice`                                                                                    | `decorations.clear-editor-notice`            | API 1.27: withdraw a notice from one or all files. Requires `project.read`.                                                                                                                                                                                                                                                                                                                                                                 |
 | `host::set_file_note`                                                                                          | `decorations.set-file-note`                  | API 1.7: a note after the name in the project tree (one line, at most 200 characters). Requires `project.read`.                                                                                                                                                                                                                                                                                                                             |
 | `host::set_file_icon`, `set_file_icons`                                                                        | `decorations.{set-file-icon,set-file-icons}` | API 1.8: assign one of the plugin's declared `[[contributes.fileIcons]]` icons to a file or plain folder by path (individually or up to 10,000 entries per set). Requires `project.read`.                                                                                                                                                                                                                                                   |
 | `Project::search_text(query, limit)`                                                                           | `workspace.project.search-text`              | API 1.4: cancellable Find in Files with unsaved documents and project excludes, at most 10,000 matches. Requires `project.read`.                                                                                                                                                                                                                                                                                                            |
@@ -2050,6 +2065,39 @@ set in all projects. Each plugin has at most 50 editor sets and 50 tree sets,
 10,000 editor items per file across its sets, and 4 MiB total metadata. Disabling,
 unloading or crashing the plugin withdraws them; idle reclamation preserves them.
 
+API 1.27 adds file notices above text editors. Declare `engines.openidea = "^1.27"`
+and request `project.read`. For example, for a declared `sync` command:
+
+```rust
+use openidea_plugin::{CardAction, EditorNotice, host};
+
+host::set_editor_notice(path, "scope", &EditorNotice {
+    level: "warning".into(),
+    text: "This file is outside the sync scope".into(),
+    icon: None,
+    actions: vec![CardAction {
+        label: "Resync file".into(),
+        command: "sync".into(),
+        argument: Some(path.into()),
+        icon: None,
+        tooltip: None,
+    }],
+})?;
+```
+
+Notices follow the file across splits, windows and reopens. They appear below
+built-in banners in plugin and notice id order. Use one nonempty line of up to
+256 characters, a level of `info` (the fallback), `warning` or `error` and an
+optional icon name or declared marker SVG path. Up to three actions run the
+plugin's own commands with their arguments in the clicking window, with the
+same grants as Find Action. Invalid updates leave the previous notice intact.
+
+The same id replaces the notice for that file. Dismissing it hides it there
+until the next set. Use `host::clear_editor_notice(Some(path), "scope")` for
+one file or `host::clear_editor_notice(None, "scope")` for all files. Notice
+ids are independent of editor and tree sets. Each plugin may use 16 ids and
+three notices per file within the shared 4 MiB decoration budget.
+
 API 1.16 adds `set_markdown_decorations`: the same items, limits and set ids, with
 `markdown_hover` rendered as a hover card (the editor's Markdown hover, including
 code highlighting and safe links) while the pointer rests on the range or its
@@ -2583,7 +2631,12 @@ it, with the same prompts and editor window as `resolve_code_action`. File actio
 the tool that found them (`source`) and be `unnecessary` (faded) or
 `deprecated` (struck through).
 Editor providers run under the edit-path budget: 50 ms, after which the
-result is dropped, and an interruption at 500 ms. Navigation the user asked
+result is dropped (logged as a warning at most once a minute per plugin and
+call kind, with the elapsed or queued time and host-call summary), and an
+interruption at 500 ms. Each host read (`Project::read_file`, `fs`, …) is a
+round-trip of up to a few milliseconds against those 50 ms, so keep per-call
+reads to a handful or answer from state kept in memory, and check
+`host::call_budget()` (`answer_ms`) before optional work. Navigation the user asked
 for (`definition`, `implementation`, `type-definition`) has 500 ms and 2 s
 instead; `implementation` for gutter markers keeps the edit-path budget. Every plugin providing a
 kind is asked at the same time, so each has the whole budget. When a
@@ -2603,6 +2656,11 @@ usual 400 ms debounce. Hidden tabs wait until shown. Existing markers stay
 until an answer arrives. The call requires project trust and returns `invalid`
 if the plugin declares no `line-markers` provider. See the
 [`timers` fixture](../crates/ide-plugin/tests/fixtures/timers/src/lib.rs).
+
+With `engines.openidea = "^1.27"`, an `inlay-hints` provider whose hints come from
+background data (versions looked up on a server, say) answers from its cache and
+calls `project.refresh_inlay_hints(Some("libs.versions.toml"))?` once the data is
+there. It follows the rules of `refresh_line_markers`.
 
 Providers run in the plugin's one instance, with its commands, events and
 views: they see the same memory (Checkstyle answers quick fixes from the
@@ -3050,6 +3108,37 @@ symbols the plugin can rename, implement `RenameProvider` and register it with
 - Calls use the command budget and honour cancellation. Host imports keep
   their normal capability checks.
 
+### Rename policy (API 1.27)
+
+A plugin can opt into a policy without providing rename edits. Declare the
+`rename-policy` kind for the relevant editor languages and export
+`RenamePolicyProvider` with `register_plugin!(MyPlugin, rename_policy)`.
+This is an optional separate component export (`rename-policy-provider`);
+existing API 1.21 rename components do not need to change.
+
+```toml
+[[contributes.providers]]
+kinds = ["rename-policy"]
+languages = ["toml"]
+```
+
+- `rename_veto(doc, at)` returns `NotApplicable` for anchors the plugin
+  does not govern (including other files in the same language), `Allowed`
+  to permit the rename and opt into name validation, or `Rejected(reason)`
+  to show a refusal before editing. Inspect the document path and position to
+  restrict the policy to the intended files and symbols.
+- `validate_name(doc, at, new_name)` returns an optional refusal message
+  for a proposed name. The host opens the name dialog for applicable symbols,
+  validates input inline and rechecks the policy before computing rename edits.
+  This applies to indexed, native-server and plugin-provided symbol renames.
+- A check must complete within the edit-path budget. If a declared, enabled
+  policy fails or times out, the rename does not proceed. No new capability
+  is required; normal host import permission checks still apply.
+- Project-tree file and directory rename actions are not in scope.
+
+The `rename-policy` fixture shows a policy on indexed names without an edit
+provider.
+
 ### Snippets (API 1.4)
 
 Contribution-only or code plugins can package read-only live templates:
@@ -3215,8 +3304,11 @@ does not search `PATH`, reveal a path or start a process.
 - `NotGranted` means the permission is undeclared or refused.
 - `NotApproved` means the user granted the permission but no file was pinned.
   Installing the tool alone leaves the state unchanged.
-- `Changed` means the pinned file is missing or no longer matches. Use
-  **Reset executable** in Settings › Plugins to review the replacement.
+- `Changed` means the pinned file is missing or no longer matches. In
+  **Settings › Plugins**, select the scope that owns the approval. If the file
+  was replaced, **Approve new file** lets you review and confirm the replacement
+  at the same path in that scope without searching `PATH`. If the file is
+  missing, use **Choose executable…** or **Reset executable**.
 - `Ready` means the approved file still matches.
 
 In a command invoked by the user, for example:
@@ -3323,6 +3415,22 @@ native IDs with `parent = Some("mod/A")`. A virtual folder can itself have a
 virtual parent. With no `icon`, it uses the native folder icon. The IDE scopes
 virtual IDs to the pane and native parent. Omitted native children remain at the
 end in native order. Return `None` to keep the original child list.
+
+`inline_folders` (API 1.27, optional) names folders by path, below or equal to
+the parent, whose own rows disappear: their children, arranged by their own
+`modify_children` call, show in their place. Inlining `src` puts the source sets
+directly below their module; inlining the project root shows its children at the
+top level. An older IDE ignores the export and keeps the rows.
+
+The call shares the time budget of `modify_children` and has the same limits. If
+it fails, takes too long or names too many folders, every folder keeps its row.
+So does a folder that is empty, still loading or cannot be read. The children
+follow the view options for hidden and excluded files as they would below their
+folder's row, and rows with the same name show the folder they come from.
+
+Rows are still real files and folders: **New**, **Paste** and a drop on the
+parent's row act on the parent, never on an inlined folder, which has no row to
+act on. On a row that took a folder's place they act on that row's own path.
 
 After rules change, call `host::refresh_project_view("go-folders", None)` or
 pass the affected real directory. Stable virtual IDs let the pane retain its

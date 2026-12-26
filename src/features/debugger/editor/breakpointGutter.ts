@@ -12,14 +12,8 @@ import {
   type Transaction,
 } from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, ViewPlugin, lineNumberMarkers, type ViewUpdate } from "@codemirror/view";
-import {
-  editorsFor,
-  lineMarks,
-  mirroredChange,
-  remoteChange,
-  useEditorRegistry,
-  type EditorDocContext,
-} from "@/editor/api";
+import { lineMarks, type EditorDocContext, type LineMarkStore } from "@/editor/api";
+import { followClosedFiles } from "@/editor/core/markedFiles";
 import { sameLineMark, type LineMark } from "@/platform/lineMark";
 import {
   isConditional,
@@ -37,6 +31,7 @@ import {
   setAllBreakpoints,
   updateBreakpoint,
   useBreakpoints,
+  withLost,
 } from "../breakpoints/store";
 import { classFileBreakpointReason, isClassFile } from "@/platform/classFiles";
 import { tx } from "@/platform/i18n";
@@ -54,7 +49,6 @@ import {
   type SpecialMark,
 } from "../breakpoints/special";
 import { toggleBreakpointSmart } from "../breakpoints/toggle";
-import { mapInlineWatches } from "../inlineWatches";
 import { sessionsRunning, useDebug } from "../state";
 import { openBreakpointPopover } from "../ui/popoverStore";
 import styles from "./editor.module.css";
@@ -140,13 +134,56 @@ function followEdit<T extends LineMark>(marks: readonly T[], tr: Transaction): T
   return [...mapLines(onLines, tr.startState.doc, tr.changes, tr.newDoc), ...marks.filter((b) => b.lost)];
 }
 
-/** For backend patches applied to every pane: the one editor of `path` that moves the stored inline watches. */
-function isWriter(view: EditorView, path: string): boolean {
-  const editors = editorsFor(path);
-  if (editors.length <= 1) return true;
-  const active = useEditorRegistry.getState().active;
-  const writer = editors.find((e) => e === active) ?? editors[0];
-  return writer?.view === view;
+const breakpointMarks = (path: string): LineMarkStore<BreakpointEntry> => ({
+  key: `breakpoints:${path}`,
+  read: () => allBreakpointsOf(path),
+  write: (all) => setAllBreakpoints(path, all),
+  subscribe: (changed) =>
+    useBreakpoints.subscribe(
+      (s, prev) => (s.byFile[path] !== prev.byFile[path] || s.lost[path] !== prev.lost[path]) && changed(),
+    ),
+  same: (a, b) => sameLineMark(a, b) && sameEntries([a], [b]),
+  update: (b, patch) => ({ ...b, ...patch }),
+  edit: followEdit,
+  onePerLine: true,
+});
+
+const specialBreakpointMarks = (path: string): LineMarkStore<SpecialMark> => ({
+  key: `specialBreakpoints:${path}`,
+  read: () => specialMarks(path),
+  write: (all) => setSpecialLines(path, all),
+  subscribe: (changed) =>
+    useSpecialBreakpoints.subscribe((s, prev) => (s.methods !== prev.methods || s.fields !== prev.fields) && changed()),
+  same: (a, b) => a.id === b.id && sameLineMark(a, b),
+  // The store has no line for a lost one.
+  update: (b, patch) => ({ ...b, ...patch, ...(patch.lost ? { line: 0 } : {}) }),
+  edit: followEdit,
+  onePerLine: true,
+  keepsPlace: true,
+});
+
+/** Breakpoints also follow their lines in files that have no editor. */
+export function followClosedBreakpoints(): () => void {
+  const disposers = [
+    followClosedFiles<BreakpointEntry>({
+      paths: () => Object.keys(withLost(useBreakpoints.getState())),
+      marks: breakpointMarks,
+      subscribe: (changed) =>
+        useBreakpoints.subscribe((s, prev) => (s.byFile !== prev.byFile || s.lost !== prev.lost) && changed()),
+    }),
+    followClosedFiles<SpecialMark>({
+      paths: () => {
+        const { methods, fields } = useSpecialBreakpoints.getState();
+        return [...methods, ...fields].flatMap((b) => b.path ?? []);
+      },
+      marks: specialBreakpointMarks,
+      subscribe: (changed) =>
+        useSpecialBreakpoints.subscribe(
+          (s, prev) => (s.methods !== prev.methods || s.fields !== prev.fields) && changed(),
+        ),
+    }),
+  ];
+  return () => disposers.forEach((dispose) => dispose());
 }
 
 function lineAtEvent(view: EditorView, e: MouseEvent): number | null {
@@ -200,32 +237,8 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
     );
   }
   const path = ctx.path;
-  const lines = lineMarks<BreakpointEntry>({
-    read: () => allBreakpointsOf(path),
-    write: (all) => setAllBreakpoints(path, all),
-    subscribe: (changed) =>
-      useBreakpoints.subscribe(
-        (s, prev) => (s.byFile[path] !== prev.byFile[path] || s.lost[path] !== prev.lost[path]) && changed(),
-      ),
-    same: (a, b) => sameLineMark(a, b) && sameEntries([a], [b]),
-    update: (b, patch) => ({ ...b, ...patch }),
-    edit: followEdit,
-    onePerLine: true,
-  });
-  const special = lineMarks<SpecialMark>({
-    read: () => specialMarks(path),
-    write: (all) => setSpecialLines(path, all),
-    subscribe: (changed) =>
-      useSpecialBreakpoints.subscribe(
-        (s, prev) => (s.methods !== prev.methods || s.fields !== prev.fields) && changed(),
-      ),
-    same: (a, b) => a.id === b.id && sameLineMark(a, b),
-    // The store has no line for a lost one.
-    update: (b, patch) => ({ ...b, ...patch, ...(patch.lost ? { line: 0 } : {}) }),
-    edit: followEdit,
-    onePerLine: true,
-    keepsPlace: true,
-  });
+  const lines = lineMarks(breakpointMarks(path));
+  const special = lineMarks(specialBreakpointMarks(path));
   const field = StateField.define<RangeSet<BreakpointMarker>>({
     create: (state) => buildMarkers(state, path),
     update(value, tr) {
@@ -289,13 +302,7 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
       }
 
       update(u: ViewUpdate) {
-        if (!u.docChanged) return;
-        this.scheduleRebuild();
-        // Split panes mirror one document: only the originating view moves the stored inline watches.
-        const mirrored = u.transactions.some((tr) => tr.annotation(mirroredChange));
-        const remote = u.transactions.some((tr) => tr.annotation(remoteChange));
-        if (!mirrored && (!remote || isWriter(u.view, path)))
-          mapInlineWatches(path, u.startState.doc, u.changes, u.state.doc);
+        if (u.docChanged) this.scheduleRebuild();
       }
 
       /** Hovering a breakpoint the debugger couldn't bind shows the debugger's reason. */

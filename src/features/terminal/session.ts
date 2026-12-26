@@ -5,6 +5,8 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { noteCopySource } from "@/platform/clipboardSource";
+import { recordClipboard } from "@/editor/core/clipboardHistory";
+import { openToolPasteHistory, registerToolPasteHistory } from "@/editor/core/view/PasteHistoryDialog";
 import type { Terminal, IDecoration, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { ImageAddon } from "@xterm/addon-image";
@@ -623,6 +625,13 @@ export class TerminalSession {
       dispose: () => this.setPromptEnd(undefined),
     });
     this.disposables.push(
+      {
+        dispose: registerToolPasteHistory(
+          this.host,
+          () => this.pasteFromHistory(),
+          () => !!this.clipboardTarget() && this.host.isConnected,
+        ),
+      },
       { dispose: installTerminalPaste(this.host, (text) => this.paste(text), this.clipboardTarget) },
       { dispose: installTerminalDrop(this.host, (text) => this.paste(text), this.clipboardTarget) },
     );
@@ -665,6 +674,18 @@ export class TerminalSession {
   pasteClipboard() {
     if (this.clipboardTarget()) this.focus();
     return pasteTerminalClipboard((text) => this.paste(text), this.clipboardTarget);
+  }
+  pasteFromHistory() {
+    const target = this.clipboardTarget();
+    if (!target) return;
+    openToolPasteHistory(
+      {
+        element: this.host,
+        canPaste: () => this.host.isConnected && target.current(),
+        focus: () => this.focus(),
+      },
+      (text) => this.paste(text),
+    );
   }
   /** Applies Settings › Tools › Terminal changes to a live session. */
   applySettings(t: TerminalSettingsValid) {
@@ -914,6 +935,9 @@ export class TerminalSession {
     }
     // WebKitGTK (Linux) and WebView2 keep the fcitx5 deduplication gate.
     const onKeyDown = (e: KeyboardEvent) => {
+      // Doubao sends VK_NONAME before revising its transcript. Keep xterm from committing
+      // the draft until xtermjs/xterm.js#6398 is fixed in the bundled version.
+      if (os === "windows" && e.isComposing && e.keyCode === 252) return e.stopPropagation();
       // A voice shortcut's Meta would make xterm send the unconverted text.
       if (os === "windows" && this.ime.isComposing && e.key === "Meta") return e.stopPropagation();
       if (e.keyCode === 229) this.ime.begin();
@@ -1292,6 +1316,7 @@ export class TerminalSession {
   copySelection(): boolean {
     const text = this.term.getSelection();
     if (!text) return false;
+    recordClipboard(text);
     noteCopySource(text, { kind: "terminal", title: this.snapshot.appTitle ?? this.snapshot.title });
     void writeClipboardText(text).catch(() => undefined);
     return true;

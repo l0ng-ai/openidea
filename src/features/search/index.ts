@@ -11,6 +11,7 @@ import { onFileOperation, onFilesMoved } from "@/platform/fileOps";
 import { onIdeEvent } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
+import { isSwitchingTransport, projectLocation } from "@/platform/remote";
 import { EDIT_SCOPES_ACTION } from "@/platform/search";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import {
@@ -23,7 +24,7 @@ import {
   searchCategories,
 } from "@/workbench/contributions";
 import { BookmarkPopupsOverlay } from "./bookmarks/BookmarkPopups";
-import { bookmarkGutter } from "./bookmarks/gutter";
+import { bookmarkGutter, followClosedBookmarks } from "./bookmarks/gutter";
 import {
   fileBookmarksInList,
   bookmarkByMnemonic,
@@ -209,6 +210,7 @@ export function activate(): void | (() => void) {
   registerCategoryActions();
 
   const disposers: Array<() => void> = [
+    followClosedBookmarks(),
     onSearchCategoriesChanged(registerCategoryActions),
     installTracking(),
     provideFindResults(openEditorResults),
@@ -675,12 +677,19 @@ export function activate(): void | (() => void) {
     disposeFindWindow();
     loadBookmarks(root);
   };
+  let location = projectLocation(useProject.getState().project?.root);
   onProject(useProject.getState().project?.root ?? null);
   window.addEventListener("focus", recheckBookmarkFiles);
   disposers.push(
     () => window.removeEventListener("focus", recheckBookmarkFiles),
     useProject.subscribe((s, prev) => {
+      const from = location;
+      location = projectLocation(s.project?.root);
       if (s.project?.root === prev.project?.root) {
+        if (location !== from && !isSwitchingTransport()) {
+          closeAllPopups();
+          disposeFindWindow();
+        }
         // A folder was attached again, or another host has the same path.
         if (s.project !== prev.project || (prev.opening && !s.opening)) void checkBookmarkFiles();
         return;

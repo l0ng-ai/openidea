@@ -134,6 +134,20 @@ describe("optimizerAgent", () => {
     });
   });
 
+  it("uses Claude Code's plan mode, and no other agent's", () => {
+    const modes = (...values: string[]) => ({
+      ...modeOption,
+      values: values.map((value) => ({ ...modeOption.values[0]!, value })),
+    });
+    const claude = modes("default", "acceptEdits", "plan", "bypassPermissions");
+    expect(optimizerAgent({ ...target, config: [modelOption("smart"), claude] }, "/p")?.config[1]).toEqual({
+      id: modeOption.id,
+      value: "plan",
+    });
+    const other = modes("default", "plan", "yolo");
+    expect(optimizerAgent({ ...target, config: [modelOption("smart"), other] }, "/p")).toBeNull();
+  });
+
   it("never falls back to a different model, an ask mode or another composer", () => {
     for (const config of [
       [modelOption(null), modeOption],

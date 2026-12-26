@@ -155,10 +155,7 @@ pub fn run() {
 
     let app = tauri::Builder::default().manage(WindowsState::default()).channel_interceptor(
         |_webview, _callback, _index, body| {
-            ipc_trace::note_channel(match body {
-                tauri::ipc::InvokeResponseBody::Json(json) => json.len(),
-                tauri::ipc::InvokeResponseBody::Raw(bytes) => bytes.len(),
-            });
+            ipc_trace::note_channel(ipc_trace::body_len(body));
             // Not handled here: the channel sends it as usual.
             false
         },
@@ -275,8 +272,13 @@ pub fn run() {
         let state = AppState::new(app.handle().clone(), local_data_dir)?;
         let windows = app.state::<WindowsState>();
         if let Ok(cwd) = std::env::current_dir() {
-            match windows::cli_launch(&std::env::args().collect::<Vec<_>>(), &cwd) {
-                Ok(Some(launch)) => windows.set_launch("main", launch),
+            let args: Vec<_> = std::env::args().collect();
+            match windows::external_launch(&args, &cwd, &state.ssh) {
+                Ok(Some(windows::ExternalLaunch::Launch(launch))) => windows.set_launch("main", *launch),
+                // Once the projects of the last session are open again.
+                Ok(Some(windows::ExternalLaunch::LinkedFile(_))) => {
+                    windows::on_second_instance(app.handle(), args, String::new());
+                }
                 Ok(None) => {}
                 Err(error) => windows::report_cli_error(app.handle(), error),
             }
@@ -365,6 +367,7 @@ pub fn run() {
                 // Any window can be the one a plugin is asking, an auxiliary one included:
                 // without this its prompt survives the window and the plugin waits forever.
                 state.plugins.forget_client(window.label());
+                state.new_project_hosts.lock().remove(window.label());
             }
             window_zoom::forget(window.label());
             if let Some(menu_state) = window.try_state::<menu::MenuState>() {
@@ -438,6 +441,9 @@ pub fn run() {
         }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = &event {
+            for link in urls.iter().filter(|url| url.scheme() == ide_cli::link::SCHEME) {
+                windows::on_second_instance(app, vec![String::new(), link.to_string()], String::new());
+            }
             let paths = windows::opened_paths(urls);
             if app.try_state::<AppState>().is_some() {
                 windows::open_paths(app, paths);

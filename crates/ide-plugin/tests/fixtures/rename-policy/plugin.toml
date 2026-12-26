@@ -1,0 +1,9 @@
+id = "test.rename-policy"
+name = "Rename policy fixture"
+version = "0.1.0"
+engines.openidea = "^1.27"
+wasm = "dist/plugin.wasm"
+
+[[contributes.providers]]
+kinds = ["rename-policy"]
+languages = ["plaintext", "text"]

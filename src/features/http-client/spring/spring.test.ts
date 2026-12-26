@@ -211,6 +211,52 @@ describe("Spring mappings (Kotlin)", () => {
 });
 
 describe("mapping conditions", () => {
+  it("omits bound parameters and headers that the mapping requires to be absent", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = "!debug")
+class ItemController {
+    @GetMapping(path = "/items", headers = "!X-Legacy")
+    String list(@RequestParam(name = "debug", defaultValue = "false") boolean debug,
+                @RequestParam(name = "page", defaultValue = "1") int page,
+                @RequestHeader(name = "x-legacy", required = false) String legacy,
+                @RequestHeader(name = "X-Mode", defaultValue = "brief") String mode) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items?page=1\nX-Mode: brief\n",
+    );
+  });
+
+  it("keeps differently cased query parameters and allowed defaults for unequal values", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(headers = {"!X-Old", "X-Mode!=test", "!Accept"})
+class ReportController {
+    @GetMapping(params = {"!debug", "mode!=test"})
+    String list(@RequestParam(name = "Debug", defaultValue = "no") String debug,
+                @RequestParam(defaultValue = "live") String mode,
+                @RequestHeader(name = "X-Old", defaultValue = "1") int old,
+                @RequestHeader(name = "X-Mode", defaultValue = "live") String header,
+                @RequestHeader(name = "Accept", defaultValue = "text/plain") String accept) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ReportController.list\nGET http://localhost/?Debug=no&mode=live\nX-Mode: live\nAccept: text/plain\n",
+    );
+  });
+
+  it("keeps literal exclamation marks in required values and skips negated conditions", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = {"tag=go!", "!debug", "type!=test"})
+class ItemController {
+    @GetMapping(path = "/items", headers = {"X-Mode=!live", "!X-Skip", "X-Id!=bad"})
+    String list() { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items?tag=go!\nX-Mode: !live\n",
+    );
+  });
+
   it("includes headers required by name while keeping bound defaults", () => {
     const [controller] = springControllers(`
 @RestController
@@ -251,6 +297,21 @@ class FormController {
     expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost", body: { name: "" } })).toBe(
       "### FormController.submit\nPOST http://localhost/form\ncontent-type: application/x-www-form-urlencoded\n\nname=\n",
     );
+  });
+
+  it("keeps form media parameters in the header and renders form fields for a mixed-case type", () => {
+    const [controller] = springControllers(`
+@RestController
+class FormController {
+    @PostMapping(path = "/form", consumes = "Application/X-WWW-Form-Urlencoded; charset=UTF-8")
+    void submit(@RequestBody MultiValueMap<String, String> form) {}
+}`);
+    const endpoint = controller!.endpoints[0]!;
+    const host = "http://localhost";
+    const header =
+      "### FormController.submit\nPOST http://localhost/form\nContent-Type: Application/X-WWW-Form-Urlencoded; charset=UTF-8\n\n";
+    expect(renderRequest(endpoint, { host, body: { name: "", age: 0 } })).toBe(header + "name=&age=\n");
+    expect(renderRequest(endpoint, { host })).toBe(header + "\n");
   });
 
   it("emits consumes and produces once when the method also binds those headers", () => {

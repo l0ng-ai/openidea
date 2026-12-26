@@ -581,9 +581,17 @@ const blameTheme = EditorView.baseTheme({
 
 export const blameCompartment = new Compartment();
 
+// A preview can be replaced while its initial blame is still in flight.
+const blameRequest = ViewPlugin.define(() => ({
+  generation: 0,
+  destroy() {
+    ++this.generation;
+  },
+}));
+
 /** Placeholder included in every editor so annotations can be toggled. */
 export function blameSlot(): Extension {
-  return blameCompartment.of([]);
+  return [blameCompartment.of([]), blameRequest];
 }
 
 function lineAt(view: EditorView, from: number): BlameLine | undefined {
@@ -768,12 +776,15 @@ async function ignoreCommit(path: string, commit: string, refresh: () => void) {
 /** Toggles annotations in `view`; `text` blames that content instead of the file on
  * disk, `revision` the history it is blamed on (default HEAD). */
 export async function toggleAnnotations(view: EditorView, path: string, text?: string, revision?: string) {
+  const request = view.plugin(blameRequest);
+  const generation = request ? ++request.generation : undefined;
   if (annotationsShown(view)) {
     setAnnotations(view, null, { path });
     return;
   }
   try {
     const lines = await call(commands.vcsBlame(path, text ?? null, revision ?? null));
+    if (generation !== request?.generation) return;
     // A file Git has no commit of (unversioned, ignored, added) would get an empty column.
     if (revision === undefined && lines.every(isUncommitted)) {
       notifications().notify({
@@ -786,6 +797,7 @@ export async function toggleAnnotations(view: EditorView, path: string, text?: s
     }
     setAnnotations(view, lines, { path, text, revision });
   } catch (e) {
+    if (generation !== request?.generation) return;
     notifications().notify({
       group: "vcs",
       level: "error",

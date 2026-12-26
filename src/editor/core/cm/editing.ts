@@ -44,6 +44,7 @@ import { lineContinuation } from "./lineContinuation";
 import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
+import { documentLanguage } from "./renderedDocs";
 import { stringSeam } from "./joinStrings";
 import { isYamlEntry, planYamlMove } from "./yamlMove";
 import { charAround } from "@/platform/codePoints";
@@ -843,6 +844,7 @@ export const KEYWORD_BLOCK_LANGS = new Set([
   "elixir",
   "haskell",
   "shellscript",
+  "fish",
   "julia",
   "erlang",
   "fsharp",
@@ -1693,6 +1695,50 @@ function asBlockComment(text: string, token: string, block: CommentPair): string
   return block.open + body + block.close;
 }
 
+/** Languages where a line starting with `.` goes on with a member access; elsewhere it may start a word. */
+const LEADING_DOT_MEMBER = new Set([
+  "arduino",
+  "arkts",
+  "astro",
+  "c",
+  "cpp",
+  "csharp",
+  "dart",
+  "fsharp",
+  "gdscript",
+  "groovy",
+  "java",
+  "javascript",
+  "javascriptreact",
+  "kotlin",
+  "objective-c",
+  "objective-cpp",
+  "python",
+  "ruby",
+  "rust",
+  "scala",
+  "swift",
+  "typescript",
+  "typescriptreact",
+  "zig",
+]);
+
+/** Whether `before` and `after`, trimmed at the line break between them, join without a space. */
+function joinsTight(language: string, before: string, after: string): boolean {
+  if (!before.trim() || !after) return true;
+  // `{` and `[[` are words in a shell, so `{echo` is another command.
+  if (
+    language === "shellscript" &&
+    (/(?:(?:^|[\s();&|])\{|(?:^|\s)\[\[?)$/.test(before) || /^(?:\}|\]\]?)/.test(after))
+  )
+    return false;
+  if (/[([{]$/.test(before)) return true;
+  // `a.b()`, not `= .red` or `x ?? .red` in Swift, nor `[a, ...b]`.
+  if (after.startsWith("."))
+    return LEADING_DOT_MEMBER.has(language) && /(?:[\p{L}\p{N}_$)\]}"'`]|\S[!>/]|[^\s?]\?)$/u.test(before);
+  return /^[)\]},;]/.test(after);
+}
+
 /** Where a carried comment goes: into a block comment in place, or to the end of the joined line. */
 type Carry = "block" | "end";
 
@@ -1718,6 +1764,8 @@ function joinRange(
   const blocks: Array<{ line: number; from: number; text: string }> = [];
   const moved: Array<{ line: number; gap: string; text: string }> = [];
   let caret = r.head;
+  // The text above a run of blank lines that no space follows yet.
+  let above = "";
   for (let n = first.number; n < last.number; n++) {
     const cur = state.doc.line(n);
     const next = state.doc.line(n + 1);
@@ -1760,11 +1808,10 @@ function joinRange(
       marker && continuesLineComment(state, tree, cur, next, lead, carry.has(n), curTrim, marker[1]!)
         ? marker[0].length
         : 0;
+    if (curTrim.trim()) above = curTrim;
     const sep =
-      continuation?.separator ??
-      (!curTrim.trim().length || !nextText.length || /[([{]$/.test(curTrim) || /^[)\]}.,;]/.test(nextText.slice(skip))
-        ? ""
-        : " ");
+      continuation?.separator ?? (joinsTight(state.facet(documentLanguage), above, nextText.slice(skip)) ? "" : " ");
+    if (sep) above = "";
     changes.push({ from: codeEnd, to: next.from + lead + skip, insert: sep });
     if (n === first.number) caret = codeEnd;
   }

@@ -5,10 +5,12 @@ use ide_core::remote_settings::{SshAuth, SshConfiguration};
 use ide_core::{IdeError, IdeResult};
 
 use crate::algorithms::AlgorithmConfig;
+use crate::proxy::Proxy;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod remote_url;
+pub(crate) use remote_url::known_address;
 pub use remote_url::{resolve_ssh_remote_url, resolve_ssh_remote_url_with};
 
 const MATCH_EXEC_TIMEOUT: Duration = Duration::from_secs(10);
@@ -23,11 +25,22 @@ pub struct SshTarget {
     pub auth: SshAuth,
     /// Private key for [`SshAuth::KeyPair`]; `~/` is the home directory.
     pub key_file: String,
+    /// The proxy the first connection goes through (the target, or its first jump host). It takes the
+    /// place of a `ProxyCommand` of `~/.ssh/config`.
+    pub proxy: Option<Proxy>,
 }
 
 impl From<&SshConfiguration> for SshTarget {
+    /// The proxy comes without its password, which is not part of the settings.
     fn from(c: &SshConfiguration) -> Self {
-        Self { host: c.host.clone(), port: c.port, user: c.user.clone(), auth: c.auth, key_file: c.key_file.clone() }
+        Self {
+            host: c.host.clone(),
+            port: c.port,
+            user: c.user.clone(),
+            auth: c.auth,
+            key_file: c.key_file.clone(),
+            proxy: Proxy::from_settings(&c.proxy),
+        }
     }
 }
 
@@ -686,8 +699,8 @@ fn config_hop(
     (hop, proxy_jump)
 }
 
-/// `[user@]host[:port]` of a `ProxyJump` entry.
-fn jump_hop(config: Option<&Path>, spec: &str) -> Hop {
+/// `[user@]host[:port]`, as in a `ProxyJump` entry.
+pub(crate) fn split_address(spec: &str) -> (Option<&str>, &str, Option<u16>) {
     let (user, rest) = match spec.rsplit_once('@') {
         Some((u, r)) => (Some(u), r),
         None => (None, spec),
@@ -696,6 +709,11 @@ fn jump_hop(config: Option<&Path>, spec: &str) -> Hop {
         Some((h, p)) if p.parse::<u16>().is_ok() => (h, p.parse().ok()),
         _ => (rest, None),
     };
+    (user, host, port)
+}
+
+fn jump_hop(config: Option<&Path>, spec: &str) -> Hop {
+    let (user, host, port) = split_address(spec);
     let (hop, _) = config_hop(config, host, port, user);
     Hop { forwards: Vec::new(), ..hop }
 }

@@ -4165,6 +4165,33 @@ fn deleting_an_added_file_drops_it_from_the_index() {
     assert_eq!(porcelain(&fx), "A  dir/kept.txt\nMD staged.txt\n D tracked.txt");
 }
 
+#[test]
+fn deleting_folders_drops_their_added_files_from_the_index() {
+    let fx = Fixture::new();
+    fx.write("mixed/committed.txt", "base\n");
+    fx.write("mixed-other/committed.txt", "base\n");
+    fx.commit_all("base");
+    fx.write("mixed/sub/added.txt", "new\n");
+    fx.write("mixed-other/added.txt", "new\n");
+    fx.git(&["add", "-A"]);
+    fx.write("loose/data.bin", "data\n");
+    for rel in ["mixed", "loose"] {
+        std::fs::remove_dir_all(fx.path(rel)).unwrap();
+    }
+    Backend::files_deleted(&fx.repo(), &["mixed", "loose"].map(|rel| fx.path(rel))).unwrap();
+    assert_eq!(porcelain(&fx), "A  mixed-other/added.txt\n D mixed/committed.txt");
+}
+
+#[test]
+fn deleting_an_added_file_in_a_repository_without_commits_drops_it_from_the_index() {
+    let fx = Fixture::new();
+    fx.write("added.txt", "new\n");
+    fx.git(&["add", "added.txt"]);
+    std::fs::remove_file(fx.path("added.txt")).unwrap();
+    Backend::files_deleted(&fx.repo(), &[fx.path("added.txt")]).unwrap();
+    assert_eq!(porcelain(&fx), "");
+}
+
 /// What the project tree does for Rename/Move: the disk first, then `file_moved`.
 fn move_in_ide(fx: &Fixture, from: &str, to: &str) {
     std::fs::create_dir_all(fx.path(to).parent().unwrap()).unwrap();

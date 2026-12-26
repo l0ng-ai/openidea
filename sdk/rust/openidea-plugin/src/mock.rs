@@ -244,6 +244,7 @@ struct State {
     font_decorations: BTreeMap<(String, String), Vec<FontDecoration>>,
     font_labels: BTreeMap<(String, String), Vec<FontInlineLabel>>,
     file_decorations: BTreeMap<(String, String), FileDecoration>,
+    editor_notices: BTreeMap<(String, String), EditorNotice>,
     file_notes: BTreeMap<(String, String), (String, Option<String>)>,
     file_icons: BTreeMap<(String, String), (String, Option<String>)>,
     revealed_ranges: Vec<Range>,
@@ -261,6 +262,7 @@ struct State {
     refreshed: Vec<String>,
     line_marker_refreshes: Vec<(String, Option<String>)>,
     tab_title_refreshes: Vec<(String, Option<String>)>,
+    inlay_hint_refreshes: Vec<(String, Option<String>)>,
     rendered_doc_refreshes: Vec<(String, Option<String>)>,
     project_view_refreshes: Vec<(String, Option<String>)>,
     project_view_selections: Vec<(String, String, bool)>,
@@ -559,6 +561,10 @@ impl MockHost {
     /// Tree decoration snapshots keyed by (set id, absolute path).
     pub fn file_decorations(&self) -> BTreeMap<(String, String), FileDecoration> {
         self.state.borrow().file_decorations.clone()
+    }
+    /// Current editor notices by (notice id, absolute path).
+    pub fn editor_notices(&self) -> BTreeMap<(String, String), EditorNotice> {
+        self.state.borrow().editor_notices.clone()
     }
     /// `(set, path)` → `(note, tooltip)` set with `set_file_note`.
     pub fn file_notes(&self) -> BTreeMap<(String, String), (String, Option<String>)> {
@@ -936,6 +942,11 @@ impl MockHost {
     /// Project roots and optional paths passed to [`crate::Project::refresh_line_markers`], in order.
     pub fn line_marker_refreshes(&self) -> Vec<(String, Option<String>)> {
         self.state.borrow().line_marker_refreshes.clone()
+    }
+
+    /// Project roots and optional paths passed to [`crate::Project::refresh_inlay_hints`], in order.
+    pub fn inlay_hint_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().inlay_hint_refreshes.clone()
     }
 
     /// Refresh requests recorded for editor tab titles.
@@ -2405,6 +2416,11 @@ pub mod current {
         Ok(())
     }
 
+    pub fn project_refresh_inlay_hints(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.inlay_hint_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
+    }
+
     pub fn project_apply_document_edits(
         project: &ProjectRes,
         path: &str,
@@ -2841,6 +2857,45 @@ pub mod current {
             s.file_decorations.retain(|(id, _), _| id != set);
             s.file_notes.retain(|(id, _), _| id != set);
             s.file_icons.retain(|(id, _), _| id != set);
+            Ok(())
+        })
+    }
+    fn check_notice_id(s: &State, id: &str) -> Result<(), Error> {
+        require(s, "project.read")?;
+        if id.is_empty() || id.len() > 128 {
+            return Err(Error::Invalid("notice id must be 1-128 bytes".into()));
+        }
+        Ok(())
+    }
+    pub fn set_editor_notice(path: &str, id: &str, notice: &EditorNotice) -> Result<(), Error> {
+        with(|s| {
+            check_notice_id(s, id)?;
+            let path = decoration_path(s, path)?;
+            if notice.text.trim().is_empty()
+                || notice.text.chars().count() > 256
+                || notice.text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            {
+                return Err(Error::Invalid("a notice is one non-empty line of at most 256 characters".into()));
+            }
+            check_card_actions(&notice.actions)?;
+            if notice.actions.len() > 3 || notice.actions.iter().any(|a| !s.declared_commands.contains(&a.command)) {
+                return Err(Error::Invalid("at most 3 actions with declared commands per notice".into()));
+            }
+            let key = (id.to_owned(), path);
+            let keys = s.editor_notices.keys().filter(|k| **k != key);
+            let ids: BTreeSet<_> = keys.clone().map(|(i, _)| i.as_str()).chain([id]).collect();
+            if ids.len() > 16 || keys.filter(|(_, p)| *p == key.1).count() >= 3 {
+                return Err(Error::Invalid("at most 16 notice ids and 3 notices per file".into()));
+            }
+            s.editor_notices.insert(key, notice.clone());
+            Ok(())
+        })
+    }
+    pub fn clear_editor_notice(path: Option<&str>, id: &str) -> Result<(), Error> {
+        with(|s| {
+            check_notice_id(s, id)?;
+            let path = path.map(|p| decoration_path(s, p)).transpose()?;
+            s.editor_notices.retain(|(i, p), _| i != id || path.as_ref().is_some_and(|file| p != file));
             Ok(())
         })
     }

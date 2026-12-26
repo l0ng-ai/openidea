@@ -170,6 +170,32 @@ describe("caret-driven status widgets", () => {
     expect(crumbs).toContain("script");
     expect(crumbs).toContain("size");
   });
+
+  it("keeps the code breadcrumbs strip mounted when the caret leaves a symbol or the outline temporarily empties", () => {
+    useProject.setState({
+      settings: { editor: { breadcrumbs: { show: true, placement: "bottom" } } } as never,
+    });
+    useOutline.setState({ [PATH]: [item("Orders", 2, 10)] });
+    act(() => useEditorStatus.setState({ status: caret(5, 0) }));
+    const view = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
+    try {
+      expect(screen.getByRole("navigation", { name: "Code breadcrumbs" })).toHaveTextContent("Orders");
+
+      // Caret moves outside any symbol (e.g. blank lines at file bottom): strip stays mounted.
+      act(() => useEditorStatus.setState({ status: caret(25, 0) }));
+      expect(screen.getByRole("navigation", { name: "Code breadcrumbs" })).toHaveTextContent("");
+
+      // Outline temporarily empties while editing a syntax error: strip still stays mounted.
+      act(() => useOutline.setState({ [PATH]: [] }));
+      expect(screen.getByRole("navigation", { name: "Code breadcrumbs" })).toHaveTextContent("");
+
+      // Switching to a different file with no outline hides the strip.
+      view.rerender(<CodeBreadcrumbs path="/p/notes.txt" tabId="t1" position="bottom" />);
+      expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
 });
 
 it("shows the active editor's navigation path unless the Project view takes precedence", () => {

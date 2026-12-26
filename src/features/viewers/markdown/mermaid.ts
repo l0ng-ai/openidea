@@ -12,8 +12,8 @@ import { attachDiagramTools, TOOLS_ATTR } from "./mermaidTools";
 import { localSvg } from "./localSvg";
 import { reid } from "./svgIds";
 import { svgElementSize } from "@/ui/svgSize";
-import { hostDrawing, hostedSvg } from "./diagramHost";
-import { loadMermaidRealm, type MermaidRealm } from "./mermaidRealm";
+import { hostDrawing, hostedSvg, INLINE_DRAWING_MAX_WIDTH } from "./diagramHost";
+import { calibrateFrame, loadMermaidRealm, type MermaidRealm } from "./mermaidRealm";
 
 export const MERMAID_SELECTOR = "[data-mermaid]";
 const OUTPUT_CLASS = "mermaid-output";
@@ -228,6 +228,7 @@ async function renderOne(source: string, key: string, live: () => boolean): Prom
   await yieldForPaint();
   if (!live()) return null;
   configure(mermaid, key);
+  if (doc !== document) calibrateFrame(doc);
   const id = `openidea-mermaid-${++seq}`;
   try {
     const { svg } = await mermaid.render(id, source);
@@ -300,8 +301,10 @@ function show(block: HTMLElement, result: Result | null, stale?: Node) {
       const size = svgElementSize(svg);
       if (size) {
         svg.dataset.naturalWidth = "";
-        svg.style.setProperty("--diagram-width", `${Number(size.w.toFixed(2))}px`);
-        svg.style.maxWidth = "calc(min(var(--diagram-width), 100%) * var(--markdown-zoom-scale, 1))";
+        const width = Number(size.w.toFixed(2));
+        svg.style.setProperty("--diagram-width", `${width}px`);
+        svg.style.setProperty("--diagram-units", String(width));
+        svg.style.maxWidth = INLINE_DRAWING_MAX_WIDTH;
       }
       attachDiagramTools(block, svg);
     }

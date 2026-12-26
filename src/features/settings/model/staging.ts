@@ -131,7 +131,7 @@ export const useSettingsDialog = create<SettingsDialogState>(() => ({
   pagesLoading: false,
 }));
 
-const stageKey = (scope: Scope, key: string) => `${scope}|${key}`;
+export const stageKey = (scope: Scope, key: string) => `${scope}|${key}`;
 
 /** Legacy settings page ids redirected into their consolidated targets. */
 const PAGE_ALIASES: Record<string, string> = {
@@ -595,10 +595,11 @@ export async function persistChanges(
 /** Apply: writes pending changes; returns whether everything was saved. */
 /**
  * When Quick Lists are removed on Apply, prune orphaned `quickList.<id>` entries from
- * `keymapOverrides` and `customKeymaps` without mutating Keymap's staged page ownership
- * during editing (so per-page Reset on Quick Lists and Keymap stay independent).
+ * `keymapOverrides`, `customKeymaps` and `actionAbbreviations` without mutating Keymap's
+ * staged page ownership during editing (so per-page Reset on Quick Lists and Keymap stay
+ * independent).
  */
-function withPrunedQuickListBindings(changes: StagedChange[], state: SettingsDialogState): StagedChange[] {
+function withPrunedQuickListSettings(changes: StagedChange[], state: SettingsDialogState): StagedChange[] {
   const qlChange = changes.find((c) => c.scope === "global" && c.key === "quickLists");
   if (!qlChange) return changes;
   const kept = new Set(validateQuickLists(qlChange.value).map((l) => quickListActionId(l.id)));
@@ -639,13 +640,21 @@ function withPrunedQuickListBindings(changes: StagedChange[], state: SettingsDia
     }
     if (changed) replaceOrPush("customKeymaps", prunedCustoms);
   }
+
+  const abbreviations = stagedValue(state, "global", "actionAbbreviations") as Record<string, string[]> | undefined;
+  if (abbreviations && Object.keys(abbreviations).some((id) => isQuickListActionId(id) && !kept.has(id))) {
+    const pruned = Object.fromEntries(
+      Object.entries(abbreviations).filter(([id]) => !isQuickListActionId(id) || kept.has(id)),
+    );
+    replaceOrPush("actionAbbreviations", pruned);
+  }
   return out;
 }
 
 export async function applySettings(deps: PersistDeps = defaultDeps()): Promise<boolean> {
   const initial = useSettingsDialog.getState();
   if (initial.saving) return false;
-  const changes = withPrunedQuickListBindings(pendingChanges(initial), initial);
+  const changes = withPrunedQuickListSettings(pendingChanges(initial), initial);
   const secrets = Object.entries(initial.stagedSecrets);
   const external = Object.entries(initial.stagedExternal);
   if (!changes.length && !secrets.length && !external.length) return true;
