@@ -4145,6 +4145,11 @@ export const commands = {
 	 *  [`window_group_merge`], unrelated windows keep their own group.
 	 */
 	windowGroupJoin: (label: string) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_join", { label })),
+	/**
+	 *  The caller closes its project and then itself (File › Close Project with other windows open):
+	 *  closing the project leaves it in its tab group. `window_group_cancel_close` takes it back.
+	 */
+	windowGroupKeepUntilClose: () => __TAURI_INVOKE<void>("window_group_keep_until_close"),
 	windowGroupMerge: () => typedError<null, IdeError>(__TAURI_INVOKE("window_group_merge")),
 	windowGroupReorder: (labels: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("window_group_reorder", { labels })),
 	windowGroupRestore: () => typedError<null, IdeError>(__TAURI_INVOKE("window_group_restore")),
