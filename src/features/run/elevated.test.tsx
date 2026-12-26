@@ -46,8 +46,8 @@ describe("Run with elevated privileges option", () => {
     );
   });
 
-  it("is hidden on non-Windows unless it is already set", async () => {
-    usePlatform.setState({ os: "linux" });
+  it("is hidden on unsupported platforms unless it is already set", async () => {
+    usePlatform.setState({ os: "macos" });
     render(<ConfigForm config={config} all={[]} type={undefined} errors={{}} onChange={vi.fn()} modifyRequest={0} />);
     fireEvent.click(screen.getByRole("button", { name: /Modify options/ }));
     expect(screen.queryByRole("menuitemcheckbox", { name: "Run with elevated privileges" })).toBeNull();
@@ -64,6 +64,12 @@ describe("Run with elevated privileges option", () => {
         modifyRequest={0}
       />,
     );
+    fireEvent.click(screen.getByRole("button", { name: /Modify options/ }));
+    expect(await screen.findByRole("menuitemcheckbox", { name: "Run with elevated privileges" })).toBeTruthy();
+    cleanup();
+
+    usePlatform.setState({ os: "linux" });
+    render(<ConfigForm config={config} all={[]} type={undefined} errors={{}} onChange={vi.fn()} modifyRequest={0} />);
     fireEvent.click(screen.getByRole("button", { name: /Modify options/ }));
     expect(await screen.findByRole("menuitemcheckbox", { name: "Run with elevated privileges" })).toBeTruthy();
   });
