@@ -6452,6 +6452,7 @@
   "Show the Unity project's editor version, installed packages and assembly definition graph": "Show the Unity project's editor version, installed packages and assembly definition graph",
   "Show the current branch beside repository roots in the Project view": "Show the current branch beside repository roots in the Project view",
   "Show the files of a deployment server, SSH host, or P2P host in the Remote Host tool window": "Show the files of a deployment server, SSH host, or P2P host in the Remote Host tool window",
+  "Show the number of agent tasks waiting for you on the taskbar or Dock icon": "Show the number of agent tasks waiting for you on the taskbar or Dock icon",
   "Show the selected field first in every object of its type, or unpin it": "Show the selected field first in every object of its type, or unpin it",
   "Show the selected tables, or the tables of a schema, as an ER diagram linked by foreign keys": "Show the selected tables, or the tables of a schema, as an ER diagram linked by foreign keys",
   "Show tool output without opening it": "Show tool output without opening it",

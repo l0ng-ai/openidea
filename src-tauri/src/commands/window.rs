@@ -266,6 +266,15 @@ pub fn window_request_attention(app: AppHandle, window: WebviewWindow) -> IdeRes
     Ok(())
 }
 
+/// The agent tasks of this window's project that wait for the user, for the number on the app's icon.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_set_waiting_agent_tasks(app: AppHandle, window: WebviewWindow, tasks: Vec<String>) -> IdeResult<()> {
+    crate::app_badge::set(&app, window.label(), tasks);
+    Ok(())
+}
+
 /// Appearance › Smooth scrolling for this window's web view (Linux only)
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -1362,6 +1371,7 @@ ide_command::desktop_domain!(
     window_request_attention,
     window_set_smooth_scrolling,
     window_set_titlebar_height,
+    window_set_waiting_agent_tasks,
     window_start_dictation,
     window_take_launch,
     window_take_settings_init,

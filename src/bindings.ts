@@ -4244,6 +4244,8 @@ export const commands = {
 	windowSetSmoothScrolling: (enabled: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_smooth_scrolling", { enabled })),
 	/**  Height of the web title bar in native logical pixels (CSS height × IDE zoom). */
 	windowSetTitlebarHeight: (height: number | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_titlebar_height", { height })),
+	/**  The agent tasks of this window's project that wait for the user, for the number on the app's icon. */
+	windowSetWaitingAgentTasks: (tasks: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_waiting_agent_tasks", { tasks })),
 	/**
 	 *  Starts the system's dictation in this window's focused text field (macOS Dictation, Windows
 	 *  voice typing). Unavailable on other systems.
@@ -18579,6 +18581,8 @@ export type NotificationSettings = {
 	systemNotifications?: boolean,
 	/**  Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused. */
 	flashTaskbarOnAgentRequest?: boolean,
+	/**  Show the number of agent tasks waiting for the user on the app's icon (macOS: the Dock icon). */
+	showAgentTasksOnAppIcon?: boolean,
 	/**  Terminal command completions (#3712): `off` | `longRunning` | `all`. */
 	terminalCompletion?: string,
 	/**  `longRunning`: the run time a finished command must reach, in seconds. */
