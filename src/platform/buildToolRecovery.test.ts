@@ -66,6 +66,16 @@ it("links jdtls running out of memory to the Java settings", () => {
   expect(executeAction).toHaveBeenCalledWith("file.settings", "languages.java");
 });
 
+it("links the Python language server running out of memory to the language server settings", () => {
+  const message =
+    "The Python language server stopped because it reached its memory limit and is restarted, so code intelligence may pause. If this happens again, raise Node.js's memory limit, for example with NODE_OPTIONS=--max-old-space-size=4096 in the server's environment.";
+  const result = buildToolRecovery(message);
+  expect(result.body).toBe(message);
+  expect(result.actions.map((a) => a.label)).toEqual(["Language Servers…"]);
+  result.actions[0]!.run();
+  expect(executeAction).toHaveBeenCalledWith("file.settings", "languages.servers");
+});
+
 it("explains a plugin prefix Maven cannot resolve offline and links Maven settings", () => {
   const message =
     "No plugin found for prefix 'help' in the current project and in the plugin groups [org.apache.maven.plugins, org.codehaus.mojo] available from the repositories [local (C:\\Users\\dev\\.m2\\repository)]";
