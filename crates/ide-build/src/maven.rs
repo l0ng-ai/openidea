@@ -1230,6 +1230,7 @@ impl Resolver {
                 kind: d.kind.as_deref().map(|v| interpolate(v, &props)),
                 classifier: d.classifier.as_deref().map(|v| interpolate(v, &props)),
                 version: d.version.as_deref().map(|v| interpolate(v, &props)),
+                scope: d.scope.as_deref().map(|v| interpolate(v, &props)),
                 ..d.clone()
             })
             .collect()
@@ -5269,6 +5270,41 @@ mod tests {
         let model = load_with_repo(tmp.path(), Some(repo));
         let deps = &model.projects[0].dependencies;
         assert_eq!((deps[0].version.as_deref(), deps[1].version.as_deref()), (Some("2"), Some("4")));
+    }
+
+    #[test]
+    fn imported_bom_interpolates_managed_scope_before_the_consumer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        write(
+            &repo,
+            "g/bom/1/bom-1.pom",
+            r#"<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>bom</artifactId><version>1</version><packaging>pom</packaging>
+              <properties><lib.scope>runtime</lib.scope></properties>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>lib</artifactId><version>2</version><scope>${lib.scope}</scope></dependency>
+                <dependency><groupId>g</groupId><artifactId>other</artifactId><version>3</version><scope>${lib.scope}</scope></dependency>
+              </dependencies></dependencyManagement>
+            </project>"#,
+        );
+        write(
+            tmp.path(),
+            "pom.xml",
+            r#"<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>app</artifactId><version>1</version>
+              <properties><lib.scope>test</lib.scope></properties>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+              </dependencies></dependencyManagement>
+              <dependencies>
+                <dependency><groupId>g</groupId><artifactId>lib</artifactId></dependency>
+                <dependency><groupId>g</groupId><artifactId>other</artifactId><scope>provided</scope></dependency>
+              </dependencies>
+            </project>"#,
+        );
+        let model = load_with_repo(tmp.path(), Some(repo));
+        let deps = &model.projects[0].dependencies;
+        assert_eq!(deps[0].scope, "runtime");
+        assert_eq!(deps[1].scope, "provided");
     }
 
     #[test]
