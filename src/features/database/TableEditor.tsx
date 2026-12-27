@@ -737,6 +737,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
           onClick={reloadPage}
           disabled={busy}
         />
+        {/* Before Cancel Running Statements, as in IDEA's data editor toolbar. */}
+        <AutoRefreshMenu tabId={tabId} open={refreshMenuOpen} onOpenChange={setRefreshMenuOpen} />
         <IconButton
           icon="stop"
           className={styles.cancelStatements}
@@ -745,7 +747,6 @@ export function TableEditor({ input }: { input: EditorInput }) {
           disabled={!busy}
           onClick={() => tableLoadCancel(tabId)?.()}
         />
-        <AutoRefreshMenu tabId={tabId} open={refreshMenuOpen} onOpenChange={setRefreshMenuOpen} />
         <IconButton
           icon="search"
           title="Search"
