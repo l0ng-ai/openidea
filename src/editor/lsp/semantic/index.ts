@@ -307,10 +307,9 @@ function lineWindows(doc: Text, ranges: ReadonlyArray<{ from: number; to: number
   return out;
 }
 
-/** Whether two server answers carry the same tokens (an answer may be reused and mutated in place, see `ranged`). */
+/** Whether two server answers carry the same tokens. */
 function sameTokens(a: SemanticTokens | null, b: SemanticTokens | null): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
+  if (!a || !b) return a === b;
   const same = (x: readonly unknown[], y: readonly unknown[]) => x.length === y.length && x.every((v, i) => v === y[i]);
   return same(a.data, b.data) && same(a.tokenTypes, b.tokenTypes) && same(a.tokenModifiers, b.tokenModifiers);
 }
@@ -672,7 +671,13 @@ const semanticPlugin = ViewPlugin.fromClass(
         docOf(this.view)?.language,
         tree,
       );
-      this.decorated = { doc, tokens, tree, rainbow, docstringFormat, semantics: this.semantics };
+      // A copy: `mergeRangeTokens` adds each range answer to the same object.
+      const seen = tokens && {
+        ...tokens,
+        tokenTypes: [...tokens.tokenTypes],
+        tokenModifiers: [...tokens.tokenModifiers],
+      };
+      this.decorated = { doc, tokens: seen, tree, rainbow, docstringFormat, semantics: this.semantics };
       this.view.dispatch({
         effects: setSemantic.of(
           Decoration.set(
