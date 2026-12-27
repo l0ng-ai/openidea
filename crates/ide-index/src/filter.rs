@@ -7,7 +7,8 @@
 //! (including project-model outputs and dependencies) are not walked at all.
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use ignore::{IncrementalIgnore, WalkBuilder, WalkState};
+use ide_vfs::WalkRules;
+use ignore::{WalkBuilder, WalkState};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -37,6 +38,12 @@ struct ExtraRoot {
     excludes: Option<GlobSet>,
     /// What `excludes` was built from.
     globs: Option<Vec<String>>,
+}
+
+/// The project whose ignore files govern the content root `base` of the project at `root`: `root`
+/// for a folder in it, unless it only groups others (no `include_root`).
+pub fn ignore_boundary<'a>(root: &'a Path, include_root: bool, base: &'a Path) -> &'a Path {
+    if include_root && base.starts_with(root) { root } else { base }
 }
 
 /// Whether an ignore-aware content walk of `root` leaves out `dir` or an ancestor.
@@ -225,6 +232,9 @@ impl PathFilter {
             stamp.push_str(&crate::store::exact_text(folder));
             stamp.push('\n');
         }
+        if self.has_rules_above() {
+            stamp.push_str("own_repositories=shown\n");
+        }
         stamp.push_str("--\n");
         for exclude in &self.config.1 {
             stamp.push_str(exclude);
@@ -238,6 +248,11 @@ impl PathFilter {
             }
         }
         stamp
+    }
+
+    /// Whether ignore files above the project may match a repository in it.
+    pub(crate) fn has_rules_above(&self) -> bool {
+        self.include_root && self.rules(&self.root).has_outer()
     }
 
     pub(crate) fn reload(&self) -> Self {
@@ -500,12 +515,12 @@ impl PathFilter {
         let mut found = Vec::new();
         for (root, dirs) in by_root {
             let excludes = self.excludes_of(root);
-            let fresh = Self::matcher(root);
+            let fresh = self.rules(root);
             for dir in dirs {
                 let Ok(entries) = std::fs::read_dir(dir) else { continue };
                 // A matcher keeps every ignore file it compiles, so each folder starts from an
                 // unused one, as a walker per folder did.
-                let mut matcher = fresh.clone();
+                let mut rules = fresh.clone();
                 for entry in entries.flatten() {
                     let path = entry.path();
                     if entry.file_type().is_ok_and(|t| t.is_file())
@@ -513,9 +528,8 @@ impl PathFilter {
                         && !glob_excluded(excludes, root, &path)
                         && keep(&path)
                         && let Ok(meta) = entry.metadata()
-                        && let Ok(rel) = path.strip_prefix(root)
                     {
-                        let ignored = matcher.matched(rel, false).is_ignore();
+                        let ignored = rules.ignores(&path);
                         found.push(Found { path, mtime: mtime_of(&meta), size: meta.len(), ignored });
                     }
                 }
@@ -524,26 +538,22 @@ impl PathFilter {
         found
     }
 
-    /// Keep the matcher's root at the content root, even for a watcher scan
+    /// Those of a walk from the content root, even for a watcher scan
     /// starting inside an ignored folder, so ancestor rules still apply.
-    fn matcher(root: &Path) -> IncrementalIgnore {
-        WalkBuilder::new(root)
-            .hidden(false)
-            .require_git(ide_core::ignored::inside_git_repo(root))
-            .build_matchers()
-            .pop()
-            .expect("one content root")
+    fn rules(&self, root: &Path) -> WalkRules {
+        let nested: Vec<PathBuf> = self.roots_below(root).map(|(_, path)| path.to_owned()).collect();
+        WalkRules::new(ignore_boundary(&self.root, self.include_root, root), root, &nested)
     }
 
     /// The files found, and whether every entry below `dir` was read.
     fn walk_to(&self, dir: &Path, max_depth: Option<usize>, cancel: &AtomicBool) -> (Vec<Found>, bool) {
         let Some(mut builder) = self.walker(dir) else { return (Vec::new(), true) };
         let Some((root, _)) = self.base_of(dir) else { return (Vec::new(), true) };
-        let matcher = Self::matcher(root);
+        let rules = self.rules(root);
         let (tx, rx) = mpsc::channel::<Vec<Found>>();
         let incomplete = AtomicBool::new(false);
         builder.max_depth(max_depth).build_parallel().run(|| {
-            let mut matcher = matcher.clone();
+            let mut rules = rules.clone();
             let mut batch = Batch { tx: tx.clone(), items: Vec::with_capacity(256) };
             let incomplete = &incomplete;
             Box::new(move |entry| {
@@ -559,10 +569,8 @@ impl PathFilter {
                 if matches!(meta, Some(Err(_))) {
                     incomplete.store(true, Ordering::Relaxed);
                 }
-                if let Some(Ok(meta)) = meta
-                    && let Ok(rel) = entry.path().strip_prefix(root)
-                {
-                    let ignored = matcher.matched(rel, false).is_ignore();
+                if let Some(Ok(meta)) = meta {
+                    let ignored = rules.ignores(entry.path());
                     batch.items.push(Found {
                         path: entry.into_path(),
                         mtime: mtime_of(&meta),

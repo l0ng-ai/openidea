@@ -19,7 +19,7 @@ import { deleteNotice, deleteToTrash, overwriteNotice } from "@/workbench/trashD
 import { hostTrash, type TrashSupport } from "@/platform/trash";
 import { osClipboard } from "./clipboard";
 import { lastFileRefactoring, nextFileOperation, runFileRefactoring, undoFileRefactoring } from "./fileRefactor";
-import { openFileRefactorDialog, rememberedOptions } from "./FileRefactorDialogs";
+import { openFileRefactorDialog, rememberedOptions } from "./fileRefactorState";
 import { beginCopy, beginDelete, beginLocalImport, projectFs } from "./fs";
 import { renameCopiedJavaType } from "./javaCopy";
 import { javaPackageAt, pastedJavaClass, withJavaPackage } from "./javaPaste";

@@ -172,6 +172,9 @@ impl PluginWorkspace for TestWorkspace {
                 release.recv_timeout(Duration::from_secs(10)).expect("release blocked event read");
             }
         }
+        if path.ends_with("stalled.txt") {
+            std::thread::sleep(Duration::from_millis(900));
+        }
         self.documents.text_of(path)
     }
     fn buffer_dirty(&self, path: &Path) -> bool {
@@ -1929,6 +1932,16 @@ fn wall_clock_timeout_traps() {
     assert!(err.contains("timed out after 200ms"), "{err}");
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(f.host.info_of("misbehave").unwrap().stats.crashes, 1);
+}
+
+/// The host being slow to answer a lookup is not the plugin's fault: it keeps its instance.
+#[test]
+fn a_stalled_host_lookup_does_not_time_the_plugin_out() {
+    let f = fixture(Limits { timeout: Duration::from_millis(500), ..Limits::default() });
+    f.install(&misbehave_pkg());
+    std::fs::write(f.project.join("stalled.txt"), "text").unwrap();
+    assert_eq!(f.run("misbehave", "read", Some("stalled.txt")).unwrap().as_deref(), Some("text"));
+    assert_eq!(f.host.info_of("misbehave").unwrap().stats.crashes, 0);
 }
 
 #[test]

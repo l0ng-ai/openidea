@@ -75,7 +75,7 @@ Kotlin Language Server（fwcd）最高只能在 Java 21 上运行。如果 `JAVA
 每个项目窗口各自启动一个 jdtls，有独立的工作区和索引。jdtls 默认使用以下 JVM 选项：
 
 ```text
--XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30 -Xmx2G -Xms100m
+-XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30 -Xmx2G -Xms100m -XX:+ExitOnOutOfMemoryError
 ```
 
 G1 加上周期性回收，可以在导入或构建结束后把内存还给系统。要调整上限，在 **设置 › 语言和框架 › Java › 语言服务器 › JVM 选项** 中填写，例如 `-Xmx1g` 或 `-Xmx4g`。你设置的选项会替换同一项的默认值；指定其他回收器（如 `-XX:+UseZGC`）时，默认的回收器相关选项会全部去掉。该设置可以全局配置，也可以按项目配置。

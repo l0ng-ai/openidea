@@ -49,6 +49,7 @@ import { selectedTarget } from "./sessionTargets";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
 import { confirm } from "@/workbench/messages";
+import { chooserClosed } from "./chooserClosed";
 
 type Row =
   /** A labelled group (collapsible when `group` is set), or a thin separator when `label` is empty. */
@@ -170,12 +171,6 @@ export function buildRows(
 
 const heightOf = (r: Row, rowHeight: number) => (r.type === "section" && !r.label ? SEPARATOR : rowHeight);
 
-let closedAt = 0;
-/** The chooser closed within the last moment (a click on its own anchor shouldn't reopen it). */
-export function chooserJustClosed(): boolean {
-  return Date.now() - closedAt < 250;
-}
-
 function anchorElement(): Element | { x: number; y: number } {
   return document.querySelector("[data-run-chooser]") ?? { x: Math.round(window.innerWidth / 2) - 150, y: 40 };
 }
@@ -269,7 +264,7 @@ function ConfigChooser() {
   const [anchor] = useState(anchorElement);
   const width = useMemo(() => chooserWidth(cmakeChooserConfigs(configs), anchor), [configs, anchor]);
   const close = () => {
-    closedAt = Date.now();
+    chooserClosed();
     useRun.setState({ chooserOpen: false });
   };
   // Negative: the first row that can be selected (on opening without a visible selection, after a search).

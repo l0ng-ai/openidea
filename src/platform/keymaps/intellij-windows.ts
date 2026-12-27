@@ -485,6 +485,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Diff viewer (after Debug: F7 / ⇧F7 / F4 there win while a diff is focused)
   "editor.resetFontSize": [],
   "editor.resetFontSizeAll": [],
+  "merge.apply": ["Ctrl+Enter"],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": jumpToSource,

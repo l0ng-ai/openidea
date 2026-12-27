@@ -89,7 +89,6 @@ vi.mock("@/features/vcs/diffInput", () => ({ openVcsDiff: (data: unknown) => ope
 const {
   openProjectInWindow,
   consumeLaunch,
-  installHibernationGuard,
   installLaunchHandling,
   openFiles,
   openPaths,
@@ -97,6 +96,7 @@ const {
   openProjectWithPolicy,
   windowActions,
 } = await import("../windows");
+const { installHibernationGuard } = await import("../editorWindowGuards");
 const { useProject, startupLaunchHandled, startupLaunchedProject, _resetStartupLaunchForTests, confirmLeaveProject } =
   await import("@/platform/project");
 const { provideEditorService, provideNotificationService } = await import("@/workbench/contributions");

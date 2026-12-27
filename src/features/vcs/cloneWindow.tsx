@@ -11,7 +11,8 @@ import { closeDialogWindow, useDialogWindow } from "@/workbench/dialogWindow";
 import { OverlayHost } from "@/workbench/OverlayHost";
 import { useApplyTheme } from "@/workbench/theme";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
-import { CLONED, CloneDialog } from "./clone";
+import { CloneDialog } from "./clone";
+import { CLONED } from "./cloneHandoff";
 
 /** Same event as `windows::LAUNCH_EVENT`: a pending launch (URL) is waiting. */
 const LAUNCH_EVENT = "openidea://launch";

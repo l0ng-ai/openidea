@@ -3,6 +3,7 @@
  * the Commit dialog with the local changes in the Git tool window (modal one,
  * Settings › Version Control › Commit). Also the push that follows Commit and Push….
  */
+import { lazyFunction } from "@/platform/lazyFunction";
 import type { ActionContext } from "@/platform/actions";
 import { workflowSettings, type GitSettingsValid } from "@/platform/workflowSettings";
 import { call, commands } from "@/platform/ipc";
@@ -16,12 +17,15 @@ import { stashTabOf } from "./gitTabs";
 import { selectGitTab } from "./logStore";
 import { isProtectedBranch } from "./branches";
 import { stripSlash } from "./model";
-import { pushTargets, showPushDialog } from "./remoteUi";
 import { inspectPushTargets, selectedPushOperation } from "./pushInspection";
 import { runRemoteRound } from "./ops";
 import type { CommittedRepository } from "./changeOps";
 import { listOf, relOf, useChangelists } from "./changelists";
 import { repoName, useVcs, vcsKindOf } from "./store";
+
+const remoteUi = () => import("./remoteUi");
+const pushTargets = lazyFunction(remoteUi, "pushTargets");
+const showPushDialog = lazyFunction(remoteUi, "showPushDialog");
 
 export const isModalCommit = () => !workflowSettings().vcs.commit.nonModal;
 

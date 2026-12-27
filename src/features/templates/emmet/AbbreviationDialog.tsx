@@ -1,28 +1,8 @@
 /** The abbreviation prompt of Update Tag with Emmet and Surround with Emmet. */
 import { useState } from "react";
-import { create } from "zustand";
 import { Dialog, Input } from "@/ui";
 import styles from "./Emmet.module.css";
-
-interface Prompt {
-  title: string;
-  label: string;
-  example: string;
-  /** Marks the field and disables OK while the abbreviation cannot be applied. */
-  valid?: (abbreviation: string) => boolean;
-}
-
-interface Pending extends Prompt {
-  resolve: (abbreviation: string | null) => void;
-}
-
-const usePrompt = create<{ pending: Pending | null }>(() => ({ pending: null }));
-
-/** Asks for an abbreviation; null when cancelled. */
-export function promptAbbreviation(prompt: Prompt): Promise<string | null> {
-  usePrompt.getState().pending?.resolve(null);
-  return new Promise((resolve) => usePrompt.setState({ pending: { ...prompt, resolve } }));
-}
+import { Pending, usePrompt } from "./abbreviationPrompt";
 
 function PromptDialog({ title, label, example, valid, resolve }: Pending) {
   const [value, setValue] = useState("");

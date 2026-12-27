@@ -4,7 +4,8 @@ import { _addEditor, _removeEditor, iconAreaSource, type TextEditorHandle } from
 import { useProject } from "@/platform/project";
 import { provideEditorService, provideNotificationService } from "@/workbench/contributions";
 import { springControllers } from "./endpoints";
-import { generateRequests, GENERATE_REQUEST, springEditorExtension, springMenuItems } from "./editor";
+import { GENERATE_REQUEST } from "./actionIds";
+import { generateRequests, springEditorExtension, springMenuItems } from "./editor";
 
 // No backend here: the file commands answer like a project without Spring
 // configuration files (empty configs, the files the body lookup probes missing).

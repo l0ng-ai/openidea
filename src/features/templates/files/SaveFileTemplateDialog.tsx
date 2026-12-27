@@ -1,23 +1,11 @@
 /** File › Save File as Template…: turn the active editor buffer into a file template. */
 import { useId, useState } from "react";
-import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { Dialog, Input, T } from "@/ui";
 import { saveFileTemplate } from "./store";
 import styles from "./SaveFileTemplateDialog.module.css";
-
-interface Request {
-  path: string;
-  /** Snapshot of the editor buffer, including edits that have not been saved to disk. */
-  body: string;
-}
-
-const useSaveFileTemplate = create<{ request: Request | null; seq: number }>(() => ({ request: null, seq: 0 }));
-
-export function openSaveFileTemplateDialog(request: Request) {
-  useSaveFileTemplate.setState((s) => ({ request, seq: s.seq + 1 }));
-}
+import { useSaveFileTemplate } from "./saveTemplateState";
 
 const close = () => useSaveFileTemplate.setState({ request: null });
 

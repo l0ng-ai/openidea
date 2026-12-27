@@ -10,14 +10,16 @@ import type { ComponentType } from "react";
 import type { CloneSourceProps } from "@/workbench/contributions";
 import { notifications, registerCloneSource } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
+import { lazyComponent } from "@/ui";
 import { errorText, refreshPlugins, syncPluginsAcrossWindows } from "./store";
 import { pluginsBackend } from "./backend";
 import { defineUiPoint } from "./projection";
 import { syncPluginProjection } from "./themeRuntime";
 import { pluginIconName } from "./pluginIcon";
 import styles from "./cloneSource.module.css";
-import { WebView } from "./views/WebView";
 import { bumpView, deliverViewMessage } from "./views/viewStore";
+
+const WebView = lazyComponent(() => import("./views/WebView").then((m) => m.WebView));
 
 /** What the page declares (`[[contributes.cloneSources]]`), already validated by the host. */
 export interface CloneSourceDecl {

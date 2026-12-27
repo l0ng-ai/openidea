@@ -1320,7 +1320,7 @@ impl storage::Host for StoreData {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.get", |this| this.host.storage_get(&key)).map_err(to_wit))
+        Ok(self.trace_lookup("storage.get", |this| this.host.storage_get(&key)).map_err(to_wit))
     }
 
     fn set(&mut self, key: String, value: String) -> Fallible<()> {
@@ -1341,7 +1341,7 @@ impl storage::Host for StoreData {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.keys", |this| this.host.storage_keys(&prefix)).map_err(to_wit))
+        Ok(self.trace_lookup("storage.keys", |this| this.host.storage_keys(&prefix)).map_err(to_wit))
     }
 }
 
@@ -1357,7 +1357,7 @@ impl workspace::Host for StoreData {
     }
 
     fn project_of(&mut self, path: String) -> wasmtime::Result<Option<Resource<ProjectRes>>> {
-        self.trace_host("workspace.project-of", |this| this.host.project_of(Path::new(&path)))
+        self.trace_lookup("workspace.project-of", |this| this.host.project_of(Path::new(&path)))
             .map(|root| {
                 let generation = self.host.project_generation(&root).unwrap_or(0);
                 self.push(ProjectRes { root, generation })
@@ -1380,7 +1380,7 @@ impl workspace::Host for StoreData {
             return Ok(Err(e));
         }
         let mut out = Vec::new();
-        for root in self.trace_host("workspace.projects", |this| this.host.projects()) {
+        for root in self.trace_lookup("workspace.projects", |this| this.host.projects()) {
             let generation = self.host.project_generation(&root).unwrap_or(0);
             out.push(self.push(ProjectRes { root, generation })?);
         }
@@ -1442,7 +1442,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.read-file", |this| {
+        Ok(self.trace_lookup("workspace.read-file", |this| {
             let real = match this.resolve_in_project(&root, &path) {
                 Ok(real) => real,
                 Err(e) => {
@@ -1462,7 +1462,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.read-bytes", |this| {
+        Ok(self.trace_lookup("workspace.read-bytes", |this| {
             let real = match this.resolve_in_project(&root, &path) {
                 Ok(real) => real,
                 Err(e) => {
@@ -1480,7 +1480,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.exists", |this| match this.inside_project(&root, &path) {
+        Ok(self.trace_lookup("workspace.exists", |this| match this.inside_project(&root, &path) {
             Err(e) => Err(wit::Error::Invalid(e)),
             Ok(false) => Err(wit::Error::Invalid(format!("{path}: access outside the project root is not allowed"))),
             Ok(true) => {
@@ -1501,7 +1501,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.stat", |this| {
+        Ok(self.trace_lookup("workspace.stat", |this| {
             let real = match this.resolve_in_project(&root, &path) {
                 Ok(real) => real,
                 Err(e) => {
@@ -4134,7 +4134,7 @@ impl views::Host for StoreData {
 impl settings::Host for StoreData {
     fn get(&mut self, key: String) -> wasmtime::Result<Option<String>> {
         let root = if self.invocation.global_settings { None } else { self.invocation.workspace_root.clone() };
-        Ok(self.trace_host("settings.get", |this| this.host.setting(root.as_deref(), &clip(key, 128))))
+        Ok(self.trace_lookup("settings.get", |this| this.host.setting(root.as_deref(), &clip(key, 128))))
     }
 
     fn open(&mut self, page: Option<String>) -> Fallible<()> {
@@ -4196,11 +4196,11 @@ impl From<sandbox::Refusal> for wit::Error {
 /// `fs.write:<path>` grants.
 impl fs::Host for StoreData {
     fn plugin_dir(&mut self) -> Fallible<String> {
-        Ok(self.trace_host("fs.plugin-dir", |this| this.host.plugin_dir()).map(|dir| to_ipc(&dir)).map_err(to_wit))
+        Ok(self.trace_lookup("fs.plugin-dir", |this| this.host.plugin_dir()).map(|dir| to_ipc(&dir)).map_err(to_wit))
     }
 
     fn read_file(&mut self, path: String) -> Fallible<String> {
-        Ok(self.trace_host("fs.read-file", |this| {
+        Ok(self.trace_lookup("fs.read-file", |this| {
             let real = this.granted_file(&path)?;
             this.host.read_text_file(&real, sandbox::MAX_READ_BYTES as usize).map_err(to_wit)
         }))
@@ -4208,7 +4208,7 @@ impl fs::Host for StoreData {
 
     fn read_bytes(&mut self, path: String) -> Fallible<Vec<u8>> {
         use std::io::Read;
-        Ok(self.trace_host("fs.read-bytes", |this| {
+        Ok(self.trace_lookup("fs.read-bytes", |this| {
             let real = this.granted_file(&path)?;
             let max = sandbox::MAX_READ_BYTES;
             let read = std::fs::File::open(&real).and_then(|file| {
@@ -4230,13 +4230,13 @@ impl fs::Host for StoreData {
     }
 
     fn stat(&mut self, path: String) -> Fallible<workspace::FileStat> {
-        Ok(self.trace_host("fs.stat", |this| this.granted_file(&path).and_then(|real| file_stat(&real, &path))))
+        Ok(self.trace_lookup("fs.stat", |this| this.granted_file(&path).and_then(|real| file_stat(&real, &path))))
     }
 
     fn read_range(&mut self, path: String, offset: u64, max: u32) -> Fallible<fs::ByteRange> {
         use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
 
-        Ok(self.trace_host("fs.read-range", |this| {
+        Ok(self.trace_lookup("fs.read-range", |this| {
             let real = this.granted_file(&path)?;
             let read = std::fs::metadata(&real).and_then(|meta| {
                 if !meta.is_file() {

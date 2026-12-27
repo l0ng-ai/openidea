@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { NewFileDialogHost, openNewFileDialog } from "../files/NewFileDialog";
+import { NewFileDialogHost } from "../files/NewFileDialog";
+import { openNewFileDialog } from "../files/newFileState";
 import { useI18n } from "@/platform/i18n";
 import { createFromTemplate } from "../files/create";
 import type { FileTemplate } from "../files/model";

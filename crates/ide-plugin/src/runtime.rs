@@ -1302,6 +1302,11 @@ impl SoftBudgetLogThrottle {
     }
 }
 
+/// A lookup counts against the call's budget up to this long. The rest is the host's own delay.
+const PROMPT_LOOKUP: Duration = Duration::from_millis(20);
+/// Most time one call gets back for stalled lookups.
+const MAX_HOST_STALL: Duration = Duration::from_secs(5);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HostCallTrace {
     /// Instrumented host imports completed during the running call.
@@ -1403,6 +1408,8 @@ pub struct StoreData {
     pub(crate) last_report: Option<Instant>,
     /// One-shot unwind window after a blocking host I/O call times out.
     pub(crate) host_io_grace_used: bool,
+    /// How much longer the running call may take because of stalled lookups.
+    pub(crate) stall_allowance: Duration,
     /// Currently inside a `run-configurations` / `launch-configurations` / `execution-configurations` export call.
     pub(crate) in_run_configurations: bool,
     /// Fuel budget active for the running call (scales when a background task begins).
@@ -1427,6 +1434,20 @@ impl StoreData {
         let started = Instant::now();
         let out = f(self);
         self.host_calls.record(op, started.elapsed());
+        out
+    }
+
+    /// Like `trace_host`, for a lookup the host answers from memory or a single local file. When
+    /// the machine is too busy to answer promptly, the call gets the time it waited back: the
+    /// plugin did nothing wrong, and its instance would be dropped for it.
+    pub(crate) fn trace_lookup<R>(&mut self, op: &'static str, f: impl FnOnce(&mut Self) -> R) -> R {
+        let started = Instant::now();
+        let out = f(self);
+        let elapsed = started.elapsed();
+        self.host_calls.record(op, elapsed);
+        let stalled = elapsed.saturating_sub(PROMPT_LOOKUP).min(self.stall_allowance);
+        self.stall_allowance -= stalled;
+        self.deadline += stalled;
         out
     }
 }
@@ -1756,6 +1777,7 @@ impl Runtime {
             open_tasks: Vec::new(),
             last_report: None,
             host_io_grace_used: false,
+            stall_allowance: MAX_HOST_STALL,
             in_run_configurations: false,
             active_fuel: setup.limits.fuel,
         };
@@ -3495,6 +3517,7 @@ fn arm(store: &mut Store<StoreData>, limits: &Limits, timeout: Duration) -> wasm
     data.host_calls = HostCallTrace::default();
     data.last_report = None;
     data.host_io_grace_used = false;
+    data.stall_allowance = MAX_HOST_STALL;
     data.active_fuel = limits.fuel;
     data.cancel.reset();
     // The callback above runs every tick and decides.

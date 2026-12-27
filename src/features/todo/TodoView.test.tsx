@@ -3,7 +3,8 @@ import { act, fireEvent, render, renderHook, screen } from "@testing-library/rea
 import { _provideOpenEditorPaths } from "@/editor/api";
 import type { ProjectInfo } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { TodoView, todoContextMenuItems, useTodoHeaderMenu, useTodoView, useTodoViewOptions } from "./TodoView";
+import { TodoView, todoContextMenuItems } from "./TodoView";
+import { useTodoHeaderMenu, useTodoView, useTodoViewOptions } from "./todoViewState";
 import { setLiveTodos, useTodos } from "./store";
 import { occurrenceNavigator, provideEditorService, setLocalChanges } from "@/workbench/contributions";
 import type { TodoItem } from "@/platform/todo";

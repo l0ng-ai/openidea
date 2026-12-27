@@ -17,6 +17,58 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Where detectors look for projects: the folders discovery finds and the ones the user linked.
+pub(crate) struct Search<'a> {
+    skip_dir: &'a dyn Fn(&Path) -> bool,
+    linked: &'a [PathBuf],
+    linked_only: bool,
+}
+
+impl<'a> Search<'a> {
+    pub(crate) fn new(skip_dir: &'a dyn Fn(&Path) -> bool, linked: &'a [PathBuf]) -> Self {
+        Self { skip_dir, linked, linked_only: false }
+    }
+
+    fn projects(&self, root: &Path, stop_at_match: bool, marked: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        if !self.linked_only {
+            dirs = ide_core::project_roots::discover_matching_skipping(
+                root,
+                ide_core::project_roots::SEARCH_DEPTH,
+                stop_at_match,
+                &ide_core::CancellationToken::new(),
+                self.skip_dir,
+                &marked,
+            );
+        }
+        dirs.extend(self.linked.iter().filter(|dir| marked(dir)).cloned());
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+}
+
+/// What linking `dir` would add to `root`: configurations of its build files, without those of a
+/// build above it (a CMake subdirectory, a recursive Makefile).
+pub(crate) fn detect_linkable(
+    root: &Path,
+    dir: &Path,
+    settings: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+) -> Vec<RunConfig> {
+    let linked = [dir.to_path_buf()];
+    let search = Search { skip_dir: &|_| false, linked: &linked, linked_only: true };
+    let mut out = detect_with_cmake_settings(root, None, None, Some((settings, toolchains)), &search);
+    let below = |names: &[&str]| {
+        dir.ancestors().skip(1).take_while(|a| a.starts_with(root)).any(|a| first_existing(a, names).is_some())
+    };
+    let (cmake, make) = (below(&["CMakeLists.txt"]), below(MAKEFILES));
+    out.retain(|c| !(cmake && c.kind.starts_with("cmake") || make && c.kind == "make"));
+    out
+}
+
+const MAKEFILES: &[&str] = &["Makefile", "makefile", "GNUmakefile"];
+
 pub(crate) fn detect(root: &Path) -> Vec<RunConfig> {
     detect_excluding(root, &[])
 }
@@ -30,7 +82,7 @@ pub(crate) fn detect_with_profiles(
     excluded_poms: &[PathBuf],
     profiles: Option<&[ide_core::settings::CMakeProfile]>,
 ) -> Vec<RunConfig> {
-    detect_with_cmake_settings(root, Some(excluded_poms), profiles, None, &|_| false)
+    detect_with_cmake_settings(root, Some(excluded_poms), profiles, None, &Search::new(&|_| false, &[]))
 }
 
 /// The root CMake project uses the settings' profiles and its presets; nested CMake projects
@@ -41,7 +93,7 @@ pub(crate) fn detect_with_cmake(
     settings: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
 ) -> Vec<RunConfig> {
-    detect_with_cmake_skipping(root, Some(excluded_poms), settings, toolchains, &|_| false)
+    detect_with_cmake_skipping(root, Some(excluded_poms), settings, toolchains, &Search::new(&|_| false, &[]))
 }
 
 pub(crate) fn detect_with_cmake_skipping(
@@ -49,10 +101,10 @@ pub(crate) fn detect_with_cmake_skipping(
     excluded_poms: Option<&[PathBuf]>,
     settings: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
-    skip_dir: &dyn Fn(&Path) -> bool,
+    search: &Search,
 ) -> Vec<RunConfig> {
     let profiles = cmake::presets::profiles(root, settings, toolchains);
-    detect_with_cmake_settings(root, excluded_poms, profiles.as_deref(), Some((settings, toolchains)), skip_dir)
+    detect_with_cmake_settings(root, excluded_poms, profiles.as_deref(), Some((settings, toolchains)), search)
 }
 
 fn detect_with_cmake_settings(
@@ -60,17 +112,21 @@ fn detect_with_cmake_settings(
     excluded_poms: Option<&[PathBuf]>,
     profiles: Option<&[ide_core::settings::CMakeProfile]>,
     cmake_settings: Option<(&ide_core::settings::CMakeSettings, &[ide_core::settings::Toolchain])>,
-    skip_dir: &dyn Fn(&Path) -> bool,
+    search: &Search,
 ) -> Vec<RunConfig> {
     let mut out = Vec::new();
-    detect_node(root, skip_dir, &mut out);
-    detect_projects(root, &["deno.json", "deno.jsonc"], detect_deno, skip_dir, &mut out);
-    detect_projects(root, &["Cargo.toml"], detect_cargo, skip_dir, &mut out);
-    detect_gradle(root, skip_dir, &mut out);
-    if let Some(excluded) = excluded_poms {
-        detect_maven(root, excluded, skip_dir, &mut out);
+    detect_node(root, search, &mut out);
+    detect_projects(root, &["deno.json", "deno.jsonc"], detect_deno, search, &mut out);
+    detect_projects(root, &["Cargo.toml"], detect_cargo, search, &mut out);
+    if !search.linked_only {
+        detect_gradle(root, search, &mut out);
     }
-    detect_go(root, skip_dir, &mut out);
+    if let Some(excluded) = excluded_poms {
+        detect_maven(root, excluded, search, &mut out);
+    }
+    if !search.linked_only {
+        detect_go(root, search, &mut out);
+    }
     detect_projects_matching(
         root,
         |dir| {
@@ -82,20 +138,20 @@ fn detect_with_cmake_settings(
                     .any(|name| dir.join(name).join(PyEnv::bin_dir()).join(PyEnv::python_exe()).is_file())
         },
         |dir, out| detect_python(root, dir, out),
-        skip_dir,
+        search,
         &mut out,
     );
     detect_projects(
         root,
         &["composer.json", "phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml"],
         detect_php,
-        skip_dir,
+        search,
         &mut out,
     );
-    detect_projects_matching(root, ruby_project, detect_ruby, skip_dir, &mut out);
-    detect_projects(root, &["rebar.config"], detect_rebar, skip_dir, &mut out);
-    detect_projects(root, &["mix.exs"], detect_mix, skip_dir, &mut out);
-    detect_projects(root, &["gleam.toml"], detect_gleam, skip_dir, &mut out);
+    detect_projects_matching(root, ruby_project, detect_ruby, search, &mut out);
+    detect_projects(root, &["rebar.config"], detect_rebar, search, &mut out);
+    detect_projects(root, &["mix.exs"], detect_mix, search, &mut out);
+    detect_projects(root, &["gleam.toml"], detect_gleam, search, &mut out);
     // A project's own `build.sbt` belongs to the build above it.
     detect_projects_matching(
         root,
@@ -104,25 +160,29 @@ fn detect_with_cmake_settings(
                 && !dir.ancestors().skip(1).take_while(|a| a.starts_with(root)).any(|a| a.join("build.sbt").is_file())
         },
         detect_sbt,
-        skip_dir,
+        search,
         &mut out,
     );
-    detect_cmake_projects(root, profiles, cmake_settings, skip_dir, &mut out);
-    detect_projects(root, &["build.zig"], zig::detect, skip_dir, &mut out);
-    detect_projects(root, &["Package.swift"], swiftpm::detect, skip_dir, &mut out);
-    xcode_test::detect(root, &mut out);
+    detect_cmake_projects(root, profiles, cmake_settings, search, &mut out);
+    detect_projects(root, &["build.zig"], zig::detect, search, &mut out);
+    detect_projects(root, &["Package.swift"], swiftpm::detect, search, &mut out);
+    if !search.linked_only {
+        xcode_test::detect(root, &mut out);
+    }
     // A UE project's `.sln` lists the engine's own tool projects; expanding it would bury the
     // run menu under dozens of `.NET Project` entries that cannot run from here.
-    if !ide_workspace::unreal::is_project(root) {
+    if !search.linked_only && !ide_workspace::unreal::is_project(root) {
         dotnet::detect(root, &mut out);
     }
-    detect_projects(root, &["Makefile", "makefile", "GNUmakefile"], detect_make, skip_dir, &mut out);
-    detect_projects(root, &["justfile", "Justfile", ".justfile"], detect_just, skip_dir, &mut out);
-    detect_godot(root, skip_dir, &mut out);
-    detect_projects(root, &["pubspec.yaml"], detect_flutter, skip_dir, &mut out);
-    detect_projects_matching(root, xcode::is_project, xcode::detect, skip_dir, &mut out);
-    detect_unreal(root, skip_dir, &mut out);
-    crate::external::detect(root, &mut out);
+    detect_projects(root, MAKEFILES, detect_make, search, &mut out);
+    detect_projects(root, &["justfile", "Justfile", ".justfile"], detect_just, search, &mut out);
+    detect_godot(root, search, &mut out);
+    detect_projects(root, &["pubspec.yaml"], detect_flutter, search, &mut out);
+    detect_projects_matching(root, xcode::is_project, xcode::detect, search, &mut out);
+    detect_unreal(root, search, &mut out);
+    if !search.linked_only {
+        crate::external::detect(root, &mut out);
+    }
 
     let mut seen = HashSet::new();
     out.retain(|c| seen.insert(c.id.clone()));
@@ -135,11 +195,11 @@ pub(crate) fn detect_cmake_only(
     root: &Path,
     settings: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
-    skip_dir: &dyn Fn(&Path) -> bool,
+    search: &Search,
 ) -> Vec<RunConfig> {
     let profiles = cmake::presets::profiles(root, settings, toolchains);
     let mut out = Vec::new();
-    detect_cmake_projects(root, profiles.as_deref(), Some((settings, toolchains)), skip_dir, &mut out);
+    detect_cmake_projects(root, profiles.as_deref(), Some((settings, toolchains)), search, &mut out);
     let mut seen = HashSet::new();
     out.retain(|c| seen.insert(c.id.clone()));
     out
@@ -149,10 +209,10 @@ fn detect_cmake_projects(
     root: &Path,
     profiles: Option<&[ide_core::settings::CMakeProfile]>,
     cmake_settings: Option<(&ide_core::settings::CMakeSettings, &[ide_core::settings::Toolchain])>,
-    skip_dir: &dyn Fn(&Path) -> bool,
+    search: &Search,
     out: &mut Vec<RunConfig>,
 ) {
-    for dir in ide_core::project_roots::discover_skipping(root, &["CMakeLists.txt"], skip_dir) {
+    for dir in search.projects(root, true, |dir| dir.join("CMakeLists.txt").is_file()) {
         let start = out.len();
         if dir == root {
             cmake::detect(&dir, profiles, out);
@@ -184,7 +244,7 @@ fn detect_projects(
     root: &Path,
     markers: &[&str],
     detect: impl Fn(&Path, &mut Vec<RunConfig>),
-    skip_dir: &dyn Fn(&Path) -> bool,
+    search: &Search,
     out: &mut Vec<RunConfig>,
 ) {
     detect_projects_matching(
@@ -194,7 +254,7 @@ fn detect_projects(
                 && (markers != ["Cargo.toml"] || !cargo_workspace_owns(root, dir))
         },
         detect,
-        skip_dir,
+        search,
         out,
     );
 }
@@ -203,18 +263,11 @@ fn detect_projects_matching(
     root: &Path,
     marked: impl Fn(&Path) -> bool,
     detect: impl Fn(&Path, &mut Vec<RunConfig>),
-    skip_dir: &dyn Fn(&Path) -> bool,
+    search: &Search,
     out: &mut Vec<RunConfig>,
 ) {
     let mut covered = HashSet::new();
-    for dir in ide_core::project_roots::discover_matching_skipping(
-        root,
-        ide_core::project_roots::SEARCH_DEPTH,
-        false,
-        &ide_core::CancellationToken::new(),
-        skip_dir,
-        marked,
-    ) {
+    for dir in search.projects(root, false, marked) {
         if covered.contains(&dir) {
             continue;
         }
@@ -462,16 +515,9 @@ fn push_cypress(
     out.push(c);
 }
 
-fn detect_node(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
+fn detect_node(root: &Path, search: &Search, out: &mut Vec<RunConfig>) {
     let mut covered = HashSet::new();
-    let projects = ide_core::project_roots::discover_matching_skipping(
-        root,
-        ide_core::project_roots::SEARCH_DEPTH,
-        false,
-        &ide_core::CancellationToken::new(),
-        skip_dir,
-        |dir| dir.join("package.json").is_file(),
-    );
+    let projects = search.projects(root, false, |dir| dir.join("package.json").is_file());
     for dir in projects {
         if !covered.insert(dir.clone()) {
             continue;
@@ -716,9 +762,9 @@ impl Scope {
 const GRADLE_SETTINGS: &[&str] = &["settings.gradle.kts", "settings.gradle"];
 const GRADLE_BUILDS: &[&str] = &["build.gradle.kts", "build.gradle"];
 
-fn detect_gradle(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
+fn detect_gradle(root: &Path, search: &Search, out: &mut Vec<RunConfig>) {
     let markers: Vec<&str> = GRADLE_SETTINGS.iter().chain(GRADLE_BUILDS).copied().collect();
-    for dir in ide_core::project_roots::discover_jvm(root, &markers, skip_dir) {
+    for dir in ide_core::project_roots::discover_jvm(root, &markers, search.skip_dir) {
         detect_gradle_build(root, &dir, out);
     }
 }
@@ -759,8 +805,8 @@ fn collect_texts_from_subdirs(root: &Path, names: &[&str]) -> String {
     text
 }
 
-fn detect_maven(root: &Path, excluded_poms: &[PathBuf], skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
-    for dir in ide_core::project_roots::discover_jvm(root, &["pom.xml"], skip_dir) {
+fn detect_maven(root: &Path, excluded_poms: &[PathBuf], search: &Search, out: &mut Vec<RunConfig>) {
+    for dir in ide_core::project_roots::discover_jvm(root, &["pom.xml"], search.skip_dir) {
         let pom = dir.join("pom.xml");
         let relative = pom.strip_prefix(root).unwrap_or(&pom);
         if !excluded_poms.iter().any(|excluded| excluded == relative) {
@@ -1111,7 +1157,7 @@ fn is_go_main_package(dir: &Path) -> bool {
     })
 }
 
-fn detect_go(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
+fn detect_go(root: &Path, search: &Search, out: &mut Vec<RunConfig>) {
     if let Some(work) = read(&root.join("go.work")) {
         let mut seen = HashSet::new();
         for member in ide_core::go::work_modules(&work) {
@@ -1120,19 +1166,19 @@ fn detect_go(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunCon
             if dir.join("go.mod").is_file() && seen.insert(dir.clone()) {
                 let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
                 let rel = dir.strip_prefix(&canonical_root).unwrap_or(&dir).to_path_buf();
-                detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), skip_dir, out);
+                detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), search, out);
             }
         }
         return;
     }
-    for dir in ide_core::go::discover_modules(root, skip_dir, &ide_core::CancellationToken::new()) {
+    for dir in ide_core::go::discover_modules(root, search.skip_dir, &ide_core::CancellationToken::new()) {
         let rel = relative(root, &dir);
-        detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), skip_dir, out);
+        detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), search, out);
     }
 }
 
 /// Configs for the module in `dir`; `rel` is its path from the project root when nested.
-fn detect_go_module(dir: &Path, rel: Option<PathBuf>, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
+fn detect_go_module(dir: &Path, rel: Option<PathBuf>, search: &Search, out: &mut Vec<RunConfig>) {
     let label = rel.as_ref().map(|r| r.to_string_lossy().replace('\\', "/"));
     let id = |base: &str| match &label {
         Some(l) => format!("{base}:{l}"),
@@ -1148,11 +1194,11 @@ fn detect_go_module(dir: &Path, rel: Option<PathBuf>, skip_dir: &dyn Fn(&Path) -
     // A nested module owns its own commands, even when it lives at cmd/<name>.
     let commands = dir.join("cmd");
     if commands.symlink_metadata().is_ok_and(|m| m.is_dir())
-        && !skip_dir(&commands)
+        && !(search.skip_dir)(&commands)
         && !commands.join("go.mod").is_file()
     {
         for sub in ide_core::project_roots::children(&commands) {
-            if skip_dir(&sub) || sub.join("go.mod").is_file() || !is_go_main_package(&sub) {
+            if (search.skip_dir)(&sub) || sub.join("go.mod").is_file() || !is_go_main_package(&sub) {
                 continue;
             }
             let cmd = sub.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1827,12 +1873,12 @@ pub(crate) fn just_recipes(src: &str) -> Vec<String> {
 /// its start-up mode from the command line: no flag is the editor, `-game` the game and `-server`
 /// a dedicated server. All three exist for every project, blueprint-only ones included, because
 /// the mode is decided at start-up rather than built.
-fn detect_unreal(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
+fn detect_unreal(root: &Path, search: &Search, out: &mut Vec<RunConfig>) {
     detect_projects_matching(
         root,
         |dir| ide_workspace::unreal::project_file(dir).is_some(),
         detect_one_unreal,
-        skip_dir,
+        search,
         out,
     );
 }
@@ -1936,15 +1982,8 @@ fn detect_sbt(root: &Path, out: &mut Vec<RunConfig>) {
 
 /// Godot projects (`project.godot`) at the root or one level down: "Godot Project"
 /// runs the main scene (`godot --path .`), debuggable through the editor's adapter.
-fn detect_godot(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
-    let dirs = ide_core::project_roots::discover_matching_skipping(
-        root,
-        ide_core::project_roots::SEARCH_DEPTH,
-        false,
-        &ide_core::CancellationToken::new(),
-        skip_dir,
-        |dir| dir.join("project.godot").is_file(),
-    );
+fn detect_godot(root: &Path, search: &Search, out: &mut Vec<RunConfig>) {
+    let dirs = search.projects(root, false, |dir| dir.join("project.godot").is_file());
     for dir in dirs {
         let rel = relative(root, &dir);
         let (id, name, cwd) = if rel.as_os_str().is_empty() {

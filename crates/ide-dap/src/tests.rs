@@ -187,6 +187,9 @@ struct Script {
     invalidated_after_stop: bool,
     /// On `threads`: stop again on thread 2 first, then answer with thread 1 of the earlier stop.
     stop_during_threads: bool,
+    /// Method breakpoints and field watchpoints are set only once the program runs, as java-debug
+    /// does when their class loads.
+    late_special_breakpoints: bool,
     /// Name of the first stack frame (`main` when unset).
     frame_name: Option<&'static str>,
     /// Answer `initialize` only after this long (a slow adapter keeps the session connecting).
@@ -269,6 +272,7 @@ impl Default for Script {
             refuse_next: false,
             invalidated_after_stop: false,
             stop_during_threads: false,
+            late_special_breakpoints: false,
             frame_name: None,
             delay_initialize: None,
             initialized_delay: Duration::ZERO,
@@ -476,6 +480,13 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                 }
             }
             "setExceptionBreakpoints" => ok!(msg, json!({})),
+            "setFunctionBreakpoints" | "setDataBreakpoints" if script.late_special_breakpoints => {
+                // One id for all: java-debug's answer for overloads, which have the same name.
+                let id = if msg["command"] == "setDataBreakpoints" { 201 } else { 101 };
+                let sent = msg["arguments"]["breakpoints"].as_array().unwrap();
+                let bps: Vec<Value> = sent.iter().map(|_| json!({"id": id, "verified": false})).collect();
+                ok!(msg, json!({"breakpoints": bps}));
+            }
             "setFunctionBreakpoints" | "setDataBreakpoints" => {
                 let bps: Vec<Value> = msg["arguments"]["breakpoints"]
                     .as_array()
@@ -607,6 +618,13 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                     );
                 }
                 stopped = true;
+                if script.late_special_breakpoints {
+                    for (reason, id) in [("removed", 101), ("changed", 101), ("new", 201)] {
+                        send!(
+                            json!({"type": "event", "event": "breakpoint", "body": {"reason": reason, "breakpoint": {"id": id, "verified": true, "message": reason}}})
+                        );
+                    }
+                }
                 if script.invalidated_after_stop {
                     send!(
                         json!({"type": "event", "event": "invalidated", "body": {"areas": ["variables"], "threadId": 1}})
@@ -2493,6 +2511,28 @@ async fn an_ending_session_no_longer_vouches_for_method_and_field_breakpoints() 
     h.manager.session(supporting).unwrap().terminated.store(true, Ordering::Release);
     assert_eq!(functions().await.unwrap(), [state(Some("Method breakpoints are not supported by this debugger"))]);
     assert_eq!(data().await.unwrap(), [state(Some("Field watchpoints are not supported by this debugger"))]);
+}
+
+#[tokio::test]
+async fn function_and_data_breakpoints_set_when_their_class_loads_are_announced() {
+    let h = harness(Script { late_special_breakpoints: true, ..Script::default() });
+    let functions =
+        vec![function_bp("com.a.B#off", false), function_bp("com.a.B#run", true), function_bp("com.a.B#run", true)];
+    h.manager.set_function_breakpoints(&h.owner.key, functions).await.unwrap();
+    h.manager.set_data_breakpoints(&h.owner.key, vec![data_bp("com.a.B#count", true)]).await.unwrap();
+    h.start(config()).await.unwrap();
+    for overload in [1, 2] {
+        h.wait_event(|e| {
+            matches!(e, DebugEvent::FunctionBreakpointChanged { index, name, verified: true, .. } if (*index, name.as_str()) == (overload, "com.a.B#run"))
+        })
+        .await;
+    }
+    h.wait_event(|e| {
+        matches!(e, DebugEvent::DataBreakpointChanged { index: 0, data_id, verified: true, .. } if data_id == "com.a.B#count")
+    })
+    .await;
+    let removed = |e: &IdeEvent| matches!(e, IdeEvent::Debug { event: DebugEvent::FunctionBreakpointChanged { message: Some(m), .. }, .. } if m == "removed");
+    assert!(!h.events.lock().iter().any(removed), "GDB describes a deleted breakpoint as it was before");
 }
 
 #[tokio::test]
