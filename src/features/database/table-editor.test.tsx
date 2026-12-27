@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbDriver, DbTablePage } from "@/platform/ipc";
 import { MessagesHost } from "@/workbench/messages";
@@ -22,6 +22,7 @@ import {
   provideNotificationService,
   type EditorService,
 } from "@/workbench/contributions";
+import { clearNotifications, notificationServiceImpl, useNotifications } from "@/workbench/notificationStore";
 import { exportData } from "./export";
 import { ALL_ROWS_CHUNK } from "./resultView";
 import { useDatabase } from "./store";
@@ -1867,6 +1868,113 @@ describe("All rows", () => {
     expect(screen.getByRole("gridcell", { name: "Bob" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Cancel Running Statements" })).toBeDisabled();
+  });
+
+  describe("failing before the first chunk", () => {
+    const previousNotifications = notifications();
+    const notify = vi.fn();
+    const failure = (kind: string, message: string) => ({ status: "error", error: { kind, message, data: null } });
+    let allAnswer: unknown;
+    const cells = () => screen.getAllByRole("gridcell").map((cell) => cell.textContent);
+    const reports = () => notify.mock.calls.map(([n]) => [n.level, n.title, n.body]);
+    const open = () => act(async () => void render(<TableEditor input={tableInput("source", "default", "users")} />));
+    const chooseAll = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+      await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    };
+    const press = (name: string) => act(async () => fireEvent.click(screen.getByRole("button", { name })));
+    const reload = () => press("Reload Page");
+    const balloons = () =>
+      useNotifications
+        .getState()
+        .items.filter((item) => item.balloon)
+        .map((item) => item.title);
+
+    beforeEach(() => {
+      notify.mockClear();
+      provideNotificationService({ notify });
+      const rows = [
+        ["1", "Ann"],
+        ["2", "Bob"],
+      ];
+      allAnswer = { status: "ok", data: tablePage(rows, false) };
+      backend.page.mockImplementation((...args: unknown[]) =>
+        Promise.resolve(
+          args[7] === ALL_ROWS_CHUNK ? allAnswer : { status: "ok", data: tablePage(rows.slice(0, 1), false) },
+        ),
+      );
+    });
+    afterEach(() => {
+      provideNotificationService(previousNotifications);
+      clearNotifications();
+    });
+
+    it("reports a failed reload and keeps the rows, but says nothing of a cancelled one", async () => {
+      await open();
+      await chooseAll();
+      expect(cells()).toEqual(["1", "Ann", "2", "Bob"]);
+
+      allAnswer = failure("cancelled", "Cancelled");
+      await reload();
+      expect(reports()).toEqual([]);
+      expect(cells()).toEqual(["1", "Ann", "2", "Bob"]);
+
+      allAnswer = failure("database", "connection reset");
+      await reload();
+      expect(reports()).toEqual([["error", "Cannot load all rows of users", "connection reset"]]);
+      expect(cells()).toEqual(["1", "Ann", "2", "Bob"]);
+    });
+
+    it("reports a failed switch to All and keeps the page", async () => {
+      await open();
+      allAnswer = failure("database", "connection reset");
+      await chooseAll();
+      expect(reports()).toEqual([["error", "Cannot load all rows of users", "connection reset"]]);
+      expect(cells()).toEqual(["1", "Ann"]);
+    });
+
+    it("takes the balloon away once the table loads again, a page or all rows", async () => {
+      provideNotificationService(notificationServiceImpl);
+      const loaded = allAnswer;
+      await open();
+      allAnswer = failure("database", "connection reset");
+      await chooseAll();
+      expect(balloons()).toEqual(["Cannot load all rows of users"]);
+      await reload();
+      expect(balloons()).toEqual([]);
+
+      await chooseAll();
+      expect(balloons()).toEqual(["Cannot load all rows of users"]);
+      allAnswer = loaded;
+      await chooseAll();
+      expect(cells()).toEqual(["1", "Ann", "2", "Bob"]);
+      expect(balloons()).toEqual([]);
+    });
+
+    it("keeps the balloon over the page a tab opened on All falls back to", async () => {
+      provideNotificationService(notificationServiceImpl);
+      await open();
+      await chooseAll();
+      cleanup();
+      allAnswer = failure("database", "connection reset");
+      await open();
+      expect(cells()).toEqual(["1", "Ann"]);
+      expect(balloons()).toEqual(["Cannot load all rows of users"]);
+    });
+
+    it.each([
+      ["was stopped", () => press("Cancel Running Statements")],
+      ["belongs to a closed tab", async () => cleanup()],
+    ])("says nothing when a load that %s fails", async (_name, end) => {
+      await open();
+      await chooseAll();
+      let answer!: (value: unknown) => void;
+      allAnswer = new Promise((resolve) => (answer = resolve));
+      await reload();
+      await end();
+      await act(async () => answer(failure("database", "connection reset")));
+      expect(reports()).toEqual([]);
+    });
   });
 
   it("disables editing, submit, revert and reload after the first chunk while All is still loading", async () => {

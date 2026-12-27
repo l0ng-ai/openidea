@@ -1836,6 +1836,7 @@
   "Cannot list the manage.py commands": "无法列出 manage.py 命令",
   "Cannot load Gradle configurations": "无法加载 Gradle 配置",
   "Cannot load agent tasks": "无法加载智能体任务",
+  "Cannot load all rows of {table}": "无法加载 {table} 的全部行",
   "Cannot load library sources": "无法加载库源代码",
   "Cannot load the ACP Registry: {error}": "无法加载 ACP Registry：{error}",
   "Cannot load the image: {error}": "无法加载图像：{error}",

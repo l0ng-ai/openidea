@@ -251,6 +251,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
     const driver = sourceById(ref.id)?.driver ?? "sqlite";
     const view = { identity, offset, limit, sort, filterText: filterTextRef.current, filter, nonce };
     const loadId = all ? String(id) : null;
+    const failureKey = `db-all-rows-${identity}`;
     let released = false;
     const releaseCursor = () => {
       if (loadId === null || released) return;
@@ -310,6 +311,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
         if (!all) {
           const p = await pageRequest(id, offset, limit, null);
           if (!stopped) {
+            // The first page may be the one a failed All fell back to: that failure stays on screen.
+            if (lastLoaded.current?.identity === identity) notifications().expire?.(failureKey);
             lastLoaded.current = view;
             setLoadedPage({ key, page: p, error: null });
             setEdits(emptyEdits());
@@ -327,6 +330,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           const p = await pageRequest(request, nextOffset, ALL_ROWS_CHUNK, loadId);
           if (stopped) return;
           if (!loaded) {
+            notifications().expire?.(failureKey);
             loaded = {
               ...p,
               offset: 0,
@@ -365,16 +369,20 @@ export function TableEditor({ input }: { input: EditorInput }) {
           pauseAutoRefresh(tabId);
           dropSubmittedEdits();
           if (all) releaseCursor();
+          const message = e instanceof Error ? e.message : String(e);
           if (all && !loadedAny) {
             restorePreviousPage();
             setAllLoading(false);
+            // The restored rows look like a load that worked.
+            notifications().notify({
+              level: "error",
+              title: tx`Cannot load all rows of ${ref.table}`,
+              body: message,
+              key: failureKey,
+            });
           } else {
             lastLoaded.current = view;
-            setLoadedPage((prev) => ({
-              key,
-              page: prev?.page ?? null,
-              error: e instanceof Error ? e.message : String(e),
-            }));
+            setLoadedPage((prev) => ({ key, page: prev?.page ?? null, error: message }));
           }
         }
       } finally {
