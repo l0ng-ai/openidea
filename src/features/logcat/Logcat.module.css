@@ -215,7 +215,6 @@
   font-family: var(--font-mono);
   font-size: var(--fs-small);
   text-align: left;
-  cursor: pointer;
 }
 .completionItem:hover {
   background: var(--bg-tree-hover);
