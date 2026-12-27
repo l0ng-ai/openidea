@@ -43,7 +43,7 @@ import {
 import { addToVcsTargets, hasSelectedApplyOperation, KEEP_AMEND_COMMIT, rollbackCandidates } from "./changeTargets";
 import { setAmend, showsIgnoredFiles, showsUnversionedSeparately, toggleIgnoredFiles, useCommit } from "./commitStore";
 import { reformatActiveCommitMessage } from "./commitMessageReformat";
-import { commitDialogTreeSelection } from "./commitDialogSelection";
+import { commitDialogRollbackSelection, commitDialogTreeSelection } from "./commitDialogSelection";
 import { amendPreviewNode } from "./amendPreview";
 import { SELECT_AMEND_TARGET, type EarlierAmend } from "./amendTargets";
 import { TOGGLE_IGNORED_FILES } from "./ignoredFiles";
@@ -921,9 +921,8 @@ export function registerVcsActions(): () => void {
         if (!explicit?.length && ed?.view.hasFocus) {
           if (rollbackSelectedLines(ed.view, ed.ctx.path) || stagingAreaOn()) return;
         }
-        // The Commit dialog's tree, while it owns the focus, targets its own selection;
-        // an empty selection is final and does not fall back to the checked changes.
-        const dialog = commitDialogTreeSelection();
+        // An empty dialog selection is final and does not fall back to the checked changes.
+        const dialog = commitDialogRollbackSelection();
         if (dialog && !explicit?.length) {
           if (dialog.unstagedPaths.length) {
             void executeAction(ROLLBACK_UNSTAGED, dialog.unstagedPaths);
