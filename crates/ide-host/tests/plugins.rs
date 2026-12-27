@@ -3602,6 +3602,15 @@ fn checkstyle_approves_a_late_install_in_the_running_command() {
     std::fs::write(&exe, "#!/bin/sh\n# another version\nexit 0\n").unwrap();
     assert!(review(true, true).unwrap_err().contains("changed since it was approved"));
     assert!(f.host.program_for("test.checkstyle", "checkstyle").is_err());
+    // The project closing while the question is open ends the command.
+    std::thread::scope(|scope| {
+        let command = scope.spawn(run);
+        let (id, _) = prompt_in_window(&f, "main");
+        f.host.project_closed(&f.project, "main");
+        f.host.answer_prompt(&id, Some(vec!["allow".into()]));
+        assert!(command.join().unwrap().unwrap_err().contains("cancel"));
+    });
+    assert!(f.host.program_for("test.checkstyle", "checkstyle").is_err());
     assert_eq!(review(true, false).unwrap().as_deref(), Some("0 problems"));
     assert_eq!(run().unwrap().as_deref(), Some("0 problems"));
     let saved = ide_extension::ledger::Ledger::load(&f.plugins_dir);
