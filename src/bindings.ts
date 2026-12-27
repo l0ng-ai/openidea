@@ -3376,8 +3376,8 @@ export const commands = {
 	settingsSyncTestConnection: () => typedError<null, IdeError>(__TAURI_INVOKE("settings_sync_test_connection")),
 	/**  Claim the warnings for this window, once per settings file across all windows of this host. */
 	settingsTakeWarnings: () => typedError<SettingsWarning[], IdeError>(__TAURI_INVOKE("settings_take_warnings")),
-	/**  When a balloon is shown and OpenIDEA is unfocused, mirror it to the OS. */
-	showSystemNotification: (title: string, body: string) => typedError<null, IdeError>(__TAURI_INVOKE("show_system_notification", { title, body })),
+	/**  When a balloon is shown and OpenIDEA is unfocused, mirror it to the OS; `silent`: without its sound. */
+	showSystemNotification: (title: string, body: string, silent: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("show_system_notification", { title, body, silent })),
 	/**
 	 *  Misspelt words in the comments, string literals and declared names of
 	 *  `doc` that `scope` includes (all of its text for prose). Cancel with
@@ -6803,6 +6803,14 @@ export type AgentSkill_Serialize = {
 	pluginId?: string | null,
 	/**  Display name of the parent agent plugin. */
 	pluginName?: string | null,
+};
+
+/**  `none` | `chime` | `doubleChime` | `rising` | `falling` for each event that raises an agent notification. */
+export type AgentSoundSettings = {
+	finished?: string,
+	/**  The agent waits for an answer. */
+	input?: string,
+	failed?: string,
 };
 
 /**  Where an agent comes from. */
@@ -18584,6 +18592,8 @@ export type NotificationLevel = "info" | "warning" | "error";
 export type NotificationSettings = {
 	balloons?: boolean,
 	sound?: boolean,
+	/**  Sounds of agent events, whatever `sound` and the popup type of their group say. */
+	agentSounds?: AgentSoundSettings,
 	/**  Mirror balloon notifications to the OS when no OpenIDEA window is focused. */
 	systemNotifications?: boolean,
 	/**  Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused. */

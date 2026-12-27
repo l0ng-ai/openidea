@@ -26,6 +26,7 @@ import {
 } from "@/platform/zoom";
 import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
+import { isSoundId, playSound } from "@/platform/sound";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
 import { NOTIFICATION_GROUPS, projectMutedNotifications, restoreInProject } from "@/workbench/notificationStore";
 import {
@@ -40,6 +41,8 @@ import {
 } from "../components/Form";
 import { useLabelMatch, usePageContext, useSearchQuery, useSetting, useSettingsFormFor } from "../components/context";
 import {
+  type AgentSound,
+  type AgentSoundsValid,
   HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
   MOUSE_WHEEL_SPEED,
@@ -65,7 +68,7 @@ import { readAppIcon } from "../appIcon";
 import { appIconChanged, bundledLogo, useCustomAppIcon } from "@/platform/appIcon";
 import { labelMatches } from "../model/pages";
 import { ACCENT_PRESETS, LIMITS, type ThemeId } from "../model/schema";
-import type { PageSpec } from "./spec";
+import type { OptionSpec, PageSpec } from "./spec";
 import { HTTP_PROXY_PAGE } from "./httpProxy";
 import styles from "./Behavior.module.css";
 import { LOCALES, SUPPORTED_LOCALES, tx, txPart, useT, useTx } from "@/platform/i18n";
@@ -1343,6 +1346,24 @@ const DISPLAY_OPTIONS: SelectOption<NotificationDisplay>[] = [
   { value: "none", label: "No popup" },
 ];
 
+const AGENT_SOUNDS: readonly SelectOption<AgentSound>[] = [
+  { value: "none", label: "None" },
+  { value: "chime", label: "Chime" },
+  { value: "doubleChime", label: "Double chime" },
+  { value: "rising", label: "Rising" },
+  { value: "falling", label: "Falling" },
+];
+
+const agentSound = (event: keyof AgentSoundsValid, label: string): OptionSpec => ({
+  kind: "select",
+  key: `notifications.agentSounds.${event}`,
+  label,
+  options: AGENT_SOUNDS,
+  onPick: (sound) => {
+    if (isSoundId(sound)) playSound(sound);
+  },
+});
+
 /** Notifications muted in the open project: kept outside the settings files, restored on Apply like the rest. */
 function useProjectMuted() {
   const { pageId, scope } = usePageContext();
@@ -1871,6 +1892,9 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
         options: [
           { kind: "toggle", key: "notifications.balloons", label: "Display balloon notifications" },
           { kind: "toggle", key: "notifications.sound", label: "Play sound" },
+          agentSound("finished", "Sound when an agent finishes"),
+          agentSound("input", "Sound when an agent waits for an answer"),
+          agentSound("failed", "Sound when an agent stops with an error"),
           {
             kind: "toggle",
             key: "notifications.systemNotifications",
