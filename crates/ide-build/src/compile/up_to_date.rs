@@ -175,12 +175,16 @@ pub fn record_menu_build(
 const DOTNET_PROJECT_EXTENSIONS: [&str; 3] = ["csproj", "fsproj", "vbproj"];
 /// Extensions of a .NET solution file.
 const DOTNET_SOLUTION_EXTENSIONS: [&str; 2] = ["sln", "slnx"];
+/// The project type of a solution folder, which builds nothing.
+const SOLUTION_FOLDER: &str = "{2150E333-8FDC-42A3-9474-1A3956D46DE8}";
 /// The most project files one record may cover; beyond it the inputs cannot be checked cheaply.
 const DOTNET_MAX_PROJECTS: usize = 200;
 /// The most input files one record may cover; a larger tree always builds.
 const DOTNET_MAX_INPUTS: usize = 50_000;
-/// Directories under a .NET project that are not build inputs: VCS, IDE state and MSBuild outputs.
-const DOTNET_SKIPPED_DIRS: [&str; 8] = [".git", ".hg", ".svn", ".vs", ".idea", ".openidea", "bin", "obj"];
+/// Directories that are not build inputs: VCS and IDE state.
+const DOTNET_SKIPPED_DIRS: [&str; 6] = [".git", ".hg", ".svn", ".vs", ".idea", ".openidea"];
+/// MSBuild's output folders next to a project file. Elsewhere such a folder can hold sources.
+const DOTNET_OUTPUT_DIRS: [&str; 2] = ["bin", "obj"];
 /// Build configuration files MSBuild and NuGet read from the project folder and its ancestors.
 const DOTNET_CONFIG_FILES: [&str; 6] = [
     "Directory.Build.props",
@@ -285,7 +289,7 @@ fn solution_projects(root: &Path, solution: &Path, cancel: &CancellationToken) -
                     return Ok(None);
                 }
                 projects.push(path);
-            } else if rel.contains('/') || rel.contains('\\') {
+            } else if !quoted[1].eq_ignore_ascii_case(SOLUTION_FOLDER) {
                 // A project of another kind (e.g. `.vcxproj`): its outputs are not tracked here.
                 return Ok(None);
             }
@@ -350,28 +354,28 @@ fn project_tree(root: &Path, initial: Vec<PathBuf>, cancel: &CancellationToken) 
 /// MSBuild files MSBuild loads from the project's ancestor folders.
 const DOTNET_MSBUILD_CONFIG_FILES: [&str; 3] =
     ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"];
-/// Item elements whose `Include` names files the build reads.
-const DOTNET_ITEM_ELEMENTS: [&str; 3] = ["Compile", "EmbeddedResource", "AdditionalFiles"];
-
 /// Whether a path written in an MSBuild file stays inside `root`. `false` when it is spelled
-/// with MSBuild properties, item references or wildcards (so it cannot be resolved here) or
-/// resolves outside `root`: a change there is not among the root's inputs and would go
-/// unnoticed, so the build always runs.
+/// with MSBuild properties or item references (so it cannot be resolved here) or resolves
+/// outside `root`: a change there is not among the root's inputs and would go unnoticed, so the
+/// build always runs. A wildcard below `root` only matches files that are inputs anyway.
 fn msbuild_path_inside(root: &Path, base: &Path, raw: &str) -> bool {
     let raw = raw.trim();
     if raw.is_empty() {
         return true;
     }
-    if raw.contains("$(") || raw.contains("@(") || raw.contains("%(") || raw.contains('*') || raw.contains('?') {
+    if raw.contains("$(") || raw.contains("@(") || raw.contains("%(") {
         return false;
     }
-    normalized(&base.join(raw.replace('\\', "/"))).starts_with(root)
+    let path = raw.replace('\\', "/");
+    // `a/*/../../..` leaves a folder that is not known here.
+    let mut parts = path.split('/').skip_while(|part| !part.contains(['*', '?']));
+    !parts.any(|part| part == "..") && normalized(&base.join(path)).starts_with(root)
 }
 
 /// Whether every path the build's MSBuild files reference stays inside `root`: the project
 /// files, the `.props` / `.targets` they import and the ancestor `Directory.Build.*` files.
-/// `Compile`, `EmbeddedResource` and `AdditionalFiles` items, `Import` projects and
-/// `Reference` `HintPath`s outside the root would not be watched, so such a build always runs.
+/// Items of any kind (`Compile`, `Content`, `Protobuf`…), `Import` projects and `Reference`
+/// `HintPath`s outside the root would not be watched, so such a build always runs.
 fn dotnet_paths_inside_root(root: &Path, projects: &[PathBuf], cancel: &CancellationToken) -> IdeResult<bool> {
     let mut seen = BTreeSet::new();
     let mut pending: Vec<PathBuf> = projects.to_vec();
@@ -408,36 +412,30 @@ fn dotnet_paths_inside_root(root: &Path, projects: &[PathBuf], cancel: &Cancella
                 if !msbuild_path_inside(root, parent, project) {
                     return Ok(false);
                 }
-                if !project.contains("$(") && !project.contains("@(") && !project.contains("%(") {
-                    let imported = normalized(&parent.join(project.trim().replace('\\', "/")));
-                    // A missing optional import (`Condition="Exists(...)"`) has nothing to watch.
-                    if imported.is_file() {
-                        pending.push(imported);
-                    }
+                // The files a wildcard imports are not read here.
+                if project.contains(['*', '?']) {
+                    return Ok(false);
                 }
-            } else if DOTNET_ITEM_ELEMENTS.iter().any(|item| name.eq_ignore_ascii_case(item)) {
-                if let Some(include) = node.attribute("Include") {
-                    for part in include.split(';') {
-                        if !msbuild_path_inside(root, parent, part) {
-                            return Ok(false);
-                        }
-                    }
+                let imported = normalized(&parent.join(project.trim().replace('\\', "/")));
+                // A missing optional import (`Condition="Exists(...)"`) has nothing to watch.
+                if imported.is_file() {
+                    pending.push(imported);
                 }
-            } else if name.eq_ignore_ascii_case("Reference") {
+                continue;
+            }
+            // Names such as a package's or an assembly's resolve below the project and pass.
+            for part in node.attribute("Include").unwrap_or_default().split(';') {
+                if !msbuild_path_inside(root, parent, part) {
+                    return Ok(false);
+                }
+            }
+            if name.eq_ignore_ascii_case("Reference") {
                 for child in
                     node.children().filter(|c| c.is_element() && c.tag_name().name().eq_ignore_ascii_case("HintPath"))
                 {
                     if let Some(text) = child.text()
                         && !msbuild_path_inside(root, parent, text)
                     {
-                        return Ok(false);
-                    }
-                }
-            } else if name.eq_ignore_ascii_case("ProjectReference")
-                && let Some(include) = node.attribute("Include")
-            {
-                for part in include.split(';') {
-                    if !msbuild_path_inside(root, parent, part) {
                         return Ok(false);
                     }
                 }
@@ -465,8 +463,10 @@ fn dotnet_input_files(
             continue;
         }
         let Ok(entries) = fs::read_dir(&folder) else { return Ok(None) };
+        let Ok(entries) = entries.collect::<Result<Vec<_>, _>>() else { return Ok(None) };
+        let has_project = entries.iter().any(|entry| is_dotnet_project(&entry.path()));
+        let outputs: &[&str] = if has_project { &DOTNET_OUTPUT_DIRS } else { &[] };
         for entry in entries {
-            let Ok(entry) = entry else { return Ok(None) };
             let Ok(kind) = entry.file_type() else { return Ok(None) };
             if kind.is_symlink() {
                 return Ok(None);
@@ -475,7 +475,7 @@ fn dotnet_input_files(
             if kind.is_dir() {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if DOTNET_SKIPPED_DIRS.iter().any(|skip| name.eq_ignore_ascii_case(skip)) {
+                if DOTNET_SKIPPED_DIRS.iter().chain(outputs).any(|skip| name.eq_ignore_ascii_case(skip)) {
                     continue;
                 }
                 pending.push(path);
@@ -512,7 +512,7 @@ fn dotnet_output_dirs(root: &Path, projects: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs = BTreeSet::new();
     for project in projects {
         let Some(parent) = project.parent() else { continue };
-        for name in ["bin", "obj"] {
+        for name in DOTNET_OUTPUT_DIRS {
             let folder = normalized(&parent.join(name));
             if folder.is_dir()
                 && let Ok(rel) = folder.strip_prefix(root)
@@ -1080,6 +1080,45 @@ mod tests {
         assert!(menu_up_to_date(&cache, root, &model, None, &cancel));
         write(root, "Api/Program.cs", "class Program { int x; }");
         assert!(!menu_up_to_date(&cache, root, &model, None, &cancel));
+
+        // A solution folder builds nothing; a project of another kind is not followed.
+        let solution = fs::read_to_string(root.join("App.sln")).unwrap();
+        let entry =
+            |kind: &str, path: &str| format!("Project(\"{kind}\") = \"X\", \"{path}\", \"{{2}}\"\nEndProject\n");
+        for (extra, skips) in [
+            (entry("{2150E333-8FDC-42A3-9474-1A3956D46DE8}", "v1.0"), true),
+            (entry("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}", "Native.vcxproj"), false),
+        ] {
+            write(root, "App.sln", &format!("{solution}{extra}"));
+            record_menu_build(&cache, root, &model, None, SystemTime::now(), &cancel);
+            assert_eq!(menu_up_to_date(&cache, root, &model, None, &cancel), skips, "{extra}");
+        }
+    }
+
+    #[test]
+    fn dotnet_wildcards_and_source_folders_named_bin_are_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        dotnet_fixture(root);
+        write(
+            root,
+            "App/App.csproj",
+            &dotnet_project(
+                r#"<ItemGroup><PackageReference Include="Serilog" Version="$(V)" /><Content Include="data/**" /></ItemGroup>"#,
+            ),
+        );
+        write(root, "App/data/a.json", "{}");
+        write(root, "App/Tools/bin/Tool.cs", "class Tool {}");
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+        let model = BuildModel::default();
+        let project = root.join("App/App.csproj");
+        for (file, text) in [("App/data/a.json", "{ }"), ("App/Tools/bin/Tool.cs", "class Tool { int x; }")] {
+            record_menu_build(&cache, root, &model, Some(&project), SystemTime::now(), &cancel);
+            assert!(menu_up_to_date(&cache, root, &model, Some(&project), &cancel));
+            write(root, file, text);
+            assert!(!menu_up_to_date(&cache, root, &model, Some(&project), &cancel), "{file}");
+        }
     }
 
     #[test]
@@ -1144,6 +1183,10 @@ mod tests {
             r#"<ItemGroup><AdditionalFiles Include="../../outside/Shared.cs" /></ItemGroup>"#,
             r#"<ItemGroup><Reference Include="Shared"><HintPath>../../outside/Shared.dll</HintPath></Reference></ItemGroup>"#,
             r#"<Import Project="../../outside/common.props" />"#,
+            r#"<Import Project="*.props" />"#,
+            r#"<ItemGroup><Content Include="../../outside/*.json" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>"#,
+            r#"<ItemGroup><None Include="Lib/*/../../../../outside/a.txt" /></ItemGroup>"#,
+            r#"<ItemGroup><Protobuf Include="$(Protos)/a.proto" /></ItemGroup>"#,
         ] {
             write(root, "App/App.csproj", &dotnet_project(extra));
             record_menu_build(&cache, root, &model, Some(&project), SystemTime::now(), &cancel);
