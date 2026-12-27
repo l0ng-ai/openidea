@@ -190,6 +190,10 @@ pub(crate) enum Provider {
     /// The templates `dotnet new` has installed and their options. Nothing is downloaded: the
     /// project comes from the generator's `dotnet new` step.
     DotnetNew,
+    /// The archetype catalog (built in, the user's `archetype-catalog.xml`, Maven Central's).
+    /// Nothing is downloaded by the service: the project comes from the `mvn archetype:generate`
+    /// step.
+    MavenArchetype,
 }
 
 #[derive(Debug, Deserialize)]
