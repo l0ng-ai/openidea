@@ -1315,6 +1315,27 @@ describe("names", () => {
     expect(kinds("select count(*) as count from users")).toEqual(["users=table"]);
   });
 
+  it("sees no alias outside the output list or after a word that needs a name", () => {
+    expect(kinds("create table t (loc geometry, tag citext not null)")).toEqual(["loc=column", "tag=column"]);
+    expect(kinds("alter table users add column loc geometry")).toEqual(["users=table"]);
+    expect(kinds("create table t (id int auto_increment) engine InnoDB", "mysql")).toEqual(["id=column"]);
+    expect(kinds("select created_at at time zone 'utc' from users")).toEqual(["created_at=column", "users=table"]);
+    expect(kinds("select email collate de from users")).toEqual(["email=column", "users=table"]);
+    expect(kinds("select sum(id) over w total from users window w as (order by id)")).toEqual([
+      "id=column",
+      "total=alias",
+      "users=table",
+      "w=column",
+      "id=column",
+    ]);
+    expect(kinds("insert into users (id) values (1) returning id n")).toEqual([
+      "users=table",
+      "id=column",
+      "id=column",
+      "n=alias",
+    ]);
+  });
+
   it("colours table aliases and qualified names as before", () => {
     expect(kinds("select u.id from users u")).toEqual(["u=alias", "id=column", "users=table", "u=alias"]);
     expect(kinds("select o.user_id from orders o join users u on u.id = o.user_id")).toEqual([

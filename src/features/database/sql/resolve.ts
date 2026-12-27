@@ -165,6 +165,9 @@ function clickhouseFormatDataStart(tokens: readonly Token[], a: number, b: numbe
   return b;
 }
 
+/** Words the next word belongs to: `collate de`, `at zone`, `over w`. */
+const NOT_BEFORE_ALIAS = new Set(["COLLATE", "AT", "ZONE", "INTERVAL", "OVER"]);
+
 export class SqlResolver {
   readonly lexed: Lexed;
   private readonly words: Set<string>;
@@ -433,8 +436,17 @@ export class SqlResolver {
         kind = "alias";
       // An output alias defined without AS, after an expression (`id n`, `count(*) n`, `end grp`),
       // as resolve() reads it — with the same guards that keep functions, types and keywords out.
+      // It ends an item of the output list: elsewhere two words in a row are DDL or options.
       else if (
         prev &&
+        a.context.kind === "column" &&
+        (a.context.clause === "select" || a.context.clause === "returning") &&
+        !(prev.kind === "word" && NOT_BEFORE_ALIAS.has(prev.upper)) &&
+        (!next ||
+          isP(next, ",") ||
+          isP(next, ")") ||
+          isP(next, ";") ||
+          (next.kind === "word" && CLAUSE_WORDS.has(next.upper))) &&
         (isP(prev, ")") ||
           isP(prev, "]") ||
           isP(prev, "}") ||
@@ -444,8 +456,6 @@ export class SqlResolver {
           (prev.kind === "word" &&
             (!CLAUSE_WORDS.has(prev.upper) || prev.upper === "END") &&
             !(this.driver === "duckdb" && prev.upper === "QUALIFY"))) &&
-        !isP(next, "(") &&
-        !isP(next, "=>") &&
         !(
           t.kind === "word" &&
           (isReserved(t.text, this.driver) ||
