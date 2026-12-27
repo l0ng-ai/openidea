@@ -30,6 +30,8 @@ import type {
 } from "@/bindings";
 import { useChangesOptions } from "./changesOptions";
 import { auxiliaryWindow, windowLabel } from "@/platform/auxWindow";
+import { isMuted } from "@/workbench/notificationStore";
+import { playAgentSound } from "./agentSounds";
 import { flashTaskbarForRequest } from "./taskbarFlash";
 import { routeToWindow, taskWindowDraft, taskWindowFocused, updateTaskWindowDraft } from "./taskWindowRouting";
 import { clearAgentTaskFontZoom, resetAllAgentFontZoom } from "./fontZoom";
@@ -1343,7 +1345,7 @@ function onEvent(e: AgentEvent) {
     case "attention": {
       if (retiredQuietTasks.has(e.task)) return;
       markUnread(e.task);
-      notifyAttention(e.task, e.reason);
+      notifyAttention(e.task, e.eventId, e.reason);
       break;
     }
     case "notice": {
@@ -1467,7 +1469,7 @@ function onEvent(e: AgentEvent) {
 }
 
 /** In-app balloon for an Attention event; OS delivery goes through the general balloon path. */
-function notifyAttention(taskId: string, reason: "finished" | "input" | "failed") {
+function notifyAttention(taskId: string, eventId: string, reason: "finished" | "input" | "failed") {
   // The project window remains responsible for task notifications.
   if (auxiliaryWindow() || useActiveWorkspace.getState().current) return;
   if (viewing(taskId) || useAgents.getState().quietTasks.has(taskId)) return;
@@ -1485,12 +1487,16 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
       : reason === "failed"
         ? (task?.error ?? "The agent stopped")
         : "Finished";
+  const key = `agent:${taskId}`;
+  // Whatever the popup type of the group; only muting the notification itself silences it.
+  const silent = !isMuted({ key }) && playAgentSound(eventId, reason);
   notifications().notify({
     level: reason === "failed" ? "error" : "info",
     icon,
     title,
     body,
-    key: `agent:${taskId}`,
+    key,
+    silent,
     group: "tools",
     sticky: reason !== "finished",
     actions: [
@@ -3361,6 +3367,9 @@ export function sendAgentDiffComments(taskId: string): number {
 export const cancelTask = (task: string, subagent: string | null = null) => call(commands.agentCancel(task, subagent));
 export const stopBackgroundTask = (task: string, background: string) =>
   call(commands.agentStopBackground(task, background));
+/** What a background task printed after byte `from`; `null`: its last part. */
+export const backgroundOutput = (task: string, background: string, from: number | null) =>
+  call(commands.agentBackgroundOutput(task, background, from));
 export const respond = (task: string, permission: number, option: string | null) =>
   call(commands.agentRespond(task, permission, option));
 
