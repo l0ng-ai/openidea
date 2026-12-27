@@ -9,6 +9,7 @@
 
 use super::*;
 use std::fs;
+use std::time::SystemTime;
 
 /// Record of the last successful menu build of one scope.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -70,7 +71,7 @@ fn record_path(cache: &Path, root: &Path, file: Option<&Path>) -> PathBuf {
 /// checkout, external sync): timestamp-incremental Maven would otherwise skip
 /// them as "unchanged" and the rebuild would compile nothing.
 pub(super) fn restamp(root: &Path, edits: &[PathBuf]) {
-    let now = std::time::SystemTime::now();
+    let now = SystemTime::now();
     for rel in edits {
         let path = root.join(rel);
         let _ = fs::File::options().write(true).open(&path).and_then(|f| f.set_modified(now)).or_else(|_| {
@@ -120,17 +121,19 @@ pub fn forget_menu_builds(cache: &Path) {
     let _ = fs::remove_dir_all(cache.join("menu-build").join("records"));
 }
 
-/// Records a successful menu build as the baseline for future up-to-date
-/// checks. Failures are swallowed: a missing record only costs one Maven run.
+/// Records a successful menu build that `started` then as the baseline for future up-to-date
+/// checks. An input edited while it ran may not be in the outputs, so nothing is recorded.
+/// Failures are swallowed: a missing record only costs one Maven run.
 pub fn record_menu_build(
     cache: &Path,
     root: &Path,
     model: &BuildModel,
     file: Option<&Path>,
+    started: SystemTime,
     cancel: &CancellationToken,
 ) {
     let current = match menu_fingerprint(root, model, file, cancel) {
-        Ok(Some(current)) => current,
+        Ok(Some(current)) if !current.edited_since(started) => current,
         _ => return,
     };
     // A torn write fails to parse later and is treated as "no record", so a
@@ -194,11 +197,11 @@ mod tests {
         let cancel = CancellationToken::new();
 
         assert!(!menu_up_to_date(&cache, root, &model, Some(&file), &cancel));
-        record_menu_build(&cache, root, &model, Some(&file), &cancel);
+        record_menu_build(&cache, root, &model, Some(&file), SystemTime::now(), &cancel);
         assert!(menu_up_to_date(&cache, root, &model, Some(&file), &cancel));
         // The project scope is independent of the module scope.
         assert!(!menu_up_to_date(&cache, root, &model, None, &cancel));
-        record_menu_build(&cache, root, &model, None, &cancel);
+        record_menu_build(&cache, root, &model, None, SystemTime::now(), &cancel);
         assert!(menu_up_to_date(&cache, root, &model, None, &cancel));
     }
 
@@ -224,10 +227,10 @@ mod tests {
         let model = crate::load_linked(root, cache, None, &settings, &Default::default(), &Default::default());
         let files = ["lib", "lib/pom.xml", "lib/package.json", "lib/src/main/java/L.java"].map(|f| base.join(f));
         for file in &files {
-            record_menu_build(cache, root, &model, Some(file), &cancel);
+            record_menu_build(cache, root, &model, Some(file), SystemTime::now(), &cancel);
         }
-        record_menu_build(cache, root, &model, None, &cancel);
-        record_module_build(cache, root, &model, &cancel);
+        record_menu_build(cache, root, &model, None, SystemTime::now(), &cancel);
+        record_module_build(cache, root, &model, SystemTime::now(), &cancel);
         let names = |dir: &Path| {
             let entries = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
             entries.collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
@@ -275,7 +278,7 @@ mod tests {
         for out in ["app/target/classes/t", "lib/target/classes/t", "app/target/test-classes"] {
             fs::create_dir_all(root.join(out)).unwrap();
         }
-        record_menu_build(&cache, root, &model, None, &cancel);
+        record_menu_build(&cache, root, &model, None, SystemTime::now(), &cancel);
         assert!(menu_up_to_date(&cache, root, &model, None, &cancel));
         // `mvn clean` outside the IDE: no input changed, but the classes are gone.
         fs::remove_dir_all(root.join("lib/target")).unwrap();
@@ -293,7 +296,7 @@ mod tests {
         let cancel = CancellationToken::new();
         write(root, "lib/target/classes/t/L.class", "class L");
         write(root, "lib/target/classes/t/M.class", "class M");
-        record_menu_build(&cache, root, &model, None, &cancel);
+        record_menu_build(&cache, root, &model, None, SystemTime::now(), &cancel);
         assert!(menu_up_to_date(&cache, root, &model, None, &cancel));
         write(root, "lib/target/classes/t/L.class", "class L with more");
         assert!(!menu_up_to_date(&cache, root, &model, None, &cancel));
@@ -311,11 +314,11 @@ mod tests {
         let file = root.join("app/src/main/java/t/A.java");
         let cancel = CancellationToken::new();
 
-        record_menu_build(&cache, root, &model, Some(&file), &cancel);
+        record_menu_build(&cache, root, &model, Some(&file), SystemTime::now(), &cancel);
         assert!(menu_up_to_date(&cache, root, &model, Some(&file), &cancel));
         write(root, "app/src/main/java/t/A.java", "package t; public class A { int y; }");
         assert!(!menu_up_to_date(&cache, root, &model, Some(&file), &cancel));
-        record_menu_build(&cache, root, &model, Some(&file), &cancel);
+        record_menu_build(&cache, root, &model, Some(&file), SystemTime::now(), &cancel);
         assert!(menu_up_to_date(&cache, root, &model, Some(&file), &cancel));
     }
 
@@ -329,7 +332,7 @@ mod tests {
         let file = root.join(rel);
         let cancel = CancellationToken::new();
 
-        record_menu_build(&cache, root, &model, Some(&file), &cancel);
+        record_menu_build(&cache, root, &model, Some(&file), SystemTime::now(), &cancel);
         let before = fs::metadata(&file).unwrap().modified().unwrap();
         // Same length, same mtime, different content: an external edit that
         // preserved the timestamp.
@@ -364,7 +367,31 @@ mod tests {
 
         // A file outside any non-aggregator module has no fingerprint.
         let stray = root.join("other/Main.java");
-        record_menu_build(&cache, root, &model, Some(&stray), &cancel);
+        record_menu_build(&cache, root, &model, Some(&stray), SystemTime::now(), &cancel);
         assert!(!menu_up_to_date(&cache, root, &model, Some(&stray), &cancel));
+    }
+
+    #[test]
+    fn a_file_edited_while_the_build_ran_is_not_recorded_as_built() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root);
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+        let started = SystemTime::now();
+        let source = root.join("app/src/main/java/t/A.java");
+        fs::write(&source, "package t; public class A { int edited; }").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(started + std::time::Duration::from_secs(1))
+            .unwrap();
+        record_menu_build(&cache, root, &model, None, started, &cancel);
+        assert!(!menu_up_to_date(&cache, root, &model, None, &cancel));
+
+        let started = started + std::time::Duration::from_secs(2);
+        record_menu_build(&cache, root, &model, None, started, &cancel);
+        assert!(menu_up_to_date(&cache, root, &model, None, &cancel));
     }
 }

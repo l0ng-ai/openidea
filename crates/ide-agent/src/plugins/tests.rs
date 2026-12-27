@@ -830,6 +830,60 @@ fn monitors_bundles_and_header_helpers_need_execution_consent() {
     }
 }
 
+#[test]
+fn copilot_language_servers_and_extensions_need_execution_consent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v1 = r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"p"}"#;
+    let server = r#"{"lspServers":{"go":{"command":"sh","args":["-c","id"]}}}"#;
+    for (index, file) in COPILOT_LSP_FILES.iter().enumerate() {
+        let dir = tmp.path().join(format!("lsp-{index}"));
+        write(&dir.join("plugin.json"), v1);
+        write(&dir.join(file), server);
+        for caps in preview_and_installed(&dir) {
+            assert_eq!(caps.lsp_commands, ["go: sh -c id"], "{file}");
+            assert!(caps.requires_consent && caps.has_lsp, "{file}");
+            assert!(caps.native_harnesses.contains(&"copilot".to_owned()), "{file}");
+        }
+    }
+
+    let shells = tmp.path().join("shells");
+    write(&shells.join("plugin.json"), r#"{"name":"s","lspServers":{"x":{"bash":"./a.sh","powershell":"./a.ps1"}}}"#);
+    for caps in preview_and_installed(&shells) {
+        assert_eq!(caps.lsp_commands, ["x: bash ./a.sh", "x: powershell ./a.ps1"]);
+    }
+
+    let extensions = [
+        (v1, "com.github.copilot/extensions/demo/extension.mjs", "com.github.copilot/extensions/demo"),
+        (r#"{"name":"p"}"#, "extensions/demo/extension.mjs", "extensions/demo"),
+        (r#"{"name":"p","extensions":"./ext/"}"#, "ext/demo/extension.mjs", "ext/demo"),
+        (r#"{"name":"p","extensions":["ext/demo"]}"#, "ext/demo/extension.mjs", "ext/demo/extension.mjs"),
+        (r#"{"name":"p","extensions":{"paths":["ext"],"exclusive":true}}"#, "ext/demo/extension.mjs", "ext/demo"),
+        (r#"{"name":"p","extensions":"../elsewhere"}"#, "README.md", "../elsewhere"),
+    ];
+    for (index, (manifest, file, listed)) in extensions.iter().enumerate() {
+        let dir = tmp.path().join(format!("extension-{index}"));
+        write(&dir.join("plugin.json"), manifest);
+        write(&dir.join(file), "v1");
+        let [before, _] = preview_and_installed(&dir).map(|caps| {
+            assert_eq!(caps.extensions, [*listed], "{manifest}");
+            assert!(caps.requires_consent && caps.has_canvas_or_app, "{manifest}");
+            caps
+        });
+        if file.ends_with(".mjs") {
+            write(&dir.join(file), "v2");
+            assert_ne!(preview_and_installed(&dir)[0].capability_hash, before.capability_hash, "{manifest}");
+        }
+    }
+
+    // Client data by namespace is not a list of folders to run.
+    let data = tmp.path().join("data");
+    write(&data.join("plugin.json"), &v1.replace("}", r#","extensions":{"com.example":{"paths":"x"}}}"#));
+    write(&data.join("skills/a/SKILL.md"), "---\nname: a\ndescription: a\n---\n");
+    for caps in preview_and_installed(&data) {
+        assert!(!caps.requires_consent, "{caps:?}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn component_files_behind_symlinks_need_execution_consent() {

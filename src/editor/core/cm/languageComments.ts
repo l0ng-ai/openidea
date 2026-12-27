@@ -198,6 +198,16 @@ export function commentLanguageData(host: CommentHost, ids: readonly string[] = 
   return { openideaCompletion: languageIdCompletion(ids), languageComments: { host, ids } };
 }
 
+/** A string and where its `language=` comment goes, from a mode without nodes to find them by (`commentedStringAt`). */
+export interface CommentedString {
+  /** The comment it has. */
+  comment: { from: number; to: number } | null;
+  /** The start of the code on a line that can take the comment above it. */
+  above: number | null;
+  /** The start of the string. */
+  before: number;
+}
+
 /** Completes the language id after `language=` in a comment. */
 export function languageIdCompletion(ids: readonly string[]): CompletionSource {
   return (ctx) => {

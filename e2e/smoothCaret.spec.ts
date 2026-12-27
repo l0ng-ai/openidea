@@ -125,7 +125,7 @@ test("smooth caret follows the pointer during a drag and still glides a click", 
   await expect.poll(async () => (await caretState(page)).glide).toBe(true);
 });
 
-test("smooth caret animates mouse clicks after typing without cancellation from non-selection updates", async ({
+test("smooth caret animates typing and mouse clicks without cancellation from non-selection updates", async ({
   workbench: page,
 }) => {
   const editor = await openFromTree(page, "README.md");
@@ -138,10 +138,11 @@ test("smooth caret animates mouse clicks after typing without cancellation from 
   await page.mouse.click(a.x, a.y);
   await page.waitForTimeout(250);
 
-  // Typing disables glide so the caret snaps with input.
+  // Typing glides smoothly (matching VS Code's `cursorSmoothCaretAnimation: "on"`).
   await page.keyboard.type("x");
   await nextFrames(page);
-  expect((await caretState(page)).glide).toBe(false);
+  expect((await caretState(page)).glide).toBe(true);
+  await page.waitForTimeout(250);
 
   // Listen for transition lifecycle events and dispatch a non-selection update mid-glide.
   await page.evaluate(async () => {

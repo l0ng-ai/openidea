@@ -108,6 +108,18 @@ pub struct PluginNetSetting {
     pub pending: Option<String>,
 }
 
+/// A `fs.read:setting:` grant's folder for Settings › Plugins: the approved one while the setting holds it, else the pending one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginFsReadSetting {
+    /// The setting key the folder path comes from (`uploadDir` of `fs.read:setting:uploadDir`).
+    pub setting: String,
+    /// The approved folder path, while the setting still holds it.
+    pub path: Option<String>,
+    /// The folder path the setting holds now when it is not the approved one.
+    pub pending: Option<String>,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -153,6 +165,9 @@ pub struct PluginInfo {
     pub net_hosts: Vec<String>,
     /// Setting-derived hosts (`net:setting:`), approved in Settings, listed next to the `net:ask` ones.
     pub net_settings: Vec<PluginNetSetting>,
+    /// Setting-derived readable folders (`fs.read:setting:`), approved in Settings.
+    #[serde(default)]
+    pub fs_read_settings: Vec<PluginFsReadSetting>,
     /// What it contributes while live (point + label).
     pub contributions: Vec<ContributionInfo>,
     /// `activation` events of the manifest.

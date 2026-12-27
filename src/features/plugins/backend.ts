@@ -89,6 +89,12 @@ export interface PluginsBackend {
   approveNetSetting(id: string, setting: string, http: boolean, host: string): Promise<PluginInfo>;
   /** Drops the approved host of a `net:setting:` grant (revoked, or the setting cleared). */
   forgetNetSetting(id: string, setting: string, http: boolean): Promise<PluginInfo>;
+  /** The folder path a `fs.read:setting:` grant derives from `value`; an error refuses it. */
+  fsReadSettingPath(id: string, setting: string, value: string): Promise<string>;
+  /** Approves `path` for a `fs.read:setting:` grant; refused when the setting no longer holds it. */
+  approveFsReadSetting(id: string, setting: string, path: string): Promise<PluginInfo>;
+  /** Drops the approved folder path of a `fs.read:setting:` grant (revoked, or the setting cleared). */
+  forgetFsReadSetting(id: string, setting: string): Promise<PluginInfo>;
   /** Validated assets (icon theme mapping and SVGs) whose id starts with `prefix`. */
   assets(pluginId: string, prefix: string): Promise<[string, string][]>;
   /** `language` / `file` / `view` activation events. */
@@ -299,6 +305,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   netSettingHost: (id, setting, value) => call(commands.pluginNetSettingHost(id, setting, value)),
   approveNetSetting: (id, setting, http, host) => call(commands.pluginApproveNetSetting(id, setting, http, host)),
   forgetNetSetting: (id, setting, http) => call(commands.pluginForgetNetSetting(id, setting, http)),
+  fsReadSettingPath: (id, setting, value) => call(commands.pluginFsReadSettingPath(id, setting, value)),
+  approveFsReadSetting: (id, setting, path) => call(commands.pluginApproveFsReadSetting(id, setting, path)),
+  forgetFsReadSetting: (id, setting) => call(commands.pluginForgetFsReadSetting(id, setting)),
   assets: (pluginId, prefix) => call(commands.pluginAssets(pluginId, prefix)),
   activationEvent: async (kind, value) => {
     await call(commands.pluginActivationEvent(kind, value));
@@ -587,6 +596,7 @@ function samplePlugins(): PluginInfo[] {
     capabilities: [],
     netHosts: [],
     netSettings: [],
+    fsReadSettings: [],
     contributions: [],
     activation: [],
     warnings: [],
@@ -828,6 +838,32 @@ export function createMemoryPluginsBackend(
     forgetNetSetting: async (id, setting, http) => {
       const p = find(id);
       p.netSettings = p.netSettings.filter((n) => n.setting !== setting || n.http !== http);
+      emit({ type: "commandsChanged" });
+      return { ...p };
+    },
+    fsReadSettingPath: async (_id, _setting, value) => {
+      const trimmed = value.trim();
+      const driveRoot = /^[A-Za-z]:[\\/]*$/.test(trimmed);
+      const unixRoot = /^[/\\]+$/.test(trimmed);
+      const absolute = trimmed.startsWith("/") || trimmed.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(trimmed);
+      const hasParent = trimmed.split(/[/\\]/).some((segment) => segment.trimEnd() === "..");
+      if (!trimmed || (!absolute && !trimmed.startsWith("~")) || hasParent || driveRoot || unixRoot) {
+        throw new IpcError({ kind: "invalidInput", message: `${value}: enter an absolute folder path (or ~/…)` });
+      }
+      return trimmed;
+    },
+    approveFsReadSetting: async (id, setting, path) => {
+      const p = find(id);
+      p.fsReadSettings = [
+        ...(p.fsReadSettings ?? []).filter((entry) => entry.setting !== setting),
+        { setting, path, pending: null },
+      ];
+      emit({ type: "commandsChanged" });
+      return { ...p };
+    },
+    forgetFsReadSetting: async (id, setting) => {
+      const p = find(id);
+      p.fsReadSettings = (p.fsReadSettings ?? []).filter((entry) => entry.setting !== setting);
       emit({ type: "commandsChanged" });
       return { ...p };
     },

@@ -115,7 +115,20 @@ export function importSource(item: Pick<CompletionItem, "additionalEdits">): str
   return null;
 }
 
-type LabelPresentation = Partial<Pick<CompletionItem, "labelDetail" | "labelDescription" | "kind">>;
+type LabelPresentation = Partial<Pick<CompletionItem, "label" | "labelDetail" | "labelDescription" | "kind">>;
+
+/** rust-analyzer's note of the import an item brings (`(use std::time::Duration)`), before the item is resolved. */
+const RUST_IMPORT = /\s*\(use ([^\s,()]+)[^()]*\)/;
+
+/** The module of that import, or the whole path when it names something else (the trait of a method). */
+function rustImportSource(item: LabelPresentation): string | null {
+  const path = item.labelDetail?.match(RUST_IMPORT)?.[1];
+  if (!path) return null;
+  const at = path.lastIndexOf("::");
+  return at > 0 && path.slice(at + 2) === bareName(item.label) ? path.slice(0, at) : path;
+}
+
+const bareName = (label: string | undefined) => label?.replace(/[(<!].*$/s, "");
 
 /** End of a balanced parameter or type-parameter list, including nested parentheses and brackets. */
 function listEnd(text: string, start: number): number | null {
@@ -143,7 +156,7 @@ function listEnd(text: string, start: number): number | null {
 
 /** Only parameter suffixes belong beside the name; fields can have tuple or function types. */
 function signatureSuffix(item: LabelPresentation): string | null {
-  const suffix = item.labelDetail;
+  const suffix = item.labelDetail?.replace(RUST_IMPORT, "");
   const callable = !item.kind || ["method", "function", "constructor"].includes(item.kind);
   if (!callable || !suffix) return null;
   let start = suffix.length - suffix.trimStart().length;
@@ -162,13 +175,16 @@ function signatureSuffix(item: LabelPresentation): string | null {
  * A repeated `func` signature contributes only its result after the parameter suffix.
  * JDT.LS sends the whole signature as `detail`
  * (`PrintStream.print(Object obj) : void`), which would repeat the name and parameters already
- * shown next to the label; the documentation panel still shows it.
+ * shown next to the label; the documentation panel still shows it. rust-analyzer describes a type
+ * by its own name (`HashMap<K, V>`), which says less than the module it would be imported from.
  */
 export function typeColumnText(
   item: Pick<CompletionItem, "detail" | "additionalEdits"> & LabelPresentation,
 ): string | null {
+  const rustSource = rustImportSource(item);
+  if (rustSource && bareName(item.labelDescription?.trim()) === bareName(item.label)) return rustSource;
   const suffix = signatureSuffix(item);
-  const labelType = suffix ? null : item.labelDetail?.trim();
+  const labelType = suffix ? null : item.labelDetail?.replace(RUST_IMPORT, "").trim();
   const result = suffix && item.labelDetail?.slice(suffix.length).trim();
   const repeated = item.detail
     ?.match(/^func\s*(.*)$/s)?.[1]
@@ -177,7 +193,7 @@ export function typeColumnText(
   const returnType = result && repeated === item.labelDetail?.replace(/\s+/g, " ").trim() ? result : null;
   const detail =
     (item.labelDescription?.trim() || labelType || returnType || item.detail)?.replace(/\s+/g, " ") || null;
-  const source = importSource(item);
+  const source = rustSource ?? importSource(item);
   if (!source || detail?.includes(source)) return detail;
   return !detail || /^auto[- ]?import$/i.test(detail) ? source : `${detail} (${source})`;
 }

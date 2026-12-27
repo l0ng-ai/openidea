@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LogcatLine } from "@/platform/ipc";
-import { LEVEL_CLASS, LEVELS, filterLines, shortTime } from "./model";
+import { LEVEL_CLASS, LEVELS, filterLines, formatLogcatLine, shortTime } from "./model";
 import { compileQuery, mineUse, withMine } from "./query";
 
 const line = (level: LogcatLine["level"], tag: string, message: string, pid = 100): LogcatLine => ({
@@ -35,6 +35,15 @@ describe("filterLines", () => {
     expect(filterLines(lines, "verbose", "glide")).toHaveLength(1);
     expect(filterLines(lines, "verbose", "bitmap")).toHaveLength(1);
     expect(filterLines(lines, "verbose", "#4242").map((l) => l.tag)).toEqual(["flutter"]);
+    expect(filterLines(lines, "verbose", "line:glide").map((l) => l.tag)).toEqual(["Glide"]);
+    expect(filterLines(lines, "verbose", "line:bitmap").map((l) => l.tag)).toEqual(["Glide"]);
+    expect(filterLines(lines, "verbose", "line~:^IllegalState").map((l) => l.tag)).toEqual(["flutter"]);
+  });
+
+  it("formats a logcat line for clipboard copy", () => {
+    expect(formatLogcatLine(line("warn", "Glide", "Failed to load bitmap", 100))).toBe(
+      "12:52:39.123 100 Glide Failed to load bitmap",
+    );
   });
 
   it("combines level and text", () => {
