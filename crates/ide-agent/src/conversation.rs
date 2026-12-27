@@ -193,11 +193,14 @@ impl Conversation {
         }
     }
 
-    /// A later user turn closes interrupted calls. Only the last turn may still be
+    /// A later user turn or answer closes interrupted calls. Only the last turn may still be
     /// arriving. On refresh, defer that turn without trimming any saved entries.
     pub fn defer_tool_tail(&mut self, saved_len: Option<usize>) -> Option<usize> {
         let entries = &self.main.entries;
         let turn = entries.iter().rposition(|e| matches!(e, AgentEntry::User { .. })).unwrap_or(0);
+        // Some agents never record how a call ended: once they went on to answer, it is over.
+        let turn =
+            entries[turn..].iter().rposition(|e| matches!(e, AgentEntry::Agent { .. })).map_or(turn, |i| turn + i);
         let pending = entries[turn..].iter().position(|entry| {
             matches!(entry, AgentEntry::Tool { status: AgentToolStatus::Pending | AgentToolStatus::Running, .. })
         })?;
