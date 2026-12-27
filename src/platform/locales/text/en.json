@@ -9812,5 +9812,15 @@
   "Keep All": "Keep All",
   "Undo File": "Undo File",
   "Keep File": "Keep File",
-  "More Agent Review Actions": "More Agent Review Actions"
+  "More Agent Review Actions": "More Agent Review Actions",
+  "Log tag": "Log tag",
+  "App package or mine": "App package or mine",
+  "Whole log line": "Whole log line",
+  "Log message": "Log message",
+  "Minimum or exact level": "Minimum or exact level",
+  "Process name": "Process name",
+  "iOS subsystem": "iOS subsystem",
+  "Process or thread id": "Process or thread id",
+  "Recent window (e.g. 5m)": "Recent window (e.g. 5m)",
+  "crash or stacktrace": "crash or stacktrace"
 }

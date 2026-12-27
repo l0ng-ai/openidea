@@ -16553,5 +16553,15 @@
   "Keep All": "全部保留",
   "Undo File": "撤销此文件",
   "Keep File": "保留此文件",
-  "More Agent Review Actions": "更多代理审查操作"
+  "More Agent Review Actions": "更多代理审查操作",
+  "Log tag": "日志标签",
+  "App package or mine": "应用包名或 mine",
+  "Whole log line": "整行日志",
+  "Log message": "日志消息",
+  "Minimum or exact level": "最低或精确级别",
+  "Process name": "进程名称",
+  "iOS subsystem": "iOS 子系统",
+  "Process or thread id": "进程或线程 ID",
+  "Recent window (e.g. 5m)": "时间范围（如 5m）",
+  "crash or stacktrace": "崩溃或堆栈跟踪"
 }
