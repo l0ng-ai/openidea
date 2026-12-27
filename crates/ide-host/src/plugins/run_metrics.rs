@@ -34,7 +34,6 @@ fn process_name(exe: Option<PathBuf>, listing: Option<&str>) -> Option<String> {
     let file = exe.as_ref().and_then(|path| path.file_name()).and_then(|name| name.to_str());
     file.map(|name| name.strip_suffix(" (deleted)").unwrap_or(name))
         .or(listing)
-        .and_then(|name| name.rsplit(['/', '\\']).next())
         .filter(|name| !name.is_empty())
         .map(str::to_owned)
 }
@@ -531,7 +530,7 @@ mod tests {
     #[test]
     fn a_row_falls_back_to_the_listing_name() {
         assert_eq!(process_name(None, Some("app.exe")).as_deref(), Some("app.exe"));
-        assert_eq!(process_name(None, Some("/bin/app")).as_deref(), Some("app"));
+        assert_eq!(process_name(None, Some("/bin/app")).as_deref(), Some("/bin/app"));
     }
 
     #[test]
