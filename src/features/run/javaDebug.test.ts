@@ -3,6 +3,7 @@ import type { RunConfig } from "@/platform/ipc";
 
 const h = vi.hoisted(() => ({
   attached: [] as number[],
+  attachedModule: undefined as unknown,
   onLine: null as ((line: string) => void) | null,
   launch: null as RunConfig | null,
   ready: true,
@@ -22,8 +23,14 @@ vi.mock("@/platform/ipc", async (orig) => {
 });
 vi.mock("@/platform/actions", async (orig) => ({
   ...(await orig<typeof import("@/platform/actions")>()),
-  executeAction: async (id: string, arg: { port: number; retry: () => void; done: (ready: boolean) => void }) => {
-    if (id === "debug.attach") h.attached.push(arg.port);
+  executeAction: async (
+    id: string,
+    arg: { port: number; attached?: () => unknown; retry: () => void; done: (ready: boolean) => void },
+  ) => {
+    if (id === "debug.attach") {
+      h.attached.push(arg.port);
+      h.attachedModule = arg.attached?.();
+    }
     if (id === "debug.jvmAttachReady") {
       h.retry = arg.retry;
       arg.done(h.ready);
@@ -45,6 +52,8 @@ vi.mock("./store", async (orig) => ({
   },
 }));
 
+import { useBuildModel } from "@/platform/buildModel";
+import { useProject } from "@/platform/project";
 import { debugPluginJava, debugWithAgent, isTestForkBanner } from "./javaDebug";
 import { useRun, type RunSession } from "./store";
 
@@ -129,6 +138,20 @@ describe("Gradle task debugging", () => {
     expect(h.launch!.args.slice(2)).toEqual([":app:runServer"]);
     h.onLine!("Listening for transport dt_socket at address: 50501");
     expect(h.attached).toEqual([50501]);
+  });
+
+  it("tells the debugger the module the JVM runs, for HotSwap", async () => {
+    const projects = [{ path: ":app", name: "app", dir: "app", tasks: [] }];
+    useProject.setState({ project: { root: "/p" } as never });
+    useBuildModel.setState({ model: { gradle: [{ dir: "", projects }], maven: null } as never });
+    try {
+      await debugWithAgent(gradle([":app:runServer"]));
+      h.onLine!("Listening for transport dt_socket at address: 50502");
+      expect(h.attachedModule).toEqual({ module: "/p/app", test: false, gradle: true });
+    } finally {
+      useProject.setState({ project: null });
+      useBuildModel.setState({ model: null });
+    }
   });
 
   it("keeps --debug-jvm for the tasks that take it", async () => {
