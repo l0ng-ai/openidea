@@ -579,6 +579,7 @@ async fn run_start_with_password(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start_inner(
     host: &Host,
     window: &str,
