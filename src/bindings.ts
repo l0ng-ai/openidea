@@ -3384,8 +3384,8 @@ export const commands = {
 	settingsSyncTestConnection: () => typedError<null, IdeError>(__TAURI_INVOKE("settings_sync_test_connection")),
 	/**  Claim the warnings for this window, once per settings file across all windows of this host. */
 	settingsTakeWarnings: () => typedError<SettingsWarning[], IdeError>(__TAURI_INVOKE("settings_take_warnings")),
-	/**  When a balloon is shown and OpenIDEA is unfocused, mirror it to the OS. */
-	showSystemNotification: (title: string, body: string) => typedError<null, IdeError>(__TAURI_INVOKE("show_system_notification", { title, body })),
+	/**  When a balloon is shown and OpenIDEA is unfocused, mirror it to the OS; `silent`: without its sound. */
+	showSystemNotification: (title: string, body: string, silent: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("show_system_notification", { title, body, silent })),
 	/**
 	 *  Misspelt words in the comments, string literals and declared names of
 	 *  `doc` that `scope` includes (all of its text for prose). Cancel with

@@ -14,7 +14,10 @@ import {
 } from "./notificationStore";
 
 const { showSystemNotification, settingsSet } = vi.hoisted(() => ({
-  showSystemNotification: vi.fn(async (_title: string, _body: string) => ({ status: "ok", data: null })),
+  showSystemNotification: vi.fn(async (_title: string, _body: string, _silent: boolean) => ({
+    status: "ok",
+    data: null,
+  })),
   settingsSet: vi.fn(async (_scope: string, _key: string, _value: string) => ({ status: "ok", data: {} })),
 }));
 
@@ -37,7 +40,7 @@ describe("system toast coalescing", () => {
   it("shows the first toast at once and the rest of a burst as one, naming the last and how many more", () => {
     notify({ level: "info", title: "File a.ts changed" });
     expect(showSystemNotification).toHaveBeenCalledTimes(1);
-    expect(showSystemNotification.mock.calls[0]).toEqual(["File a.ts changed", ""]);
+    expect(showSystemNotification.mock.calls[0]).toEqual(["File a.ts changed", "", false]);
     notify({ level: "info", title: "File b.ts changed", body: "written by an agent" });
     notify({ level: "info", title: "File c.ts changed", body: "written by an agent" });
     expect(showSystemNotification).toHaveBeenCalledTimes(1);
@@ -46,13 +49,14 @@ describe("system toast coalescing", () => {
     expect(showSystemNotification.mock.calls[1]).toEqual([
       "File c.ts changed",
       "written by an agent\n1 more notification",
+      false,
     ]);
   });
 
   it("shows a lone balloon's toast as written, without waiting", () => {
     notify({ level: "info", title: "Git refresh failed", body: "no remote" });
     expect(showSystemNotification).toHaveBeenCalledTimes(1);
-    expect(showSystemNotification.mock.calls[0]).toEqual(["Git refresh failed", "no remote"]);
+    expect(showSystemNotification.mock.calls[0]).toEqual(["Git refresh failed", "no remote", false]);
     vi.advanceTimersByTime(10_000);
     expect(showSystemNotification).toHaveBeenCalledTimes(1);
   });
@@ -66,7 +70,7 @@ describe("system toast coalescing", () => {
     expect(showSystemNotification).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(1000);
     expect(showSystemNotification).toHaveBeenCalledTimes(2);
-    expect(showSystemNotification.mock.calls[1]).toEqual(["Third", "1 more notification"]);
+    expect(showSystemNotification.mock.calls[1]).toEqual(["Third", "1 more notification", false]);
   });
 
   it("still summarises a steady stream every 30 seconds", () => {
@@ -97,12 +101,21 @@ describe("system toast coalescing", () => {
     });
   });
 
+  it("shows a silent toast only while every balloon in it is silent", () => {
+    notify({ level: "info", title: "Task finished", silent: true });
+    expect(showSystemNotification.mock.calls[0]).toEqual(["Task finished", "", true]);
+    notify({ level: "info", title: "Second", silent: true });
+    notify({ level: "info", title: "Third" });
+    vi.runAllTimers();
+    expect(showSystemNotification.mock.calls[1]).toEqual(["Third", "1 more notification", false]);
+  });
+
   it("falls back to the count alone when a balloon has no body", () => {
     notify({ level: "warning", title: "Cannot reload Maven projects" });
     notify({ level: "warning", title: "Cannot reload Gradle projects" });
     notify({ level: "warning", title: "Cannot reload sbt projects" });
     vi.advanceTimersByTime(3000);
-    expect(showSystemNotification.mock.calls[1]).toEqual(["Cannot reload sbt projects", "1 more notification"]);
+    expect(showSystemNotification.mock.calls[1]).toEqual(["Cannot reload sbt projects", "1 more notification", false]);
   });
 });
 
