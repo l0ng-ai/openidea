@@ -69,8 +69,8 @@ export const RUST_BENCHMARKS: Readonly<Record<string, readonly string[]>> = {
     "plugins/load_50",
     "plugins/cold_activation",
     "plugins/syntax_highlights_2k_lines",
-    "plugins/run_metrics_tick_8_resolved",
-    "plugins/run_metrics_tick_8_pending",
+    "plugins/run_metrics_tick_8x1",
+    "plugins/run_metrics_tick_8x8",
   ],
   "ide-heap": ["heap/index_1m_objects", "heap/dominators_1m_random"],
   "ide-jsonrpc": [
@@ -116,8 +116,9 @@ const OBSERVE_ONLY: Readonly<Record<string, true>> = {
   "search_long_line/1mb": true,
   "search_long_line/5mb": true,
   "search_long_line/20mb": true,
-  // Pending launches scan the entire process table on each tick.
-  "plugins/run_metrics_tick_8_pending": true,
+  // Each tick scans the machine's process table, whose size varies with other work.
+  "plugins/run_metrics_tick_8x1": true,
+  "plugins/run_metrics_tick_8x8": true,
   "jsonrpc/prepare_notify/small": true,
   "jsonrpc/prepare_notify/text_1mb": true,
   "jsonrpc/prepare_notify/text_5mb": true,

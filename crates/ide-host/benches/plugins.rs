@@ -7,8 +7,8 @@
 //! - `cold_activation`: an idle-reclaimed plugin's next command: activation
 //!   from the precompiled component plus the call.
 //! - `syntax_highlights_2k_lines`: an edit-path call (Solidity highlighting).
-//! - `run_metrics_tick_8_resolved`: read and queue samples from eight running programs.
-//! - `run_metrics_tick_8_pending`: search one process snapshot for eight Cargo launches.
+//! - `run_metrics_tick_8x1`: sample eight runs with one process each.
+//! - `run_metrics_tick_8x8`: sample eight runs with seven children each.
 
 use criterion::{
     BatchSize, BenchmarkGroup, Criterion, black_box, criterion_group, criterion_main, measurement::WallTime,
@@ -17,8 +17,9 @@ use ide_core::process::Ownership;
 use ide_core::{LanguageId, RunId};
 use ide_host::plugins::{Consent, PluginHost};
 use ide_plugin::{Invocation, Limits, RunMetricsEvent};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -136,13 +137,30 @@ fn install_50(plugins: &Path, work: &Path) {
     }
 }
 
-fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
+fn metrics_children(count: usize, grandchildren: usize) -> Vec<Child> {
     let exe = std::env::current_exe().unwrap();
     let mut children = Vec::new();
-    for _ in 0..8 {
-        children.push(Command::new(&exe).env("OPENIDEA_METRICS_CHILD", "1").stdin(Stdio::piped()).spawn().unwrap());
+    for _ in 0..count {
+        let child = Command::new(&exe)
+            .env("OPENIDEA_METRICS_CHILD", grandchildren.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        children.push(child);
     }
-    for name in ["run_metrics_tick_8_resolved", "run_metrics_tick_8_pending"] {
+    for child in &mut children {
+        let mut stdout = BufReader::new(child.stdout.as_mut().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
+    }
+    children
+}
+
+fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
+    for (name, rows) in [("run_metrics_tick_8x1", 1), ("run_metrics_tick_8x8", 8)] {
+        let mut children = metrics_children(8, rows - 1);
         let tmp = tempfile::tempdir().unwrap();
         let host = Arc::new(PluginHost::new(tmp.path().join("plugins"), sink(), Limits::default()).unwrap());
         let fixture = repo().join("crates/ide-plugin/tests/fixtures/run-metrics");
@@ -164,8 +182,11 @@ fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
         };
         host.flush_events_at(now);
         let events: Vec<RunMetricsEvent> = serde_json::from_str(&drain()).unwrap();
-        let samples = events.iter().filter(|e| matches!(e, RunMetricsEvent::Sample { .. })).count();
-        assert_eq!(samples, children.len());
+        let samples = events.iter().filter_map(|e| match e {
+            RunMetricsEvent::Sample { processes, truncated: false, .. } => Some(processes.len()),
+            _ => None,
+        });
+        assert_eq!(samples.collect::<Vec<_>>(), vec![rows; children.len()]);
 
         g.bench_function(name, |b| {
             b.iter_batched(
@@ -178,15 +199,21 @@ fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
                 BatchSize::PerIteration,
             )
         });
-    }
-    for child in &mut children {
-        assert!(child.wait().unwrap().success());
+        for child in &mut children {
+            assert!(child.wait().unwrap().success());
+        }
     }
 }
 
 fn bench(c: &mut Criterion) {
-    if std::env::var_os("OPENIDEA_METRICS_CHILD").is_some() {
+    if let Ok(count) = std::env::var("OPENIDEA_METRICS_CHILD") {
+        let mut children = metrics_children(count.parse().unwrap(), 0);
+        println!("ready");
+        std::io::stdout().flush().unwrap();
         std::io::stdin().read_line(&mut String::new()).unwrap();
+        for child in &mut children {
+            assert!(child.wait().unwrap().success());
+        }
         return;
     }
 
