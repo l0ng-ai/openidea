@@ -509,7 +509,6 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
     let (tx, rx) = std::sync::mpsc::channel::<io::Result<TcpStream>>();
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     let mut stream = loop {
-        let mut launcher_done = false;
         if let Some(child) = launcher.as_mut() {
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -517,17 +516,12 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
                     if let Some(mut stderr) = child.stderr.take() {
                         let _ = stderr.read_to_string(&mut detail);
                     }
-                    if !status.success() {
-                        return Err(launcher_error(status, detail.trim()));
-                    }
-                    launcher_done = true;
+                    // The helper runs in the launcher's foreground, so it is gone too, whatever the status.
+                    return Err(launcher_error(status, detail.trim()));
                 }
                 Ok(None) => {}
                 Err(e) => return Err(IdeError::unavailable(format!("cannot monitor elevation launcher: {e}"))),
             }
-        }
-        if launcher_done {
-            launcher = None;
         }
         match listener.accept() {
             Ok((stream, _)) => {
