@@ -796,11 +796,18 @@ test("scrolls either pane of a Markdown split with the other", async ({ workbenc
   await inStep();
   expect(await previewSection()).toBeGreaterThan(25);
 
-  await preview.evaluate((el) => (el as HTMLElement).focus());
+  await preview.evaluate((el) => {
+    el.addEventListener("scrollend", () => (el.dataset.scrollEnd = String(el.scrollTop)));
+    (el as HTMLElement).focus();
+  });
   await page.keyboard.press("End");
   await expect
     .poll(() => page.locator(".cm-scroller:visible").evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
     .toBeLessThanOrEqual(1);
+  // Chromium drops a scroll key pressed before the previous key's scroll has ended.
+  await expect
+    .poll(() => preview.evaluate((el) => Number(el.dataset.scrollEnd) - (el.scrollHeight - el.clientHeight)))
+    .toBeGreaterThanOrEqual(-1);
   await page.keyboard.press("Home");
   await expect.poll(() => page.locator(".cm-scroller:visible").evaluate((el) => el.scrollTop)).toBe(0);
 });
