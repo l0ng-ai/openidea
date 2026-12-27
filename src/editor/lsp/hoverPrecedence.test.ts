@@ -111,6 +111,18 @@ describe.each([
     expect(await pending).toBeNull();
   });
 
+  it.each(["aria-hidden", "hidden"])("drops a late hover when its pane is hidden via %s", async (attribute) => {
+    view = editor();
+    const pane = view.dom.parentElement!;
+    const pending = hoverSource(view, 2);
+    pane.setAttribute(attribute, "true");
+    expect(await pending).toBeNull();
+    expect(await hoverSource(view, 2)).toBeNull();
+
+    pane.removeAttribute(attribute);
+    expect(await hoverSource(view, 2)).not.toBeNull();
+  });
+
   it("modifier released: nothing stale is left and the next hover shows documentation again", async () => {
     view = editor();
     key("keydown", mod, { [flag]: true });
