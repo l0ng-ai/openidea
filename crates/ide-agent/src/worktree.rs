@@ -2454,6 +2454,24 @@ fn copy_checkpoint(path: &Path, copy: &Path, dir: &Path, len: u64) -> io::Result
     Ok(())
 }
 
+/// The entry of `rel` as the task found it, when it was changed already then (`Some(None)`: there
+/// was no file). `None` when it was unchanged, as committed.
+pub(crate) fn at_task_start(
+    rel: &str,
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+) -> IdeResult<Option<Option<Entry>>> {
+    match before.get(rel) {
+        Some(None) => Ok(Some(None)),
+        Some(Some(_)) => saved.and_then(|dir| saved_copy(dir, rel)).map(|copy| Some(Some(copy))).ok_or_else(|| {
+            IdeError::invalid(format!(
+                "{rel} had changes of yours when the task started that weren't saved; roll it back in Git instead"
+            ))
+        }),
+        None => Ok(None),
+    }
+}
+
 fn restore_content(
     cwd: &Path,
     rev: Option<&str>,
@@ -2461,26 +2479,13 @@ fn restore_content(
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
 ) -> IdeResult<Option<Entry>> {
-    match before.get(&change.rel_path) {
-        Some(None) => Ok(None),
-        Some(Some(_)) => {
-            let copy = saved.and_then(|d| saved_copy(d, &change.rel_path)).ok_or_else(|| {
-                IdeError::invalid(format!(
-                    "{} had changes of yours when the task started that weren't saved; roll it back in Git instead",
-                    change.rel_path
-                ))
-            })?;
-            Ok(Some(copy))
-        }
-        None => match rev {
-            Some(rev) => {
-                let at = change.repo.as_ref().map_or(cwd, |r| r.0.as_path());
-                let repo = Repo::discover(at)?.ok_or_else(|| IdeError::invalid("not in a git repository"))?;
-                at_rev(&repo, &change.path.0, rev)
-            }
-            None => Ok(None),
-        },
+    if let Some(entry) = at_task_start(&change.rel_path, before, saved)? {
+        return Ok(entry);
     }
+    let Some(rev) = rev else { return Ok(None) };
+    let at = change.repo.as_ref().map_or(cwd, |r| r.0.as_path());
+    let repo = Repo::discover(at)?.ok_or_else(|| IdeError::invalid("not in a git repository"))?;
+    at_rev(&repo, &change.path.0, rev)
 }
 
 /// The folder the files of nested repositories are named from, once looked up (`Some(None)`:
@@ -4015,6 +4020,24 @@ mod tests {
         let change = changes.iter().find(|change| change.rel_path == "a.txt").unwrap();
         restore(&root, None, change, before, Some(dir)).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn the_start_of_a_task_is_its_copy_for_files_changed_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = BTreeMap::from([
+            ("copied.txt".to_owned(), Some((5, 1))),
+            ("deleted.txt".to_owned(), None),
+            ("not-copied.txt".to_owned(), Some((5, 1))),
+        ]);
+        save_copy(dir.path(), "copied.txt", &Entry::new(false, b"mine\n".to_vec())).unwrap();
+        let start = |rel: &str| at_task_start(rel, &before, Some(dir.path()));
+
+        assert_eq!(start("copied.txt").unwrap(), Some(Some(Entry::new(false, b"mine\n".to_vec()))));
+        assert_eq!(start("deleted.txt").unwrap(), Some(None), "there was no file");
+        assert_eq!(start("committed.txt").unwrap(), None, "as committed");
+        assert!(start("not-copied.txt").unwrap_err().message.contains("not-copied.txt"));
+        assert!(at_task_start("copied.txt", &before, None).is_err());
     }
 
     #[test]
