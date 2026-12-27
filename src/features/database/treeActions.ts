@@ -7,7 +7,7 @@ import { introspectSource } from "./introspection";
 import { writeClipboardText } from "@/platform/clipboard";
 import { call, commands, type DataSource, type DbDriver, type DbTableInfo } from "@/platform/ipc";
 import { hasMachineRoute } from "@/platform/tauriCore";
-import { registerActions, type Action } from "@/platform/actions";
+import { registerActions, type Action, type ActionContext } from "@/platform/actions";
 import { editorService, notifications, toolWindowService } from "@/workbench/contributions";
 import { revealDatabaseResults } from "./outputDestination";
 import { splitTarget } from "./model";
@@ -89,10 +89,10 @@ function nodeFrom(arg: unknown): DbNode | null {
   return isNode(arg) ? arg : useDatabase.getState().selectedNode;
 }
 
-/** The cell grid a Copy Reference runs on: the menu's target or the focused grid, not a tree node. */
-function cellGridOf(arg: unknown): CopyReferenceTarget | null {
+/** The cell grid a Copy Reference runs on: the menu's target or the grid focused in `ctx`, not a tree node. */
+function cellGridOf({ arg, ctx }: ActionContext): CopyReferenceTarget | null {
   if (arg && typeof arg === "object" && "canCopyReference" in arg) return arg as CopyReferenceTarget;
-  return activeCellGrid();
+  return activeCellGrid(ctx);
 }
 
 function driverOf(id: string): DbDriver {
@@ -876,14 +876,14 @@ export function registerDatabaseTreeActions(): () => void {
       icon: "copy",
       keywords: ["qualified name"],
       keyWhen: `${DB_VIEW_FOCUS} || dbCellGridFocus`,
-      enabled: ({ arg }) => {
+      enabled: ({ arg, ctx }) => {
         if (isNode(arg)) return true;
-        const grid = cellGridOf(arg);
+        const grid = cellGridOf({ arg, ctx });
         return !grid || grid.canCopyReference();
       },
-      run: ({ arg }) => {
+      run: ({ arg, ctx }) => {
         if (!isNode(arg)) {
-          const grid = cellGridOf(arg);
+          const grid = cellGridOf({ arg, ctx });
           if (grid) {
             grid.copyReference();
             return;

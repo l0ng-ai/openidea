@@ -51,6 +51,7 @@ import { keepRevealed, revealAnchor } from "../cm/revealAnchor";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
 import { isRemote } from "../cm/lineMarks";
+import { followLinkedSaveCleanup } from "../cm/saveCleanupHistory";
 import { restoresVcsText, type DocModel } from "./document";
 import { TransientDoc } from "./transient";
 import type { WorkspaceHistoryTarget } from "./workspaceHistory";
@@ -463,6 +464,7 @@ export class EditorSlot {
     }
     if (reindented) this.model.redetectIndent();
     if (selection) this.host.onSelection(this, navigatedFrom, vimOnlyJump);
+    followLinkedSaveCleanup(trs, view);
   }
 
   /** Applies a transaction as if the user made it (synced, undoable). */
@@ -475,6 +477,7 @@ export class EditorSlot {
     this.stored = tr.state;
     if (tr.docChanged) this.model.onLocal(tr.changes, this, restoresVcsText(tr), isRemote(tr));
     if (rewritesIndents(tr)) this.model.redetectIndent();
+    followLinkedSaveCleanup([tr], { state: this.stored, dispatch: (next) => this.dispatchLocal(next) });
   }
 
   /** Removes a composition's temporary preedit before the view is detached or discarded. */

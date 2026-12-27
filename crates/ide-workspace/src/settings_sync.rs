@@ -78,6 +78,7 @@ const NEVER: &[&[&str]] = &[
     &["toolDownloads", "githubMirror"],
     &["notifications", "systemNotifications"],
     &["notifications", "flashTaskbarOnAgentRequest"],
+    &["notifications", "showAgentTasksOnAppIcon"],
     &["projectStructure"],
     &["plugins"],
 ];

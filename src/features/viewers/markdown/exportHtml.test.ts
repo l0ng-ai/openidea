@@ -83,6 +83,12 @@ describe("the exported page", () => {
     expect(main.innerHTML).not.toMatch(/data-(?:line|end-line|markdown)/);
   });
 
+  it("keeps a block that scrolls around a balanced table", async () => {
+    const long = "a verbose explanation that wraps over several lines in any page ".repeat(4);
+    const { doc } = await exported(`| Name | Notes |\n| --- | --- |\n| a | ${long} |\n`);
+    expect(doc.querySelector("[data-table-scroll] > table[data-col-balanced] col[data-md-auto-col]")).not.toBeNull();
+  });
+
   it("runs no script of the file", async () => {
     const { main } = await exported(
       '<script>alert(1)</script>\n\n<img src="a.png" onerror="alert(1)">\n\n[x](javascript:alert(1))\n\n<style>p{}</style>',

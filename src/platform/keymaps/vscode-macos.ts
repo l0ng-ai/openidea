@@ -467,6 +467,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "agents.review.undoChange": ["Alt+Shift+Backspace"],
   "agents.review.keepChange": [],
   "agents.review.keepFile": [],
+  "agents.review.nextChange": ["Alt+Shift+PageDown"],
+  "agents.review.previousChange": ["Alt+Shift+PageUp"],
   "vcs.addToVcs": [],
   "vcs.showDiff": [],
   "vcs.log.changes.showDiff": [],

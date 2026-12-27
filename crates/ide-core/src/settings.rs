@@ -1542,12 +1542,17 @@ impl Default for DateFormatSettings {
 pub struct NotificationSettings {
     pub balloons: bool,
     pub sound: bool,
+    /// Sounds of agent events, whatever `sound` and the popup type of their group say.
+    pub agent_sounds: AgentSoundSettings,
     /// Mirror balloon notifications to the OS when no OpenIDEA window is focused.
     #[serde(default = "default_true")]
     pub system_notifications: bool,
     /// Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused.
     #[serde(default = "default_true")]
     pub flash_taskbar_on_agent_request: bool,
+    /// Show the number of agent tasks waiting for the user on the app's icon (macOS: the Dock icon).
+    #[serde(default = "default_true")]
+    pub show_agent_tasks_on_app_icon: bool,
     /// Terminal command completions (#3712): `off` | `longRunning` | `all`.
     pub terminal_completion: String,
     /// `longRunning`: the run time a finished command must reach, in seconds.
@@ -1576,13 +1581,31 @@ impl Default for NotificationSettings {
         Self {
             balloons: true,
             sound: false,
+            agent_sounds: AgentSoundSettings::default(),
             system_notifications: true,
             flash_taskbar_on_agent_request: true,
+            show_agent_tasks_on_app_icon: true,
             terminal_completion: default_terminal_completion(),
             terminal_threshold_seconds: default_terminal_threshold_seconds(),
             groups: BTreeMap::new(),
             muted: Vec::new(),
         }
+    }
+}
+
+/// `none` | `chime` | `doubleChime` | `rising` | `falling` for each event that raises an agent notification.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentSoundSettings {
+    pub finished: String,
+    /// The agent waits for an answer.
+    pub input: String,
+    pub failed: String,
+}
+
+impl Default for AgentSoundSettings {
+    fn default() -> Self {
+        Self { finished: "none".into(), input: "none".into(), failed: "none".into() }
     }
 }
 
@@ -3051,6 +3074,9 @@ pub struct ProjectStructureSettings {
     pub excluded: Vec<String>,
     /// Auto-detected roots (from `pom.xml`, `build.gradle`, `Cargo.toml`, …) the user unmarked.
     pub unmarked: Vec<String>,
+    /// Project-relative folders whose build files (`package.json`, `pyproject.toml`, `Cargo.toml`, …) are
+    /// loaded in addition to the discovered ones. Maven, Gradle and sbt builds have settings of their own.
+    pub linked_projects: Vec<String>,
     /// Content roots besides the project folder (absolute paths), shown and searched with it.
     pub content_roots: Vec<String>,
     /// Other projects (absolute paths) this project depends on; indexed and navigable like content roots.
@@ -3080,6 +3106,13 @@ impl ProjectStructureSettings {
         module: &std::path::Path,
     ) -> Option<&ModuleStructureSettings> {
         self.modules.iter().find_map(|(key, settings)| (root.join(key) == module).then_some(settings))
+    }
+
+    /// The existing [`Self::linked_projects`] folders inside `root`, absolute.
+    pub fn linked_dirs(&self, root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let dirs =
+            self.linked_projects.iter().map(|dir| crate::project_roots::resolve(root, std::path::Path::new(dir)));
+        dirs.filter(|dir| dir != root && dir.starts_with(root) && dir.is_dir()).collect()
     }
 
     /// The "Exclude files" name patterns.

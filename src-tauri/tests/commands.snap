@@ -23,6 +23,7 @@ agent_automation_runs                        always             project_host bin
 agent_automation_save                        trusted            project_host bindings async
 agent_automation_set_enabled                 trusted            project_host bindings async
 agent_automation_snapshot                    always             project_host bindings async
+agent_background_output                      always             project_host bindings async
 agent_base_text                              trusted            project_host bindings async
 agent_before_text                            trusted            project_host bindings async
 agent_cancel                                 always             project_host bindings sync
@@ -947,6 +948,7 @@ run_gradle_jvm_args_script                   always             project_host bin
 run_import_configs                           trusted            project_host bindings async
 run_import_sources                           trusted            project_host bindings async
 run_jvm_thread_dump                          trusted            project_host bindings async
+run_linkable_configs                         trusted            project_host bindings async
 run_list                                     always             project_host bindings sync
 run_resize                                   trusted            project_host bindings sync
 run_save_configs                             trusted            project_host bindings async
@@ -1306,6 +1308,7 @@ window_group_current                         always             desktop      bin
 window_group_detach                          always             desktop      bindings async
 window_group_hibernate                       always             desktop      bindings sync
 window_group_join                            always             desktop      bindings async
+window_group_keep_until_close                always             desktop      bindings sync
 window_group_merge                           always             desktop      bindings async
 window_group_reorder                         always             desktop      bindings async
 window_group_restore                         always             desktop      bindings async
@@ -1331,6 +1334,7 @@ window_ready_to_close                        always             desktop      bin
 window_request_attention                     always             desktop      bindings sync
 window_set_smooth_scrolling                  always             desktop      bindings sync
 window_set_titlebar_height                   always             desktop      bindings sync
+window_set_waiting_agent_tasks               always             desktop      bindings sync
 window_start_dictation                       always             desktop      bindings sync
 window_start_drag                            always             desktop      bindings sync
 window_take_launch                           always             desktop      bindings sync

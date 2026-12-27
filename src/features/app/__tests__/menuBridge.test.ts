@@ -1,3 +1,5 @@
+import { createElement } from "react";
+import { fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
@@ -22,6 +24,8 @@ import {
   returnFocusAfterMenu,
   routeMenuEvent,
 } from "../menuBridge";
+import { Dialog } from "@/ui/Dialog";
+import { acquirePopup } from "@/ui/popupState";
 
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ listen: async () => () => {} }),
@@ -165,6 +169,99 @@ describe("menu state from the frontend", () => {
       expect(focusSettings).not.toHaveBeenCalled();
     } finally {
       clearContext("popupOpen");
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each([
+    ["the focus never left it", () => {}, true],
+    ["nothing can take the focus back", () => document.querySelector("button")!.remove(), true],
+    ["the user clicked beside it", () => fireEvent.pointerDown(document.querySelector("button")!), false],
+    [
+      "the user clicked in a menu of its own",
+      () => {
+        const menu = document.body.appendChild(document.createElement("div"));
+        menu.dataset.popup = "";
+        fireEvent.pointerDown(menu);
+        menu.remove();
+      },
+      true,
+    ],
+    ["the user focused something beside it", () => document.querySelector("button")!.focus(), false],
+  ])("brings Settings back after a dialog beside the workbench closes: %s", async (_, meanwhile, returns) => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const focusSettings = vi.fn(async () => {});
+    const ui = (open: boolean) =>
+      createElement(Dialog, { open, title: "Evaluate", modeless: "window", onClose: () => {}, children: "x" });
+    const opener = document.body.appendChild(document.createElement("button"));
+    opener.focus();
+    const { rerender } = render(ui(true));
+    try {
+      const evaluate = returnFocusAfterMenu(Promise.resolve(true), focusSettings);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(focusSettings).not.toHaveBeenCalled();
+      meanwhile();
+      rerender(ui(false));
+      await evaluate;
+      expect(focusSettings).toHaveBeenCalledTimes(returns ? 1 : 0);
+    } finally {
+      opener.remove();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("waits for a popup that is still open when the dialog closes", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const focusSettings = vi.fn(async () => {});
+    const { unmount } = render(
+      createElement(Dialog, { open: true, title: "Evaluate", modeless: "window", onClose: () => {}, children: "x" }),
+    );
+    try {
+      const evaluate = returnFocusAfterMenu(Promise.resolve(true), focusSettings);
+      await vi.advanceTimersByTimeAsync(300);
+      const close = acquirePopup();
+      unmount();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(focusSettings).not.toHaveBeenCalled();
+      close();
+      await evaluate;
+      expect(focusSettings).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("leaves Settings behind when the dialog closes while another app is in front", async () => {
+    vi.useFakeTimers();
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const noFocusEvents = (e: Event) => e.stopImmediatePropagation();
+    const focusSettings = vi.fn(async () => {});
+    const ui = (open: boolean) =>
+      createElement(Dialog, { open, title: "Evaluate", modeless: "window", onClose: () => {}, children: "x" });
+    const opener = document.body.appendChild(document.createElement("button"));
+    opener.focus();
+    const { rerender } = render(ui(true));
+    try {
+      const evaluate = returnFocusAfterMenu(Promise.resolve(true), focusSettings);
+      await vi.advanceTimersByTimeAsync(300);
+      hasFocus.mockReturnValue(false);
+      window.addEventListener("focusin", noFocusEvents, true);
+      rerender(ui(false));
+      await vi.advanceTimersByTimeAsync(0);
+      window.removeEventListener("focusin", noFocusEvents, true);
+      // Back in this app.
+      hasFocus.mockReturnValue(true);
+      fireEvent.focusIn(opener);
+      await evaluate;
+      expect(focusSettings).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("focusin", noFocusEvents, true);
+      opener.remove();
       vi.useRealTimers();
       vi.restoreAllMocks();
     }

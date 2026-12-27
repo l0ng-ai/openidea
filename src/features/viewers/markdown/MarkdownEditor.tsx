@@ -120,6 +120,7 @@ import { createPreviewCache } from "./previewCache";
 import { ASYNC_PREVIEW_LENGTH, largePreview, previewMarkupWeight } from "./previewLayout";
 import { createPreviewWorker } from "./previewWorker";
 import { markTableMath, hasPreviewMathMarkup as hasMathMarkup } from "./tableMath";
+import { syncBalancedTableColumns } from "./tableAutoBalance";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
 
 const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
@@ -920,6 +921,7 @@ function MarkdownPreview({
       const open = toggled.current.get(i);
       if (open !== undefined) d.open = open;
     });
+    syncBalancedTableColumns(root);
     blocks.current = blocksOf(root, renderedSource);
     invalidatePreviewIndex(root);
     return () => {
@@ -933,6 +935,11 @@ function MarkdownPreview({
       }
     };
   }, [markup, renderedSource, renderedBreaks, rendered.ready, slot, renderSvg, hasMath, path]);
+
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (root) syncBalancedTableColumns(root);
+  }, [fontSize, fontZoom]);
 
   const editingMarkdown = edit !== null;
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits
@@ -1328,6 +1335,7 @@ function MarkdownPreview({
       settled = width;
       root.removeAttribute("data-constrain-blocks");
       root.style.setProperty("--markdown-block-width", `${width}px`);
+      syncBalancedTableColumns(root, width);
       const follow = follower.current;
       if (initial && follow) follow.align();
       else restorePosition();

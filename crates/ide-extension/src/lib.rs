@@ -17,6 +17,7 @@
 
 mod capability;
 mod index;
+pub mod index_check;
 pub mod install_set;
 pub mod ledger;
 mod manifest;
