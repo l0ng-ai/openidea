@@ -89,10 +89,11 @@ Follow `CONTRIBUTING.md` and `.github/pull_request_template.md`: one problem per
 description. Unclear product decisions → `needs-decision` and stop.
 
 When opening an issue, include version information: the **About OpenIDEA → Copy Info** block
-(OpenIDEA version, build, platform) and the operating system. Ask the reporter for it if you
-don't have their running app; for a checkout you built yourself, give the `package.json`
-version and the git commit. For bugs, first check the behaviour on the latest release or note
-that you couldn't.
+(OpenIDEA version, build, platform) and the operating system. If the user is reporting from
+their installed app, ask them to paste that block. If you built the app from a source checkout,
+report the version in `package.json` and the full commit SHA you built (`git rev-parse HEAD`).
+For bugs, check whether the problem also happens on the latest release, or say that you only
+tested a local build.
 
 Every PR carries evidence a reviewer can accept without re-running everything, in
 **How it was verified**. It must come from the final version of the branch:
