@@ -9182,6 +9182,8 @@ async fn stop_ends_the_opencode_children_with_their_session() {
                 if stop == "while it asks" {
                     opencode_child_asks(&agent, "c1");
                     wait_for(&mgr, &id, AgentStatus::NeedsInput).await;
+                    // The notification follows the save, after the status.
+                    wait_for_attention(&events, AgentAttentionReason::Input).await;
                     events = watch(&mgr);
                 }
                 mgr.cancel(&id, None).unwrap();
