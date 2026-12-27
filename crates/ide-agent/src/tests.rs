@@ -10088,6 +10088,57 @@ async fn a_background_task_is_stopped_on_its_own() {
     mgr.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_tasks_output_is_read_by_its_id_even_after_it_ends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("b1.output");
+    std::fs::write(&output, "ready\n").unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("again"),
+            provider: "claude".into(),
+            config: Vec::new(),
+            isolation: Isolation::Local,
+            base: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(mgr.background_output(&task.id, "b1", None).await.is_err(), "not reported");
+
+    let shown = || mgr.task(&task.id).unwrap().state.lock().task.background.clone();
+    agent.update(
+        "s1",
+        json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": [
+            {"task_id": "b1", "task_type": "local_bash", "description": "watch", "outputPath": output},
+            {"task_id": "b2", "task_type": "local_bash", "description": "old CLI", "outputPath": null},
+            {"task_id": "mon1", "task_type": "monitor", "description": "Watch the deploy"},
+        ]}),
+    );
+    let listed = async |n: usize| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while shown().len() != n {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    listed(3).await;
+    assert_eq!(shown().iter().map(|b| b.has_output).collect::<Vec<_>>(), [true, true, false]);
+    assert!(mgr.background_output(&task.id, "b2", None).await.is_err());
+
+    agent.update("s1", json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": []}));
+    listed(0).await;
+    let read = mgr.background_output(&task.id, "b1", None).await.unwrap();
+    assert_eq!((read.text.as_str(), read.end), ("ready\n", 6.0));
+    mgr.shutdown();
+}
+
 /// Deleting a task whose agent still runs in the worktree removes both and leaves no
 /// process behind, whether it is waiting for permission or idle without session/load.
 #[tokio::test(flavor = "multi_thread")]
