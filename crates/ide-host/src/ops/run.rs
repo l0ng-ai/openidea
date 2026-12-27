@@ -1478,8 +1478,11 @@ mod ownership_tests {
         let mut settings = ide_core::settings::Settings::default();
         let dirs = |settings: &ide_core::settings::Settings| -> Vec<String> {
             let configs = detected_and_saved(root, settings, &[], &[]);
-            let mut dirs: Vec<_> =
-                configs.iter().filter_map(|c| c.cwd.as_deref()).map(|d| d.display().to_string()).collect();
+            let mut dirs: Vec<_> = configs
+                .iter()
+                .filter_map(|c| c.cwd.as_deref())
+                .map(|d| d.to_string_lossy().replace('\\', "/"))
+                .collect();
             dirs.sort();
             dirs.dedup();
             dirs
