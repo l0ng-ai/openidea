@@ -13,6 +13,7 @@ import {
   type Text,
   type TransactionSpec,
 } from "@codemirror/state";
+import type { MergeIgnore } from "./mergeOptions";
 import { mergeChanges, type ChangeKind } from "./mergeDiff3";
 
 export type MergeSide = "left" | "right";
@@ -87,12 +88,17 @@ export const mergeHistory = invertedEffects.of((tr) => {
 });
 
 /** The result's starting text, the base, and the changes waiting in it. */
-export function startMerge(left: string, base: string, right: string): { text: string; changes: MergeChange[] } {
+export function startMerge(
+  left: string,
+  base: string,
+  right: string,
+  ignore: MergeIgnore = "none",
+): { text: string; changes: MergeChange[] } {
   // CodeMirror counts each line break as one UTF-16 code unit, including CRLF.
   left = left.replace(/\r\n?/g, "\n");
   base = base.replace(/\r\n?/g, "\n");
   right = right.replace(/\r\n?/g, "\n");
-  const found = mergeChanges(left, base, right);
+  const found = mergeChanges(left, base, right, ignore);
   // Too different to compare line by line: the whole file is one change.
   const whole = (): MergeChange[] => {
     if (left === base && right === base) return [];

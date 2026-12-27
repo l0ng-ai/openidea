@@ -139,3 +139,45 @@ async fn a_jdtls_out_of_memory_says_so_once_and_restarts() {
     assert_eq!(notices, 1);
     mgr.shutdown_all().await;
 }
+
+/// Node.js aborts when its heap is exhausted after printing a fatal message to stderr:
+/// the Python language server is restarted and the user is told once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_basedpyright_out_of_memory_says_so_once_and_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let script = root.join("fake-basedpyright");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\necho start >> \"$0.log\"\necho \"FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\" >&2\nexit 134\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let server: LanguageServerConfig =
+        toml::from_str(&format!("name = \"basedpyright\"\ncommand = {:?}", script.to_string_lossy())).unwrap();
+    let lang: LanguageConfig = toml::from_str("id = \"python\"\nname = \"Python\"\nextensions = [\"py\"]").unwrap();
+    let lang = LanguageConfig { language_servers: vec![server], ..lang };
+    let registry = Arc::new(LanguageRegistry::from_configs(vec![lang]));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let events = events.clone();
+        Arc::new(move |e: IdeEvent| events.lock().push(e))
+    };
+    let mgr = LspManager::with_launcher(root.clone(), registry, sink, Arc::new(ProcessLauncher));
+    let path = root.join("A.py");
+    std::fs::write(&path, "x = 1\n").unwrap();
+    mgr.did_open(DocId::next(), &path, &LanguageId::new("python"), 1, "x = 1\n");
+
+    let starts = || std::fs::read_to_string(root.join("fake-basedpyright.log")).unwrap_or_default().lines().count();
+    for _ in 0..1000 {
+        if starts() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(starts() >= 2, "restarted");
+    let notices = events.lock().iter().filter(|e| matches!(e, IdeEvent::Notify { .. })).count();
+    assert_eq!(notices, 1);
+    mgr.shutdown_all().await;
+}

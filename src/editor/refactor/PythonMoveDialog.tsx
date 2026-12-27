@@ -2,7 +2,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Checkbox, Dialog, Icon, Input, Spinner, T } from "@/ui";
 import { useTx } from "@/platform/i18n";
-import { moveProblem, movePythonSymbols, usePythonMoveDialog, type PythonMoveRequest } from "./pythonMove";
+import { moveProblem, movePythonSymbols, type PythonMoveRequest } from "./pythonMove";
+import { usePythonMoveDialog } from "./dialogStores";
 // The same layout as Extract Interface: fields above a checkbox table.
 import styles from "./ExtractInterfaceDialog.module.css";
 

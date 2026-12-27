@@ -7,6 +7,7 @@
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
 import type { FileIconThemeOptions, ThemeBackgroundImage, ThemeGlass } from "@/bindings";
 import { usePlatform } from "@/platform/platformInfo";
+import { isSoundId, type SoundId } from "@/platform/sound";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { validateIconThemeOptionsMap } from "@/platform/iconThemeOptions";
 import { version as appVersion } from "../../../../package.json";
@@ -208,9 +209,14 @@ export interface NotificationGroupValid {
 /** When a finished terminal command notifies (#3712, Settings › Notifications › Terminal). */
 export type TerminalCompletionMode = "off" | "longRunning" | "all";
 
+export type AgentSound = SoundId | "none";
+export type AgentSoundsValid = Record<"finished" | "input" | "failed", AgentSound>;
+
 export interface NotificationsValid {
   balloons: boolean;
   sound: boolean;
+  /** Sound of each agent event, whatever `sound` says; `none` leaves it to `sound`. */
+  agentSounds: AgentSoundsValid;
   /** Mirror balloon notifications to the OS when no OpenIDEA window is focused. */
   systemNotifications: boolean;
   /** Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused. */
@@ -334,6 +340,7 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
 export const DEFAULT_NOTIFICATIONS: NotificationsValid = {
   balloons: true,
   sound: false,
+  agentSounds: { finished: "none", input: "none", failed: "none" },
   systemNotifications: true,
   flashTaskbarOnAgentRequest: true,
   showAgentTasksOnAppIcon: true,
@@ -509,6 +516,8 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
 
 export function validateNotifications(raw: unknown): NotificationsValid {
   const n = obj(raw);
+  const sounds = obj(n.agentSounds);
+  const sound = (v: unknown): AgentSound => (isSoundId(v) ? v : "none");
   const groups: Record<string, NotificationGroupValid> = {};
   for (const [id, v] of Object.entries(obj(n.groups))) {
     const g = obj(v);
@@ -517,6 +526,7 @@ export function validateNotifications(raw: unknown): NotificationsValid {
   return {
     balloons: bool(n.balloons, DEFAULT_NOTIFICATIONS.balloons),
     sound: bool(n.sound, DEFAULT_NOTIFICATIONS.sound),
+    agentSounds: { finished: sound(sounds.finished), input: sound(sounds.input), failed: sound(sounds.failed) },
     systemNotifications: bool(n.systemNotifications, DEFAULT_NOTIFICATIONS.systemNotifications),
     flashTaskbarOnAgentRequest: bool(n.flashTaskbarOnAgentRequest, DEFAULT_NOTIFICATIONS.flashTaskbarOnAgentRequest),
     showAgentTasksOnAppIcon: bool(n.showAgentTasksOnAppIcon, DEFAULT_NOTIFICATIONS.showAgentTasksOnAppIcon),

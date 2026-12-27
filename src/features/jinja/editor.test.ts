@@ -8,7 +8,7 @@ vi.mock("./templates", async (importOriginal) => ({
   forgetTemplates,
 }));
 
-import { activate } from "./index";
+import { activate } from "./editor";
 
 const indexState = (indexing: boolean, files: number) =>
   emitLocalIdeEvent({ type: "indexState", indexing, files, symbols: 0 });

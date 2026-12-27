@@ -20,6 +20,7 @@ import {
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { executeAction } from "@/platform/actions";
 import { parseJavaArgs, resolveJavaLaunch } from "@/platform/javaLaunch";
+import { moduleOutputDirs } from "@/platform/buildModel";
 import { basename, useProject } from "@/platform/project";
 import { onEditorEvent } from "@/editor/api";
 import { followLaunchBuild } from "@/workbench/contributions";
@@ -29,6 +30,7 @@ import {
   notifications,
   notifyJavaClassesRedefined,
   onBuildCompleted,
+  type AttachedModule,
   type BuildCompletedEvent,
 } from "@/workbench/contributions";
 import { isLive, selectFrame, selectSession, useDebug, type DebugSession } from "./state";
@@ -168,14 +170,15 @@ function obsoleteFrameActions(sessions: DebugSession[]) {
  * recorded: HotSwap compiles the module as the launch did and reloads the class files that
  * changed in those directories. `null` for a java-debug session that runs what jdtls compiled
  * (or whose outputs aren't known), which follows jdtls' build deltas. */
-function buildTarget(s: DebugSession): { module: string; test: boolean; outputDirs: string[] } | null {
+function buildTarget(s: DebugSession): (AttachedModule & { outputDirs: string[] }) | null {
+  if (s.attached) return s.adapter === JAVA_ANALYZER ? { ...s.attached(), outputDirs: [] } : null;
   let extra: { projectRoot?: unknown; outputDirs?: unknown } | null;
   try {
     extra = s.launch?.extraJson ? (JSON.parse(s.launch.extraJson) as typeof extra) : null;
   } catch {
     extra = null;
   }
-  const projectRoot = extra?.projectRoot ?? s.attachedModule;
+  const projectRoot = extra?.projectRoot;
   if (typeof projectRoot !== "string" || !projectRoot) return null;
   const outputDirs = Array.isArray(extra?.outputDirs)
     ? extra.outputDirs.filter((dir): dir is string => typeof dir === "string")
@@ -186,6 +189,38 @@ function buildTarget(s: DebugSession): { module: string; test: boolean; outputDi
     test: !!s.runConfig && parseJavaArgs(s.runConfig.args).classpath === "test",
     outputDirs,
   };
+}
+
+/** One build for the sessions that share it. */
+function targetKey(s: DebugSession, own: ReturnType<typeof buildTarget>): string {
+  if (!own) return `jdtls:${s.launch?.cwd ?? ""}`;
+  const scope = own.nested ? "all" : own.test ? "test" : "runtime";
+  return `build:${own.module ?? ""}:${scope}${own.gradle ? ":gradle" : ""}`;
+}
+
+/** Builds `module` with those below it (`null`: the project). Where their classes are, or `null`
+ * when it failed, which the build's own notification reports. */
+async function buildModules(module: string | null): Promise<string[] | null> {
+  // The user's build that offers this reload says so just before it ends.
+  await Promise.resolve();
+  if (getContext()["build.running"]) {
+    notifications().notify({ group: "run", level: "warning", key: KEY, title: "A build is running" });
+    return null;
+  }
+  let dirs: string[] | null = null;
+  const off = onBuildCompleted((event) => {
+    if (event.file !== module) return;
+    // Maven and Gradle don't say where they compile to.
+    const root = useProject.getState().project?.root ?? "";
+    dirs = event.outputDirs?.length ? event.outputDirs : moduleOutputDirs(root, module);
+  });
+  try {
+    if (module === null) await executeAction("build.buildProject", { activate: false });
+    else await executeAction("build.buildModule", { target: module, activate: false, wait: true });
+  } finally {
+    off();
+  }
+  return dirs;
 }
 
 interface ReloadOptions {
@@ -249,7 +284,10 @@ export async function reloadChangedClasses(
         }
       }
       // One build per target: a session's own module, or the jdtls workspace java-debug follows.
-      const targets = new Map<string, { module: string; test: boolean; own: boolean; outputDirs: string[] }>();
+      const targets = new Map<
+        string,
+        AttachedModule & { own: boolean; outputDirs: string[]; sharing: DebugSession[] }
+      >();
       for (const s of sessions) {
         // Attached Tomcat sessions have no rerunnable launch. The update already built each
         // deployment and knows exactly which outputs belong to this configuration.
@@ -259,23 +297,32 @@ export async function reloadChangedClasses(
           continue;
         }
         const own = buildTarget(s);
-        const key = own ? `build:${own.module}:${own.test ? "test" : "runtime"}` : `jdtls:${s.launch?.cwd ?? ""}`;
-        if (!targets.has(key))
-          targets.set(
-            key,
-            own ? { ...own, own: true } : { module: s.launch?.cwd ?? "", test: false, own: false, outputDirs: [] },
-          );
+        const key = targetKey(s, own);
+        const target = targets.get(key);
+        if (target) target.sharing.push(s);
+        else
+          targets.set(key, {
+            ...(own ?? { module: s.launch?.cwd ?? "", test: false, outputDirs: [] }),
+            own: !!own,
+            sharing: [s],
+          });
       }
       for (const target of targets.values()) {
+        const { module, sharing } = target;
+        if (module === null || target.nested) {
+          // Also after a build of the user's, which may be of other modules: this one is incremental.
+          // oxlint-disable-next-line no-await-in-loop -- builds run one target at a time
+          const dirs = await buildModules(module);
+          if (!dirs) return;
+          for (const s of sharing) sessionDirs.set(s.id, dirs);
+          continue;
+        }
         // A build the caller just ran (Update Application, Build Project) already wrote the
         // module's outputs: reload those without compiling again.
         if (target.own && built && (target.outputDirs.length || classFiles?.length)) {
-          for (const s of sessions) {
-            const own = buildTarget(s);
-            if (own?.module === target.module && own.test === target.test) {
-              sessionDirs.set(s.id, target.outputDirs);
-              if (classFiles?.length) sessionFiles.set(s.id, classFiles);
-            }
+          for (const s of sharing) {
+            sessionDirs.set(s.id, target.outputDirs);
+            if (classFiles?.length) sessionFiles.set(s.id, classFiles);
           }
           continue;
         }
@@ -295,23 +342,17 @@ export async function reloadChangedClasses(
         let error: string | null = null;
         try {
           if (target.own) {
-            const follower = followLaunchBuild(
-              request,
-              tx`Build before launch: ${basename(target.module) || target.module}`,
-            );
+            const follower = followLaunchBuild(request, tx`Build before launch: ${basename(module) || module}`);
             // oxlint-disable-next-line no-await-in-loop -- builds run one target at a time against the shared activeBuild/cancel state and UI context; cancellation aborts the whole reload
-            const info = await resolveJavaLaunch(target.module, target.test, "make", request, follower);
+            const info = await resolveJavaLaunch(module, target.test, "make", request, follower, false, target.gradle);
             status = info.build;
-            for (const s of sessions) {
-              const own = buildTarget(s);
-              if (own?.module === target.module && own.test === target.test) {
-                sessionDirs.set(s.id, info.outputDirs);
-                if (info.writtenClasses.length) sessionFiles.set(s.id, info.writtenClasses);
-              }
+            for (const s of sharing) {
+              sessionDirs.set(s.id, info.outputDirs);
+              if (info.writtenClasses.length) sessionFiles.set(s.id, info.writtenClasses);
             }
           } else {
             // oxlint-disable-next-line no-await-in-loop -- builds run one target at a time against the shared activeBuild/cancel state; cancellation aborts the whole reload
-            status = await call(commands.javaBuildWorkspace(target.module, request));
+            status = await call(commands.javaBuildWorkspace(module, request));
           }
         } catch (e) {
           if (isCancelled(e)) status = "cancelled";
@@ -574,10 +615,10 @@ export function onJavaBuildCompleted(event: BuildCompletedEvent): void {
   const policy = workflowSettings().debugger.hotSwapAfterCompile;
   if (policy === "never") return;
   quietUntil = Math.max(quietUntil, Date.now() + 2_000);
-  const allowBuildErrors = event.kind === "compileFile";
+  const options = { allowBuildErrors: event.kind === "compileFile", built: true };
   if (policy === "always") {
     // The build just finished: reload its outputs instead of building again.
-    void reloadChangedClasses(true, { allowBuildErrors, built: true });
+    void reloadChangedClasses(true, options);
     return;
   }
   const fileName = event.kind === "compileFile" && event.file ? basename(event.file) : "";
@@ -589,7 +630,7 @@ export function onJavaBuildCompleted(event: BuildCompletedEvent): void {
     body: fileName
       ? tx`Reload '${fileName}' into the running debug session?`
       : "Reload the changed classes into the running debug session?",
-    actions: [{ label: "Reload", run: () => void reloadChangedClasses(true, { allowBuildErrors, built: true }) }],
+    actions: [{ label: "Reload", run: () => void reloadChangedClasses(true, options) }],
   });
 }
 

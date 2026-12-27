@@ -1,6 +1,6 @@
 ---
 title: "Troubleshooting"
-description: "Find the logs, and fix common problems: Restricted Mode, missing code insight, Java memory use, stale caches, shortcuts, startup and download issues."
+description: "Find the logs, and fix common problems: Restricted Mode, missing code insight, Java and Python memory use, stale caches, shortcuts, startup and download issues."
 ---
 
 ## Find the logs
@@ -30,6 +30,15 @@ The Java language server (jdtls) analyses every module it imports, so large Mave
 - **Share one server.** **Share JDT LS across builds** on the same page uses one jdtls process for the linked builds of a project window.
 
 See [Java and Kotlin](/en/languages/java) for more.
+
+## The Python language server uses a lot of memory
+
+The Python language server (basedpyright, or pyright when basedpyright isn't installed) runs on Node.js and analyses the libraries the project imports, so large projects need memory. When it reaches Node.js's heap limit it stops and starts again, and OpenIDEA shows **Python language server ran out of memory**.
+
+- **Give it more memory.** In **Settings › Languages & Frameworks › Language Servers**, select basedpyright (or Pyright), open **Startup** and set **Environment variables** to `NODE_OPTIONS=--max-old-space-size=4096`. The value is stored under `languageServers.basedpyright` (or `languageServers.pyright`) in your settings, globally or per project.
+- **Analyse less.** In `pyrightconfig.json` or the `[tool.basedpyright]` section of `pyproject.toml`, lower `typeCheckingMode` (for example to `"basic"`) or list folders to skip in `exclude`.
+
+See [Python](/en/languages/python) for more.
 
 ## Results look stale or wrong
 

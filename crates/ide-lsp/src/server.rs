@@ -1363,6 +1363,11 @@ impl Server {
         crash_excerpt(&lines, n)
     }
 
+    /// Whether the current instance's stderr (ANSI-stripped as it was pushed) contains `needle`.
+    pub fn stderr_contains(&self, needle: &str) -> bool {
+        self.stderr.lock().iter().any(|l| l.contains(needle))
+    }
+
     /// JetBrains preview builds (kotlin-lsp) refuse to run past their expiry date and
     /// exit with "This build of kotlin-server has expired".
     fn reported_expired_build(&self) -> bool {
@@ -1957,6 +1962,24 @@ mod tests {
         let second = s.begin_start().unwrap();
         s.push_stderr(second, "\x1b[31;1m\x1b[31;1msecond failure\x1b[0m".into());
         assert_eq!(s.stderr_tail(5), "second failure");
+    }
+
+    #[test]
+    fn stderr_contains_sees_only_the_current_instance() {
+        let s = server();
+        let sink: SharedSink = Arc::new(|_: IdeEvent| {});
+        let first = s.begin_start().unwrap();
+        s.push_stderr(
+            first,
+            "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory".into(),
+        );
+        assert!(s.stderr_contains("JavaScript heap out of memory"));
+        assert!(s.on_closed(first, &sink, Some(134)).is_some());
+        let second = s.begin_start().unwrap();
+        s.push_stderr(first, "old generation JavaScript heap out of memory".into());
+        assert!(!s.stderr_contains("JavaScript heap out of memory"));
+        s.push_stderr(second, "JavaScript heap out of memory".into());
+        assert!(s.stderr_contains("JavaScript heap out of memory"));
     }
 
     #[test]

@@ -102,6 +102,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["notifications", "systemNotifications"],
     &["notifications", "flashTaskbarOnAgentRequest"],
     &["notifications", "showAgentTasksOnAppIcon"],
+    &["notifications", "agentSounds"],
     &["database", "globalSqlDialect"],
     // Web server auth and listener: a downloaded project must not set a known
     // password/token or widen the bind host of the machine's server.
@@ -3094,6 +3095,26 @@ mod tests {
         settings.set(SettingsScope::Global, KEY, json!(false)).unwrap();
         let restarted = SettingsStore::load(&config, Some(&project));
         assert!(!restarted.effective().notifications.show_agent_tasks_on_app_icon);
+    }
+
+    #[test]
+    fn agent_sounds_are_a_user_setting() {
+        const KEY: &str = "notifications.agentSounds.finished";
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[notifications.agentSounds]\nfinished = \"chime\"\ninput = \"chime\"\n",
+        )
+        .unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        assert_eq!(settings.effective().notifications.agent_sounds, Default::default());
+        assert!(settings.set(SettingsScope::Project, KEY, json!("chime")).is_err());
+        settings.set(SettingsScope::Global, KEY, json!("rising")).unwrap();
+        let sounds = SettingsStore::load(&config, Some(&project)).effective().notifications.agent_sounds;
+        assert_eq!((sounds.finished.as_str(), sounds.input.as_str()), ("rising", "none"));
     }
 
     #[test]

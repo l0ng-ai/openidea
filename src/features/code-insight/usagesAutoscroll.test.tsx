@@ -14,7 +14,8 @@ vi.mock(import("@/editor/api"), async (importOriginal) => ({
   openCodeLocation: openCodeLocation as never,
 }));
 
-const { UsagesView, useUsagesHeaderMenu } = await import("./UsagesView");
+const { UsagesView } = await import("./UsagesView");
+const { useUsagesHeaderMenu } = await import("./usagesOptionsMenu");
 const { useUsages, useUsagesOptions } = await import("./usages");
 
 const usage = (path: string, line: number, text: string): Usage => ({

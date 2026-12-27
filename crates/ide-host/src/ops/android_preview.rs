@@ -1070,9 +1070,8 @@ pub async fn android_preview_render(
                     req.force || req.compile,
                     &cancel,
                 )?;
-                if seq > 2 {
-                    let _ = std::fs::remove_file(cache.path_for(&format!("frame-{}", seq - 2)));
-                }
+                // Other panes may not have read their image yet, so keep some recent ones.
+                cache.prune(&out_png, 15);
                 render_task.emit(Some("Resolving view bounds…".into()), Some(0.9), false);
                 let view_infos = resolve_view_info_paths(&project.root, &req.file_path, rendered.view_infos);
                 let mut diagnostics = rendered.diagnostics;
@@ -1271,9 +1270,8 @@ pub async fn android_preview_render(
                     }
                     Err(err) => return Err(err),
                 };
-                if seq > 2 {
-                    let _ = std::fs::remove_file(cache.path_for(&format!("frame-{}", seq - 2)));
-                }
+                // Other panes may not have read their image yet, so keep some recent ones.
+                cache.prune(&out_png, 15);
                 render_task.emit(Some("Resolving view bounds…".into()), Some(0.9), false);
                 let view_infos = resolve_view_info_paths(&project.root, &req.file_path, rendered.view_infos);
                 let version = format!("render-{seq}");
