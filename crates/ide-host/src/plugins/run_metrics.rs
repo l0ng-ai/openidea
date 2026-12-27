@@ -222,8 +222,8 @@ impl RunMetricsHub {
                 continue;
             }
             let sample = if !wanted.is_empty() && matches!(state, SeriesState::Live) {
-                let table = table.get_or_init(|| probe.snapshot());
                 source.and_then(|s| (s.ownership)()).map(|owner| {
+                    let table = table.get_or_init(|| probe.snapshot());
                     let (processes, truncated) = sample_processes(&owner, table, probe, &mut cpu, now);
                     RunMetricsEvent::Sample { id: id.clone(), kind: kind.into(), at_ms, processes, truncated }
                 })
@@ -460,6 +460,14 @@ mod tests {
         assert!(matches!(&events[0].1, RunMetricsEvent::Started { id, kind, .. } if id == "run-1" && kind == "run"));
         assert!(matches!(&events[1].1, RunMetricsEvent::Sample { .. }));
         assert_eq!(h.phases(&["a"]), [("a".into(), "sample")]);
+    }
+
+    #[test]
+    fn a_run_without_ownership_skips_the_snapshot() {
+        let mut h = Harness::new();
+        h.hub.track_run("main", RunId(1), || true, || None);
+        assert!(h.tick(&["a"]).is_empty());
+        assert_eq!(h.probe.snapshots.get(), 0);
     }
 
     #[test]
