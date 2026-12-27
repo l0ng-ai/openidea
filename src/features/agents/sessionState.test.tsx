@@ -3032,6 +3032,28 @@ describe("meters in the task header", () => {
     expect(commands.agentRefreshUsageLimits).toHaveBeenCalledExactlyOnceWith("A");
   });
 
+  it("says the usage limits are unavailable when they can't be read, next to the context usage", async () => {
+    const { commands } = await import("@/platform/ipc");
+    let fail!: (reason: Error) => void;
+    vi.mocked(commands.agentRefreshUsageLimits).mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    const t = task("A");
+    const reopened: AgentTask = {
+      ...t,
+      usage: { used: 24_000, size: 200_000, cost: null },
+      capabilities: { ...t.capabilities!, usageLimits: true },
+    };
+    useAgents.setState({ tasks: new Map([["A", reopened]]) });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    fireEvent.click(screen.getByRole("button", { name: /^Context window/ }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Session Info" }));
+    expect(dialog.getByText("Usage limits")).toBeVisible();
+    expect(dialog.getByText("Loading…")).toBeVisible();
+    await act(async () => fail(new Error("no connected agent")));
+    expect(dialog.getByText("Usage limits")).toBeVisible();
+    expect(dialog.getByText("Unavailable")).toBeVisible();
+  });
+
   it("reads a new model on demand without displaying the previous model's limits", async () => {
     const { commands } = await import("@/platform/ipc");
     const { limitKey } = await import("./storeState");
