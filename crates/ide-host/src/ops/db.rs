@@ -518,16 +518,18 @@ pub async fn db_statements(
     #[default] request: Option<RequestId>,
 ) -> IdeResult<Vec<SqlStatement>> {
     // Statements a console runs: the selection's (`from < to`) or the one at the caret (`from`).
-    let driver = host.project(window)?.db.source(&id)?.driver;
+    let source = host.project(window)?.db.source(&id)?;
+    let driver = source.driver;
+    let duckdb = ide_db::is_duckdb(&source);
     let cancel = request.map(|request| host.begin_project_read_request(window, request));
     let result = blocking(move || {
         if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
             return Err(IdeError::cancelled());
         }
         Ok(if from < to {
-            ide_db::split::statements_in_until(&text, from, to, driver, cancel.as_ref())?
+            ide_db::split::statements_in_until_for(&text, from, to, driver, duckdb, cancel.as_ref())?
         } else {
-            ide_db::split::statement_at_until(&text, from, driver, cancel.as_ref())?.into_iter().collect()
+            ide_db::split::statement_at_until_for(&text, from, driver, duckdb, cancel.as_ref())?.into_iter().collect()
         })
     })
     .await;
@@ -745,7 +747,9 @@ pub async fn db_execute_file_stream(
     let limits = Limits { skip: 0, max_rows, cell_limit, cursor: false };
     let result = async {
         let project = host.project(window)?;
-        let driver = project.db.source(&id)?.driver;
+        let source = project.db.source(&id)?;
+        let driver = source.driver;
+        let duckdb = ide_db::is_duckdb(&source);
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -754,7 +758,7 @@ pub async fn db_execute_file_stream(
             let path = path.clone();
             host.blocking(move || {
                 let text = project.text_of(&path)?;
-                Ok(ide_db::split::split(&text, driver))
+                Ok(ide_db::split::split_for(&text, driver, duckdb))
             })
             .await?
         };
