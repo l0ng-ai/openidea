@@ -84,6 +84,10 @@ export function filePatternRegExp(pattern: string, separator: "/" | "." = "/"): 
     }
   }
   if (afterStar) out += `[^${separator}]*`;
+  // A trailing separator means everything below it, as in the backend
+  // (`crates/ide-search/src/pattern.rs`: `file:src/`), not the name alone:
+  // folders are matched with a trailing separator, files without one.
+  if (afterSlash) out += `\\${separator}.*`;
   return new RegExp(`^${out}$`);
 }
 

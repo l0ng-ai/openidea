@@ -6,6 +6,7 @@ import { useTx } from "@/platform/i18n";
 import {
   VISIBILITIES,
   changeSignature,
+  modifiersText,
   newParameter,
   parameterRow,
   signatureChanged,
@@ -289,7 +290,10 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
             <T>Signature Preview</T>
           </span>
           <pre className={styles.preview} role="region" aria-labelledby={previewLabel} tabIndex={0}>
-            {signatureText(signature, request.language)}
+            {signatureText(
+              { ...signature, modifier: modifiersText(request.modifiers, info.modifier, modifier) },
+              request.language,
+            )}
           </pre>
         </div>
         {(error ?? (signatureChanged(info, signature) ? problem : null)) && (

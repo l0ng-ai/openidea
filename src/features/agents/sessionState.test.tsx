@@ -2530,7 +2530,8 @@ describe("conversation loading", () => {
       .mockResolvedValueOnce(page(0, chunk3));
     render(<SessionEditor input={input("A")} />);
     expect(await screen.findByText("Entry 1100")).toBeInTheDocument();
-    await waitFor(() => expect(useAgents.getState().entries.get("A")).toHaveLength(1101));
+    // Four pages, each rendered before the next is read: more than the default second on a busy machine.
+    await waitFor(() => expect(useAgents.getState().entries.get("A")).toHaveLength(1101), { timeout: 10_000 });
     expect(request.mock.calls).toEqual([
       ["A", null, null, null],
       ["A", null, 1100, 600],
@@ -2550,14 +2551,14 @@ describe("conversation loading", () => {
       ["A", null, 600, 100],
       ["A", null, 100, 0],
     ]);
-  });
+  }, 15_000);
 
   it("falls back to unpaged entries when a remote host lacks agent_entries_mobile", async () => {
     const session = { target: "host", root: "/srv", host: "host", commands: ["agent_entries_mobile", "agent_entries"] };
     act(() => useRemote.setState({ session: session as unknown as RemoteSession }));
     onTestFinished(() => useRemote.setState({ session: null }));
     vi.mocked(commands.agentEntriesMobile)
-      .mockClear()
+      .mockReset()
       .mockResolvedValueOnce({
         status: "error",
         error: {

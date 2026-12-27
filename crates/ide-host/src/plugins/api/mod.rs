@@ -290,6 +290,11 @@ pub trait PluginWorkspace: Send + Sync {
     fn plugin_settings(&self, _plugin: &str, _root: Option<&Path>) -> serde_json::Map<String, serde_json::Value> {
         serde_json::Map::new()
     }
+    /// One user value of `plugin`'s setting `key`: the project's at `root`
+    /// (over global), or global.
+    fn plugin_setting(&self, plugin: &str, root: Option<&Path>, key: &str) -> Option<serde_json::Value> {
+        self.plugin_settings(plugin, root).remove(key)
+    }
 }
 /// Largest body after filling a plugin request template.
 const MAX_REQUEST_BODY: usize = 8 << 20;
@@ -1283,7 +1288,11 @@ pub(super) struct Shared {
     /// (plugin, window) → the log tabs its code opened there, oldest first:
     /// what a tab may run when it starts.
     log_tabs: Mutex<HashMap<(String, String), LogTabs>>,
+    /// plugin → (UiStore revision, parsed setting schemas) so `settings.get` avoids re-parsing JSON.
+    setting_schemas: RwLock<HashMap<String, (u64, Arc<SettingSchemaMap>)>>,
 }
+
+type SettingSchemaMap = HashMap<String, super::ui_points::SettingSchema>;
 
 /// A window's log tabs of one plugin: key → what it runs, oldest first.
 type LogTabs = Vec<(String, ide_plugin::ServiceLog)>;
@@ -1388,6 +1397,7 @@ impl Shared {
             diagnostics: Mutex::default(),
             project_generations: Mutex::default(),
             log_tabs: Mutex::default(),
+            setting_schemas: RwLock::default(),
         })
     }
 
@@ -5740,16 +5750,38 @@ impl HostApi for PluginApi {
     }
 
     fn setting(&self, root: Option<&Path>, key: &str) -> Option<String> {
-        let schema: Vec<super::ui_points::SettingSchema> = self
-            .shared
-            .ui
-            .items(super::ui_points::SETTINGS, Some(self.id()))
-            .into_iter()
-            .find_map(|i| serde_json::from_value(i.decl.get("properties")?.clone()).ok())?;
-        let setting = schema.into_iter().find(|s| s.key == key)?;
-        let user = self.shared.workspace().map(|w| w.plugin_settings(self.id(), root)).unwrap_or_default();
-        let value = user.get(key).filter(|v| setting.accepts(v)).cloned().unwrap_or(setting.default);
-        serde_json::to_string(&value).ok()
+        let revision = self.shared.ui.revision();
+        let schema = {
+            let cached = self.shared.setting_schemas.read();
+            cached.get(self.id()).filter(|(rev, _)| *rev == revision).map(|(_, map)| map.clone())
+        };
+        let schema = match schema {
+            Some(cached) => cached,
+            None => {
+                let parsed: SettingSchemaMap = self
+                    .shared
+                    .ui
+                    .items(super::ui_points::SETTINGS, Some(self.id()))
+                    .into_iter()
+                    .find_map(|item| {
+                        serde_json::from_value::<Vec<super::ui_points::SettingSchema>>(
+                            item.decl.get("properties")?.clone(),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|setting| (setting.key.clone(), setting))
+                    .collect();
+                let parsed = Arc::new(parsed);
+                self.shared.setting_schemas.write().insert(self.id().to_owned(), (revision, parsed.clone()));
+                parsed
+            }
+        };
+        let setting = schema.get(key)?;
+        let user = self.shared.workspace().and_then(|workspace| workspace.plugin_setting(self.id(), root, key));
+        let value = user.as_ref().filter(|v| setting.accepts(v)).unwrap_or(&setting.default);
+        serde_json::to_string(value).ok()
     }
 
     fn plugin_dir(&self) -> Result<PathBuf, HostError> {

@@ -53,7 +53,7 @@ import {
   swarmKey,
   TASK_DRAG,
   TOOL_WINDOW,
-  isInterrupted,
+  waitingTasks,
 } from "./model";
 import { collectBatchTasks } from "./compareModel";
 import {
@@ -126,6 +126,7 @@ import { sortTasksBy } from "./storeOrganize";
 import { installReadAloud } from "./readAloud";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
+import { watchAppBadge } from "./appBadge";
 import { watchTaskbarFlash } from "./taskbarFlash";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
 import { auxiliaryWindow } from "@/platform/auxWindow";
@@ -226,6 +227,7 @@ export function activate(): () => void {
     registerActions(copyAgentReferenceActions),
     registerCopyAgentReference(),
     watchTaskbarFlash(),
+    watchAppBadge(),
     registerAgentContextSource({
       id: "changes",
       title: "Changes",
@@ -283,11 +285,7 @@ export function activate(): () => void {
       plainTitle: true,
       headerActions: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsHeaderActions)),
       useBadge: () => {
-        const n = useAgents(
-          (s) =>
-            [...s.tasks.values()].filter((t) => t.status === "needsInput" || isInterrupted(t) || s.unread.has(t.id))
-              .length,
-        );
+        const n = useAgents((s) => waitingTasks(s.tasks.values(), s.unread).length);
         return n || null;
       },
     }),

@@ -20,6 +20,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const SERVER: &str = "jdtls";
+/// How the JVM exits with `-XX:+ExitOnOutOfMemoryError`, one of our defaults for jdtls.
+pub(crate) const OUT_OF_MEMORY_EXIT: i32 = 3;
+/// Shown once per session; the UI adds a button that opens the Java settings.
+pub(crate) const OUT_OF_MEMORY: &str = "The Java language server stopped because it reached its memory limit and is restarted, so code intelligence may pause. If this happens again, raise the limit in its JVM options, for example -Xmx4g.";
 pub(crate) const STATIC_METHODS: &str = "openidea.java.staticMethods";
 
 // Avoid an extra server round trip for ordinary expressions and qualified names.

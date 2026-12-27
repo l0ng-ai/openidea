@@ -17,6 +17,7 @@ import { chainNeighbour, loadSide } from "@/features/vcs/diffInput";
 import { openChangeDiff } from "./session/ChangesTab";
 import * as actions from "@/platform/actions";
 import { getContext } from "@/platform/context";
+import { useProject } from "@/platform/project";
 import { commands } from "@/platform/ipc";
 import { deferred } from "@/test/deferred";
 import feedbackStyles from "@/ui/Feedback.module.css";
@@ -39,6 +40,12 @@ import {
   updateComposer,
   useAgents,
 } from "./store";
+
+const playSound = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/sound", async (original) => ({
+  ...(await original<typeof import("@/platform/sound")>()),
+  playSound,
+}));
 
 const backend = vi.hoisted(() => ({
   active: null as EditorInput | null,
@@ -333,6 +340,32 @@ describe("agent unread activity", () => {
     finished();
     expect([...useAgents.getState().unread]).toEqual(["one"]);
     expect(backend.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("plays the event's own sound and silences its notification, unless it is muted or in view", () => {
+    const settings = useProject.getState().settings;
+    const withMuted = (muted: { id: string }[]) =>
+      useProject.setState({
+        settings: { ...settings, notifications: { agentSounds: { finished: "chime" }, muted } } as typeof settings,
+      });
+    try {
+      withMuted([]);
+      finished();
+      expect(playSound).toHaveBeenCalledExactlyOnceWith("chime");
+      expect(backend.notify).toHaveBeenLastCalledWith(expect.objectContaining({ silent: true }));
+
+      emit({ type: "attention", task: "one", eventId: "one:input:1", reason: "input" });
+      expect(backend.notify).toHaveBeenLastCalledWith(expect.objectContaining({ silent: false }));
+
+      withMuted([{ id: "agent:one" }]);
+      emit({ type: "attention", task: "one", eventId: "one:finished:2", reason: "finished" });
+      withMuted([]);
+      show();
+      emit({ type: "attention", task: "one", eventId: "one:finished:3", reason: "finished" });
+      expect(playSound).toHaveBeenCalledTimes(1);
+    } finally {
+      useProject.setState({ settings });
+    }
   });
 
   it.each([

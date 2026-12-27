@@ -288,11 +288,14 @@ export async function resolveJavaLaunch(
   request: RequestId,
   build?: JavaBuildFollower,
   includeProvided = false,
+  gradle = false,
 ): Promise<JavaLaunchInfo> {
   const channel = new Channel<BuildEvent>();
   channel.onmessage = (e) => build?.onEvent(e);
   try {
-    const info = await call(commands.javaResolveLaunch(module, test, policy, request, includeProvided, channel));
+    const info = await call(
+      commands.javaResolveLaunch(module, test, policy, request, includeProvided, gradle, channel),
+    );
     build?.finish(info.build === "failed" ? "failed" : info.build === "cancelled" ? "cancelled" : "success");
     return info;
   } catch (e) {

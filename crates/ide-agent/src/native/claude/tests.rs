@@ -2144,7 +2144,9 @@ fn background_tasks_are_announced_wholesale() {
     let out = t.on_message(&json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks}));
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].session, "s");
-    assert_eq!(out[0].update, json!({"sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": tasks}));
+    let mut reported = tasks;
+    reported[0][crate::OUTPUT_PATH] = Value::Null;
+    assert_eq!(out[0].update, json!({"sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": reported}));
     // The list is replaced with every report: an empty one says every task is done.
     let out = t.on_message(&json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []}));
     assert_eq!(out[0].update, json!({"sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": []}));
@@ -2529,6 +2531,34 @@ fn a_resumed_subagent_waits_for_permission() {
         apply_updates(&mut c, t.child_state(&session, false));
         assert_eq!(cards(&c)[0].0, Running);
     }
+}
+
+/// Claude Code lists a background command before the tool result that names its output file.
+#[test]
+fn a_background_command_gets_its_output_file_from_the_tool_result() {
+    let mut t = Translator::new("root", PathBuf::from("/w"), true);
+    let listed = |updates: Vec<Update>| {
+        let update = updates.into_iter().find(|u| u.update["sessionUpdate"] == crate::BACKGROUND_TASKS_UPDATE);
+        update.map(|u| {
+            u.update["tasks"].as_array().unwrap().iter().map(|t| t[crate::OUTPUT_PATH].clone()).collect::<Vec<_>>()
+        })
+    };
+    let list = json!({"type": "system", "subtype": "background_tasks_changed", "tasks": [
+        {"task_id": "b1", "task_type": "local_bash", "description": "sleep 900"},
+        {"task_id": "a1", "task_type": "local_agent", "description": "Look around"},
+    ]});
+    let result = |structured: Value| {
+        json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "Running in the background"}
+        ]}, "tool_use_result": structured})
+    };
+    assert_eq!(listed(t.on_message(&list)), Some(vec![Value::Null, Value::Null]));
+    assert_eq!(listed(t.on_message(&result(json!({"backgroundTaskId": "b1"})))), None, "an older Claude Code");
+    let relative = json!({"backgroundTaskId": "b1", "backgroundOutputPath": "b1.output"});
+    assert_eq!(listed(t.on_message(&result(relative))), None);
+    let named = json!({"backgroundTaskId": "b1", "backgroundOutputPath": "/tmp/b1.output"});
+    assert_eq!(listed(t.on_message(&result(named))), Some(vec![json!("/tmp/b1.output"), Value::Null]));
+    assert_eq!(listed(t.on_message(&list)), Some(vec![json!("/tmp/b1.output"), Value::Null]));
 }
 
 #[test]

@@ -198,6 +198,24 @@ export function sessionEnded(remaining: readonly (DebugCapabilities | null)[]) {
   if (kinds.methods || kinds.fields) void syncSpecial(kinds);
 }
 
+/**
+ * The debugger set (or lost) a breakpoint after answering: java-debug sets one when its class loads.
+ * `b` is the entry at the place it was sent from; `name` differs when the list was edited since.
+ */
+export function updateSpecialStatus(
+  b: SpecialBreakpoint | undefined,
+  name: string,
+  { verified, message }: Pick<BreakpointStatus, "verified" | "message">,
+) {
+  if (!b?.enabled || (b.kind === "method" ? b.name.trim() : b.dataId) !== name) return;
+  const old = useSpecialBreakpoints.getState().status[b.id];
+  // GDB reports every hit.
+  if (old?.verified === verified && old.message === message) return;
+  useSpecialBreakpoints.setState((s) => ({
+    status: { ...s.status, [b.id]: { verified, message, line: b.line ?? 0 } },
+  }));
+}
+
 export function loadSpecialBreakpoints(root: string | null) {
   let data = { methods: [] as MethodBreakpoint[], fields: [] as FieldWatchpoint[] };
   if (root) {

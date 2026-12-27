@@ -294,12 +294,15 @@ describe("appearance & behavior settings", () => {
       validateNotifications({
         groups: { vcs: { display: "weird", log: false } },
         sound: 1,
+        agentSounds: { finished: "rising", input: "siren" },
       }),
     ).toEqual({
       balloons: true,
       sound: false,
+      agentSounds: { finished: "rising", input: "none", failed: "none" },
       systemNotifications: true,
       flashTaskbarOnAgentRequest: true,
+      showAgentTasksOnAppIcon: true,
       terminalCompletion: "longRunning",
       terminalThresholdSeconds: 10,
       groups: { vcs: { display: "balloon", log: false } },

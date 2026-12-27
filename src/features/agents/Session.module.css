@@ -1728,6 +1728,37 @@
 .backgroundTask:hover {
   background: var(--bg-tree-hover);
 }
+.backgroundToggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.backgroundOutput,
+.backgroundNote {
+  flex: none;
+  margin: 0;
+  padding: var(--space-1-5) var(--space-2);
+  color: var(--fg-secondary);
+  font-size: var(--agent-fs-small, var(--fs-small));
+}
+.backgroundOutput {
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  font-family: var(--agent-font-code, var(--font-mono));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .backgroundText {
   flex: 1;
   min-width: 0;
@@ -3289,6 +3320,10 @@
   border-top: 1px solid var(--border);
   background: var(--bg-app);
   font-size: var(--fs-small);
+}
+/* Room for the end of the output next to the other rows. */
+.activityDrawer:has(.backgroundOutput) {
+  max-height: 50vh;
 }
 .activityDrawer .planItem,
 .activityDrawer .planGoal {
