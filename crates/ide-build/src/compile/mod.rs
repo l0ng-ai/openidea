@@ -2500,7 +2500,7 @@ mod tests {
         assert!(!steps[0].args.iter().any(|arg| arg == "-f"));
         assert!(steps[1].args.windows(2).any(|args| args == ["-f", "pom-xc.xml"]));
 
-        modules::record_module_build(&cache, root, &model, &cancel);
+        modules::record_module_build(&cache, root, &model, std::time::SystemTime::now(), &cancel);
         let steps = plan(root, &model, BuildKind::Build, None, None, Some(&mut narrowing), &cancel).unwrap().steps;
         assert!(steps.is_empty());
 

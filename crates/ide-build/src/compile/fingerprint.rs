@@ -357,6 +357,15 @@ pub(super) fn module_fingerprint(
 }
 
 impl LaunchFingerprint {
+    /// Whether an input inside the project was written after `since`: a build that started then may
+    /// have read it before. What the build itself writes, below `target`, doesn't count.
+    pub(crate) fn edited_since(&self, since: SystemTime) -> bool {
+        self.files.iter().any(|(path, stamp)| {
+            matches!(stamp, Some((_, modified, Some(_))) if *modified > since)
+                && !path.components().any(|c| c.as_os_str() == "target")
+        })
+    }
+
     /// The fingerprint of `parameters` and the files under `inputs` (see [`scan_all`]).
     pub(crate) fn new(parameters: String, files: BTreeMap<PathBuf, Option<Stamp>>) -> Self {
         LaunchFingerprint { version: 2, parameters, files }
