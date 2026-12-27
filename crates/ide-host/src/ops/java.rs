@@ -720,6 +720,9 @@ async fn resolve_launch_without_jdtls(
                 let built = compile::LaunchBuild { class_dirs, failure: None, written_classes: Vec::new() };
                 return Ok((model, Some(Ok(built)), false, launch_cache));
             }
+            let lost_input =
+                before.as_ref().is_some_and(|current| cache::lost_input(root, cache_dir, &module, test, current));
+            let kind = if lost_input { compile::BuildKind::Rebuild } else { kind };
             let built = match compile::build_for_launch(root, &model, &module, test, kind, &cancel, &on_event) {
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ErrorKind::NotFound => {
@@ -754,9 +757,12 @@ async fn resolve_launch_without_jdtls(
             }
             let class_dirs = succeeded.map(|b| b.class_dirs.clone()).unwrap_or_default();
             let unchanged = succeeded
-                .and(before)
+                .and(before.as_ref())
                 .and_then(|before| inputs().filter(|after| before.same_inputs(after, root, &class_dirs)));
-            cache::record_build(root, cache_dir, &module, test, unchanged, &class_dirs);
+            match unchanged {
+                Some(inputs) => cache::record_build(root, cache_dir, &module, test, Some(inputs), &class_dirs),
+                None => cache::record_build(root, cache_dir, &module, test, before, &[]),
+            }
             Ok::<_, IdeError>((model, Some(built), false, launch_cache))
         })
         .await

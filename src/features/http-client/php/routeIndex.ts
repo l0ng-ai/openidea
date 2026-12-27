@@ -8,6 +8,7 @@ import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { fileChanges, type FileChange } from "../fileChanges";
 import { mentionsRoutes, parsePhpRoutes, type PhpRoute } from "./routes";
+import { readRouteSources } from "../routeSources";
 
 export const PHP_ENDPOINTS = "http.php";
 
@@ -125,7 +126,7 @@ function sourcePath(root: string, path: string): string | null {
 
 async function scan(root: string): Promise<Map<string, PhpRoute[]>> {
   const files = new Map<string, PhpRoute[]>();
-  for (const source of await call(commands.phpRouteSources())) {
+  for (const source of await readRouteSources("phpRouteSources")) {
     const path = ipcPath(source.path);
     const rel = sourcePath(root, path);
     const routes = rel === null ? [] : parsePhpRoutes({ path, rel, text: source.text });

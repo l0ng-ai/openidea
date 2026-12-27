@@ -28,6 +28,7 @@ import {
   searchEndpoints,
   useContributions,
   type NotificationService,
+  SettingsPageFocusContext,
 } from "@/workbench/contributions";
 import { applyThemeAttributes, previewTheme, useThemeOverride } from "@/workbench/theme";
 import { createMemoryPluginsBackend, sampleCatalog, setPluginsBackend, type PluginsBackend } from "../backend";
@@ -49,13 +50,13 @@ import { IconThemesDetails } from "../corePoints";
 import { SecretGroupDetails, SecretsDetails } from "../secrets";
 import { handleRuntimeEvent, startRuntimeUi, statusMenuItems, usePluginStatusItems } from "../runtimeUi";
 import { clearContext, evaluateWhen, getContext, setContext } from "@/platform/context";
-import { SettingsPageFocusContext } from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { defineBuiltinUiPoints } from "../points";
 import { installDownloadedPluginUpdates } from "../autoUpdate";
 import { clearUiContributions, defineUiPoint, syncUiContributions } from "../projection";
 import { catalogState, filterCatalog, filterPlugins, NO_REPOSITORY, PluginsPage } from "../PluginsPage";
-import { ConsentDialogHost, capabilityDescription, provideConsentDialog } from "../consent";
+import { ConsentDialogHost, capabilityDescription } from "../consent";
+import { provideConsentDialog } from "../consentQueue";
 import { setLocale, useI18n } from "@/platform/i18n";
 import {
   adoptIconTheme,
@@ -108,6 +109,7 @@ function plugin(partial: Partial<PluginInfo> & Pick<PluginInfo, "id">): PluginIn
     capabilities: [],
     netHosts: [],
     netSettings: [],
+    fsReadSettings: [],
     contributions: [],
     activation: [],
     warnings: [],
@@ -2528,6 +2530,52 @@ describe("marketplace", () => {
     // Both transports are approved now; the HTTPS row comes first.
     await user.click((await screen.findAllByRole("button", { name: "Remove" }))[0]!);
     await waitFor(() => expect(forgetNetSetting).toHaveBeenCalledWith("p", "server", false));
+  });
+
+  it("lists the folder of a fs.read:setting grant with approve and remove", async () => {
+    const user = userEvent.setup();
+    const base = createMemoryPluginsBackend([
+      plugin({
+        id: "p",
+        name: "HTTP Client",
+        fsReadSettings: [
+          { setting: "uploadDir", path: null, pending: "/Users/me/uploads" },
+          { setting: "fixturesDir", path: "/Users/me/fixtures", pending: null },
+        ],
+        capabilities: [
+          {
+            id: "fs.read:setting:uploadDir",
+            risk: "high",
+            description: "Read files under the folder set in the `uploadDir` setting, outside the project",
+            optional: true,
+            granted: true,
+          },
+          {
+            id: "fs.read:setting:fixturesDir",
+            risk: "high",
+            description: "Read files under the folder set in the `fixturesDir` setting, outside the project",
+            optional: true,
+            granted: true,
+          },
+        ],
+      }),
+    ]);
+    const approveFsReadSetting = vi.fn((id: string, setting: string, path: string) =>
+      base.approveFsReadSetting(id, setting, path),
+    );
+    const forgetFsReadSetting = vi.fn((id: string, setting: string) => base.forgetFsReadSetting(id, setting));
+    setPluginsBackend({ ...base, approveFsReadSetting, forgetFsReadSetting });
+    render(<PluginsPage initialTab="installed" />);
+
+    await screen.findAllByText("fs.read:setting:uploadDir");
+    expect(screen.getByText(/The “uploadDir” setting now holds \/Users\/me\/uploads\./)).toBeInTheDocument();
+    expect(
+      screen.getByText(/The folder set in the “fixturesDir” setting \(\/Users\/me\/fixtures\)\./),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(approveFsReadSetting).toHaveBeenCalledWith("p", "uploadDir", "/Users/me/uploads"));
+    await user.click((await screen.findAllByRole("button", { name: "Remove" }))[0]!);
+    await waitFor(() => expect(forgetFsReadSetting).toHaveBeenCalledWith("p", "fixturesDir"));
   });
 
   it("shows the Java agent next to the java.agent permission", async () => {

@@ -47,7 +47,7 @@ export interface LiveMarkdown {
   caretSeq: number;
   /** Bumped on explicit editor navigation (Back/Forward, Go to Line, Structure…) not triggered by a preview click. */
   navSeq?: number;
-  /** True when the latest `topLine` update came from syncing the editor to a preview click. */
+  /** True when the latest `topLine` update came from syncing the editor to a preview click or scroll. */
   scrollFromPreview?: boolean;
   /** Active Find in File query and match state for the preview. */
   find?: LiveMarkdownFind | null;
@@ -81,6 +81,12 @@ export function forwardDraftFocus(element: HTMLElement, focus: () => void) {
 
 /** Marks editor transactions dispatched from a Markdown preview click so the preview does not bounce-scroll. */
 export const previewClickNavigation = Annotation.define<boolean>();
+
+/**
+ * Editors that follow their split preview's scroll until the user turns to them: lines measured
+ * after such a scroll move the editor's own position, which must not move the preview back.
+ */
+const followingPreview = new WeakSet<EditorView>();
 
 const TEXT_DELAY = 120;
 const setPreviewSelectionEffect = StateEffect.define<string>();
@@ -277,6 +283,25 @@ export function installMarkdownSourceScroll(root: HTMLElement): () => void {
   return () => root.removeEventListener("wheel", onWheel);
 }
 
+/** Scrolls the split source to `line` (0-based, with the progress through it) or to its end, following the preview. */
+export function scrollMarkdownSource(view: EditorView, line: number, atEnd: boolean): void {
+  const scroller = view.scrollDOM;
+  if (!view.inView || !scroller.clientHeight) return;
+  followingPreview.add(view);
+  const row = Math.min(Math.floor(line), view.state.doc.lines - 1);
+  const { from } = view.state.doc.line(row + 1);
+  // Lines that were not drawn yet have an estimated height: measure them there and correct the offset.
+  for (let pass = 0; pass < 3; pass++) {
+    const before = scroller.scrollTop;
+    const block = view.lineBlockAt(from);
+    const top = block.top + (line - row) * block.height;
+    scroller.scrollTop = atEnd ? scroller.scrollHeight : before + (top - sourceViewportTop(view)) / view.scaleY;
+    if (Math.abs(scroller.scrollTop - before) < 1) return;
+    view.requestMeasure();
+    view.lineBlockAtHeight(0);
+  }
+}
+
 function sourceViewportTop(view: EditorView): number {
   const scroller = view.scrollDOM;
   return scroller.getBoundingClientRect().top + scroller.clientTop * view.scaleY - view.documentTop;
@@ -297,6 +322,7 @@ export function markdownLivePlugin(path: string) {
       private previewSel = "";
       private unsubscribe: () => void;
       private clearScrollSuppression() {
+        followingPreview.delete(this.view);
         this.suppressNextScroll = false;
         this.suppressedScroll = false;
         cancelAnimationFrame(this.suppressFrame1);
@@ -332,7 +358,7 @@ export function markdownLivePlugin(path: string) {
           if (scrolled || position.topLine !== prev?.topLine || position.sourceAtEnd !== prev?.sourceAtEnd) {
             publish(path, {
               ...position,
-              scrollFromPreview: suppressed,
+              scrollFromPreview: suppressed || followingPreview.has(this.view),
               scrollSeq: (prev?.scrollSeq ?? 0) + Number(scrolled && !suppressed),
             });
           }

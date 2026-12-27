@@ -25,10 +25,11 @@ const RAINBOW_FILL_HIGHLIGHT_STRENGTH = "35%";
  * The editor's own I-beam, for Windows: WebView2's GPU compositing drops the inverted (Aero)
  * system pointer once the editor scrolls, leaving a bar that shows on dark text only. This one
  * is drawn rather than inverted — a white bar inside a dark outline — so it reads on either
- * background and does not depend on the compositor (#8458).
+ * background and does not depend on the compositor (#8458). It is drawn at the size of the
+ * system I-beam, 16x20 CSS px, so it matches the pointer the window's other inputs show.
  */
 const I_BEAM =
-  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='32' viewBox='0 0 24 32'%3E%3Cpath d='M12 4v24M7 4h10M7 28h10' fill='none' stroke='%23000' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M12 4v24M7 4h10M7 28h10' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E\") 12 16, text";
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='20' viewBox='0 0 24 32'%3E%3Cpath d='M12 4v24M7 4h10M7 28h10' fill='none' stroke='%23000' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M12 4v24M7 4h10M7 28h10' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E\") 8 10, text";
 
 /** The CSS `cursor` the editor uses on Windows ([`I_BEAM`] with `text` as its fallback). */
 export const WINDOWS_TEXT_CURSOR = I_BEAM;
@@ -489,15 +490,27 @@ export const openideaTheme = EditorView.theme({
   ...overviewStyles,
 
   // Sticky lines (cm/stickyScroll.ts)
-  ".cm-openidea-sticky": {
+  ".cm-openidea-stickyLayer": {
     position: "absolute",
-    zIndex: "2",
+    top: "0",
+    left: "0",
+    // Over the gutter (200), which the rows cover too.
+    zIndex: "201",
+    userSelect: "none",
+  },
+  ".cm-openidea-stickyScope": { position: "absolute", left: "0", pointerEvents: "none" },
+  ".cm-openidea-sticky": {
+    position: "sticky",
+    left: "0",
     boxSizing: "border-box",
     backgroundColor: "var(--bg-editor, var(--bg-island, var(--bg-app)))",
-    borderBottom: "1px solid var(--editor-gutter-border)",
-    boxShadow: "0 3px 6px -2px color-mix(in srgb, var(--fg-strong) 12%, transparent)",
     overflow: "hidden",
     cursor: "default",
+    pointerEvents: "auto",
+  },
+  ".cm-openidea-sticky[data-edge]": {
+    boxShadow:
+      "0 1px 0 var(--editor-gutter-border), 0 3px 6px -2px color-mix(in srgb, var(--fg-strong) 12%, transparent)",
   },
   ".cm-openidea-stickyLine": { display: "flex", whiteSpace: "pre" },
   ".cm-openidea-stickyLine:hover": { backgroundColor: "var(--editor-caret-row)" },

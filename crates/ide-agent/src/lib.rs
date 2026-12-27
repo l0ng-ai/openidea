@@ -6127,16 +6127,22 @@ impl AgentManager {
                             EffectiveBase::Resolved { base: at, touched, linked } => {
                                 let touched =
                                     merge_claude_worktree_paths(&project_root, at.cwd(), touched, &raw_wt_paths);
-                                let mut listed =
-                                    at.changes_with_worktrees(&before, touched.as_deref(), trust.as_deref())?;
+                                let mut listed = at.changes_with_worktrees(
+                                    &before,
+                                    saved.as_deref(),
+                                    touched.as_deref(),
+                                    trust.as_deref(),
+                                )?;
                                 if linked.is_some() {
                                     // Keep branch-wide and pre-existing worktree changes read-only;
                                     // only files `rollback_changes` would accept stay revertable.
                                     let rollbackable: HashSet<String> = match orig_touched.as_deref() {
                                         Some(t) if t.is_empty() => HashSet::new(),
-                                        other => {
-                                            orig_at.changes(&before, other)?.into_iter().map(|c| c.rel_path).collect()
-                                        }
+                                        other => orig_at
+                                            .changes(&before, saved.as_deref(), other)?
+                                            .into_iter()
+                                            .map(|c| c.rel_path)
+                                            .collect(),
                                     };
                                     for c in &mut listed {
                                         if !rollbackable.contains(&c.rel_path) {
@@ -6182,14 +6188,16 @@ impl AgentManager {
                         EffectiveBase::Untrusted => Ok((AgentChanges::default(), None)),
                         EffectiveBase::Resolved { base: at, touched, linked } => {
                             let touched = merge_claude_worktree_paths(&project_root, at.cwd(), touched, &raw_wt_paths);
-                            let mut grouped = at.grouped_changes(&before)?;
+                            let mut grouped = at.grouped_changes(&before, saved.as_deref(), touched.as_deref())?;
                             grouped.uncommitted = worktree::made_by_task(grouped.uncommitted, touched.as_deref());
                             if linked.is_some() {
                                 let rollbackable: HashSet<String> = match orig_touched.as_deref() {
                                     Some(t) if t.is_empty() => HashSet::new(),
                                     other => {
                                         if worktree::spans_repos(orig_at.cwd()) {
-                                            worktree::made_by_task(orig_at.grouped_changes(&before)?.uncommitted, other)
+                                            orig_at
+                                                .grouped_changes(&before, saved.as_deref(), other)?
+                                                .uncommitted
                                                 .into_iter()
                                                 .map(|c| c.rel_path)
                                                 .collect()
@@ -6308,6 +6316,11 @@ impl AgentManager {
                 } else if worktree::path_under_claude_worktree(at.cwd(), &path) {
                     return Ok(None);
                 } else {
+                    if view == AgentChangesView::SinceStart
+                        && let Some(text) = worktree::text_at_task_start(&at, &path, &before, saved.as_deref())?
+                    {
+                        return Ok(text);
+                    }
                     match view {
                         AgentChangesView::Group => worktree::head_commit(at.cwd())?,
                         _ => at.rev()?,
@@ -6834,8 +6847,13 @@ impl AgentManager {
                 return Ok((base_root, restamped, restored));
             }
             let (changes, rev) = match view {
-                AgentChangesView::Group => (at.grouped_changes(&before)?.uncommitted, worktree::head_commit(at.cwd())?),
-                AgentChangesView::SinceStart | AgentChangesView::LastTurn => (at.changes(&before, None)?, at.rev()?),
+                AgentChangesView::Group => (
+                    at.grouped_changes(&before, saved.as_deref(), touched.as_deref())?.uncommitted,
+                    worktree::head_commit(at.cwd())?,
+                ),
+                AgentChangesView::SinceStart | AgentChangesView::LastTurn => {
+                    (at.changes(&before, saved.as_deref(), touched.as_deref())?, at.rev()?)
+                }
             };
             let changes = worktree::made_by_task(changes, touched.as_deref());
             let selected = changes.iter().filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)));

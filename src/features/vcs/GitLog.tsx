@@ -10,6 +10,7 @@ import {
   SplitHandle,
   SplitPanel,
   T,
+  lazyComponent,
   Tabs,
   useFrozenWhileWindowResizes,
 } from "@/ui";
@@ -19,11 +20,8 @@ import { spanStyle } from "@/ui/ansi";
 import { usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { LocalChangesView, StashContent, tabItems, useStashTabCounts } from "./CommitView";
+import { tabItems, useStashTabCounts } from "./contentTabs";
 import styles from "./GitLog.module.css";
-import { WorktreesPanel } from "./WorktreesPanel";
-import { SvnIncomingPanel } from "./svnIncoming";
-import { SvnWorkingCopiesPanel } from "./svnWorkingCopies";
 import { closeSvnUpdate, isSvnUpdateTab, SvnUpdateInfo, useSvnUpdates } from "./svnUpdateInfo";
 
 /** Closes a Subversion update's Update Info tab, showing the Log if it was shown. */
@@ -58,6 +56,13 @@ import { stripSlash } from "./model";
 import { clearConsole, useVcsConsole } from "./ops";
 import { loadBranches, refreshNow, useAnyGit, useVcs, vcsKindOf } from "./store";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
+
+// Panels of the tabs beside the log: each loads when its tab is first selected.
+const LocalChangesView = lazyComponent(() => import("./CommitView").then((m) => m.LocalChangesView));
+const StashContent = lazyComponent(() => import("./CommitView").then((m) => m.StashContent));
+const WorktreesPanel = lazyComponent(() => import("./WorktreesPanel").then((m) => m.WorktreesPanel));
+const SvnIncomingPanel = lazyComponent(() => import("./svnIncoming").then((m) => m.SvnIncomingPanel));
+const SvnWorkingCopiesPanel = lazyComponent(() => import("./svnWorkingCopies").then((m) => m.SvnWorkingCopiesPanel));
 
 /** Tab between the log's main widgets. Fields, toolbars and the ends keep native traversal. */
 function onLogTab(e: KeyboardEvent<HTMLDivElement>) {

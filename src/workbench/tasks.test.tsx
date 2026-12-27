@@ -90,6 +90,46 @@ describe("task queues", () => {
   });
 });
 
+describe("progress events", () => {
+  it("draws a shown task's progress a few times a second, and its end at once", () => {
+    vi.useFakeTimers();
+    const uninstall = installTaskEvents();
+    const progress = (step: number, done = false) =>
+      emitLocalIdeEvent({
+        type: "task",
+        id: 7,
+        title: "Indexing",
+        message: `${step}`,
+        fraction: null,
+        done,
+        cancellable: false,
+      });
+    const shown = () => useTasks.getState().tasks.find((t) => t.id === 7)?.message;
+    progress(0);
+    vi.advanceTimersByTime(500);
+    expect(shown()).toBe("0");
+
+    const drawn = vi.fn();
+    const stop = useTasks.subscribe(drawn);
+    for (let step = 1; step <= 100; step++) {
+      progress(step);
+      vi.advanceTimersByTime(10);
+    }
+    vi.advanceTimersByTime(150);
+    expect(shown()).toBe("100");
+    expect(drawn.mock.calls.length).toBeLessThanOrEqual(8);
+
+    progress(101);
+    progress(102, true);
+    const ended = () => useTasks.getState().tasks.find((t) => t.id === 7);
+    expect(ended()).toMatchObject({ message: "102", done: true });
+    vi.advanceTimersByTime(150);
+    expect(ended()?.message ?? "102").toBe("102");
+    stop();
+    uninstall();
+  });
+});
+
 describe("remote task lifetime", () => {
   it.each(["disconnect", "replace"])("clears server tasks on %s", (transition) => {
     vi.useFakeTimers();

@@ -5,6 +5,7 @@ import { act, render } from "@testing-library/react";
 import { indentUnit } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import type { IdeEvent, NotebookSnapshot, Settings } from "@/bindings";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { focusedCellEditor } from "@/editor/api";
 import { getContext, useContextKeys } from "@/platform/context";
@@ -285,6 +286,26 @@ describe("cell editor comments", () => {
       unmount();
     } finally {
       useProject.setState({ settings: before });
+      await session.close();
+    }
+  });
+});
+
+describe("cell editor I-beam", () => {
+  it("uses the drawn Windows pointer like the code editor (#14300)", async () => {
+    const session = makeSession();
+    await session.load();
+    const os = usePlatform.getState().os;
+    usePlatform.setState({ os: "windows" });
+    try {
+      const { container, unmount } = render(
+        <CellEditor session={session} id="cell-a" source="typed text" type="code" frozen={false} />,
+      );
+      const view = EditorView.findFromDOM(container.querySelector(".cm-editor")!)!;
+      expect(getComputedStyle(view.contentDOM).cursor).toContain("url(");
+      unmount();
+    } finally {
+      usePlatform.setState({ os });
       await session.close();
     }
   });

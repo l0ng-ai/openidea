@@ -528,3 +528,72 @@ test("switches Markdown layout from an inactive split while a non-text tab is ac
   await expect(liveBtn).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("[data-markdown-rich-editor]")).toBeVisible();
 });
+
+test("balances wide Markdown table columns in Preview Only and Live Preview", async ({ workbench: page }) => {
+  const columns = Array.from({ length: 16 }, (_, i) => i);
+  const sample = [
+    "# Engine Comparison",
+    "",
+    "| Dimension | Option A: Dedicated Engine (`cluster-west-staging`) | Option B: Native Cloud Tables (`analytics-db.west`) |",
+    "| --- | --- | --- |",
+    "| **Query Latency** | **10–30 ms** dedicated (100% hot in worker RAM) | ~100–300 ms (and `< 10 ms` behind API cache) |",
+    "| **Mergeable Sketches** | Native `AGGREGATE KEY` (`HLL_UNION`, `PERCENTILE_UNION`) | Native `hll_merge` + `merge_tdigest` |",
+    "| **Self-Service Iteration** | Full DDL control in your own namespace today | Needs `infra-config` PR (`tables.tf`) for DB/Admin/Ingestor grants |",
+    "| **Co-location & Ops** | Runs 1 FE + 1 BE + 200 GiB PVC in cluster (isolated DB) | **Zero DB ops**; co-located with `ClusterState`, `EventTelemetry.PartitionUsageByDirectory` (tombstones!), and `MetricsStore.AccountSummaryV3` |",
+    "",
+    "| Metric | Value |",
+    "| --- | --- |",
+    "| Latency | `12.4 ms` |",
+    "",
+    "- A wide table in a list:",
+    "",
+    `  | ${columns.map((i) => `Heading${i}`).join(" | ")} |`,
+    `  | ${columns.map(() => "---").join(" | ")} |`,
+    `  | ${columns.map((i) => `some_long_value_${i}`).join(" | ")} |`,
+    "",
+  ].join("\n");
+
+  await openSample(page, sample);
+
+  const measure = (rootSelector: string) =>
+    page.locator(rootSelector).evaluate((root) => {
+      const [comp, small] = [...root.querySelectorAll("table")];
+      const compCols = [...comp!.rows[0]!.cells].map((c) => Math.round(c.getBoundingClientRect().width));
+      const compTotal = compCols.reduce((a, b) => a + b, 0);
+      return {
+        compBalanced: comp!.hasAttribute("data-col-balanced"),
+        compCols,
+        compRatios: compCols.map((w) => w / compTotal),
+        overflow: root.scrollWidth - root.clientWidth,
+        smallBalanced: small!.hasAttribute("data-col-balanced"),
+      };
+    });
+
+  const previewSelector = '[role="document"][aria-label="Markdown preview"]';
+  const liveSelector = '[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]';
+
+  const previewBtn = page.getByRole("button", {
+    name: "Preview Only",
+    exact: true,
+  });
+  await previewBtn.click();
+  await expect(page.locator(".cm-content")).toBeHidden();
+  await expect(page.locator(previewSelector).locator("table")).toHaveCount(3);
+  await expect
+    .poll(async () => (await measure(previewSelector)).compCols.reduce((a, b) => a + b, 0))
+    .toBeGreaterThan(800);
+
+  const preview = await measure(previewSelector);
+  expect(preview.compBalanced).toBe(true);
+  expect(preview.smallBalanced).toBe(false);
+  // The table in the list scrolls by itself, not the whole preview.
+  expect(preview.overflow).toBe(0);
+  expect(preview.compRatios[2]! - preview.compRatios[1]!).toBeLessThan(0.12);
+
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  await expect(page.locator(liveSelector).locator("table")).toHaveCount(3);
+  const live = await measure(liveSelector);
+  expect(live.compBalanced).toBe(true);
+  expect(live.smallBalanced).toBe(false);
+  expect(live.compRatios[2]! - live.compRatios[1]!).toBeLessThan(0.12);
+});

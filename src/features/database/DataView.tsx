@@ -38,7 +38,16 @@ import {
   type MenuItem,
 } from "@/ui";
 import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
-import { boundRange, Grid, rangeRows, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
+import {
+  boundRange,
+  Grid,
+  rangeRows,
+  useEditingReport,
+  type CopyFormat,
+  type GridColumn,
+  type GridProps,
+  type GridRange,
+} from "./Grid";
 import type { Cell } from "./model";
 import {
   AGGREGATE_ROWS,
@@ -56,6 +65,7 @@ import {
 } from "./resultView";
 import { openDialog, TABLE_COLOR_MAPPING_SCOPES, TABLE_COLOR_MAPPINGS } from "./store";
 import { hasLineBreak } from "./cellPreview";
+import { displayedBoolean, writtenBoolean } from "./cellEditors";
 import {
   initialJsonText,
   isJsonColumn,
@@ -269,6 +279,7 @@ export interface DataViewProps extends Pick<
   | "editable"
   | "plainText"
   | "onEdit"
+  | "onEditingChange"
   | "onResetCell"
   | "driver"
   | "pasteInsertTarget"
@@ -354,6 +365,21 @@ export function DataView(props: DataViewProps) {
     [rowCount, value, filter, local, localSort, fixedRows],
   );
 
+  // The search bar and the side panel read a cell as the grid shows it.
+  const { driver } = props;
+  // What each column shows for `t` and `f`, decided once: a search reads every loaded cell.
+  const shownLiterals = useMemo(
+    () => columns.map((c) => ({ t: displayedBoolean("t", c.type, driver), f: displayedBoolean("f", c.type, driver) })),
+    [columns, driver],
+  );
+  const shownValue = useCallback(
+    (row: number, col: number) => {
+      const cell = value(row, col);
+      return cell === "t" || cell === "f" ? (shownLiterals[col]?.[cell] ?? cell) : cell;
+    },
+    [value, shownLiterals],
+  );
+
   // Search covers the loaded rows only (the page shown).
   const { searchOpen = false, onSearchOpenChange } = props;
   const [ownSearch, setOwnSearch] = useState<DataSearch>(EMPTY_SEARCH);
@@ -372,8 +398,8 @@ export function DataView(props: DataViewProps) {
   const order = useMemo(() => {
     if (!test || !search.filterRows) return shaped;
     const base = shaped ?? Array.from({ length: rowCount }, (_, i) => i);
-    return base.filter((r) => rowMatches(r, columns.length, value, test));
-  }, [shaped, test, search.filterRows, rowCount, columns.length, value]);
+    return base.filter((r) => rowMatches(r, columns.length, shownValue, test));
+  }, [shaped, test, search.filterRows, rowCount, columns.length, shownValue]);
   const at = (r: number) => (order ? order[r]! : r);
   const { revealCell } = props;
   const gridReveal = useMemo(() => {
@@ -402,8 +428,9 @@ export function DataView(props: DataViewProps) {
       ? (rows: number[], cols: number[]) => void copySelectionAs(extractor, rows.map(at), cols, extractor.value)
       : undefined;
   const matches = useMemo(
-    () => (test ? findCells(order ?? Array.from({ length: rowCount }, (_, i) => i), columns.length, value, test) : []),
-    [test, order, rowCount, columns.length, value],
+    () =>
+      test ? findCells(order ?? Array.from({ length: rowCount }, (_, i) => i), columns.length, shownValue, test) : [],
+    [test, order, rowCount, columns.length, shownValue],
   );
   const matchSet = useMemo(() => new Set(matches.map((m) => `${m.row}:${m.col}`)), [matches]);
   const currentMatch = matches.length ? matches[Math.min(search.current, matches.length - 1)]! : null;
@@ -531,6 +558,7 @@ export function DataView(props: DataViewProps) {
             plainText={props.plainText}
             onResetCell={props.onResetCell && ((r, c) => props.onResetCell!(at(r), c))}
             onEdit={props.onEdit && ((r, c, v) => props.onEdit!(at(r), c, v))}
+            onEditingChange={props.onEditingChange}
             driver={props.driver}
             pasteInsertTarget={props.pasteInsertTarget}
             pasteInsertColumns={props.pasteInsertColumns}
@@ -570,6 +598,7 @@ export function DataView(props: DataViewProps) {
           anchor={filterAt.anchor}
           column={columns[filterAt.col]?.name ?? ""}
           values={distinctValues(Math.min(rowCount, fixedRows), value, filterAt.col)}
+          shown={(v) => displayedBoolean(v, columns[filterAt.col]?.type ?? "", driver)}
           checked={filter.get(filterAt.col) ?? null}
           onToggle={(v, on) => setFilter((f) => toggleFilterValue(f, filterAt.col, v, on))}
           onClear={() =>
@@ -603,8 +632,9 @@ export function DataView(props: DataViewProps) {
               panel={panel}
               onPanelChange={onPanelChange}
               columns={columns}
+              driver={driver}
               range={activeRange}
-              value={(r, c) => value(at(r), c)}
+              value={(r, c) => shownValue(at(r), c)}
               truncated={props.truncated && ((r, c) => props.truncated!(at(r), c))}
               loadFull={
                 props.loadFull && ((cells) => props.loadFull!(cells.map(({ row, col }) => ({ row: at(row), col }))))
@@ -615,7 +645,8 @@ export function DataView(props: DataViewProps) {
                 !!activeRange &&
                 props.rowState?.(at(activeRange.lead.row)) !== "deleted"
               }
-              onEdit={(r, c, v) => props.onEdit?.(at(r), c, v)}
+              onEdit={(r, c, v) => props.onEdit?.(at(r), c, writtenBoolean(v, columns[c]?.type ?? "", driver))}
+              onEditingChange={props.onEditingChange}
             />
           </SplitPanel>
         </>
@@ -731,6 +762,8 @@ function FilterPopup(props: {
   anchor: HTMLElement;
   column: string;
   values: Array<{ value: Cell; count: number }>;
+  /** A value as its cells show it: the list names it so, the filter keeps the value itself. */
+  shown: (v: Cell) => Cell;
   checked: ReadonlySet<Cell> | null;
   onToggle: (v: Cell, on: boolean) => void;
   onClear: () => void;
@@ -739,7 +772,9 @@ function FilterPopup(props: {
 }) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
-  const list = q ? props.values.filter((v) => (v.value ?? "<null>").toLowerCase().includes(q)) : props.values;
+  const list = q
+    ? props.values.filter((v) => (props.shown(v.value) ?? "<null>").toLowerCase().includes(q))
+    : props.values;
   return (
     <Popup
       open
@@ -763,7 +798,7 @@ function FilterPopup(props: {
             <Checkbox
               checked={props.checked?.has(v) ?? false}
               onChange={(on) => props.onToggle(v, on)}
-              label={v === null ? <span className={styles.null}>&lt;null&gt;</span> : v}
+              label={v === null ? <span className={styles.null}>&lt;null&gt;</span> : props.shown(v)}
             />
             <span className={styles.filterCount}>{count}</span>
           </div>
@@ -790,12 +825,14 @@ function SidePanel(props: {
   panel: DataPanel;
   onPanelChange: (p: DataPanel | null) => void;
   columns: readonly GridColumn[];
+  driver?: GridProps["driver"];
   range: GridRange | null;
   value: (row: number, col: number) => Cell;
   truncated?: GridProps["truncated"];
   loadFull?: GridProps["loadFull"];
   editable: boolean;
   onEdit: (row: number, col: number, v: Cell) => void;
+  onEditingChange?: GridProps["onEditingChange"];
 }) {
   const { range, value, columns } = props;
   const bottom = usePanelPosition((s) => s.position === "bottom");
@@ -839,6 +876,7 @@ function SidePanel(props: {
             onLoad={() => void props.loadFull?.([{ row: range.lead.row, col: range.lead.col }])}
             editable={props.editable}
             onCommit={(v) => props.onEdit(range.lead.row, range.lead.col, v)}
+            onEditingChange={props.onEditingChange}
           />
         ) : (
           <AggregatesView range={range} value={value} />
@@ -851,12 +889,14 @@ function SidePanel(props: {
 /** One field per column of the lead row; edits apply on Enter / leaving the field. */
 function RecordView(props: {
   columns: readonly GridColumn[];
+  driver?: GridProps["driver"];
   row: number;
   value: (row: number, col: number) => Cell;
   truncated?: GridProps["truncated"];
   loadFull?: GridProps["loadFull"];
   editable: boolean;
   onEdit: (row: number, col: number, v: Cell) => void;
+  onEditingChange?: GridProps["onEditingChange"];
 }) {
   return (
     <div className={styles.recordFields}>
@@ -865,11 +905,13 @@ function RecordView(props: {
           // A new value (another row, an edit elsewhere) starts the field over.
           key={`${c.name}\u0000${props.value(props.row, i) ?? "\u0001"}`}
           column={c}
+          driver={props.driver}
           cell={props.value(props.row, i)}
           cut={props.truncated?.(props.row, i) ?? null}
           onLoad={() => void props.loadFull?.([{ row: props.row, col: i }])}
           editable={props.editable}
           onCommit={(v) => props.onEdit(props.row, i, v)}
+          onEditingChange={props.onEditingChange}
         />
       ))}
     </div>
@@ -891,18 +933,24 @@ function CutNotice(props: { shown: number; total: number; onLoad: () => void }) 
 
 function RecordField(props: {
   column: GridColumn;
+  driver?: GridProps["driver"];
   cell: Cell;
   cut: number | null;
   onLoad: () => void;
   editable: boolean;
   onCommit: (v: Cell) => void;
+  onEditingChange?: GridProps["onEditingChange"];
 }) {
   const [text, setText] = useState(props.cell ?? "");
-  const commit = () => {
-    if (text !== (props.cell ?? "") || (props.cell === null && text !== "")) props.onCommit(text);
-  };
   const c = props.column;
+  const commit = () => {
+    // A boolean spelled another way (`t`, `TRUE`) then reads as its cell does, also when it is the value already there.
+    const shown = displayedBoolean(writtenBoolean(text, c.type, props.driver), c.type, props.driver);
+    setText(shown);
+    if (shown !== (props.cell ?? "") || (props.cell === null && shown !== "")) props.onCommit(shown);
+  };
   const editable = props.editable && props.cut === null;
+  useEditingReport(editable && text !== (props.cell ?? ""), props.onEditingChange);
   return (
     <>
       <label className={styles.recordField}>
@@ -949,6 +997,7 @@ function ValueView(props: {
   onLoad: () => void;
   editable: boolean;
   onCommit: (v: Cell) => void;
+  onEditingChange?: GridProps["onEditingChange"];
 }) {
   const name = props.column.name;
   const editable = props.editable && props.cut === null;
@@ -969,6 +1018,7 @@ function ValueView(props: {
     if (editable && dirty && !error && !pending) props.onCommit(text);
   };
   const [windowOpen, setWindowOpen] = useState(false);
+  useEditingReport(editable && (dirty || windowOpen), props.onEditingChange);
   return (
     <div className={styles.valueView}>
       {props.cut !== null && <CutNotice shown={props.cell?.length ?? 0} total={props.cut} onLoad={props.onLoad} />}

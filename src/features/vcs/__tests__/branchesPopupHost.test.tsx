@@ -1,7 +1,8 @@
 import type { Branch } from "@/bindings";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { BranchesPopupHost, showBranchesPopup, useBranchesPopup } from "../BranchWidget";
+import { showBranchesPopup, useBranchesPopup } from "../branchesPopupState";
+import { BranchesPopupHost } from "../BranchesPopup";
 import { useVcs } from "../store";
 
 const repoBranches = vi.hoisted(() => new Map<string, Branch[]>());

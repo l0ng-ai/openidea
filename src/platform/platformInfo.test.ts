@@ -19,14 +19,18 @@ it.each([
 });
 
 it.each([
-  ["macos", true],
-  ["windows", false],
-  ["linux", false],
-] as const)("knows whether the app's icon shows a number on %s", async (platform, appBadge) => {
-  appInfo.mockResolvedValue({ platform, windowsBuildNumber: null, version: "0.1.64", wayland: false });
-  await loadPlatformInfo();
-  expect(usePlatform.getState().appBadge).toBe(appBadge);
-});
+  ["macos", false, true],
+  ["windows", false, false],
+  ["linux", false, false],
+  ["linux", true, true],
+] as const)(
+  "knows whether the app's icon shows a number on %s, launcher count %s",
+  async (platform, launcherBadge, appBadge) => {
+    appInfo.mockResolvedValue({ platform, windowsBuildNumber: null, version: "0.1.64", wayland: false, launcherBadge });
+    await loadPlatformInfo();
+    expect(usePlatform.getState().appBadge).toBe(appBadge);
+  },
+);
 
 it("loads the WebKitGTK release on Linux", async () => {
   appInfo.mockResolvedValue({

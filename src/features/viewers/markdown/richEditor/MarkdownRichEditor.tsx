@@ -19,7 +19,9 @@ import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { EditorView } from "@codemirror/view";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
+import { WINDOWS_TEXT_CURSOR } from "@/editor/core/cm/theme";
 import { imageName, saveImage } from "@/editor/core/cm/markdownImages";
+import { usePlatform } from "@/platform/platformInfo";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
 import { openExternalUrl as openPlatformExternalUrl } from "@/platform/openUrl";
@@ -41,6 +43,7 @@ import {
 import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
 import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
 import { headingLine, resolveLink } from "../render";
+import { syncBalancedTableColumns } from "../tableAutoBalance";
 import {
   matchSourceBlocks,
   minimalTextDiff,
@@ -230,6 +233,9 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           "aria-label": tx("Rich Markdown editor"),
           "aria-readonly": readOnly ? "true" : "false",
           spellcheck: "false",
+          // On Windows use the editor's drawn I-beam like the code editor (#14301); the inline
+          // cursor beats the class rules, while links and controls keep their own cursors.
+          ...(usePlatform.getState().os === "windows" ? { style: `cursor: ${WINDOWS_TEXT_CURSOR}` } : {}),
         },
         handlePaste(pmView, event) {
           if (readOnlyRef.current || draftView) return false;
@@ -265,10 +271,27 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
         blockLinesRef.current = nextBlockLines;
         dirtyAnchorRef.current = true;
         syncToBackingEditorRef.current(nextMd);
+        if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
       },
     },
     [extensions],
   );
+
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !editor) return;
+    syncBalancedTableColumns(root);
+    if (!window.ResizeObserver) return;
+    let lastWidth = root.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = root.clientWidth;
+      if (nextWidth === lastWidth) return;
+      lastWidth = nextWidth;
+      syncBalancedTableColumns(root);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [editor, fontSize, fontZoom]);
 
   useLayoutEffect(() => {
     if (!editor || loadedRef.current?.editor === editor) return;
@@ -301,6 +324,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     try {
       editor.commands.setContent(next.doc, { emitUpdate: false });
       loadedRef.current = loadedSource(editor, next.layout);
+      if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
     } finally {
       suppressEmitRef.current = false;
     }

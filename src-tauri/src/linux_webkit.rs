@@ -120,7 +120,8 @@ fn use_ibus_module(var: impl Fn(&str) -> Option<String>, module_installed: impl 
     ibus && module_installed()
 }
 
-/// Applies Appearance › Smooth scrolling to every new web view
+/// Applies Appearance › Smooth scrolling to every new web view and lets it keep up with its
+/// monitor (`linux_frame_rate`)
 #[cfg(target_os = "linux")]
 pub fn smooth_scrolling_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri::Manager;
@@ -129,7 +130,10 @@ pub fn smooth_scrolling_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             let enabled = webview
                 .try_state::<crate::state::AppState>()
                 .is_some_and(|s| s.global_settings.effective().appearance.smooth_scrolling);
-            let _ = webview.with_webview(move |platform| set_smooth_scrolling(&platform, enabled));
+            let _ = webview.with_webview(move |platform| {
+                set_smooth_scrolling(&platform, enabled);
+                crate::linux_frame_rate::follow_monitor(&platform.inner());
+            });
         })
         .build()
 }
@@ -220,6 +224,13 @@ fn is_vmwgfx_driver_path(target: &std::path::Path) -> bool {
     target.file_name().and_then(|n| n.to_str()) == Some("vmwgfx")
 }
 
+/// A Wayland session where neither the user nor [`configure`] turned WebKit's GPU painting off.
+pub fn paints_on_gpu_on_wayland(var: impl Fn(&str) -> Option<String>) -> bool {
+    // WebKit reads "0" as not set.
+    let off = |k: &str| var(k).is_some_and(|v| v != "0");
+    !off(DISABLE_DMABUF) && !off(DISABLE_COMPOSITING) && gdk_wayland(&var)
+}
+
 /// GDK will open a Wayland display (it tries the backends of `GDK_BACKEND` in order).
 fn gdk_wayland(var: &impl Fn(&str) -> Option<String>) -> bool {
     let wayland_display = var("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
@@ -243,6 +254,20 @@ mod tests {
     fn decide_versions(vars: &[(&str, &str)], nvidia: bool, driver: Option<u32>, webkit: (u32, u32, u32)) -> bool {
         let var = |k: &str| vars.iter().find(|(name, _)| *name == k).map(|(_, v)| v.to_string());
         disable_explicit_sync(var, nvidia, driver, webkit)
+    }
+
+    #[test]
+    fn paints_on_the_gpu_unless_it_is_turned_off() {
+        let on = |vars: &[(&str, &str)]| {
+            paints_on_gpu_on_wayland(|k| vars.iter().find(|(name, _)| *name == k).map(|(_, v)| v.to_string()))
+        };
+        let wayland = ("WAYLAND_DISPLAY", "wayland-0");
+        assert!(on(&[wayland]));
+        assert!(on(&[wayland, (DISABLE_DMABUF, "0")]));
+        assert!(!on(&[wayland, (DISABLE_DMABUF, "1")]));
+        assert!(!on(&[wayland, (DISABLE_COMPOSITING, "1")]));
+        assert!(!on(&[wayland, ("GDK_BACKEND", "x11")]));
+        assert!(!on(&[("DISPLAY", ":0")]));
     }
 
     #[test]

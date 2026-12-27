@@ -103,6 +103,7 @@ const SAMPLE_CATALOG: AgentPluginCatalog = {
           stdioCommands: ["azure: npx -y @azure/mcp server start"],
           lspCommands: ["go: gopls serve"],
           monitorCommands: ["status: tail -F app.log"],
+          extensions: ["extensions/demo"],
           capabilityHash: "abc123",
           requiresConsent: true,
         },
@@ -302,6 +303,8 @@ describe("AgentPluginsPage", () => {
     expect(within(dialog).getByText("Language Server Process")).toBeInTheDocument();
     expect(within(dialog).getByText("Background Monitor")).toBeInTheDocument();
     expect(within(dialog).getByText("status: tail -F app.log")).toBeInTheDocument();
+    expect(within(dialog).getByText("Copilot Extension")).toBeInTheDocument();
+    expect(within(dialog).getByText("extensions/demo")).toBeInTheDocument();
     expect(within(dialog).getByText("go: gopls serve")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Trust & Enable Plugin" }));
 
@@ -355,7 +358,7 @@ describe("AgentPluginsPage", () => {
     expect(install).toBeDisabled();
     fireEvent.click(
       within(installDlg).getByLabelText(
-        "Approve bundled MCP server, language server, monitor and lifecycle hook execution",
+        "Approve bundled MCP server, language server, monitor, extension and lifecycle hook execution",
       ),
     );
     fireEvent.click(within(installDlg).getByLabelText("Confirm static security scan warnings"));

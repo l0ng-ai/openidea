@@ -1,13 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Checkbox, Dialog, Icon, Input, Select, Spinner, T } from "@/ui";
 import { useTx } from "@/platform/i18n";
-import {
-  extractInterface,
-  interfaceProblem,
-  memberLabel,
-  useExtractInterfaceDialog,
-  type InterfaceRequest,
-} from "./extractInterface";
+import { extractInterface, interfaceProblem, memberLabel, type InterfaceRequest } from "./extractInterface";
+import { useExtractInterfaceDialog } from "./dialogStores";
 import styles from "./ExtractInterfaceDialog.module.css";
 
 export function ExtractInterfaceDialog() {

@@ -986,6 +986,21 @@ describe("the diff of an agent change", () => {
     expect(input.data.chain).toBeUndefined();
   });
 
+  it.each(["task", "turn"] as const)("says why the start of a file can't be shown (%s)", async (scope) => {
+    const message = "large.txt had changes of yours when the task started that weren't saved";
+    const read = vi.spyOn(commands, "agentBaseText").mockResolvedValue({
+      status: "error",
+      error: { kind: "invalidInput", message },
+    });
+    try {
+      await openChangeDiff(task("one"), "/project/large.txt", scope);
+      const { path, left } = backend.openInput.mock.lastCall![0].data;
+      await expect(loadSide(path, left)).rejects.toThrow(`Cannot show how this file was at the start: ${message}`);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("opens a file outside the change list on its own", async () => {
     useAgents.setState({ changes: new Map([["one", [change("/project/a.ts")]]]) });
     await openChangeDiff(task("one"), "/project/c.ts");

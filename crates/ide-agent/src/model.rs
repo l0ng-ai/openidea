@@ -1431,7 +1431,7 @@ pub struct AgentBatchCreated {
 }
 
 /// A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
-/// grouped view.
+/// grouped view. A file already changed as the task started is compared with how it was then.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentChange {
@@ -1479,7 +1479,8 @@ pub struct AgentTurnSummary {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentChangesView {
-    /// Everything since the commit the task started from.
+    /// Everything since the task started: against the commit then, or the user's uncommitted
+    /// version of the file.
     #[default]
     SinceStart,
     /// The uncommitted files against `HEAD`; commits made since the start stay.
@@ -2197,6 +2198,9 @@ pub struct AgentPluginCapabilities {
     /// Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub monitor_commands: Vec<String>,
+    /// Copilot extensions (JavaScript modules Copilot CLI runs with Node.js), by path in the plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<String>,
     #[serde(default)]
     pub has_lsp: bool,
     #[serde(default)]
@@ -2204,7 +2208,7 @@ pub struct AgentPluginCapabilities {
     /// Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub native_harnesses: Vec<String>,
-    /// Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents).
+    /// Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands`, `extensions` and `hook_files` contents).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub capability_hash: Option<String>,

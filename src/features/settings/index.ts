@@ -26,6 +26,7 @@ import { NEW_PROJECTS_PAGE, settingsActions } from "./actions";
 import {
   LazyProjectStructureDialog,
   LazySettingsDialog,
+  preloadSettingsDialog,
   loadBuiltinPages,
   unloadBuiltinPages,
 } from "./dialog/LazySettingsDialog";
@@ -41,11 +42,12 @@ import {
   navigationBarActions,
   presentationAssistantAction,
   zoomActions,
+  installLinterOnTheFly,
 } from "./appearanceRuntime";
 import { PresentationAssistant } from "./presentation/PresentationAssistant";
 import { activateFileTypes } from "./fileTypesRuntime";
 import { startSettingsWarnings } from "./loadWarnings";
-import { trackRuntimeSettings } from "./runtime";
+import { trackRuntimeSettings, currentSettings } from "./runtime";
 import { activateSettingsWindow, relaunchSettings } from "./settingsWindow";
 import { installSettingsHost } from "./window/bridge";
 import { showAssignShortcut, useAssignShortcut } from "./keymap/assignShortcutStore";
@@ -70,6 +72,7 @@ async function showSettings(page?: string, newProjects = false) {
     }
   }
   const targetPage = page ?? (newProjects ? NEW_PROJECTS_PAGE : useSettingsDialog.getState().pageId);
+  preloadSettingsDialog();
   await loadBuiltinPages({ pageId: targetPage });
   // Like a launch into the open window: go to the page, keep the edits not applied yet.
   if (useSettingsDialog.getState().open) relaunchSettings({ page, newProjects });
@@ -81,6 +84,11 @@ const useAssignShortcutOpen = () => useAssignShortcut((s) => s.actionId !== null
 export function activate(): () => void {
   const disposers = [
     trackRuntimeSettings({ probeSystemHotkeys: true }),
+    // Here rather than in every window's runtime settings: it needs the editor, which most small windows lack.
+    installLinterOnTheFly(() => {
+      const rust = currentSettings().languages.rust;
+      return rust.checkOnSave && rust.checkOnTheFly;
+    }),
     startSettingsWarnings(),
     syncDocumentationSettingsFromStorage(),
     syncExternalDocsSettingsFromStorage(),
