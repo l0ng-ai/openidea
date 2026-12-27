@@ -1,3 +1,4 @@
+import type { EditorView } from "@codemirror/view";
 import type { BuildTool } from "@/bindings";
 import { getContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
@@ -139,9 +140,17 @@ export interface ProjectViewMenuContext {
   nodes: { id: string; kind: "file" | "directory" | "virtualFolder"; path?: string }[];
 }
 
+/** A file (absolute path) as it was in a commit; `null`: deleted there. */
+export interface RevisionFile {
+  path: string;
+  revision: string | null;
+}
+
 export interface MenuGroupContext {
   /** Files / directories the menu is for (absolute paths; a virtual URI for virtual documents). */
   paths: string[];
+  /** Git Log changed files: every file the menu is for, also those the commit deleted (`revision: null`). */
+  revisions?: readonly RevisionFile[];
   /** Per path: whether it is a directory (project view). */
   dirs?: boolean[];
   projectView?: ProjectViewMenuContext;
@@ -149,6 +158,8 @@ export interface MenuGroupContext {
   projectTypes?: readonly ProjectType[];
   /** The document text, when the menu is for an open document. */
   text?: string;
+  /** The editor whose gutter was clicked. A preview and a tab can show the same path. */
+  gutterView?: EditorView;
   /** Editor menu: 0-based caret line; gutter menu: the clicked line. */
   line?: number;
   /** Copy Path/Reference… in the editor: the selection's last line, when it spans several. */

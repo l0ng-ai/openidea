@@ -112,6 +112,7 @@ grep-matcher = "0.1"
 nucleo-matcher = "0.3"
 unicode-segmentation = "1"
 redb = "4"
+hashbrown = { version = "0.17.1", default-features = false }
 tree-sitter = "0.25"
 
 # protocols & integrations
@@ -130,6 +131,8 @@ tiberius = { version = "0.13", default-features = false, features = ["tds73", "r
 # Pure-Rust thin Oracle driver; pinned to the beta until it stabilizes.
 oracledb = "=26.0.0-beta.5"
 bb8 = "0.9"
+# 3.11 needs rustls 0.23.48, which deprecates the ring provider the other crates install.
+mongodb = { version = "~3.10.2", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"] }
 uuid = { version = "1", features = ["v4"] }
 # OS credential stores
 keyring = "4.2"

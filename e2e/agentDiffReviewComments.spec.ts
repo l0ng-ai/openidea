@@ -1,4 +1,4 @@
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 const EVIDENCE = process.env.AGENT_DIFF_COMMENTS_EVIDENCE;
 
@@ -192,6 +192,37 @@ test("Agent Changes review supports inline diff line comments, edit/remove, and 
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   }
 
+  // The agent adds lines above a comment while the diff is closed: it stays on its line.
+  await page.getByRole("tab", { name: /^Changes:/ }).click({ button: "middle" });
+  await expect(changesSection).toBeHidden();
+  await page.evaluate(async () => {
+    const docPath = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ docPath);
+    const { files } = docBackend();
+    const path = "/dev/acme-api/src/service.ts";
+    files.set(path, `import { request } from "./http";\n\n${files.get(path)}`);
+  });
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await expect(serviceRight.getByText("Line 4", { exact: true })).toBeVisible();
+
+  // Closing the window asks before the unsent comments are lost.
+  await page.evaluate(async () => {
+    const closePath = "/src/features/app/closeGuard.ts";
+    const { installCloseGuard } = await import(/* @vite-ignore */ closePath);
+    window.__ipc.handlers.window_close_context = () => ({ windows: 2, quitting: false });
+    window.__ipc.handlers.window_begin_prompt = () => true;
+    window.__ipc.handlers.window_end_prompt = () => null;
+    window.__ipc.handlers.window_group_cancel_close = () => null;
+    installCloseGuard();
+  });
+  await expect
+    .poll(async () => (await ipcCalls(page, "plugin:event|listen")).map((e) => e.event))
+    .toContain("tauri://close-requested");
+  await page.evaluate(() => window.__ipc.dispatch("tauri://close-requested", null));
+  const discard = page.getByRole("dialog", { name: "Discard Comment" });
+  await discard.getByRole("button", { name: "No", exact: true }).click();
+  await expect(discard).toBeHidden();
+
   // Send queued comments to the task's composer and verify the formatted references arrive there.
   await sendBtn.click();
   await expect(page.getByTestId("session-header")).toBeVisible();
@@ -201,7 +232,7 @@ test("Agent Changes review supports inline diff line comments, edit/remove, and 
     return composerDraft("review-comments-1");
   });
   expect(composerText.text).toContain(
-    "@src/service.ts:2 15s is too high for checkout requests; cap at 5s. Also add jitter.",
+    "@src/service.ts:4 15s is too high for checkout requests; cap at 5s. Also add jitter.",
   );
   expect(composerText.text).toContain("@src/config.ts:1 Make maxConcurrency configurable via env.");
   expect(composerText.files.map((f: { rel: string }) => f.rel)).toEqual(["src/service.ts", "src/config.ts"]);

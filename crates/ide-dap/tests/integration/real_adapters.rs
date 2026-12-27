@@ -41,6 +41,7 @@ fn launch(adapter: &str, program: &Path, cwd: &Path, extra: serde_json::Value) -
         cwd: Some(cwd.into()),
         env: BTreeMap::from([("OPENIDEA_FIXTURE".into(), "1".into())]),
         extra_json: Some(extra.to_string()),
+        elevated: false,
     }
 }
 
@@ -434,7 +435,13 @@ async fn scenario(case: &Case) -> Result<Vec<String>, String> {
 
     // Method breakpoint: continue → stops in `parse`.
     if caps.function_breakpoints {
-        let fb = FunctionBreakpoint { name: case.function.into(), condition: None, hit_condition: None, enabled: true };
+        let fb = FunctionBreakpoint {
+            name: case.function.into(),
+            path: None,
+            condition: None,
+            hit_condition: None,
+            enabled: true,
+        };
         let states = m.set_function_breakpoints("test", vec![fb]).await.map_err(|e| e.message)?;
         report.push(format!("method breakpoint `{}`: verified={}", case.function, states[0].verified));
         m.set_breakpoints("test", case.source.clone(), vec![]).await.map_err(|e| e.message)?;
@@ -485,6 +492,7 @@ async fn scenario(case: &Case) -> Result<Vec<String>, String> {
             Some(data_id) => {
                 let wp = DataBreakpoint {
                     data_id: data_id.clone(),
+                    path: None,
                     access_type: Some("write".into()),
                     condition: None,
                     hit_condition: None,
@@ -721,6 +729,7 @@ async fn attach_to_processes() {
                 cwd: case.source.parent().map(Into::into),
                 env: BTreeMap::new(),
                 extra_json: Some(extra.to_string()),
+                elevated: false,
             };
             let run = Run::new();
             run.manager

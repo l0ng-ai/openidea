@@ -47,6 +47,7 @@ import {
   splitTarget,
   targetOf,
 } from "./model";
+import { runsSql } from "./objects";
 import { loadSavedCatalog, offerIntrospection } from "./introspection";
 import { analyze, templateContexts } from "./sql/analyze";
 import { valuesInfo } from "./valuesHints";
@@ -514,13 +515,15 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
   // IDEA's order: pick the data source, then a database and a schema in it.
   const sourceOptions = useMemo(
     () =>
-      sources.map((s) => ({
-        value: s.id ?? "",
-        label: s.name ?? "",
-        verbatim: true,
-        detail: sourceLabel(s).slice((s.name ?? "").length + 1),
-        icon: sourceIcon(s),
-      })),
+      sources
+        .filter((s) => runsSql(s.driver))
+        .map((s) => ({
+          value: s.id ?? "",
+          label: s.name ?? "",
+          verbatim: true,
+          detail: sourceLabel(s).slice((s.name ?? "").length + 1),
+          icon: sourceIcon(s),
+        })),
     [sources],
   );
   useEffect(() => {

@@ -351,6 +351,10 @@ export function CloneDialog({
 }) {
   /** Sidebar selection: "url" (Repository URL) or a contributed source's id; each keeps its own URL. */
   const [sourceId, setSourceId] = useState("url");
+  const [githubLogin, setGithubLogin] = useState<string | null>(null);
+  // A remote window can list the server's gh accounts, but callDesktop clones on this machine.
+  const localGithub = sourceId === "github" && !useRemote.getState().session?.commands.includes("gh_account_repos");
+  const loadingAccount = localGithub && !githubLogin;
   const [urls, setUrls] = useState<Record<string, string>>({ url: initialUrl });
   const url = urls[sourceId] ?? "";
   const setUrl = (value: string) => setUrls((m) => ({ ...m, [sourceId]: value }));
@@ -528,9 +532,16 @@ export function CloneDialog({
   const clone = async (picked?: string) => {
     const cloneUrl = picked ?? url;
     const target = (customDir ?? joinPath(parent, cloneDirName(cloneUrl))).trim();
-    if (validateClone(cloneUrl, target) || (shallow && depth === null) || busy) return;
+    if (loadingAccount || validateClone(cloneUrl, target) || (shallow && depth === null) || busy) return;
     await run(target, parentOf(target), async (id, onOutput) => {
-      await callDesktop("vcs_clone", { request: id, url: cloneUrl.trim(), dest: target, depth, onOutput });
+      await callDesktop("vcs_clone", {
+        request: id,
+        url: cloneUrl.trim(),
+        dest: target,
+        depth,
+        githubLogin: localGithub && cloneUrl.startsWith("https://github.com/") ? githubLogin : null,
+        onOutput,
+      });
       rememberUrl(cloneUrl.trim());
     });
   };
@@ -577,7 +588,7 @@ export function CloneDialog({
       ]
     : [
         ...background,
-        { label: "Clone", role: "default", disabled: !!invalid || busy, onClick: () => void clone() },
+        { label: "Clone", role: "default", disabled: !!invalid || busy || loadingAccount, onClick: () => void clone() },
         { label: "Cancel", role: "cancel", onClick: cancel },
       ];
   const sourceList = (
@@ -610,7 +621,13 @@ export function CloneDialog({
     >
       {source ? (
         <div className={styles.sourcePane}>
-          <source.component url={url} onUrl={setUrl} onClone={(u) => void clone(u)} disabled={busy} />
+          <source.component
+            url={url}
+            onAccountChange={localGithub ? setGithubLogin : undefined}
+            onUrl={setUrl}
+            onClone={(u) => void clone(u)}
+            disabled={busy}
+          />
         </div>
       ) : (
         <>

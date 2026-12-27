@@ -2,7 +2,6 @@
  * Database tools state: data sources, connection status, the introspection
  * cache of the tree, query consoles (file → data source) and their results.
  */
-import { toBase64 } from "@/platform/base64";
 import { readDesktopText } from "@/platform/desktopFiles";
 import { executeActionQuietly } from "@/platform/actions";
 import { useProject } from "@/platform/project";
@@ -29,6 +28,7 @@ import {
   type DbObjectKind,
   type DbPlanNode,
   type DbSchemaObjects,
+  type DbSkippedSource,
   type DbSourceFolder,
   type DbQueryResult,
   type DbStatementOutcome,
@@ -71,19 +71,21 @@ import {
   effectiveSsh,
   idleTargets,
   newSourceId,
+  passesObjectFilter,
   sourceIcon,
   supportsExplain,
   splitTarget,
   targetOf,
 } from "./model";
 import { nodeTarget, objectOf, tableFolder, type DbNode } from "./nodes";
+import { partitionAncestors } from "./partitions";
 import { MANAGED_CONSOLE_PATH, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, type TableRef } from "./tableInput";
 import type { DiagramData } from "./erDiagram";
 import type { ExportData, ExportFormat } from "./export";
-import { canDrop, type DbObjectRef } from "./objects";
+import { canDrop, runsSql, type DbObjectRef } from "./objects";
 import type { SqlCatalog } from "./sql/complete";
-import { nameMatcher, sqlDriverOf } from "./sql/dialect";
+import { nameMatcher, sqlDriverOf, type SqlDriver } from "./sql/dialect";
 import { formatted } from "./sql/format";
 import { lex, type Token } from "./sql/lexer";
 import { bindParams, findParams, unbindRange } from "./sql/params";
@@ -638,6 +640,31 @@ function completionScopeKey(source: DataSource): string | undefined {
   ]);
 }
 
+let reportedSkipped = "";
+
+/** Says which data sources a newer version wrote, once until they change. */
+async function reportSkippedSources(current: () => boolean): Promise<void> {
+  if (!hostSupports("db_skipped_sources")) return;
+  let skipped: DbSkippedSource[];
+  try {
+    skipped = await call(commands.dbSkippedSources());
+  } catch {
+    return; // The sources this version can read are listed all the same.
+  }
+  if (!current()) return;
+  const names = skipped.map((s) => `${s.name || s.id} (${s.driver})`).join(", ");
+  const report = names && `${useProject.getState().project?.root}\n${names}`;
+  if (report === reportedSkipped) return;
+  reportedSkipped = report;
+  if (!names) return;
+  notifications().notify({
+    level: "warning",
+    title: "Some data sources were skipped",
+    body: tx`This version of OpenIDEA has no driver for ${names}. The entries stay in the data source file: update OpenIDEA to use them.`,
+    key: "db-sources-skipped",
+  });
+}
+
 export async function loadSources(): Promise<void> {
   // Closing the project resets `loaded` while its SQL consoles are still mounted.
   if (!useProject.getState().project) return;
@@ -681,6 +708,7 @@ export async function loadSources(): Promise<void> {
         : s.completion;
       return { sources, connected: new Set(live), completion, loaded: true };
     });
+    void reportSkippedSources(current);
   } catch (e) {
     if (request !== sourcesRequest || !current()) return;
     useDatabase.setState({ loaded: true });
@@ -1529,15 +1557,44 @@ export async function revealInTree(
   const match =
     tables?.status === "ok" ? tables.value.find((t) => (duck ? eq(t.name, table) : t.name === table)) : undefined;
   if (match) table = match.name;
+  kind ??= match?.kind ?? "table";
+  // A partition sits in the `partitions` group of its shown parent, which may be a partition itself.
+  const objectFilter = source?.introspection?.objectFilter;
+  const shownTables =
+    tables?.status === "ok" ? tables.value.filter((entry) => passesObjectFilter(entry.name, objectFilter)) : [];
+  const ancestors = kind === "table" ? partitionAncestors(schema, table, shownTables, duck ? eq : undefined) : [];
+  for (const ancestorName of ancestors) {
+    if (!loaded(useDatabase.getState().details[detailsKey(id, schema, ancestorName, catalog)])) {
+      // oxlint-disable-next-line no-await-in-loop -- each parent is loaded in order and checks staleness before proceeding
+      await loadDetails(id, schema, ancestorName, catalog);
+      if (!current()) return;
+    }
+  }
   if (column && !loaded(useDatabase.getState().details[detailsKey(id, schema, table, catalog)]))
     await loadDetails(id, schema, table, catalog);
   if (!current()) return;
-  kind ??= match?.kind ?? "table";
   const schemaNode = schemaNodeKey(id, schema, catalog);
   const folder = `${schemaNode}/${tableFolder(kind)}`;
-  const tableKey = `${folder}/${treeIdentifier(table, catalog)}`;
+  const parents: string[] = [];
+  let within = folder;
+  for (const name of ancestors) {
+    const parentKey = `${within}/${treeIdentifier(name, catalog)}`;
+    within = `${parentKey}/partitions`;
+    parents.push(parentKey, within);
+  }
+  const tableKey = `${within}/${treeIdentifier(table, catalog)}`;
+  const sourceFolder = useDatabase.getState().folders.find((entry) => entry.sources.includes(sourceId));
+  const rootParents = sourceFolder ? [`source-folder:${sourceFolder.id}`] : [];
   selectInTree(
-    [sourceId, ...databaseNode, schemaNode, folder, ...(column ? [tableKey, `${tableKey}/columns`] : [])],
+    [
+      ...rootParents,
+      sourceId,
+      ...databaseNode,
+      schemaNode,
+      folder,
+      ...parents,
+      ...(column ? [tableKey, `${tableKey}/columns`] : []),
+    ],
     column ? `${tableKey}/columns/${treeIdentifier(column, catalog)}` : tableKey,
   );
 }
@@ -1881,8 +1938,15 @@ export function consoleSource(path: string): string | null {
   return s.sources.length === 1 ? (s.sources[0]!.id ?? null) : null;
 }
 
+function lacksConsole(id: string): boolean {
+  if (runsSql(sourceById(id)?.driver)) return false;
+  notifications().notify({ level: "info", title: "MongoDB data sources have no query console yet" });
+  return true;
+}
+
 /** Opens (creating it on first use) the query console of data source `id`, switched to `schema` if given. */
 export async function openConsole(id: string, schema?: string): Promise<void> {
+  if (lacksConsole(id)) return;
   try {
     const path = await call(commands.dbConsolePath(id));
     if (!(await rebindConsole(path, id))) return;
@@ -1908,6 +1972,7 @@ export async function openConsoleFile(id: string, path: string, schema?: string)
 
 /** Creates and opens another query console of data source `id` (DataGrip's New › Query Console). */
 export async function newConsole(id: string, schema?: string): Promise<void> {
+  if (lacksConsole(id)) return;
   try {
     const before = new Set(await consoleFiles(id));
     const after = await call(commands.dbConsoles(id, true));
@@ -2769,8 +2834,8 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
  * this machine otherwise. */
 async function writeDdlFile(path: string, text: string): Promise<void> {
   if (isRemoteWindow()) {
-    await call(commands.fsDelete(path, true)).catch(() => undefined);
-    await call(commands.fsCreateFileBytes(path, toBase64(new TextEncoder().encode(text))));
+    // Create Patch's writer: it replaces a file in one step, so a failed write keeps the old one.
+    await call(commands.vcsWritePatch(path, text, null));
     return;
   }
   await call(commands.dbExportFile(path, text));
@@ -3596,11 +3661,15 @@ async function loadConsoleAllRows(
 }
 
 /** `SELECT COUNT(*)` over a query, for queries that can be a subquery. */
-function countQuery(text: string, driver: DbDriver): string | null {
-  if (!/^\s*(\(|select\b|with\b|values\b|table\b)/i.test(text)) return null;
+function countQuery(text: string, driver: SqlDriver): string | null {
   const query = text.trim();
+  const { tokens } = lex(query, driver);
+  const first = tokens[0];
+  const canWrap =
+    first?.text === "(" || (first?.kind === "word" && ["SELECT", "WITH", "VALUES", "TABLE"].includes(first.upper));
+  if (!canWrap) return null;
   const { lead, counted, tail } =
-    driver === "sqlServer" ? sqlServerCount(query) : { lead: "", counted: query, tail: "" };
+    driver === "sqlServer" ? sqlServerCount(query, tokens) : { lead: "", counted: query, tail: "" };
   // `)` on its own line: a trailing line comment (`… from t -- note`) would swallow it.
   return `${lead}select count(*) from (\n${counted}\n) q${tail}`;
 }
@@ -3610,10 +3679,10 @@ function countQuery(text: string, driver: DbDriver): string | null {
  * neither a leading WITH (CTEs start a statement) nor an OPTION clause (it ends one), nor an ORDER BY
  * without TOP, OFFSET or FOR XML / JSON (error 1033); such an ORDER BY does not change the count.
  */
-function sqlServerCount(query: string): { lead: string; counted: string; tail: string } {
+function sqlServerCount(query: string, tokens: readonly Token[]): { lead: string; counted: string; tail: string } {
   const outer: Token[] = [];
   let depth = 0;
-  for (const t of lex(query, "sqlServer").tokens) {
+  for (const t of tokens) {
     if (t.text === ")") depth = Math.max(0, depth - 1);
     else if (depth === 0) outer.push(t);
     if (t.text === "(") depth++;
@@ -3637,18 +3706,21 @@ function sqlServerCount(query: string): { lead: string; counted: string; tail: s
   };
 }
 
-const resultDriver = (tab: ResultTab): DbDriver => sourceById(tab.sourceId)?.driver ?? "sqlite";
+function resultCountQuery(tab: ResultTab): string | null {
+  return pageable(tab) ? countQuery(tab.outcome.statement.text, sqlDriverOf(sourceById(tab.sourceId))) : null;
+}
 
 /** Whether the rows of result tab `tab` can be counted. */
 export function countable(tab: ResultTab): boolean {
-  return pageable(tab) && countQuery(tab.outcome.statement.text, resultDriver(tab)) !== null;
+  return resultCountQuery(tab) !== null;
 }
 
 /** Counts the rows of result tab `tabId`'s whole query (the pager's "of 501+"). */
 export async function countResult(tabId: number): Promise<number | null> {
   const tab = findResult(tabId);
-  if (!tab || tab.busy || !countable(tab)) return null;
-  const text = countQuery(tab.outcome.statement.text, resultDriver(tab))!;
+  if (!tab || tab.busy) return null;
+  const text = resultCountQuery(tab);
+  if (text === null) return null;
   patchResult(tabId, { busy: true });
   try {
     const [outcome] = await run(

@@ -120,7 +120,11 @@ class Fixture {
         });
       this.outlines.set(path, [...(this.outlines.get(path) ?? []), classItem(spec, col, methods)]);
     }
-    this.facts.set(path, { classes: [...(this.facts.get(path)?.classes ?? []), ...classFacts], suppressions: [] });
+    this.facts.set(path, {
+      classes: [...(this.facts.get(path)?.classes ?? []), ...classFacts],
+      suppressions: [],
+      shadowings: [],
+    });
     return this;
   }
 

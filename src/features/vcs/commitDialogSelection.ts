@@ -2,6 +2,8 @@
 export interface CommitDialogSelection {
   paths: string[];
   keys: string[];
+  /** The files Rollback restores to what is staged, when only rows under Unstaged Changes are selected. */
+  unstagedPaths: string[];
 }
 
 let published: CommitDialogSelection | null = null;

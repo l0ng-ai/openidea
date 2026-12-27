@@ -8,6 +8,7 @@ import { projectSession } from "@/platform/projectSession";
 import { call, commands } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { whileVcsEnabled } from "@/platform/gitEnabled";
+import { EditorView } from "@codemirror/view";
 import { activeEditor, editorsFor } from "@/editor/api";
 import { hideContextMenu, Menu, useContextMenuStore, type MenuItem } from "@/ui";
 import { topPopupElement } from "@/ui/popupState";
@@ -83,7 +84,7 @@ import {
 } from "./diffInput";
 import { buildChangeTree, changeFileNodes, selectedChangeNodes, type ChangeNode } from "./changes";
 import { currentChangeModules } from "./changeModules";
-import { useChangelists } from "./changelists";
+import { inDialogList, useChangelists } from "./changelists";
 import { openDialog } from "./dialogs";
 import {
   editableHunk,
@@ -416,8 +417,14 @@ function showGitWindow() {
   toolWindowService().show("git", true);
 }
 
+function annotationView(arg: unknown) {
+  return arg && typeof arg === "object" && "view" in arg && arg.view instanceof EditorView ? arg.view : null;
+}
+
 async function annotate(arg: unknown) {
   const path = argPath(arg);
+  const view = annotationView(arg);
+  if (path && view) return toggleAnnotations(view, path);
   if (!path && getContext().diffEditorFocus) {
     const pane = focusedBlamePane();
     if (pane) await toggleDiffBlame(pane);
@@ -907,7 +914,9 @@ export function registerVcsActions(): () => void {
         // an empty selection is final and does not fall back to the checked changes.
         const dialog = commitDialogTreeSelection();
         if (dialog && !explicit?.length) {
-          if (dialog.paths.length) {
+          if (dialog.unstagedPaths.length) {
+            void executeAction(ROLLBACK_UNSTAGED, dialog.unstagedPaths);
+          } else if (dialog.paths.length) {
             const files = rollbackCandidates(dialog.paths);
             if (files.length) showRollbackDialog(files);
           }
@@ -944,8 +953,13 @@ export function registerVcsActions(): () => void {
               : undefined;
         if (paths?.length) return showRollbackDialog(rollbackCandidates(paths));
         const active = maybeEditorService()?.activePath();
-        const activeChanged = active ? rollbackCandidates([active]) : [];
-        showRollbackDialog(activeChanged.length ? activeChanged : rollbackCandidates());
+        // From the Commit dialog, only changes of the changelist it shows.
+        const { dialogList } = useCommit.getState();
+        const { status, root } = useVcs.getState();
+        const lists = useChangelists.getState().state;
+        const shown = dialogList ? status.filter((f) => inDialogList(f, root ?? "", lists, dialogList)) : status;
+        const activeChanged = active ? rollbackCandidates([active], shown) : [];
+        showRollbackDialog(activeChanged.length ? activeChanged : rollbackCandidates(undefined, shown));
       },
     },
     {
@@ -1189,9 +1203,8 @@ export function registerVcsActions(): () => void {
         const active = activeEditor();
         const path = target ?? active?.ctx.path;
         if (!path) return false;
-        const editor = active?.ctx.path === path ? active : editorsFor(path)[0];
-        if (editor && (annotationsShown(editor.view) || (!ctx.gitDisabled && hasLinkedHistory(editor.view.state))))
-          return true;
+        const view = annotationView(arg) ?? (active?.ctx.path === path ? active : editorsFor(path)[0])?.view;
+        if (view && (annotationsShown(view) || (!ctx.gitDisabled && hasLinkedHistory(view.state)))) return true;
         return !!ctx.vcsAvailable && !!repoOf(path) && !hasNoCommits(statusOf(path));
       },
       run: ({ arg }) => annotate(arg),

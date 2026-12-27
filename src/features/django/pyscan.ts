@@ -97,6 +97,78 @@ export function pyString(value: string): string | null {
   return /^[rRuU]?(["'])([^"'\\\n]*)\1$/.exec(value.trim())?.[2] ?? null;
 }
 
+const SIMPLE_ESCAPES: Record<string, string> = {
+  "\\": "\\",
+  "'": "'",
+  '"': '"',
+  a: "\x07",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+};
+
+/** A `\xHH`, `\uHHHH` or `\UHHHHHHHH` escape at `s[start]`, else null. */
+function pyHexEscape(s: string, start: number, length: number, max: number): [string, number] | null {
+  const digits = s.slice(start, start + length);
+  if (!new RegExp(`^[0-9a-fA-F]{${length}}$`).test(digits)) return null;
+  const code = parseInt(digits, 16);
+  return code <= max ? [String.fromCodePoint(code), 2 + length] : null;
+}
+
+/** The escape at `s[i]` (`\`) of a non-raw Python string: its value and length. */
+function pyEscape(s: string, i: number): [string, number] | null {
+  const next = s[i + 1]!;
+  const simple = SIMPLE_ESCAPES[next];
+  if (simple !== undefined) return [simple, 2];
+  if (next === "x") return pyHexEscape(s, i + 2, 2, 0xff);
+  if (next === "u") return pyHexEscape(s, i + 2, 4, 0xffff);
+  if (next === "U") return pyHexEscape(s, i + 2, 8, 0x10ffff);
+  if (/[0-7]/.test(next)) {
+    const digits = /^[0-7]{1,3}/.exec(s.slice(i + 1))![0];
+    return [String.fromCharCode(parseInt(digits, 8)), 1 + digits.length];
+  }
+  // Unknown escapes keep their backslash: `\d` stays a regex digit class.
+  return [s.slice(i, i + 2), 2];
+}
+
+/**
+ * The value of a one-line Python string literal (`"x"`, `r'x'`, escapes decoded), else null.
+ * Raw strings keep their backslashes; f-strings and bytes are not read.
+ */
+export function pyStringLiteral(value: string): string | null {
+  const s = value.trim();
+  const head = /^([rRuU]?)(["'])/.exec(s);
+  if (!head) return null;
+  const raw = head[1] === "r" || head[1] === "R";
+  const quote = head[2]!;
+  let out = "";
+  for (let i = head[0].length; i < s.length; i++) {
+    const c = s[i]!;
+    if (c === "\n" || c === "\r") return null;
+    if (c === quote) return i === s.length - 1 ? out : null;
+    if (c !== "\\") {
+      out += c;
+      continue;
+    }
+    if (i + 1 >= s.length) return null;
+    const next = s[i + 1]!;
+    if (next === "\n" || next === "\r") return null;
+    if (raw) {
+      out += c + next;
+      i++;
+      continue;
+    }
+    const escape = pyEscape(s, i);
+    if (!escape) return null;
+    out += escape[0];
+    i += escape[1] - 1;
+  }
+  return null;
+}
+
 /** 0-based line and UTF-16 column of `offset` in `text`. */
 export function position(text: string, offset: number): { line: number; col: number } {
   let line = 0;

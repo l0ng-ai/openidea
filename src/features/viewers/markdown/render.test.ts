@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Marked } from "marked";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import {
+  classifyTableToken,
   createMarkdownRenderer,
   frontMatter,
   headingLine,
@@ -801,5 +802,60 @@ describe("markdown preview re-rendering", () => {
     const root = document.createElement("div");
     root.innerHTML = html;
     expect(root.querySelector('[data-line="2"] b')?.textContent).toBe("Still bold.");
+  });
+});
+
+describe("table inline token wrapping annotations", () => {
+  it("classifies short atomic tokens as nowrap, long unbroken runs as breakable, and multi-word/hyphenated/CJK as default", () => {
+    expect(classifyTableToken("datetime")).toBe("nowrap");
+    expect(classifyTableToken("string")).toBe("nowrap");
+    expect(classifyTableToken("--dry-run")).toBe("nowrap");
+    expect(classifyTableToken("GetItemMetadata")).toBe("nowrap");
+    expect(classifyTableToken("中文标识")).toBe("nowrap");
+
+    expect(classifyTableToken("git fetch origin main && git rebase origin/main")).toBeNull();
+    expect(classifyTableToken("550e8400-e29b-41d4-a716-446655440000")).toBeNull();
+    expect(classifyTableToken("/v1/orders/{id}/cancel")).toBeNull();
+    expect(classifyTableToken("这是一个很长的中文链接标题用于测试表格列宽自动换行")).toBeNull();
+    expect(classifyTableToken("   ")).toBeNull();
+
+    expect(classifyTableToken("packages/checkout-api/src/handlers/inventory/ReservationController.ts")).toBe(
+      "breakable",
+    );
+    expect(classifyTableToken("https://example.com/docs/guides/markdown/tables/column-width-layout")).toBe("breakable");
+    expect(classifyTableToken("very_long_database_column_identifier_without_spaces")).toBe("breakable");
+  });
+
+  it("annotates short and long table cell code/links without marking pre blocks or honoring spoofed attributes", () => {
+    const source = [
+      "| `id` | Type | Reference |",
+      "| --- | --- | --- |",
+      "| `time` | `datetime` | [See `string` docs](https://example.com) |",
+      "| `path` | `packages/checkout-api/src/handlers/inventory/ReservationController.ts` | https://example.com/docs/guides/markdown/tables/column-width-layout |",
+      "| `cmd` | `git fetch origin && git rebase` | [PR-123](https://example.com/pr/123) |",
+      "",
+      '<table><tr><td><pre><code>short</code></pre></td><td><span data-md-nowrap="" data-md-breakable="">spoof</span></td></tr></table>',
+      "",
+      "Outside table `datetime`.",
+    ].join("\n");
+
+    const html = renderMarkdown(source);
+    expect(createMarkdownRenderer()(source)).toBe(html);
+
+    const root = document.createElement("div");
+    root.innerHTML = html;
+
+    const nowrapTexts = [...root.querySelectorAll("[data-md-nowrap]")].map((el) => el.textContent);
+    expect(nowrapTexts).toEqual(["id", "time", "datetime", "string", "path", "cmd", "PR-123"]);
+
+    const breakableTexts = [...root.querySelectorAll("[data-md-breakable]")].map((el) => el.textContent);
+    expect(breakableTexts).toEqual([
+      "packages/checkout-api/src/handlers/inventory/ReservationController.ts",
+      "https://example.com/docs/guides/markdown/tables/column-width-layout",
+    ]);
+
+    expect(root.querySelector("pre code")?.hasAttribute("data-md-nowrap")).toBe(false);
+    expect(root.querySelector("span")?.hasAttribute("data-md-nowrap")).toBe(false);
+    expect(root.querySelector("span")?.hasAttribute("data-md-breakable")).toBe(false);
   });
 });

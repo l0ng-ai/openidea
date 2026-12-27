@@ -10,6 +10,7 @@
  * globally installed tools.
  */
 import type { CargoTarget, RunConfig } from "@/platform/ipc";
+import { cargoTestArgs } from "./cargoType";
 import { ipcPath, isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { isTestPath } from "@/platform/languageSettings";
 import { currentRoots } from "@/platform/projectRoots";
@@ -902,7 +903,7 @@ function cargoTargetProduction(input: ContextInput, s: FileSite, target: CargoTa
   }
   const name = tests ? element.name : `cargo ${subcommand} ${target.name}`;
   const config: RunConfig = {
-    ...fileConfig(s, "cargo", "cargo", args, subcommand === "bench" ? null : "codelldb"),
+    ...fileConfig(s, "cargo", "cargo", cargoTestArgs(args), subcommand === "bench" ? null : "codelldb"),
     id: `context:file:${s.idPath}#${hash(target.manifestPath)}:${target.kind}:${target.name}${tests ? `:${element.path.join("::")}${bench ? ":bench" : ""}` : ""}`,
     name,
     cwd,
@@ -1639,7 +1640,8 @@ export function produceDirectory(input: ContextInput): Produced | null {
           : undefined));
   const go = closest(["go"]);
   const cargo = closest(["cargo"]);
-  if (cargo && /(^|\/)tests$/.test(rel) && !js && !py) return make(cargo, "All Tests", [...cargo.args, "--tests"]);
+  if (cargo && /(^|\/)tests$/.test(rel) && !js && !py)
+    return make(cargo, "All Tests", cargoTestArgs(cargo.args, ["--tests"]));
   if (py && (!js || /(^|\/)tests?$/.test(rel))) {
     const tests = pytestSelection(py, [relToCwd(py) || "."]);
     return make({ ...py, ...tests }, testsIn, tests.args);

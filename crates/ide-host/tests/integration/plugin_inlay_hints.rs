@@ -53,7 +53,7 @@ fn the_kind_needs_plugin_api_1_3() {
     std::fs::create_dir_all(pkg.join("dist")).unwrap();
     std::fs::copy(fixture_dir().join("dist/plugin.wasm"), pkg.join("dist/plugin.wasm")).unwrap();
     let manifest = std::fs::read_to_string(fixture_dir().join("plugin.toml")).unwrap();
-    std::fs::write(pkg.join("plugin.toml"), manifest.replace("\"^1.3\"", "\"^1.0\"")).unwrap();
+    std::fs::write(pkg.join("plugin.toml"), manifest.replace("\"^1.27\"", "\"^1.0\"")).unwrap();
     let err = host.install_from_dir(&pkg, &Consent::all()).unwrap_err();
     assert!(err.message.contains("new in plugin API 1.3"), "{}", err.message);
 }

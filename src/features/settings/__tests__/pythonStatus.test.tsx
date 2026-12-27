@@ -14,12 +14,20 @@ const mocks = vi.hoisted(() => ({
   effective: vi.fn(),
   detect: vi.fn(),
   set: vi.fn(),
+  listeners: new Map<string, Set<(event: unknown) => void>>(),
   component: null as React.ComponentType | null,
 }));
 vi.mock("@/platform/ipc", () => ({
   call: (p: unknown) => p,
   isTauri: () => true,
-  onIdeEvent: () => () => {},
+  onIdeEvent: (type: string, handler: (event: unknown) => void) => {
+    let handlers = mocks.listeners.get(type);
+    if (!handlers) mocks.listeners.set(type, (handlers = new Set()));
+    handlers.add(handler);
+    return () => {
+      handlers.delete(handler);
+    };
+  },
   commands: {
     indexFileExtensions: mocks.extensions,
     findFilesNamed: mocks.named,
@@ -45,7 +53,15 @@ import {
   nearMember,
   usePythonInterpreterBanner,
 } from "../languages/PythonStatus";
-import { rememberSdk, useSdks } from "../languages/api";
+import { detectSdks, rememberSdk, useSdks } from "../languages/api";
+
+type FsChange = { created: string[]; modified: string[]; removed: string[] };
+
+const emit = (type: string, event: unknown) =>
+  act(() => {
+    for (const handler of mocks.listeners.get(type) ?? []) handler(event);
+  });
+const fsChanged = (change: FsChange) => emit("fsChanged", change);
 
 let dispose: (() => void) | undefined;
 beforeEach(() => {
@@ -64,7 +80,8 @@ afterEach(() => {
   cleanup();
   dispose?.();
   dispose = undefined;
-  useSdks.setState({ byKind: {} });
+  mocks.listeners.clear();
+  useSdks.setState({ byKind: {}, loading: {}, errors: {}, revisions: {} });
 });
 
 const mount = () => {
@@ -222,6 +239,9 @@ describe("Python interpreter status", () => {
     mocks.effective.mockResolvedValue("/venv/python");
     mocks.detect.mockResolvedValue([{ path: "/venv/python", name: "Python 3.12 (.venv)" }]);
     act(() => useProject.setState({ settings: { languages: { python: { interpreter: "/venv/python" } } } as never }));
+    // The backend announces a setting write so cached interpreter lists (which include the
+    // configured interpreter) are re-read.
+    emit("settingsChanged", { key: "languages.python.interpreter" });
     await screen.findByText("Python 3.12 (.venv)");
     rerender();
     expect(result.current).toBeNull();
@@ -275,6 +295,80 @@ describe("Python interpreter status", () => {
     await act(async () => finish([{ path: "/old/python", name: "Python 3.12" } as Sdk]));
     expect(screen.queryByRole("button")).toBeNull();
   });
+  it("shares the cached interpreter list without detecting again", async () => {
+    mocks.extensions.mockResolvedValue([{ extension: "py", files: 1 }]);
+    mocks.effective.mockResolvedValue("/venv/python");
+    useSdks.setState({ byKind: { python: [{ path: "/venv/python", name: "Python 3.12 (cached)" } as Sdk] } });
+    mount();
+    await screen.findByRole("button", { name: "Python Interpreter: Python 3.12 (cached)" });
+    expect(mocks.detect).not.toHaveBeenCalled();
+  });
+  it("triggers detection once on mount and shares the cached list with other consumers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mocks.extensions.mockResolvedValue([{ extension: "py", files: 1 }]);
+      mocks.effective.mockResolvedValue("/venv/python");
+      mocks.detect.mockResolvedValue([{ path: "/venv/python", name: "Python 3.12 (.venv)" }]);
+      mount();
+      await screen.findByRole("button", { name: "Python Interpreter: Python 3.12 (.venv)" });
+      expect(mocks.detect).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      expect(mocks.detect).toHaveBeenCalledTimes(1);
+      expect((await detectSdks("python")).map((sdk) => sdk.path)).toEqual(["/venv/python"]);
+      expect(mocks.detect).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("does not re-detect when ordinary project files are created or removed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mocks.extensions.mockResolvedValue([{ extension: "py", files: 1 }]);
+      mocks.effective.mockResolvedValue("/venv/python");
+      mocks.detect.mockResolvedValue([{ path: "/venv/python", name: "Python 3.12 (.venv)" }]);
+      mount();
+      await screen.findByRole("button", { name: "Python Interpreter: Python 3.12 (.venv)" });
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      const effectiveCalls = mocks.effective.mock.calls.length;
+      fsChanged({ created: ["/project/src/__pycache__/a.cpython-312.pyc"], modified: [], removed: [] });
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      fsChanged({ created: [], modified: [], removed: ["/project/pkg/mod.py"] });
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      expect(mocks.detect).toHaveBeenCalledTimes(1);
+      expect(mocks.effective).toHaveBeenCalledTimes(effectiveCalls);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("forces a fresh detection when an environment appears or disappears", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mocks.extensions.mockResolvedValue([{ extension: "py", files: 1 }]);
+      mocks.effective.mockResolvedValue("/usr/bin/python3");
+      mocks.detect.mockResolvedValue([{ path: "/usr/bin/python3", name: "Python 3.11" }]);
+      mount();
+      await screen.findByRole("button", { name: "Python Interpreter: Python 3.11" });
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      expect(mocks.detect).toHaveBeenCalledTimes(1);
+      mocks.effective.mockResolvedValue("/project/.venv/bin/python");
+      mocks.detect.mockResolvedValue([
+        { path: "/project/.venv/bin/python", name: "Python 3.12 (.venv)" },
+        { path: "/usr/bin/python3", name: "Python 3.11" },
+      ]);
+      fsChanged({ created: ["/project/.venv/pyvenv.cfg"], modified: [], removed: [] });
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      expect(mocks.detect).toHaveBeenCalledTimes(2);
+      expect(await screen.findByRole("button", { name: "Python Interpreter: Python 3.12 (.venv)" })).toBeTruthy();
+      mocks.effective.mockResolvedValue("/usr/bin/python3");
+      mocks.detect.mockResolvedValue([{ path: "/usr/bin/python3", name: "Python 3.11" }]);
+      fsChanged({ created: [], modified: [], removed: ["C:\\project\\env\\python.exe"] });
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      expect(mocks.detect).toHaveBeenCalledTimes(3);
+      expect(await screen.findByRole("button", { name: "Python Interpreter: Python 3.11" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("picks up an environment created outside the project", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -288,7 +382,8 @@ describe("Python interpreter status", () => {
       act(() => rememberSdk("python", { path: python, name: "Python 3.12 (demo)", source: "conda" } as Sdk));
       await act(() => vi.advanceTimersByTimeAsync(400));
       await screen.findByRole("button", { name: "Python Interpreter: Python 3.12 (demo)" });
-      expect(mocks.detect).toHaveBeenCalledTimes(2);
+      // The remembered environment is already in the shared list; no full re-scan is needed.
+      expect(mocks.detect).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

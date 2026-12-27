@@ -38,6 +38,7 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
 }));
 
 const { gotoTargets } = await import("./navigation");
+const { useProject } = await import("@/platform/project");
 const { lspDoc } = await import("./lsp");
 const { closePopup } = await import("./popupStore");
 const { invalidateConfigurationNavigation } = await import("./configurationNavigation");
@@ -83,6 +84,26 @@ afterEach(() => {
 
 /** Go to Implementation on `Search`, at the method's name. */
 const gotoSearch = () => gotoTargets(view, "implementation", TEXT.indexOf("Search") + 2);
+
+it("keeps manual Java implementation navigation with both arrows and Inheritors off", async () => {
+  const text = "interface Store { void search(); }";
+  view.destroy();
+  view = editor(text, "java", "/p/Store.java");
+  const editorSettings = {
+    gutterIconsDisabled: ["inheritors", "supers"],
+    inlay: { codeVision: true, codeVisionInheritors: false },
+  };
+  const previous = useProject.getState().settings;
+  try {
+    useProject.setState({ settings: { editor: editorSettings } as never });
+    lspGotoImplementation.mockResolvedValue(ok([loc("/p/StoreImpl.java", 2, 14)]));
+    await gotoTargets(view, "implementation", text.indexOf("search") + 1);
+    expect(lspGotoImplementation).toHaveBeenCalledOnce();
+    expect(openFile).toHaveBeenCalledWith("/p/StoreImpl.java", { selection: { line: 2, col: 14 }, focus: true });
+  } finally {
+    useProject.setState({ settings: previous });
+  }
+});
 
 describe("Go to Implementation on a symbol nothing implements", () => {
   it("navigates to the declaration, like IDEA", async () => {

@@ -12,6 +12,7 @@ import { comparePos, rangeToOffsets } from "./positions";
 import { closePopup, openPopup, useLspPopup, type LspPopup } from "./popupStore";
 import { actionsForDiagnostic } from "./intentions";
 import { importFixes } from "./autoImport";
+import { importedNames } from "./jvmImports";
 
 const WAIT_MS = 8000;
 const SETTLE_MS = 200;
@@ -45,6 +46,14 @@ export function pastedDiagnostics(
 /** The import fixes among `actions`: several when more than one class or module has the name. */
 export function pastedImports(actions: readonly CodeAction[]): CodeAction[] {
   return importFixes(actions);
+}
+
+/** What the dialog calls `fix`: the class a Java fix imports for `name`, as in IDEA, else the server's title. */
+function importTitle(language: string, name: string, fix: CodeAction): string {
+  if (language !== "java") return fix.title;
+  const added = fix.edit?.files.flatMap((f) => (f.kind === "edit" ? f.edits.map((e) => e.new_text) : [])) ?? [];
+  const classes = importedNames(added.join("\n"), name);
+  return classes.length === 1 ? classes[0]! : fix.title;
 }
 
 interface LspTextEdit {
@@ -115,6 +124,7 @@ export function withCommandEdit(action: CodeAction, path: string): CodeAction {
 
 interface PastedImport {
   action: CodeAction;
+  title: string;
   /** The unresolved name this is one of several candidates for; `null`: its only import. */
   choice: number | null;
 }
@@ -285,7 +295,8 @@ const importsOnPastePlugin = ViewPlugin.fromClass(
         for (const d of diagnostics) {
           // A name used again needs the same import: one query answers for all its uses.
           const { from, to } = rangeToOffsets(p.doc, d.range);
-          const key = JSON.stringify([p.doc.sliceString(from, to), d.message, d.code, d.source]);
+          const name = p.doc.sliceString(from, to);
+          const key = JSON.stringify([name, d.message, d.code, d.source]);
           if (seen.has(key)) continue;
           seen.add(key);
           // Many names take longer than one wait; only a stalled query expires.
@@ -331,7 +342,8 @@ const importsOnPastePlugin = ViewPlugin.fromClass(
             if (!pastedImports([fix]).length || !mergePastedImports(doc.path, [fix])) continue;
             if (imports.some((a) => JSON.stringify(a.action.edit) === JSON.stringify(fix.edit))) continue;
             const certain = imports.filter((a) => a.choice === null).map((a) => a.action);
-            if (mergePastedImports(doc.path, [...certain, fix])) imports.push({ action: fix, choice });
+            if (mergePastedImports(doc.path, [...certain, fix]))
+              imports.push({ action: fix, title: importTitle(doc.language, name, fix), choice });
           }
         }
         if (!this.current(p) || !imports.length) return;
@@ -344,7 +356,7 @@ const importsOnPastePlugin = ViewPlugin.fromClass(
         else if (!useLspPopup.getState().popup) {
           p.popup = {
             kind: "importsOnPaste",
-            imports: imports.map((a) => ({ title: a.action.title, choice: a.choice })),
+            imports: imports.map(({ title, choice }) => ({ title, choice })),
             onApply: (selected) =>
               void this.apply(
                 p,

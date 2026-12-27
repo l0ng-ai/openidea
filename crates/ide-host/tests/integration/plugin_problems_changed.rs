@@ -108,10 +108,9 @@ async fn problems_changed_paths_require_events_and_advertise_legacy() {
     //    subscription still works on 1.25.
     let old_pkg = tmp.path().join("decorations-125");
     std::fs::create_dir_all(old_pkg.join("dist")).unwrap();
-    let manifest = std::fs::read_to_string(fixture().join("plugin.toml"))
-        .unwrap()
-        .replace("engines.openidea = \"^1.26\"", "engines.openidea = \"^1.25\"");
-    std::fs::write(old_pkg.join("plugin.toml"), manifest).unwrap();
+    let mut manifest: toml::Table = std::fs::read_to_string(fixture().join("plugin.toml")).unwrap().parse().unwrap();
+    manifest["engines"]["openidea"] = "^1.25".into();
+    std::fs::write(old_pkg.join("plugin.toml"), toml::to_string(&manifest).unwrap()).unwrap();
     std::fs::copy(fixture().join("dist/plugin.wasm"), old_pkg.join("dist/plugin.wasm")).unwrap();
     let old =
         Arc::new(PluginHost::new(tmp.path().join("plugins-old"), Arc::new(|_: Option<&str>, _| {}), limits()).unwrap());

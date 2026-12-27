@@ -18,8 +18,8 @@ import { commitHunk, hunkChanges, hunkRepository, type ShownHunk } from "./commi
 import { useCommit } from "./commitStore";
 import { useStagingArea } from "./staging";
 import { useVcs } from "./store";
-import { compareWords, type Range as WordChange } from "./comparison";
-import { DiffTooBigError } from "./comparison/lcs";
+import { compareWords, type Range as WordChange } from "@/editor/comparison";
+import { DiffTooBigError } from "@/editor/comparison/lcs";
 import {
   editableHunk,
   editorHunks,

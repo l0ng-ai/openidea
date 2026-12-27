@@ -147,13 +147,14 @@ fn collect_run_xml(root: &Path, suffix: &str, depth: usize, out: &mut Vec<(usize
 }
 
 /// The configurations of `manager` (`RunManager` in workspace.xml), without IDEA's templates for
-/// new configurations and the temporary ones it makes for a single run.
+/// new configurations. Temporary configurations stay: IDEA writes them to workspace.xml and keeps
+/// them there across sessions, and for Spring Boot and similar types they may be the only copy.
 fn configurations<'a>(doc: &'a El, manager: &'a str) -> impl Iterator<Item = &'a El> {
     std::iter::once(doc)
         .chain(doc.children.iter())
         .filter(move |c| c.name == "component" && c.attr("name") == Some(manager))
         .flat_map(|component| component.children_named("configuration"))
-        .filter(|c| c.attr("default") != Some("true") && c.attr("temporary") != Some("true"))
+        .filter(|c| c.attr("default") != Some("true"))
 }
 
 pub(crate) fn entries(root: &Path, env: &BTreeMap<String, String>) -> IdeResult<Vec<Entry>> {

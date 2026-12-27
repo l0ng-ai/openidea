@@ -12,7 +12,7 @@ import { GutterMarker, type EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { onEditorEvent, type EditorDocContext } from "@/editor/api";
 import { featureBackoff } from "@/editor/lsp/availability";
-import { affectsMarkers } from "@/editor/navigation/implementationGutter";
+import { affectsMarkers, onlyWritten } from "@/editor/navigation/implementationGutter";
 import { withDocument } from "@/editor/lsp/files";
 import { lspRequest } from "@/editor/lsp/lsp";
 import { comparePos, offsetToPos, posToOffset } from "@/editor/lsp/positions";
@@ -255,7 +255,7 @@ function visibleCandidates(view: EditorView): RecursiveCallCandidate[] {
  */
 export const watchOtherFiles =
   (ctx: EditorDocContext) =>
-  (stale: () => void): (() => void) => {
+  (stale: () => void, retry: () => void): (() => void) => {
     const offs = [
       onEditorEvent((e) => {
         if ((e.type === "docChanged" && e.doc !== ctx.doc) || e.type === "docClosed") stale();
@@ -265,7 +265,9 @@ export const watchOtherFiles =
       }),
       onIdeEvent("workspaceEditApplied", stale),
       onIdeEvent("fsChanged", (e) => {
-        if (affectsMarkers([...e.created, ...e.modified, ...e.removed])) stale();
+        // A save of this file keeps its answers; a withdrawn one is missing from them.
+        if (onlyWritten(e) === ctx.path) retry();
+        else if (affectsMarkers([...e.created, ...e.modified, ...e.removed])) stale();
       }),
     ];
     return () => offs.forEach((off) => off());

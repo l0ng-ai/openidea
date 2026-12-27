@@ -111,6 +111,11 @@
 .fieldSelect {
   max-width: 100%;
 }
+.parentSelect {
+  width: 220px;
+  max-width: 100%;
+  justify-self: start;
+}
 .hint,
 .fieldHint {
   color: var(--fg-subtle);

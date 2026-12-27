@@ -21,7 +21,7 @@ import {
 } from "./dialect";
 import { lex, type Token } from "./lexer";
 
-type SqlFormatStyle = SqlCaseStyle & Partial<SqlWrapping> & { hardWrapAt?: number };
+type SqlFormatStyle = SqlCaseStyle & Partial<SqlWrapping> & { hardWrapAt?: number; indent?: number };
 
 export interface SqlEdit {
   from: number;
@@ -206,9 +206,11 @@ const ITEM_COLUMN: Record<string, number> = { SELECT: 7, FROM: 5, SET: 4, VALUES
 const CALL_KEYWORDS = new Set(["CAST"]);
 
 interface Frame {
-  kind: "query" | "create" | "plain" | "list";
+  kind: "query" | "create" | "plain" | "list" | "condition";
   /** Bracket depth for arrays and objects inside a wrapping list. */
   wrap?: { brackets: number };
+  /** Leading column of the line that opened an indented query or predicate group. */
+  parentIndent?: number;
   /** Column where the block's clauses start. */
   indent: number;
   clause: string;
@@ -274,6 +276,50 @@ function columnsFit(items: Item[], start: number, width: number): boolean {
   return true;
 }
 
+/** BETWEEN consumes its own AND at the same parenthesis depth. */
+function isConnective(word: string, state: { between: boolean }): boolean {
+  if (word === "BETWEEN") state.between = true;
+  if (word === "AND" && state.between) {
+    state.between = false;
+    return false;
+  }
+  return word === "AND" || word === "OR";
+}
+
+/** Identify predicate groups before laying out their first line. */
+function conditionGroups(items: Item[], source: string): Set<number> {
+  const groups = new Set<number>();
+  const stack: { start: number; predicate: boolean; between: boolean }[] = [];
+  let previous: Item | undefined;
+  items.forEach((item, i) => {
+    if (item.kind === "comment") return;
+    const current = stack.at(-1);
+    if (isP(item, "(")) {
+      const predicate =
+        !!previous &&
+        (AND_OR_CLAUSES.has(previous.upper) ||
+          ["AND", "OR", "NOT"].includes(previous.upper) ||
+          (isP(previous, "(") && !!current?.predicate));
+      stack.push({ start: i, predicate, between: false });
+    } else if (isP(item, ")") && current) {
+      stack.pop();
+      const parent = stack.at(-1);
+      const open = items[current.start]!;
+      if (current.predicate && source.slice(open.to, items[current.start + 1]!.from).includes("\n"))
+        groups.add(current.start);
+      if (parent?.predicate && groups.has(current.start)) groups.add(parent.start);
+    } else if (current && item.kind === "word") {
+      if (current.predicate && isConnective(item.upper, current)) groups.add(current.start);
+      if (isP(previous, "(") && (item.upper === "SELECT" || item.upper === "WITH")) {
+        const parent = stack.at(-2);
+        if (parent?.predicate) groups.add(parent.start);
+      }
+    }
+    previous = item;
+  });
+  return groups;
+}
+
 function formatStatement(
   items: Item[],
   source: string,
@@ -283,6 +329,9 @@ function formatStatement(
 ): string {
   const lines: string[] = [];
   let line = "";
+  const step = style.indent ?? 4;
+  const indentConditions = style.subqueryIndentation === "indent";
+  const groups = indentConditions || style.keepExistingLineBreaks ? conditionGroups(items, source) : null;
   const margin = (style.hardWrapAt ?? 120) - base.length;
   let split: { at: number; indent: number; depth: number } | null = null;
   const newline = (column: number) => {
@@ -302,38 +351,72 @@ function formatStatement(
 
   items.forEach((it, i) => {
     const frame = frames.at(-1)!;
-    const glued = isGlued(prev, it, items[i - 2], driver);
+    // Empty dimensions belong to a PostgreSQL type. Leave nonempty subscripts and slices alone.
+    const arraySuffix =
+      driver === "postgres" &&
+      ((isP(it, "[") &&
+        isP(items[i + 1], "]") &&
+        (prev?.kind === "word" || prev?.kind === "quoted" || isP(prev, "]") || isP(prev, ")"))) ||
+        (isP(prev, "[") && isP(it, "]")));
+    const glued = arraySuffix || isGlued(prev, it, items[i - 2], driver);
     /** `#order` names a temporary table, not a clause. */
     const inName = glued && isP(prev, "#");
     const word = it.kind === "word" && !inName ? it.upper : "";
     const isQuery = frame.kind === "query";
+    const startsClause = isClause(word) && !(word === "FROM" && prev?.upper === "DISTINCT");
 
     // Line breaks before the token.
     const afterLineComment = isLineComment(prev);
-    if (afterLineComment) {
-      newline(isQuery && frame.clause in ITEM_COLUMN ? frame.indent + ITEM_COLUMN[frame.clause]! : frame.indent);
+    const closesQuery = isQuery && frames.length > 1 && isP(it, ")") && style.closingParenthesis === "parent";
+    const connective = isConnective(word, frame);
+    const preservedBreak = style.keepExistingLineBreaks && prev && source.slice(prev.to, it.from).includes("\n");
+    const joinsFrom = frame.clause === "FROM" && JOIN_START.has(word) && !JOIN_MODIFIERS.has(prev?.upper ?? "");
+    if (frame.kind === "condition" && isP(it, ")") && (indentConditions || afterLineComment || preservedBreak)) {
+      newline(style.closingParenthesis === "parent" ? frame.parentIndent! : frame.indent);
+    } else if (closesQuery) {
+      newline(frame.parentIndent ?? frames.at(-2)!.indent);
+    } else if (connective && indentConditions && (frame.kind === "condition" || AND_OR_CLAUSES.has(frame.clause))) {
+      newline(frame.kind === "condition" ? frame.indent : frame.indent + step);
+    } else if (afterLineComment) {
+      const continuesList = isQuery && frame.clause in ITEM_COLUMN && !startsClause && !joinsFrom;
+      newline(continuesList ? frame.indent + ITEM_COLUMN[frame.clause]! : frame.indent);
     } else if (ended && it.kind !== "comment") {
       newline(frame.indent);
     } else if (it.kind === "punct" && it.text === ")" && frame.kind === "create") {
       newline(frames.at(-2)!.indent);
     } else if (isQuery && word && frame.count > 0) {
-      if (isClause(word)) {
+      if (startsClause) {
         if (!atLineStart()) newline(frame.indent);
       } else if (word === "ON" && frame.clause === "VALUES") {
         newline(frame.indent);
-      } else if (JOIN_START.has(word) && !JOIN_MODIFIERS.has(prev?.upper ?? "") && frame.clause === "FROM") {
-        newline(frame.indent + 9);
-      } else if ((word === "AND" || word === "OR") && AND_OR_CLAUSES.has(frame.clause)) {
-        if (word === "AND" && frame.between) frame.between = false;
-        else newline(frame.indent + (word === "AND" ? 2 : 3));
+      } else if (joinsFrom) {
+        newline(frame.indent + (style.joinIndentation === "from" ? 0 : 9));
+      } else if (connective && AND_OR_CLAUSES.has(frame.clause)) {
+        newline(frame.indent + (word === "AND" ? 2 : 3));
       } else if ((word === "INSERT" || word === "UPDATE" || word === "DELETE") && isP(prev, ")")) {
         // The statement after `with x as (…)`.
         newline(frame.indent);
       }
     }
 
-    if (style.keepExistingLineBreaks && prev && !atLineStart() && source.slice(prev.to, it.from).includes("\n")) {
-      newline(frame.kind === "list" && isP(it, ")") ? frames.at(-2)!.indent : frame.indent);
+    if (!arraySuffix && preservedBreak && !atLineStart()) {
+      const projection = frame.clause === "SELECT" && style.selectColumnsWrapping === "ifLong" && isP(prev, ",");
+      if (projection) newline(frame.indent + ITEM_COLUMN.SELECT!);
+      else if (frame.kind === "list" && isP(it, ")")) newline(frames.at(-2)!.indent);
+      else if (indentConditions && AND_OR_CLAUSES.has(frame.clause) && (prev?.upper === "AND" || prev?.upper === "OR"))
+        newline(frame.indent + step);
+      else newline(frame.indent);
+    }
+
+    if (
+      style.blankLinesAroundUnion === "preserve" &&
+      prev &&
+      isQuery &&
+      (word === "UNION" || frame.clause === "UNION")
+    ) {
+      const breaks = source.slice(prev.to, it.from).split("\n").length - 1;
+      if (breaks > 1 && !atLineStart()) newline(frame.indent);
+      for (let n = 1; n < breaks; n++) lines.push("");
     }
 
     // The token itself; a comma after a line comment moves before it (`a, -- why`).
@@ -345,6 +428,7 @@ function formatStatement(
       if (
         !atLineStart() &&
         !glued &&
+        !(driver === "postgres" && prev?.upper === "ANY" && isP(it, "(") && prev.to === it.from) &&
         !((driver === "snowflake" || driver === "postgres") && isTightPath(prev, it)) &&
         spaceBefore(prev, it, items[i - 2], unary)
       )
@@ -362,15 +446,16 @@ function formatStatement(
       const rest = line.slice(split.at).trimStart();
       // A subquery opened in the moved expression aligns relative to its new position.
       const shift = line.length - rest.length - split.indent;
-      frames[split.depth - 1]!.indent = split.indent;
+      const owner = frames[split.depth - 1]!;
+      if (owner.kind === "list") owner.indent = split.indent;
       for (let j = split.depth; j < frames.length; j++) {
-        if (frames[j]!.kind === "query") frames[j]!.indent -= shift;
+        if (frames[j]!.kind === "query" && frames[j]!.parentIndent === undefined) frames[j]!.indent -= shift;
       }
       line = line.slice(0, split.at);
       newline(split.indent);
       line += rest;
     }
-    if (closingList) split = null;
+    if (closingList || (isP(it, ")") && split?.depth === frames.length)) split = null;
     if (frame.wrap) {
       if (isP(it, "[") || isP(it, "{")) frame.wrap.brackets++;
       if (isP(it, "]") || isP(it, "}")) frame.wrap.brackets = Math.max(0, frame.wrap.brackets - 1);
@@ -384,18 +469,22 @@ function formatStatement(
       frame.between = false;
     }
     if (isQuery && word) {
-      if (isClause(word)) frame.clause = word;
-      else if (
+      if (startsClause || (word === "WITH" && !frame.clause)) {
+        frame.clause = word;
+        frame.wrap = word === "SELECT" && style.selectColumnsWrapping === "ifLong" ? { brackets: 0 } : undefined;
+      } else if (
         (style.wrapColumns || style.keepExistingLineBreaks) &&
         (word === "INSERT" || word === "REPLACE") &&
         (!frame.clause || isP(prev, ")"))
       )
         frame.clause = "INSERT";
       else if (word === "ON" && frame.clause === "VALUES") frame.clause = "CONFLICT";
-      if (word === "BETWEEN") frame.between = true;
     }
     if (it.kind === "punct" && it.text === "(") {
       const next = items[i + 1];
+      let first = i + 1;
+      while (items[first]?.kind === "comment") first++;
+      const head = items[first];
       if (create && frames.length === 1 && isCreateBodyParen(items, i)) {
         // `create table t\n(\n    a int,\n    …\n)`.
         line = line.slice(0, -1).trimEnd();
@@ -404,10 +493,24 @@ function formatStatement(
         frames.push({ kind: "create", indent: frame.indent + 4, clause: "", count: 0, between: false });
         newline(frame.indent + 4);
       } else if (
-        next?.kind === "word" &&
-        (next.upper === "SELECT" || next.upper === "WITH" || (driver === "duckdb" && next.upper === "FROM"))
+        head?.kind === "word" &&
+        (head.upper === "SELECT" ||
+          head.upper === "WITH" ||
+          (driver === "duckdb" && head.upper === "FROM") ||
+          (frame.clause === "WITH" &&
+            style.cteIndentation === "indent" &&
+            ["INSERT", "UPDATE", "DELETE", "MERGE", "VALUES"].includes(head.upper)) ||
+          (head.upper === "VALUES" &&
+            style.subqueryIndentation === "indent" &&
+            frame.clause !== "VALUES" &&
+            frame.clause !== "INSERT"))
       ) {
-        frames.push({ kind: "query", indent: line.length, clause: "", count: 0, between: false });
+        const cte = frame.clause === "WITH";
+        const block = (cte ? style.cteIndentation : style.subqueryIndentation) === "indent";
+        const parentIndent = block ? line.length - line.trimStart().length : undefined;
+        const indent = parentIndent === undefined ? line.length : parentIndent + step;
+        frames.push({ kind: "query", indent, parentIndent, clause: "", count: 0, between: false });
+        if (block) newline(indent);
       } else if (
         isQuery &&
         (frame.clause === "INSERT" || (frame.clause === "VALUES" && (style.wrapValues || style.keepExistingLineBreaks)))
@@ -434,17 +537,26 @@ function formatStatement(
         else if (wrap && next && !isP(next, ")"))
           split = { at: line.length, indent: continuation, depth: frames.length };
         if (frame.clause === "INSERT") frame.clause = "";
+      } else if (groups?.has(i) && (AND_OR_CLAUSES.has(frame.clause) || frame.kind === "condition")) {
+        const parentIndent = line.length - line.trimStart().length;
+        const indent = parentIndent + step;
+        frames.push({ kind: "condition", parentIndent, indent, clause: "", count: 0, between: false });
+        if (indentConditions) newline(indent);
       } else {
         frames.push({ kind: "plain", indent: frame.indent, clause: "", count: 0, between: false });
       }
     } else if (it.kind === "punct" && it.text === ")" && frames.length > 1) {
       frames.pop();
     } else if (it.kind === "punct" && it.text === ",") {
-      if (atLineStart()) {
-        // Already broken after a line comment.
-      } else if (frame.wrap?.brackets === 0 && !isLineComment(items[i + 1])) {
-        split = { at: line.length, indent: frame.indent, depth: frames.length };
-      } else if (frame.kind === "create") newline(frame.indent);
+      if (atLineStart() || (isQuery && isLineComment(items[i + 1]))) {
+        // Keep a trailing comment on its item. A comma moved before it already started the next line.
+      } else if (frame.wrap) {
+        if (frame.wrap.brackets === 0 && !isLineComment(items[i + 1])) {
+          const indent = isQuery ? frame.indent + ITEM_COLUMN.SELECT! : frame.indent;
+          split = { at: line.length, indent, depth: frames.length };
+        }
+      } else if (frame.kind === "create" || (frame.clause === "WITH" && style.cteIndentation === "indent"))
+        newline(frame.indent);
       else if (isQuery && frame.clause in ITEM_COLUMN) newline(frame.indent + ITEM_COLUMN[frame.clause]!);
     }
     prev = it;

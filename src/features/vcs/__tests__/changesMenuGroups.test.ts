@@ -63,7 +63,13 @@ it("offers Git Log file actions the files still present after the change", () =>
   );
   dispose = registerMenuGroup({ id: "exporter", menus: ["gitLogChanges"], items });
   const menu = changesMenu([logChange("src/A.java", "b"), logChange("gone.txt", null), logChange("src/A.java", "b")]);
-  expect(items).toHaveBeenLastCalledWith("gitLogChanges", { paths: ["/p/src/A.java"] });
+  expect(items).toHaveBeenLastCalledWith("gitLogChanges", {
+    paths: ["/p/src/A.java"],
+    revisions: [
+      { path: "/p/src/A.java", revision: "b" },
+      { path: "/p/gone.txt", revision: null },
+    ],
+  });
   expect(menu.find((i) => i.kind === "action" && i.action === "test.export")).toMatchObject({
     arg: ["/p/src/A.java"],
   });

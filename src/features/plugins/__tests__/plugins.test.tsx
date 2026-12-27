@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { Consent, InstallPreview, MarketPlugin, PluginInfo, ProjectInfo } from "@/bindings";
+import { emitLocalIdeEvent } from "@/platform/ipc";
 import * as remote from "@/platform/remote";
 import { _setActiveEditor } from "@/editor/api";
 import { executeAction, executeActionFrom, getAction, registerAction } from "@/platform/actions";
@@ -71,6 +72,17 @@ import {
   usePlugins,
   type ConsentRequest,
 } from "../store";
+
+const replacement = {
+  capability: "process:lint",
+  project: false,
+  path: "/tools/lint",
+  previousSize: 300,
+  previousModifiedMs: 1670000000000,
+  approvedMs: 1680000000000,
+  size: 400,
+  modifiedMs: 1690000000000,
+};
 
 type Note = Parameters<NotificationService["notify"]>[0];
 let notes: Note[];
@@ -1115,6 +1127,69 @@ describe("plugin prompts", () => {
     await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("2", null));
   });
 
+  it("defaults to denial and requires an explicit decision on a replacement", async () => {
+    const user = userEvent.setup();
+    const answerPrompt = vi.fn().mockResolvedValue(undefined);
+    setPluginsBackend({ ...createMemoryPluginsBackend(), answerPrompt });
+    usePlugins.setState({ plugins: [plugin({ id: "p", name: "Lint" })] });
+    render(<MessagesHost />);
+    const request = (promptId: string) =>
+      act(() => {
+        handlePluginEvent({
+          type: "promptRequested",
+          pluginId: "p",
+          promptId,
+          prompt: { kind: "programChanged", change: { ...replacement, project: true } },
+        });
+      });
+    request("1");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("Lint · process:lint (Project)");
+    expect(dialog.textContent).toContain("/tools/lint");
+    expect(dialog.textContent).toContain("300 bytes");
+    expect(dialog.textContent).toContain("400 bytes");
+    expect(dialog.textContent).toContain("arbitrary code on this machine");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Deny" })));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("1", null));
+    request("2");
+    await user.click(screen.getByRole("button", { name: "Allow new version" }));
+    await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("2", ["allow"]));
+  });
+
+  it("offers one review per changed server revision and never approves from the notification", async () => {
+    const user = userEvent.setup();
+    const reapproveProgram = vi.fn().mockResolvedValue(undefined);
+    let revision = "v2";
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      reapproveProgram,
+      program: async () => ({ kind: "changed", path: replacement.path, revision, change: replacement }),
+    });
+    const stop = startRuntimeUi();
+    try {
+      render(<MessagesHost />);
+      const failed = () => emitLocalIdeEvent({ type: "pluginServerLaunchFailed", pluginId: "p", program: "lint" });
+      failed();
+      failed();
+      await waitFor(() => expect(notes).toHaveLength(1));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      const action = notes[0]!.actions![0]!;
+      expect(action.label).toBe("Review");
+      act(() => {
+        void action.run();
+      });
+      expect(reapproveProgram).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Allow new version" }));
+      await waitFor(() => expect(reapproveProgram).toHaveBeenCalledWith("p", "lint", "global", "v2"));
+      revision = "v3";
+      failed();
+      await waitFor(() => expect(notes).toHaveLength(2));
+    } finally {
+      stop();
+    }
+  });
+
   it("confirms the exact host executable and never approves on dismissal", async () => {
     const user = userEvent.setup();
     const answerPrompt = vi.fn().mockResolvedValue(undefined);
@@ -2028,6 +2103,7 @@ describe("marketplace", () => {
       description: "",
       authors: [],
       hasCode: true,
+      gained: [],
       capabilities: [
         { id: "editor.read", description: "Read", risk: "low", optional: false, granted: true },
         { id: "net:a.example", description: "Net", risk: "medium", optional: true, granted: true },
@@ -2515,6 +2591,68 @@ describe("marketplace", () => {
     } finally {
       useI18n.setState({ texts: before });
     }
+  });
+
+  it("confirms a changed executable in place and shows the renewed path", async () => {
+    const user = userEvent.setup();
+    const path = "/opt/custom/git";
+    const base = createMemoryPluginsBackend([
+      plugin({
+        id: "review",
+        name: "Review",
+        capabilities: [{ id: "process:git", description: "Run Git", risk: "high", optional: true, granted: true }],
+      }),
+    ]);
+    let changed = true;
+    const reapproveProgram = vi.fn(async () => {
+      changed = false;
+    });
+    const chooseProgram = vi.fn(base.chooseProgram);
+    setPluginsBackend({
+      ...base,
+      program: async () =>
+        changed ? { kind: "changed", path, revision: "v2", change: { ...replacement, path } } : { kind: "ready", path },
+      reapproveProgram,
+      chooseProgram,
+    });
+    render(
+      <>
+        <PluginsPage initialTab="installed" />
+        <MessagesHost />
+      </>,
+    );
+    const permissions = within(await screen.findByRole("list", { name: "Permissions" }));
+    const approve = () => permissions.getByRole("button", { name: "Approve new file" });
+    expect(await permissions.findByRole("alert")).toHaveTextContent("/opt/custom/git changed since you approved it");
+    await user.click(approve());
+    expect(screen.getByText(/Allow Review to run .*git\? This is equivalent to running arbitrary code/)).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(reapproveProgram).not.toHaveBeenCalled();
+    await user.click(approve());
+    await user.click(screen.getByRole("button", { name: "Allow" }));
+    expect(reapproveProgram).toHaveBeenCalledExactlyOnceWith("review", "git", "global", "v2");
+    expect(chooseProgram).not.toHaveBeenCalled();
+    expect(await permissions.findByText(path)).toBeDefined();
+    expect(permissions.queryByRole("alert")).toBeNull();
+    expect(permissions.queryByRole("button", { name: "Approve new file" })).toBeNull();
+  });
+
+  it("keeps Choose and Reset without offering to approve a missing executable", async () => {
+    setPluginsBackend({
+      ...createMemoryPluginsBackend([
+        plugin({
+          id: "review",
+          capabilities: [{ id: "process:git", description: "Run Git", risk: "high", optional: true, granted: true }],
+        }),
+      ]),
+      program: async () => ({ kind: "unavailable", path: "/opt/custom/git" }),
+    });
+    render(<PluginsPage initialTab="installed" />);
+    const permissions = within(await screen.findByRole("list", { name: "Permissions" }));
+    expect(await permissions.findByRole("alert")).toHaveTextContent("/opt/custom/git is unavailable");
+    expect(permissions.queryByRole("button", { name: "Approve new file" })).toBeNull();
+    expect(permissions.getByRole("button", { name: "Choose executable…" })).toBeEnabled();
+    expect(permissions.getByRole("button", { name: "Reset executable" })).toBeEnabled();
   });
 
   it("warns when a granted Java agent jar changed and can approve it again", async () => {

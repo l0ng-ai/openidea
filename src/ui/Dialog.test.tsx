@@ -6,6 +6,8 @@ import { Checkbox } from "./Checkbox";
 import { Popup } from "./Popup";
 import { isPopupOpen, openLayer } from "./popupState";
 import { usePlatform } from "@/platform/platformInfo";
+import { registerAction } from "@/platform/actions";
+import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { Dialog, dialogPlatformOf, orderDialogButtons, type DialogButton, type DialogPlatform } from "./Dialog";
 
 const labels = (bs: readonly DialogButton[]) => bs.map((b) => b.label);
@@ -903,5 +905,123 @@ describe("Dialog that takes no focus", () => {
     second.close();
     expect(document.activeElement).toBe(second.editor);
     expect(isPopupOpen()).toBe(false);
+  });
+});
+
+describe("the shortcut that closes a tab", () => {
+  const closeTab = vi.fn();
+  const cleanups: (() => void)[] = [];
+  const setup = (modeless: boolean) => {
+    closeTab.mockClear();
+    const keymap = useKeymap.getState();
+    useKeymap.setState({ overrides: { "editor.closeTab": ["Meta+W"] } });
+    cleanups.push(
+      registerAction({ id: "editor.closeTab", title: "Close Tab", run: closeTab }),
+      installKeyboardDispatcher(window),
+      () => useKeymap.setState(keymap),
+    );
+    const onClose = vi.fn();
+    render(
+      <>
+        <input aria-label="editor" />
+        <Dialog open title="Find in Files" modeless={modeless} onClose={onClose}>
+          <input aria-label="query" />
+        </Dialog>
+      </>,
+    );
+    return onClose;
+  };
+  const press = (label: string) =>
+    fireEvent.keyDown(screen.getByLabelText(label), { key: "w", code: "KeyW", metaKey: true });
+  afterEach(() => cleanups.splice(0).forEach((run) => run()));
+
+  it.each([false, true])("closes the dialog that has focus (modeless: %s)", (modeless) => {
+    const onClose = setup(modeless);
+    press("query");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(closeTab).not.toHaveBeenCalled();
+  });
+
+  it("keeps a modeless dialog open for the Escape of a dialog opened from it", () => {
+    const closeInner = vi.fn();
+    const closeOuter = vi.fn();
+    render(
+      <Dialog open title="Evaluate" modeless="window" onClose={closeOuter}>
+        <Dialog open title="Value" onClose={closeInner}>
+          <input aria-label="value" />
+        </Dialog>
+      </Dialog>,
+    );
+    fireEvent.keyDown(screen.getByLabelText("value"), { key: "Escape" });
+    expect(closeInner).toHaveBeenCalledTimes(1);
+    expect(closeOuter).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the window opened later", false],
+    ["the modal opened later", true],
+  ])("Tab in a window dialog goes to the upper of it and a modal dialog: %s", (_, windowFirst) => {
+    const closeModal = vi.fn();
+    const modal = (
+      <Dialog key="modal" open title="Mark Object" onClose={closeModal}>
+        <input aria-label="label" />
+      </Dialog>
+    );
+    const beside = (
+      <Dialog key="window" open title="Evaluate" modeless="window" onClose={() => {}}>
+        <input aria-label="expression" data-autofocus="" />
+        <button type="button">History</button>
+      </Dialog>
+    );
+    render(<>{windowFirst ? [beside, modal] : [modal, beside]}</>);
+    const field = screen.getByLabelText("expression");
+    act(() => field.focus());
+    fireEvent.keyDown(field, { key: "Tab" });
+    // Under a modal dialog the window's fields are behind it: the modal takes the focus back.
+    expect(document.activeElement).toBe(
+      windowFirst ? screen.getByLabelText("label") : screen.getByRole("button", { name: "History" }),
+    );
+    expect(closeModal).not.toHaveBeenCalled();
+  });
+
+  it("gives the focus back to where it was last, however it came into a window dialog", () => {
+    const ui = (open: boolean) => (
+      <>
+        <button type="button">opener</button>
+        <button type="button">editor</button>
+        <Dialog open={open} title="Evaluate" modeless="window" onClose={() => {}}>
+          <input aria-label="expression" data-autofocus="" />
+        </Dialog>
+      </>
+    );
+    const { rerender } = render(ui(false));
+    const editor = screen.getByRole("button", { name: "editor" });
+    screen.getByRole("button", { name: "opener" }).focus();
+    rerender(ui(true));
+    editor.focus();
+    // WebKit at times: the field gets the focus from nowhere.
+    editor.blur();
+    screen.getByLabelText("expression").focus();
+    rerender(ui(false));
+    expect(document.activeElement).toBe(editor);
+  });
+
+  it("leaves the Tab of an input method to it in a window dialog", () => {
+    render(
+      <Dialog open title="Evaluate" modeless="window" onClose={() => {}}>
+        <input aria-label="expression" data-autofocus="" />
+        <button type="button">History</button>
+      </Dialog>,
+    );
+    const field = screen.getByLabelText("expression");
+    fireEvent.keyDown(field, { key: "Tab", keyCode: 229, isComposing: true });
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("still closes the tab when focus is outside a modeless dialog", () => {
+    const onClose = setup(true);
+    press("editor");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(closeTab).toHaveBeenCalledTimes(1);
   });
 });

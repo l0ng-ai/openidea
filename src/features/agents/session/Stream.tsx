@@ -59,7 +59,6 @@ import {
   type ConversationRow,
 } from "./conversationRows";
 import { firstEntry, firstTurn } from "../historyPage";
-import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { FindBar } from "./FindBar";
 import { KeepFoldHeader, OpenFolds } from "./Folds";
 import { Entry, UserMessage } from "./messages";
@@ -455,7 +454,6 @@ export function Stream({
   const offset = firstEntry(entries);
   const child = subagent?.id ?? null;
   const positions = useAgents.getState().scrollPositions;
-  const phone = useActiveWorkspace((s) => !!s.current);
   const [follow] = useState(() => createStreamFollow(key, positions, entries === null));
   const restored = useRef(false);
   const pending = useAgents((s) => (subagent ? undefined : s.pendingPrompts.get(task.id)));
@@ -951,8 +949,8 @@ export function Stream({
       if (restored.current) {
         const top =
           latest.current.visible && el.ownerDocument.visibilityState !== "hidden" ? el.scrollTop : follow.position.top;
-        // Restore the same suffix after a phone workspace switch, not this offset in a newer tail.
-        follow.save(top, follow.position.stick, phone ? firstEntry(latest.current.entries) : undefined);
+        // Read back the same suffix if the conversation is loaded again, not this offset in a newer tail.
+        follow.save(top, follow.position.stick, firstEntry(latest.current.entries) + latest.current.start);
         if (follow.position.stick) {
           savedWindow.get(positions)?.delete(key);
         } else if (latest.current.entries) {
@@ -968,7 +966,7 @@ export function Stream({
         }
       }
     };
-  }, [follow, key, loadWhenStill, pinEnd, positions, trimSlack, updateJumpVisibility, phone]);
+  }, [follow, key, loadWhenStill, pinEnd, positions, trimSlack, updateJumpVisibility]);
   /**
    * The wheel scrolls the innermost container under the pointer, and only that one: a run of
    * calls from its headers, a tool output from its text, the conversation elsewhere. A container

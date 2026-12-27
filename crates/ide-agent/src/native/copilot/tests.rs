@@ -546,6 +546,11 @@ impl Handler for FakeCopilotServer {
                     "conversationTokens": 35_200
                 }
             })),
+            "session.send"
+                if self.background_shell && params.get("mode").and_then(Value::as_str) == Some("immediate") =>
+            {
+                Ok(json!({ "messageId": "msg-steer" }))
+            }
             "session.send" if self.background_shell => {
                 if let Some(peer) = self.peer.get().cloned() {
                     let sid = params["sessionId"].as_str().unwrap_or("cop-sess-1").to_owned();
@@ -867,7 +872,7 @@ async fn shim_forwards_disabled_mcp_servers_on_create_and_resume() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_spares_background_shells_but_aborts_an_autonomous_turn() {
+async fn assistant_idle_ends_turn_with_background_shells_and_autonomous_turns_steer_and_abort() {
     let server =
         Arc::new(FakeCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()), background_shell: true });
     let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
@@ -885,18 +890,22 @@ async fn stop_spares_background_shells_but_aborts_an_autonomous_turn() {
     assert_eq!(init["agentCapabilities"]["_meta"]["openidea"]["backgroundTasks"], true);
     let _: Value = client.request("session/new", json!({ "cwd": "/tmp", "mcpServers": [] }), None).await.unwrap();
 
-    let prompt_client = client.clone();
-    let turn = tokio::spawn(async move {
-        prompt_client
-            .request::<_, Value>(
-                "session/prompt",
-                json!({ "sessionId": "cop-sess-1", "prompt": [{ "type": "text", "text": "watch CI" }] }),
-                None,
-            )
-            .await
-    });
+    // `assistant.idle` finishes the turn even though `session.idle` is deferred while `shell-1` runs.
+    let res: Value = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.request(
+            "session/prompt",
+            json!({ "sessionId": "cop-sess-1", "prompt": [{ "type": "text", "text": "watch CI" }] }),
+            None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(res["stopReason"], "end_turn");
+    assert!(!server.calls.lock().iter().any(|(m, _)| m == "session.abort"));
 
-    // The running shell shows as a background task.
+    // The running shell still shows as a background task on the Ready session and can be stopped.
     let mut shown = None;
     for _ in 0..500 {
         shown = updates.0.lock().iter().find(|u| u["sessionUpdate"] == crate::BACKGROUND_TASKS_UPDATE).cloned();
@@ -922,14 +931,7 @@ async fn stop_spares_background_shells_but_aborts_an_autonomous_turn() {
             .any(|(m, p)| m == "session.tasks.cancel" && p["sessionId"] == "cop-sess-1" && p["id"] == "shell-1")
     );
 
-    // The main loop is idle, so Stop ends the turn even though `session.idle` never comes.
-    assert!(!turn.is_finished());
-    client.notify("session/cancel", json!({ "sessionId": "cop-sess-1" })).unwrap();
-    let res = tokio::time::timeout(Duration::from_secs(5), turn).await.unwrap().unwrap().unwrap();
-    assert_eq!(res["stopReason"], "cancelled");
-    assert!(!server.calls.lock().iter().any(|(m, _)| m == "session.abort"));
-
-    // When the shell wakes the main loop, there is no prompt left to cancel.
+    // When the shell wakes the main loop autonomously, steering joins it and Stop aborts it.
     let peer = server.peer.get().unwrap();
     let event = |kind: &str| {
         peer.notify("session.event", copilot_event("cop-sess-1", json!({"type": kind, "data": {}}))).unwrap();
@@ -950,6 +952,21 @@ async fn stop_spares_background_shells_but_aborts_an_autonomous_turn() {
     };
     event("assistant.turn_start");
     wait("running").await;
+    let _: Value = client
+        .request(
+            "_openidea/steer",
+            json!({ "sessionId": "cop-sess-1", "prompt": [{ "type": "text", "text": "check logs too" }] }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        server
+            .calls
+            .lock()
+            .iter()
+            .any(|(m, p)| { m == "session.send" && p["prompt"] == "check logs too" && p["mode"] == "immediate" })
+    );
     client.notify("session/cancel", json!({ "sessionId": "cop-sess-1" })).unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         while !server.calls.lock().iter().any(|(m, p)| m == "session.abort" && p["sessionId"] == "cop-sess-1") {
@@ -960,6 +977,155 @@ async fn stop_spares_background_shells_but_aborts_an_autonomous_turn() {
     .expect("Stop must abort the autonomous turn");
     event("session.idle");
     wait("idle").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn autopilot_ignores_intermediate_assistant_idle_and_cancel_marks_assistant_idle_aborted() {
+    struct ManualCopilotServer {
+        peer: OnceLock<Peer>,
+        calls: Mutex<Vec<(String, Value)>>,
+    }
+    impl Handler for ManualCopilotServer {
+        fn on_notification(&self, _: &str, _: Value) {}
+        fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+            self.calls.lock().push((method.to_owned(), params));
+            match method {
+                "ping" => Ok(json!({ "protocolVersion": 3, "serverVersion": "1.0.129" })),
+                "models.list" => Ok(json!({
+                    "models": [{
+                        "id": "gemini-4-neon",
+                        "name": "Gemini 4 Neon",
+                        "capabilities": { "limits": { "max_context_window_tokens": 200_000 } }
+                    }]
+                })),
+                "models.listTokenPriceUnits" => Ok(json!({ "units": {} })),
+                "user.settings.get" => Ok(json!({})),
+                "session.create" => Ok(json!({ "sessionId": "cop-manual-1" })),
+                "session.mode.set" | "session.permissions.setApproveAll" | "session.abort" => Ok(json!({})),
+                "session.send" => Ok(json!({ "messageId": "msg-1" })),
+                "commands.list" => Ok(json!({ "commands": [] })),
+                "skills.discover" => Ok(json!({ "skills": [] })),
+                _ => Err((codes::METHOD_NOT_FOUND, format!("unexpected {method}"))),
+            }
+        }
+    }
+
+    let server = Arc::new(ManualCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()) });
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let server_clone = server.clone();
+    let client = attach(updates, move |events| {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let srv_peer = Peer::connect_framed(br, bw, server_clone.clone(), Framing::ContentLength);
+        let _ = server_clone.peer.set(srv_peer);
+        Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+    })
+    .unwrap();
+    let _: Value = client.request("initialize", json!({}), None).await.unwrap();
+    let _: Value = client.request("session/new", json!({ "cwd": "/tmp", "mcpServers": [] }), None).await.unwrap();
+
+    // 1) In interactive mode, cancelling before `assistant.idle` reports `cancelled` even if `data` omits `aborted`.
+    let prompt_client = client.clone();
+    let interactive_turn = tokio::spawn(async move {
+        prompt_client
+            .request::<_, Value>(
+                "session/prompt",
+                json!({ "sessionId": "cop-manual-1", "prompt": [{ "type": "text", "text": "work" }] }),
+                None,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !server.calls.lock().iter().any(|(m, _)| m == "session.send") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    client.notify("session/cancel", json!({ "sessionId": "cop-manual-1" })).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !server.calls.lock().iter().any(|(m, _)| m == "session.abort") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let peer = server.peer.get().unwrap();
+    peer.notify("session.event", copilot_event("cop-manual-1", json!({ "type": "assistant.idle", "data": {} })))
+        .unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(3), interactive_turn).await.unwrap().unwrap().unwrap();
+    assert_eq!(res["stopReason"], "cancelled");
+
+    // 2) The `session.idle` of that turn may come after the next prompt: it must not end the new turn.
+    let prompt_client = client.clone();
+    let next_turn = tokio::spawn(async move {
+        prompt_client
+            .request::<_, Value>(
+                "session/prompt",
+                json!({ "sessionId": "cop-manual-1", "prompt": [{ "type": "text", "text": "next" }] }),
+                None,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while server.calls.lock().iter().filter(|(m, _)| m == "session.send").count() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let event = |kind: &str| {
+        peer.notify("session.event", copilot_event("cop-manual-1", json!({ "type": kind, "data": {} }))).unwrap();
+    };
+    event("session.idle");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!next_turn.is_finished(), "the previous turn's session.idle must not end the new turn");
+    event("assistant.turn_start");
+    event("session.idle");
+    let res = tokio::time::timeout(Duration::from_secs(3), next_turn).await.unwrap().unwrap().unwrap();
+    assert_eq!(res["stopReason"], "end_turn");
+
+    // 3) In autopilot mode, intermediate `assistant.idle` must NOT terminate the turn early.
+    let _: Value = client
+        .request(
+            "session/set_config_option",
+            json!({ "sessionId": "cop-manual-1", "configId": "mode", "value": "autopilot" }),
+            None,
+        )
+        .await
+        .unwrap();
+    let prompt_client = client.clone();
+    let autopilot_turn = tokio::spawn(async move {
+        prompt_client
+            .request::<_, Value>(
+                "session/prompt",
+                json!({ "sessionId": "cop-manual-1", "prompt": [{ "type": "text", "text": "auto" }] }),
+                None,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while server.calls.lock().iter().filter(|(m, _)| m == "session.send").count() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    peer.notify("session.event", copilot_event("cop-manual-1", json!({ "type": "assistant.idle", "data": {} })))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!autopilot_turn.is_finished(), "autopilot turn must survive intermediate assistant.idle");
+    peer.notify(
+        "session.event",
+        copilot_event(
+            "cop-manual-1",
+            json!({ "type": "session.autopilot_stopped", "data": { "reason": "task_complete" } }),
+        ),
+    )
+    .unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(3), autopilot_turn).await.unwrap().unwrap().unwrap();
+    assert_eq!(res["stopReason"], "end_turn");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -7,6 +7,7 @@ import type { LanguageSemantics } from "../languages";
 import { registerLanguageSemantics } from "../languages";
 import {
   pythonFallbackRanges,
+  pythonRangesIn,
   pythonSymbolClasses,
   pythonSymbolKinds,
   pythonSyntaxRanges,
@@ -30,9 +31,13 @@ import { pythonNegateComparisonIntentions } from "./negateComparison";
 import { pythonConditionalIntentions } from "./conditional";
 import { pythonSplitIfIntentions } from "./splitIf";
 import { pythonLambdaIntentions } from "./lambdaToFunction";
+import { pythonComprehensionIntentions } from "./comprehension";
 import { pythonLibraryImports } from "./libraryImports";
+import { pythonImportStyleIntentions } from "./relativeImport";
 import { pythonYieldFromIntentions } from "./yieldFrom";
 import { pythonTypeCommentIntentions } from "./typeComment";
+import { pythonMethodToPropertyIntentions } from "./methodToProperty";
+import { pythonTemplateStringIntentions } from "./templateString";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
 const VARIABLE_KINDS = new Set<PythonSymbolKind>([
@@ -62,6 +67,9 @@ const pythonSemantics: LanguageSemantics = {
     pythonSyntaxRanges(tree, doc, symbols as Map<string, PythonSymbolKind>, format),
   fallbackRanges: (tree, doc, rainbow, symbols) =>
     pythonFallbackRanges(tree, doc, rainbow, symbols as Map<string, PythonSymbolKind>),
+  rangesIn: (tree, doc, windows, rainbow, format) => pythonRangesIn(tree, doc, windows, rainbow, format),
+  // Decorators and the first statement of a body can sit some text before the node they classify.
+  rangesReach: 300,
   tokenClasses({ type, modifiers, kind, classes }) {
     if (modifiers.includes("static")) classes.push("cm-sem-python-static");
     if (type === "method") classes.push("cm-sem-python-method-call");
@@ -92,6 +100,8 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonSplitIfIntentions(view),
       ...pythonLambdaIntentions(view),
       ...pythonYieldFromIntentions(view),
+      ...pythonMethodToPropertyIntentions(view),
+      ...pythonComprehensionIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,
@@ -101,6 +111,8 @@ const pythonSemantics: LanguageSemantics = {
         pythonTypeHintIntentions(view, signal),
         pythonTypeCommentIntentions(view, signal),
         pythonLibraryImports(view, signal),
+        pythonImportStyleIntentions(view, signal),
+        pythonTemplateStringIntentions(view, signal),
       ])
     ).flat(),
   implementMethods: implementPythonAbstractMethods,

@@ -35,7 +35,7 @@ import {
   type SpecName,
 } from "./minitestSpecs";
 import { withNodeTestNamePattern } from "./testing/nodeTest";
-import { cargoBenchArgs } from "./testing/cargoRerun";
+import { cargoBenchArgs, cargoTargetArgs } from "./testing/cargoRerun";
 import { cypressSelection, cypressSpecs } from "./testing/cypress";
 
 export type TargetKind = "main" | "test" | "suite" | "generate";
@@ -1012,7 +1012,7 @@ export function targetConfig(
     case "cargo": {
       const path = target.path.join("::");
       const filter = target.kind === "suite" ? [`${path}::`] : [path, "--exact"];
-      if (!target.bench) return named([...file.args, "--", ...filter]);
+      if (!target.bench) return { ...named(cargoTargetArgs(file.args, filter)), params: {} };
       // A folder of that name inside `src` holds modules.
       const [, dir, binary] = /^(?!(?:.*\/)?src\/)(?:.*\/)?(benches|tests)\/([^/]+)\.rs$/.exec(relPath) ?? [];
       const only = binary ? [dir === "tests" ? "--test" : "--bench", binary] : [];

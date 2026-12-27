@@ -7,7 +7,6 @@ import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
 import {
   intentionProviders,
-  libraryRootPaths,
   offsetsToRange,
   onLibraryRootsChanged,
   quickFixProviders,
@@ -15,7 +14,14 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { holdFileDiagnostics, setFileDiagnostics } from "@/editor/lsp/diagnostics";
-import { forgetTemplates, templateFiles } from "@/editor/templateResolution";
+import {
+  createTemplate,
+  createTemplatePath,
+  forgetTemplates,
+  isTemplateName,
+  templateFiles,
+  templatesElsewhere,
+} from "@/editor/templateResolution";
 import { tx } from "@/platform/i18n";
 import { onIndexListChanged } from "@/platform/indexState";
 import {
@@ -24,17 +30,16 @@ import {
   inspectionProfile,
   subscribeInspectionProfile,
 } from "@/platform/inspections";
-import { call, commands, emitLocalIdeEvent, IpcError, onIdeEvent } from "@/platform/ipc";
-import { ipcPath } from "@/platform/paths";
+import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { editorService, notifications } from "@/workbench/contributions";
-import { parseDjangoTemplate, resolveDjangoTemplate, type TemplateReference } from "./templates";
+import { notifications } from "@/workbench/contributions";
+import { parseDjangoTemplate, resolveDjangoTemplate, templateFileOf, type TemplateReference } from "./templates";
+
+export { createTemplate as createDjangoTemplate, createTemplatePath, isTemplateName, templatesElsewhere };
 
 /** Larger templates are not parsed after each edit. */
 const MAX_LENGTH = 200_000;
 const DELAY_MS = 300;
-/** How many files of installed packages are read for one template name. */
-const PACKAGE_MATCHES = 50;
 
 const projectRoot = () => useProject.getState().project?.root ?? null;
 
@@ -53,13 +58,6 @@ export function djangoTemplateReferences(text: string): TemplateReference[] {
     .sort((a, b) => a.from - b.from);
 }
 
-/** Whether `name` is a relative template name that may be created under `templates/`. */
-export function isTemplateName(name: string): boolean {
-  if (!name || name.startsWith("/") || name.includes("\\") || name.includes("\0")) return false;
-  if (/^[A-Za-z]:/.test(name)) return false;
-  return !name.split("/").includes("..");
-}
-
 /** References in `text` that `files` does not resolve, in source order. */
 export function missingTemplates(
   path: string,
@@ -71,66 +69,14 @@ export function missingTemplates(
   const out: MissingTemplate[] = [];
   for (const ref of djangoTemplateReferences(text)) {
     if (resolveDjangoTemplate(ref.name, path, files, root).length) continue;
-    out.push({ name: ref.name, from: ref.from, to: ref.to });
+    out.push({ name: templateFileOf(ref.name), from: ref.from, to: ref.to });
   }
   return out;
 }
 
-const INSTALLED = /[\\/](?:site|dist)-packages[\\/]?$/;
-
-/**
- * The names among `names` that a file outside the project's `templates` folders may answer: an
- * installed package's template (`admin/base_site.html`), or a file of the project in a folder that
- * `TEMPLATES` names. All of them while the project's packages are not known.
- */
-export async function templatesElsewhere(names: ReadonlySet<string>): Promise<Set<string>> {
-  const packages = libraryRootPaths().filter((path) => INSTALLED.test(path));
-  if (!packages.length) return new Set(names);
-  const found = new Set<string>();
-  await Promise.all(
-    [...names].map(async (name) => {
-      const [own, installed] = await Promise.all([
-        call(commands.findFilesNamed(name.slice(name.lastIndexOf("/") + 1))),
-        call(commands.findLibraryFiles(packages, `templates/${name}`, PACKAGE_MATCHES)),
-      ]).catch(() => [null, null]);
-      if (
-        !own ||
-        !installed ||
-        own.some((path) => ipcPath(String(path)).endsWith(`/${name}`)) ||
-        installed.some((match) => ipcPath(String(match.path)).endsWith(`/templates/${name}`))
-      )
-        found.add(name);
-    }),
-  );
-  return found;
-}
-
-/** The project's `templates/<name>` path, or null for a name that may not be created there. */
-export function createTemplatePath(root: string, name: string): string | null {
-  if (!isTemplateName(name)) return null;
-  const base = ipcPath(root).replace(/\/+$/, "");
-  return base ? `${base}/templates/${name}` : null;
-}
-
-/** Creates `<root>/templates/<name>` empty and opens it. */
-export async function createDjangoTemplate(root: string, name: string): Promise<string> {
-  const path = createTemplatePath(root, name);
-  if (!path) throw new Error(`Invalid template name: ${name}`);
-  const dir = path.slice(0, path.lastIndexOf("/"));
+async function createMissingTemplate(root: string, name: string): Promise<void> {
   try {
-    await call(commands.fsCreateDir(dir));
-  } catch (e) {
-    if (!(e instanceof IpcError && e.kind === "alreadyExists")) throw e;
-  }
-  await call(commands.fsCreateFile(path));
-  emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [], removed: [] });
-  await editorService().openFile(path, { focus: true });
-  return path;
-}
-
-async function createTemplate(root: string, name: string): Promise<void> {
-  try {
-    await createDjangoTemplate(root, name);
+    await createTemplate(root, name);
   } catch (e) {
     notifications().notify({
       level: "error",
@@ -257,7 +203,7 @@ export function templateInspectionExtension(ctx: EditorDocContext): Extension {
           // The document may have changed while the popup was open.
           if (view.state.readOnly || view.state.doc !== doc) return;
           const current = projectRoot();
-          if (current) await createTemplate(current, problem.name);
+          if (current) await createMissingTemplate(current, problem.name);
         },
       });
     }

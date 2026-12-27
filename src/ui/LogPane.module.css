@@ -17,6 +17,37 @@
 .flex {
   flex: 1;
 }
+.findBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.findField {
+  flex: 1;
+  min-width: 0;
+}
+.findCount {
+  min-width: 56px;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  text-align: center;
+  white-space: nowrap;
+}
+.findCountNone {
+  color: var(--danger);
+}
+.findMatch {
+  border-radius: 2px;
+  background: var(--bg-search-match);
+  color: var(--fg-search-match, inherit);
+}
+.findMatchCurrent {
+  background: var(--bg-search-match-current);
+  outline: 1px solid var(--fg-search-match, var(--fg));
+}
 .output {
   flex: 1;
   min-height: 0;

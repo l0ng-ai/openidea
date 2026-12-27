@@ -73,10 +73,33 @@ const layersClosed = () =>
   });
 
 /**
+ * Once a `modeless="window"` dialog, which opens no layer, closes: true. False as soon as the user
+ * clicks or focuses something beside it.
+ */
+const closedInUse = (dialog: Element) =>
+  new Promise<boolean>((resolve) => {
+    const check = (target: EventTarget | null) => {
+      const beside =
+        target instanceof Element && !dialog.contains(target) && !target.closest('[data-popup], [role="dialog"]');
+      if (dialog.isConnected && !beside) return;
+      document.removeEventListener("focusin", onEvent, true);
+      document.removeEventListener("pointerdown", onEvent, true);
+      closed.disconnect();
+      resolve(!dialog.isConnected);
+    };
+    const onEvent = (e: Event) => check(e.target);
+    document.addEventListener("focusin", onEvent, true);
+    document.addEventListener("pointerdown", onEvent, true);
+    // Not the focus it gives back: a window in the background may get no event for that.
+    const closed = new MutationObserver(() => check(null));
+    closed.observe(document.body, { childList: true, subtree: true });
+  });
+
+/**
  * After an item chosen in this window's Settings window ran here (the backend brought this window
  * forward): once the dialog or popup it opened closes, or right away if it opened none, Settings comes
  * back to the front, as IDEA's Settings dialog stays under the dialogs opened from the menu. Not when
- * focus has moved on (a new window, a native dialog).
+ * focus has moved on (a new window, a native dialog, work beside a `modeless="window"` dialog).
  */
 export async function returnFocusAfterMenu(
   ran: Promise<boolean>,
@@ -86,6 +109,11 @@ export async function returnFocusAfterMenu(
   await ran;
   await new Promise((r) => setTimeout(r, delay));
   await layersClosed();
+  const dialog = document.activeElement?.closest("[data-modeless-window]");
+  if (dialog) {
+    if (!(await closedInUse(dialog))) return;
+    await layersClosed();
+  }
   if (document.hasFocus()) await focusWindow();
 }
 

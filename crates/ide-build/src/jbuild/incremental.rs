@@ -208,7 +208,19 @@ pub(super) struct SetState {
     pub success: bool,
 }
 
-impl SetState {
+/// The part of an upstream set's [`SetState`] that the sets compiled against it read. Its classes
+/// are the bulk of the file, and in a large build every set reads the states of dozens of others.
+#[derive(Debug, Deserialize)]
+pub(super) struct ApiLog {
+    pub generation: u64,
+    changes: Vec<ApiChange>,
+}
+
+impl ApiLog {
+    pub fn load(path: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    }
+
     /// The API and constant changes since generation `since`; `None` when unknown (the log
     /// doesn't reach back that far) or when everything counts as changed.
     pub fn changes_since(&self, since: u64) -> Option<Changes> {
@@ -225,7 +237,9 @@ impl SetState {
         }
         Some(changed)
     }
+}
 
+impl SetState {
     pub fn log(&mut self, generation: u64, changed: Changes, all: bool) {
         self.changes.push(ApiChange {
             since: self.generation,

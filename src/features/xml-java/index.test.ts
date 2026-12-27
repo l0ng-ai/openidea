@@ -8,6 +8,8 @@ import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { validateProjectStructure } from "@/platform/languageSettings";
+import type { ContributedDefinition } from "@/editor/api";
+import { registerNavigationProvider } from "@/editor/navigationProviders";
 
 const fsFindPackageDir = vi.hoisted(() => vi.fn<typeof commands.fsFindPackageDir>());
 const lspGoto = vi.hoisted(() => vi.fn<typeof commands.lspGoto>());
@@ -299,7 +301,47 @@ describe("Java names in Spring and web.xml files", () => {
   it("says so when the class is nowhere, without guessing a file", async () => {
     await gotoTargets(view, "definition", at('id="missing"', "Missing"));
     expect(openFile).not.toHaveBeenCalled();
+    expect(lspGoto).toHaveBeenCalledOnce();
+    expect(document.querySelector(".cm-lsp-hint")?.textContent).toBe("Cannot find declaration to go to");
+  });
+
+  it("lets a plugin navigation provider answer a class it cannot resolve", async () => {
+    const offset = at('id="missing"', "Missing");
+    const provide = vi.fn(async () => ({
+      from: offset,
+      to: offset + "Missing".length,
+      targets: [
+        {
+          path: "/p/plugin/Missing.java",
+          uri: null,
+          range: { start: { line: 0, col: 0 }, end: { line: 0, col: 0 } },
+        },
+      ],
+    }));
+    disposers.push(registerNavigationProvider(provide));
+    await gotoTargets(view, "definition", offset);
+    expect(provide).toHaveBeenCalledOnce();
+    expect(openFile).toHaveBeenCalledWith("/p/plugin/Missing.java", expect.anything());
     expect(lspGoto).not.toHaveBeenCalled();
+    expect(document.querySelector(".cm-lsp-hint")).toBeNull();
+  });
+
+  it("lets a later definition provider answer a package it cannot find", async () => {
+    const handled = vi.fn<ContributedDefinition>(() => {
+      openFile("/p/later.java", {});
+      return true;
+    });
+    disposers.push(
+      registerEditorContribution({
+        id: "test.later",
+        extensions: () => EditorState.languageData.of(() => [{ [CONTRIBUTED_DEFINITION]: handled }]),
+      }),
+    );
+    view.destroy();
+    view = open(BEANS.replace("com.acme.svc, com.acme.web", "com.nope.missingpkg"));
+    await gotoTargets(view, "definition", at("base-package", "missingpkg"));
+    expect(handled).toHaveBeenCalledOnce();
+    expect(openFile).toHaveBeenCalledWith("/p/later.java", {});
   });
 
   it("keeps a later gesture's chooser over a slower one", async () => {

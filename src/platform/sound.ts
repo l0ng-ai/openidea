@@ -15,6 +15,30 @@ export interface ToneOptions {
   fadeSec: number;
   /** Total playback duration in seconds (default `fadeSec`). */
   durationSec?: number;
+  /** Seconds to wait before the tone starts (default 0). */
+  delaySec?: number;
+}
+
+/** Sounds to pick from in Settings. */
+export const SOUNDS = {
+  chime: [{ fadeSec: 0.25 }],
+  doubleChime: [{ fadeSec: 0.15 }, { fadeSec: 0.25, delaySec: 0.18 }],
+  rising: [
+    { frequency: 660, fadeSec: 0.2 },
+    { frequency: 990, fadeSec: 0.35, delaySec: 0.14 },
+  ],
+  falling: [
+    { frequency: 587, fadeSec: 0.2 },
+    { frequency: 392, fadeSec: 0.4, delaySec: 0.16 },
+  ],
+} satisfies Record<string, ToneOptions[]>;
+
+export type SoundId = keyof typeof SOUNDS;
+
+export const isSoundId = (id: unknown): id is SoundId => typeof id === "string" && Object.hasOwn(SOUNDS, id);
+
+export function playSound(id: SoundId) {
+  for (const tone of SOUNDS[id]) playTone(tone);
 }
 
 const IDLE_CLOSE_MS = 500;
@@ -50,7 +74,13 @@ function scheduleClose(durationSec: number) {
 }
 
 /** Plays a short tone and releases the `AudioContext` once playback goes idle. */
-export function playTone({ frequency = 880, gain: initialGain = 0.08, fadeSec, durationSec = fadeSec }: ToneOptions) {
+export function playTone({
+  frequency = 880,
+  gain: initialGain = 0.08,
+  fadeSec,
+  durationSec = fadeSec,
+  delaySec = 0,
+}: ToneOptions) {
   try {
     if (!audio || audio.state === "closed") {
       audio = new AudioContext();
@@ -61,9 +91,10 @@ export function playTone({ frequency = 880, gain: initialGain = 0.08, fadeSec, d
     }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
+    const start = ctx.currentTime + delaySec;
     osc.frequency.value = frequency;
-    gain.gain.setValueAtTime(initialGain, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + fadeSec);
+    gain.gain.setValueAtTime(initialGain, start);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + fadeSec);
     osc.connect(gain).connect(ctx.destination);
     osc.onended = () => {
       try {
@@ -73,9 +104,9 @@ export function playTone({ frequency = 880, gain: initialGain = 0.08, fadeSec, d
         /* already disconnected */
       }
     };
-    osc.start();
-    osc.stop(ctx.currentTime + durationSec);
-    scheduleClose(durationSec);
+    osc.start(start);
+    osc.stop(start + durationSec);
+    scheduleClose(delaySec + durationSec);
   } catch {
     if (closeTimer === null) closeAudio();
   }

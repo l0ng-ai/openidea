@@ -51,6 +51,15 @@ it("keeps a replacement provider registered when its predecessor is disposed", a
   expect(await searchEndpoints("/p")).toEqual([]);
 });
 
+it("tells listeners whether the providers changed or only their endpoints", () => {
+  const changed = vi.fn();
+  const off = onEndpointsChanged(changed);
+  registerEndpointProvider({ id: "test.comes", endpoints: async () => [] })();
+  endpointsChanged();
+  off();
+  expect(changed.mock.calls).toEqual([[true], [true], [false]]);
+});
+
 it("keeps notifying endpoint listeners after one throws", () => {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const second = vi.fn();

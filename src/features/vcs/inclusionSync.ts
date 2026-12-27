@@ -9,7 +9,7 @@ import { auxiliaryWindow, windowLabel } from "@/platform/auxWindow";
 import { isTauri } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { checkOf, type CheckState } from "./changes";
-import { useChangelists, withListDefaults } from "./changelists";
+import { effectiveListChecks, useChangelists } from "./changelists";
 import { useCommit, type CommitState, type ExcludedHunkLines } from "./commitStore";
 import { useVcs } from "./store";
 
@@ -62,13 +62,14 @@ export function changedEntries(prev: Inclusion, next: Inclusion): InclusionEntry
 }
 
 /**
- * Every changed file's effective inclusion in this window (change list defaults applied), for a
- * diff window that starts without them.
+ * Every changed file's effective inclusion in this window (change list defaults applied, or the
+ * list chosen in the Commit dialog), for a diff window that starts without them.
  */
 export function effectiveEntries(): InclusionEntry[] {
   const { status, root } = useVcs.getState();
   const s = useCommit.getState();
-  const effective = withListDefaults(status, root ?? "", useChangelists.getState().state, s.checks);
+  const lists = useChangelists.getState().state;
+  const effective = effectiveListChecks(status, root ?? "", lists, s.checks, s.dialogList);
   const byDefault = workflowSettings().vcs.commit.includeChangesByDefault;
   return status.map((fs) => entryOf(s, fs.path, checkOf(fs, effective, byDefault)));
 }
@@ -133,7 +134,8 @@ export function installInclusionSync(parent: string | null): () => void {
   };
   const offStore = useCommit.subscribe((s, p) => {
     if (applying) return;
-    const entries = changedEntries(p, s);
+    // Another list in the Commit dialog changes what is included without changing a checkbox.
+    const entries = !parent && s.dialogList !== p.dialogList ? effectiveEntries() : changedEntries(p, s);
     if (entries.length) send(entries);
   });
   const native = getCurrentWindow();

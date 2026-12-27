@@ -440,6 +440,7 @@ async fn local_deployment_runs_on_the_project_host() {
     for cmd in [
         "deploy_coverage",
         "deploy_upload",
+        "deploy_upload_revisions",
         "deploy_download",
         "deploy_delete_remote",
         "deploy_compare",

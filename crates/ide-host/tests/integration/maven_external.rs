@@ -75,6 +75,25 @@ async fn import_roots(host: &Host, ready: impl Fn(&[std::path::PathBuf]) -> bool
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_repository_placeholder_follows_the_maven_options_of_the_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let root = base.join("app");
+    std::fs::create_dir_all(root.join(".mvn")).unwrap();
+    std::fs::write(root.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
+    std::fs::write(root.join("own.xml"), "<settings><localRepository>/from-settings</localRepository></settings>")
+        .unwrap();
+    let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..common::host_config(&base) });
+    host.open_project("main", &root).unwrap();
+    let shown =
+        || async { ops::build::maven_local_repository(&host, "main", None, Some("own.xml".into())).await.unwrap() };
+    let repo = base.join("repo");
+    std::fs::write(root.join(".mvn/maven.config"), format!("-Dmaven.repo.local={}\n", repo.display())).unwrap();
+    assert_eq!(shown().await, Some(ide_core::ipc_path::to_ipc(&repo)));
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reactor_module_beside_a_trusted_project_is_a_content_root_until_removed() {
     let temp = tempfile::tempdir().unwrap();
     let base = ide_core::canonicalize(temp.path()).unwrap();

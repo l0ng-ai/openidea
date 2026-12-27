@@ -1,4 +1,4 @@
-import { EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState } from "@codemirror/state";
 import { BlockType, EditorView, type BlockInfo } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _emitEditorEvent, editorContributions, type EditorDocContext } from "@/editor/api";
@@ -48,6 +48,43 @@ describe("Markdown source scroll", () => {
     expect(kept?.fontZoom).toBe(before.fontZoom);
     // A never-opened path gains nothing.
     expect(useLiveMarkdown.getState()["/p/none.md"]).toBeUndefined();
+  });
+
+  describe("dragging a selection", () => {
+    const state = () => useLiveMarkdown.getState()[ctx.path]!;
+    const pointer = (anchor: number, head = anchor) =>
+      view.dispatch({ selection: EditorSelection.single(anchor, head), userEvent: "select.pointer" });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("tells the preview once it pauses", () => {
+      pointer(0);
+      const before = state();
+      for (const head of [2, 3, 4]) pointer(0, head);
+      expect(state()).toBe(before);
+      vi.advanceTimersByTime(500);
+      expect(state().caretSeq).toBe(before.caretSeq + 1);
+      expect(state().editorSelection).toBe(view.state.sliceDoc(0, 4));
+    });
+
+    it("tells the preview of a click at once", () => {
+      const before = state().caretSeq;
+      pointer(3);
+      expect(state().caretSeq).toBe(before + 1);
+    });
+
+    it("keeps the last position when the editor closes", () => {
+      pointer(0);
+      const before = state().caretSeq;
+      pointer(0, 4);
+      view.destroy();
+      expect(state().caretSeq).toBe(before + 1);
+    });
   });
 
   function sourceBlock(lineNumber: number, top: number, height: number): BlockInfo {

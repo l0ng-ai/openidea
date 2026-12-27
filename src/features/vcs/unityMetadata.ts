@@ -3,7 +3,7 @@ import { call, commands } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { addFilesTitle, rootOf, stripSlash, vcsNameOf } from "./model";
-import { runOp } from "./ops";
+import { runOp, stageInOrder } from "./ops";
 import { refreshNow, useVcs, type VcsState } from "./store";
 
 const pathKey = (path: string) => stripSlash(ipcPath(path));
@@ -56,7 +56,7 @@ export function createUnityMetadataStaging() {
     if (!files.length) return;
     staging = true;
     const title = addFilesTitle(files.length, vcsNameOf(files, vcs.roots, vcs.kinds));
-    void runOp(title, () => call(commands.vcsStage(files))).finally(() => {
+    void runOp(title, () => stageInOrder(() => call(commands.vcsStage(files)))).finally(() => {
       staging = false;
       drain();
     });

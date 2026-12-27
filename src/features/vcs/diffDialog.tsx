@@ -7,7 +7,6 @@
  * along the file's change chain by swapping this dialog's content.
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { bindingsFor, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { Dialog } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { DiffEditor } from "./DiffEditor";
@@ -86,7 +85,6 @@ export function DiffDialogFrame({
   onClose: () => void;
   children: ReactNode;
 }) {
-  const body = useRef<HTMLDivElement>(null);
   // The size the user last resized the diff window to (#2328), else the usual default.
   const [initialSize] = useState(
     () =>
@@ -94,19 +92,6 @@ export function DiffDialogFrame({
         w: Math.min(1100, globalThis.innerWidth - 64),
         h: Math.min(720, globalThis.innerHeight - 64),
       },
-  );
-  useEffect(
-    () =>
-      registerKeyClaim((e, stroke) => {
-        const dialog = body.current?.closest('[role="dialog"]');
-        if (!dialog || !(e.target instanceof Element) || e.target.closest('[role="dialog"]') !== dialog) return false;
-        if (!bindingsFor("toolwindow.closeContent").some((b) => normalizeBinding(b) === stroke)) return false;
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-        return true;
-      }),
-    [onClose],
   );
   return (
     <Dialog
@@ -122,7 +107,6 @@ export function DiffDialogFrame({
       buttons={[{ label: "Close", role: "cancel" }]}
     >
       <div
-        ref={body}
         className="vcsDiffDialogBody"
         // Focus the body, not the toolbar's first button: like an editor tab's host, it hands focus
         // to the diff's text, so F7 and the other diff keys work at once.

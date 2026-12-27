@@ -16,7 +16,16 @@ import { BUILTIN_TEMPLATES } from "../live/builtins";
 import { removeTemplate, saveTemplate, useLiveTemplates } from "../live/store";
 import { updatePostfixSettings, usePostfixSettings } from "../postfix/store";
 import { EMMET_KEY, updateEmmetSettings, useEmmetSettings } from "../emmet/store";
-import { reloadFileTemplates, resetInclude, saveInclude, setTemplateScheme, useFileTemplates } from "../files/store";
+import {
+  reloadFileTemplates,
+  removeFileTemplate,
+  resetInclude,
+  saveFileTemplate,
+  saveInclude,
+  setTemplateScheme,
+  useFileTemplates,
+} from "../files/store";
+import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import type { ProjectInfo } from "@/platform/ipc";
 
@@ -758,5 +767,26 @@ it("shows plugin snippets as read-only live templates and duplicates them as edi
     act(() => off());
     view.unmount();
     if (copyId) removeTemplate(copyId);
+  }
+});
+
+it("translates built-in templates and keeps the texts of the user's own", async () => {
+  const live = { ...BUILTIN_TEMPLATES[0]!, id: "mine", abbrev: "mine", group: "User", description: "Python File" };
+  const file = { ...useFileTemplates.getState().templates[0]!, id: "mine", name: "Stylesheet" };
+  saveTemplate(live);
+  saveFileTemplate(file);
+  try {
+    await setLocale("zh");
+    const page = render(<LiveTemplatesPage />);
+    expect(screen.getByRole("group", { name: "HTTP 请求" })).toBeInTheDocument();
+    expect(within(screen.getByRole("group", { name: "User" })).getByText("Python File")).toBeInTheDocument();
+    page.unmount();
+    render(<FileTemplatesPage />);
+    expect(screen.getByText("Java 类")).toBeInTheDocument();
+    expect(screen.getByText("Stylesheet")).toBeInTheDocument();
+  } finally {
+    _resetI18nForTests();
+    removeTemplate("mine");
+    removeFileTemplate("mine");
   }
 });

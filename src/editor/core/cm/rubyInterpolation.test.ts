@@ -9,8 +9,8 @@ import { validateEditorExtras } from "@/platform/editorSettings";
 import { prefsExtension } from "./prefs";
 import { insertTab } from "./smartKeys";
 
-let view: EditorView | undefined;
-afterEach(() => view?.destroy());
+const views: EditorView[] = [];
+afterEach(() => views.splice(0).forEach((v) => v.destroy()));
 
 interface Options {
   on?: boolean;
@@ -27,7 +27,7 @@ function open(
   const parts = marked.split("|");
   const carets = parts.slice(0, -1).map((_, i) => EditorSelection.cursor(parts.slice(0, i + 1).join("").length));
   const prefs = validateEditorExtras({ smartKeys: { rubyInterpolationOnHash: on, pairBrackets } });
-  view = new EditorView({
+  const view = new EditorView({
     parent: document.body,
     state: EditorState.create({
       doc: parts.join(""),
@@ -43,6 +43,7 @@ function open(
       ],
     }),
   });
+  views.push(view);
   return view;
 }
 

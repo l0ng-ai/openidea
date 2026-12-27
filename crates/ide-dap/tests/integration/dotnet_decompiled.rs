@@ -145,6 +145,7 @@ async fn steps_into_and_breaks_in_decompiled_code() {
         cwd: Some(program.parent().unwrap().into()),
         env: BTreeMap::new(),
         extra_json: Some(r#"{"justMyCode": false}"#.into()),
+        elevated: false,
     };
     let id = manager
         .start_with(config, SessionOwner::new("main", sink), |_| Some(netcoredbg.display().to_string()))

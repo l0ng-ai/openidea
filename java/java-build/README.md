@@ -24,6 +24,9 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   (`Origins.java`); Lombok's processors stay unwrapped, as Lombok before 1.18.2 generates
   nothing when its environment is not javac's own. `-Dopenidea.javac.recordOrigins=false` in `.mvn/jvm.config` turns that off;
   `=true` turns it on for a newer JDK.
+  On Windows, javac 8 resolves the canonical path of each package it looks for in every class path
+  folder, even where the package doesn't exist; there the server lists the class path folder by folder and
+  leaves out those without the package (`PackageFolders.java`, `-Dopenidea.javac.packageFolders=false` turns it off).
 
 - `ai.openidea.javac.maven.BuildModel` (`maven/`): a Maven core extension, loaded with
   `-Dmaven.ext.class.path`. `-Dopenidea.build.output=<dir>` marks the IDE's runs, which write
@@ -40,9 +43,20 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   `groupId:artifactId:version`, that POM, its classes and test classes folders, tab-separated),
   those projects resolve from that POM and their output folders instead of the local repository,
   so Maven mediates the classpath as it would in one reactor. The last column is empty when the
-  IDE doesn't build the project's tests (their tests jar stays installed). The reader is Maven's
-  `ide` workspace reader (`LinkedWorkspace`), so Maven's own resolution (plugins that resolve
-  dependencies, imported BOMs) sees the linked projects too.
+  IDE doesn't build the project's tests (their tests jar stays installed). A line without folders
+  is a parent POM that Maven doesn't look for in the project, used only when Maven's local
+  repository doesn't have it; its last column names the parent whose parent it is. A run that
+  uses such a line leaves `<file>.used`. The reader is Maven's `ide` workspace reader (`LinkedWorkspace`), so
+  Maven's own resolution (plugins that resolve dependencies, imported BOMs) sees the linked projects
+  too.
+  The reactor's own projects that aren't installed resolve to their output folders as well, for a
+  goal that makes Maven resolve dependencies before the compile phase (the Apache parent POM's
+  `maven-remote-resources-plugin:process`). The prepare run compiles nothing, so those folders are
+  empty or old: they are used only when no goal of the run uses the classes
+  (`BuildModel.resolvingProjects`). Otherwise the prepare run fails, and Maven builds the launch.
+  It also fails when the IDE would leave the build to Maven anyway (`BuildModel.leavesToMaven`):
+  `-Dopenidea.build.target=<kind>:<folder>` (`main`, `test`, `module` or `project`) says what is
+  built, and `-Dopenidea.build.ignored=<goals>` which compile goals the user lets the IDE skip.
 
 OpenIDEA runs `mvn process-resources org.apache.maven.plugins:maven-resources-plugin:testResources`
 with the extension when the POMs, settings or generator inputs change, then compiles the launch's

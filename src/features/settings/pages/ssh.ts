@@ -10,7 +10,19 @@ export const SSH_PAGES: PageSpec[] = [
     title: "SSH Configurations",
     group: TOOLS_GROUP,
     order: 603,
-    keywords: ["ssh", "remote", "host", "server", "key pair", "private key", "password", "known_hosts", "agent"],
+    keywords: [
+      "ssh",
+      "remote",
+      "host",
+      "server",
+      "key pair",
+      "private key",
+      "password",
+      "known_hosts",
+      "agent",
+      "proxy",
+      "socks",
+    ],
     sections: [
       {
         options: [
@@ -27,6 +39,11 @@ export const SSH_PAGES: PageSpec[] = [
               "Passphrase",
               "Save password",
               "Save passphrase",
+              "Proxy",
+              "SOCKS5",
+              "Proxy host",
+              "Proxy login",
+              "Proxy password",
               "Test Connection",
               "OpenSSH config and authentication agent",
             ],

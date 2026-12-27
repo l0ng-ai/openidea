@@ -551,12 +551,13 @@ export async function prepareFixup(target: Commit, kind: "fixup" | "squash") {
   const opened = openCommit();
   // Opening the dialog shows its changelist's own message: this one replaces it.
   if (isModalCommit()) await opened;
-  if (session === projectSession()) useCommit.setState({ message: `${kind}! ${target.summary}`, fixupTarget: target });
+  // A copy: preparing the same commit again while the first one is committed is another target.
+  if (session === projectSession())
+    useCommit.setState({ message: `${kind}! ${target.summary}`, fixupTarget: { ...target } });
 }
 
 /** Commit and Rebase (after Fixup… / Squash Into…): autosquashes the new commit into `target`. */
 export async function rebaseAfterFixup(target: Commit) {
-  useCommit.setState({ fixupTarget: null });
   const range = await rangeFrom(target, "rebase");
   if (!range) return;
   await runRebase(range, toEntries(initialRows(range.commits)), tx("Rebased"));

@@ -421,7 +421,7 @@ impl EventTranslator {
                     }
                 }
             }
-            "session.idle" if agent_id.is_none() => {
+            "assistant.idle" | "session.idle" if agent_id.is_none() => {
                 let mode = str_of(data, "mode").unwrap_or_default();
                 if mode != "autopilot" {
                     let aborted = data.get("aborted").and_then(Value::as_bool).unwrap_or(false);

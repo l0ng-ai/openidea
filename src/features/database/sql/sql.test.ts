@@ -1332,4 +1332,24 @@ describe("params", () => {
     expect(findParams("select * from t where a = @id", "jdbc").map((p) => p.name)).toEqual(["@id"]);
     expect(findParams("select * from t where a = @id", "sqlite").map((p) => p.name)).toEqual(["@id"]);
   });
+
+  it("leaves Oracle's trigger pseudo-records alone", () => {
+    const names = (sql: string) => findParams(sql, "oracle").map((p) => p.name);
+    // `:new` / `:old` in a row trigger are the row's own values — plain DDL must run
+    // without asking for them.
+    expect(
+      names(
+        "create trigger t before insert on users for each row begin :new.id := coalesce(:new.id, 1); :new.updated := current_timestamp; end;",
+      ),
+    ).toEqual([]);
+    expect(
+      names("create or replace trigger T before update on users for each row begin :OLD.name := :NEW.name; end;"),
+    ).toEqual([]);
+    // A real bind keeps its `:name` form.
+    expect(names("select * from t where a = :id")).toEqual([":id"]);
+    expect(names("begin :new_id := 1; end;")).toEqual([":new_id"]);
+    expect(names("select * from t where a = :new")).toEqual([":new"]);
+    // The pseudo-records are Oracle's alone: another dialect's `:new` bind keeps asking.
+    expect(findParams("select * from t where a = :new", "sqlite").map((p) => p.name)).toEqual([":new"]);
+  });
 });

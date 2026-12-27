@@ -85,12 +85,33 @@ async function openFrame(): Promise<MermaidRealm> {
     csp.httpEquiv = "Content-Security-Policy";
     csp.content = MERMAID_FRAME_CSP;
     doc.head.append(csp);
+    // WebKit settles the frame's zoom when a sheet with an at-rule arrives. Mermaid's own sheet
+    // has one: without this, it could change the scale after `calibrateFrame` measured it.
+    const settle = doc.createElement("style");
+    settle.textContent = "@keyframes openidea-settle{to{opacity:1}}";
+    doc.head.append(settle);
     copyFontFaces(doc);
     return { mermaid: await runEntry(doc, win), document: doc };
   } catch (e) {
     frame.remove();
     throw e;
   }
+}
+
+/**
+ * Makes `doc` measure in unzoomed CSS pixels. While the IDE is zoomed, WebKit can report the
+ * sizes in a frame multiplied by the page zoom. Mermaid writes them into the drawing, so
+ * node boxes come out too large and their labels sit left of the middle.
+ */
+export function calibrateFrame(doc: Document) {
+  const root = doc.documentElement;
+  root.style.removeProperty("zoom");
+  const probe = doc.createElement("div");
+  Object.assign(probe.style, { position: "absolute", width: "100px", height: "1px" });
+  doc.body.append(probe);
+  const scale = probe.getBoundingClientRect().width / 100;
+  probe.remove();
+  if (scale > 0 && Math.abs(scale - 1) > 0.001) root.style.setProperty("zoom", String(1 / scale));
 }
 
 /** The frame measures text in the same faces as the page: bundled ones from the stylesheets, user fonts from `document.fonts`. */

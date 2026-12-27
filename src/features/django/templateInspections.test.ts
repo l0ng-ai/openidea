@@ -106,6 +106,13 @@ describe("missing Django templates", () => {
     expect(missing[0]).toEqual({ name: "shop/item.html", from: first, to: first + "shop/item.html".length });
   });
 
+  it("reports the base template of a #partial include", () => {
+    const text = `{% include "shop/base.html#card" %}\n{% include "shop/item.html#row" %}`;
+    const missing = missingTemplates(PATH, text, [BASE], "/p");
+    const from = text.indexOf("shop/item.html");
+    expect(missing).toEqual([{ name: "shop/item.html", from, to: from + "shop/item.html#row".length }]);
+  });
+
   it("resolves templates in the project's and the file's templates folders", () => {
     const text = `{% extends "shop/base.html" %}\n{% include "shop/item.html" %}`;
     expect(missingTemplates(PATH, text, [BASE], "/p").map((p) => p.name)).toEqual(["shop/item.html"]);
@@ -190,6 +197,27 @@ describe("the inspection in the editor", () => {
     expect(fsCreateFile).toHaveBeenCalledWith(ITEM);
     expect(openFile).toHaveBeenCalledWith(ITEM, { focus: true });
     await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]));
+  });
+
+  it("warns about and creates the base template of a #partial include", async () => {
+    templates([BASE]);
+    const doc = `{% include "shop/item.html#card" %}`;
+    const view = mount(doc);
+    await reported();
+    const from = doc.indexOf("shop/item.html");
+    expect(diagnosticsFor(PATH)).toMatchObject([
+      {
+        severity: "warning",
+        source: "Django",
+        message: "Template 'shop/item.html' not found",
+        range: { start: { line: 0, col: from }, end: { line: 0, col: from + "shop/item.html#card".length } },
+      },
+    ]);
+    const [fix] = contributedQuickFixes(view, from, from + "shop/item.html#card".length);
+    expect(fix).toMatchObject({ label: "Create template 'shop/item.html'", quickFix: true });
+    await fix!.run();
+    expect(fsCreateFile).toHaveBeenCalledWith(ITEM);
+    expect(openFile).toHaveBeenCalledWith(ITEM, { focus: true });
   });
 
   it("offers one fix per missing name when a range covers several tags", async () => {

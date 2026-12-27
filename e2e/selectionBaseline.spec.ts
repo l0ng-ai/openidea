@@ -17,8 +17,11 @@ test("selecting text keeps the glyphs on their original baseline", async ({ work
   });
   const line = editor.locator(".cm-line").nth(1);
   await expect(line).toHaveText("The quick brown fox jumps over the lazy dog");
-  const before = await line.screenshot();
+  // Only the text: the inspection widget at the right edge changes when the analysis finishes.
+  const box = (await line.boundingBox())!;
+  const text = () => page.screenshot({ clip: { ...box, width: 340 } });
+  const before = await text();
   await page.keyboard.press("Meta+a");
   await expect(line.locator(".cm-openidea-selected")).toBeVisible();
-  expect((await line.screenshot()).equals(before)).toBe(true);
+  expect((await text()).equals(before)).toBe(true);
 });

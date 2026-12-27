@@ -844,6 +844,7 @@ export const KEYWORD_BLOCK_LANGS = new Set([
   "elixir",
   "haskell",
   "shellscript",
+  "fish",
   "julia",
   "erlang",
   "fsharp",

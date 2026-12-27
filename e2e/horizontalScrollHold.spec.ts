@@ -1,3 +1,4 @@
+import type { EditorView } from "@codemirror/view";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 
@@ -102,4 +103,37 @@ test("still holds horizontal scroll position when a line-end hint disappears (#6
   expect(result.scrollBefore).toBeGreaterThan(result.baseWidth - result.clientWidth);
   expect(result.scrollWhileAway).toBe(result.scrollBefore);
   expect(result.widthAfterReturn).toBe(result.baseWidth);
+});
+
+test("reformatting one long line into short ones scrolls back to the text (#13794)", async ({ workbench: page }) => {
+  const scroller = await openLongFile(page, `const a = [${"1,".repeat(2000)}];\n`);
+  const content = page.locator(".cm-content").first();
+  await expect(content).toContainText("1,1,1");
+  await scroller.evaluate((el) => {
+    el.scrollLeft = el.scrollWidth;
+  });
+  await expect.poll(() => scroller.evaluate((el) => el.scrollLeft)).toBeGreaterThan(5000);
+  await expect(page.locator(".cm-openidea-scrollHold").first()).not.toHaveCSS("left", "0px");
+  await content.evaluate((el) => {
+    const { view } = (el as unknown as { cmTile: { view: EditorView } }).cmTile;
+    const insert = `const a = [\n${"  1,\n".repeat(200)}];\n`;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert },
+      userEvent: "format.reformat",
+      scrollIntoView: false,
+    });
+  });
+  await expect.poll(() => scroller.evaluate((el) => el.scrollLeft)).toBe(0);
+  expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+});
+
+test("only macOS bounces the editor at its top and bottom (#13794)", async ({ workbench: page }) => {
+  const scroller = await openLongFile(page, "x\n");
+  const behavior = (os: string) =>
+    scroller.evaluate((el, os) => {
+      document.documentElement.dataset.os = os;
+      return getComputedStyle(el).overscrollBehaviorY;
+    }, os);
+  expect(await behavior("macos")).toBe("contain");
+  expect(await behavior("windows")).toBe("none");
 });

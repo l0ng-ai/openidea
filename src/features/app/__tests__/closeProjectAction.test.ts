@@ -55,6 +55,7 @@ beforeEach(async () => {
   vi.spyOn(ipc.commands, "windowEndPrompt").mockResolvedValue(undefined);
   vi.spyOn(ipc.commands, "windowReadyToClose").mockResolvedValue(true);
   vi.spyOn(ipc.commands, "windowGroupCancelClose").mockResolvedValue(undefined);
+  vi.spyOn(ipc.commands, "windowGroupKeepUntilClose").mockResolvedValue(undefined);
   vi.spyOn(ipc.commands, "closeProject").mockResolvedValue(undefined);
   vi.spyOn(services, "maybeEditorService").mockReturnValue({
     forgetSavedTabs: vi.fn(),
@@ -91,6 +92,8 @@ it("closes the project, then this window, when another project window is open", 
   await closeProjectAction();
   expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
   expect(native.closed).toBe(true);
+  // It stays a tab of its group until then: a full-screen one must not move to a Space of its own first.
+  expect(ipc.commands.windowGroupKeepUntilClose).toHaveBeenCalledBefore(vi.mocked(ipc.commands.closeProject));
   // The window has no project left, so closing it asks nothing more.
   expect(deps.ask).not.toHaveBeenCalled();
 });
@@ -100,6 +103,15 @@ it("shows Welcome when this is the only window", async () => {
   await closeProjectAction();
   expect(native.closed).toBe(false);
   expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+  expect(ipc.commands.windowGroupKeepUntilClose).not.toHaveBeenCalled();
+});
+
+it("leaves its tab group as usual again when closing the project fails", async () => {
+  context(2);
+  vi.mocked(ipc.commands.closeProject).mockRejectedValueOnce(new Error("busy"));
+  await closeProjectAction();
+  expect(ipc.commands.windowGroupCancelClose).toHaveBeenCalledOnce();
+  expect(native.closed).toBe(false);
 });
 
 it.each([1, 2])("keeps the project open when the unsaved-changes prompt is cancelled (%i windows)", async (windows) => {

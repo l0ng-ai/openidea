@@ -93,7 +93,7 @@ export function nextRequestId(): RequestId {
 
 export const IDE_EVENT = "ide://event";
 
-type EventOf<K extends IdeEvent["type"]> = Extract<IdeEvent, { type: K }>;
+export type EventOf<K extends IdeEvent["type"]> = Extract<IdeEvent, { type: K }>;
 type Handler = (event: IdeEvent) => void;
 
 const handlers = new Map<string, Set<Handler>>();

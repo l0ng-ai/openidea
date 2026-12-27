@@ -70,7 +70,7 @@ async function openRemoteFolderDialog(target: RemoteTarget) {
 /** Stop Background Processes (⇧⌘F2): the one running cancellable task, else a choice of them. */
 export function stopBackgroundProcesses() {
   const running = useTasks.getState().tasks.filter(canCancel);
-  if (!running.length) return showStatusInfo("No background processes to stop");
+  if (!running.length) return showStatusInfo(tx("No background processes to stop"));
   if (running.length === 1) return cancelTask(running[0]!.id);
   showContextMenu({ x: window.innerWidth / 2 - 160, y: 96 }, [
     ...running.map((t) => ({ id: String(t.id), label: t.title, icon: "stop", run: () => cancelTask(t.id) })),
@@ -109,15 +109,18 @@ export function registerShellActions(): () => void {
           maybeEditorService()?.cancelClose?.();
           return;
         }
+        // IDEA shows Welcome only when no other project is open (as `returnsToWelcome` does for the
+        // close button); otherwise the now empty window closes.
+        const closes = isTauri() && ((await commands.windowCloseContext().catch(() => null))?.windows ?? 1) > 1;
         try {
+          if (closes) await commands.windowGroupKeepUntilClose();
           await closeProject();
         } catch (e) {
+          if (closes) await commands.windowGroupCancelClose();
           maybeEditorService()?.cancelClose?.();
           throw e;
         }
-        // IDEA shows Welcome only when no other project is open (as `returnsToWelcome` does for the
-        // close button); otherwise the now empty window closes.
-        if (isTauri() && ((await commands.windowCloseContext().catch(() => null))?.windows ?? 1) > 1) {
+        if (closes) {
           const { getCurrentWindow } = await import("@tauri-apps/api/window");
           await getCurrentWindow().close();
         }

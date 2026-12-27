@@ -25,7 +25,7 @@ const REFERENCE_COUNT = /^\s*\d+\s+(references?(\(s\))?|处引用)\s*$/i;
 
 /**
  * A server's implementation count (java-analyzer's "3 implementation(s)" / "3 个实现"): Code
- * Vision's Inheritors shows it above the declaration, so it is dropped while that hint is on.
+ * Vision owns this count for Java. Other languages may fall back to server counts.
  */
 const IMPLEMENTATION_COUNT = /^\s*\d+\s+(implementations?(\(s\))?|个实现)\s*$/i;
 
@@ -104,7 +104,8 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
             const text = view.state.doc;
             this.enabled = editorPrefs().inlay.codeVision;
             this.prefs = lensPrefs();
-            const inheritors = this.enabled && editorPrefs().inlay.codeVisionInheritors;
+            // In Java, disabling Inheritors must not start a second project-wide count on the server.
+            const allowServerCounts = ctx.language !== "java" && !editorPrefs().inlay.codeVisionInheritors;
             // Resolving a server's lenses counts references / implementations over the whole project.
             if (!this.enabled || isLibrarySource(ctx)) {
               this.refresh.show(ticket);
@@ -116,14 +117,14 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
             if (this.skipped) return;
             try {
               await whenSynced(view);
-              const result = await call(commands.lspCodeLens(ctx.doc, !inheritors));
+              const result = await call(commands.lspCodeLens(ctx.doc, allowServerCounts));
               if (!this.refresh.current(ticket) || text !== view.state.doc) return;
               this.skipped = !view.dom.isConnected;
               if (this.skipped) return;
               this.refresh.show(ticket);
               const fresh = result.flatMap((l) => {
                 if (!l.command || REFERENCE_COUNT.test(l.command.title)) return [];
-                if (inheritors && IMPLEMENTATION_COUNT.test(l.command.title)) return [];
+                if (!allowServerCounts && IMPLEMENTATION_COUNT.test(l.command.title)) return [];
                 // A command the server could not name ("count only", java-analyzer without a
                 // "show locations" command) shows its text instead of a dead button (#8778).
                 const run = l.command.command

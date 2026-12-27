@@ -81,7 +81,13 @@ import {
 import { projectFs } from "./fs";
 import { isFlattened, packageRoots, withFlatPackages, type PackageRoots } from "./flattenPackages";
 import { useFileNesting, withFileNesting, type FileNestingConfig } from "./fileNesting";
-import { ancestorsInTree, projectNativeTree, projectionInput, type DirectoryProjection } from "./projectViewProjection";
+import {
+  ancestorsInTree,
+  inlinedFoldersOf,
+  projectNativeTree,
+  projectionInput,
+  type DirectoryProjection,
+} from "./projectViewProjection";
 import { PROJECT_TYPES, type ProjectType } from "@/ui/projectType";
 import {
   projectViewRoots,
@@ -218,6 +224,8 @@ interface ProjectTreeState {
   dropTarget: string | null;
   mode: ViewMode;
   projectViewProjections: ReadonlyMap<string, CachedDirectoryProjection>;
+  /** Folders the active plugin pane shows as their contents. */
+  inlinedFolders: ReadonlySet<string>;
   /** Files open in editor tabs (Open Files mode). */
   openFiles: readonly string[];
   /** Files with VCS changes (All Changed Files mode). */
@@ -233,7 +241,10 @@ interface ProjectTreeState {
 }
 
 const EMPTY_UNAVAILABLE: ReadonlySet<string> = new Set();
-const EMPTY_PROJECTIONS: ProjectTreeState["projectViewProjections"] = new Map();
+const NO_PROJECTIONS: Pick<ProjectTreeState, "projectViewProjections" | "inlinedFolders"> = {
+  projectViewProjections: new Map(),
+  inlinedFolders: new Set(),
+};
 
 const OPTIONS_KEY = "openidea.projectTree.options";
 const MODE_KEY = "openidea.projectTree.mode";
@@ -281,7 +292,7 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   revealRequest: null,
   dropTarget: null,
   mode: readMode(),
-  projectViewProjections: EMPTY_PROJECTIONS,
+  ...NO_PROJECTIONS,
   openFiles: [],
   changedFiles: [],
   scope: readJson<string>(SCOPE_KEY),
@@ -293,6 +304,9 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
 function readMode(): ViewMode {
   const m = readJson<string>(MODE_KEY);
   if (m === "scope" && readJson<string>(SCOPE_KEY)) return "scope";
+  // A plugin pane's id is kept too: the pane may only register later in the
+  // session, and `startProjectViewPanes` falls back to Project until then.
+  if (m && isPluginProjectViewPane(m)) return m;
   return VIEW_MODES.find(([id]) => id === m)?.[0] ?? "project";
 }
 
@@ -311,6 +325,7 @@ let memo: {
   memberNames: ProjectTreeState["memberNames"];
   projectTypes: ProjectTreeState["projectTypes"];
   listings: ProjectTreeState["listings"];
+  inlinedFolders: ReadonlySet<string>;
   options: ViewOptions;
   individualFolders: ProjectTreeState["individualFolders"];
   editing: Editing | null;
@@ -442,6 +457,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     memo.memberNames === s.memberNames &&
     memo.projectTypes === s.projectTypes &&
     memo.listings === s.listings &&
+    memo.inlinedFolders === s.inlinedFolders &&
     memo.options === s.options &&
     memo.individualFolders === s.individualFolders &&
     memo.editing === s.editing &&
@@ -463,6 +479,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     ...attached.flatMap((p) => webResourceRoots(p.root, p.structure.facets)),
   ];
   if (webRoots.length) options = { ...options, resourceRoots: new Set(webRoots) };
+  if (s.inlinedFolders.size) options = { ...options, inlinedFolders: s.inlinedFolders };
   if (flat) {
     // The same object while nothing changes: file rows are reused by their options.
     if (flatOptions?.base !== options || flatOptions.flat !== flat)
@@ -582,6 +599,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     memberNames: s.memberNames,
     projectTypes: s.projectTypes,
     listings: s.listings,
+    inlinedFolders: s.inlinedFolders,
     options: s.options,
     individualFolders: s.individualFolders,
     editing: s.editing,
@@ -612,7 +630,7 @@ export function selectModel(s: ProjectTreeState): TreeModel {
   if (!isPluginProjectViewPane(mode) || !projections.size) return native;
   if (projectionMemo?.native === native && projectionMemo.mode === mode && projectionMemo.projections === projections)
     return projectionMemo.model;
-  const model = projectNativeTree(native, mode, projections);
+  const model = projectNativeTree(native, mode, projections, s.inlinedFolders);
   projectionMemo = { native, mode, projections, model };
   return model;
 }
@@ -750,7 +768,7 @@ export function initProjectTree(
     unreal,
     dotnet: null,
     mode,
-    projectViewProjections: EMPTY_PROJECTIONS,
+    ...NO_PROJECTIONS,
     root,
     name,
     members,
@@ -862,18 +880,28 @@ export function showSolutionOnFirstOpen() {
   if (s.mode === "project") setViewMode("solution");
 }
 
-/** Switches the pane ("Project ▾"), remembered across sessions. */
-export function setViewMode(mode: ViewMode) {
+/**
+ * Switches the pane ("Project ▾"), remembered across sessions. Plugin panes are remembered
+ * too; with `persist: false` the store changes without touching what a restart restores.
+ */
+export function setViewMode(mode: ViewMode, persist = true) {
   const s = get();
-  if (!modeAvailable(s, mode) || s.mode === mode) return;
+  if (!modeAvailable(s, mode)) return;
+  if (s.mode === mode) {
+    // Choosing Project while it stands in for a plugin pane that isn't loaded drops that pane.
+    if (persist) writeJson(MODE_KEY, mode);
+    return;
+  }
   cancelExpansion();
   if (!isPluginProjectViewPane(s.mode) || useProjectViewPanes.getState().panes.has(s.mode))
     modeExpanded.set(s.mode, s.expanded);
   autoExpanded.clear();
-  if (!isPluginProjectViewPane(mode)) writeJson(MODE_KEY, mode);
+  // Plugin panes are persisted as well; the fallback in `startProjectViewPanes` passes
+  // `persist: false` so a pane that loads later can still be restored.
+  if (persist) writeJson(MODE_KEY, mode);
   set({
     mode,
-    projectViewProjections: EMPTY_PROJECTIONS,
+    ...NO_PROJECTIONS,
     expanded: modeExpanded.get(mode) ?? initialExpanded(s.root, mode, s.members, s.unity),
     selected: new Set(),
     selectedSegments: new Map(),
@@ -890,6 +918,7 @@ export function startProjectViewPanes(): () => void {
   type Pending = { abort: AbortController; signature: string; options: ViewOptions };
   const pending = new Map<string, Pending>();
   const invalidated = new Set<string>();
+  const inlineReads = new Set<string>();
   let pane: ProjectViewPane | undefined;
   let projectGeneration = generation;
   let scheduled = false;
@@ -916,14 +945,28 @@ export function startProjectViewPanes(): () => void {
     if (active !== pane || generation !== projectGeneration) {
       for (const [key, request] of pending) abort(key, request);
       invalidated.clear();
+      inlineReads.clear();
       pane = active;
       projectGeneration = generation;
       if (projectViewProjections.size) {
-        set({ projectViewProjections: EMPTY_PROJECTIONS });
+        set(NO_PROJECTIONS);
         return;
       }
     }
-    if (!active && isPluginProjectViewPane(mode)) setViewMode("project");
+    if (!active && isPluginProjectViewPane(mode)) {
+      // The plugin pane is not (yet) loaded: show Project until it registers, without
+      // dropping the stored pane, and restore it as soon as the pane is available again.
+      setViewMode("project", false);
+    } else {
+      const stored = readJson<string>(MODE_KEY);
+      if (
+        stored &&
+        stored !== mode &&
+        isPluginProjectViewPane(stored) &&
+        useProjectViewPanes.getState().panes.has(stored)
+      )
+        setViewMode(stored, false);
+    }
     if (!active || !root) return;
     const native = selectNativeModel(s);
     const inputFor = (key: string) => projectPaneInput(native, s, key);
@@ -953,7 +996,18 @@ export function startProjectViewPanes(): () => void {
       }
     }
 
-    for (const key of new Set([...revealAncestors, ...invalidated, ...expanded])) {
+    const inlinedKeys: string[] = [];
+    for (const path of s.inlinedFolders) {
+      const key = native.keyOfPath.get(path);
+      if (key === undefined) continue;
+      inlinedKeys.push(key);
+      // A folder that cannot be read keeps its row; expanding it reports the error.
+      if (native.children.has(key) || inlineReads.has(path)) continue;
+      inlineReads.add(path);
+      void loadDir(path);
+    }
+
+    for (const key of new Set([...revealAncestors, ...invalidated, ...expanded, ...inlinedKeys])) {
       if (pending.size >= 4) break;
       const input = inputFor(key);
       if (!input) {
@@ -1052,14 +1106,19 @@ function projectPaneInput(model: TreeModel, s: ProjectTreeState, key: string) {
 
 function applyDirectoryProjection(s: ProjectTreeState, key: string, answer: CachedDirectoryProjection) {
   const projectViewProjections = new Map(s.projectViewProjections).set(key, answer);
+  const inlined = inlinedFoldersOf(selectNativeModel(s), projectViewProjections);
+  const sameInlined =
+    inlined.size === s.inlinedFolders.size && [...inlined].every((path) => s.inlinedFolders.has(path));
+  // The same set while nothing changes: the native tree is rebuilt for another one.
+  const answers = { projectViewProjections, inlinedFolders: sameInlined ? s.inlinedFolders : inlined };
   if (!s.selected.size && ![...s.expanded].some(isGroupKey)) {
-    set({ projectViewProjections });
+    set(answers);
     return;
   }
   const previous = selectModel(s);
-  const model = selectModel({ ...s, projectViewProjections });
+  const model = selectModel({ ...s, ...answers });
   if (model === previous) {
-    set({ projectViewProjections });
+    set(answers);
     return;
   }
   const visibleBefore = s.selected.size ? visibleInfo(previous, s.expanded).visible : null;
@@ -1077,7 +1136,7 @@ function applyDirectoryProjection(s: ProjectTreeState, key: string, answer: Cach
     }
   }
   set({
-    projectViewProjections,
+    ...answers,
     expanded: expanded ?? s.expanded,
     selected: selected ?? s.selected,
     lead: selected && s.lead && !selected.has(s.lead) ? null : s.lead,

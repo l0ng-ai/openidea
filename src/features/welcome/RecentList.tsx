@@ -30,7 +30,7 @@ import { confirm, showError } from "@/workbench/messages";
 import { describeError } from "@/platform/errorLog";
 import { projectWindowOverride, type ModifierKeys } from "@/workbench/projectWindow";
 import { ProjectAvatar, RemoteKindTag, RemoteProjectCorner } from "@/workbench/ProjectBadge";
-import { hasCustomProjectIcon, setProjectIcon } from "@/workbench/projectIcon";
+import { canChangeProjectIcon, hasCustomProjectIcon, setProjectIcon } from "@/workbench/projectIcon";
 import { openProjectColorPicker } from "@/workbench/TabColorPicker";
 import { open as openDialog } from "@/platform/dialog";
 import { subscribeTabColors, tabColorOverride, tabColorVars, tabColorsVersion } from "@/workbench/tabColors";
@@ -110,14 +110,14 @@ async function resetProjectIcon(root: string) {
 }
 
 /**
- * IDEA's project widget and Welcome screen: Change Project Color…, and for a local project
- * Change Project Icon… (with Reset Project Icon once it has one).
+ * IDEA's project widget and Welcome screen: Change Project Color…, and for a local
+ * project or the remote one open in this window Change Project Icon… (with Reset Project Icon once it has one).
  */
 export function projectAppearanceMenu(project: Pick<RecentProject, "path" | "name">): MenuItem[] {
   const items: MenuItem[] = [
     { id: "color", label: "Change Project Color…", run: () => openProjectColorPicker(project.path, project.name) },
   ];
-  if (parseRemoteLocation(project.path)) return items;
+  if (!canChangeProjectIcon(project.path)) return items;
   items.push({ id: "icon", label: "Change Project Icon…", run: () => void chooseProjectIcon(project.path) });
   if (hasCustomProjectIcon(project.path))
     items.push({ id: "resetIcon", label: "Reset Project Icon", run: () => void resetProjectIcon(project.path) });

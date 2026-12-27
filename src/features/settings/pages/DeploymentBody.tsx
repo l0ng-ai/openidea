@@ -5,7 +5,7 @@
  */
 import { useEffect, useId, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import clsx from "clsx";
-import { call, commands, IpcError, isTauri, type FsConnection, type RemoteEntry } from "@/platform/ipc";
+import { call, commands, IpcError, type FsConnection, type RemoteEntry } from "@/platform/ipc";
 import { useTx, tx, txTemplate } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import {
@@ -34,7 +34,8 @@ import {
 } from "@/ui";
 import { GlobListEditor, Row } from "../components/Form";
 import { SshConfigSelect, useSshConfigs } from "../components/SshConfigSelect";
-import { usePageContext, useSetting, useSettingsFormFor } from "../components/context";
+import { useSetting } from "../components/context";
+import { useSavedPassword } from "../components/savedPassword";
 import {
   addMapping,
   fixDefaultServer,
@@ -290,46 +291,13 @@ function TextField({
   );
 }
 
-interface FtpPassword {
-  password: string;
-  save: boolean;
-}
-
-/** The FTP password, staged like a setting and written to the saved passwords on Apply. */
-function useFtpPassword(secretKey: string, ftp: boolean) {
-  const page = usePageContext();
-  const form = useSettingsFormFor(page.pageId, page.scope);
-  const [known, setKnown] = useState<{ key: string; saved: boolean } | null>(null);
-  const saved = known?.key === secretKey && known.saved;
-  useEffect(() => {
-    let live = true;
-    if (ftp && isTauri())
-      void commands.sshPasswordSaved(secretKey).then(
-        (stored) => live && setKnown({ key: secretKey, saved: stored }),
-        () => {},
-      );
-    return () => {
-      live = false;
-    };
-  }, [secretKey, ftp]);
-  const base: FtpPassword = { password: "", save: saved };
-  const value = form.useExternal<FtpPassword>(`ftpPassword.${secretKey}`, base, async ({ password, save }) => {
-    if (password) await commands.sshSetSecret(secretKey, password, save);
-    else if (!save) await commands.sshSetSecret(secretKey, null, false);
-    const stored = password ? save : save && saved;
-    setKnown({ key: secretKey, saved: stored });
-    return { password: "", save: stored };
-  });
-  return { ...value, saved };
-}
-
 function FtpRows({
   ftp,
   secret,
   update,
 }: {
   ftp: FtpConnectionValid;
-  secret: ReturnType<typeof useFtpPassword>;
+  secret: ReturnType<typeof useSavedPassword>;
   update: (patch: Partial<FtpConnectionValid>) => void;
 }) {
   const hostId = useId();
@@ -424,7 +392,7 @@ function ConnectionTab({
   const [result, setTest] = useState<TestState | null>(null);
   const connection = deploymentConnection(server);
   const ftp = server.kind === "ftp" || server.kind === "ftps";
-  const secret = useFtpPassword(deploymentSecretKey(server), ftp);
+  const secret = useSavedPassword("ftpPassword", deploymentSecretKey(server), ftp);
   // A password typed but not applied yet is what Test Connection logs in with.
   const typedPassword = (ftp && secret.value.password) || null;
   const testKey = JSON.stringify([server.kind, server.sshConfig, server.ftp, server.rootPath, typedPassword]);

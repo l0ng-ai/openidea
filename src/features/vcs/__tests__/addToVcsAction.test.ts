@@ -141,7 +141,7 @@ describe("Add to VCS from the modal Commit dialog", () => {
     useCommit.setState({ selection: [], selectionKeys: [] });
     document.body.innerHTML = '<div data-changes-tree="dialog" tabindex="0"></div>';
     (document.querySelector('[data-changes-tree="dialog"]') as HTMLElement).focus();
-    setCommitDialogSelection({ paths: ["/repo/dir/new.ts"], keys: ["unversioned:dir:dir"] });
+    setCommitDialogSelection({ paths: ["/repo/dir/new.ts"], keys: ["unversioned:dir:dir"], unstagedPaths: [] });
   });
 
   afterEach(() => {
@@ -156,7 +156,7 @@ describe("Add to VCS from the modal Commit dialog", () => {
   });
 
   it("does not fall back to the shared store or the Project view on an empty dialog selection", async () => {
-    setCommitDialogSelection({ paths: [], keys: [] });
+    setCommitDialogSelection({ paths: [], keys: [], unstagedPaths: [] });
     useCommit.setState({ selection: ["/repo/dir/new.ts"], selectionKeys: ["leftover"] });
     project.paths = ["/repo/dir/new.ts"];
     await addToVcs().run({ arg: undefined, ctx: { vcsAvailable: true, projectViewFocus: true } });

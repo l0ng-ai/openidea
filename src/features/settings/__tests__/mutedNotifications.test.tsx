@@ -11,7 +11,7 @@ const savedProject = useProject.getState();
 
 const option = BEHAVIOR_PAGES.find((p) => p.id === "notifications")
   ?.sections?.flatMap((s) => s.options)
-  .find((o) => o.kind === "custom");
+  .find((o) => o.kind === "custom" && o.label === "Popup type");
 if (option?.kind !== "custom") throw new Error("option missing");
 const NotificationGroups = option.component;
 

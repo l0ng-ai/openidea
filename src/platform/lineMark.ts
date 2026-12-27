@@ -4,10 +4,13 @@ export interface LineMark {
   line: number;
   /** A reload took its line away: it waits until a text it `was` in is back. */
   lost?: true;
-  /** Its line in the texts that reloads replaced, oldest first (`doc`: `contentKey`). */
-  was?: readonly { doc: string; line: number }[];
-  /** A reload left it on a line with another text: `was` does not get this place. */
-  adrift?: true;
+  /** Its line in the texts that reloads replaced, oldest first (`doc`: `contentKey`). `guess`: it was `stored` there. */
+  was?: readonly { doc: string; line: number; guess?: true }[];
+  /**
+   * A reload left it on a line with another text: `was` does not get this place. `stored`: the file changed while nobody
+   * saw it, and the mark kept its line number.
+   */
+  adrift?: true | "stored";
 }
 
 /** A line's text as far as it tells the line from another. */
@@ -20,7 +23,7 @@ export function sanitizeLineMark(raw: { lost?: unknown; was?: unknown; adrift?: 
   );
   return {
     ...(raw.lost === true ? { lost: true } : {}),
-    ...(raw.adrift === true ? { adrift: true } : {}),
+    ...(raw.adrift === true || raw.adrift === "stored" ? { adrift: raw.adrift } : {}),
     ...(was.length ? { was } : {}),
   };
 }

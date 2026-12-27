@@ -36,11 +36,8 @@ test("ArrowDown selects the next match after clicking the file mask checkbox and
   const searchStarts = () => page.evaluate(() => window.__searchStarts);
   await expect(field).toBeFocused();
   await expect(dialog.getByRole("textbox", { name: "File mask" })).toHaveAttribute("placeholder", "*.kts");
-  // WebKit can drop the initial fill while the dialog opens. Retry only the query setup.
-  await expect(async () => {
-    await field.fill("order");
-    await expect.poll(searchStarts, { timeout: 1500 }).toBeGreaterThan(0);
-  }).toPass({ timeout: 10000 });
+  // Real keys: right after a ⌘ shortcut, webkitCmdInput.ts drops text inserted without a key press, as fill() does.
+  await field.pressSequentially("order");
   await expect(field).toHaveValue("order");
   const matches = dialog.getByRole("listbox", { name: "Matches" });
   const rows = matches.getByRole("option");

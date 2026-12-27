@@ -341,6 +341,7 @@ function LogView({ conn, container, running }: { conn: string; container: Docker
       <LogPane
         sourceKey={`${conn}:${id}:${running}`}
         live={running}
+        searchable
         toggles={[{ id: "timestamps", label: "Timestamps" }]}
         actions={
           <IconButton

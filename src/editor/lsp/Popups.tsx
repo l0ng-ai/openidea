@@ -1211,7 +1211,7 @@ function ImportsOnPasteDialog({ popup }: { popup: Extract<LspPopup, { kind: "imp
           {popup.imports.map(({ title }, i) => (
             <Checkbox
               key={title}
-              label={title}
+              label={<span>{title}</span>}
               checked={selected.includes(i)}
               onChange={(checked) => toggle(i, checked)}
             />
