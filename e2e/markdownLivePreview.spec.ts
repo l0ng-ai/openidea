@@ -529,9 +529,8 @@ test("switches Markdown layout from an inactive split while a non-text tab is ac
   await expect(page.locator("[data-markdown-rich-editor]")).toBeVisible();
 });
 
-test("balances wide Markdown table columns by default and honors the Settings toggle in Preview Only and Live Preview", async ({
-  workbench: page,
-}) => {
+test("balances wide Markdown table columns in Preview Only and Live Preview", async ({ workbench: page }) => {
+  const columns = Array.from({ length: 16 }, (_, i) => i);
   const sample = [
     "# Engine Comparison",
     "",
@@ -546,6 +545,12 @@ test("balances wide Markdown table columns by default and honors the Settings to
     "| --- | --- |",
     "| Latency | `12.4 ms` |",
     "",
+    "- A wide table in a list:",
+    "",
+    `  | ${columns.map((i) => `Heading${i}`).join(" | ")} |`,
+    `  | ${columns.map(() => "---").join(" | ")} |`,
+    `  | ${columns.map((i) => `some_long_value_${i}`).join(" | ")} |`,
+    "",
   ].join("\n");
 
   await openSample(page, sample);
@@ -559,59 +564,36 @@ test("balances wide Markdown table columns by default and honors the Settings to
         compBalanced: comp!.hasAttribute("data-col-balanced"),
         compCols,
         compRatios: compCols.map((w) => w / compTotal),
+        overflow: root.scrollWidth - root.clientWidth,
         smallBalanced: small!.hasAttribute("data-col-balanced"),
       };
     });
 
-  const toggleBalanceSetting = async (checked: boolean) => {
-    await page.keyboard.press("Meta+,");
-    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
-    await settings.getByRole("textbox", { name: "Search settings" }).fill("Balance table");
-    await settings.getByRole("treeitem", { name: "Markdown", exact: true, level: 2 }).click();
-    const toggle = settings.getByRole("checkbox", { name: "Balance table column widths", exact: true });
-    await expect(toggle).toBeVisible();
-    if ((await toggle.isChecked()) !== checked) await toggle.click();
-    await expect(toggle).toBeChecked({ checked });
-    await settings.getByRole("button", { name: "OK", exact: true }).click();
-    await expect(settings).toBeHidden();
-  };
-
   const previewSelector = '[role="document"][aria-label="Markdown preview"]';
   const liveSelector = '[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]';
 
-  // 1) Default ON: comparison table is balanced in Preview Only and Live Preview; compact table stays untouched.
-  const previewBtn = page.getByRole("button", { name: "Preview Only", exact: true });
+  const previewBtn = page.getByRole("button", {
+    name: "Preview Only",
+    exact: true,
+  });
   await previewBtn.click();
   await expect(page.locator(".cm-content")).toBeHidden();
-  await expect(page.locator(previewSelector).locator("table")).toHaveCount(2);
+  await expect(page.locator(previewSelector).locator("table")).toHaveCount(3);
   await expect
     .poll(async () => (await measure(previewSelector)).compCols.reduce((a, b) => a + b, 0))
     .toBeGreaterThan(800);
 
-  const previewOn = await measure(previewSelector);
-  expect(previewOn.compBalanced).toBe(true);
-  expect(previewOn.smallBalanced).toBe(false);
-  expect(previewOn.compRatios[2]! - previewOn.compRatios[1]!).toBeLessThan(0.12);
+  const preview = await measure(previewSelector);
+  expect(preview.compBalanced).toBe(true);
+  expect(preview.smallBalanced).toBe(false);
+  // The table in the list scrolls by itself, not the whole preview.
+  expect(preview.overflow).toBe(0);
+  expect(preview.compRatios[2]! - preview.compRatios[1]!).toBeLessThan(0.12);
 
   await page.getByRole("button", { name: "Live Preview", exact: true }).click();
-  await expect(page.locator(liveSelector).locator("table")).toHaveCount(2);
-  const liveOn = await measure(liveSelector);
-  expect(liveOn.compBalanced).toBe(true);
-  expect(liveOn.smallBalanced).toBe(false);
-  expect(liveOn.compRatios[2]! - liveOn.compRatios[1]!).toBeLessThan(0.12);
-
-  // 2) Turning the setting OFF reverts both Live Preview and Preview Only to standard table-layout: auto.
-  await toggleBalanceSetting(false);
-  await expect.poll(async () => (await measure(liveSelector)).compBalanced).toBe(false);
-  const liveOff = await measure(liveSelector);
-  expect(liveOff.compRatios[2]! - liveOff.compRatios[1]!).toBeGreaterThan(0.2);
-
-  await previewBtn.click();
-  await expect.poll(async () => (await measure(previewSelector)).compBalanced).toBe(false);
-  const previewOff = await measure(previewSelector);
-  expect(previewOff.compRatios[2]! - previewOff.compRatios[1]!).toBeGreaterThan(0.2);
-
-  // 3) Turning the setting back ON re-balances immediately.
-  await toggleBalanceSetting(true);
-  await expect.poll(async () => (await measure(previewSelector)).compBalanced).toBe(true);
+  await expect(page.locator(liveSelector).locator("table")).toHaveCount(3);
+  const live = await measure(liveSelector);
+  expect(live.compBalanced).toBe(true);
+  expect(live.smallBalanced).toBe(false);
+  expect(live.compRatios[2]! - live.compRatios[1]!).toBeLessThan(0.12);
 });

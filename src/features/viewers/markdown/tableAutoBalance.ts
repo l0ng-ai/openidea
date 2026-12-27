@@ -7,8 +7,9 @@
  * between each column's unbreakable-token floor and single-line cap) minimizes total
  * wrapped table height while keeping compact metadata columns (e.g. `Type`) narrow.
  *
- * Tables that already fit without wrapping stay at natural `max-content` width, and
- * tables with explicit manual column resizing (`data-col-resized`) are left untouched.
+ * Tables that already fit without wrapping stay at natural `max-content` width. Tables the
+ * text length says little about (images, math, merged cells) and tables without a block of
+ * their own to scroll in (inside a list or quote) keep the browser's layout.
  */
 
 // CJK, Kana, and Hangul glyphs occupy roughly two Latin columns.
@@ -28,7 +29,8 @@ function displayWidth(text: string): number {
 
 /**
  * Computes percentage column hints (summing to 100) from cell texts across all rows,
- * or `null` when the table has fewer than 2 columns or already fits on one line.
+ * or `null` when the table has fewer than 2 columns or already fits without wrapping.
+ * A newline in a cell's text is a line break of its own.
  */
 export function computeBalancedColumnPercents(
   rows: readonly (readonly string[])[],
@@ -45,14 +47,16 @@ export function computeBalancedColumnPercents(
   for (const row of rows) {
     if (row.length !== colCount) return null;
     for (let i = 0; i < colCount; i++) {
-      const plain = (row[i] ?? "").replace(/\s+/g, " ").trim();
-      const len = displayWidth(plain);
-      totals[i] = totals[i]! + Math.max(len, 1);
-      if (len > maxes[i]!) maxes[i] = len;
-      for (const token of plain.split(/[\s-]+/)) {
-        if (!token) continue;
-        const tw = Math.min(displayWidth(token), MAX_UNBREAKABLE_TOKEN_WIDTH);
-        if (tw > minTokens[i]!) minTokens[i] = tw;
+      for (const line of (row[i] ?? "").split("\n")) {
+        const plain = line.replace(/\s+/g, " ").trim();
+        const len = displayWidth(plain);
+        totals[i] = totals[i]! + Math.max(len, 1);
+        if (len > maxes[i]!) maxes[i] = len;
+        for (const token of plain.split(/[\s-]+/)) {
+          if (!token) continue;
+          const tw = Math.min(displayWidth(token), MAX_UNBREAKABLE_TOKEN_WIDTH);
+          if (tw > minTokens[i]!) minTokens[i] = tw;
+        }
       }
     }
   }
@@ -108,48 +112,45 @@ export function computeBalancedColumnPercents(
   return pcts;
 }
 
-function extractUniformRows(table: HTMLTableElement): string[][] | null {
-  if (table.hasAttribute("data-front-matter")) return null;
-  if (table.parentElement?.closest("table")) return null;
-  const rowCount = table.rows.length;
-  if (rowCount === 0) return null;
-  const colCount = table.rows[0]!.cells.length;
+/** The blocks that scroll a balanced table sideways; see `MarkdownProse.module.css`. */
+const SCROLL_BLOCK = "[data-line], .tableWrapper";
+/**
+ * Content whose width its text does not tell. The rich editor mounts images and math into `.react-renderer`
+ * after the table is measured, and ProseMirror puts an empty separator image into some cells.
+ */
+const UNMEASURED_CONTENT =
+  "img:not(.ProseMirror-separator), video, audio, iframe, .react-renderer, [data-math], [data-math-svg], [data-mermaid]";
+
+function cellText(cell: HTMLTableCellElement): string {
+  if (!cell.querySelector("br")) return (cell.textContent ?? "").replace(/\n/g, " ");
+  const copy = cell.cloneNode(true) as HTMLElement;
+  for (const text of copy.childNodes) if (text.nodeType === 3) text.nodeValue = text.nodeValue!.replace(/\n/g, " ");
+  for (const br of copy.querySelectorAll("br")) br.replaceWith("\n");
+  return copy.textContent ?? "";
+}
+
+function balancedRows(table: HTMLTableElement): string[][] | null {
+  if (table.hasAttribute("data-front-matter") || !table.parentElement?.matches(SCROLL_BLOCK)) return null;
+  if (table.parentElement.closest("table") || table.querySelector(UNMEASURED_CONTENT)) return null;
+  const colCount = table.rows[0]?.cells.length ?? 0;
   if (colCount < 2) return null;
   const rows: string[][] = [];
-  for (let r = 0; r < rowCount; r++) {
-    const tr = table.rows[r]!;
-    if (tr.cells.length !== colCount) return null;
-    const row: string[] = [];
-    for (let c = 0; c < colCount; c++) {
-      const cell = tr.cells[c]!;
-      if (cell.colSpan !== 1 || cell.rowSpan !== 1) return null;
-      row.push(cell.textContent ?? "");
-    }
-    rows.push(row);
+  for (const tr of table.rows) {
+    const cells = [...tr.cells];
+    if (cells.length !== colCount || cells.some((cell) => cell.colSpan !== 1 || cell.rowSpan !== 1)) return null;
+    rows.push(cells.map(cellText));
   }
   return rows;
 }
 
-function measureContainer(table: HTMLTableElement, root: ParentNode): { widthPx: number; fontSizePx: number } {
-  const win = table.ownerDocument.defaultView;
-  let fontSizePx = 14;
-  if (win) {
-    const parsed = parseFloat(win.getComputedStyle(table).fontSize);
-    if (Number.isFinite(parsed) && parsed > 0) fontSizePx = parsed;
-  }
-  const parent = table.parentElement;
-  if (parent && parent.clientWidth > 0) return { widthPx: parent.clientWidth, fontSizePx };
-  if (root instanceof HTMLElement && root.clientWidth > 0) {
-    const padX = win
-      ? (parseFloat(win.getComputedStyle(root).paddingLeft) || 0) +
-        (parseFloat(win.getComputedStyle(root).paddingRight) || 0)
-      : 0;
-    return { widthPx: Math.max(0, root.clientWidth - padX), fontSizePx };
-  }
-  return { widthPx: 0, fontSizePx };
+function measuredPercents(table: HTMLTableElement, containerPx?: number): number[] | null {
+  const rows = balancedRows(table);
+  if (!rows) return null;
+  const fontSizePx = parseFloat(getComputedStyle(table).fontSize) || 14;
+  return computeBalancedColumnPercents(rows, containerPx ?? table.parentElement!.clientWidth, fontSizePx);
 }
 
-export function clearBalancedTableColumns(table: HTMLTableElement): void {
+function clearColumns(table: HTMLTableElement): void {
   if (!table.hasAttribute("data-col-balanced")) return;
   delete table.dataset.colBalanced;
   const colgroup = table.querySelector<HTMLElement>(":scope > colgroup");
@@ -158,64 +159,42 @@ export function clearBalancedTableColumns(table: HTMLTableElement): void {
     colgroup.remove();
     return;
   }
-  for (const child of colgroup.children) {
-    if (child instanceof HTMLElement && child.tagName === "COL") {
-      delete child.dataset.mdAutoCol;
-      child.style.removeProperty("--md-auto-col-width");
-    }
+  for (const col of colgroup.querySelectorAll<HTMLElement>("col")) {
+    delete col.dataset.mdAutoCol;
+    col.style.removeProperty("--md-auto-col-width");
   }
 }
 
-export function balanceTableColumns(table: HTMLTableElement, root: ParentNode, containerPxOverride?: number): void {
-  if (table.hasAttribute("data-col-resized")) {
-    clearBalancedTableColumns(table);
-    return;
-  }
-  const rows = extractUniformRows(table);
-  if (!rows) {
-    clearBalancedTableColumns(table);
-    return;
-  }
-  const { widthPx, fontSizePx } = measureContainer(table, root);
-  const pcts = computeBalancedColumnPercents(rows, containerPxOverride ?? widthPx, fontSizePx);
-  if (!pcts) {
-    clearBalancedTableColumns(table);
-    return;
-  }
-
+function applyColumns(table: HTMLTableElement, percents: number[]): void {
   let colgroup = table.querySelector<HTMLElement>(":scope > colgroup");
-  if (!colgroup) {
-    colgroup = table.ownerDocument.createElement("colgroup");
+  // TipTap renders a colgroup of its own; adding or removing its columns would fight its table view.
+  if (!colgroup || (colgroup.hasAttribute("data-md-auto-colgroup") && colgroup.children.length !== percents.length)) {
+    colgroup?.remove();
+    colgroup = document.createElement("colgroup");
     colgroup.dataset.mdAutoColgroup = "";
+    colgroup.append(...percents.map(() => document.createElement("col")));
     table.prepend(colgroup);
   }
-  const cols = Array.from(colgroup.children).filter((child): child is HTMLTableColElement => child.tagName === "COL");
-  if (colgroup.hasAttribute("data-md-auto-colgroup")) {
-    while (cols.length < pcts.length) {
-      const col = table.ownerDocument.createElement("col");
-      colgroup.append(col);
-      cols.push(col);
-    }
-    while (cols.length > pcts.length) {
-      cols.pop()!.remove();
-    }
-  }
-  if (cols.length !== pcts.length) {
-    clearBalancedTableColumns(table);
+  const cols = [...colgroup.querySelectorAll<HTMLElement>("col")];
+  if (cols.length !== percents.length) {
+    clearColumns(table);
     return;
   }
-  for (let i = 0; i < cols.length; i++) {
-    const col = cols[i]!;
+  cols.forEach((col, i) => {
     col.dataset.mdAutoCol = "";
-    col.style.setProperty("--md-auto-col-width", `${pcts[i]!}%`);
-  }
+    col.style.setProperty("--md-auto-col-width", `${percents[i]!}%`);
+  });
   table.dataset.colBalanced = "";
 }
 
-/** Applies or clears automatic √(area) column balancing for every eligible table inside `root`. */
-export function syncBalancedTableColumns(root: ParentNode, enabled: boolean, containerPxOverride?: number): void {
-  for (const table of root.querySelectorAll("table")) {
-    if (enabled) balanceTableColumns(table, root, containerPxOverride);
-    else clearBalancedTableColumns(table);
+/** Balances every eligible table inside `root`, whose blocks are `containerPx` wide when that is known. */
+export function syncBalancedTableColumns(root: ParentNode, containerPx?: number): void {
+  // Every table is measured before any is changed, so a document of tables is laid out once.
+  const measured = [...root.querySelectorAll("table")].map(
+    (table) => [table, measuredPercents(table, containerPx)] as const,
+  );
+  for (const [table, percents] of measured) {
+    if (percents) applyColumns(table, percents);
+    else clearColumns(table);
   }
 }

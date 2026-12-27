@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  balanceTableColumns,
-  clearBalancedTableColumns,
-  computeBalancedColumnPercents,
-  syncBalancedTableColumns,
-} from "./tableAutoBalance";
+import { computeBalancedColumnPercents, syncBalancedTableColumns } from "./tableAutoBalance";
 
 describe("computeBalancedColumnPercents", () => {
   it("returns null for single-column tables and compact tables that fit without wrapping", () => {
@@ -74,59 +69,56 @@ describe("computeBalancedColumnPercents", () => {
   });
 });
 
-describe("DOM colgroup balancing", () => {
-  it("applies and clears colgroups on Preview Only and TipTap tables, and skips front-matter / manually resized tables", () => {
+describe("syncBalancedTableColumns", () => {
+  const long =
+    "Zero DB ops; co-located with ClusterState, EventTelemetry.PartitionUsageByDirectory (tombstones!), and MetricsStore.AccountSummaryV3";
+  const table = (cell: string, colgroup = "") =>
+    `<table>${colgroup}<tbody><tr><th>Dimension</th><th>Option A</th><th>Option B</th></tr>
+      <tr><td>Co-location</td><td>${cell}</td><td>${long}</td></tr></tbody></table>`;
+  const block = (html: string) => `<div data-line="0">${html}</div>`;
+  const sync = (html: string) => {
     const host = document.createElement("div");
-    host.innerHTML = [
-      '<table data-front-matter=""><tbody><tr><th>title</th><td>Long value that should not be touched by column balancing at all</td></tr></tbody></table>',
-      `<table data-markdown-table="">
-        <thead><tr><th>Dimension</th><th>Option A: Dedicated Engine</th><th>Option B: Native Cloud Tables</th></tr></thead>
-        <tbody><tr><td>Co-location</td><td>Runs 1 FE + 1 BE + 200 GiB PVC in cluster</td><td>Zero DB ops; co-located with ClusterState, EventTelemetry.PartitionUsageByDirectory (tombstones!), and MetricsStore.AccountSummaryV3</td></tr></tbody>
-      </table>`,
-      `<table data-col-resized="fill">
-        <colgroup data-md-colgroup=""><col data-md-col="" style="--md-col-width: 20%"><col data-md-col="" style="--md-col-width: 40%"><col data-md-col="" style="--md-col-width: 40%"></colgroup>
-        <thead><tr><th>Dimension</th><th>Option A</th><th>Option B</th></tr></thead>
-        <tbody><tr><td>Co-location</td><td>Runs 1 FE + 1 BE</td><td>Zero DB ops; co-located with EventTelemetry.PartitionUsageByDirectory and MetricsStore.AccountSummaryV3</td></tr></tbody>
-      </table>`,
-      `<table>
-        <colgroup><col><col><col></colgroup>
-        <tbody>
-          <tr><th>Dimension</th><th>Option A: Dedicated Engine</th><th>Option B: Native Cloud Tables</th></tr>
-          <tr><td>Co-location</td><td>Runs 1 FE + 1 BE + 200 GiB PVC in cluster</td><td>Zero DB ops; co-located with ClusterState, EventTelemetry.PartitionUsageByDirectory (tombstones!), and MetricsStore.AccountSummaryV3</td></tr>
-        </tbody>
-      </table>`,
-    ].join("");
+    host.innerHTML = html;
+    syncBalancedTableColumns(host, 880);
+    return host;
+  };
+  const balanced = (html: string) => sync(html).querySelector("table")!.hasAttribute("data-col-balanced");
 
-    syncBalancedTableColumns(host, true, 880);
-    const [frontMatter, previewTable, manuallyResized, tiptapTable] = [...host.querySelectorAll("table")];
+  it("gives a preview table a colgroup and takes it away once the table fits", () => {
+    const host = sync(block(table("Runs in the cluster")));
+    expect(host.querySelectorAll("colgroup[data-md-auto-colgroup] > col[data-md-auto-col]")).toHaveLength(3);
+    syncBalancedTableColumns(host, 4000);
+    expect(host.querySelector("colgroup, [data-col-balanced]")).toBeNull();
+  });
 
-    expect(frontMatter!.hasAttribute("data-col-balanced")).toBe(false);
-    expect(manuallyResized!.hasAttribute("data-col-balanced")).toBe(false);
-    expect(manuallyResized!.dataset.colResized).toBe("fill");
+  it("reuses the colgroup of a rich editor table and leaves its columns in place", () => {
+    const own = "<colgroup><col><col><col></colgroup>";
+    const host = sync(`<div class="tableWrapper">${table("Runs in the cluster", own)}</div>`);
+    expect(host.querySelectorAll("colgroup")).toHaveLength(1);
+    expect(host.querySelectorAll("col[data-md-auto-col]")).toHaveLength(3);
+    syncBalancedTableColumns(host, 4000);
+    expect(host.querySelectorAll("colgroup > col")).toHaveLength(3);
+    expect(host.querySelector("[data-md-auto-col], [data-col-balanced]")).toBeNull();
+  });
 
-    // Preview Only table gets its own colgroup.
-    expect(previewTable!.hasAttribute("data-col-balanced")).toBe(true);
-    expect(previewTable!.querySelectorAll("colgroup[data-md-auto-colgroup] > col[data-md-auto-col]")).toHaveLength(3);
+  it("keeps the browser's layout for tables that cannot scroll in a block of their own", () => {
+    expect(balanced(block(`<ul><li>${table("Text")}</li></ul>`))).toBe(false);
+    expect(balanced(block(`<blockquote>${table("Text")}</blockquote>`))).toBe(false);
+  });
 
-    // TipTap table reuses its existing colgroup without creating a duplicate.
-    expect(tiptapTable!.hasAttribute("data-col-balanced")).toBe(true);
-    expect(tiptapTable!.querySelectorAll("colgroup")).toHaveLength(1);
-    expect(tiptapTable!.querySelectorAll("colgroup > col[data-md-auto-col]")).toHaveLength(3);
+  it("keeps the browser's layout for content its text does not measure", () => {
+    expect(balanced(block(table("Text")))).toBe(true);
+    expect(balanced(block(table('<img data-src="shot.png">')))).toBe(false);
+    expect(balanced(block(table('<span data-math="inline">x^2</span>')))).toBe(false);
+    expect(balanced(block(table('<span class="react-renderer node-image"></span>')))).toBe(false);
+    expect(balanced(block(table("Text").replace("<table", '<table data-front-matter=""')))).toBe(false);
+    expect(balanced(block(table("Text").replace("<td>", '<td rowspan="2">')))).toBe(false);
+    expect(balanced(block(table('Text<img class="ProseMirror-separator" alt="">')))).toBe(true);
+  });
 
-    // Disabling clears both cleanly without removing TipTap's <col> elements.
-    syncBalancedTableColumns(host, false);
-    expect(previewTable!.hasAttribute("data-col-balanced")).toBe(false);
-    expect(previewTable!.querySelector("colgroup")).toBeNull();
-
-    expect(tiptapTable!.hasAttribute("data-col-balanced")).toBe(false);
-    expect(tiptapTable!.querySelectorAll("colgroup > col")).toHaveLength(3);
-    expect(tiptapTable!.querySelectorAll("col[data-md-auto-col]")).toHaveLength(0);
-
-    // Direct single-table clear helper is idempotent.
-    balanceTableColumns(previewTable!, host, 880);
-    expect(previewTable!.hasAttribute("data-col-balanced")).toBe(true);
-    clearBalancedTableColumns(previewTable!);
-    clearBalancedTableColumns(previewTable!);
-    expect(previewTable!.hasAttribute("data-col-balanced")).toBe(false);
+  it("measures the lines of a cell with line breaks one by one", () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `short item ${i}`).join("<br>");
+    const compact = `<table><tbody><tr><th>Name</th><th>Items</th></tr><tr><td>a</td><td>${lines}</td></tr></tbody></table>`;
+    expect(balanced(block(compact))).toBe(false);
   });
 });
