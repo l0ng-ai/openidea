@@ -103,6 +103,7 @@ pub struct Documents {
     operations: ReentrantMutex<()>,
     workspace_edits: Arc<Mutex<workspace_edit::History>>,
     workspace_edit_active: std::sync::atomic::AtomicBool,
+    file_move_active: std::sync::atomic::AtomicBool,
     registry: Mutex<Registry>,
     observers: RwLock<Vec<Arc<dyn DocumentObserver>>>,
     sink: SharedSink,
@@ -141,6 +142,9 @@ pub enum EditOrigin {
 /// not reported to observers.
 pub trait DocumentObserver: Send + Sync {
     fn moved(&self, _from: &Path, _to: &Path) {}
+    /// Undo or redo of a workspace edit wrote what is at or under `roots`, after any `moved`.
+    /// Closed files among them are not reported otherwise.
+    fn restored(&self, _roots: &[PathBuf]) {}
     /// Only observers needing both versions should pay for materializing the two ropes.
     fn observes_text(&self, _path: &Path) -> bool {
         false
@@ -405,6 +409,7 @@ impl Documents {
             operations: ReentrantMutex::new(()),
             workspace_edits: Arc::default(),
             workspace_edit_active: std::sync::atomic::AtomicBool::new(false),
+            file_move_active: std::sync::atomic::AtomicBool::new(false),
             registry: Mutex::default(),
             observers: RwLock::default(),
             sink,

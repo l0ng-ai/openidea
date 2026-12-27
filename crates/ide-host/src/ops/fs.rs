@@ -691,11 +691,13 @@ pub async fn fs_rename(host: &Host, window: &str, from: PathBuf, to: PathBuf) ->
             from: from.clone().into(),
             to: to.clone().into(),
         }]);
-        ide_workspace::file_ops::rename(&from, &to)?;
-        if let Some(p) = project {
+        let Some(p) = project else { return ide_workspace::file_ops::rename(&from, &to) };
+        p.documents.while_moving(|| {
+            ide_workspace::file_ops::rename(&from, &to)?;
             p.agents.review_move(&from, &to);
-            super::refactor::record_moves(&p, &[(from, to)], &companions, None);
-        }
+            IdeResult::Ok(())
+        })?;
+        super::refactor::record_moves(&p, &[(from, to)], &companions, None);
         Ok(())
     })
     .await

@@ -11,12 +11,13 @@ use ide_host::{
         agent::*,
         doc::{doc_autosave, doc_save},
         fs::*,
+        lsp::{redo_workspace_edit, undo_workspace_edit},
         project::settings_set,
-        refactor::refactor_copy_files,
+        refactor::{refactor_copy_files, refactor_move_files, refactor_undo_file_move},
         vcs::vcs_commit,
     },
 };
-use ide_workspace::SettingsScope;
+use ide_workspace::{FileMove, SettingsScope};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -597,6 +598,105 @@ async fn agent_review_files_ide_rename() {
         .unwrap();
     until(|| project.agents.review_hunks(&to).is_ok()).await;
     assert_eq!(project.agents.review_hunks(&to).unwrap().hunks[0].old_text, "old\n");
+}
+
+/// What waits is at `path` at once, and nowhere else when the watcher has reported the move too.
+async fn waits_only_at(f: &Fixture, path: &Path, text: &str, moved: &[&Path]) {
+    let project = f.host.project("main").unwrap();
+    let check = || {
+        let answer = project.agents.review_hunks(path).unwrap();
+        assert_eq!(answer.text, text);
+        assert!(answer.exact);
+        assert_eq!(answer.hunks.iter().map(|h| h.old_text.as_str()).collect::<Vec<_>>(), ["old\n"]);
+    };
+    check();
+    f.notify(&moved.iter().map(|p| p.to_path_buf()).collect::<Vec<_>>());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    check();
+    let files = project.agents.review_files();
+    assert_eq!(files.iter().map(|f| &*f.path.0).collect::<Vec<_>>(), [path]);
+}
+
+fn first_line(path: &Path, text: &str) -> FileEdit {
+    let range = Range { start: Pos { line: 0, col: 0 }, end: Pos { line: 0, col: 3 } };
+    FileEdit::Edit { path: path.into(), edits: vec![TextEdit { range, new_text: text.into() }], version: None }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_rename_undone_and_redone_keeps_what_waits() {
+    for open in [false, true] {
+        let f = Fixture::new();
+        let from = f.write("One", "One\nsame\nold\n");
+        f.commit();
+        let id = f.start().await;
+        f.write("One", "One\nsame\nagent\n");
+        f.finish(&id).await;
+        let project = f.host.project("main").unwrap();
+        let to = f.root.join("Two");
+        // Renaming a class renames its file and the name inside it.
+        let rename = FileEdit::Rename { from: from.clone().into(), to: to.clone().into() };
+        let edit = WorkspaceEdit { files: vec![first_line(&from, "Two"), rename], ..Default::default() };
+        let mut editor = open.then(|| project.documents.open(&from).unwrap().id);
+        // The editor reopens the file under its new name.
+        let mut follow = |path: &Path| {
+            if let Some(id) = editor.as_mut() {
+                project.documents.close(std::mem::replace(id, project.documents.open(path).unwrap().id));
+            }
+        };
+        let step = project.documents.apply_workspace_edit_quietly(&edit).unwrap().unwrap();
+        follow(&to);
+        waits_only_at(&f, &to, "Two\nsame\nagent\n", &[&from, &to]).await;
+        for _ in 0..2 {
+            undo_workspace_edit(&f.host, "main", step).await.unwrap();
+            follow(&from);
+            waits_only_at(&f, &from, "One\nsame\nagent\n", &[&from, &to]).await;
+            redo_workspace_edit(&f.host, "main", step).await.unwrap();
+            follow(&to);
+            waits_only_at(&f, &to, "Two\nsame\nagent\n", &[&from, &to]).await;
+        }
+        undo_workspace_edit(&f.host, "main", step).await.unwrap();
+        follow(&from);
+        f.undo_remaining(&from, "One\nsame\nold\n").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_file_move_and_its_undo_keep_what_waits() {
+    let f = Fixture::new();
+    let from = f.write("one/file", "One\nsame\nold\n");
+    f.commit();
+    let id = f.start().await;
+    f.write("one/file", "One\nsame\nagent\n");
+    f.finish(&id).await;
+    let (folder, renamed) = (f.root.join("one"), f.root.join("two"));
+    let to = renamed.join("file");
+    let moves = vec![FileMove { from: folder.into(), to: renamed.into() }];
+    let edit = WorkspaceEdit { files: vec![first_line(&from, "Two")], ..Default::default() };
+    let step = refactor_move_files(&f.host, "main", moves, edit, "Rename".into()).await.unwrap();
+    waits_only_at(&f, &to, "Two\nsame\nagent\n", &[&from, &to]).await;
+    let outcome = refactor_undo_file_move(&f.host, "main", step).await.unwrap();
+    assert!(outcome.conflicts.is_empty());
+    waits_only_at(&f, &from, "One\nsame\nagent\n", &[&from, &to]).await;
+    f.undo_remaining(&from, "One\nsame\nold\n").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_a_scan_during_a_file_move_forgets_nothing() {
+    let f = Fixture::new();
+    let from = f.write("One", "One\nsame\nold\n");
+    f.commit();
+    let id = f.start().await;
+    f.write("One", "One\nsame\nagent\n");
+    f.finish(&id).await;
+    let project = f.host.project("main").unwrap();
+    let to = f.root.join("Two");
+    project.documents.while_moving(|| {
+        fs::rename(&from, &to).unwrap();
+        f.notify(&[from.clone(), to.clone()]);
+        std::thread::sleep(Duration::from_millis(500));
+        project.agents.review_move(&from, &to);
+    });
+    waits_only_at(&f, &to, "One\nsame\nagent\n", &[&from, &to]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

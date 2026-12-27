@@ -1,8 +1,11 @@
 //! Preflight, rollback and grouped undo for edits spanning documents and files.
 
 use super::{DocState, Documents, RegEntry, keys_for};
+use crate::file_moves::reversed;
 use ide_core::error::ErrorKind;
-use ide_core::{DocId, FileEdit, IdeError, IdeEvent, IdeResult, NullSink, WorkspaceEdit, WorkspaceEditPrecondition};
+use ide_core::{
+    DocId, FileEdit, FileMove, IdeError, IdeEvent, IdeResult, NullSink, WorkspaceEdit, WorkspaceEditPrecondition,
+};
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -99,6 +102,8 @@ struct Record {
     created: SystemTime,
     bytes: u64,
     undone: bool,
+    /// What the edit renamed, in order and as it named them.
+    moves: Vec<FileMove>,
     paths: Vec<SavedPath>,
     /// Each document's state, and the file its path named then when that could be resolved.
     documents: Vec<(DocId, DocState, Option<PathBuf>)>,
@@ -553,6 +558,7 @@ impl Documents {
             affected.extend(record.documents.iter().map(|(_, state, _)| state.path.clone().into()));
             affected.sort();
             affected.dedup();
+            record.moves.clone_from(&moves);
             history.records.push_back((id, record));
             if !history.reaper {
                 history.reaper = true;
@@ -571,11 +577,7 @@ impl Documents {
                 });
             }
             history.prune(SystemTime::now(), MAX_HISTORY_BYTES, MAX_HISTORY_AGE);
-            for movement in &moves {
-                for observer in self.observers() {
-                    observer.moved(&movement.from, &movement.to);
-                }
-            }
+            self.notify_moved(&moves);
             remembered = Some(id);
             let by_agent = by_agent || quiet;
             self.sink.emit(IdeEvent::WorkspaceEditApplied { id, paths: affected, moves, by_agent });
@@ -655,6 +657,7 @@ impl Documents {
             created: SystemTime::now(),
             bytes,
             undone: false,
+            moves: Vec::new(),
             paths,
             documents,
             written: Written::new(),
@@ -1105,12 +1108,38 @@ impl Documents {
         };
         current.undone = !redo;
         current.created = record.created;
+        current.moves.clone_from(&record.moves);
+        let moves = if redo { record.moves.clone() } else { reversed(&record.moves) };
         if let Err(error) = fs::remove_file(current.directory.path().join("recovery")) {
             return Err(self.recover(current, error.into(), Vec::new()));
         }
         history.records[index].1 = current;
         history.prune(SystemTime::now(), MAX_HISTORY_BYTES, MAX_HISTORY_AGE);
+        self.notify_moved(&moves);
+        for observer in self.observers() {
+            observer.restored(&roots);
+        }
         Ok(())
+    }
+
+    /// Whether a workspace edit or a file move is under way: until its observers have heard, a
+    /// file that is gone may only have moved.
+    pub fn moving_files(&self) -> bool {
+        self.workspace_edit_active.load(Ordering::Relaxed) || self.file_move_active.load(Ordering::Relaxed)
+    }
+
+    /// Runs a file move with [`Self::moving_files`] set. `run` tells the observers itself.
+    pub fn while_moving<T>(&self, run: impl FnOnce() -> T) -> T {
+        let _active = ActiveEdit::new(&self.file_move_active);
+        run()
+    }
+
+    pub(crate) fn notify_moved(&self, moves: &[FileMove]) {
+        for observer in self.observers() {
+            for movement in moves {
+                observer.moved(&movement.from, &movement.to);
+            }
+        }
     }
 }
 
