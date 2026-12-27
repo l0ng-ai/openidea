@@ -384,12 +384,14 @@ describe("the method first argument assignment inspection in the editor", () => 
   });
 
   it("clears published diagnostics when the inspection is turned off", async () => {
-    mount("class A:\n  def foo(self):\n    self = 1\n");
+    const view = mount("class A:\n  def foo(self):\n    self = 1\n");
     await reported();
     profile({ [PYTHON_METHOD_FIRST_ARG_ASSIGNMENT_INSPECTION]: { enabled: false } });
     await wait(20);
     expect(diagnosticsFor(PATH)).toEqual([]);
 
+    // An edit needs fresh facts, so turning the inspection back on asks again.
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "\n" } });
     let resolveFacts!: (value: { status: "ok"; data: PythonFacts }) => void;
     docPythonFacts.mockImplementationOnce(
       () => new Promise<{ status: "ok"; data: PythonFacts }>((resolve) => (resolveFacts = resolve)),

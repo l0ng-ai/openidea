@@ -39,6 +39,7 @@ mod notebook;
 mod phoxite;
 mod plugin_requests;
 mod pull;
+mod python_lsp;
 mod razor;
 mod roslyn;
 mod scope;
@@ -2087,6 +2088,10 @@ impl LspManager {
         if self.shutting_down.load(Ordering::Acquire) {
             return;
         }
+        // Read the stderr of this instance before `on_closed` retires it: a new instance may
+        // start and clear the buffer before the notice below is emitted.
+        let python_out_of_memory = python_lsp::SERVERS.contains(&server.name.as_str())
+            && server.stderr_contains(python_lsp::HEAP_OUT_OF_MEMORY);
         let Some(delay) = server.on_closed(generation, &self.sink, code) else { return };
         if server.name == jdtls::SERVER
             && code == Some(jdtls::OUT_OF_MEMORY_EXIT)
@@ -2096,6 +2101,13 @@ impl LspManager {
                 level: ide_core::event::NotifyLevel::Error,
                 title: "Java language server ran out of memory".into(),
                 body: Some(jdtls::OUT_OF_MEMORY.into()),
+            });
+        }
+        if python_out_of_memory && self.first_message(&server.name, python_lsp::OUT_OF_MEMORY) {
+            self.sink.emit(ide_core::IdeEvent::Notify {
+                level: ide_core::event::NotifyLevel::Error,
+                title: "Python language server ran out of memory".into(),
+                body: Some(python_lsp::OUT_OF_MEMORY.into()),
             });
         }
         self.file_watch_roots_changed();
