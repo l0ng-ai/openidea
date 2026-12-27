@@ -194,6 +194,10 @@ pub struct AgentTask {
     #[serde(default, skip_serializing_if = "is_false")]
     #[specta(optional)]
     pub turn_ended: bool,
+    /// This task was imported from an external session.
+    #[serde(default)]
+    #[specta(optional)]
+    pub imported: bool,
     pub isolation: Isolation,
     /// Directory the agent works in (the worktree, or the project root).
     pub cwd: IpcPath,
@@ -1483,7 +1487,7 @@ pub enum AgentChangesView {
     /// version of the file.
     #[default]
     SinceStart,
-    /// The uncommitted files against `HEAD`; commits made since the start stay.
+    /// The uncommitted files, as [`AgentChanges`] compares them; commits made since the start stay.
     Group,
     /// What the last turn changed, against the checkout as that turn started.
     LastTurn,
@@ -1495,6 +1499,16 @@ pub enum AgentChangesView {
 pub struct AgentChanges {
     /// Files changed against `HEAD`, less those changed before the task started and untouched since.
     pub uncommitted: Vec<AgentChange>,
+    /// The `rel_path`s among `uncommitted` that are compared with, and roll back to, how the task
+    /// found them: they had uncommitted edits then, and no commit made since changed them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub from_start: Vec<String>,
+    /// The `rel_path`s among `uncommitted` whose rollback to `HEAD` also drops edits from before
+    /// the task: they are still in the file, and the commits made since left them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub drops_earlier_edits: Vec<String>,
     /// Commits from the task's start (exclusive) to `HEAD` (inclusive), newest first. Empty
     /// for tasks working in the project's own checkout.
     pub commits: Vec<AgentCommit>,
@@ -1546,6 +1560,11 @@ pub struct AgentTaskGroup {
 pub enum AgentEvent {
     Review {
         files: Vec<crate::review::AgentReviewFile>,
+        /// The queue is full: from here on files the agent changes are left out of it. Said once
+        /// until the turns under way end.
+        #[serde(default, skip_serializing_if = "is_false")]
+        #[specta(optional)]
+        left_out: bool,
     },
     TaskOrganization {
         revision: u32,

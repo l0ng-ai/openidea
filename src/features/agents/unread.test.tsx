@@ -1031,6 +1031,18 @@ describe("Send to Agent menus", () => {
 });
 
 describe("Agent session notices", () => {
+  it("warns when the review queue left changes out, and only then", async () => {
+    await connect();
+    backend.notify.mockClear();
+    emit({ type: "review", files: [] });
+    expect(backend.notify).not.toHaveBeenCalled();
+    emit({ type: "review", files: [], leftOut: true });
+    expect(backend.notify).toHaveBeenCalledOnce();
+    expect(backend.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "warning", title: "Some agent changes aren't marked for review" }),
+    );
+  });
+
   it("surfaces live notice events as verbatim notifications without altering entries", async () => {
     backend.tasks = [task("one", "running")];
     await connect();

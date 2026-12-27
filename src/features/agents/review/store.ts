@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import type { AgentReviewFile } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
+import { notifications } from "@/workbench/contributions";
 
 export const useReview = create<{ files: ReadonlyMap<string, AgentReviewFile> }>(() => ({ files: new Map() }));
 
@@ -22,6 +23,16 @@ let generation = 0;
 export function receiveReview(files: readonly AgentReviewFile[]) {
   generation++;
   useReview.setState({ files: new Map(files.map((f) => [f.path, f])) });
+}
+
+/** The queue is full: without this a file with no marks would read as one the agent left alone. */
+export function warnLeftOut() {
+  notifications().notify({
+    level: "warning",
+    title: "Some agent changes aren't marked for review",
+    body: "The changes waiting for Keep or Undo already take up 64 MB. Keep or undo some to make room for the next turn. Show changes in the task lists every file.",
+    group: "tools",
+  });
 }
 
 export function resetReview() {

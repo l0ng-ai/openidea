@@ -1127,6 +1127,34 @@ describe("resolve", () => {
     expect(problems("select email, id n from users group by email having n > 1;")).toEqual([]);
   });
 
+  it("accepts output aliases defined after a subscript or a struct brace", () => {
+    const sql = "select array_agg(email)[1] n from users order by n;";
+    expect(problems(sql, "postgres")).toEqual([]);
+    expect(problems("select email, array_agg(email)[1] n from users group by email having n > 1;", "postgres")).toEqual(
+      [],
+    );
+    const r = new SqlResolver(sql, "postgres", model);
+    expect(r.resolveAt(sql.indexOf("] n") + 3)).toBeNull(); // the alias being defined is not a name
+    expect(
+      new SqlResolver("select groupArray(email)[1] n from users order by n;", "clickhouse", model).problems(),
+    ).toEqual([]);
+    expect(
+      new SqlResolver("select array_agg(email)[0] n from users order by n;", "snowflake", model).problems(),
+    ).toEqual([]);
+    expect(new SqlResolver("select {'id': id} person from users order by person;", "duckdb", model).problems()).toEqual(
+      [],
+    );
+    // The AS form and genuinely unresolved names keep their behavior.
+    expect(problems("select array_agg(email)[1] as n from users order by n;", "postgres")).toEqual([]);
+    expect(problems("select array_agg(email)[1] n from users order by nope;", "postgres")).toEqual([
+      "nope: Unable to resolve column 'nope'",
+    ]);
+    // A name after an operator is still a column reference, not an alias.
+    expect(problems("select array_agg(email)[1] + nope from users;", "postgres")).toEqual([
+      "nope: Unable to resolve column 'nope'",
+    ]);
+  });
+
   it("leaves names alone when it cannot judge them", () => {
     expect(problems("select foo from unknown_table;")).toEqual([
       "unknown_table: Unable to resolve table 'unknown_table'",

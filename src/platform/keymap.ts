@@ -674,7 +674,7 @@ const DOUBLE_TAP_STEP_MS = 300;
 const DOUBLE_TAP_TYPING_GUARD_MS = 100;
 const WHEEL_GESTURE_GAP_MS = 150;
 
-function isDiscreteWheelEvent(e: WheelEvent): boolean {
+export function isDiscreteWheelEvent(e: WheelEvent): boolean {
   // WebViews also send mouse notches in pixel mode, with legacy ticks in units of 120.
   const ticks = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
   return e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || (!!ticks && ticks % 120 === 0);
@@ -1281,6 +1281,8 @@ export function installKeyboardDispatcher(
       reset();
       if (KEY_MODIFIER[e.key]) return;
     }
+    // While the phone app's on-screen keyboard is up, Shift only changes the letter case.
+    if (KEY_MODIFIER[e.key] && document.documentElement.hasAttribute("data-keyboard")) return;
     if (doubleModifier.keyDown(e, restricted ? undefined : heldAction)) return;
     if (isImeKey(e)) return;
     const stroke = strokeOf(e);

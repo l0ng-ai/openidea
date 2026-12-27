@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   pip: vi.fn(),
   container: vi.fn(),
   index: vi.fn(),
-  cancel: vi.fn(),
+  cancel: vi.fn(async () => {}),
   menu: vi.fn(),
   openUrl: vi.fn(),
   active: null as string | null,

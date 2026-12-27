@@ -1,0 +1,28 @@
+.tableSearch {
+  display: inline-flex;
+  vertical-align: middle;
+  max-width: 100%;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  margin-inline-start: var(--space-2);
+  padding-inline: var(--space-2);
+  height: var(--h-list-row);
+  border: 1px solid var(--focus-ring, var(--accent));
+  border-radius: var(--radius-control, 4px);
+  background: var(--bg-popup);
+  color: var(--fg-muted);
+}
+.tableSearch > svg {
+  flex-shrink: 0;
+}
+[data-search-row]:focus {
+  background: var(--bg-list-selected);
+}
+[data-search-row]:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: -2px;
+}
+[data-match] input[data-search-label]:not(:focus) {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}

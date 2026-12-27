@@ -1290,7 +1290,8 @@ impl Setup {
         }
         let script = o.startup_script.trim();
         if !script.is_empty() {
-            s.statements.extend(crate::split::split(script, source.driver).into_iter().map(|st| st.text));
+            let duckdb = crate::is_duckdb(source);
+            s.statements.extend(crate::split::split_for(script, source.driver, duckdb).into_iter().map(|st| st.text));
         }
         Ok(s)
     }
