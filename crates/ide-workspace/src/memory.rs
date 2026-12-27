@@ -29,53 +29,43 @@ pub struct ProcEntry {
     pub name: String,
 }
 
+#[derive(Default)]
+struct Listing {
+    entries: Vec<ProcEntry>,
+    groups: HashMap<u32, u32>,
+    threads: HashMap<u32, u32>,
+}
+
 /// A snapshot of the processes on the machine with their parent links.
 #[derive(Clone, Debug, Default)]
 pub struct ProcessTable {
     entries: HashMap<u32, ProcEntry>,
     children: HashMap<u32, Vec<u32>>,
     groups: HashMap<u32, u32>,
-    #[cfg(windows)]
     threads: HashMap<u32, u32>,
 }
 
 impl ProcessTable {
     /// Every process the OS lists (empty where unsupported).
     pub fn snapshot() -> Self {
-        #[cfg(windows)]
-        {
-            let mut threads = HashMap::new();
-            let entries = imp::list_processes(&mut threads);
-            Self { threads, ..Self::from_entries(entries) }
-        }
-        #[cfg(not(windows))]
-        {
-            let mut groups = HashMap::new();
-            let entries = imp::list_processes(&mut groups);
-            Self { groups, ..Self::from_entries(entries) }
-        }
+        let Listing { entries, groups, threads } = imp::list_processes();
+        Self { groups, threads, ..Self::from_entries(entries) }
     }
 
-    pub fn group(&self, pid: u32) -> Option<u32> {
+    /// Process group ID from the snapshot, if the OS reported one.
+    pub(crate) fn group(&self, pid: u32) -> Option<u32> {
         self.groups.get(&pid).copied()
     }
 
     #[cfg(test)]
-    #[doc(hidden)]
-    pub fn with_groups(mut self, groups: impl IntoIterator<Item = (u32, u32)>) -> Self {
+    fn with_groups(mut self, groups: impl IntoIterator<Item = (u32, u32)>) -> Self {
         self.groups.extend(groups);
         self
     }
 
     /// Thread count recorded during a Windows process snapshot, if available.
     pub fn threads(&self, pid: u32) -> Option<u32> {
-        #[cfg(windows)]
-        return self.threads.get(&pid).copied();
-        #[cfg(not(windows))]
-        {
-            let _ = pid;
-            None
-        }
+        self.threads.get(&pid).copied()
     }
 
     pub fn from_entries(entries: impl IntoIterator<Item = ProcEntry>) -> Self {
@@ -841,7 +831,7 @@ pub fn responsible_webkit_helpers(table: &ProcessTable, self_pid: u32) -> Vec<(u
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod imp {
-    use super::{ProcEntry, WebKitPids};
+    use super::{Listing, ProcEntry, WebKitPids};
     use std::ffi::{c_char, c_void};
 
     const PROC_PIDTBSDINFO: i32 = 3;
@@ -920,11 +910,11 @@ mod imp {
         String::from_utf8_lossy(&bytes[..end]).into_owned()
     }
 
-    pub fn list_processes(groups: &mut super::HashMap<u32, u32>) -> Vec<ProcEntry> {
+    pub(super) fn list_processes() -> Listing {
         // SAFETY: a null buffer asks for the number of pids.
         let n = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
         if n <= 0 {
-            return Vec::new();
+            return Listing::default();
         }
         let mut pids = vec![0i32; n as usize + 64];
         let bytes = (pids.len() * std::mem::size_of::<i32>()) as i32;
@@ -932,7 +922,9 @@ mod imp {
         let n = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
         pids.truncate(n.max(0) as usize);
         let size = std::mem::size_of::<ProcBsdInfo>() as i32;
-        pids.into_iter()
+        let mut groups = super::HashMap::new();
+        let entries = pids
+            .into_iter()
             .filter(|&p| p > 0)
             .filter_map(|pid| {
                 // SAFETY: an all-zero proc_bsdinfo is a valid value of this plain C struct.
@@ -950,7 +942,8 @@ mod imp {
                     }
                 })
             })
-            .collect()
+            .collect();
+        Listing { entries, groups, ..Listing::default() }
     }
 
     fn rusage(pid: u32) -> Option<[u64; 64]> {
@@ -1078,7 +1071,7 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::ProcEntry;
+    use super::{Listing, ProcEntry};
 
     /// `/proc/<pid>/stat`: `pid (comm) state ppid pgrp …`; comm may contain spaces and parens.
     fn parse_stat(pid: u32, text: &str) -> Option<(ProcEntry, u32)> {
@@ -1092,16 +1085,19 @@ mod imp {
         Some((ProcEntry { pid, ppid, name }, group))
     }
 
-    pub fn list_processes(groups: &mut super::HashMap<u32, u32>) -> Vec<ProcEntry> {
-        let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
-        dir.flatten()
+    pub(super) fn list_processes() -> Listing {
+        let Ok(dir) = std::fs::read_dir("/proc") else { return Listing::default() };
+        let mut groups = super::HashMap::new();
+        let entries = dir
+            .flatten()
             .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
             .filter_map(|pid| {
                 let (entry, group) = parse_stat(pid, &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
                 groups.insert(pid, group);
                 Some(entry)
             })
-            .collect()
+            .collect();
+        Listing { entries, groups, ..Listing::default() }
     }
 
     fn status_threads(text: &str) -> Option<u32> {
@@ -1219,7 +1215,7 @@ mod imp {
 #[cfg(windows)]
 #[allow(non_snake_case, unsafe_code)]
 mod imp {
-    use super::ProcEntry;
+    use super::{Listing, ProcEntry};
     use std::ffi::c_void;
 
     const TH32CS_SNAPPROCESS: u32 = 0x2;
@@ -1278,22 +1274,22 @@ mod imp {
 
     const PROCESS_TERMINATE: u32 = 0x1;
 
-    pub fn list_processes(threads: &mut super::HashMap<u32, u32>) -> Vec<ProcEntry> {
+    pub(super) fn list_processes() -> Listing {
         // SAFETY: plain Win32 call; the handle is closed below.
         let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snap.is_null() || snap == INVALID_HANDLE_VALUE {
-            return Vec::new();
+            return Listing::default();
         }
-        let mut out = Vec::new();
+        let mut out = Listing::default();
         // SAFETY: an all-zero PROCESSENTRY32W is valid; dwSize is set before use.
         let mut e: ProcessEntry32W = unsafe { std::mem::zeroed() };
         e.dwSize = std::mem::size_of::<ProcessEntry32W>() as u32;
         // SAFETY: `snap` is a valid snapshot and `e` a writable entry with dwSize set.
         let mut ok = unsafe { Process32FirstW(snap, &mut e) };
         while ok != 0 {
-            threads.insert(e.th32ProcessID, e.cntThreads);
+            out.threads.insert(e.th32ProcessID, e.cntThreads);
             let end = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            out.push(ProcEntry {
+            out.entries.push(ProcEntry {
                 pid: e.th32ProcessID,
                 ppid: e.th32ParentProcessID,
                 name: String::from_utf16_lossy(&e.szExeFile[..end]),
@@ -1393,10 +1389,10 @@ mod imp {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod imp {
-    use super::ProcEntry;
+    use super::Listing;
 
-    pub fn list_processes(_groups: &mut super::HashMap<u32, u32>) -> Vec<ProcEntry> {
-        Vec::new()
+    pub(super) fn list_processes() -> Listing {
+        Listing::default()
     }
     pub fn process_counters(_pid: u32, _table: Option<&super::ProcessTable>) -> super::ProcessCounters {
         Default::default()
