@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { PluginInfo } from "@/bindings";
-import { registerPopupDocument } from "@/ui/popupDocument";
+import { PopupDocument, registerPopupDocument } from "@/ui/popupDocument";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
 import { usePlugins } from "../store";
 import { FRAME_TAG } from "../views/frame";
@@ -71,6 +71,42 @@ it("keeps a web view connected through detach, reload and re-dock without accept
     document.body.append(view.container);
     view.unmount();
     unregister();
+    popup.remove();
+    setPluginsBackend(null);
+    usePlugins.setState({ plugins: [] });
+    vi.restoreAllMocks();
+  }
+});
+
+it("loads the detached page from the host's per-view URL and releases it when the view closes", async () => {
+  const detachedUrl = "http://127.0.0.1:51234/a-token/acme.draw/rev/web/index.html";
+  const webPageUrl = vi.fn(async (_pluginId: string, _view: string, detached = false) =>
+    detached ? detachedUrl : "openidea-plugin://localhost/acme.draw/rev/web/index.html",
+  );
+  setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl });
+  usePlugins.setState({
+    plugins: [{ id: "acme.draw", hasCode: true, enabled: true, capabilities: [] } as unknown as PluginInfo],
+  });
+  const popup = document.body.appendChild(document.createElement("iframe"));
+  const child = popup.contentWindow!;
+  const view = render(
+    <PopupDocument.Provider value={child.document}>
+      <WebView pluginId="acme.draw" view="draw" label="Draw" />
+    </PopupDocument.Provider>,
+  );
+  try {
+    const frame = await waitFor(() => {
+      const found = view.container.querySelector("iframe");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(frame.src).toBe(detachedUrl);
+    expect(webPageUrl).toHaveBeenCalledWith("acme.draw", "draw", true);
+
+    view.unmount();
+    await waitFor(() => expect(webPageUrl).toHaveBeenCalledWith("acme.draw", "draw", false));
+  } finally {
+    view.unmount();
     popup.remove();
     setPluginsBackend(null);
     usePlugins.setState({ plugins: [] });

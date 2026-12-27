@@ -16,6 +16,11 @@
 //! has only the policy of its own response.
 
 use crate::state::AppState;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
@@ -190,6 +195,191 @@ fn status(code: StatusCode) -> Response<Vec<u8>> {
         .expect("a status response")
 }
 
+/// The loopback server that serves a web view while it is in a detached window on Windows.
+///
+/// WebView2 does not raise `WebResourceRequested` for the subresources of a
+/// cross-origin iframe inside a window created by `window.open()`: a page
+/// served from this scheme cannot load its scripts and styles there. A view
+/// in Float/Window is therefore served from a normal HTTP server on
+/// `127.0.0.1`, behind one unguessable token for the view.
+static LOOPBACK: OnceLock<Option<Arc<Loopback>>> = OnceLock::new();
+
+struct Loopback {
+    port: u16,
+    /// token → the view it was issued for and the directory of that view's page.
+    grants: Mutex<HashMap<String, ViewGrant>>,
+}
+
+#[derive(Clone)]
+struct ViewGrant {
+    plugin_id: String,
+    view: String,
+    /// `<plugin>/<revision>/<web dir>/`: every path served for the token starts with it.
+    root: String,
+}
+
+impl Loopback {
+    /// Reuses the view's token while its page is unchanged; otherwise gives it a new one.
+    fn grant(&self, plugin_id: &str, view: &str, page_path: &str) -> Option<String> {
+        let root = page_path.rsplit_once('/').map(|(dir, _)| format!("{dir}/"))?;
+        let token = {
+            let mut grants = self.grants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let existing = grants
+                .iter()
+                .find(|(_, grant)| grant.plugin_id == plugin_id && grant.view == view && grant.root == root)
+                .map(|(token, _)| token.clone());
+            match existing {
+                Some(token) => token,
+                None => {
+                    grants.retain(|_, grant| !(grant.plugin_id == plugin_id && grant.view == view));
+                    let token = uuid::Uuid::new_v4().simple().to_string();
+                    grants.insert(
+                        token.clone(),
+                        ViewGrant { plugin_id: plugin_id.to_owned(), view: view.to_owned(), root },
+                    );
+                    token
+                }
+            }
+        };
+        tauri::Url::parse(&format!("http://127.0.0.1:{}/{token}/{page_path}", self.port))
+            .ok()
+            .map(|url| url.to_string())
+    }
+
+    fn release(&self, plugin_id: &str, view: &str) {
+        let mut grants = self.grants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        grants.retain(|_, grant| !(grant.plugin_id == plugin_id && grant.view == view));
+    }
+}
+
+/// The loopback URL of a web view page while the view is detached, if the server started.
+pub fn loopback_url(
+    plugins: &Arc<ide_host::plugins::PluginHost>,
+    plugin_id: &str,
+    view: &str,
+    page_path: &str,
+) -> Option<String> {
+    let loopback = LOOPBACK.get_or_init(|| match start_loopback(plugins.clone()) {
+        Ok(loopback) => Some(loopback),
+        Err(e) => {
+            tracing::warn!("cannot start the plugin web loopback server: {e}");
+            None
+        }
+    });
+    loopback.as_ref()?.grant(plugin_id, view, page_path)
+}
+
+/// Revokes a view's token (it was docked or closed).
+pub fn release_view(plugin_id: &str, view: &str) {
+    if let Some(Some(loopback)) = LOOPBACK.get() {
+        loopback.release(plugin_id, view);
+    }
+}
+
+fn start_loopback(plugins: Arc<ide_host::plugins::PluginHost>) -> std::io::Result<Arc<Loopback>> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let loopback = Arc::new(Loopback { port: listener.local_addr()?.port(), grants: Mutex::new(HashMap::new()) });
+    let serving = Arc::clone(&loopback);
+    std::thread::Builder::new().name("openidea-plugin-web".into()).spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let plugins = plugins.clone();
+            let loopback = Arc::clone(&serving);
+            std::thread::spawn(move || {
+                if let Err(e) = serve_loopback(stream, &plugins, &loopback) {
+                    tracing::debug!("plugin web loopback: {e}");
+                }
+            });
+        }
+    })?;
+    Ok(loopback)
+}
+
+/// One GET on the loopback server: `/<token>/<plugin>/<revision>/<file>`.
+fn serve_loopback(
+    mut stream: TcpStream,
+    plugins: &ide_host::plugins::PluginHost,
+    loopback: &Loopback,
+) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let mut head = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    while head.len() <= 16 * 1024 && !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        head.extend_from_slice(&chunk[..n]);
+    }
+    let request = String::from_utf8_lossy(&head);
+    let mut request_line = request.lines().next().unwrap_or_default().split_whitespace();
+    let method = request_line.next().unwrap_or_default();
+    let target = request_line.next().unwrap_or_default();
+    let target = target.split('?').next().unwrap_or_default();
+    let host = request
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("host").then(|| value.trim().to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+    let response = match method {
+        "GET" if host == format!("127.0.0.1:{}", loopback.port) => {
+            loopback_response(plugins, loopback, target).unwrap_or_else(|| status(StatusCode::NOT_FOUND))
+        }
+        "GET" => status(StatusCode::FORBIDDEN),
+        _ => status(StatusCode::METHOD_NOT_ALLOWED),
+    };
+    let code = response.status();
+    let mut reply = format!("HTTP/1.1 {} {}\r\n", code.as_u16(), code.canonical_reason().unwrap_or_default());
+    for (name, value) in response.headers() {
+        if let Ok(value) = value.to_str() {
+            reply.push_str(&format!("{name}: {value}\r\n"));
+        }
+    }
+    reply.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", response.body().len()));
+    stream.write_all(reply.as_bytes())?;
+    stream.write_all(response.body())?;
+    stream.flush()
+}
+
+/// What `serve` would answer for the view a token was issued to, and nothing else.
+fn loopback_response(
+    plugins: &ide_host::plugins::PluginHost,
+    loopback: &Loopback,
+    target: &str,
+) -> Option<Response<Vec<u8>>> {
+    let (token, path) = target.strip_prefix('/')?.split_once('/')?;
+    let grant = {
+        let grants = loopback.grants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        grants.get(token)?.clone()
+    };
+    // The same resolver validates the plugin, its live revision and the path; the
+    // view's current page bounds what this token may serve.
+    let current = plugins.web_page(&grant.plugin_id, &grant.view).ok()?;
+    let root = current.path.rsplit_once('/').map(|(dir, _)| format!("{dir}/"))?;
+    if grant.root != root || !path.starts_with(&root) {
+        return None;
+    }
+    let source = format!("http://127.0.0.1:{}/{token}/", loopback.port);
+    Some(with_http_origin(serve(plugins, path), &source))
+}
+
+/// The page came from HTTP, not the scheme: point its CSP at the server's path for the view.
+fn with_http_origin(mut response: Response<Vec<u8>>, source: &str) -> Response<Vec<u8>> {
+    const SCHEME_ORIGINS: &str = "openidea-plugin: http://openidea-plugin.localhost";
+    if let Some(csp) = response.headers().get("content-security-policy").and_then(|v| v.to_str().ok()) {
+        let csp = csp.replace(SCHEME_ORIGINS, source);
+        if let Ok(value) = header::HeaderValue::from_str(&csp) {
+            response.headers_mut().insert("content-security-policy", value);
+        }
+    }
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +443,76 @@ mod tests {
         assert!(ASSET_CSP.contains("default-src 'none'"));
         assert!(WORKER_SCRIPT_CSP.contains("default-src 'none'"));
         assert!(!WORKER_SCRIPT_CSP.contains("https:"));
+    }
+
+    fn http_get(port: u16, path: &str, host: &str) -> String {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut out = Vec::new();
+        stream.read_to_end(&mut out).unwrap();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn loopback_serves_only_the_detached_view_with_its_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            ide_host::plugins::PluginHost::new(
+                tmp.path().join("plugins"),
+                Arc::new(|_: Option<&str>, _: ide_host::plugins::PluginEvent| {}),
+                ide_plugin::Limits { timeout: Duration::from_secs(5), ..Default::default() },
+            )
+            .unwrap(),
+        );
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/ide-plugin/tests/fixtures/web-tabs");
+        host.install_from_dir(&fixture, &ide_host::plugins::Consent::all()).unwrap();
+        let page = host.web_page("test.web-tabs", "conversation").unwrap();
+
+        let url = loopback_url(&host, "test.web-tabs", "conversation", &page.path).expect("loopback URL");
+        let parsed = tauri::Url::parse(&url).unwrap();
+        assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+        let port = parsed.port().unwrap();
+        let host_header = format!("127.0.0.1:{port}");
+        let path = parsed.path().to_owned();
+        let token = path.split('/').nth(1).unwrap();
+
+        let html = http_get(port, &path, &host_header);
+        assert!(html.starts_with("HTTP/1.1 200 OK"), "{html}");
+        assert!(html.contains("text/html"), "{html}");
+        assert!(html.contains("window.openidea"), "{html}");
+        assert!(html.contains(&format!("http://127.0.0.1:{port}/{token}/")), "{html}");
+        assert!(!html.contains("127.0.0.1:*"), "{html}");
+        assert!(!html.contains("openidea-plugin.localhost"), "{html}");
+
+        let dir = path.rsplit_once('/').unwrap().0;
+        let svg = http_get(port, &format!("{dir}/icons/brand.svg"), &host_header);
+        assert!(svg.starts_with("HTTP/1.1 200 OK"), "{svg}");
+        assert!(svg.contains("image/svg+xml"), "{svg}");
+
+        let wrong_token = http_get(port, &format!("/not-the-token/{}", page.path), &host_header);
+        assert!(wrong_token.starts_with("HTTP/1.1 404"), "{wrong_token}");
+
+        let wrong_host = http_get(port, &path, &format!("localhost:{port}"));
+        assert!(wrong_host.starts_with("HTTP/1.1 403"), "{wrong_host}");
+
+        let revision = page.path.split('/').nth(1).unwrap();
+        let escape = format!("/{token}/test.web-tabs/{revision}/web/../../Cargo.toml");
+        let outside = http_get(port, &escape, &host_header);
+        assert!(!outside.starts_with("HTTP/1.1 200"), "{outside}");
+
+        release_view("test.web-tabs", "conversation");
+        let revoked = http_get(port, &path, &host_header);
+        assert!(revoked.starts_with("HTTP/1.1 404"), "{revoked}");
+
+        let fresh = loopback_url(&host, "test.web-tabs", "conversation", &page.path).expect("new token");
+        assert_ne!(fresh, url);
+        let fresh_path = tauri::Url::parse(&fresh).unwrap().path().to_owned();
+        assert!(http_get(port, &fresh_path, &host_header).starts_with("HTTP/1.1 200"));
+
+        host.set_enabled("test.web-tabs", false).unwrap();
+        let unloaded = http_get(port, &fresh_path, &host_header);
+        assert!(!unloaded.starts_with("HTTP/1.1 200"), "{unloaded}");
     }
 }

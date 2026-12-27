@@ -8338,6 +8338,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "uuid",
  "webkit2gtk",
  "webkit2gtk-sys",
  "webview2-com",

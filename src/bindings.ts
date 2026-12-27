@@ -2662,7 +2662,7 @@ export const commands = {
 	 *  Get from VCS windows show clone-source pages, and loose files' windows the editor panels;
 	 *  Restricted Mode still runs no plugin UI.
 	 */
-	pluginWebPage: (pluginId: string, view: string) => typedError<WebPage, IdeError>(__TAURI_INVOKE("plugin_web_page", { pluginId, view })),
+	pluginWebPage: (pluginId: string, view: string, detached: boolean) => typedError<WebPage, IdeError>(__TAURI_INVOKE("plugin_web_page", { pluginId, view, detached })),
 	pluginWebPtySpawn: (pluginId: string, view: string, command: WebPtyCommand, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_web_pty_spawn", { pluginId, view, command, onOutput })),
 	/**
 	 *  Reads the file the user picked in an open dialog for a web view

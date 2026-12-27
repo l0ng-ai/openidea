@@ -39,6 +39,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 jiff.workspace = true
 dirs.workspace = true
+uuid.workspace = true
 
 ide-core.workspace = true
 ide-cli.workspace = true

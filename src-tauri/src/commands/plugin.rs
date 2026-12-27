@@ -564,8 +564,22 @@ pub fn plugin_web_page(
     state: State<'_, AppState>,
     plugin_id: String,
     view: String,
+    detached: bool,
 ) -> IdeResult<ide_host::plugins::web::WebPage> {
-    state.plugins.web_page(&plugin_id, &view)
+    let page = state.plugins.web_page(&plugin_id, &view)?;
+    if !detached {
+        crate::plugin_web::release_view(&plugin_id, &view);
+    }
+    // On Windows a view in a detached window is served over loopback HTTP: WebView2
+    // does not route the subresources of a cross-origin iframe in a window.open()
+    // popup to the custom protocol (see `crate::plugin_web`).
+    if detached
+        && cfg!(windows)
+        && let Some(url) = crate::plugin_web::loopback_url(&state.plugins, &plugin_id, &view, &page.path)
+    {
+        return Ok(ide_host::plugins::web::WebPage { path: url });
+    }
+    Ok(page)
 }
 
 #[desktop_command(trust = trusted)]
