@@ -34,6 +34,7 @@ vi.mock("@xterm/xterm", () => ({
       terminal.handler = handler;
     }
     loadAddon() {}
+    onWriteParsed() {}
     input(data: string) {
       terminal.input(data);
     }

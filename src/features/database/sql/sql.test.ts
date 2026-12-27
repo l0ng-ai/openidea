@@ -1272,6 +1272,87 @@ describe("resolve", () => {
   });
 });
 
+describe("names", () => {
+  const kinds = (sql: string, driver: SqlDriver = "postgres") =>
+    new SqlResolver(sql, driver, model).names().map((n) => `${sql.slice(n.from, n.to)}=${n.kind}`);
+
+  it("colours an output alias defined without AS like the AS form", () => {
+    expect(kinds("select id as n from users order by n")).toEqual(["id=column", "n=alias", "users=table", "n=column"]);
+    expect(kinds("select id n from users order by n")).toEqual(["id=column", "n=alias", "users=table", "n=column"]);
+  });
+
+  it("colours an alias after an expression, a struct and CASE END", () => {
+    expect(kinds("select count(*) n from users")).toEqual(["n=alias", "users=table"]);
+    expect(kinds("select case when id > 1 then 1 end grp from users")).toEqual([
+      "id=column",
+      "grp=alias",
+      "users=table",
+    ]);
+    expect(kinds("select array_agg(email)[1] n from users order by n")).toEqual([
+      "email=column",
+      "n=alias",
+      "users=table",
+      "n=column",
+    ]);
+    expect(kinds('select count(*) "n" from users')).toEqual(['"n"=alias', "users=table"]);
+    expect(kinds("select 1 n from users")).toEqual(["n=alias", "users=table"]);
+    expect(kinds("select groupArray(email)[1] n from users", "clickhouse")).toEqual([
+      "email=column",
+      "n=alias",
+      "users=table",
+    ]);
+    expect(kinds("select {'id': id} person from users", "duckdb")).toEqual([
+      "id=column",
+      "person=alias",
+      "users=table",
+    ]);
+  });
+
+  it("keeps keywords, functions and types out of the alias colour", () => {
+    expect(kinds("select id first from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select id integer from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select id count from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select count(*) as count from users")).toEqual(["users=table"]);
+  });
+
+  it("sees no alias outside the output list or after a word that needs a name", () => {
+    expect(kinds("create table t (loc geometry, tag citext not null)")).toEqual(["loc=column", "tag=column"]);
+    expect(kinds("alter table users add column loc geometry")).toEqual(["users=table"]);
+    expect(kinds("create table t (id int auto_increment) engine InnoDB", "mysql")).toEqual(["id=column"]);
+    expect(kinds("select created_at at time zone 'utc' from users")).toEqual(["created_at=column", "users=table"]);
+    expect(kinds("select email collate de from users")).toEqual(["email=column", "users=table"]);
+    expect(kinds("select sum(id) over w total from users window w as (order by id)")).toEqual([
+      "id=column",
+      "total=alias",
+      "users=table",
+      "w=column",
+      "id=column",
+    ]);
+    expect(kinds("insert into users (id) values (1) returning id n")).toEqual([
+      "users=table",
+      "id=column",
+      "id=column",
+      "n=alias",
+    ]);
+  });
+
+  it("colours table aliases and qualified names as before", () => {
+    expect(kinds("select u.id from users u")).toEqual(["u=alias", "id=column", "users=table", "u=alias"]);
+    expect(kinds("select o.user_id from orders o join users u on u.id = o.user_id")).toEqual([
+      "o=alias",
+      "user_id=column",
+      "orders=table",
+      "o=alias",
+      "users=table",
+      "u=alias",
+      "u=alias",
+      "id=column",
+      "o=alias",
+      "user_id=column",
+    ]);
+  });
+});
+
 describe("params", () => {
   it("binds whole ClickHouse typed parameters without treating their types as names", () => {
     const sql = "select {value:UInt64}, {label: Nullable(String)}, '{skip:String}'";

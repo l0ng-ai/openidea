@@ -1457,6 +1457,8 @@ impl Host {
             paths.into_iter().map(|path| ide_core::canonicalize(&path).unwrap_or(path)).collect()
         });
         let review_docs = Arc::downgrade(&documents);
+        agents.set_review_moving_hook(move || review_docs.upgrade().is_some_and(|docs| docs.moving_files()));
+        let review_docs = Arc::downgrade(&documents);
         agents.set_review_encoder(move |path, text| review_docs.upgrade()?.bytes_as_saved(path, text));
         let _ = agents_weak.set(Arc::downgrade(&agents));
         agents.set_fs_watcher_attached(watcher.polling().is_none() && watcher.unwatched_reason().is_none());
@@ -4620,6 +4622,12 @@ impl DocumentObserver for ReviewObserver {
     fn moved(&self, from: &Path, to: &Path) {
         if let Some(agents) = self.0.upgrade() {
             agents.review_move(from, to);
+        }
+    }
+
+    fn restored(&self, roots: &[PathBuf]) {
+        if let Some(agents) = self.0.upgrade() {
+            agents.review_restored(roots);
         }
     }
 
