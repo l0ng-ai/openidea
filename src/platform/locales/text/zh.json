@@ -16231,6 +16231,8 @@
   "Keep Agent Changes in File": "保留此文件中代理的更改",
   "Keep All Agent Changes": "保留代理的全部更改",
   "Couldn't keep the agent's changes": "无法保留代理的更改",
+  "Some agent changes aren't marked for review": "部分 agent 更改未标记为待审查",
+  "The changes waiting for Keep or Undo already take up 64 MB. Keep or undo some to make room for the next turn. Show changes in the task lists every file.": "等待保留或撤销的更改已占用 64 MB。保留或撤销其中一些，为下一轮次腾出空间。任务中的“显示更改”会列出所有文件。",
   "Some changes are new since they were shown; they still wait": "部分更改在显示后又发生了变化，仍在等待处理",
   "Undo Changes": "撤销更改",
   "Delete File": "删除文件",

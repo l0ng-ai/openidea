@@ -658,7 +658,7 @@ async fn agent_review_event_and_toggle() {
     project.agents.subscribe_as(
         "review",
         std::sync::Arc::new(move |event| {
-            if let ide_agent::AgentEvent::Review { files } = event {
+            if let ide_agent::AgentEvent::Review { files, .. } = event {
                 let _ = send.send(files);
             }
         }),
@@ -2080,4 +2080,63 @@ async fn agent_review_undo_compares_the_line_endings_the_document_would_write() 
             }
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_queue_has_a_total_size() {
+    let f = Fixture::new();
+    f.write("seed", "seed\n");
+    let last = f.write("last", "mine\n");
+    f.commit();
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = told.clone();
+    project.agents.subscribe_as(
+        "limit",
+        Arc::new(move |event| {
+            if let ide_agent::AgentEvent::Review { left_out: true, .. } = event {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }),
+    );
+    // 63 MiB of new files, then two that do not fit into the 64 and one that does.
+    let big = "n".repeat(7 << 20);
+    for i in 0..9 {
+        f.write(&format!("big{i}"), &big);
+    }
+    f.notify(&(0..9).map(|i| f.root.join(format!("big{i}"))).collect::<Vec<_>>());
+    until(|| project.agents.review_files().len() == 9).await;
+    assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 0);
+    fs::write(&last, format!("mine\n{}\n", "n".repeat(2 << 20))).unwrap();
+    let new = f.write("big9", &big);
+    let small = f.write("small", "agent\n");
+    f.notify(&[last.clone(), new.clone(), small.clone()]);
+    until(|| project.agents.review_files().len() == 10).await;
+    let hunks = |path: &Path| project.agents.review_hunks(path);
+    assert!(hunks(&small).is_ok());
+    assert!(hunks(&last).is_err() && hunks(&new).is_err());
+
+    // Room again: what the agent does to the file next is not all it did to it.
+    let files = project.agents.review_files();
+    let all: Vec<_> =
+        files.iter().map(|x| AgentReviewKeep { path: x.path.clone(), revision: x.revision, hunk: None }).collect();
+    assert!(project.agents.review_keep(&all).is_empty());
+    f.write("last", "mine\nagent\nagain\n");
+    // Nor under another name.
+    let moved = f.root.join("moved");
+    fs::rename(&new, &moved).unwrap();
+    project.agents.review_move(&new, &moved);
+    f.write("moved", "agent again\n");
+    f.notify(&[last.clone(), new.clone(), moved.clone()]);
+    assert!(f.finish(&id).await.is_empty());
+    assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // The next turn compares it with what it found.
+    let id = f.start().await;
+    f.write("last", "mine\nagent\nchanged\n");
+    f.notify(std::slice::from_ref(&last));
+    assert_eq!(f.finish(&id).await.len(), 1);
+    assert_eq!(hunks(&last).unwrap().hunks[0].old_text, "again\n");
+    project.agents.unsubscribe("limit");
 }
