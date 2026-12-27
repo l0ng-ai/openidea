@@ -12,6 +12,7 @@ import {
   resetNavigationModifier,
 } from "@/platform/navigationModifier";
 import { hoverExtension, hoverSource } from "./hover";
+import { startGesture } from "./navigation";
 
 const docHover: ContributedHover = (state, pos) => {
   const w = state.wordAt(pos);
@@ -121,6 +122,13 @@ describe.each([
 
     pane.removeAttribute(attribute);
     expect(await hoverSource(view, 2)).not.toBeNull();
+  });
+
+  it("a navigation gesture started while the request is in flight: the late answer is dropped (#14311)", async () => {
+    view = editor();
+    const pending = hoverSource(view, 2);
+    startGesture(view);
+    expect(await pending).toBeNull();
   });
 
   it("modifier released: nothing stale is left and the next hover shows documentation again", async () => {
