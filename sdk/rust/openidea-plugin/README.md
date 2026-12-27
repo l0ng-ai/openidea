@@ -15,8 +15,10 @@ a total. It flags a longer list or a partial Windows job query.
 
 Read `processes` in order. The run's root or local debuggee comes first,
 then descendants by depth and pid, then other owned processes by pid.
-An empty list means the snapshot missed the root. After Stop, samples
-are empty until the rest of the run exits or a second Stop kills it.
+An empty list means the snapshot missed the root. After Stop, rows
+keep coming while the root process shuts down. Once it exits, samples
+are empty until the rest of the run exits. On Linux and macOS a second
+Stop kills it; on Windows the host ends it within seconds.
 Each row carries `pid`, `parent_pid`, `name`, `resident_bytes`,
 `cpu_percent` (100 per core) and `threads`. A missing value is `None`,
 including CPU on the first reading or after a pause. The OS can reuse
