@@ -34,7 +34,7 @@ export function matchRepos(repos: readonly GhAccountRepo[], query: string): Row[
   });
 }
 
-export function GitHubCloneSource({ url, onUrl, onClone, disabled }: CloneSourceProps) {
+export function GitHubCloneSource({ url, onUrl, onClone, onAccountChange, disabled }: CloneSourceProps) {
   const rowHeight = useRowHeight(26);
   const [state, setState] = useState<GhAccountRepos | null>(null);
   const [query, setQuery] = useState("");
@@ -52,6 +52,12 @@ export function GitHubCloneSource({ url, onUrl, onClone, disabled }: CloneSource
       alive = false;
     };
   }, [attempt]);
+
+  const login = state?.kind === "ready" ? state.login : null;
+  useEffect(() => {
+    onAccountChange?.(login);
+    return () => onAccountChange?.(null);
+  }, [login, onAccountChange]);
 
   const rows = useMemo(() => (state?.kind === "ready" ? matchRepos(state.repos, query) : []), [state, query]);
   const active = rows.findIndex((r) => r.repo.cloneUrl === url);

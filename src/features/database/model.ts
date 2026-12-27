@@ -504,6 +504,81 @@ function snowflakeParameter(source: Partial<DataSource>, name: string, value: st
   }
 }
 
+const decoded = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
+/** A MongoDB URL without its password: data source files can be shared. Atlas's `<db_password>` is no password. */
+export function splitMongoPassword(url: string): { url: string; password: string | null } {
+  const m = /^(\s*mongodb(?:\+srv)?:\/\/[^:/@]*):([^/]*)(@.*)$/i.exec(url);
+  if (!m) return { url, password: null };
+  const password = m[2]!;
+  return { url: m[1]! + m[3]!, password: !password || /^<.*>$/.test(password) ? null : decoded(password) };
+}
+
+/**
+ * One host fills the fields, and its options become driver properties. An SRV record or several
+ * hosts only connect as a URL.
+ */
+function parseMongoUrl(raw: string): { source: Partial<DataSource>; password: string | null } | null {
+  const { url, password } = splitMongoPassword(raw);
+  const m = /^mongodb(\+srv)?:\/\/(?:([^/]*)@)?([^/?@\s]+)(?:\/([^?]*))?(?:\?(.*))?$/i.exec(url);
+  if (!m) return null;
+  const srv = !!m[1];
+  const hosts = m[3]!.split(",").map((h) => /^(\[[^\]]+\]|[^:[\]]+)(?::(\d+))?$/.exec(h));
+  if (hosts.some((h) => !h || (h[2] && !(+h[2] > 0 && +h[2] < 65536)))) return null;
+  const source: Partial<DataSource> = {
+    driver: "mongodb",
+    host: hosts[0]![1]!.replace(/^\[(.*)\]$/, "$1"),
+    port: hosts[0]![2] ? +hosts[0]![2] : null,
+    user: decoded(m[2] ?? ""),
+    database: decoded(m[4] ?? ""),
+  };
+  const properties: DbProperty[] = [];
+  let tls: boolean | undefined;
+  let named = srv;
+  let insecure = false;
+  for (const [name, value] of new URLSearchParams(m[5] ?? "")) {
+    const on = value.toLowerCase() === "true";
+    switch (name.toLowerCase()) {
+      case "tls":
+      case "ssl":
+        tls = on;
+        break;
+      case "tlsinsecure":
+      case "tlsallowinvalidcertificates":
+        named = true;
+        insecure ||= on;
+        break;
+      case "tlscafile":
+        named = true;
+        source.sslCaFile = value;
+        break;
+      case "tlscertificatekeyfile":
+        named = true;
+        source.sslCertFile = value;
+        break;
+      default:
+        properties.push({ name, value });
+    }
+  }
+  if (tls ?? named) source.ssl = insecure ? "require" : "verifyFull";
+  else if (tls === false) source.ssl = "disable";
+  if (srv || hosts.length > 1) {
+    const { host, port, database, ssl } = source;
+    return {
+      source: { driver: "mongodb", host, port, user: "", database, ...(ssl ? { ssl } : {}), url, urlOnly: true },
+      password,
+    };
+  }
+  if (properties.length) source.properties = properties;
+  return { source, password };
+}
+
 /**
  * Data Source from URL (and the General tab's URL field): `postgres://user:pass@host:5432/db`,
  * `mysql://…`, `mariadb://…`, wire-compatible products (`redshift://`, `tidb://`…), the
@@ -523,6 +598,7 @@ export function parseSourceUrl(raw: string): { source: Partial<DataSource>; pass
     const file = sqlite[1]!.replace(/^\/([A-Za-z]:)/, "$1");
     return { source: { driver: "sqlite", file, name: fileSourceName(file) }, password: null };
   }
+  if (/^mongodb(?:\+srv)?:/i.test(url)) return parseMongoUrl(url);
   // JDBC thin URLs: `jdbc:oracle:thin:@//host:port/service`.
   const thin = /^(?:oracle|oracledb):thin:@(.+)$/i.exec(url);
   const m =

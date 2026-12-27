@@ -151,6 +151,7 @@ export function pythonStubGutter(ctx: EditorDocContext): Extension {
       class {
         private timer: ReturnType<typeof setTimeout> | undefined;
         private generation = 0;
+        private answered = false;
         private off: () => void;
 
         constructor(readonly view: EditorView) {
@@ -170,7 +171,12 @@ export function pythonStubGutter(ctx: EditorDocContext): Extension {
         }
 
         update(update: ViewUpdate) {
-          if (update.docChanged) this.schedule();
+          if (!update.docChanged) return;
+          const value = update.state.field(stubMarksField);
+          // Once the backend found no counterpart, editing cannot change that; counterpart
+          // changes reach the backend through the editor and file events.
+          if (this.answered && !value.counterpart && value.marks.length === 0) return;
+          this.schedule();
         }
 
         schedule(delay = 500) {
@@ -181,11 +187,17 @@ export function pythonStubGutter(ctx: EditorDocContext): Extension {
         async refresh() {
           const generation = ++this.generation;
           const current = this.view.state.doc;
+          // An edit during the request makes the answer stale; with no counterpart and no
+          // markers the edit's own update is skipped, so ask again for the new text.
+          const stale = () => {
+            if (generation === this.generation && this.view.state.doc !== current) this.schedule();
+            return generation !== this.generation || this.view.state.doc !== current;
+          };
           try {
             await whenSynced(this.view);
-            if (generation !== this.generation || this.view.state.doc !== current) return;
+            if (stale()) return;
             const found = await pythonStubLinks(ctx.doc);
-            if (generation !== this.generation || this.view.state.doc !== current) return;
+            if (stale()) return;
             const seen = new Set<number>();
             const marks: StubMark[] = [];
             for (const link of found.links) {
@@ -196,7 +208,9 @@ export function pythonStubGutter(ctx: EditorDocContext): Extension {
             }
             const candidates = new Set(found.candidates);
             this.view.dispatch({ effects: setStubMarks.of({ counterpart: found.counterpart, marks, candidates }) });
+            this.answered = true;
           } catch (e) {
+            if (generation === this.generation) this.answered = false;
             if (!isCancelled(e) && generation === this.generation) console.debug("[Python stubs]", e);
           }
         }

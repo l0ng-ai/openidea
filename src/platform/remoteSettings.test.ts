@@ -12,6 +12,7 @@ import {
   provideRemoteRetryPrompt,
   remoteLocation,
   remoteRouting,
+  routeNewProject,
   useRemote,
   useRemoteProgress,
 } from "./remote";
@@ -442,6 +443,24 @@ describe("remote client settings", () => {
     expect(useProject.getState()).toMatchObject({ project: null, opening: false, openingPath: null });
     expect(useRemote.getState().session).toBeNull();
     expect(invoke.mock.calls.filter(([cmd]) => cmd === "remote_disconnect").length).toBeGreaterThanOrEqual(1);
+  });
+  it("runs the New Project window's commands in the distribution and the others here", async () => {
+    invoke.mockImplementation(async (cmd: string) => (cmd === "remote_new_project_invoke" ? "[]" : null));
+    routeNewProject("Debian");
+    try {
+      await commands.scaffoldCatalog();
+      await commands.wslResolve("C:/work");
+      routeNewProject(null);
+      await commands.scaffoldCatalog();
+    } finally {
+      routeNewProject(null);
+    }
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+      "remote_new_project_invoke",
+      "wsl_resolve",
+      "scaffold_catalog",
+    ]);
+    expect(invoke.mock.calls[0]?.[1]).toMatchObject({ distro: "Debian", cmd: "scaffold_catalog" });
   });
   it("overlays the project snapshot used by the settings window", async () => {
     invoke.mockImplementation(async (cmd: string) =>

@@ -876,6 +876,33 @@ async fn files_of_a_project_attached_outside_go_by_their_absolute_path_everywher
     assert_eq!(status["repositories"][0]["repositoryPathRelativeToProject"], shown("").trim_end_matches('/'));
 }
 
+/// Two content roots can be one folder under two names: `paths` still finds a file in the second.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_in_two_content_roots_is_found_by_its_path_in_the_second() {
+    let h = Harness::new();
+    let base = ide_core::canonicalize(h.tmp.path()).unwrap();
+    let (real, alias) = (base.join("real/pkg"), base.join("alias/pkg"));
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::create_dir_all(base.join("alias")).unwrap();
+    std::fs::write(real.join("x.rs"), "pub fn twice_marker() {}\n").unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    ide_host::ops::project::set_settings(
+        &h.host,
+        "main",
+        ide_workspace::settings::SettingsScope::Project,
+        "projectStructure.contentRoots",
+        &json!([alias, real]).to_string(),
+    )
+    .unwrap();
+    h.trust().await;
+    let path = real.join("x.rs");
+    for tool in ["search_text", "search_regex"] {
+        let text = h.json(tool, json!({"q": "twice_marker", "paths": [path]})).await;
+        assert_eq!(field(&text["items"], "filePath"), [path.to_str().unwrap()], "{tool}: {text}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn mutations_preserve_unsaved_text_and_reject_metadata_and_escapes() {
     let h = Harness::new();
@@ -1766,6 +1793,66 @@ async fn execute_reports_output_exit_code_and_requires_confirmation() {
     let tabs = tabs.lock().unwrap();
     assert_eq!(tabs.len(), 1);
     assert_eq!(tabs[0].name, "MCP test");
+}
+
+/// The Run tool window prepares a Java launch itself: a classpath resolved for it already would hide
+/// that the run uses the test classpath, and a rerun of its tab would keep the old classes.
+#[tokio::test(flavor = "multi_thread")]
+async fn execute_hands_a_java_launch_to_the_window_unresolved() {
+    let has_jdk = std::env::var_os("JAVA_HOME").is_some_and(|h| Path::new(&h).join("bin").is_dir());
+    if !has_jdk || ide_core::process::find_executable("mvn", &ide_core::tool_path::search_path()).is_none() {
+        eprintln!("skipped: needs JAVA_HOME and mvn");
+        return;
+    }
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::write(
+        h.root.join("pom.xml"),
+        "<project><modelVersion>4.0.0</modelVersion><groupId>demo</groupId><artifactId>app</artifactId>\
+         <version>1</version><properties><maven.compiler.release>11</maven.compiler.release></properties></project>",
+    )
+    .unwrap();
+    std::fs::create_dir_all(h.root.join("src/main/java/demo")).unwrap();
+    std::fs::write(
+        h.root.join("src/main/java/demo/Main.java"),
+        "package demo;\npublic class Main { public static void main(String[] a) {} }\n",
+    )
+    .unwrap();
+    let project = h.host.project("main").unwrap();
+    project.index.update(&[h.root.join("src/main/java/demo/Main.java")], &[]);
+    assert!(project.index.wait_idle(std::time::Duration::from_secs(10)));
+    let args = vec!["-cp".to_owned(), "${testClasspath}".to_owned(), "demo.Main".to_owned()];
+    let config = ide_run::RunConfig {
+        kind: "application".into(),
+        command: "java".into(),
+        args: args.clone(),
+        ..windowless_config()
+    };
+    ide_run::save_user_configs(&h.root, &[config]).unwrap();
+    h.set("runWithoutConfirmation", json!(true));
+    h.host.mcp_requests.set_ready("main", true);
+    let call = h.error("execute_run_configuration", json!({"configurationName": "MCP test"}));
+    tokio::pin!(call);
+    // Maven's first build can take longer than `request_in` waits.
+    let window = async {
+        loop {
+            if let Some(shown) = h.shown("main").pop() {
+                return shown;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let (id, request) = tokio::select! {
+        shown = window => shown,
+        error = &mut call => panic!("{error}"),
+    };
+    h.host.mcp_requests.answer("main", id, false, Some("not started".into())).unwrap();
+    let refused = call.await;
+    assert!(refused.contains("not started"), "{refused}");
+    let McpUiRequest::RunConfiguration { config, .. } = request else { panic!("{request:?}") };
+    let config: ide_run::RunConfig = serde_json::from_value(config).unwrap();
+    assert_eq!((config.command.as_str(), &config.args), ("java", &args));
+    assert_eq!(config.extras.module.as_deref(), Some(""));
 }
 
 /// A shell configuration named `MCP test` that prints `windowless` and exits with 3.
@@ -3838,6 +3925,7 @@ async fn debugger_tools_are_registered_with_their_expected_metadata() {
         "xdebug_get_debugger_status",
         "xdebug_start_debugger_session",
         "xdebug_control_session",
+        "xdebug_get_console_output",
         "xdebug_list_breakpoints",
         "xdebug_set_breakpoint",
         "xdebug_remove_breakpoint",

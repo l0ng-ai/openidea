@@ -189,7 +189,6 @@ pub fn build_partial_patch(path: &str, old_text: &str, new_text: &str, selected:
     let hunks = raw_hunks(&old_lines, &new_lines);
 
     let path = path.replace('\\', "/");
-    let quoted = quote_path(&path);
     let mut body = String::new();
     // Net line delta of the hunks applied so far, to place the "+" ranges.
     let mut delta: i64 = 0;
@@ -226,7 +225,9 @@ pub fn build_partial_patch(path: &str, old_text: &str, new_text: &str, selected:
     if !any {
         return String::new();
     }
-    format!("diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n{body}", p = quoted)
+    let old = quote_path(&format!("a/{path}"));
+    let new = quote_path(&format!("b/{path}"));
+    format!("diff --git {old} {new}\n--- {old}\n+++ {new}\n{body}")
 }
 
 fn split_raw_lines(text: &str) -> Vec<&str> {

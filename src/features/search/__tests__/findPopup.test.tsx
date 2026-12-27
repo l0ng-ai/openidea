@@ -308,6 +308,18 @@ describe("Find in Files popup", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("Escape in a list opened from the pinned popup closes only the list", async () => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    act(() => useFindPopup.setState({ pinned: true, scopeTab: "scope" }));
+    fireEvent.click(screen.getByRole("button", { name: "Named scope" }));
+    const option = screen.getByRole("option", { name: "Project Files" });
+    fireEvent.keyDown(option, { key: "Escape" });
+    expect(option).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
   it("ignores a saved pin on phones", async () => {
     useFindPopup.setState({ pinned: true });
     useFormFactor.setState({ formFactor: "phone", touch: true });

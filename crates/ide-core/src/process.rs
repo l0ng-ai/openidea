@@ -172,6 +172,7 @@ pub use mise::{MiseProgram, resolve_mise_program, resolve_mise_shim};
 /// to rebuild the command, so set cwd, args and environment first, and stdio,
 /// raw arguments and creation flags afterwards. Never use with `env_clear`.
 pub fn prepare_tool<'a>(cmd: &'a mut Command, cancel: Option<&crate::CancellationToken>) -> &'a mut Command {
+    keep_java_home(cmd);
     #[cfg(windows)]
     if let Some((program, expanded)) = resolve_mise_shim(cmd, cancel) {
         mise::apply(cmd, &program, expanded);
@@ -179,6 +180,26 @@ pub fn prepare_tool<'a>(cmd: &'a mut Command, cancel: Option<&crate::Cancellatio
     #[cfg(not(windows))]
     let _ = cancel;
     prepare(cmd)
+}
+
+/// See [`crate::version_managers::shim_java_version`].
+fn keep_java_home(cmd: &mut Command) {
+    let Some(dir) = cmd.get_current_dir() else { return };
+    let Some((_, Some(home))) = cmd.get_envs().find(|(k, _)| same_key(k, OsStr::new("JAVA_HOME"))) else { return };
+    let var = |key: &str| child_var(cmd, key);
+    if let Some(java) =
+        crate::version_managers::shim_java_version(&cmd.get_program().to_string_lossy(), home, dir, &var)
+    {
+        cmd.env(crate::version_managers::MISE_JAVA_VERSION, java);
+    }
+}
+
+/// What `key` is in the environment of `cmd`'s process.
+fn child_var(cmd: &Command, key: &str) -> Option<OsString> {
+    match cmd.get_envs().find(|(name, _)| same_key(name, OsStr::new(key))) {
+        Some((_, value)) => value.map(OsStr::to_owned),
+        None => host_var_os_for(cmd.get_current_dir(), OsStr::new(key)),
+    }
 }
 
 /// [`prepare_tool`] for async callers: the bounded mise queries can block.
@@ -318,7 +339,7 @@ fn windows_child_path_with(
 
 /// The 8.3 form of `dir`, when the volume has one.
 #[cfg(windows)]
-fn short_path(dir: &Path) -> Option<std::path::PathBuf> {
+pub(crate) fn short_path(dir: &Path) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
@@ -1165,7 +1186,9 @@ pub fn host_var_os_in(dir: &Path, key: impl AsRef<OsStr>) -> Option<OsString> {
 fn host_var_os_for(dir: Option<&Path>, key: &OsStr) -> Option<OsString> {
     match child_env_changes(dir).into_iter().find(|(k, _)| same_key(k, key)) {
         Some((_, fixed)) => fixed,
-        None => std::env::var_os(key).or_else(|| shell_env_for(dir).find(|(k, _)| k == key).map(|(_, v)| v)),
+        // Not in the overlay or the project's environment either: both are in the changes.
+        None => std::env::var_os(key)
+            .or_else(|| login_env()?.iter().find(|(k, _)| k == key).map(|(_, value)| value.clone())),
     }
 }
 

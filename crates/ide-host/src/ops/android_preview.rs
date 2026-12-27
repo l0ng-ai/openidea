@@ -300,14 +300,10 @@ fn scope_for_file(project: &Project, file_path: &Path) -> build_ops::workspace::
     if norm_owner != primary_norm {
         let cache = build_ops::workspace::cache_at(&project.root, &project.build_cache_dir(), &owner_root);
         let settings = project.settings.for_project(&owner_root).effective();
-        return build_ops::workspace::Scope { root: owner_root, cache, settings };
+        return build_ops::workspace::Scope::alone(owner_root, cache, settings);
     }
 
-    build_ops::workspace::Scope {
-        root: project.root.clone(),
-        cache: project.build_cache_dir(),
-        settings: project.settings.effective(),
-    }
+    build_ops::workspace::window_scope(project)
 }
 
 fn resolve_layout_context_for_project(project: &Project, file_path: &Path) -> ResolvedLayoutContext {
@@ -322,7 +318,7 @@ fn find_gradle_target(project: &Project, file_path: &Path, ctx: &ResolvedLayoutC
     let module_dir = ctx.module_dir.as_deref();
     let scope_norm = norm_path(&scope.root);
 
-    let scope_model = build_ops::load(&scope.root, &scope.cache, &scope.settings);
+    let scope_model = build_ops::load(&scope);
 
     let dir_match = module_dir.and_then(|dir| pick_gradle_for_module_dir(&scope_model, &scope.root, dir));
 
@@ -338,7 +334,11 @@ fn find_gradle_target(project: &Project, file_path: &Path, ctx: &ResolvedLayoutC
         if let Some(ext_root) = external_root {
             let ext_cache = build_ops::workspace::cache_at(&project.root, &project.build_cache_dir(), &ext_root);
             let ext_settings = project.settings.for_project(&ext_root).effective();
-            let ext_model = build_ops::load(&ext_root, &ext_cache, &ext_settings);
+            let ext_model = build_ops::load(&build_ops::workspace::Scope::alone(
+                ext_root.clone(),
+                ext_cache.clone(),
+                ext_settings.clone(),
+            ));
             let chosen = module_dir
                 .and_then(|dir| pick_gradle_for_module_dir(&ext_model, &ext_root, dir))
                 .or_else(|| {

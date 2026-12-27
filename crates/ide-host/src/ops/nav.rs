@@ -3,8 +3,8 @@ use super::pytest_fixtures::{
     fixture_usages, rename_fixture,
 };
 use super::python_stubs::{
-    PythonStubLinks, counterpart_candidates, interpreter_site_packages, match_declarations, module_name, site_packages,
-    stub_path,
+    FileMeta, PythonStubLinks, counterpart_candidates, file_targets_cached, interpreter_site_packages, match_targets,
+    module_name, open_targets_cached, site_packages, stub_path,
 };
 use super::string_keys::{StringKeys, string_keys};
 use super::{blocking, library_files};
@@ -457,7 +457,7 @@ pub async fn nav_python_library_classes(
             return Ok(Vec::new());
         };
         let libraries = python_libraries_of(&config_dir, &project, &path);
-        let related = ide_index::python_library::classes_related_to(&libraries, &name, &syntax, &token);
+        let related = PYTHON_LIBRARIES.classes_related_to(&libraries, &name, &syntax, &token);
         if token.is_cancelled() {
             return Err(ide_core::IdeError::cancelled());
         }
@@ -797,16 +797,29 @@ pub async fn nav_python_stubs(host: &Host, window: &str, doc: DocId) -> IdeResul
         };
         // A counterpart too large to parse still opens; it just gets no markers.
         let limit = project.documents.max_code_insight_bytes();
-        let other = match project.documents.text_of(&counterpart) {
-            Some(text) => Some(text).filter(|t| t.len() as u64 <= limit),
-            None => std::fs::metadata(&counterpart)
-                .is_ok_and(|m| m.len() <= limit)
-                .then(|| project.text_of(&counterpart))
-                .transpose()?,
+        let parse = |text: &str| syntax.outline(&snap.language, text);
+        let targets = match project.documents.by_path(&counterpart) {
+            Some(id) => open_targets_cached(
+                &snap.language,
+                id,
+                limit,
+                || project.documents.version(id).ok(),
+                || project.documents.text_snapshot(id).ok().map(|s| (s.version, s.text)),
+                parse,
+            ),
+            None => file_targets_cached(
+                &snap.language,
+                &counterpart,
+                limit,
+                || std::fs::metadata(&counterpart).ok().map(|m| FileMeta { len: m.len(), modified: m.modified().ok() }),
+                || project.text_of(&counterpart).ok(),
+                parse,
+            ),
         };
-        let links = other
-            .map(|other| {
-                match_declarations(&syntax.outline(&snap.language, &snap.text), &syntax.outline(&snap.language, &other))
+        let links = targets
+            .map(|targets| {
+                let doc_outline = project.syntax.outline(doc, &snap.language, snap.version, &snap.text);
+                match_targets(&doc_outline, &targets)
             })
             .unwrap_or_default();
         Ok(PythonStubLinks { counterpart: Some(IpcPath::from(counterpart)), links, candidates: watched })
@@ -837,7 +850,7 @@ static PYTHON_LIBRARIES: std::sync::LazyLock<PythonLibraries> = std::sync::LazyL
 /// `doc` (its workspace member's, else the project's): PyCharm's "Import this name" for library
 /// symbols, which basedpyright offers for the project and the standard library only. The first
 /// request indexes the interpreter's `site-packages` in the background, and a change there
-/// re-indexes it; a request waits for the index until cancelled.
+/// re-indexes it; until the index is ready, a request reads the files containing `name`.
 #[command(trust = always)]
 pub async fn nav_python_library_imports(
     host: &Host,
@@ -867,7 +880,7 @@ pub async fn nav_python_library_imports(
             return Ok(Vec::new());
         };
         let roots = interpreter_site_packages(&python);
-        Ok(PYTHON_LIBRARIES.index(&roots, &syntax, &token).map(|index| index.candidates(&name)).unwrap_or_default())
+        Ok(PYTHON_LIBRARIES.candidates(&roots, &syntax, &name, &token).unwrap_or_default())
     })
     .await;
     host.end_request(request);

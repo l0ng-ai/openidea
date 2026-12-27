@@ -113,9 +113,9 @@ export function useExpressionCompletion(
     clearTimeout(timer.current);
     setItems(null);
   };
-  // What the former source offers, or is still about to, isn't for the next one.
+  // What the former source, stop or frame offers, or is still about to, isn't for the next one.
   const onSourceGone = useEffectEvent(close);
-  useEffect(() => () => onSourceGone(), [source]);
+  useEffect(() => () => onSourceGone(), [source, session?.id, session?.stops, session?.selectedFrame]);
   // ⌃Space in the field asks for completions here, not for the editor's behind a non-modal popup.
   useEffect(
     () => registerKeyClaim((e, stroke) => stroke === "Ctrl+Space" && e.target === domOf(field.current)),

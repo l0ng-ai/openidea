@@ -100,6 +100,22 @@ describe("Select", () => {
     key("Enter", input);
     expect(changed).toHaveBeenCalledExactlyOnceWith("other/BlueMoon");
   });
+  it("finds names typed in the wrong keyboard layout after matches of the query as typed", () => {
+    for (const [key, code] of [
+      ["з", "KeyP"],
+      ["к", "KeyR"],
+      ["щ", "KeyO"],
+      ["в", "KeyD"],
+    ] as const)
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, code }));
+    setup(true, [
+      { value: "producer", label: "producer" },
+      { value: "typed", label: "зкщв" },
+      { value: "prod", label: "prod" },
+    ]);
+    query("зкщв");
+    expect(labels()).toEqual(["зкщв", "producer", "prod"]);
+  });
   it("keeps exact substrings alongside fuzzy matches in original order", () => {
     setup(true, [
       { value: "exact", label: "Beam" },

@@ -15,7 +15,7 @@ import { embeddedEditorKeys } from "./baseKeymap";
 import { openideaHighlightStyle } from "./highlight";
 import { openideaTheme } from "./theme";
 import { languageAndModeFor, languageAttribute, languageDescriptionFor, loadSupport } from "./languages";
-import { fontExtension, wrapExtension } from "./setup";
+import { compartments, fontExtension, wrapExtension } from "./setup";
 import { fileTabSizeExtension } from "../fileTabSize";
 import { tx } from "@/platform/i18n";
 import { selectableText } from "@/ui";
@@ -66,7 +66,7 @@ export async function previewExtensions(
     fontExtension(settings),
     openideaTheme,
     fileTabSizeExtension(path),
-    wrapExtension(settings, path),
+    compartments.wrap.of(wrapExtension(settings, path)),
     lineNumbers(),
     highlightSpecialChars(),
     syntaxHighlighting(openideaHighlightStyle),

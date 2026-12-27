@@ -35,10 +35,10 @@ afterEach(() => {
 });
 
 describe("Rust workload contract", () => {
-  it("owns 67 unique IDs and exactly thirty-three observe-only metrics", () => {
+  it("owns 70 unique IDs and exactly thirty-six observe-only metrics", () => {
     const ids = Object.values(RUST_BENCHMARKS).flat();
-    expect(ids).toHaveLength(67);
-    expect(new Set(ids).size).toBe(67);
+    expect(ids).toHaveLength(70);
+    expect(new Set(ids).size).toBe(70);
     const budgets = JSON.parse(readFileSync(resolve(import.meta.dirname, "../budgets.json"), "utf8")).rust;
     const selected = rustBudgets(selectRustPackages(), budgets);
     expect(Object.keys(selected)).toHaveLength(34);
@@ -59,6 +59,9 @@ describe("Rust workload contract", () => {
       "class_symbols_100k/compact_symbols",
       "class_symbols_100k/reinsert",
       "class_symbols_100k/inheritance",
+      "files_100k/insert",
+      "files_100k/remove",
+      "files_100k/files_named",
       "startup_20k/reopen_wait_idle",
       "startup_20k/open_cold_wait_idle",
       "search_excluded_subtrees/5k_dependencies",
@@ -122,7 +125,7 @@ describe("Rust workload contract", () => {
   it("accepts a complete full workload and converts nanoseconds to microseconds", () => {
     const root = fixture();
     complete(root, selectRustPackages());
-    expect(Object.keys(collectRustMetrics(root, selectRustPackages()))).toHaveLength(67);
+    expect(Object.keys(collectRustMetrics(root, selectRustPackages()))).toHaveLength(70);
     expect(collectRustMetrics(root, ["ide-text"])["text/open_1mb"]).toBe(1);
   });
 
@@ -152,6 +155,9 @@ describe("Rust workload contract", () => {
     ["ide-index", "class_symbols_100k/compact_symbols"],
     ["ide-index", "class_symbols_100k/reinsert"],
     ["ide-index", "class_symbols_100k/inheritance"],
+    ["ide-index", "files_100k/insert"],
+    ["ide-index", "files_100k/remove"],
+    ["ide-index", "files_100k/files_named"],
     ["ide-index", "startup_20k/reopen_wait_idle"],
     ["ide-index", "startup_20k/open_cold_wait_idle"],
     ["ide-search", "search_excluded_subtrees/5k_dependencies"],

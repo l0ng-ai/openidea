@@ -28,6 +28,13 @@ pub(crate) fn configure(cfg: &mut LanguageServerConfig, root: &Path, build: &Pat
         let key = if key == "JAVA_HOME" { "OPENIDEA_GRADLE_JAVA_HOME" } else { &key };
         cfg.env.entry(key.into()).or_insert(value);
     }
+    let var = |key: &str| cfg.env.get(key).map(Into::into).or_else(|| ide_core::process::host_var_os_in(build, key));
+    let java = cfg.env.get("OPENIDEA_GRADLE_JAVA_HOME").and_then(|home| {
+        ide_core::version_managers::shim_java_version(&command.to_string_lossy(), home.as_ref(), build, &var)
+    });
+    if let Some(java) = java {
+        cfg.env.insert("OPENIDEA_GRADLE_MISE_JAVA".into(), java);
+    }
     let search = cfg.env.get("PATH").map(std::ffi::OsString::from).unwrap_or_else(|| search_path_in(build));
     if let Some(bin) = find_command(&cfg.command, &search, build)
         && let Some(jar) = bundled_stdlib(&bin)

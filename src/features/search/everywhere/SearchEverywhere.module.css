@@ -17,10 +17,11 @@
 .header {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
-  height: 44px;
-  padding: 0 8px 0 8px;
+  gap: var(--space-1-5) var(--space-2);
+  min-height: 44px;
+  padding: 6px 8px;
   background: var(--se-bg-header);
   border-bottom: 1px solid var(--border-popup);
 }
@@ -28,7 +29,8 @@
   position: relative;
   overflow-x: auto;
   scrollbar-width: none;
-  flex: 1;
+  /* Wrap the tools before the strip needs to scroll, including plugin tabs. */
+  flex: 1 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -60,12 +62,17 @@
 }
 .tools {
   flex: none;
+  margin-left: auto;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: var(--space-2);
 }
+.tools:empty {
+  display: none;
+}
 .include {
-  flex: none;
+  min-width: 0;
   color: var(--fg);
 }
 .scope {
@@ -464,17 +471,11 @@
 }
 
 @container (max-width: 680px) {
-  .header {
-    flex-wrap: wrap;
-    height: auto;
-    gap: var(--space-1-5);
-    padding: 6px 8px;
-  }
   .tabs {
     flex-basis: 100%;
   }
   .tools {
-    width: 100%;
+    flex-grow: 1;
   }
   .include {
     margin-right: auto;
@@ -494,6 +495,8 @@
   margin: var(--space-2) var(--space-3) var(--space-1);
 }
 :global(:root[data-form-factor="phone"]) .header {
+  flex-wrap: nowrap;
+  min-height: 0;
   height: 40px;
   padding: 0 var(--space-2);
   background: none;

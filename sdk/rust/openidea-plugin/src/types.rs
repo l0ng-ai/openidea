@@ -1108,6 +1108,14 @@ pub struct CardAction {
     pub command: String,
     pub argument: Option<String>,
 }
+/// A plugin banner above a file's text editors (API 1.27).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorNotice {
+    pub level: String,
+    pub text: String,
+    pub icon: Option<String>,
+    pub actions: Vec<CardAction>,
+}
 /// An editor annotation with its own colors and hover-card actions (API 1.21).
 /// Like [`StyledDecoration`], with buttons rendered on the Markdown hover card.
 #[derive(Clone, Debug, PartialEq, Eq)]

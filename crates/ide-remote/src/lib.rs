@@ -16,7 +16,8 @@ pub mod upload;
 pub mod wsl;
 
 pub use deploy::{
-    Deployment, DeploymentCoverage, SyncAction, SyncEntry, SyncStatus, SyncStep, TransferReport, coverage,
+    Deployment, DeploymentCoverage, SyncAction, SyncEntry, SyncStatus, SyncStep, TransferError, TransferReport,
+    coverage,
 };
 pub use mapping::{Excludes, Mappings, ResolvedMapping};
 pub use service::{DeployedPath, DeploymentRoot, RemoteService, default_targets};

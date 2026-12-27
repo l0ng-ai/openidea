@@ -7,12 +7,21 @@ import { introspectSource } from "./introspection";
 import { writeClipboardText } from "@/platform/clipboard";
 import { call, commands, type DataSource, type DbDriver, type DbTableInfo } from "@/platform/ipc";
 import { hasMachineRoute } from "@/platform/tauriCore";
-import { registerActions, type Action } from "@/platform/actions";
+import { registerActions, type Action, type ActionContext } from "@/platform/actions";
 import { editorService, notifications, toolWindowService } from "@/workbench/contributions";
 import { revealDatabaseResults } from "./outputDestination";
 import { splitTarget } from "./model";
 import { nodeSchema, nodeTarget, objectOf, schemaObjectOf, tableFolder, tableOf, type DbNode } from "./nodes";
-import { canDrop, canModifyTable, canRename, quoteIdent, reference, scriptSql, type ScriptKind } from "./objects";
+import {
+  canDrop,
+  canModifyTable,
+  canRename,
+  quoteIdent,
+  reference,
+  runsSql,
+  scriptSql,
+  type ScriptKind,
+} from "./objects";
 import {
   DB_TOOL_WINDOW,
   OUTPUT_TAB,
@@ -80,10 +89,10 @@ function nodeFrom(arg: unknown): DbNode | null {
   return isNode(arg) ? arg : useDatabase.getState().selectedNode;
 }
 
-/** The cell grid a Copy Reference runs on: the menu's target or the focused grid, not a tree node. */
-function cellGridOf(arg: unknown): CopyReferenceTarget | null {
+/** The cell grid a Copy Reference runs on: the menu's target or the grid focused in `ctx`, not a tree node. */
+function cellGridOf({ arg, ctx }: ActionContext): CopyReferenceTarget | null {
   if (arg && typeof arg === "object" && "canCopyReference" in arg) return arg as CopyReferenceTarget;
-  return activeCellGrid();
+  return activeCellGrid(ctx);
 }
 
 function driverOf(id: string): DbDriver {
@@ -508,11 +517,30 @@ function refreshNode(n: DbNode | null) {
   } else void refresh(id);
 }
 
+/** Actions that need SQL: off while the node they act on belongs to a MongoDB data source. */
+const SQL_ACTIONS = new Set([
+  "db.goToDdl",
+  "db.quickDoc",
+  "db.truncate",
+  "db.newTable",
+  "db.compareSchemas",
+  "db.importData",
+  "db.ddlToClipboard",
+  "db.ddlToConsole",
+  "db.runSqlScript",
+  "db.sqlScript",
+  "db.showDiagram",
+  "db.showDiagramPopup",
+]);
+
+const onSqlSource = (n: DbNode | null) => runsSql(n ? sourceById(nodeTarget(n))?.driver : undefined);
+
 export function registerDatabaseTreeActions(): () => void {
   const tree = (a: Omit<Action, "category">): Action => ({
     category: "Database",
     when: OPEN,
     keyWhen: DB_VIEW_FOCUS,
+    ...(SQL_ACTIONS.has(a.id) ? { enabled: ({ arg }) => onSqlSource(nodeFrom(arg)) } : {}),
     ...a,
   });
   return registerActions([
@@ -590,9 +618,10 @@ export function registerDatabaseTreeActions(): () => void {
       keyWhen: `${DB_VIEW_FOCUS} || editorTextFocus`,
       enabled: ({ ctx, arg }) => {
         // An input or popup owns its keys even when the editor context behind it is stale.
-        if (isNode(arg)) return true;
+        if (isNode(arg)) return onSqlSource(arg);
         if (ctx.suspendEditorKeys || ctx.popupOpen) return false;
-        return !!ddlTableAt(ctx) || !!ctx.databaseViewFocus || !ctx.editorTextFocus;
+        if (ddlTableAt(ctx)) return true;
+        return (!!ctx.databaseViewFocus || !ctx.editorTextFocus) && onSqlSource(nodeFrom(null));
       },
       run: ({ ctx, arg }) => {
         if (!isNode(arg)) {
@@ -847,14 +876,14 @@ export function registerDatabaseTreeActions(): () => void {
       icon: "copy",
       keywords: ["qualified name"],
       keyWhen: `${DB_VIEW_FOCUS} || dbCellGridFocus`,
-      enabled: ({ arg }) => {
+      enabled: ({ arg, ctx }) => {
         if (isNode(arg)) return true;
-        const grid = cellGridOf(arg);
+        const grid = cellGridOf({ arg, ctx });
         return !grid || grid.canCopyReference();
       },
-      run: ({ arg }) => {
+      run: ({ arg, ctx }) => {
         if (!isNode(arg)) {
-          const grid = cellGridOf(arg);
+          const grid = cellGridOf({ arg, ctx });
           if (grid) {
             grid.copyReference();
             return;

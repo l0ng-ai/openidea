@@ -1,5 +1,6 @@
 /** Built-in file templates for the "New ▸" menu, with the includes and code templates they `#parse`. */
 import { ASMDEF_BODY, ASMREF_BODY } from "../assemblyTemplates";
+import { JAVADOC_CODE_TEMPLATES } from "@/platform/javaDocTemplates";
 import type { FileTemplate, TemplateFragment } from "./model";
 
 /** Includes tab: fragments file templates pull in with `#parse("…")`. */
@@ -92,6 +93,7 @@ export const BUILTIN_CODE_TEMPLATES: readonly TemplateFragment[] = [
     description: "Python File › Test (pytest)",
     body: "def test_$NAME$():\n    $END$\n",
   },
+  ...JAVADOC_CODE_TEMPLATES,
 ];
 
 export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [

@@ -127,7 +127,7 @@ function settle(root: string): Promise<Snapshot> {
     const sources = changes.size ? await reread(previous, changes, root, project, declaresMicronaut) : previous;
     entry.folders = foldersOf(sources.keys());
     const pool = constantPool();
-    await pool.load([...sources.values()].map((s) => s.file));
+    await pool.loadAll([...sources.values()].map((s) => s.file));
     const routes = micronautRoutes([...sources.values()], (file) => pool.resolverFor(file));
     entry.snapshot = { sources, pool, routes };
     return entry.snapshot;

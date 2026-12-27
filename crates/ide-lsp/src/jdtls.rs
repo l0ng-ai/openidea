@@ -20,6 +20,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const SERVER: &str = "jdtls";
+/// How the JVM exits with `-XX:+ExitOnOutOfMemoryError`, one of our defaults for jdtls.
+pub(crate) const OUT_OF_MEMORY_EXIT: i32 = 3;
+/// Shown once per session; the UI adds a button that opens the Java settings.
+pub(crate) const OUT_OF_MEMORY: &str = "The Java language server stopped because it reached its memory limit and is restarted, so code intelligence may pause. If this happens again, raise the limit in its JVM options, for example -Xmx4g.";
 pub(crate) const STATIC_METHODS: &str = "openidea.java.staticMethods";
 
 // Avoid an extra server round trip for ordinary expressions and qualified names.
@@ -226,6 +230,20 @@ pub(crate) fn source_paths_removed(
     current.name == SERVER
         && crate::handler::all_settings(current).pointer("/java/project/sourcePaths").is_some()
         && crate::handler::all_settings(next).pointer("/java/project/sourcePaths").is_none()
+}
+
+pub(crate) fn maven_settings_changed(
+    current: &ide_language::LanguageServerConfig,
+    next: &ide_language::LanguageServerConfig,
+) -> bool {
+    if current.name != SERVER {
+        return false;
+    }
+    let before = crate::handler::all_settings(current);
+    let after = crate::handler::all_settings(next);
+    ["/java/maven/updateSnapshots", "/java/maven/downloadSources", "/java/configuration/maven/userSettings"]
+        .iter()
+        .any(|path| before.pointer(path) != after.pointer(path))
 }
 
 pub(crate) fn source_trigger(root: &Path, paths: &[Value]) -> Option<PathBuf> {
@@ -2053,6 +2071,36 @@ mod tests {
         let initial = other.clone();
         configure_source_paths(&mut other, Some(vec!["custom".into()]));
         assert_eq!(other, initial);
+    }
+
+    #[test]
+    fn maven_settings_change_requires_restart() {
+        let mut current = java_config();
+        current.settings = Some(json!({
+            "java": {
+                "maven": { "downloadSources": false, "updateSnapshots": false },
+                "configuration": { "maven": { "userSettings": "/a/settings.xml" } }
+            }
+        }));
+        let unchanged = current.clone();
+        assert!(!maven_settings_changed(&current, &unchanged));
+
+        let mut snapshots = current.clone();
+        snapshots.settings.as_mut().unwrap()["java"]["maven"]["updateSnapshots"] = json!(true);
+        assert!(maven_settings_changed(&current, &snapshots));
+
+        let mut sources = current.clone();
+        sources.settings.as_mut().unwrap()["java"]["maven"]["downloadSources"] = json!(true);
+        assert!(maven_settings_changed(&current, &sources));
+
+        let mut user_settings = current.clone();
+        user_settings.settings.as_mut().unwrap()["java"]["configuration"]["maven"]["userSettings"] =
+            json!("/b/settings.xml");
+        assert!(maven_settings_changed(&current, &user_settings));
+
+        current.name = "other".into();
+        snapshots.name = "other".into();
+        assert!(!maven_settings_changed(&current, &snapshots));
     }
 
     #[test]

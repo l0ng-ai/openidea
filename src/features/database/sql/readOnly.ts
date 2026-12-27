@@ -43,8 +43,8 @@ const SQLITE_READ_PRAGMAS = new Set([
 
 /** Snowflake's stage listings read too. */
 const SNOWFLAKE_READ_VERBS = new Set(["LIST", "LS"]);
-/** DuckDB's FROM-first form (`FROM t SELECT …`) is a SELECT in a different word order. */
-const DUCKDB_READ_VERBS = new Set(["FROM"]);
+/** DuckDB's FROM-first form (`FROM t SELECT …`) is a SELECT in a different word order; SUMMARIZE profiles a table. */
+const DUCKDB_READ_VERBS = new Set(["FROM", "SUMMARIZE"]);
 /** Snowflake functions that act on the account or depend on the statements run before. */
 const SNOWFLAKE_WRITES = /^(SYSTEM\$.*|LAST_QUERY_ID|RESULT_SCAN)$/;
 

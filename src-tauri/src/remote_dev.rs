@@ -187,6 +187,28 @@ impl Forward {
 pub(crate) type ChannelTarget = Arc<dyn Fn(Value) + Send + Sync>;
 type Channels = Arc<Mutex<HashMap<u64, ChannelTarget>>>;
 
+/// Handles a server's notification about a streaming argument.
+fn on_channel_notification(channels: &Channels, method: &str, params: Value) {
+    match method {
+        "channel" => match serde_json::from_value::<ChannelMessage>(params) {
+            Ok(m) => {
+                let channel = channels.lock().get(&m.id).cloned();
+                if let Some(target) = channel {
+                    target(m.data);
+                }
+            }
+            Err(e) => tracing::warn!("remote channel: {e}"),
+        },
+        // The server no longer sends on it: drop the receiver, and with it the window's callback.
+        ide_host::rpc::CHANNEL_END => {
+            if let Some(id) = params.get("id").and_then(Value::as_u64) {
+                channels.lock().remove(&id);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A loss notification deferred while a replacement connect attempt is in flight; dispatched
 /// if the replacement fails and the closed connection is still the window's active one.
 struct DeferredLoss {
@@ -780,22 +802,7 @@ impl Handler for ClientHandler {
                     Err(e) => tracing::warn!("remote plugin event: {e}"),
                 }
             }
-            "channel" => match serde_json::from_value::<ChannelMessage>(params) {
-                Ok(m) => {
-                    let channel = self.channels.lock().get(&m.id).cloned();
-                    if let Some(target) = channel {
-                        target(m.data);
-                    }
-                }
-                Err(e) => tracing::warn!("remote channel: {e}"),
-            },
-            // The server no longer sends on it: drop the receiver, and with it the window's callback.
-            ide_host::rpc::CHANNEL_END => {
-                if let Some(id) = params.get("id").and_then(Value::as_u64) {
-                    self.channels.lock().remove(&id);
-                }
-            }
-            _ => {}
+            _ => on_channel_notification(&self.channels, method, params),
         }
     }
 
@@ -1302,6 +1309,24 @@ pub async fn remote_connect(
     window: Window,
     state: State<'_, AppState>,
     target: RemoteTarget,
+    path: String,
+    replace: bool,
+    switching: bool,
+    on_progress: Channel<RemoteProgress>,
+) -> IdeResult<RemoteProject> {
+    let location = remote_location(&target, &path);
+    // A window that reconnects in the background shows none of these failures.
+    connect(window, state, target, path, replace, switching, on_progress).await.inspect_err(|e| {
+        if e.kind != ide_core::error::ErrorKind::Cancelled {
+            tracing::warn!(kind = ?e.kind, "cannot connect to {location}: {e}");
+        }
+    })
+}
+
+async fn connect(
+    window: Window,
+    state: State<'_, AppState>,
+    target: RemoteTarget,
     mut path: String,
     replace: bool,
     switching: bool,
@@ -1351,9 +1376,17 @@ pub async fn remote_connect(
         RemoteTarget::Ssh { config: id } => {
             let config = state.ssh.config(id)?;
             let session = state.ssh.session(id).await?;
-            let server = ensure_server(&state, &session, progress.clone()).await?;
-            progress(RemoteStage::Starting, None);
-            let peer = attach_ssh(&session, &server, &path, replace, handler, tail.clone()).await?;
+            let attach = async {
+                let server = ensure_server(&state, &session, progress.clone()).await?;
+                progress(RemoteStage::Starting, None);
+                attach_ssh(&session, &server, &path, replace, handler, tail.clone()).await
+            };
+            let peer = attach.await.inspect_err(|e| {
+                // The shared session may have lost its network without noticing yet: try again on another.
+                if e.kind == ide_core::error::ErrorKind::TimedOut {
+                    state.ssh.forget(id, &session);
+                }
+            })?;
             (peer, Some(session), config.label(), config.label())
         }
         RemoteTarget::Wsl { distro } => {
@@ -2699,6 +2732,112 @@ pub async fn remote_invoke(
     Ok(result.to_string())
 }
 
+/// What the New Project window may run in a distribution: no project is open there to trust.
+const NEW_PROJECT_COMMANDS: [&str; 8] = [
+    "cancel_request",
+    "scaffold_catalog",
+    "scaffold_create",
+    "scaffold_free_name",
+    "scaffold_options",
+    "scaffold_requirements",
+    "scaffold_target_taken",
+    "sdk_detect",
+];
+
+/// The WSL distribution a New Project window creates its project in. Dropping it disconnects;
+/// a command still running holds it until it ends.
+pub struct NewProjectHost {
+    distro: String,
+    server: tokio::sync::OnceCell<NewProjectServer>,
+}
+
+struct NewProjectServer {
+    peer: Peer,
+    channels: Channels,
+    next_channel: std::sync::atomic::AtomicU64,
+}
+
+impl Drop for NewProjectServer {
+    fn drop(&mut self) {
+        self.peer.kill();
+    }
+}
+
+/// [`NewProjectHost`]s by window label.
+pub type NewProjectHosts = Mutex<HashMap<String, Arc<NewProjectHost>>>;
+
+/// The window's host in `distro`: the one it has, unless that is another distribution or closed.
+fn new_project_host(hosts: &NewProjectHosts, window: &str, distro: &str) -> Arc<NewProjectHost> {
+    let mut hosts = hosts.lock();
+    if let Some(host) = hosts.get(window)
+        && host.distro == distro
+        && !host.server.get().is_some_and(|s| s.peer.is_closed())
+    {
+        return host.clone();
+    }
+    let host = Arc::new(NewProjectHost { distro: distro.to_owned(), server: tokio::sync::OnceCell::new() });
+    hosts.insert(window.to_owned(), host.clone());
+    host
+}
+
+/// Forwards the values of streaming arguments; nothing else concerns a window without a project.
+struct ChannelHandler(Channels);
+
+impl Handler for ChannelHandler {
+    fn on_notification(&self, method: &str, params: Value) {
+        on_channel_notification(&self.0, method, params);
+    }
+
+    fn on_request(&self, method: &str, _params: Value) -> Result<Value, (i64, String)> {
+        Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, format!("unhandled method {method}")))
+    }
+}
+
+/// Attaches to the server of `distro` without opening a project (see [`attach_for_phone`]).
+async fn attach_for_new_project(state: &AppState, window: &str, distro: &str) -> IdeResult<NewProjectServer> {
+    let bin = crate::remote_wsl::ensure_server(state, distro, Arc::new(|_, _| {})).await?;
+    let tail = crate::remote_wsl::Tail::default();
+    let channels = Channels::default();
+    let peer = crate::remote_wsl::spawn(distro, &bin, "~", false, Arc::new(ChannelHandler(channels.clone())), &tail)?;
+    let server = NewProjectServer { peer, channels, next_channel: std::sync::atomic::AtomicU64::new(1) };
+    initialize_server(&server.peer, &format!("{}.{window}", desktop_id(state)), distro, &tail).await?;
+    Ok(server)
+}
+
+/// Like [`remote_invoke`], for the New Project window with a location in WSL distribution
+/// `distro`: runs one of [`NEW_PROJECT_COMMANDS`] there, connecting first when needed.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_new_project_invoke(
+    window: Window,
+    state: State<'_, AppState>,
+    distro: String,
+    cmd: String,
+    args: String,
+    on_channel: Channel<ChannelFrame>,
+) -> IdeResult<String> {
+    if !NEW_PROJECT_COMMANDS.contains(&cmd.as_str()) {
+        return Err(IdeError::invalid(format!("{cmd} is not a New Project command")));
+    }
+    let mut args: Value = serde_json::from_str(&args).map_err(|e| IdeError::invalid(format!("arguments: {e}")))?;
+    let host = new_project_host(&state.new_project_hosts, window.label(), &distro);
+    let server = host.server.get_or_try_init(|| attach_for_new_project(&state, window.label(), &distro)).await?;
+    for v in args.as_object_mut().into_iter().flat_map(|map| map.values_mut()) {
+        if let Some(id) = v.get("$channel").and_then(Value::as_u64) {
+            let channel = on_channel.clone();
+            let own = server.next_channel.fetch_add(1, Ordering::Relaxed);
+            let target: ChannelTarget = Arc::new(move |data| {
+                let _ = channel.send(ChannelFrame { id, data: data.to_string() });
+            });
+            server.channels.lock().insert(own, target);
+            *v = serde_json::json!({ "$channel": own });
+        }
+    }
+    let call = Invoke { window: SERVER_WINDOW.into(), cmd, args };
+    Ok(invoke_reply(&server.peer, call, OPEN_TIMEOUT).await?.to_string())
+}
+
 /// A client OS file belongs to this machine even when its destination is remote.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -3383,6 +3522,7 @@ ide_command::desktop_domain!(
     remote_forwarded_ports,
     remote_import_local,
     remote_invoke,
+    remote_new_project_invoke,
     remote_stop_backend,
     remote_stop_forwarding,
     remote_trust_remove_location,

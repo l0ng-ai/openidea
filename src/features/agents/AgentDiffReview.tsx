@@ -29,9 +29,11 @@ import {
   addAgentDiffComment,
   agentChangeReviewContext,
   clearAgentDiffComments,
+  codeAt,
   consumeCommentFocus,
   fileDiffComments,
   fileDiffDrafts,
+  findAgentDiffComments,
   mapAgentDiffCommentsForEdit,
   matchesDiffScope,
   openAgentDiffDraft,
@@ -272,6 +274,7 @@ function DraftCommentInlay({
               side: draft.side,
               start: draft.range.start,
               end: draft.range.end,
+              code: draft.code,
               body,
               onBase: draft.onBase,
               commit: draft.commit,
@@ -363,6 +366,12 @@ export class AgentDiffReview implements DiffViewerContribution {
       for (const pane of host.panes()) {
         unregisterPanes.push(registerPaneView(paneScopeKey(this.ctx.taskId, this.path, pane.side), pane.view));
       }
+      for (const side of ["left", "right"] as const) {
+        findAgentDiffComments(this.ctx.taskId, this.path, side, host.doc(side), {
+          onBase: this.isOnBase(side),
+          baseScope: this.baseScope(),
+        });
+      }
     }
     this.refresh();
     const unsubComments = useAgentDiffComments.subscribe(() => {
@@ -418,7 +427,7 @@ export class AgentDiffReview implements DiffViewerContribution {
           (d) => d.key === key,
         );
         if (!draft || draft.field.getState().busy) return;
-        updateAgentDiffDraftRange(this.ctx.taskId, key, range);
+        updateAgentDiffDraftRange(this.ctx.taskId, key, range, this.code(side, range));
       },
     });
     if (this.commit() !== null) return reviewExt;
@@ -467,6 +476,10 @@ export class AgentDiffReview implements DiffViewerContribution {
     return { pane: at.pane, line: Math.max(0, Math.min(at.line, paneMax)) };
   }
 
+  private code(side: DiffPaneSide, range: LineRange): string | null {
+    return this.host ? codeAt(this.host.doc(side), range) : null;
+  }
+
   private add(side: DiffPaneSide, range: LineRange) {
     if (!this.canComment()) return;
     const { draft, created } = openAgentDiffDraft({
@@ -474,6 +487,7 @@ export class AgentDiffReview implements DiffViewerContribution {
       path: this.path,
       side,
       range,
+      code: this.code(side, range),
       onBase: this.isOnBase(side),
       commit: this.commit(),
       baseScope: this.baseScope(),

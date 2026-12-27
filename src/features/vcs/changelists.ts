@@ -197,6 +197,19 @@ export function dialogListChecks(
   return out;
 }
 
+/** The inclusion with `dialogList` chosen in the Commit Changes dialog, or without the dialog (null). */
+export function effectiveListChecks(
+  status: readonly FileStatus[],
+  root: string,
+  state: ChangelistState,
+  checks: ReadonlyMap<string, CheckState>,
+  dialogList: string | null,
+): Map<string, CheckState> {
+  return dialogList
+    ? dialogListChecks(status, root, state, checks, dialogList)
+    : withListDefaults(status, root, state, checks);
+}
+
 /** Checkbox states that include exactly the changes of list `id`. */
 export function checksForList(
   status: readonly FileStatus[],

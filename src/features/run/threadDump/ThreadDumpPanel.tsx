@@ -1,10 +1,9 @@
 /** A thread dump tab of the Run tool window: the deadlocks, the threads, and the selected one's stack. */
 import { Fragment, useMemo, useState } from "react";
-import { toBase64 } from "@/platform/base64";
 import { writeClipboardText } from "@/platform/clipboard";
+import { writeDesktopText } from "@/platform/desktopFiles";
 import { save as saveDialog } from "@/platform/dialog";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
@@ -36,13 +35,8 @@ async function saveDump(tab: ThreadDumpTab) {
     filters: [{ name: tx("Text file"), extensions: ["txt"] }],
   });
   if (!picked) return;
-  const path = ipcPath(picked);
   try {
-    // The save dialog already confirmed replacing the file, and the backend only creates new ones.
-    const kind = await call(commands.fsEntryKind(path)).catch(() => null);
-    if (kind === "dir") throw new Error(tx`${path} is a directory`);
-    if (kind === "file") await call(commands.fsDelete(path, true));
-    await call(commands.fsCreateFileBytes(path, toBase64(new TextEncoder().encode(tab.text))));
+    await writeDesktopText(ipcPath(picked), tab.text);
   } catch (e) {
     notifications().notify({
       group: "run",

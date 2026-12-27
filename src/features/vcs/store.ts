@@ -47,6 +47,8 @@ export interface VcsState {
   roots: string[];
   /** Repository roots whose worktree or git directory is currently missing / unmounted. */
   unavailableRoots: string[];
+  /** Those of `unavailableRoots` that are worktrees someone deleted: no warning is shown for them. */
+  deletedRoots: string[];
   /** Whether any repository has a configured remote, or null until known. */
   hasRemotes: boolean | null;
   unfetched: ReadonlyMap<string, ReadonlyMap<string, UnfetchedBranch>>;
@@ -99,6 +101,7 @@ const initial: VcsState = {
   root: null,
   roots: [],
   unavailableRoots: [],
+  deletedRoots: [],
   hasRemotes: null,
   unfetched: new Map(),
   branchRoots: {},
@@ -206,6 +209,11 @@ export function trackOtherVcsRoots(): () => void {
   };
 }
 
+/** The unavailable repositories to warn about. */
+export function lostRoots(s: Pick<VcsState, "unavailableRoots" | "deletedRoots">): string[] {
+  return s.unavailableRoots.filter((r) => !s.deletedRoots.includes(r));
+}
+
 function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): VcsKind {
   return (root && s.kinds[root]) || "git";
 }
@@ -263,13 +271,34 @@ export function attentionRepo(
 }
 
 let gitWork = 0;
+const gitWorkListeners = new Set<(active: boolean) => void>();
+
+/** Called when IDE-initiated Git work starts and when the last such operation ends. */
+export function onGitWorkChange(listener: (active: boolean) => void): () => void {
+  gitWorkListeners.add(listener);
+  return () => gitWorkListeners.delete(listener);
+}
+
+function notifyGitWork(active: boolean) {
+  for (const listener of gitWorkListeners) {
+    try {
+      listener(active);
+    } catch (error) {
+      console.warn("Git work listener failed", error);
+    }
+  }
+}
 
 /** Marks a git command as running until the returned function is called. */
 export function beginGitWork(): () => void {
+  if (gitWork === 0) notifyGitWork(true);
   gitWork++;
   let ended = false;
   return () => {
-    if (!ended) gitWork--;
+    if (!ended) {
+      gitWork--;
+      if (gitWork === 0) notifyGitWork(false);
+    }
     ended = true;
   };
 }
@@ -379,7 +408,7 @@ export function scheduleRepoRefresh(root: string, delay = 200) {
   }
   const norm = stripSlash(root);
   const matched = s.roots.find((r) => stripSlash(r) === norm);
-  if (matched && s.statusLoaded && s.roots.length > 1 && s.unavailableRoots.length === 0) {
+  if (matched && s.statusLoaded && s.roots.length > 1 && !lostRoots(s).length) {
     pendingRepoRoots.add(matched);
     pendingRefs = true;
     if (pendingRepoRoots.size >= s.roots.length) {
@@ -495,7 +524,7 @@ async function runScheduled(): Promise<void> {
       const owner = repoOf(root, s.roots);
       return !owner || (owner !== root && (s.kinds[root] !== "git" || s.kinds[owner] !== "git"));
     });
-    if (!s.statusLoaded || s.unavailableRoots.length > 0 || repos.length >= s.roots.length || needsFull) {
+    if (!s.statusLoaded || lostRoots(s).length > 0 || repos.length >= s.roots.length || needsFull) {
       return refreshStatus(pendingRefs);
     }
     return refreshStatus(pendingRefs, repos);
@@ -581,11 +610,14 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       const sameRoots = roots.join("\n") === s.roots.join("\n");
       const sameUnavailable = unavailableRoots.join("\n") === s.unavailableRoots.join("\n");
       const nextUnavailable = sameUnavailable ? s.unavailableRoots : unavailableRoots;
+      const deleted = vcsRoots.filter((r) => r.deleted).map((r) => r.root);
+      const deletedRoots = deleted.join("\n") === s.deletedRoots.join("\n") ? s.deletedRoots : deleted;
       if (!roots.length) {
         useVcs.setState({
           roots: s.roots.length ? [] : s.roots,
           rootsSettled: false,
           unavailableRoots: nextUnavailable,
+          deletedRoots,
           repo: null,
           hasRemotes: null,
           operations: Object.keys(s.operations).length ? {} : s.operations,
@@ -613,6 +645,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         useVcs.setState({
           roots: sameRoots ? s.roots : roots,
           unavailableRoots: nextUnavailable,
+          deletedRoots,
           repo: roots[0]!,
           branchRoot: null,
           branch: null,
@@ -677,6 +710,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       const ownership = {
         rootsSettled: sameRoots && !vcsRoots.some((r) => r.searching),
         unavailableRoots: nextUnavailable,
+        deletedRoots,
         kinds:
           Object.keys(s.kinds).length === vcsRoots.length && vcsRoots.every((r) => s.kinds[r.root] === r.kind)
             ? s.kinds
@@ -800,7 +834,9 @@ export function refreshPathsNow(paths: readonly string[]): Promise<void> {
     !state.statusLoaded ||
     paths.length === 0 ||
     paths.length > PATH_BATCH_LIMIT ||
-    state.unavailableRoots.length > 0
+    lostRoots(state).length > 0 ||
+    // It may be back.
+    paths.some((path) => repoOf(path, state.deletedRoots))
   ) {
     return refreshStatus(false);
   }

@@ -20,7 +20,7 @@ use ide_sdk::java::Jdk;
 use ide_workspace::Documents;
 use ide_workspace::roots::eclipse;
 use std::hash::{Hash, Hasher};
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -36,6 +36,8 @@ struct JavaFileModule {
     dir: PathBuf,
     sources: Vec<PathBuf>,
     libraries: Vec<PathBuf>,
+    /// Libraries on the class path of the compilation only (`Provided`, as Lombok often is).
+    compile_only: Vec<PathBuf>,
     /// Eclipse's per-project source encoding (`GBK`, `UTF-8`, …), when it declares one.
     encoding: Option<String>,
 }
@@ -55,6 +57,7 @@ impl JavaFileModule {
             dir: dir.to_path_buf(),
             sources: Vec::new(),
             libraries: Vec::new(),
+            compile_only: Vec::new(),
             encoding: eclipse_encoding(dir),
         };
         let mut seen = Vec::new();
@@ -116,19 +119,22 @@ fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf, usable: impl Fn(&Path) -
 fn structure_module(root: &Path, settings: &Settings) -> Option<JavaFileModule> {
     use ide_core::settings::DependencyScope;
     let ps = &settings.project_structure;
-    let mut libraries: Vec<PathBuf> = Vec::new();
-    for lib in
-        ps.libraries.iter().filter(|lib| matches!(lib.scope, DependencyScope::Compile | DependencyScope::Runtime))
-    {
+    let (mut libraries, mut compile_only) = (Vec::new(), Vec::new());
+    for lib in &ps.libraries {
+        let paths = match lib.scope {
+            DependencyScope::Compile | DependencyScope::Runtime => &mut libraries,
+            DependencyScope::Provided => &mut compile_only,
+            DependencyScope::Test => continue,
+        };
         for entry in lib.classes.iter().flat_map(|entry| ide_sdk::libraries::library_class_paths(root, entry)) {
-            push_unique(&mut libraries, entry, Path::exists);
+            push_unique(paths, entry, Path::exists);
         }
     }
-    if libraries.is_empty() {
+    if libraries.is_empty() && compile_only.is_empty() {
         return None;
     }
     let sources = ps.source_roots.iter().map(|dir| root.join(dir)).filter(|dir| dir.is_dir()).collect();
-    Some(JavaFileModule { dir: root.to_path_buf(), sources, libraries, encoding: None })
+    Some(JavaFileModule { dir: root.to_path_buf(), sources, libraries, compile_only, encoding: None })
 }
 
 /// The JDK the file runs on: the module's, the project's, else one that can compile the
@@ -231,6 +237,55 @@ fn compile_dir(file: &Path) -> std::io::Result<PathBuf> {
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
         .collect();
     Ok(ide_core::private_temp::dir("run")?.join(format!("java-{stem}-{:x}", hasher.finish())))
+}
+
+/// Whether javac finds annotation processors, such as Lombok's, in `libraries`.
+fn has_processors(libraries: &[PathBuf]) -> bool {
+    const SERVICE: &str = "META-INF/services/javax.annotation.processing.Processor";
+    let in_jar = |jar: &PathBuf| {
+        let archive = zip::ZipArchive::new(BufReader::new(std::fs::File::open(jar).ok()?)).ok()?;
+        archive.index_for_name(SERVICE)
+    };
+    libraries.iter().any(|path| if path.is_dir() { path.join(SERVICE).is_file() } else { in_jar(path).is_some() })
+}
+
+/// The Java sources in `folders`, except for `file` and module declarations: with one of those
+/// javac no longer looks on the class path.
+fn other_sources(folders: &[PathBuf], file: &Path) -> Vec<PathBuf> {
+    let mut sources: Vec<PathBuf> = folders
+        .iter()
+        .flat_map(|folder| ignore::WalkBuilder::new(folder).standard_filters(false).build().flatten())
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .map(ignore::DirEntry::into_path)
+        .filter(|path| path.extension().is_some_and(|e| e == "java") && path != file)
+        .filter(|path| path.file_name().is_some_and(|name| name != "module-info.java"))
+        .collect();
+    sources.sort();
+    sources.dedup();
+    sources
+}
+
+/// Runs `javac` in `out` with `args`. Windows hands javac its command line in the ANSI code page,
+/// which loses characters it cannot hold (Chinese on an English system). So the arguments go through
+/// a UTF-8 argument file, named relative to the working directory, which has no such limit.
+async fn run_javac(javac: &Path, out: &Path, args: &[String]) -> IdeResult<std::process::Output> {
+    std::fs::write(out.join(ARG_FILE), arg_file(args))
+        .map_err(|e| IdeError::internal(format!("Cannot write the javac argument file ({e})")))?;
+    let (program, cwd) = (javac.to_path_buf(), out.to_path_buf());
+    tokio::time::timeout(
+        COMPILE_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            let mut command = Command::new(&program);
+            command.args(["-J-Dfile.encoding=UTF-8", &format!("@{ARG_FILE}")]).current_dir(&cwd).stdin(Stdio::null());
+            // A release build is a GUI process: without CREATE_NO_WINDOW, Windows opens a
+            // console window for javac (a dev build shares its launcher's console instead).
+            ide_core::process::prepare(&mut command).output()
+        }),
+    )
+    .await
+    .map_err(|_| IdeError::unavailable("Compiling the Java file timed out"))?
+    .map_err(|e| IdeError::internal(e.to_string()))?
+    .map_err(|e| IdeError::unavailable(format!("Cannot run {} ({e})", javac.display())))
 }
 
 fn javac_args(out: &Path, libraries: &[PathBuf], source_path: &[PathBuf], encoding: &str, file: &Path) -> Vec<String> {
@@ -346,6 +401,8 @@ pub(super) async fn prepare(
     }
     let sources = module.as_ref().map(|m| m.sources.as_slice()).unwrap_or_default();
     let libraries = module.as_ref().map(|m| m.libraries.as_slice()).unwrap_or_default();
+    let compile_libraries: Vec<PathBuf> =
+        module.as_ref().map(|m| m.libraries.iter().chain(&m.compile_only).cloned().collect()).unwrap_or_default();
     let out = compile_dir(&file).map_err(|e| IdeError::internal(format!("Cannot create the output folder ({e})")))?;
     std::fs::create_dir_all(&out).map_err(|e| IdeError::internal(format!("Cannot create {} ({e})", out.display())))?;
     // Sources outside the file's own file are compiled on demand (`-implicit`), so a
@@ -356,35 +413,33 @@ pub(super) async fn prepare(
     } else {
         sources.to_vec()
     };
-    let args = javac_args(&out, libraries, &source_path, &encoding, &file);
-
+    let mut args = javac_args(&out, &compile_libraries, &source_path, &encoding, &file);
     let class = class_name(&file, package.as_deref());
-    // Windows hands javac its command line in the ANSI code page, which loses characters it
-    // cannot hold (Chinese on an English system). So the arguments go through a UTF-8
-    // argument file, named relative to the working directory, which has no such limit.
-    std::fs::write(out.join(ARG_FILE), arg_file(&args))
-        .map_err(|e| IdeError::internal(format!("Cannot write the javac argument file ({e})")))?;
-    let cwd = out.clone();
-    let javac_program = javac.clone();
-    let compiled = tokio::time::timeout(
-        COMPILE_TIMEOUT,
+
+    // javac runs annotation processors for the files it is given, not for those it compiles on
+    // demand: with Lombok on the class path, a class that `file` uses would lack its getters.
+    let (processors, all_sources) = {
+        let file = file.clone();
         tokio::task::spawn_blocking(move || {
-            let mut command = Command::new(&javac_program);
-            command.args(["-J-Dfile.encoding=UTF-8", &format!("@{ARG_FILE}")]).current_dir(&cwd).stdin(Stdio::null());
-            // A release build is a GUI process: without CREATE_NO_WINDOW, Windows opens a
-            // console window for javac (a dev build shares its launcher's console instead).
-            ide_core::process::prepare(&mut command).output()
-        }),
-    )
-    .await
-    .map_err(|_| IdeError::unavailable("Compiling the Java file timed out"))?
-    .map_err(|e| IdeError::internal(e.to_string()))?;
-    let output = match compiled {
-        Ok(output) => output,
-        Err(e) => {
-            return Err(IdeError::unavailable(format!("Cannot run {} ({e})", javac.display())));
-        }
+            let processors = has_processors(&compile_libraries);
+            (processors, if processors { other_sources(&source_path, &file) } else { Vec::new() })
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
     };
+    // JDK 23 runs them only when asked; 21 and 22 print a note about that before any error.
+    if processors && jdk.major >= 21 {
+        args.insert(0, "-proc:full".into());
+    }
+    let given = args.iter().cloned().chain(all_sources.iter().map(|path| path.to_string_lossy().into_owned()));
+    let mut output = run_javac(&javac, &out, &given.collect::<Vec<_>>()).await?;
+    if !output.status.success() && !all_sources.is_empty() && !cancel.is_cancelled() {
+        // A file that `file` doesn't need can have the error.
+        let alone = run_javac(&javac, &out, &args).await?;
+        if alone.status.success() {
+            output = alone;
+        }
+    }
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
@@ -517,6 +572,7 @@ mod tests {
             dir: root.to_path_buf(),
             sources: Vec::new(),
             libraries: Vec::new(),
+            compile_only: Vec::new(),
             encoding: Some("GB2312".into()),
         };
         assert_eq!(source_encoding(Some(&module), &project, &utf8), "GB2312");
@@ -790,6 +846,89 @@ mod tests {
         let run = Command::new(&config.command).args(&config.args).output().unwrap();
         assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
         assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "from the library");
+    }
+
+    /// A class the file uses gets what an annotation processor generates for it, as with Lombok
+    /// (#13939), and an unrelated file that doesn't compile stays out of the way. Skipped when no
+    /// JDK is configured.
+    #[tokio::test]
+    async fn annotation_processors_run_for_the_classes_a_file_uses() {
+        let Some(home) = std::env::var_os("JAVA_HOME").map(PathBuf::from) else { return };
+        if !jdk_bin(&home, "javac").is_file() || !jdk_bin(&home, "java").is_file() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("proj");
+        let processor = dir.path().join("processor/q/Names.java");
+        write(
+            &processor,
+            r#"package q;
+import java.io.Writer;
+import java.util.Set;
+import javax.annotation.processing.*;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.*;
+@SupportedAnnotationTypes("q.Named")
+public class Names extends AbstractProcessor {
+  @Override public SourceVersion getSupportedSourceVersion() { return SourceVersion.latestSupported(); }
+  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {
+    for (Element e : env.getElementsAnnotatedWith(Named.class)) {
+      String name = e.getSimpleName() + "Name";
+      try (Writer w = processingEnv.getFiler().createSourceFile("p." + name, e).openWriter()) {
+        w.write("package p; class " + name + " { static String text() { return \"" + e.getSimpleName() + "\"; } }");
+      } catch (java.io.IOException ex) { throw new RuntimeException(ex); }
+    }
+    return false;
+  }
+}
+"#,
+        );
+        let annotation = dir.path().join("processor/q/Named.java");
+        write(&annotation, "package q; public @interface Named {}");
+        let classes = project.join("lib/classes");
+        std::fs::create_dir_all(&classes).unwrap();
+        let compiled = Command::new(jdk_bin(&home, "javac"))
+            .args(["-proc:none", "-d"])
+            .args([&classes, &processor, &annotation])
+            .output()
+            .unwrap();
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+        write(&classes.join("META-INF/services/javax.annotation.processing.Processor"), "q.Names\n");
+
+        let file = project.join("src/p/Hi.java");
+        write(
+            &file,
+            "package p; public class Hi { public static void main(String[] a) { System.out.println(new User().name()); } }",
+        );
+        write(
+            &project.join("src/p/User.java"),
+            "package p; @q.Named class User { String name() { return UserName.text(); } }",
+        );
+        let mut settings = Settings::default();
+        settings.languages.java.jdk = home.to_string_lossy().into_owned();
+        settings.project_structure.source_roots = vec!["src".into()];
+        settings.project_structure.libraries = vec![ide_core::settings::ProjectLibrary {
+            name: "names".into(),
+            classes: vec!["lib/classes".into()],
+            scope: ide_core::settings::DependencyScope::Provided,
+            ..Default::default()
+        }];
+        let run = async || {
+            let mut config = file_config(&file, vec![file.to_string_lossy().into_owned()]);
+            let documents = documents(&settings, &project);
+            let cancel = CancellationToken::new();
+            prepare(documents, &project, &project, &settings, &mut config, &no_output(), &cancel).await?;
+            assert!(!config.args[1].contains("lib"), "a provided library on the class path: {}", config.args[1]);
+            let run = Command::new(&config.command).args(&config.args).output().unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            Ok::<_, IdeError>(String::from_utf8_lossy(&run.stdout).trim().to_owned())
+        };
+        assert_eq!(run().await.unwrap(), "User");
+
+        write(&project.join("src/p/Broken.java"), "package p; class Broken { int x = missing; }");
+        assert!(run().await.unwrap_err().message.contains("Broken.java"));
+        write(&project.join("src/p/User.java"), "package p; class User { String name() { return \"plain\"; } }");
+        assert_eq!(run().await.unwrap(), "plain");
     }
 
     /// Debugging a file puts the JDWP agent (and the configuration's VM options) before the

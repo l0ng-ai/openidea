@@ -22,6 +22,8 @@ import { logError } from "@/platform/errorLog";
 import { useProject } from "@/platform/project";
 import { addPathIconProvider, bumpFileIconRevision } from "@/ui";
 import { setFileDecorations, type FileDecoration } from "@/workbench/contributions";
+import { isLive, usePlugins } from "./store";
+import { updateEditorNotices } from "./editorNotices";
 import { pluginActionId } from "./corePoints";
 import styles from "./decorations.module.css";
 
@@ -135,7 +137,14 @@ function updateTree(plugin: string, sets: DecorationSet[]) {
 /** Replace a plugin's snapshots. Project roots are filtered on every render. */
 export function setPluginDecorations(plugin: string, sets: DecorationSet[]) {
   versions.set(plugin, (versions.get(plugin) ?? 0) + 1);
+  const previous = snapshots.get(plugin) ?? [];
   snapshots.set(plugin, sets);
+  if (updateEditorNotices(plugin, sets)) {
+    // A notice publication carries the whole snapshot. Replaying unchanged ranges
+    // would move marks mapped through unsaved edits back to their original offsets.
+    const other = (s: DecorationSet) => !s.notice;
+    if (JSON.stringify(previous.filter(other)) === JSON.stringify(sets.filter(other))) return;
+  }
   updateTree(plugin, sets);
   refreshOpenHovers(plugin);
   for (const editor of useEditorRegistry.getState().editors) editor.view.dispatch({ effects: refresh.of(null) });
@@ -789,24 +798,45 @@ function markdownHover(
   };
 }
 
+function livePlugins() {
+  const { loaded, plugins } = usePlugins.getState();
+  return loaded ? new Set(plugins.filter((p) => isLive(p.status)).map((p) => p.id)) : null;
+}
+
 /** Catch up editors and project trees opened after publication. */
 export function startPluginDecorations(): () => void {
   let disposed = false;
   let revision = 0;
-  const load = () => {
-    const at = ++revision;
+  const load = (resume?: Set<string>) => {
+    const at = resume ? revision : ++revision;
     const before = new Map(versions);
     if (isTauri())
       void Promise.resolve(commands.pluginDecorationSets())
         .then((all) => {
           if (disposed || at !== revision) return;
-          for (const plugin of snapshots.keys())
-            if (!all[plugin] && versions.get(plugin) === before.get(plugin)) setPluginDecorations(plugin, []);
-          for (const [plugin, sets] of Object.entries(all))
-            if (versions.get(plugin) === before.get(plugin)) setPluginDecorations(plugin, sets);
+          const live = livePlugins();
+          for (const plugin of resume ?? new Set([...snapshots.keys(), ...Object.keys(all)])) {
+            if (versions.get(plugin) !== before.get(plugin) || (live && !live.has(plugin))) continue;
+            if (all[plugin] || snapshots.get(plugin)?.length) setPluginDecorations(plugin, all[plugin] ?? []);
+          }
         })
         .catch(() => {});
   };
+  // A disabled plugin's final clear event can be filtered out for this window.
+  // On re-enable, recover its shared snapshot without replaying other plugins' mapped ranges.
+  const offPlugins = usePlugins.subscribe((state, prev) => {
+    if (state.plugins === prev.plugins) return;
+    const live = livePlugins();
+    if (!live) return;
+    for (const [plugin, sets] of snapshots) {
+      if (sets.length && !live.has(plugin)) setPluginDecorations(plugin, []);
+    }
+    if (!prev.loaded) return;
+    for (const p of prev.plugins) if (isLive(p.status)) live.delete(p.id);
+    // Ignore outstanding reads from before this plugin was enabled, even on first publication.
+    for (const plugin of live) versions.set(plugin, (versions.get(plugin) ?? 0) + 1);
+    if (live.size) load(live);
+  });
   const offProject = useProject.subscribe((s, prev) => {
     if (s.project?.root === prev.project?.root) return;
     for (const [plugin, sets] of snapshots) updateTree(plugin, sets);
@@ -820,6 +850,7 @@ export function startPluginDecorations(): () => void {
   load();
   return () => {
     disposed = true;
+    offPlugins();
     offProject();
     off();
     for (const plugin of snapshots.keys()) setPluginDecorations(plugin, []);

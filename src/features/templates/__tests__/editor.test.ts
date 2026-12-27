@@ -84,8 +84,9 @@ const MODES: Record<string, string> = {
 };
 
 let view: EditorView | null = null;
+const views: EditorView[] = [];
 afterEach(() => {
-  view?.destroy();
+  views.splice(0).forEach((v) => v.destroy());
   view = null;
   closeChooser();
 });
@@ -109,6 +110,7 @@ async function editor(language: string, doc: string, cursor = doc.length, extra:
     ],
   });
   view = new EditorView({ state: completedSyntaxState(state), parent: document.body });
+  views.push(view);
   return view;
 }
 
@@ -1056,7 +1058,9 @@ describe("Java .var", () => {
       const v = await editor("java", doc, doc.indexOf(".var") + 4);
       expect(expandPostfixAtCaret(v)).toBe(true);
       await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
-      vi.mocked(activeEditor).mockReturnValueOnce({ view: new EditorView() } as ReturnType<typeof activeEditor>);
+      const other = new EditorView();
+      views.push(other);
+      vi.mocked(activeEditor).mockReturnValueOnce({ view: other } as ReturnType<typeof activeEditor>);
       answer(null);
       await new Promise((r) => setTimeout(r, 0));
       expect(run).not.toHaveBeenCalled();
@@ -1330,6 +1334,7 @@ describe("surround with emmet", () => {
       selection: { anchor: from, head: from + selected.length },
       extensions: [templateDoc.of({ path: "/p/index.html", language: "html" }), indentUnit.of("  ")],
     });
+    views.push(view);
     surroundWith(view, null, true);
     const req = useChooser.getState().request!;
     vi.mocked(promptAbbreviation).mockImplementationOnce(async () => {
@@ -1375,8 +1380,8 @@ describe("surround with emmet", () => {
 
   it("is listed after the live templates in both popups, in markup only", () => {
     const labels = (language: string, doc: string, templatesOnly: boolean) => {
-      view?.destroy();
       view = new EditorView({ doc, extensions: templateDoc.of({ path: "/p/a", language }) });
+      views.push(view);
       surroundWith(view, null, templatesOnly);
       return useChooser
         .getState()
@@ -1524,6 +1529,7 @@ describe("Emmet expansion settings", () => {
   it("omits Emmet from Surround with while disabled", () => {
     updateEmmetSettings({ enabled: false });
     view = new EditorView({ doc: "text", extensions: templateDoc.of({ path: "/p/a", language: "html" }) });
+    views.push(view);
     surroundWith(view, null, true);
     expect(useChooser.getState().request!.items.map((i) => i.label)).not.toContain("Emmet");
   });

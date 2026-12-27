@@ -152,4 +152,19 @@ interface decorations {
     set-file-icon: func(path: string, set-id: string, icon: string, tooltip: option<string>) -> result<_, error>;
     /// Replace all `(path, icon)` entries of a tree set at once (API 1.8; at most 10,000 entries).
     set-file-icons: func(set-id: string, items: list<tuple<string, string>>) -> result<_, error>;
+    /// A file banner (API 1.27). Level is info (default), warning or error.
+    /// Text is one nonempty line of at most 256 characters. An optional icon
+    /// names a built-in icon or a declared marker SVG. Up to three actions
+    /// invoke this plugin's declared commands in the clicking window.
+    record editor-notice {
+        level: string,
+        text: string,
+        icon: option<string>,
+        actions: list<card-action>,
+    }
+    /// Replace this notice above all text editors of path, including future opens.
+    /// At most 16 ids per plugin and three notices per file. Dismissal lasts until set again.
+    set-editor-notice: func(path: string, notice-id: string, notice: editor-notice) -> result<_, error>;
+    /// Remove the notice from one file or, without a path, all files.
+    clear-editor-notice: func(path: option<string>, notice-id: string) -> result<_, error>;
 }

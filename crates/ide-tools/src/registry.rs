@@ -467,6 +467,17 @@ pub static TOOLS: &[ToolSpec] = &[
         homepage: "https://github.com/bash-lsp/bash-language-server",
         needs: &[],
     },
+    ToolSpec {
+        name: "fish-lsp",
+        display: "fish-lsp",
+        kind: LanguageServer,
+        commands: &["fish-lsp"],
+        method: Method::Npm { packages: &["fish-lsp"] },
+        fallback: None,
+        version: ver("fish-lsp"),
+        homepage: "https://github.com/ndonfris/fish-lsp",
+        needs: &[("fish", "fish-lsp runs fish (https://fishshell.com)")],
+    },
     // Rust linter/formatter for bash, zsh and POSIX sh; `shuck server` speaks LSP over stdio.
     ToolSpec {
         name: "shuck",

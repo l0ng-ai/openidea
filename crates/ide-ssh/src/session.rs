@@ -1,5 +1,5 @@
 //! An authenticated SSH connection (russh), optionally through `ProxyJump`
-//! hosts or a `ProxyCommand`, and what runs over it: commands, processes, SFTP
+//! hosts, a `ProxyCommand` or an HTTP / SOCKS5 proxy, and what runs over it: commands, processes, SFTP
 //! and TCP channels.
 //!
 //! Host keys are checked against `known_hosts`; an unknown key fails the
@@ -7,6 +7,7 @@
 //! (or is recorded silently under `StrictHostKeyChecking accept-new`), and a
 //! changed key is refused unless host key checking is off.
 
+use crate::proxy::Proxy;
 use crate::target::{
     ForwardDirection, Hop, HostKeyPolicy, PortForward, SshFiles, SshTarget, expand, home, resolve_hops,
 };
@@ -259,7 +260,7 @@ impl Session {
         for (i, hop) in hops.iter().enumerate() {
             let last = i == hops.len() - 1;
             let (mut handle, forwards) = match sessions.last() {
-                None => connect_first_hop(hop, &files.known_hosts).await?,
+                None => connect_first_hop(hop, target.proxy.as_ref(), &files.known_hosts).await?,
                 Some(prev) => {
                     let channel = prev
                         .channel_open_direct_tcpip(hop.host.as_str(), u32::from(hop.port), "127.0.0.1", 0)
@@ -964,8 +965,11 @@ fn spawn_proxy_command(command: &str) -> Result<ProxyStream, std::io::Error> {
     Ok(ProxyStream { child, stdin, stdout, stderr: stderr_buf })
 }
 
-async fn connect_first_hop(hop: &Hop, known_hosts: &Path) -> Result<Connected, ConnectError> {
-    if let Some(command) = hop.proxy_command.as_deref() {
+async fn connect_first_hop(hop: &Hop, proxy: Option<&Proxy>, known_hosts: &Path) -> Result<Connected, ConnectError> {
+    if let Some(proxy) = proxy {
+        let stream = proxy.connect(&hop.host, hop.port).await?;
+        connect(hop, known_hosts, Some(stream)).await
+    } else if let Some(command) = hop.proxy_command.as_deref() {
         let stream = spawn_proxy_command(command).map_err(|e| {
             ConnectError::Other(io(format!("cannot start ProxyCommand for {}:{}: {e}", hop.host, hop.port)))
         })?;

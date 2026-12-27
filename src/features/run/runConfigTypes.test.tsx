@@ -532,6 +532,31 @@ describe("configuration types", () => {
     ).toBeNull();
   });
 
+  it("Django tests default to the host's system Python and keep stored commands", () => {
+    const django = typeFor("django-test")!;
+    const os = usePlatform.getState().os;
+    usePlatform.setState({ os: "windows" } as never);
+    try {
+      expect(django.defaults).toEqual({ command: "python" });
+      expect(newConfigOfType(django, [])).toMatchObject({ command: "python", args: ["manage.py", "test"] });
+      expect(django.commandLine({})).toEqual({ command: "python", args: ["manage.py", "test"] });
+    } finally {
+      usePlatform.setState({ os } as never);
+    }
+    for (const [command, args] of [
+      ["python3", ["manage.py", "test", "polls"]],
+      [".venv/bin/python", ["manage.py", "test"]],
+      ["uv", ["run", "python", "manage.py", "test", "polls"]],
+    ] as const) {
+      const stored = cfg("django:stored", { kind: "django-test", command, args: [...args], detected: true });
+      const params = django.paramsFrom!(stored)!;
+      expect(params.command).toBe(command);
+      expect(formParams(stored)).toEqual(params);
+      expect(django.commandLine(params)).toEqual({ command, args });
+      expect(withParams(stored, params, django)).toMatchObject({ command, args });
+    }
+  });
+
   it("Flask and FastAPI round-trip commandLine / paramsFrom", () => {
     const flask = typeFor("flask")!;
     const fastapi = typeFor("fastapi")!;

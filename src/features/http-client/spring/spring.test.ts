@@ -104,6 +104,29 @@ describe("Spring mappings (Java)", () => {
     expect(JAVA.slice(ctrl!.offset).startsWith("UserController {")).toBe(true);
   });
 
+  it("preserves explicit trailing slashes on Spring request mappings", () => {
+    const [items, docs] = springControllers(`
+@RestController
+@RequestMapping("/api")
+class ItemController {
+    @GetMapping("items/") String list() { return ""; }
+    @GetMapping("/") String root() { return ""; }
+    @GetMapping String index() { return ""; }
+    @GetMapping("items") String plain() { return ""; }
+}
+@RestController
+@RequestMapping("/docs/")
+class DocsController {
+    @GetMapping String docs() { return ""; }
+}`);
+    expect(items!.endpoints.map((e) => e.paths[0])).toEqual(["/api/items/", "/api/", "/api", "/api/items"]);
+    expect(docs!.paths).toEqual(["/docs/"]);
+    expect(docs!.endpoints[0]!.paths).toEqual(["/docs/"]);
+    expect(renderRequest(byMethod(items!.endpoints, "list"), { host: "http://localhost" })).toContain(
+      "GET http://localhost/api/items/\n",
+    );
+  });
+
   it("combines class and method paths, resolving constants of the file", () => {
     expect(byMethod(eps, "list").paths).toEqual(["/api/users"]);
     expect(byMethod(eps, "get").paths).toEqual(["/api/users/{id}"]);
@@ -211,6 +234,39 @@ describe("Spring mappings (Kotlin)", () => {
 });
 
 describe("mapping conditions", () => {
+  it("omits bound parameters and headers that the mapping requires to be absent", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = "!debug")
+class ItemController {
+    @GetMapping(path = "/items", headers = "!X-Legacy")
+    String list(@RequestParam(name = "debug", defaultValue = "false") boolean debug,
+                @RequestParam(name = "page", defaultValue = "1") int page,
+                @RequestHeader(name = "x-legacy", required = false) String legacy,
+                @RequestHeader(name = "X-Mode", defaultValue = "brief") String mode) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items?page=1\nX-Mode: brief\n",
+    );
+  });
+
+  it("keeps differently cased query parameters and allowed defaults for unequal values", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(headers = {"!X-Old", "X-Mode!=test", "!Accept"})
+class ReportController {
+    @GetMapping(params = {"!debug", "mode!=test"})
+    String list(@RequestParam(name = "Debug", defaultValue = "no") String debug,
+                @RequestParam(defaultValue = "live") String mode,
+                @RequestHeader(name = "X-Old", defaultValue = "1") int old,
+                @RequestHeader(name = "X-Mode", defaultValue = "live") String header,
+                @RequestHeader(name = "Accept", defaultValue = "text/plain") String accept) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ReportController.list\nGET http://localhost/?Debug=no&mode=live\nX-Mode: live\nAccept: text/plain\n",
+    );
+  });
+
   it("keeps literal exclamation marks in required values and skips negated conditions", () => {
     const [controller] = springControllers(`
 @RestController
@@ -264,6 +320,21 @@ class FormController {
     expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost", body: { name: "" } })).toBe(
       "### FormController.submit\nPOST http://localhost/form\ncontent-type: application/x-www-form-urlencoded\n\nname=\n",
     );
+  });
+
+  it("keeps form media parameters in the header and renders form fields for a mixed-case type", () => {
+    const [controller] = springControllers(`
+@RestController
+class FormController {
+    @PostMapping(path = "/form", consumes = "Application/X-WWW-Form-Urlencoded; charset=UTF-8")
+    void submit(@RequestBody MultiValueMap<String, String> form) {}
+}`);
+    const endpoint = controller!.endpoints[0]!;
+    const host = "http://localhost";
+    const header =
+      "### FormController.submit\nPOST http://localhost/form\nContent-Type: Application/X-WWW-Form-Urlencoded; charset=UTF-8\n\n";
+    expect(renderRequest(endpoint, { host, body: { name: "", age: 0 } })).toBe(header + "name=&age=\n");
+    expect(renderRequest(endpoint, { host })).toBe(header + "\n");
   });
 
   it("emits consumes and produces once when the method also binds those headers", () => {

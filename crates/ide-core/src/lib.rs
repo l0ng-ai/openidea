@@ -10,6 +10,7 @@ pub mod cli_process;
 pub mod cmake_file_api;
 pub mod container;
 pub mod editor_settings;
+pub mod elevated;
 pub mod error;
 pub mod event;
 pub mod go;

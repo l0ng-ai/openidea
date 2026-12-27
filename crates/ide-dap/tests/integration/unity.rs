@@ -137,6 +137,7 @@ async fn real_editor_attach_breakpoint_step_variables_and_detach() {
                     serde_json::json!({ "name": format!("Unity Editor ({pid})"), "__exceptionOptions": [] })
                         .to_string(),
                 ),
+                elevated: false,
             },
             SessionOwner::new("smoke", sink.clone()),
             |_| Some(adapter.clone()),

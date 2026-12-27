@@ -76,6 +76,16 @@ OpenIDEA 按 AGP 的规则计算每个模块的构建变体：把产品风味（
 
 所选变体也决定 IDE 运行哪个 Gradle 任务。Android 应用运行配置会执行它的 assemble 任务（例如 `:app:assembleFreeDebug`）。从 `src/test` 下的文件运行测试使用该变体的单元测试任务（`testFreeDebugUnitTest`），从 `src/androidTest` 下运行则使用连接设备测试任务（`connectedFreeDebugAndroidTest`），在所选设备上执行。
 
+### 构建 APK 或 App Bundle
+
+有 Android 模块的项目会在菜单栏显示 **构建 › Android**：
+
+- **构建 APK**：组装每个应用模块所选变体的 APK。
+- **构建 App Bundle**：改为构建 `.aab`。
+- **清理项目**：运行 Gradle 的 `clean`。
+
+Gradle 输出显示在运行工具窗口中。构建成功后，通知会列出生成的文件，并可在文件管理器中显示。改过构建目录的模块不会列出文件。
+
 ### 代码智能
 
 Kotlin 文件默认使用 `kotlin-lsp`，Java 文件使用 `java-analyzer` 或 `jdtls`；安装、备选方案和内存设置见 [Java 与 Kotlin](/zh/languages/java)。`AndroidManifest.xml`、布局文件和 `.gradle` 脚本有语法高亮。Android Lint 目前还不在 OpenIDEA 中。

@@ -23,6 +23,8 @@ With `--publisher`, `--name` and `--key`, `index`:
 
 Without a key, `index` lists every package in the folder, each checked against the publishers the index already has. A package from a publisher the index doesn't know is refused.
 
+`index` also checks that the plugins fit together, using the newest version of each. It writes nothing when plugins require each other, or when a plugin calls an API that the version of its dependency it would get doesn't expose. It warns when a new major version drops an API that listed plugins call, when no listed version of a dependency is accepted, and when an optional dependency closes a cycle between plugins that call each other's APIs.
+
 | Option                                     | Meaning                                                                                                                      |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
 | `--out FILE`                               | Write the index somewhere other than `<dir>/index.json`                                                                      |

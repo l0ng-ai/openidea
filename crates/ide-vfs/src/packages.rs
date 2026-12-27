@@ -1,9 +1,9 @@
 //! Finds the folder of a Java package among source roots and library archives.
 
-use crate::archive::{archive_entry_path, split_archive_path};
+use crate::archive::{archive_entry_path, open_zip, split_archive_path, zip_folders};
 use parking_lot::Mutex;
 use rayon::prelude::*;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -26,25 +26,26 @@ fn folders(archive: &Path) -> Option<Arc<Folders>> {
     if let Some(known) = FOLDERS.lock().get(archive).filter(|f| f.stamp == stamp) {
         return Some(known.clone());
     }
-    // Only the central directory is read. A file that is not a zip has no packages.
-    let zip = zip::ZipArchive::new(File::open(archive).ok()?).ok()?;
-    let mut paths = HashSet::new();
-    for name in zip.file_names().flatten() {
-        let mut dir = name.trim_start_matches('/');
-        while let Some(i) = dir.rfind('/') {
-            dir = &dir[..i];
-            if !paths.insert(dir.to_owned()) {
-                break;
-            }
-        }
-    }
+    // A file that is not a zip has no packages.
+    let paths = zip_folders(&mut open_zip(File::open(archive).ok()?).ok()?);
     let jdk_sources = archive.file_name().is_some_and(|n| n.eq_ignore_ascii_case("src.zip"));
-    let modules: BTreeSet<&str> =
-        paths.iter().filter(|p| jdk_sources && p.contains('.') && !p.contains('/')).map(String::as_str).collect();
-    let modules = modules.into_iter().map(str::to_owned).collect();
+    let mut modules = if jdk_sources { top(&paths) } else { Vec::new() };
+    modules.retain(|dir| dir.contains('.'));
     let found = Arc::new(Folders { stamp, paths, modules });
     FOLDERS.lock().insert(archive.to_path_buf(), found.clone());
     Some(found)
+}
+
+/// The top-level folders of the zip at `archive`, sorted; none when it can't be read.
+/// Doesn't open it for browsing: a JDK's `src.zip` takes about 10 MB in the archive cache.
+pub fn archive_top_folders(archive: &Path) -> Vec<String> {
+    folders(archive).map(|f| top(&f.paths)).unwrap_or_default()
+}
+
+fn top(paths: &HashSet<String>) -> Vec<String> {
+    let mut top: Vec<String> = paths.iter().filter(|dir| !dir.contains('/')).cloned().collect();
+    top.sort();
+    top
 }
 
 /// The folder of `package` (`/`-separated) below `root`: a folder, or `<archive>!` with an optional entry.
@@ -81,6 +82,60 @@ pub fn find_package_dir(roots: &[PathBuf], package: &str, within: Option<&str>) 
 mod tests {
     use super::*;
     use crate::archive::{archive_root, tests::write_zip};
+
+    #[test]
+    fn folders_are_those_the_browsed_archive_has() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = tmp.path().join("src.zip");
+        let listed = || {
+            let found = folders(&zip).map(|f| f.paths.clone()).unwrap_or_default();
+            let browsed = crate::archive::archive_tree(&zip, "").unwrap_or_default();
+            assert_eq!(found, browsed.into_iter().filter(|e| e.dir).map(|e| e.path).collect());
+            archive_top_folders(&zip)
+        };
+        // Damages the files' own headers; the central directory still names them.
+        let damage = |files: &[&str]| {
+            let mut bytes = std::fs::read(&zip).unwrap();
+            for name in files {
+                let at = bytes.windows(name.len()).position(|w| w == name.as_bytes()).unwrap();
+                bytes[at - 30] = b'X';
+            }
+            std::fs::write(&zip, bytes).unwrap();
+        };
+        assert!(listed().is_empty(), "missing");
+        write_zip(
+            &zip,
+            &[
+                ("java.base/java/lang/Object.java", ""),
+                ("java.base/module-info.java", ""),
+                ("Com/Acme/A.java", ""),
+                ("com/acme/A.java", ""),
+                ("empty/below/", ""),
+                ("win\\pkg\\B.java", ""),
+                ("./dot/C.java", ""),
+                ("/abs/D.java", ""),
+                ("up/../E.java", ""),
+                ("README", ""),
+            ],
+        );
+        assert_eq!(listed(), ["Com", "abs", "com", "dot", "empty", "java.base", "win"]);
+
+        write_zip(&zip, &[("gone/A.java", ""), ("kept/deep/A.java", ""), ("kept/A.java", ""), ("kept/B.java", "")]);
+        damage(&["gone/A.java", "kept/deep/A.java", "kept/A.java"]);
+        assert_eq!(listed(), ["kept"]);
+
+        // A package only a damaged entry names doesn't hide the one of another jar.
+        let (damaged, jar) = (tmp.path().join("a.jar"), tmp.path().join("b.jar"));
+        write_zip(&zip, &[("com/acme/A.class", ""), ("other/Z.class", "")]);
+        damage(&["com/acme/A.class"]);
+        std::fs::copy(&zip, &damaged).unwrap();
+        write_zip(&jar, &[("com/acme/B.class", "")]);
+        let roots = [archive_root(&damaged), archive_root(&jar)];
+        assert_eq!(find_package_dir(&roots, "com.acme", None), Some(archive_entry_path(&jar, "com/acme")));
+
+        std::fs::write(&zip, "not a zip").unwrap();
+        assert!(listed().is_empty());
+    }
 
     #[test]
     fn finds_packages_in_source_roots_jars_and_the_jdk() {

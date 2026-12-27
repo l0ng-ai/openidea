@@ -341,7 +341,7 @@ async function open(c: Case): Promise<string> {
 }
 
 async function install(tool: string) {
-  const tools = await call(commands.toolsList());
+  const tools = await call(commands.toolsList(null));
   // CI puts its pinned kotlin-lsp on `PATH`: that one is tested, not the latest release.
   const status = tools.find((t) => t.name === tool)?.status;
   if (status === "installed" || status === "onPath") return;

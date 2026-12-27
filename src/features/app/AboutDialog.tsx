@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { revealInFileManager } from "@/platform/fileManager";
-import { t as translate, useT } from "@/platform/i18n";
+import { t as translate, tEnglish, useT, type Translate } from "@/platform/i18n";
 import { commands, isTauri, type AppInfo, type BuildInfo } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import clsx from "clsx";
@@ -16,24 +16,29 @@ export const useAbout = create<{ open: boolean }>(() => ({ open: false }));
 
 export const showAbout = () => useAbout.setState({ open: true });
 
-function osName(os: string): string {
+function osName(os: string, t: Translate): string {
   const key = `os.${os}`;
-  const v = translate(key);
+  const v = t(key);
   return v === key ? os : v;
 }
 
-export function aboutRows(b: BuildInfo | null, configDir: string | null): Array<[string, string]> {
+export function aboutRows(b: BuildInfo | null, configDir: string | null, t = translate): Array<[string, string]> {
   const rows: Array<[string, string]> = [];
   if (b) {
-    rows.push([translate("app.about.version"), b.version]);
-    rows.push([translate("app.about.build"), `${b.build} (${b.profile})`]);
-    rows.push([translate("app.about.platform"), `${osName(b.os)} ${b.arch}`]);
-    rows.push([translate("app.about.runtime"), `Tauri ${b.tauri}`]);
+    rows.push([t("app.about.version"), b.version]);
+    rows.push([t("app.about.build"), `${b.build} (${b.profile})`]);
+    rows.push([t("app.about.platform"), `${osName(b.os, t)} ${b.arch}`]);
+    rows.push([t("app.about.runtime"), `Tauri ${b.tauri}`]);
   } else {
-    rows.push([translate("app.about.platform"), osName(guessOs())]);
+    rows.push([t("app.about.platform"), osName(guessOs(), t)]);
   }
-  if (configDir) rows.push([translate("app.about.configDir"), configDir]);
+  if (configDir) rows.push([t("app.about.configDir"), configDir]);
   return rows;
+}
+
+function aboutInfoText(build: BuildInfo | null, configDir: string | null): string {
+  const rows = aboutRows(build, configDir, tEnglish);
+  return [tEnglish("app.about.title"), ...rows.map(([k, v]) => `${k}: ${v}`)].join("\n");
 }
 
 export function AboutOverlay() {
@@ -60,10 +65,10 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
       live = false;
     };
   }, []);
-  const rows = aboutRows(build, app?.configDir ?? null);
+  const configDir = app?.configDir ?? null;
+  const rows = aboutRows(build, configDir, t);
   const copy = () => {
-    const text = [t("app.about.title"), ...rows.map(([k, v]) => `${k}: ${v}`)].join("\n");
-    void writeClipboardText(text).then(() => setCopied(true));
+    void writeClipboardText(aboutInfoText(build, configDir)).then(() => setCopied(true));
   };
   const run = (id: string) => {
     onClose();

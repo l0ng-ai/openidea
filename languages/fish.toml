@@ -1,0 +1,18 @@
+id = "fish"
+name = "Fish"
+extensions = ["fish"]
+first-line = "^#!.*\\bfish\\b"
+line-comment = "#"
+indent = { tab-size = 4, insert-spaces = true }
+tree-sitter = "fish"
+
+[editing]
+indent-after = ["begin", "else"]
+dedent-after = ["return", "break", "continue"]
+
+[[language-servers]]
+name = "fish-lsp"
+command = "fish-lsp"
+args = ["start"]
+root-markers = ["config.fish"]
+install-hint = "npm i -g fish-lsp (needs fish on PATH)"

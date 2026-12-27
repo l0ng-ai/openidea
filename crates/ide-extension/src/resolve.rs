@@ -152,6 +152,25 @@ pub fn dependents(nodes: &[Node<'_>], id: &str) -> Vec<String> {
     found.into_iter().collect()
 }
 
+/// Whether `from` leads to `to` through `[[depends]]`, optional ones included. A plugin
+/// waits for the answer of the ones it calls, so an API is only given along links that
+/// never lead back.
+pub fn reaches(nodes: &[Node<'_>], from: &str, to: &str) -> bool {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut frontier = vec![from];
+    while let Some(current) = frontier.pop() {
+        for dep in nodes.iter().filter(|n| n.id == current).flat_map(|n| n.depends) {
+            if dep.id == to {
+                return true;
+            }
+            if seen.insert(&dep.id) {
+                frontier.push(&dep.id);
+            }
+        }
+    }
+    false
+}
+
 /// How one dependency stands right now, for the plugin details page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -175,6 +194,15 @@ pub fn dependency_state(dep: &Dependency, found: Option<&Node<'_>>, found_blocke
     }
 }
 
+impl Dependency {
+    /// Whether the dependency's `version` is one this plugin accepts.
+    pub fn accepts(&self, version: &str) -> bool {
+        self.version.as_deref().is_none_or(|want| {
+            VersionReq::parse(want).ok().zip(Version::parse(version).ok()).is_some_and(|(req, have)| req.matches(&have))
+        })
+    }
+}
+
 fn direct_reason(dep: &Dependency, found: Option<&Node<'_>>) -> Option<Blocked> {
     let Some(target) = found else {
         return Some(Blocked::Missing { requirement: dep.describe() });
@@ -182,19 +210,15 @@ fn direct_reason(dep: &Dependency, found: Option<&Node<'_>>) -> Option<Blocked> 
     if !target.enabled {
         return Some(Blocked::Disabled { id: dep.id.clone() });
     }
-    let want = dep.version.as_deref()?;
-    let satisfied = VersionReq::parse(want)
-        .ok()
-        .zip(Version::parse(target.version).ok())
-        .is_some_and(|(req, have)| req.matches(&have));
-    (!satisfied).then(|| Blocked::Version { requirement: dep.describe(), found: target.version.to_owned() })
+    (!dep.accepts(target.version))
+        .then(|| Blocked::Version { requirement: dep.describe(), found: target.version.to_owned() })
 }
 
 /// Plugin id → the plugin ids it requires.
-type Graph<'a> = BTreeMap<&'a str, Vec<&'a str>>;
+pub(crate) type Graph<'a> = BTreeMap<&'a str, Vec<&'a str>>;
 
 /// Strongly connected components (Tarjan) of `graph`.
-fn components<'a>(graph: &Graph<'a>) -> Vec<Vec<&'a str>> {
+pub(crate) fn components<'a>(graph: &Graph<'a>) -> Vec<Vec<&'a str>> {
     struct State<'a, 'g> {
         index: usize,
         stack: Vec<&'a str>,
@@ -245,7 +269,7 @@ fn components<'a>(graph: &Graph<'a>) -> Vec<Vec<&'a str>> {
 }
 
 /// One cycle through `component`, from its smallest id back to it.
-fn ring_of(component: &[&str], graph: &Graph<'_>) -> Vec<String> {
+pub(crate) fn ring_of(component: &[&str], graph: &Graph<'_>) -> Vec<String> {
     let start = component[0];
     let mut ring = vec![start.to_owned()];
     let mut current = start;
@@ -411,6 +435,14 @@ mod tests {
         let plan = plan(&[node("a", &a), node("b", &b)]);
         assert!(plan.blocked.is_empty());
         assert_eq!(plan.order.len(), 2);
+    }
+
+    #[test]
+    fn a_loop_is_found_through_optional_links_too() {
+        let (a, b, c) = ([optional("b")], [dep("c")], [optional("a")]);
+        let nodes = [node("a", &a), node("b", &b), node("c", &c), node("d", &a)];
+        assert!(reaches(&nodes, "b", "a") && reaches(&nodes, "a", "a"));
+        assert!(!reaches(&nodes, "b", "d"));
     }
 
     #[test]

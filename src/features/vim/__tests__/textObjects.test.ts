@@ -57,8 +57,9 @@ describe("function text objects", () => {
 
 describe("af / if in Vim", () => {
   let view: EditorView | null = null;
+  const views: EditorView[] = [];
   afterEach(() => {
-    view?.destroy();
+    views.splice(0).forEach((v) => v.destroy());
     view = null;
     applyRcCommands([]);
   });
@@ -70,6 +71,7 @@ describe("af / if in Vim", () => {
       parent,
       state: EditorState.create({ doc, extensions: [vimExtension(), java()], selection: { anchor: at } }),
     });
+    views.push(view);
     return getCM(view)!;
   };
   const keys = (cm: ReturnType<typeof getCM>, seq: string) => {

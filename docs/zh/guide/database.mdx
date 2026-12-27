@@ -3,7 +3,7 @@ title: "数据库"
 description: "连接 SQL 数据库、浏览架构、在查询控制台中执行查询，以及查看、编辑、导入和导出数据。"
 ---
 
-**数据库** 工具窗口可以连接 SQLite、PostgreSQL、MySQL/MariaDB、Microsoft SQL Server、Oracle、ClickHouse 和 Snowflake，以及兼容这些协议的数据库。这些预设使用 IDE 内置的驱动，也可以选择本地安装的厂商 JDBC 驱动。
+**数据库** 工具窗口可以连接 SQLite、PostgreSQL、MySQL/MariaDB、Microsoft SQL Server、Oracle、ClickHouse、Snowflake 和 MongoDB，以及兼容这些协议的数据库。这些预设使用 IDE 内置的驱动，也可以选择本地安装的厂商 JDBC 驱动。
 
 通过 **工具 › 数据库** 或 **视图 › 工具窗口 › 数据库** 打开。**工具** 菜单中还有 **新建数据源…** 和 **Open Query Console**（打开查询控制台）。
 
@@ -19,6 +19,7 @@ description: "连接 SQL 数据库、浏览架构、在查询控制台中执行�
 | Oracle     | Oracle 19 及以上（内置 thin 驱动，无需客户端库）                                             |
 | ClickHouse | ClickHouse（通过 HTTP）                                                                      |
 | Snowflake  | Snowflake（通过 HTTPS，见下文）                                                              |
+| MongoDB    | MongoDB（仅支持浏览，见下文）                                                                |
 | SQLite     | SQLite                                                                                       |
 | DuckDB     | DuckDB（官方 JDBC 驱动）                                                                     |
 
@@ -62,7 +63,7 @@ DuckDB 的各个控制台共享同一个数据库，包括内存数据库。SQLi
 
 - **数据源 ›** 上表中的某个预设。
 - **从文件创建数据源…**：打开 DuckDB（`.duckdb`）或 SQLite 文件。
-- **从 URL 创建数据源…**：粘贴 `postgresql://user@localhost:5432/db` 这样的 URL。也接受 `mysql://`、`mariadb://`、`sqlserver://`、`oracle://`、`clickhouse://`、`sqlite:path` 以及 `jdbc:` 开头的 URL。
+- **从 URL 创建数据源…**：粘贴 `postgresql://user@localhost:5432/db` 这样的 URL。也接受 `mysql://`、`mariadb://`、`sqlserver://`、`oracle://`、`clickhouse://`、`mongodb://`、`mongodb+srv://`、`sqlite:path` 以及 `jdbc:` 开头的 URL。
 - **从剪贴板导入**：从剪贴板读取连接 URL。
 
 数据源对话框顶部有名称、可选的 **颜色：**（给树节点和控制台标签上色）、**全局**（在所有项目中可用）和注释，下面是这些标签页：
@@ -85,7 +86,7 @@ DuckDB 的各个控制台共享同一个数据库，包括内存数据库。SQLi
   <Accordion title="SSH/SSL">
     **使用 SSH 隧道**：选择已保存的 SSH 配置，或自定义字段（主机或 `~/.ssh/config` 别名、端口、用户，以及 **OpenSSH 配置和身份验证代理**、**密码** 或 **密钥对** 认证）。
 
-    SSL **模式：** 可选 **禁用**、**首选**、**必需**、**验证 CA**、**完全验证**，并可指定 **CA 文件：**、**客户端证书文件：** 和 **客户端密钥文件：**。SQLite 没有这个标签页。
+    SSL **模式：** 可选 **禁用**、**首选**、**必需**、**验证 CA**、**完全验证**，并可指定 **CA 文件：**、**客户端证书文件：** 和 **客户端密钥文件：**。SQLite 没有这个标签页。MongoDB 只有 **禁用**、**必需** 和 **完全验证**。
 
   </Accordion>
   <Accordion title="架构">
@@ -292,9 +293,23 @@ Oracle 的架构就是数据库用户；系统账户只在勾选 **显示内部�
 
 限制：`TIMESTAMP_LTZ` 值以 UTC 显示；不提供 SSH 隧道；结果以 JSON 读取。
 
+## MongoDB
+
+选择 **数据源 › MongoDB**。MongoDB 数据源目前可以浏览，还没有查询控制台和文档视图。已在 MongoDB 4.4 至 8 上测试。
+
+- **单个服务器：** 填写 **主机：**、**端口：**、**用户：** 和 **密码：**。用户在 **数据库：** 指定的数据库中登录，留空则为 `admin`。要在其他数据库中登录，请在 **高级** 标签页中添加 `authSource`。
+- **MongoDB Atlas、SRV 记录或副本集：** 将 `mongodb+srv://` 或 `mongodb://` URL 粘贴到 **URL：**，对话框会切换到 **仅 URL**。URL 中的密码会被移出，并按在 **密码：** 中输入的密码处理，因此不会写入数据源文件。
+
+SSL **模式：** 对 `mongodb://` 默认为 **禁用**，对 `mongodb+srv://` 默认为 **完全验证**。连接绝不会退回到未加密方式。**客户端证书文件：** 是同时包含证书和私钥的一个 PEM 文件。
+
+SSH 隧道只能到达一台主机，因此不能用于 SRV 记录或多个主机。使用隧道时，请选择 **必需** 而不是 **完全验证**。
+
+树中显示数据库及其集合和视图，以及各自的索引和字段。MongoDB 集合没有固定字段：展开集合时，OpenIDEA 会随机抽取最多 100 个文档（最长 5 秒），并将找到的字段标为 **推断**。有多种类型的字段会列出所有类型。具有 `read` 角色的用户即可浏览。
+
 ## 暂不支持
 
-- MongoDB、Redis 和 BigQuery 的原生驱动。
+- Redis 和 BigQuery 的原生驱动。
+- MongoDB 的查询以及文档查看和编辑。
 - SQL Server 的 `GO` 批处理分隔符。
 - “执行整个控制台”的操作（请选中后执行，或使用 **运行 SQL 脚本…**）。
 - 导出超出已加载页面的数据。

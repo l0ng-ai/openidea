@@ -42,6 +42,7 @@ async fn cpp_debugger_paths_override_adapter_commands() {
             cwd: Some(cwd.clone().into()),
             env: Default::default(),
             extra_json: Some(r#"{"pid":1}"#.into()),
+            elevated: false,
         };
         let _ = debug_start(&host, "main", config.clone()).await.unwrap_err();
         assert_eq!(capture.0.lock().take().unwrap().command, adapter);

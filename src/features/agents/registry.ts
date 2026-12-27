@@ -44,7 +44,13 @@ export interface CommandsBackend {
   copilotAuthStatus?(): Promise<CopilotAuthStatus>;
   /** The account Claude Code agent `id` is signed in to; `null` when unknown. Runs its CLI. */
   claudeAuthStatus?(id: string): Promise<ClaudeAuthStatus | null>;
-  loginSpawn?(id: string, cols: number, rows: number, onEvent: (e: AgentLoginEvent) => void): Promise<TerminalId>;
+  loginSpawn?(
+    id: string,
+    cols: number,
+    rows: number,
+    onEvent: (e: AgentLoginEvent) => void,
+    enterpriseHost?: string,
+  ): Promise<TerminalId>;
   ghLoginSpawn?(cols: number, rows: number, onEvent: (e: AgentLoginEvent) => void): Promise<TerminalId>;
   refreshModels?(id: string, model: string | null, force?: boolean): Promise<AgentModelCatalog>;
   previewCopilotModels?(account: string, model: string | null): Promise<AgentModelCatalog>;
@@ -89,10 +95,10 @@ export const tauriCommands: CommandsBackend = {
   providers: () => call(commands.agentProviders()),
   copilotAuthStatus: () => call(commands.agentCopilotAuthStatus()),
   claudeAuthStatus: (id) => call(commands.agentClaudeAuthStatus(id)),
-  loginSpawn: async (id, cols, rows, onEvent) => {
+  loginSpawn: async (id, cols, rows, onEvent, enterpriseHost) => {
     const channel = new Channel<AgentLoginEvent>();
     channel.onmessage = onEvent;
-    const info = await call(commands.agentLoginSpawn(id, cols, rows, channel));
+    const info = await call(commands.agentLoginSpawn(id, cols, rows, enterpriseHost ?? null, channel));
     return info.id;
   },
   ghLoginSpawn: async (cols, rows, onEvent) => {

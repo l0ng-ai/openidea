@@ -294,6 +294,7 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
     clickhouse: "default",
     oracle: "APP",
     snowflake: "APP",
+    mongodb: "app",
     jdbc: "app",
   };
   const index = (name: string, columns: string[], extra: Partial<DbIndexInfo> = {}): DbIndexInfo => ({
@@ -590,6 +591,7 @@ describe("foreign keys in Modify Table (DataGrip)", () => {
     clickhouse: "default",
     oracle: "APP",
     snowflake: "APP",
+    mongodb: "app",
     jdbc: "app",
   };
   const orders = () =>

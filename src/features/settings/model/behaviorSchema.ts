@@ -215,6 +215,8 @@ export interface NotificationsValid {
   systemNotifications: boolean;
   /** Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused. */
   flashTaskbarOnAgentRequest: boolean;
+  /** Show the number of agent tasks waiting for the user on the app's icon. */
+  showAgentTasksOnAppIcon: boolean;
   /** Terminal command completions: off, long-running ones only (default), or every one. */
   terminalCompletion: TerminalCompletionMode;
   /** Mode `longRunning`: the run time a command must reach, in seconds. */
@@ -334,6 +336,7 @@ export const DEFAULT_NOTIFICATIONS: NotificationsValid = {
   sound: false,
   systemNotifications: true,
   flashTaskbarOnAgentRequest: true,
+  showAgentTasksOnAppIcon: true,
   terminalCompletion: "longRunning",
   terminalThresholdSeconds: 10,
   groups: {},
@@ -516,6 +519,7 @@ export function validateNotifications(raw: unknown): NotificationsValid {
     sound: bool(n.sound, DEFAULT_NOTIFICATIONS.sound),
     systemNotifications: bool(n.systemNotifications, DEFAULT_NOTIFICATIONS.systemNotifications),
     flashTaskbarOnAgentRequest: bool(n.flashTaskbarOnAgentRequest, DEFAULT_NOTIFICATIONS.flashTaskbarOnAgentRequest),
+    showAgentTasksOnAppIcon: bool(n.showAgentTasksOnAppIcon, DEFAULT_NOTIFICATIONS.showAgentTasksOnAppIcon),
     terminalCompletion: oneOf(n.terminalCompletion, TERMINAL_COMPLETIONS, DEFAULT_NOTIFICATIONS.terminalCompletion),
     terminalThresholdSeconds: int(n.terminalThresholdSeconds, DEFAULT_NOTIFICATIONS.terminalThresholdSeconds, {
       min: 1,

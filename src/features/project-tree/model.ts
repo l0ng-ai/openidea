@@ -41,6 +41,8 @@ export interface TreeOptions {
   individualFolders?: ReadonlySet<string>;
   /** Configured resource roots remain separate rows when compacting folders. */
   resourceRoots?: ReadonlySet<string>;
+  /** Folders a plugin pane shows as their contents: they and their children start their own rows. */
+  inlinedFolders?: ReadonlySet<string>;
   foldersFirst: boolean;
   /** Order within a folder: name, file type (extension), or newest modification first. */
   sortBy: SortKey;
@@ -122,6 +124,8 @@ export interface TreeModel {
   unreadPackages?: ReadonlyMap<string, readonly string[]>;
   /** Parent keys whose order is supplied by a project pane provider. */
   projectedDirectories?: ReadonlySet<string>;
+  /** Folders without a row: a project pane shows their children in their place. */
+  inlined?: ReadonlySet<string>;
 }
 
 export type Listings = ReadonlyMap<string, readonly FileEntry[]>;
@@ -312,6 +316,7 @@ export function buildModel(
       for (;;) {
         if (
           opts.individualFolders?.has(end.path) ||
+          opts.inlinedFolders?.has(end.path) ||
           opts.resourceRoots?.has(end.path) ||
           opts.flatRoots?.has(end.path) ||
           SOURCE_ROOT.test(relativeTo(root.path, end.path))
@@ -323,7 +328,12 @@ export function buildModel(
         if (visible.length !== 1) break;
         const only = visible[0]!;
         if (only.kind !== "dir" || only.ignored !== entry.ignored || only.excluded !== entry.excluded) break;
-        if (opts.individualFolders?.has(only.path) || opts.resourceRoots?.has(only.path)) break;
+        if (
+          opts.individualFolders?.has(only.path) ||
+          opts.resourceRoots?.has(only.path) ||
+          opts.inlinedFolders?.has(only.path)
+        )
+          break;
         if (placeholder && placeholder.parent === only.path) break;
         end = only;
         chain.push(only.path);
@@ -362,7 +372,7 @@ export function buildModel(
       }
       return;
     }
-    const kids = visibleEntries(entries, opts).map((e) => makeNode(e, compact));
+    const kids = visibleEntries(entries, opts).map((e) => makeNode(e, compact && !opts.inlinedFolders?.has(node.path)));
     if (creating) {
       const ph: ProjectNode = {
         key: node.path + PLACEHOLDER_SUFFIX,

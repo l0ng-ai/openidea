@@ -20,6 +20,7 @@ import { unittestSelection } from "./testing/pythonUnittest";
 import { rspecSelection } from "./rubyTypes";
 import { frameworkFor } from "./testing";
 import { goTestParts } from "./goArguments";
+import { cargoTestArgs } from "./cargoType";
 import { goBuildType } from "./goTypes";
 import { isWindows } from "./jvmTypes";
 import { withMavenTests } from "./mavenTests";
@@ -417,7 +418,8 @@ export function testConfigFor(
     }
     case "cargo": {
       const m = /(?:^|\/)tests\/([^/]+)\.rs$/.exec(relPath);
-      return m ? derived(base, relPath, { args: [...base.args, "--test", m[1]!] }) : base;
+      const args = cargoTestArgs(base.args, m ? ["--test", m[1]!] : []);
+      return m ? derived(base, relPath, { args, params: {} }) : { ...base, args };
     }
     case "gradle": {
       // Class and method runs narrow this file configuration, so they inherit its subproject task.

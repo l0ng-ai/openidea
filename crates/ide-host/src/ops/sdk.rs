@@ -348,7 +348,7 @@ fn library_builds(
         .into_iter()
         .take_while(|_| !cancel.is_cancelled())
         .map(|scope| {
-            let model = super::build::load(&scope.root, &scope.cache, &scope.settings);
+            let model = super::build::load(&scope);
             (scope, model)
         })
         .collect()
@@ -911,6 +911,7 @@ mod tests {
             cwd: Some(bare.as_path().into()),
             env: Default::default(),
             extra_json: Some(serde_json::json!({ "python": text(&debug_interpreter) }).to_string()),
+            elevated: false,
         };
         assert_eq!(debug_python(&launch), Some(text(&debug_interpreter)));
         assert_eq!(paths(debug_python(&launch).as_deref(), &bare), [for_own]);

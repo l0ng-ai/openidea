@@ -258,7 +258,7 @@ describe("table comments", () => {
 });
 
 describe("column details", () => {
-  it("keeps defaults inline and shows column tooltips only when comments are enabled", async () => {
+  it("keeps defaults inline and shows column comments after the type only when comments are enabled", async () => {
     useDatabase.setState({
       tables: {
         [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "orders", kind: "table" }] },
@@ -294,9 +294,8 @@ describe("column details", () => {
     });
     render(<DatabaseView />);
     const status = screen.getByText("status").closest('[role="treeitem"]')!;
-    expect(status).toHaveTextContent("varchar(16) = 'new'");
-    expect(status).toHaveAttribute("title", "Status code");
-    expect(status).not.toHaveTextContent("Status code");
+    expect(status).toHaveTextContent("varchar(16) = 'new' · Status code");
+    expect(status).toHaveAttribute("title", "varchar(16) = 'new' · Status code");
     const note = screen.getByText("note").closest('[role="treeitem"]')!;
     expect(note).toHaveTextContent("text");
     expect(note).not.toHaveTextContent("=");
@@ -305,7 +304,49 @@ describe("column details", () => {
     await act(() => executeAction("db.showTableComments"));
     const updated = screen.getByText("status").closest('[role="treeitem"]')!;
     expect(updated).not.toHaveAttribute("title");
-    expect(updated).toHaveTextContent("varchar(16) = 'new'");
+    expect(updated).toHaveTextContent(/^statusvarchar\(16\) = 'new'$/);
+    expect(updated).not.toHaveTextContent("Status code");
+  });
+
+  it("clips long column comments inline and puts the full text in the tooltip", () => {
+    const longComment = `${"Long comment ".repeat(8)}tail`;
+    useDatabase.setState({
+      tables: {
+        [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "orders", kind: "table" }] },
+      },
+      details: {
+        [detailsKey("pg", "public", "orders")]: {
+          status: "ok",
+          value: {
+            columns: [
+              {
+                name: "note",
+                dataType: "text",
+                nullable: true,
+                default: null,
+                comment: longComment,
+                primaryKey: false,
+              },
+            ],
+            indexes: [],
+            foreignKeys: [],
+            triggers: [],
+          },
+        },
+      },
+      treeExpanded: new Set([
+        "pg",
+        "pg/public",
+        "pg/public/tables",
+        "pg/public/tables/orders",
+        "pg/public/tables/orders/columns",
+      ]),
+    });
+    render(<DatabaseView />);
+    const note = screen.getByText("note").closest('[role="treeitem"]')!;
+    expect(note).toHaveTextContent(/text · Long comment .*…$/);
+    expect(note).not.toHaveTextContent("tail");
+    expect(note).toHaveAttribute("title", `text · ${longComment}`);
   });
 });
 
@@ -736,6 +777,181 @@ describe("multi-selection", () => {
     expect(keys()).toEqual(["pg/public/tables/users", "pg/public/tables/orders", "pg/public/tables/audit"]);
     click("public");
     expect(keys()).toEqual(["pg/public"]);
+  });
+});
+
+describe("grouped partition navigation", () => {
+  const emptyDetails = {
+    columns: [{ name: "id", dataType: "integer", nullable: false, primaryKey: true, default: null }],
+    indexes: [],
+    foreignKeys: [],
+    triggers: [],
+  };
+  const partitionedTables = [
+    { name: "orders", kind: "table" as const },
+    { name: "orders_p0", kind: "table" as const, parent: "public.orders" },
+    { name: "orders_p1", kind: "table" as const, parent: "public.orders" },
+    { name: "orders_p1_a", kind: "table" as const, parent: "public.orders_p1" },
+  ];
+  const nextFrame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+
+  it("loads unexpanded parent details when revealing a grouped partition", async () => {
+    const detailsSpy = vi.spyOn(commands, "dbTableDetails").mockResolvedValue({ status: "ok", data: emptyDetails });
+    const show = vi.fn();
+    const active: EditorInput = tableInput("pg", "public", "orders_p1_a");
+    provideEditorService({ activeInput: () => active } as never);
+    provideToolWindowService({ show } as never);
+    useDatabase.setState({
+      connected: new Set(["pg"]),
+      tables: { [tablesKey("pg", "public")]: { status: "ok", value: partitionedTables } },
+      details: {},
+      treeExpanded: new Set(["pg", "pg/public", "pg/public/tables"]),
+    });
+    try {
+      render(<DatabaseView />);
+      await act(() => executeAction("db.selectOpened"));
+      await nextFrame();
+      expect(detailsSpy).toHaveBeenCalledWith("pg", "public", "orders");
+      expect(detailsSpy).toHaveBeenCalledWith("pg", "public", "orders_p1");
+      expect(useDatabase.getState().selectedNode?.key).toBe(
+        "pg/public/tables/orders/partitions/orders_p1/partitions/orders_p1_a",
+      );
+      expect(screen.queryByText("Loading…")).toBeNull();
+    } finally {
+      detailsSpy.mockRestore();
+    }
+  });
+
+  it("navigates to grouped partitions from breadcrumbs and respects the object filter", async () => {
+    const detailsSpy = vi.spyOn(commands, "dbTableDetails").mockResolvedValue({ status: "ok", data: emptyDetails });
+    const show = vi.fn();
+    const active: EditorInput = tableInput("pg", "public", "orders_p0");
+    let changed = () => {};
+    provideEditorService({
+      activeInput: () => active,
+      onActiveInputChange: (fn: () => void) => {
+        changed = fn;
+      },
+    } as never);
+    provideToolWindowService({ show } as never);
+    useDatabase.setState({
+      connected: new Set(["pg"]),
+      tables: { [tablesKey("pg", "public")]: { status: "ok", value: partitionedTables } },
+      details: {
+        [detailsKey("pg", "public", "orders")]: { status: "ok", value: emptyDetails },
+      },
+      treeExpanded: new Set([
+        "pg",
+        "pg/public",
+        "pg/public/tables",
+        "pg/public/tables/orders",
+        "pg/public/tables/orders/partitions",
+      ]),
+    });
+    const disposeNavigation = installTableNavigation();
+    const crumbs = () => useEditorNavigation.getState().trail?.segments;
+    try {
+      render(<DatabaseView />);
+      expect(crumbs()?.map((s) => s.label)).toEqual([
+        "Database",
+        "PostgreSQL",
+        "public",
+        "tables",
+        "orders",
+        "orders_p0",
+      ]);
+      await act(() => crumbs()!.at(-1)!.run());
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/tables/orders/partitions/orders_p0");
+      expect(detailsSpy).not.toHaveBeenCalled();
+
+      // Clicking the parent segment selects the parent table directly.
+      await act(() => crumbs()!.at(-2)!.run());
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/tables/orders");
+
+      // When the object filter hides the parent table, the partition lives flat under tables.
+      useDatabase.setState({
+        sources: [
+          {
+            id: "pg",
+            name: "PostgreSQL",
+            driver: "postgres",
+            options: { singleDatabase: true },
+            introspection: { objectFilter: "orders_p*" },
+          },
+        ],
+      });
+      changed();
+      expect(crumbs()?.map((s) => s.label)).toEqual(["Database", "PostgreSQL", "public", "tables", "orders_p0"]);
+      await act(() => crumbs()!.at(-1)!.run());
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/tables/orders_p0");
+
+      useDatabase.setState({ selectedNode: null, selectedNodes: [] });
+      await act(() => executeAction("db.selectOpened"));
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/tables/orders_p0");
+    } finally {
+      disposeNavigation();
+      detailsSpy.mockRestore();
+    }
+  });
+
+  it("loads unexpanded parent details when clicking a partition breadcrumb while connected, and stays offline after disconnect", async () => {
+    const detailsSpy = vi.spyOn(commands, "dbTableDetails").mockResolvedValue({ status: "ok", data: emptyDetails });
+    const disconnectSpy = vi.spyOn(commands, "dbDisconnect").mockResolvedValue({ status: "ok", data: null });
+    const connectSpy = vi.spyOn(commands, "dbConnect").mockResolvedValue({ status: "ok", data: null });
+    const show = vi.fn();
+    const active: EditorInput = tableInput("pg", "public", "orders_p1_a");
+    provideEditorService({ activeInput: () => active } as never);
+    provideToolWindowService({ show } as never);
+    useDatabase.setState({
+      connected: new Set(["pg"]),
+      tables: { [tablesKey("pg", "public")]: { status: "ok", value: partitionedTables } },
+      details: {},
+      treeExpanded: new Set(["pg", "pg/public", "pg/public/tables"]),
+    });
+    const disposeNavigation = installTableNavigation();
+    const crumbs = () => useEditorNavigation.getState().trail?.segments;
+    try {
+      render(<DatabaseView />);
+      expect(crumbs()?.map((s) => s.label)).toEqual([
+        "Database",
+        "PostgreSQL",
+        "public",
+        "tables",
+        "orders",
+        "orders_p1",
+        "orders_p1_a",
+      ]);
+      await act(async () => {
+        crumbs()!.at(-1)!.run();
+      });
+      await nextFrame();
+      expect(detailsSpy).toHaveBeenCalledWith("pg", "public", "orders");
+      expect(detailsSpy).toHaveBeenCalledWith("pg", "public", "orders_p1");
+      expect(useDatabase.getState().selectedNode?.key).toBe(
+        "pg/public/tables/orders/partitions/orders_p1/partitions/orders_p1_a",
+      );
+
+      await act(async () => {
+        await disconnect("pg");
+      });
+      detailsSpy.mockClear();
+      connectSpy.mockClear();
+      useDatabase.setState({ selectedNode: null, selectedNodes: [] });
+      await act(() => crumbs()!.at(-1)!.run());
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg");
+      expect(detailsSpy).not.toHaveBeenCalled();
+      expect(connectSpy).not.toHaveBeenCalled();
+    } finally {
+      disposeNavigation();
+      detailsSpy.mockRestore();
+      disconnectSpy.mockRestore();
+      connectSpy.mockRestore();
+    }
   });
 });
 

@@ -5,7 +5,7 @@
  * spelled out in full.
  */
 import { useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import { HighlightedText, Icon, Input, List, Popup, fuzzyMatch, listNavigate } from "@/ui";
+import { HighlightedText, Icon, Input, List, Popup, fuzzyMatchHit, listNavigate } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { useTx } from "@/platform/i18n";
 import { recentPushTargets } from "./pushHistory";
@@ -61,16 +61,16 @@ export function suggestRemoteBranches(
   for (const name of recent) {
     if (seen.has(name)) continue;
     seen.add(name);
-    const match = q ? fuzzyMatch(name, q) : [];
-    if (match) matches.push({ name, match, recent: true });
+    const hit = q ? fuzzyMatchHit(name, q) : { indices: [], layout: false };
+    if (hit) matches.push({ name, match: hit.indices, recent: true });
   }
   if (!browse && !query.trim()) return matches;
   const branches: Array<RemoteBranchSuggestion & { tier: number }> = [];
   for (const name of names) {
     if (seen.has(name)) continue;
     seen.add(name);
-    const match = q ? fuzzyMatch(name, q) : [];
-    if (match) branches.push({ name, match, recent: false, tier: tier(match) });
+    const hit = q ? fuzzyMatchHit(name, q) : { indices: [], layout: false };
+    if (hit) branches.push({ name, match: hit.indices, recent: false, tier: tier(hit.indices) + (hit.layout ? 3 : 0) });
   }
   return matches.concat(
     branches.sort((a, b) => a.tier - b.tier).map(({ name, match, recent }) => ({ name, match, recent })),

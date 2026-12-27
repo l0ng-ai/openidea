@@ -1,8 +1,9 @@
 /**
  * Django templates: reading `extends`, `include`, `block` and `url` tags, Python view template
- * references, views that render a template, URL name completion and navigation in `{% url %}`,
- * and block navigation between a template and the templates it extends or overrides. Templates
- * resolve in the project's and apps' `templates` folders through the shared `templateFiles` cache.
+ * references, views that render a template, template name completion in `{% extends %}` and
+ * `{% include %}`, URL name completion and navigation in `{% url %}`, and block navigation between
+ * a template and the templates it extends or overrides. Templates resolve in the project's and
+ * apps' `templates` folders through the shared `templateFiles` cache.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
@@ -10,14 +11,14 @@ import type { SyntaxNode } from "@lezer/common";
 import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 import { editorsFor, openEditorPaths, type EditorDocContext, type NavigationMatch } from "@/editor/api";
 import { invalidateNavigationProviders } from "@/editor/navigationProviders";
-import { resolveTemplateInProject, templateFiles, templateName } from "@/editor/templateResolution";
+import { isTemplateName, resolveTemplateInProject, templateFiles, templateName } from "@/editor/templateResolution";
 import { tx } from "@/platform/i18n";
 import { call, commands, nextRequestId, type Location, type SearchQuery } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { streamSearch } from "@/platform/textSearch";
 import { callArgs, masks, position, type PyArg } from "./pyscan";
-import { projectUrlNames } from "./urls";
+import { projectUrlIndex, projectUrlNames } from "./urls";
 
 /** How deep an `extends` chain is followed. */
 const MAX_EXTENDS_DEPTH = 16;
@@ -62,12 +63,43 @@ export interface BlockDefinition {
   nameCol: number;
 }
 
+export interface TemplateUrlArgument {
+  /** Keyword name of `key=value`, else null. */
+  key: string | null;
+  /** The value's source text. */
+  value: string;
+  /** Offsets of the whole argument (`key=value` or the value). */
+  from: number;
+  to: number;
+  /** Quoted string content, when the value is a plain string literal. */
+  string: string | null;
+  kind: "string" | "number" | "variable";
+}
+
+export interface TemplateUrlTag {
+  /** The quoted URL name argument, when the first argument is a string; empty inside `{% url '' %}`. */
+  name: TemplateReference | null;
+  /** Positional arguments after the URL name. */
+  args: TemplateUrlArgument[];
+  /** Keyword arguments (`key=value`) after the URL name. */
+  kwargs: TemplateUrlArgument[];
+  /** `as variable`, when the tag has one. */
+  as: { name: string; from: number; to: number } | null;
+  /** Offsets of the `{% url … %}` tag. */
+  from: number;
+  to: number;
+  /** Whether the arguments contain a token that is not a plain value. */
+  malformed: boolean;
+}
+
 export interface ParsedTemplate {
   extends: TemplateReference | null;
   includes: TemplateReference[];
   blocks: BlockDefinition[];
   /** The quoted first argument of each `{% url %}` tag; empty inside `{% url '' %}`. */
   urls: TemplateReference[];
+  /** Every `{% url %}` tag with its full argument list. */
+  urlTags: TemplateUrlTag[];
 }
 
 export type TemplateTarget = Location & { name?: string };
@@ -147,14 +179,99 @@ function firstTagArgument(tag: SyntaxNode): SyntaxNode | null {
   return null;
 }
 
+const URL_ARGUMENT_NODES = new Set(["VariableName", "MemberExpression", "FilterExpression", "BooleanLiteral", "None"]);
+
+function templateUrlArgument(
+  key: string | null,
+  node: SyntaxNode,
+  text: string,
+  from: number,
+): TemplateUrlArgument | null {
+  const raw = text.slice(node.from, node.to);
+  if (node.name === "String") {
+    const quote = raw[0];
+    if ((quote === "'" || quote === '"') && raw.length > 1 && raw.endsWith(quote)) {
+      const value = raw.slice(1, -1).replace(/\\(["'\\])/g, "$1");
+      return { key, value: raw, from, to: node.to, string: value, kind: "string" };
+    }
+    return null;
+  }
+  if (node.name === "Number") return { key, value: raw, from, to: node.to, string: null, kind: "number" };
+  if (URL_ARGUMENT_NODES.has(node.name)) return { key, value: raw, from, to: node.to, string: null, kind: "variable" };
+  return null;
+}
+
+/** A `{% url %}` tag with its arguments: positional and `key=value`, after the quoted URL name. */
+function parseTemplateUrlTag(tag: SyntaxNode, text: string): TemplateUrlTag {
+  const tagName = tag.getChild("TagName");
+  const nodes: SyntaxNode[] = [];
+  for (let node = tagName?.nextSibling ?? null; node; node = node.nextSibling) {
+    if (node.name !== "TagEnd") nodes.push(node);
+  }
+  const range = { from: tag.from, to: tag.to };
+  if (!nodes.length || nodes[0]!.name !== "String") {
+    return { name: null, args: [], kwargs: [], as: null, ...range, malformed: nodes.some((n) => n.type.isError) };
+  }
+  const name = templateString(nodes[0]!, text, true);
+  const args: TemplateUrlArgument[] = [];
+  const kwargs: TemplateUrlArgument[] = [];
+  let as: TemplateUrlTag["as"] = null;
+  let malformed = false;
+  for (let i = 1; i < nodes.length;) {
+    const node = nodes[i]!;
+    if (node.type.isError) {
+      malformed = true;
+      i++;
+      continue;
+    }
+    if (node.name === "as") {
+      const target = nodes[i + 1];
+      if (target && target.name === "VariableName") {
+        as = { name: nodeText(target, text), from: target.from, to: target.to };
+        i += 2;
+        if (i < nodes.length) malformed = true;
+      } else {
+        malformed = true;
+        i++;
+      }
+      break;
+    }
+    const next = nodes[i + 1];
+    if (next && (next.name === "AssignOp" || next.name === "=")) {
+      const valueNode = nodes[i + 2];
+      const arg =
+        valueNode && node.name === "VariableName"
+          ? templateUrlArgument(nodeText(node, text), valueNode, text, node.from)
+          : null;
+      if (!arg) {
+        malformed = true;
+        i += 2;
+        continue;
+      }
+      kwargs.push(arg);
+      i += 3;
+      continue;
+    }
+    const arg = templateUrlArgument(null, node, text, node.from);
+    if (arg) args.push(arg);
+    else malformed = true;
+    i++;
+  }
+  return { name, args, kwargs, as, ...range, malformed };
+}
+
 /** The `extends`, `include`, `block` and `url` tags of a Django template, without parsing raw blocks. */
 export function parseDjangoTemplate(text: string): ParsedTemplate {
-  const tree = djangoTemplateParser.parse(text);
+  // The parser has no whitespace-control tokens; blanking `-` in `{%-` and `-%}` keeps every offset.
+  const source =
+    text.includes("{%-") || text.includes("-%}") ? text.replaceAll("{%-", "{% ").replaceAll("-%}", " %}") : text;
+  const tree = djangoTemplateParser.parse(source);
   let seenExtends = false;
   let extendsRef: TemplateReference | null = null;
   const includes: TemplateReference[] = [];
   const blocks: BlockDefinition[] = [];
   const urls: TemplateReference[] = [];
+  const urlTags: TemplateUrlTag[] = [];
   walk(tree.topNode, (node) => {
     if (node.name === "Tag") {
       const tagName = node.getChild("TagName");
@@ -168,8 +285,9 @@ export function parseDjangoTemplate(text: string): ParsedTemplate {
         const ref = firstArgumentString(node, text);
         if (ref) includes.push(ref);
       } else if (name === "url") {
-        const ref = firstArgumentString(node, text, true);
-        if (ref) urls.push(ref);
+        const tag = parseTemplateUrlTag(node, text);
+        urlTags.push(tag);
+        if (tag.name) urls.push(tag.name);
       }
     } else if (node.name === "OpenTag") {
       const tagName = node.getChild("TagName");
@@ -190,7 +308,7 @@ export function parseDjangoTemplate(text: string): ParsedTemplate {
       });
     }
   });
-  return { extends: extendsRef, includes, blocks, urls };
+  return { extends: extendsRef, includes, blocks, urls, urlTags };
 }
 
 interface LiteralValue {
@@ -303,6 +421,12 @@ export function pythonOwnerName(text: string, offset: number): string | null {
   return owner;
 }
 
+/** A template name without its `#partial` suffix (`file.html#partial` names `file.html`). */
+export function templateFileOf(name: string): string {
+  const hash = name.indexOf("#");
+  return hash > 0 ? name.slice(0, hash) : name;
+}
+
 /**
  * Django template files `name` means from `from`: the project `templates` folder first when it
  * holds the name, then the app's own or closest `templates` folder.
@@ -313,7 +437,7 @@ export function resolveDjangoTemplate(
   files: readonly string[],
   root: string | null = projectRoot(),
 ): string[] {
-  return resolveTemplateInProject(name, from, files, root);
+  return resolveTemplateInProject(templateFileOf(name), from, files, root);
 }
 
 function templateTargetsFor(
@@ -773,6 +897,197 @@ export async function djangoTemplateUrlCompletion(ctx: CompletionContext): Promi
 export function djangoTemplateUrlCompletionExtension(doc: EditorDocContext): Extension {
   return doc.language === "django-html" && !doc.virtual && !doc.readOnly
     ? EditorState.languageData.of(() => [{ openideaCompletion: djangoTemplateUrlCompletion }])
+    : [];
+}
+
+interface UrlArgumentCompletion {
+  name: string;
+  from: number;
+  prefix: string;
+  used: Set<string>;
+  positional: number;
+}
+
+/** The `{% url %}` tag around `offset` when the caret is in its arguments, after the quoted URL name. */
+function urlArgumentCompletionAt(text: string, offset: number): UrlArgumentCompletion | null {
+  const start = text.lastIndexOf("{%", offset - 1);
+  if (start < 0) return null;
+  const head = text.slice(start, offset);
+  if (head.includes("%}")) return null;
+  const open = /^\{%-?\s*url(?![\w])\s+/.exec(head);
+  if (!open || rawTemplateRegion(text, offset)) return null;
+  let i = open[0].length;
+  const quote = head[i];
+  if (quote !== "'" && quote !== '"') return null;
+  let name = "";
+  let closed = false;
+  for (i++; i < head.length; i++) {
+    const c = head[i]!;
+    if (c === "\\") {
+      if (i + 1 >= head.length) return null;
+      name += head[i + 1]!;
+      i++;
+      continue;
+    }
+    if (c === "\n" || c === "\r") return null;
+    if (c === quote) {
+      closed = true;
+      i++;
+      break;
+    }
+    name += c;
+  }
+  if (!closed || !name) return null;
+  const rest = head.slice(i);
+  const tokens: Array<{ from: number; to: number; text: string; quoted: boolean }> = [];
+  let tokenFrom = -1;
+  let tokenText = "";
+  let tokenQuoted = false;
+  let quoted: string | null = null;
+  for (let j = 0; j < rest.length; j++) {
+    const d = rest[j]!;
+    if (quoted) {
+      if (d === "\\" && j + 1 < rest.length) {
+        tokenText += d + rest[j + 1]!;
+        j++;
+        continue;
+      }
+      if (d === "\n" || d === "\r") return null;
+      tokenText += d;
+      if (d === quoted) quoted = null;
+      continue;
+    }
+    if (/\s/.test(d)) {
+      if (tokenFrom >= 0) {
+        tokens.push({ from: i + tokenFrom, to: i + j, text: tokenText, quoted: tokenQuoted });
+        tokenFrom = -1;
+        tokenText = "";
+        tokenQuoted = false;
+      }
+      continue;
+    }
+    if (d === "\n" || d === "\r") return null;
+    if (tokenFrom < 0) {
+      tokenFrom = j;
+      tokenQuoted = d === "'" || d === '"';
+    }
+    if (d === "'" || d === '"') quoted = d;
+    tokenText += d;
+  }
+  if (quoted) return null;
+  let prefix = "";
+  let from = offset;
+  if (tokenFrom >= 0) {
+    if (tokenQuoted || tokenText.includes("=") || tokenText === "as" || !/^\w*$/.test(tokenText)) return null;
+    prefix = tokenText;
+    from = i + tokenFrom;
+  }
+  if (tokens.some((token) => !token.quoted && (token.text === "as" || token.text.endsWith("=")))) return null;
+  const used = new Set<string>();
+  let positional = 0;
+  for (const token of tokens) {
+    const key = /^([A-Za-z_]\w*)=/.exec(token.text)?.[1];
+    if (key) used.add(key);
+    else positional++;
+  }
+  return { name, from, prefix, used, positional };
+}
+
+/** Route parameter names of the quoted `{% url %}` name as `name=` keyword arguments after it. */
+export async function djangoTemplateUrlArgumentCompletion(ctx: CompletionContext): Promise<CompletionResult | null> {
+  const at = urlArgumentCompletionAt(ctx.state.doc.toString(), ctx.pos);
+  if (!at) return null;
+  const index = await projectUrlIndex();
+  if (ctx.aborted || !index.names.length) return null;
+  const names = new Set<string>();
+  for (const url of index.names) {
+    if (url.name !== at.name || !url.params) continue;
+    for (const [index, arg] of url.params.args.entries()) {
+      if (!arg.name || index < at.positional || at.used.has(arg.name)) continue;
+      if (arg.name.startsWith(at.prefix)) names.add(arg.name);
+    }
+  }
+  const options = [...names].sort();
+  if (!options.length) return null;
+  return {
+    from: at.from,
+    to: ctx.pos,
+    validFor: /^\w*$/,
+    options: options.map((name) => ({ label: `${name}=`, type: "property", boost: 10 })),
+  };
+}
+
+export function djangoTemplateUrlArgumentCompletionExtension(doc: EditorDocContext): Extension {
+  return doc.language === "django-html" && !doc.virtual && !doc.readOnly
+    ? EditorState.languageData.of(() => [{ openideaCompletion: djangoTemplateUrlArgumentCompletion }])
+    : [];
+}
+
+/** Whether text before `offset` has an `extends` tag, outside comments and raw blocks. */
+function hasExtendsTagBefore(text: string, offset: number): boolean {
+  let found = false;
+  walk(djangoTemplateParser.parse(text).topNode, (node) => {
+    if (found || node.name !== "Tag" || node.from >= offset) return;
+    const tagName = node.getChild("TagName");
+    if (tagName && nodeText(tagName, text) === "extends") found = true;
+  });
+  return found;
+}
+
+/** A quoted `{% extends %}` or `{% include %}` name still being typed, before the tag or its quote closes. */
+function inProgressTemplateRef(text: string, offset: number): TemplateReference | null {
+  const start = text.lastIndexOf("{%", offset - 1);
+  if (start < 0) return null;
+  const head = text.slice(start, offset);
+  if (head.includes("%}")) return null;
+  const match = /^\{%\s*(extends|include)(?![\w])\s*(['"])([^'"\\\r\n]*)$/.exec(head);
+  if (!match || rawTemplateRegion(text, offset)) return null;
+  if (match[1] === "extends" && hasExtendsTagBefore(text, start)) return null;
+  const name = match[3]!;
+  const from = offset - name.length;
+  const at = position(text, from);
+  return { name, from, to: offset, line: at.line, col: at.col };
+}
+
+/** The `extends` or `include` template name under `offset`, including one still being typed. */
+export function templateNameRefAt(text: string, offset: number): TemplateReference | null {
+  if (!text.includes("extends") && !text.includes("include")) return null;
+  const info = parseDjangoTemplate(text);
+  const parsed = [info.extends, ...info.includes].find((ref) => ref !== null && within(ref, offset)) ?? null;
+  const ref =
+    parsed && !parsed.name.includes("%}") && !/[\r\n]/.test(parsed.name) ? parsed : inProgressTemplateRef(text, offset);
+  if (!ref) return null;
+  if (ref.name && !isTemplateName(ref.name)) return null;
+  return ref;
+}
+
+/** Template names in the first quoted argument of `{% extends %}` and `{% include %}`. */
+export function djangoTemplateNameCompletion(path: string) {
+  return async (ctx: CompletionContext): Promise<CompletionResult | null> => {
+    const ref = templateNameRefAt(ctx.state.doc.toString(), ctx.pos);
+    if (!ref) return null;
+    const files = await templateFiles();
+    if (ctx.aborted) return null;
+    const self = ipcPath(path);
+    const names = new Set(
+      files
+        .filter((file) => file !== self)
+        .map((file) => templateName(file))
+        .filter((name): name is string => typeof name === "string" && name !== "" && isTemplateName(name)),
+    );
+    if (!names.size) return null;
+    return {
+      from: ref.from,
+      to: ref.to,
+      validFor: /^[^"'\n]*$/,
+      options: [...names].sort().map((label) => ({ label, type: "file", boost: 50 })),
+    };
+  };
+}
+
+export function djangoTemplateNameCompletionExtension(doc: EditorDocContext): Extension {
+  return doc.language === "django-html" && !doc.virtual && !doc.readOnly
+    ? EditorState.languageData.of(() => [{ openideaCompletion: djangoTemplateNameCompletion(doc.path) }])
     : [];
 }
 

@@ -9,7 +9,7 @@ vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
   return { ...real, isTauri: () => true, commands: { ...real.commands, ...ipc } };
 });
-const { inlayExtension } = await import("./inlay");
+const { inlayExtension, refreshInlayHints } = await import("./inlay");
 const { lspDoc } = await import("./lsp");
 const { useProject } = await import("@/platform/project");
 const { emitLocalIdeEvent } = await import("@/platform/ipc");
@@ -79,6 +79,23 @@ describe("inlay request lifetime", () => {
     expect(labels(view)).toEqual(["current"]);
     old.resolve(ok("stale"));
     await vi.advanceTimersByTimeAsync(1);
+    expect(labels(view)).toEqual(["current"]);
+  });
+});
+
+describe("a plugin's refresh", () => {
+  it("asks again in the documents it names, also in one no server answered for", async () => {
+    const { IpcError } = await import("@/platform/ipc");
+    ipc.lspInlayHints.mockRejectedValueOnce(new IpcError({ kind: "unavailable", message: "no server", data: null }));
+    const view = editor();
+    await vi.advanceTimersByTimeAsync(400);
+    refreshInlayHints((doc) => doc.path === "/p/other.rs");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(ipc.lspInlayHints).toHaveBeenCalledTimes(1);
+    refreshInlayHints((doc) => doc.path === "/p/a.rs");
+    refreshInlayHints((doc) => doc.path === "/p/a.rs");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(ipc.lspInlayHints).toHaveBeenCalledTimes(2);
     expect(labels(view)).toEqual(["current"]);
   });
 });

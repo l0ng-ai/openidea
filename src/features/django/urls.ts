@@ -9,7 +9,24 @@ import type { EditorDocContext } from "@/editor/api";
 import { invalidateNavigationProviders, type NavigationMatch } from "@/editor/navigationProviders";
 import { call, commands, type Range } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { callArgs, masks, position, pyCalls, pyString } from "./pyscan";
+import { callArgs, masks, position, pyCalls, pyString, pyStringLiteral, type PyArg } from "./pyscan";
+
+/** One argument a route takes, in the order of its path converters or regex capturing groups. */
+export interface UrlArgument {
+  /** Converter or group name; null for an unnamed regex group (positional only). */
+  name: string | null;
+  /** Regular expression the value must match, when known; null for custom converters and complex groups. */
+  pattern: string | null;
+  /** Optional regex group (`?` quantifier or inside an optional group) or one with a default kwarg. */
+  optional: boolean;
+}
+
+/** What a named route accepts: its arguments in order and the keys of a literal `kwargs` dict. */
+export interface UrlParams {
+  args: UrlArgument[];
+  /** Extra keyword arguments the view accepts; not required in `{% url %}`. */
+  defaults: string[];
+}
 
 export interface UrlName {
   /** With its namespaces: `shop:product`, `shop:api:item`. */
@@ -17,6 +34,8 @@ export interface UrlName {
   path: string;
   /** The name inside its quotes (0-based line, UTF-16 column). */
   range: Range;
+  /** The route's arguments; null when its pattern or kwargs cannot be read statically. */
+  params: UrlParams | null;
 }
 
 /** What a urls.py says: its `app_name`, its named patterns and the URL modules it includes. */
@@ -24,7 +43,7 @@ export interface UrlModule {
   path: string;
   app: string | null;
   /** With the namespaces given in this file: `ns:item` in `include(([path(…, name="item")], "ns"))`. */
-  names: Array<{ name: string; range: Range }>;
+  names: Array<{ name: string; range: Range; params: UrlParams | null }>;
   /**
    * `include("x.urls", namespace=…)`, `include("x.urls", "ns")`, `include(("x.urls", "app"))`.
    * `within`: the namespaces given in this file around it.
@@ -159,6 +178,259 @@ function mutatesList(bare: string, variable: string): boolean {
   );
 }
 
+const IDENTIFIER = /^[A-Za-z_]\w*$/;
+
+/** Django's built-in path converters (`django.urls.converters`). */
+const CONVERTER_PATTERNS: Record<string, string> = {
+  str: "[^/]+",
+  int: "[0-9]+",
+  slug: "[-a-zA-Z0-9_]+",
+  uuid: "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+  path: ".+",
+};
+
+/** Arguments of a `path()` route from its converters: `<int:pk>`, `<slug>`, `<custom:value>`. */
+function pathArguments(route: string): UrlArgument[] | null {
+  const args: UrlArgument[] = [];
+  for (let i = 0; i < route.length;) {
+    const open = route.indexOf("<", i);
+    const closeBefore = route.indexOf(">", i);
+    if (open < 0) return closeBefore < 0 ? args : null;
+    if (closeBefore >= 0 && closeBefore < open) return null;
+    const close = route.indexOf(">", open + 1);
+    if (close < 0) return null;
+    const tag = route.slice(open + 1, close);
+    if (tag.includes("<")) return null;
+    const colon = tag.indexOf(":");
+    const converter = colon < 0 ? "str" : tag.slice(0, colon);
+    const name = colon < 0 ? tag : tag.slice(colon + 1);
+    if (!IDENTIFIER.test(converter) || !IDENTIFIER.test(name)) return null;
+    args.push({ name, pattern: CONVERTER_PATTERNS[converter] ?? null, optional: false });
+    i = close + 1;
+  }
+  if (new Set(args.map((arg) => arg.name)).size !== args.length) return null;
+  return args;
+}
+
+/** Top-level comma-separated entries of a Python dict literal's contents, else null (unclosed quotes or brackets). */
+function dictEntries(inner: string): string[] | null {
+  const entries: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === "[" || c === "(" || c === "{") depth++;
+    else if (c === "]" || c === ")" || c === "}") {
+      if (--depth < 0) return null;
+    } else if (c === "," && depth === 0) {
+      entries.push(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (quote || depth !== 0) return null;
+  entries.push(inner.slice(start));
+  return entries;
+}
+
+/** The literal string keys of a Python dict literal (`{"a": 1, "b": x}`), else null. */
+function dictKeys(value: string): string[] | null {
+  const s = value.trim();
+  if (!s.startsWith("{") || !s.endsWith("}")) return null;
+  const entries = dictEntries(s.slice(1, -1));
+  if (!entries) return null;
+  const keys: string[] = [];
+  for (const raw of entries) {
+    const entry = raw.trim();
+    if (!entry) continue;
+    let colon = -1;
+    let quote: string | null = null;
+    let depth = 0;
+    for (let i = 0; i < entry.length; i++) {
+      const c = entry[i]!;
+      if (quote) {
+        if (c === "\\") i++;
+        else if (c === quote) quote = null;
+        continue;
+      }
+      if (c === '"' || c === "'") quote = c;
+      else if (c === "[" || c === "(" || c === "{") depth++;
+      else if (c === "]" || c === ")" || c === "}") depth--;
+      else if (c === ":" && depth === 0) {
+        colon = i;
+        break;
+      }
+    }
+    if (colon < 0) return null;
+    const key = pyStringLiteral(entry.slice(0, colon));
+    if (key === null) return null;
+    keys.push(key);
+  }
+  return keys;
+}
+
+/** Whether the quantifier after a group in `pattern` at `at` allows the group to match nothing. */
+function optionalQuantifier(pattern: string, at: number): boolean {
+  const c = pattern[at];
+  if (c === "?" || c === "*") return true;
+  if (c === "{") {
+    const m = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(at));
+    return m?.[1] === "0";
+  }
+  return false;
+}
+
+interface RegexGroup {
+  parent: number | null;
+  optional: boolean;
+  /** Inline regex flags whose matching semantics are not carried into the group's pattern. */
+  flagged: boolean;
+}
+
+/**
+ * Arguments of a `re_path()` / `url()` regex: its capturing groups (named or not), in order.
+ * Null when the regex uses a construct whose groups are not read statically.
+ */
+function regexArguments(pattern: string): UrlArgument[] | null {
+  const groups: RegexGroup[] = [];
+  const args: UrlArgument[] = [];
+  const argumentNodes: number[] = [];
+  const names = new Set<string>();
+  const open: Array<{ node: number; content: number; argument: number | null }> = [];
+  const push = (name: string | null, content: number, capturing: boolean, flagged = false) => {
+    const node = groups.length;
+    groups.push({ parent: open.at(-1)?.node ?? null, optional: false, flagged });
+    let argument: number | null = null;
+    if (capturing) {
+      argument = args.length;
+      args.push({ name, pattern: null, optional: false });
+      argumentNodes.push(node);
+    }
+    open.push({ node, content, argument });
+  };
+  let globalFlags = false;
+  const withinFlags = (node: number | null): boolean => {
+    for (let n = node; n !== null; n = groups[n]!.parent) if (groups[n]!.flagged) return true;
+    return false;
+  };
+  let i = 0;
+  while (i < pattern.length) {
+    const c = pattern[i]!;
+    if (c === "\\") {
+      if (i + 1 >= pattern.length) return null;
+      i += 2;
+      continue;
+    }
+    if (c === "[") {
+      i++;
+      if (pattern[i] === "^") i++;
+      if (pattern[i] === "]") i++;
+      while (i < pattern.length && pattern[i] !== "]") i += pattern[i] === "\\" ? 2 : 1;
+      if (i >= pattern.length) return null;
+      i++;
+      continue;
+    }
+    if (c === "(") {
+      if (pattern.startsWith("(?P<", i)) {
+        const gt = pattern.indexOf(">", i + 4);
+        if (gt < 0) return null;
+        const name = pattern.slice(i + 4, gt);
+        if (!IDENTIFIER.test(name) || names.has(name)) return null;
+        names.add(name);
+        push(name, gt + 1, true);
+        i = gt + 1;
+        continue;
+      }
+      if (pattern.startsWith("(?P=", i)) {
+        const close = pattern.indexOf(")", i + 4);
+        if (close < 0) return null;
+        i = close + 1;
+        continue;
+      }
+      if (pattern.startsWith("(?#", i)) {
+        let j = i + 3;
+        while (j < pattern.length && pattern[j] !== ")") j += pattern[j] === "\\" ? 2 : 1;
+        if (j >= pattern.length) return null;
+        i = j + 1;
+        continue;
+      }
+      if (pattern[i + 1] === "?") {
+        const rest = pattern.slice(i + 2);
+        const flags = /^([aiLmsux-]+)([:)])/.exec(rest);
+        if (flags) {
+          if (flags[1]!.includes("x")) return null;
+          const end = i + 2 + flags[0].length;
+          if (flags[2] === ":") push(null, end, false, true);
+          else globalFlags = true;
+          i = end;
+          continue;
+        }
+        if (rest.startsWith(":") || rest.startsWith("=") || rest.startsWith("!")) {
+          push(null, i + 3, false);
+          i += 3;
+          continue;
+        }
+        if (rest.startsWith("<=") || rest.startsWith("<!")) {
+          push(null, i + 4, false);
+          i += 4;
+          continue;
+        }
+        return null;
+      }
+      push(null, i + 1, true);
+      i++;
+      continue;
+    }
+    if (c === ")") {
+      const entry = open.pop();
+      if (!entry) return null;
+      if (optionalQuantifier(pattern, i + 1)) groups[entry.node]!.optional = true;
+      if (entry.argument !== null)
+        args[entry.argument]!.pattern = globalFlags || withinFlags(entry.node) ? null : pattern.slice(entry.content, i);
+      i++;
+      continue;
+    }
+    i++;
+  }
+  if (open.length) return null;
+  if (globalFlags) for (const arg of args) arg.pattern = null;
+  for (const [index, node] of argumentNodes.entries()) {
+    let optional = false;
+    for (let n: number | null = node; n !== null; n = groups[n]!.parent) optional ||= groups[n]!.optional;
+    args[index]!.optional = optional;
+  }
+  return args;
+}
+
+/** The arguments of a route call, or null when its route or kwargs are not static. */
+function routeParams(
+  name: string,
+  route: PyArg | undefined,
+  kwargs: PyArg | undefined,
+  unknownKwargs: boolean,
+): UrlParams | null {
+  if (!route || unknownKwargs) return null;
+  const pattern = pyStringLiteral(route.value);
+  if (pattern === null) return null;
+  let defaults: string[];
+  if (!kwargs || kwargs.value.trim() === "None") defaults = [];
+  else {
+    const keys = dictKeys(kwargs.value);
+    if (!keys) return null;
+    defaults = keys;
+  }
+  const args = name === "path" ? pathArguments(pattern) : regexArguments(pattern);
+  if (!args) return null;
+  for (const arg of args) if (arg.name !== null && defaults.includes(arg.name)) arg.optional = true;
+  return { args, defaults };
+}
+
 export function parseUrls(path: string, text: string): UrlModule {
   const { code, bare } = masks(text);
   const app = /^app_name\s*(?::[^=\n]+)?=\s*["']([^"'\n]+)["']/m.exec(code)?.[1] ?? null;
@@ -220,7 +492,10 @@ export function parseUrls(path: string, text: string): UrlModule {
       const from = arg!.from + arg!.value.search(/["']/) + 1;
       const start = position(text, from);
       const range = { start, end: { line: start.line, col: start.col + name.length } };
-      found.push({ at: c.from, add: (within) => names.push({ name: joined(within, name), range }) });
+      const route = param(c.name === "url" ? "regex" : "route", 0);
+      const kwargs = param("kwargs", 2);
+      const params = routeParams(c.name, route, kwargs, star >= 0 && star <= 2 && !kwargs);
+      found.push({ at: c.from, add: (within) => names.push({ name: joined(within, name), range, params }) });
       continue;
     }
     // A non-literal name, or arguments after `*args` that may name the pattern.
@@ -347,9 +622,9 @@ function resolveUrls(modules: readonly UrlModule[], manageDirs: readonly string[
   const out = new Map<string, UrlName>();
   for (const m of modules)
     for (const way of moduleWays(m))
-      for (const { name, range } of m.names) {
+      for (const { name, range, params } of m.names) {
         const full = joined(way, name);
-        out.set(`${full}\0${m.path}\0${range.start.line}`, { name: full, path: m.path, range });
+        out.set(`${full}\0${m.path}\0${range.start.line}`, { name: full, path: m.path, range, params });
       }
   const opened = new Set<string>();
   let openBare = false;
