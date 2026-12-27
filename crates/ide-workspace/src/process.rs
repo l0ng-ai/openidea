@@ -13,6 +13,41 @@ pub fn mark_start() {
     BEFORE_MAIN.get_or_init(process_age);
 }
 
+/// Raises this process's open-file limit toward its ceiling: launched as a GUI app, the
+/// soft limit is a leftover default (256 on macOS) far too small for a project's files,
+/// language-server sockets, file watchers and terminal sessions, and running out mid-session
+/// surfaces as an opaque "Too many open files" from whatever read or connected next. Call as
+/// early as possible, alongside [`mark_start`]. A no-op on Windows, which does not share this
+/// per-process ceiling the same way.
+pub fn raise_fd_limit() {
+    #[cfg(unix)]
+    {
+        // macOS's `setrlimit` rejects anything above `OPEN_MAX` (`<sys/syslimits.h>`) for this
+        // resource, even when `rlim_max` itself reports "unlimited" (the real ceiling is the
+        // `kern.maxfilesperproc` sysctl); other Unixes accept much more. Matches the ceilings
+        // Chromium, Node.js, Go and the JVM raise their own soft limit to at startup.
+        #[cfg(target_os = "macos")]
+        const TARGET: libc::rlim_t = 10_240;
+        #[cfg(not(target_os = "macos"))]
+        const TARGET: libc::rlim_t = 65_536;
+
+        // SAFETY: `limit` is a valid, zero-initialized `rlimit` the call fills in.
+        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+            return;
+        }
+        let target = limit.rlim_max.min(TARGET);
+        if target <= limit.rlim_cur {
+            return;
+        }
+        limit.rlim_cur = target;
+        // SAFETY: as above.
+        unsafe {
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 /// Time since [`mark_start`].
 pub fn uptime() -> Duration {
     START.get_or_init(Instant::now).elapsed()
@@ -289,6 +324,47 @@ mod imp {
     }
     pub fn total_memory_bytes() -> Option<u64> {
         None
+    }
+}
+
+#[cfg(all(test, unix))]
+mod fd_limit_tests {
+    use super::raise_fd_limit;
+
+    /// Set once this test has re-invoked itself as a lone child process: `RLIMIT_NOFILE` is
+    /// process-wide, so lowering it here, in the harness's own process, would starve whatever
+    /// `cargo test`'s other worker threads are doing (plain `cargo test` runs the suite as one
+    /// multi-threaded process; only `cargo nextest` gives each test its own).
+    const CHILD_ENV: &str = "IDE_WORKSPACE_RAISE_FD_LIMIT_TEST_CHILD";
+
+    #[test]
+    fn raises_an_artificially_low_soft_limit() {
+        if std::env::var_os(CHILD_ENV).is_some() {
+            let mut lowered = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: `lowered` is a valid, writable `rlimit`.
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lowered) };
+            lowered.rlim_cur = 64;
+            // SAFETY: lowering the soft limit below the hard one always succeeds.
+            unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lowered) };
+
+            raise_fd_limit();
+
+            let mut after = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: as above.
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut after) };
+            std::process::exit(if after.rlim_cur > 64 { 0 } else { 1 });
+        }
+        let exe = std::env::current_exe().expect("current_exe");
+        let status = std::process::Command::new(exe)
+            .args(["--exact", "process::fd_limit_tests::raises_an_artificially_low_soft_limit"])
+            .env(CHILD_ENV, "1")
+            // Only the exit code matters: left inherited, the child's own test-harness banner
+            // ("running 1 test") would print alongside this test's, as if it ran twice.
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn self");
+        assert!(status.success(), "child did not raise its soft limit above the artificially low 64: {status:?}");
     }
 }
 

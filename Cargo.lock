@@ -5812,6 +5812,7 @@ dependencies = [
  "ide-unity",
  "ide-vfs",
  "ignore",
+ "libc",
  "parking_lot 0.12.5",
  "quick-xml 0.42.0",
  "regex",

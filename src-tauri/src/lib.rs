@@ -107,6 +107,7 @@ pub fn export_bindings(builder: &tauri_specta::Builder<tauri::Wry>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     ide_workspace::process::mark_start();
+    ide_workspace::process::raise_fd_limit();
     #[cfg(windows)]
     windows_error_mode::quiet_error_dialogs();
     if std::env::args().nth(1).as_deref() == Some(ide_mcp::SWARM_STDIO_FLAG) {

@@ -34,5 +34,8 @@ quick-xml = "0.42"
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile.workspace = true
