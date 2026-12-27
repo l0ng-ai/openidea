@@ -41,6 +41,7 @@ import {
 import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
 import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
 import { headingLine, resolveLink } from "../render";
+import { syncBalancedTableColumns } from "../tableAutoBalance";
 import {
   matchSourceBlocks,
   minimalTextDiff,
@@ -265,10 +266,27 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
         blockLinesRef.current = nextBlockLines;
         dirtyAnchorRef.current = true;
         syncToBackingEditorRef.current(nextMd);
+        if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
       },
     },
     [extensions],
   );
+
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !editor) return;
+    syncBalancedTableColumns(root);
+    if (!window.ResizeObserver) return;
+    let lastWidth = root.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = root.clientWidth;
+      if (nextWidth === lastWidth) return;
+      lastWidth = nextWidth;
+      syncBalancedTableColumns(root);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [editor, fontSize, fontZoom]);
 
   useLayoutEffect(() => {
     if (!editor || loadedRef.current?.editor === editor) return;
@@ -301,6 +319,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     try {
       editor.commands.setContent(next.doc, { emitUpdate: false });
       loadedRef.current = loadedSource(editor, next.layout);
+      if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
     } finally {
       suppressEmitRef.current = false;
     }
