@@ -1054,6 +1054,25 @@ mod local_debuggee {
 
         #[cfg(windows)]
         #[tokio::test]
+        async fn a_busy_job_skips_only_the_current_ownership_read() {
+            let h = harness(adapter_script());
+            let id = h.start(config()).await.unwrap();
+            check(&h.manager, id, Some(PID)).await;
+            let session = h.manager.session(id).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                let _job = session.job.lock();
+                scope.spawn(|| {
+                    let _ = tx.send(h.manager.local_debuggee_ownership(id));
+                });
+                let result = rx.recv_timeout(Duration::from_millis(500)).expect("ownership waited for the job");
+                assert_eq!(result.unwrap(), None);
+            });
+            assert!(h.manager.local_debuggee_ownership(id).unwrap().is_some());
+        }
+
+        #[cfg(windows)]
+        #[tokio::test]
         async fn an_elevated_session_owns_its_debuggee_alone() {
             let h = harness(adapter_script());
             let id = h.start(config()).await.unwrap();

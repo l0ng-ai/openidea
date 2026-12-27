@@ -3043,9 +3043,13 @@ impl DebugManager {
     pub fn local_debuggee_ownership(&self, s: DebugSessionId) -> IdeResult<Option<Ownership>> {
         let Some(root) = self.local_debuggee_pid(s)? else { return Ok(None) };
         #[cfg(windows)]
-        if let Some(job) = self.session(s)?.job.lock().as_ref() {
-            let (members, partial) = job.process_ids();
-            return Ok(Some(Ownership::JobSubtree { root, members, partial }));
+        {
+            let session = self.session(s)?;
+            let Some(job) = session.job.try_lock() else { return Ok(None) };
+            if let Some(job) = job.as_ref() {
+                let (members, partial) = job.process_ids();
+                return Ok(Some(Ownership::JobSubtree { root, members, partial }));
+            }
         }
         #[cfg(unix)]
         return Ok(Some(Ownership::Tree { root }));
