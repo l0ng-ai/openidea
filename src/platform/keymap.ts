@@ -1469,8 +1469,8 @@ export function installKeyboardDispatcher(
     const stroke = mouseStrokeOf(e);
     if (!stroke) return;
     if (e.button === 0) {
-      // The editor sets the caret under the pointer before dispatching the action.
-      if (e.target instanceof Element && e.target.closest(".cm-content")) return;
+      // The editor sets the caret under the pointer before dispatching the action; rich text opens its own links.
+      if (e.target instanceof Element && e.target.closest(".cm-content, [contenteditable='true'] a[href]")) return;
       if (!dispatchMouseShortcut(e)) return;
       e.preventDefault();
       e.stopPropagation();
