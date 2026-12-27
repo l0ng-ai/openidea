@@ -15,10 +15,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const MAX_SERIES: usize = 32;
-const MAX_PROCESSES: usize = 64;
+const MAX_ROWS_PER_SAMPLE: usize = 64;
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
-enum Lifecycle {
+enum SeriesState {
     Live,
     Waiting,
     Ended,
@@ -26,7 +26,7 @@ enum Lifecycle {
 
 #[derive(Clone)]
 struct SeriesSource {
-    lifecycle: Arc<dyn Fn() -> Lifecycle + Send + Sync>,
+    state: Arc<dyn Fn() -> SeriesState + Send + Sync>,
     ownership: Arc<dyn Fn() -> Option<Ownership> + Send + Sync>,
 }
 
@@ -87,9 +87,9 @@ fn sample_processes(
     now: Instant,
 ) -> (Vec<ProcessSample>, bool) {
     let mut pids = table.owned_tree(owner);
-    let truncated = pids.len() > MAX_PROCESSES
+    let truncated = pids.len() > MAX_ROWS_PER_SAMPLE
         || matches!(owner, Ownership::Job { partial: true, .. } | Ownership::JobSubtree { partial: true, .. });
-    pids.truncate(MAX_PROCESSES);
+    pids.truncate(MAX_ROWS_PER_SAMPLE);
     cpu.retain_pids(&pids);
     let rows = pids
         .into_iter()
@@ -118,7 +118,7 @@ impl RunMetricsHub {
         ownership: impl Fn() -> Option<Ownership> + Send + Sync + 'static,
     ) {
         let source = SeriesSource {
-            lifecycle: Arc::new(move || if live() { Lifecycle::Live } else { Lifecycle::Ended }),
+            state: Arc::new(move || if live() { SeriesState::Live } else { SeriesState::Ended }),
             ownership: Arc::new(ownership),
         };
         self.track(client, plugin_run_id(id), "run", source);
@@ -132,10 +132,10 @@ impl RunMetricsHub {
         ownership: impl Fn() -> Option<Ownership> + Send + Sync + 'static,
     ) {
         let source = SeriesSource {
-            lifecycle: Arc::new(move || match pid() {
-                Ok(Some(_)) => Lifecycle::Live,
-                Ok(None) => Lifecycle::Waiting,
-                Err(_) => Lifecycle::Ended,
+            state: Arc::new(move || match pid() {
+                Ok(Some(_)) => SeriesState::Live,
+                Ok(None) => SeriesState::Waiting,
+                Err(_) => SeriesState::Ended,
             }),
             ownership: Arc::new(ownership),
         };
@@ -211,8 +211,8 @@ impl RunMetricsHub {
         let table = OnceCell::new();
         for (id, client, kind, source, mut cpu) in work {
             let wanted = audiences.entry(client.clone()).or_insert_with(|| subscribers(&client));
-            let lifecycle = source.as_ref().map_or(Lifecycle::Ended, |s| (s.lifecycle)());
-            if matches!(lifecycle, Lifecycle::Ended) {
+            let state = source.as_ref().map_or(SeriesState::Ended, |s| (s.state)());
+            if matches!(state, SeriesState::Ended) {
                 let mut series = self.series.lock();
                 if let Some(ended) = series.remove(&id) {
                     for plugin in ended.started.intersection(wanted) {
@@ -221,7 +221,7 @@ impl RunMetricsHub {
                 }
                 continue;
             }
-            let sample = if !wanted.is_empty() && matches!(lifecycle, Lifecycle::Live) {
+            let sample = if !wanted.is_empty() && matches!(state, SeriesState::Live) {
                 let table = table.get_or_init(|| probe.snapshot());
                 source.and_then(|s| (s.ownership)()).map(|owner| {
                     let (processes, truncated) = sample_processes(&owner, table, probe, &mut cpu, now);
