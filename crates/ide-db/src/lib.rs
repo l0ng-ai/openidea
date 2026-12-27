@@ -165,6 +165,11 @@ pub struct TableInfo {
     #[serde(default)]
     #[specta(optional)]
     pub comment: Option<String>,
+    /// For a PostgreSQL declarative partition, its parent partitioned table as `schema.name`.
+    /// `None` for plain tables and views; the parent may live in another schema.
+    #[serde(default)]
+    #[specta(optional)]
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -730,6 +735,7 @@ async fn duckdb_catalog(pool: &Pool, database: &str) -> IdeResult<Vec<CatalogSch
                 name,
                 kind: DbTableKind::from_catalog(values.next().flatten().as_deref()),
                 comment: values.next().flatten().filter(|comment| !comment.is_empty()),
+                parent: None,
             });
         }
     }
@@ -1613,6 +1619,7 @@ impl DbManager {
                     name,
                     kind: DbTableKind::from_catalog(it.next().flatten().as_deref()),
                     comment: it.next().flatten().filter(|comment| !comment.is_empty()),
+                    parent: it.next().flatten().filter(|parent| !parent.is_empty()),
                 })
             })
             .collect())

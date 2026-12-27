@@ -190,6 +190,9 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     target: "safari15.4",
+    // Preloading adds a `<link>` for every chunk a dynamic import needs, about 800 while the
+    // features start. The files are local, so it saves nothing. Styles still load with their chunk.
+    modulePreload: false,
     // No source maps in the shipped bundle: Tauri embeds every file in `dist/`,
     // and the maps added ~17 MB (brotli-compressed) to the app for no runtime benefit.
     sourcemap: false,

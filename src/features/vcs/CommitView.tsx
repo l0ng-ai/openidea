@@ -21,6 +21,7 @@ import {
 import { tx, txPart, txTemplate } from "@/platform/i18n";
 import clsx from "clsx";
 import { useFormFactor } from "@/platform/formFactor";
+import { deleteBracketPair } from "@codemirror/autocomplete";
 import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
 import { useCommitMessageCompletion } from "./CommitMessageCompletion";
@@ -2032,7 +2033,21 @@ export function CommitMessageField({
         }}
         onSelectionChange={completion.onSelectionChange}
         onKeyDownFirst={completion.onKeyDownFirst}
-        onKeyDown={(e) => {
+        onKeyDown={(e, view) => {
+          if (
+            e.key === "Backspace" &&
+            !e.altKey &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.shiftKey &&
+            !e.isComposing &&
+            !view.composing &&
+            editor?.smartKeys?.pairBrackets !== false
+          ) {
+            // Limit CodeMirror's pair deletion to brackets, leaving quotes in prose alone.
+            const { head } = view.state.selection.main;
+            return head > 0 && "([{".includes(view.state.sliceDoc(head - 1, head)) && deleteBracketPair(view);
+          }
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             if (e.altKey ? runner.canPush : runner.canCommit) void runner.run(e.altKey);

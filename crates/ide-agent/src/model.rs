@@ -392,6 +392,20 @@ pub struct AgentBackgroundTask {
     pub description: String,
     /// When the client first saw it (ms since the epoch).
     pub started_ms: f64,
+    /// The agent writes its output to a file, which `agent_background_output` reads.
+    #[serde(default)]
+    pub has_output: bool,
+}
+
+/// What a background task has printed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBackgroundOutput {
+    pub text: String,
+    /// Where the next read goes on (a byte offset in the output).
+    pub end: f64,
+    /// `text` is the last part of the output and replaces what was read before.
+    pub reset: bool,
 }
 
 /// An API request the agent is about to retry.
@@ -1529,6 +1543,9 @@ pub struct AgentTaskGroup {
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AgentEvent {
+    Review {
+        files: Vec<crate::review::AgentReviewFile>,
+    },
     TaskOrganization {
         revision: u32,
         organization: Box<AgentTaskOrganization>,

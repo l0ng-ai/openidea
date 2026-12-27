@@ -593,6 +593,7 @@ export function SettingSelect<V extends string>({
   options,
   disabled,
   alignDetails,
+  onPick,
 }: {
   k: string;
   label: string;
@@ -600,6 +601,7 @@ export function SettingSelect<V extends string>({
   options: readonly SelectOption<V>[];
   disabled?: boolean;
   alignDetails?: boolean;
+  onPick?: (value: V) => void;
 }) {
   const [value, set] = useSetting<V>(k);
   return (
@@ -608,7 +610,10 @@ export function SettingSelect<V extends string>({
         alignDetails={alignDetails}
         value={value}
         options={options}
-        onChange={set}
+        onChange={(next) => {
+          set(next);
+          onPick?.(next);
+        }}
         disabled={disabled}
         aria-label={label}
       />

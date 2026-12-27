@@ -351,12 +351,10 @@ Only the declaring plugin can read a point. Contributions arrive in the order th
 IntelliJ's `order="first|last|before X"` there is no ordering attribute, and the
 declaring plugin is told that a point changed, not which contribution.
 
-### Exposing an API to other plugins (API 1.26)
+### Exposing an API to other plugins (API 1.27)
 
-A plugin with code can declare APIs for other plugins, and a plugin can declare which
-of them it calls. **Only the declarations exist so far**: they are checked when the
-plugin is installed and by `openidea-plugin check`, but there is no way to make or
-answer a call yet, and no permission is asked for one.
+A plugin with code can expose APIs, and another plugin can call them. Both sides declare
+them (`^1.26`; making and answering calls needs `^1.27`):
 
 ```toml
 # acme.orm
@@ -378,6 +376,71 @@ apis = { "acme.orm.entities" = "^1.0" }  # API id = semver requirement on its ve
 `uses` may only list capabilities the plugin itself has. The API's risk is the highest
 risk among them; `risk` can raise it, and a value below it is refused. A plugin may
 only list APIs under the `[[depends]]` entry of the plugin that exposes them.
+
+The plugin that exposes the API implements `ApiProvider`; `openidea-plugin check` refuses
+`[[exports]]` without it. Params and answers are JSON:
+
+```rust
+impl ApiProvider for Orm {
+    fn call_api(
+        &mut self,
+        project: &Project,
+        caller: &str,          // the id of the plugin calling
+        api: &str,
+        method: &str,
+        params: Option<&str>,
+    ) -> Result<String, Error> {
+        match (api, method) {
+            ("acme.orm.entities", "list") => Ok(self.entities_json(project)?),
+            _ => Err(Error::NotFound(format!("{api} {method}"))),
+        }
+    }
+}
+
+register_plugin!(Orm, api);
+```
+
+The other plugin calls it for a project:
+
+```rust
+let entities = project.call_plugin_api("acme.orm.entities", "list", None)?;
+```
+
+- **Permission.** Each called API is a permission of the calling plugin, `plugin:<API id>`,
+  required or optional like the dependency. It is not written in `[capabilities]`: `apis` is
+  enough, and `[capabilities.reasons]` can explain it. The user sees the API's risk and its
+  `description`. They are asked again when an update raises the API's risk or adds to its
+  `uses`. For an optional plugin that is not installed yet, they are asked once it is.
+- **What the answer may do.** While it answers, the exposing plugin has only the
+  capabilities in `uses` that the user granted it; anything else is `Error::Denied`, also through
+  a process or connection it opened earlier. This covers the call itself, not work the plugin
+  puts off to a later event. To answer with the help of a third plugin's API, list
+  `plugin:<API id>` in `uses`; the API is then high-risk.
+- **Errors.** `Error::Denied` when the API is not listed under `apis`, not granted, or the
+  project is not trusted. `Error::NotFound` when the plugin is missing, disabled or
+  stopped, or has no such API, version or method: an optional dependency is handled there.
+  An error returned by `call_api` reaches the caller as it is; a crash is `Error::Failed`
+  and only stops the plugin that crashed.
+- **Limits.** Params up to 1 MiB, answers up to 4 MiB. The call counts in the caller's time
+  budget and is cancelled with it. Two plugins that depend on each other, optionally or not,
+  can't call each other.
+
+In tests, `MockHost::set_plugin_api(api, method, answer)` answers calls and
+`MockHost::plugin_api_calls()` lists those made. The
+[plugin-apis fixture](../crates/ide-plugin/tests/fixtures/plugin-apis) shows both sides.
+
+**Checks between plugins.** `openidea-plugin index` sees every package, so it also checks
+that they fit together. It looks at the newest version of each plugin, with the newest
+version its `[[depends]]` accept, and writes no index when
+
+- plugins require each other, directly or through others;
+- a plugin calls an API that the version it would get doesn't expose, or exposes in a
+  version `apis` doesn't accept. Raise the major version of a plugin that drops an API.
+
+It only warns when a new major version drops an API that an earlier listed version exposes,
+when no listed version of a dependency is accepted, and when plugins that call an API depend
+on each other through an optional dependency. A dependency that isn't in the index is not
+reported.
 
 ### Activation
 
@@ -410,6 +473,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | Capability               | Risk   | Unlocks today                                                                                                                                                                                                                          |
 | ------------------------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ide.commands`           | high   | Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing. API 1.4; declared own commands are exempt.                                                                     |
+| `plugin:<API id>`        | varies | `Project::call_plugin_api` — one API of another plugin (API 1.27). Declared by `apis` in `[[depends]]`, never in `[capabilities]`; see _Exposing an API to other plugins_.                                                             |
 | `database.sources`       | medium | API 1.4: manage only the plugin's own project database sources, write their secure credentials and request connection; trusted projects only.                                                                                          |
 | `project.read`           | low    | `Project::root`, `read_file`, `read_bytes`, `find_files`, `symbols`, `search_text`, `host::projects`, `publish_diagnostics`, `problems`, editor opening and decorations                                                                |
 | `project.write`          | high   | `Project::write_file` — creates and replaces text files inside the open projects, the settings and build scripts a trusted project runs included                                                                                       |
@@ -3295,6 +3359,16 @@ approved again and pinned by path and content hash. Project choices override
 the global choice for runs, process handles, terminals and log panes. Resetting
 a choice verifies its fallback, or revokes the grant if that is unavailable.
 The plugin continues to call its declared program name.
+
+If the file changes during an upgrade, starting it from a user command
+or a direct view interaction opens a review of the replacement. **Allow new
+version** confirms the same path in the original scope and continues the
+pending call. The execution host checks the file again before saving.
+**Deny** or closing the dialog returns `denied`. Further attempts in this
+session stay blocked for that version until you approve it in Settings.
+Timers and background events cannot prompt. A plugin language server that
+cannot start because its executable changed offers **Review** in a notification.
+Older approvals may have no recorded file size, modification or approval time.
 
 With `engines.openidea = "^1.26"` a plugin can handle a tool installed after
 the user granted `process:<name>`. Call `host::program_state` to check the

@@ -1580,6 +1580,7 @@ mod tests {
                     DYNAMIC_TOOL_WINDOWS,
                     DYNAMIC_STATUS_BAR_WIDGETS,
                     DYNAMIC_FLUTTER_BUILD,
+                    DYNAMIC_ANDROID_BUILD,
                     DYNAMIC_XCODE_BUILD,
                     DYNAMIC_CMAKE_BUILD,
                     DYNAMIC_PLUGIN_TOOLS,

@@ -24,6 +24,7 @@ import {
   type Ref,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { observeElementOffset, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import type { IconName } from "./icons";
@@ -984,6 +985,7 @@ export function Tree<T>(props: TreeProps<T>) {
 
   // A row cut off by the pane's right edge breaks out past its edge while hovered so its content reads.
   // Hovering its trailing action's place keeps the row in place instead, revealing the action.
+  // Pointer-event updates flush before paint: a deferred popout paints the :hover-revealed action for a frame.
   const popoutFor = (el: HTMLElement, row: Row<T>, e: React.PointerEvent) => {
     if (!props.expandOnHover || !props.horizontalScroll) return;
     const tree = scrollRef.current;
@@ -997,7 +999,7 @@ export function Tree<T>(props: TreeProps<T>) {
         e.clientY >= action.top &&
         e.clientY <= action.bottom
       ) {
-        setPopout(null);
+        flushSync(() => setPopout(null));
       }
       return;
     }
@@ -1015,7 +1017,7 @@ export function Tree<T>(props: TreeProps<T>) {
       e.clientY >= rect.top &&
       e.clientY <= rect.bottom;
     if (overAction) {
-      if (popout) setPopout(null);
+      if (popout) flushSync(() => setPopout(null));
       return;
     }
     // A row narrower than the pane still spans to the border; only overflowing content counts.
@@ -1024,16 +1026,18 @@ export function Tree<T>(props: TreeProps<T>) {
     const paddingLeft = parseFloat(getComputedStyle(tree).paddingLeft) || 0;
     const left = Math.max(0, rect.left, box.left + paddingLeft);
     const view = el.ownerDocument.defaultView ?? window;
-    setPopout({
-      key: row.key,
-      left,
-      top: rect.top,
-      height: rect.height,
-      maxWidth: Math.max(0, view.innerWidth - left - 8),
-      action: actionRect ? { left: actionRect.left, right: visibleRight, top: rect.top, bottom: rect.bottom } : null,
-    });
+    flushSync(() =>
+      setPopout({
+        key: row.key,
+        left,
+        top: rect.top,
+        height: rect.height,
+        maxWidth: Math.max(0, view.innerWidth - left - 8),
+        action: actionRect ? { left: actionRect.left, right: visibleRight, top: rect.top, bottom: rect.bottom } : null,
+      }),
+    );
   };
-  const clearPopout = (key: string) => setPopout((current) => (current?.key === key ? null : current));
+  const clearPopout = (key: string) => flushSync(() => setPopout((current) => (current?.key === key ? null : current)));
   useEffect(() => {
     if (!popout) return;
     const clear = () => setPopout(null);

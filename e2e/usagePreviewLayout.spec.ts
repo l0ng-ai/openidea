@@ -21,8 +21,11 @@ async function openResults(page: Page) {
   await setEditorMetrics(page, 20, 34);
   await page.evaluate(async () => {
     const lines = Array.from({ length: 1240 }, () => "");
-    lines[1233] = "  record(orderTotal);";
-    lines[1237] = "  return orderTotal;";
+    lines[999] = "  record(orderTotal);";
+    lines[1003] = "  return orderTotal;";
+    const backend = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backend);
+    docBackend().files.set("/dev/acme-api/src/orderTotals.ts", lines.join("\n"));
     window.__ipc.handlers.fs_read_text = () => lines.join("\n");
     const actionsModule = "/src/platform/actions.ts";
     const { executeAction } = await import(/* @vite-ignore */ actionsModule);
@@ -31,28 +34,28 @@ async function openResults(page: Page) {
       locations: [
         {
           path: "/dev/acme-api/src/orderTotals.ts",
-          range: { start: { line: 1233, col: 9 }, end: { line: 1233, col: 19 } },
+          range: { start: { line: 999, col: 9 }, end: { line: 999, col: 19 } },
         },
         {
           path: "/dev/acme-api/src/orderTotals.ts",
-          range: { start: { line: 1237, col: 9 }, end: { line: 1237, col: 19 } },
+          range: { start: { line: 1003, col: 9 }, end: { line: 1003, col: 19 } },
         },
       ],
     });
   });
   const view = page.getByRole("region", { name: "Find Usages", exact: true });
-  await view.getByRole("treeitem").filter({ hasText: "1234" }).click();
+  await view.getByRole("treeitem").filter({ hasText: "1000" }).click();
   const preview = view.getByRole("region", { name: "Preview", exact: true });
-  await expect(preview.locator("mark")).toHaveCount(2);
+  await expect(preview.locator(".cm-openidea-searchResult")).toHaveCount(2);
   return { view, preview };
 }
 
 test("Find Usages preview follows editor line height and fits long line numbers", async ({ workbench: page }) => {
   const { preview } = await openResults(page);
-  await expect(preview).toHaveCSS("font-size", "20px");
-  await expect(preview).toHaveCSS("line-height", "34px");
+  await expect(preview.locator(".cm-content")).toHaveCSS("font-size", "20px");
+  await expect(preview.locator(".cm-content")).toHaveCSS("line-height", "34px");
 
-  const number = preview.getByText("1234", { exact: true });
+  const number = preview.getByText("1000", { exact: true });
   const gutter = await number.evaluate((element) => {
     const range = document.createRange();
     range.selectNodeContents(element);
@@ -62,11 +65,12 @@ test("Find Usages preview follows editor line height and fits long line numbers"
   });
   expect(gutter.textInset).toBeGreaterThanOrEqual(1);
   await expect(number).toBeInViewport({ ratio: 0.98 });
+  await expect(preview.getByText("999", { exact: true })).toBeVisible();
   expect((await preview.getByText("999", { exact: true }).boundingBox())!.width).toBeCloseTo(gutter.width, 0);
 
   await page.setViewportSize({ width: 560, height: 720 });
   await setEditorMetrics(page, 20, 39);
-  await expect(preview).toHaveCSS("line-height", "39px");
+  await expect(preview.locator(".cm-content")).toHaveCSS("line-height", "39px");
   await expect(number).toBeInViewport({ ratio: 0.98 });
 });
 
@@ -92,4 +96,27 @@ test("Find Usages starts with equal panes and keeps a separate saved size for ea
   await expect(divider).toHaveAttribute("aria-valuenow", horizontal);
   await page.setViewportSize({ width: 560, height: 720 });
   await expect(divider).toHaveAttribute("aria-valuenow", vertical);
+});
+
+test("Find Usages preview offers the gutter menu and jumps to a declaration on Cmd-click", async ({
+  workbench: page,
+}) => {
+  const { preview } = await openResults(page);
+  await page.evaluate(() => {
+    window.__ipc.handlers.lsp_goto = () => [
+      {
+        path: "/dev/acme-api/settings.gradle.kts",
+        range: { start: { line: 0, col: 0 }, end: { line: 0, col: 3 } },
+      },
+    ];
+  });
+  await preview.getByText("1000", { exact: true }).click({ button: "right" });
+  await expect(page.getByText("Configure Gutter Icons…", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await preview
+    .locator(".cm-openidea-searchResult")
+    .first()
+    .click({ modifiers: ["Meta"] });
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  await expect(tabs.getByRole("tab", { name: "settings.gradle.kts" })).toHaveAttribute("aria-selected", "true");
 });

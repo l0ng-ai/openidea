@@ -308,18 +308,294 @@ fn tomcat_sync_uses_the_war_modules_cached_output_only() {
     write(&classes, "App.class", "deployed");
     write(&base, "artifact-path.txt", "web.war");
     let paths = [dependency.clone(), out.clone()];
-    assert!(!ide_run::tomcat::sync_outputs(&base, &module, &paths[..1], cached.as_deref(), false).unwrap());
+    assert!(!ide_run::tomcat::sync_outputs(&base, &module, &paths[..1], cached.as_deref(), false, &[]).unwrap().synced);
     let sync =
-        |resources_only| ide_run::tomcat::sync_outputs(&base, &module, &paths, cached.as_deref(), resources_only);
-    assert!(sync(true).unwrap());
+        |resources_only| ide_run::tomcat::sync_outputs(&base, &module, &paths, cached.as_deref(), resources_only, &[]);
+    assert!(sync(true).unwrap().synced);
     assert_eq!(fs::read_to_string(deployment.join("index.jsp")).unwrap(), "updated");
     assert_eq!(fs::read_to_string(classes.join("app.properties")).unwrap(), "updated");
     assert_eq!(fs::read_to_string(classes.join("App.class")).unwrap(), "deployed");
-    assert!(sync(false).unwrap());
+    assert!(sync(false).unwrap().synced);
     assert_eq!(fs::read_to_string(classes.join("App.class")).unwrap(), "compiled");
     assert!(!classes.join("Core.class").exists());
 
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-    fs::File::create(dependency.join("Core.class")).unwrap().set_modified(later).unwrap();
-    assert!(!sync(false).unwrap());
+    fs::write(dependency.join("Core.class"), "changed").unwrap();
+    fs::OpenOptions::new().write(true).open(dependency.join("Core.class")).unwrap().set_modified(later).unwrap();
+    // Without an archive mapped for the changed dependency the WAR has to be rebuilt.
+    assert!(!sync(false).unwrap().synced);
+
+    // Mapped to its archive, the same change patches `WEB-INF/lib` instead.
+    let lib = deployment.join("WEB-INF/lib/demo-core-1.0.jar");
+    fs::create_dir_all(lib.parent().unwrap()).unwrap();
+    {
+        let mut w = zip::ZipWriter::new(fs::File::create(&lib).unwrap());
+        w.start_file("Core.class", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut w, b"old").unwrap();
+        w.finish().unwrap();
+    }
+    let libs = [ide_run::tomcat::LibModule { output: dependency.clone(), jar: "WEB-INF/lib/demo-core-1.0.jar".into() }];
+    let synced = ide_run::tomcat::sync_outputs(&base, &module, &paths, cached.as_deref(), false, &libs).unwrap();
+    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    assert_eq!(read_jar_entry_in_dir(&deployment, "demo-core-1.0.jar", "Core.class"), "changed");
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() == "target" {
+            continue;
+        }
+        let dest = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &dest);
+        } else {
+            fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+}
+
+fn jar_entry(dir: &Path, jar: &str, entry: &str) -> Option<Vec<u8>> {
+    let file = fs::File::open(dir.join("WEB-INF/lib").join(jar)).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut entry = archive.by_name(entry).ok()?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut entry, &mut bytes).ok()?;
+    Some(bytes)
+}
+
+#[test]
+#[ignore = "requires Maven and a JDK; downloads Maven plugins"]
+fn maven_fixture_tomcat_multimodule_patches_dependency_archives() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/tomcat-multimodule");
+    let tmp = tempfile::Builder::new().prefix("tomcat multimodule ").tempdir().unwrap();
+    let root = tmp.path();
+    copy_tree(&fixture, root);
+    let cache = root.join("工作 cache");
+    let model = ide_build::load(root, &cache, None);
+    let mut plan = ide_build::web::build(root, &model, "maven:web/pom.xml", &cache).unwrap();
+    plan.resolve_project(root, &std::env::vars().collect(), &ide_core::CancellationToken::new()).unwrap();
+    let output = Command::new(&plan.command)
+        .args(&plan.args)
+        .envs(&plan.env)
+        .current_dir(root.join(&plan.cwd))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut config: ide_run::RunConfig = serde_json::from_value(serde_json::json!({
+        "id": "tomcat:fixture", "name": "Tomcat", "kind": "tomcat", "command": "catalina",
+        "args": [], "env": {}, "detected": false, "isTest": false
+    }))
+    .unwrap();
+    config.cwd = Some("web".into());
+    config.extras.params.insert("artifact".into(), "maven:web/pom.xml".into());
+    fs::create_dir_all(root.join("tomcat")).unwrap();
+    config.extras.params.insert("tomcatHome".into(), root.join("tomcat").to_string_lossy().into_owned());
+    let base = ide_run::tomcat::effective_base_dir(root, &cache, &config).unwrap();
+    let deployed = ide_run::tomcat::deployment(root, &base, &config, false).unwrap();
+    let state = ide_run::tomcat::state_dir(&base, &config);
+    let war = root.join("web/target/tomcat-web-0.1.0.war");
+    let war_mtime = fs::metadata(&war).unwrap().modified().unwrap();
+    let service_jar = deployed.join("WEB-INF/lib/tomcat-service-0.1.0.jar");
+    let service_mtime = fs::metadata(&service_jar).unwrap().modified().unwrap();
+    let common = root.join("common/target/classes");
+    let service = root.join("service/target/classes");
+    let module = root.join("web");
+    let paths = [root.join("web/target/classes"), common.clone(), service.clone()];
+    let libs = [
+        ide_run::tomcat::LibModule { output: common.clone(), jar: "WEB-INF/lib/tomcat-common-0.1.0.jar".into() },
+        ide_run::tomcat::LibModule { output: service.clone(), jar: "WEB-INF/lib/tomcat-service-0.1.0.jar".into() },
+    ];
+
+    // Nothing changed since the WAR was deployed.
+    let idle = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
+    assert_eq!(idle, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+
+    // Edit a class in `common` and compile it, as the IDE build does.
+    let greeting = root.join("common/src/main/java/com/example/common/Greeting.java");
+    fs::write(&greeting, fs::read_to_string(&greeting).unwrap().replace("\"v1\"", "\"v2\"")).unwrap();
+    let javac = Command::new("javac")
+        .args(["-source", "1.8", "-target", "1.8", "-d"])
+        .arg(&common)
+        .arg(&greeting)
+        .output()
+        .unwrap();
+    assert!(javac.status.success(), "{}", String::from_utf8_lossy(&javac.stderr));
+    let compiled = fs::read(common.join("com/example/common/Greeting.class")).unwrap();
+    let synced = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
+    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    // The WAR is untouched and only the changed module's archive entry was patched.
+    assert_eq!(fs::metadata(&war).unwrap().modified().unwrap(), war_mtime);
+    assert_eq!(jar_entry(&deployed, "tomcat-common-0.1.0.jar", "com/example/common/Greeting.class"), Some(compiled));
+    assert!(jar_entry(&deployed, "tomcat-common-0.1.0.jar", "META-INF/MANIFEST.MF").is_some());
+    assert_eq!(fs::metadata(&service_jar).unwrap().modified().unwrap(), service_mtime);
+
+    // Edit a class in `service`, a transitive dependency of the WAR, and compile it.
+    let service_src = root.join("service/src/main/java/com/example/service/GreetingService.java");
+    fs::write(
+        &service_src,
+        fs::read_to_string(&service_src)
+            .unwrap()
+            .replace("return greeting.message(name);", "return greeting.message(name) + \"!\";"),
+    )
+    .unwrap();
+    let javac = Command::new("javac")
+        .args(["-source", "1.8", "-target", "1.8", "-cp"])
+        .arg(&common)
+        .arg("-d")
+        .arg(&service)
+        .arg(&service_src)
+        .output()
+        .unwrap();
+    assert!(javac.status.success(), "{}", String::from_utf8_lossy(&javac.stderr));
+    let compiled = fs::read(service.join("com/example/service/GreetingService.class")).unwrap();
+    let synced = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
+    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    assert_eq!(fs::metadata(&war).unwrap().modified().unwrap(), war_mtime);
+    assert_eq!(
+        jar_entry(&deployed, "tomcat-service-0.1.0.jar", "com/example/service/GreetingService.class"),
+        Some(compiled)
+    );
+}
+
+/// The CHIS shape: the WAR module has no Java sources, a custom `warSourceDirectory`
+/// (`${basedir}/web`), `warName` differing from `finalName`, filtered resources, and all code
+/// (including the servlet) lives in sibling jar modules. Changing a sibling module must patch
+/// only its archive in `WEB-INF/lib`, leaving the WAR and the other archives untouched.
+#[test]
+#[ignore = "requires Maven and a JDK; downloads Maven plugins"]
+fn maven_fixture_tomcat_chis_variant_patches_dependency_archives() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/tomcat-chis-multimodule");
+    let tmp = tempfile::Builder::new().prefix("tomcat chis ").tempdir().unwrap();
+    let root = tmp.path();
+    copy_tree(&fixture, root);
+    let cache = root.join("工作 cache");
+    let model = ide_build::load(root, &cache, None);
+    let mut plan = ide_build::web::build(root, &model, "maven:chis-boot/pom.xml", &cache).unwrap();
+    plan.resolve_project(root, &std::env::vars().collect(), &ide_core::CancellationToken::new()).unwrap();
+    let output = Command::new(&plan.command)
+        .args(&plan.args)
+        .envs(&plan.env)
+        .current_dir(root.join(&plan.cwd))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // `warName` wins over `finalName` for the archive name.
+    let war = root.join("chis-boot/target/rbmh-chis.war");
+    assert!(war.is_file(), "expected the warName output at {}", war.display());
+    let war_mtime = fs::metadata(&war).unwrap().modified().unwrap();
+
+    let mut config: ide_run::RunConfig = serde_json::from_value(serde_json::json!({
+        "id": "tomcat:chis", "name": "Tomcat", "kind": "tomcat", "command": "catalina",
+        "args": [], "env": {}, "detected": false, "isTest": false
+    }))
+    .unwrap();
+    config.cwd = Some("chis-boot".into());
+    config.extras.params.insert("artifact".into(), "maven:chis-boot/pom.xml".into());
+    fs::create_dir_all(root.join("tomcat")).unwrap();
+    config.extras.params.insert("tomcatHome".into(), root.join("tomcat").to_string_lossy().into_owned());
+    let base = ide_run::tomcat::effective_base_dir(root, &cache, &config).unwrap();
+    let deployed = ide_run::tomcat::deployment(root, &base, &config, false).unwrap();
+    let state = ide_run::tomcat::state_dir(&base, &config);
+    // Web content comes from `web/` (warSourceDirectory) and filtered resources from target/classes.
+    assert!(deployed.join("index.html").is_file());
+    assert!(deployed.join("WEB-INF/web.xml").is_file());
+    let props = fs::read_to_string(deployed.join("WEB-INF/classes/app.properties")).unwrap();
+    assert!(props.contains("app.mode=dev"), "{props}");
+    for jar in ["chis-common-0.1.0.jar", "chis-her-0.1.0.jar", "chis-ehr-0.1.0.jar"] {
+        assert!(deployed.join("WEB-INF/lib").join(jar).is_file(), "missing {jar}");
+    }
+    let her_jar = deployed.join("WEB-INF/lib/chis-her-0.1.0.jar");
+    let ehr_jar = deployed.join("WEB-INF/lib/chis-ehr-0.1.0.jar");
+    let her_mtime = fs::metadata(&her_jar).unwrap().modified().unwrap();
+
+    let common = root.join("chis-common/target/classes");
+    let her = root.join("chis-her/target/classes");
+    let ehr = root.join("chis-ehr/target/classes");
+    let module = root.join("chis-boot");
+    let paths = [root.join("chis-boot/target/classes"), common.clone(), her.clone(), ehr.clone()];
+    let libs = [
+        ide_run::tomcat::LibModule { output: common.clone(), jar: "WEB-INF/lib/chis-common-0.1.0.jar".into() },
+        ide_run::tomcat::LibModule { output: her.clone(), jar: "WEB-INF/lib/chis-her-0.1.0.jar".into() },
+        ide_run::tomcat::LibModule { output: ehr.clone(), jar: "WEB-INF/lib/chis-ehr-0.1.0.jar".into() },
+    ];
+
+    // Nothing changed since the WAR was deployed.
+    let idle = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
+    assert_eq!(idle, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+
+    // Edit a class in `chis-common`, a transitive dependency of the WAR.
+    let greeting = root.join("chis-common/src/main/java/com/example/common/Greeting.java");
+    fs::write(&greeting, fs::read_to_string(&greeting).unwrap().replace("\"v1\"", "\"v2\"")).unwrap();
+    let javac = Command::new("javac")
+        .args(["-source", "1.8", "-target", "1.8", "-d"])
+        .arg(&common)
+        .arg(&greeting)
+        .output()
+        .unwrap();
+    assert!(javac.status.success(), "{}", String::from_utf8_lossy(&javac.stderr));
+    let compiled = fs::read(common.join("com/example/common/Greeting.class")).unwrap();
+    let synced = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
+    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    assert_eq!(fs::metadata(&war).unwrap().modified().unwrap(), war_mtime);
+    assert_eq!(jar_entry(&deployed, "chis-common-0.1.0.jar", "com/example/common/Greeting.class"), Some(compiled));
+    assert!(jar_entry(&deployed, "chis-common-0.1.0.jar", "META-INF/MANIFEST.MF").is_some());
+    assert_eq!(fs::metadata(&her_jar).unwrap().modified().unwrap(), her_mtime);
+    let ehr_mtime = fs::metadata(&ehr_jar).unwrap().modified().unwrap();
+
+    // Edit a class in `chis-ehr`, a direct dependency of the WAR that serves the endpoint.
+    let service = root.join("chis-ehr/src/main/java/com/example/ehr/EhrService.java");
+    fs::write(&service, fs::read_to_string(&service).unwrap().replace("HerMark.mark()", "HerMark.mark() + \"!\""))
+        .unwrap();
+    let cp = std::env::join_paths([&common, &her]).unwrap();
+    let javac = Command::new("javac")
+        .args(["-source", "1.8", "-target", "1.8", "-cp"])
+        .arg(&cp)
+        .arg("-d")
+        .arg(&ehr)
+        .arg(&service)
+        .output()
+        .unwrap();
+    assert!(javac.status.success(), "{}", String::from_utf8_lossy(&javac.stderr));
+    let compiled = fs::read(ehr.join("com/example/ehr/EhrService.class")).unwrap();
+    let synced = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
+    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    assert_eq!(fs::metadata(&war).unwrap().modified().unwrap(), war_mtime);
+    assert_eq!(jar_entry(&deployed, "chis-ehr-0.1.0.jar", "com/example/ehr/EhrService.class"), Some(compiled));
+    assert_eq!(fs::metadata(&her_jar).unwrap().modified().unwrap(), her_mtime);
+    let ehr_mtime_after = fs::metadata(&ehr_jar).unwrap().modified().unwrap();
+    assert_ne!(ehr_mtime_after, ehr_mtime);
+
+    // Edit web content under the custom `web/` directory: resources-only sync updates it.
+    write(root, "chis-boot/web/index.html", "<h1>updated from web/</h1>");
+    let synced = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, true, &libs).unwrap();
+    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    assert_eq!(fs::read_to_string(deployed.join("index.html")).unwrap(), "<h1>updated from web/</h1>");
+    assert_eq!(fs::metadata(&ehr_jar).unwrap().modified().unwrap(), ehr_mtime_after);
+
+    // A new class cannot be HotSwapped: the caller reloads the webapp after the patch.
+    let extra = root.join("chis-her/src/main/java/com/example/her/Extra.java");
+    write(
+        root,
+        "chis-her/src/main/java/com/example/her/Extra.java",
+        "package com.example.her;\npublic final class Extra {}\n",
+    );
+    let javac =
+        Command::new("javac").args(["-source", "1.8", "-target", "1.8", "-d"]).arg(&her).arg(&extra).output().unwrap();
+    assert!(javac.status.success(), "{}", String::from_utf8_lossy(&javac.stderr));
+    let synced = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
+    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: true });
+    assert_eq!(fs::metadata(&war).unwrap().modified().unwrap(), war_mtime);
+    assert!(jar_entry(&deployed, "chis-her-0.1.0.jar", "com/example/her/Extra.class").is_some());
 }

@@ -26,6 +26,7 @@ import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
 import { htmlRequiredAltAttributeExtension } from "./htmlRequiredAltAttribute";
 import { htmlExtraClosingTagExtension } from "./htmlExtraClosingTag";
+import { htmlEmptySelfClosingTagExtension } from "./htmlEmptySelfClosingTag";
 import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
 import { pythonAugmentAssignmentExtension } from "./pythonAugmentAssignment";
 import { pythonDefaultArgumentExtension } from "./pythonDefaultArgument";
@@ -45,6 +46,7 @@ import { pythonNestedDecoratorsExtension } from "./pythonNestedDecorators";
 import { pythonDecoratorOutsideClassExtension } from "./pythonDecoratorOutsideClass";
 import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
 import { yamlRecursiveAliasExtension } from "./yamlRecursiveAlias";
+import { yamlIncompatibleTypesExtension } from "./yamlIncompatibleTypes";
 import { propertiesTrailingSpacesExtension } from "./propertiesTrailingSpaces";
 import { xmlEmptyTagBodyExtension } from "./xmlEmptyTagBody";
 import { defaultScope } from "./scope";
@@ -259,6 +261,10 @@ export function activate(): () => void {
       extensions: yamlRecursiveAliasExtension,
     }),
     registerEditorContribution({
+      id: "analysis.yaml-incompatible-types",
+      extensions: yamlIncompatibleTypesExtension,
+    }),
+    registerEditorContribution({
       id: "analysis.properties-trailing-spaces",
       extensions: propertiesTrailingSpacesExtension,
     }),
@@ -269,6 +275,10 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "analysis.html-required-title-element",
       extensions: htmlRequiredTitleElementExtension,
+    }),
+    registerEditorContribution({
+      id: "analysis.html-empty-self-closing-tag",
+      extensions: htmlEmptySelfClosingTagExtension,
     }),
     registerEditorContribution({
       id: "analysis.xml-empty-tag-body",

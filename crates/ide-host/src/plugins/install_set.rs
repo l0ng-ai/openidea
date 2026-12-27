@@ -5,7 +5,7 @@ use ide_core::{IdeError, IdeResult};
 use ide_extension::install_set::{InstallSet, Installed, resolve};
 use ide_extension::ledger::{Grant, Subject};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// An unpacked package and the user's answer for it.
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
@@ -50,7 +50,9 @@ impl PluginHost {
     pub fn install_set(&self, packages: &[ConsentedPackage]) -> IdeResult<Vec<PluginInfo>> {
         let _guard = self.lifecycle.lock();
         // Every package is checked before the first one changes anything.
-        let previews: Vec<_> = packages.iter().map(|p| self.preview_install(&p.path)).collect::<IdeResult<_>>()?;
+        let dirs: Vec<&Path> = packages.iter().map(|p| p.path.as_ref()).collect();
+        let previews: Vec<_> =
+            dirs.iter().map(|dir| self.preview_install_with(dir, &dirs)).collect::<IdeResult<_>>()?;
         let mut done: Vec<Before> = Vec::new();
         for (package, preview) in packages.iter().zip(&previews) {
             let installed = self.before(&preview.id).and_then(|before| {

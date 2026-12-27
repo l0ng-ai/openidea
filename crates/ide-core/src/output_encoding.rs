@@ -349,6 +349,10 @@ enum Kind {
     Other,
 }
 
+pub fn is_maven_or_gradle(program: &str) -> bool {
+    matches!(kind(program), Kind::Maven | Kind::Gradle)
+}
+
 fn kind(program: &str) -> Kind {
     let name = program_name(program);
     if name == "java" || name == "javaw" {
@@ -389,13 +393,17 @@ pub fn fix_command_line(
     encoding: &str,
     windows: bool,
 ) -> EncodingFix {
+    fix_kind(kind(first_word(line)), None, vars, inherited, encoding, windows)
+}
+
+/// The program a shell line starts with, without its quotes.
+pub fn first_word(line: &str) -> &str {
     let line = line.trim_start();
-    let first = match line.chars().next() {
+    match line.chars().next() {
         Some(q @ ('"' | '\'')) => line[1..].split(q).next(),
         _ => line.split(char::is_whitespace).next(),
     }
-    .unwrap_or_default();
-    fix_kind(kind(first), None, vars, inherited, encoding, windows)
+    .unwrap_or_default()
 }
 
 fn fix_kind(

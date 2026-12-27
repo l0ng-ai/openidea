@@ -359,8 +359,10 @@ pub fn module_classpaths(
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    for (Probe(_, fingerprint, cache_path), classpath) in probes.into_iter().zip(&classpaths) {
+    for (Probe(target, fingerprint, cache_path), classpath) in probes.into_iter().zip(&classpaths) {
         if let Some(path) = cache_path {
+            let open = model.maven.as_ref().is_some_and(|m| super::reactor_used_open_parent(m, &target.top));
+            let fingerprint = fingerprint.filter(|_| !open);
             let cached =
                 CachedClasspath { version: CLASSPATH_CACHE_VERSION, fingerprint, classpath: classpath.clone() };
             if let Err(error) = cache_classpath(&path, &cached) {
@@ -542,17 +544,22 @@ fn run_probe(
     );
     args.extend([build_classpath.as_str(), output_arg.as_str(), scope_arg.as_str(), "-q"]);
     let top_dir = subdir(root, &top.dir);
-    let mut owned_args: Vec<String> = args.into_iter().map(str::to_owned).collect();
-    if compile_first && targets.iter().any(|target| has_reactor_test_jar(root, model, &target.module)) {
-        add_test_jar_extension(&mut owned_args)?;
+    let mut step = maven_build_step(&top.command, &args, &top_dir);
+    step.env = top.env.clone();
+    if let Some(m) = &model.maven {
+        offer_local_parents(m, top, &mut step)?;
     }
-    let out = process::run_bounded(&top.command, &owned_args, &top_dir, &top.env, cancel, |_, _| {}).map_err(|e| {
-        if e.kind == ide_core::error::ErrorKind::Cancelled {
-            e
-        } else {
-            IdeError::internal(format!("cannot resolve the compile classpath: {}", e.message))
-        }
-    })?;
+    if compile_first && targets.iter().any(|target| has_reactor_test_jar(root, model, &target.module)) {
+        add_test_jar_extension(&mut step)?;
+    }
+    let out =
+        process::run_bounded(&step.program, &step.args, &step.cwd, &step.env, cancel, |_, _| {}).map_err(|e| {
+            if e.kind == ide_core::error::ErrorKind::Cancelled {
+                e
+            } else {
+                IdeError::internal(format!("cannot resolve the compile classpath: {}", e.message))
+            }
+        })?;
     if !out.success {
         // Maven reports reactor/dependency failures on stdout, not only stderr.
         let tail: Vec<&str> = out.text.lines().filter(|l| !l.trim().is_empty()).collect();

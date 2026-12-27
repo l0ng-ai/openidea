@@ -58,7 +58,10 @@ fn existing_outputs(root: &Path, fingerprint: &LaunchFingerprint) -> Vec<PathBuf
 fn record_path(cache: &Path, root: &Path, file: Option<&Path>) -> PathBuf {
     let base = cache.join("menu-build").join("records");
     match file {
-        Some(f) => base.join(f.strip_prefix(root).unwrap_or(f)).with_extension("json"),
+        Some(f) => {
+            let rel = f.strip_prefix(root).unwrap_or(f).to_string_lossy();
+            crate::gradle::state_path(&base, &rel).with_extension("json")
+        }
         None => base.join("project.json"),
     }
 }
@@ -81,8 +84,8 @@ pub(super) fn restamp(root: &Path, edits: &[PathBuf]) {
     }
 }
 
-/// Whether the last successful menu build of this scope is still fresh: its
-/// record exists and the fingerprint matches. On a mismatch caused by
+/// Whether the inputs of this scope that are checked (see [`builds_outside`](super::builds_outside))
+/// are those of its last successful menu build. On a mismatch caused by
 /// timestamp-preserving external edits the files are re-stamped first, so the
 /// rebuild Maven runs actually recompiles them.
 pub fn menu_up_to_date(
@@ -110,6 +113,11 @@ pub fn menu_up_to_date(
     }
     let outputs: Vec<PathBuf> = record.outputs.iter().map(|out| root.join(out)).collect();
     outputs.iter().all(|out| out.is_dir()) && record.class_files == Some(class_files_stamp(&outputs))
+}
+
+/// Drops the records of every scope.
+pub fn forget_menu_builds(cache: &Path) {
+    let _ = fs::remove_dir_all(cache.join("menu-build").join("records"));
 }
 
 /// Records a successful menu build as the baseline for future up-to-date
@@ -192,6 +200,69 @@ mod tests {
         assert!(!menu_up_to_date(&cache, root, &model, None, &cancel));
         record_menu_build(&cache, root, &model, None, &cancel);
         assert!(menu_up_to_date(&cache, root, &model, None, &cancel));
+    }
+
+    #[test]
+    fn records_of_a_project_outside_the_root_stay_in_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = &ide_core::canonicalize(dir.path()).unwrap();
+        let (root, cache, cancel) = (&base.join("app"), &base.join("app/cache"), CancellationToken::new());
+        let project = |name: &str| {
+            format!("<project><groupId>t</groupId><artifactId>{name}</artifactId><version>1</version></project>")
+        };
+        write(root, "pom.xml", &project("app"));
+        let source = "src/main/java/A.java";
+        write(root, source, "class A { int a; }");
+        write(base, "lib/pom.xml", &project("lib"));
+        write(base, "lib/src/main/java/L.java", "class L {}");
+        write(base, "lib/package.json", "mine");
+        write(base, "lib.json", "mine");
+        let settings = ide_core::settings::MavenSettings {
+            linked_projects: vec![base.join("lib/pom.xml").to_string_lossy().replace('\\', "/")],
+            ..Default::default()
+        };
+        let model = crate::load_linked(root, cache, None, &settings, &Default::default(), &Default::default());
+        let files = ["lib", "lib/pom.xml", "lib/package.json", "lib/src/main/java/L.java"].map(|f| base.join(f));
+        for file in &files {
+            record_menu_build(cache, root, &model, Some(file), &cancel);
+        }
+        record_menu_build(cache, root, &model, None, &cancel);
+        record_module_build(cache, root, &model, &cancel);
+        let names = |dir: &Path| {
+            let entries = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+            entries.collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(names(base), ["app", "lib", "lib.json"]);
+        assert_eq!(names(&base.join("lib")), ["package.json", "pom.xml", "src"]);
+        assert_eq!(names(&base.join("lib/src/main/java")), ["L.java"]);
+        for file in ["lib.json", "lib/package.json"] {
+            assert_eq!(fs::read_to_string(base.join(file)).unwrap(), "mine");
+        }
+
+        for file in &files {
+            assert!(menu_up_to_date(cache, root, &model, Some(file), &cancel), "{file:?}");
+            assert!(builds_outside(root, &model, Some(file)), "{file:?}");
+        }
+        let inside = root.join(source);
+        assert!(!builds_outside(root, &model, Some(&inside)));
+        assert!(menu_up_to_date(cache, root, &model, None, &cancel));
+        assert!(builds_outside(root, &model, None));
+        let step = |p: &maven::MavenProject, _: &[String]| {
+            Ok(BuildStep::new(&p.command, &["-B"], &subdir(root, &p.dir), Format::Maven))
+        };
+        let mut narrowing = super::super::Narrowing { cache, unchanged: Default::default() };
+        let maven = model.maven.as_ref().unwrap();
+        let steps = super::super::modules::narrowed_maven_steps(&mut narrowing, root, maven, &step, &cancel);
+        let folders: Vec<_> = steps.unwrap().unwrap().into_iter().map(|step| step.cwd).collect();
+        assert_eq!(folders, [base.join("lib")]);
+        assert!(narrowing.unchanged.contains(&base.join("lib/src/main/java/L.java")));
+
+        // An edit inside that keeps the time is still made visible to Maven.
+        let modified = fs::metadata(&inside).unwrap().modified().unwrap();
+        write(root, source, "class A { int b; }");
+        fs::File::options().write(true).open(&inside).unwrap().set_modified(modified).unwrap();
+        assert!(!menu_up_to_date(cache, root, &model, None, &cancel));
+        assert!(fs::metadata(&inside).unwrap().modified().unwrap() > modified);
     }
 
     #[test]

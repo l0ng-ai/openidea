@@ -97,6 +97,14 @@ describe("stub gutter", () => {
       candidates: ["/p/m.pyi", "/p/typings/m.pyi"],
     },
   });
+  const noCounterpart = () => ({
+    status: "ok",
+    data: {
+      counterpart: null,
+      links: [],
+      candidates: ["/p/m.pyi", "/p/typings/m.pyi"],
+    },
+  });
   const changed = (path: string) => fs.listeners.forEach((l) => l({ created: [], modified: [path], removed: [] }));
 
   function open() {
@@ -150,5 +158,57 @@ describe("stub gutter", () => {
     expect(ipc.navPythonStubs).toHaveBeenCalledOnce();
     changed("/p/typings/m.pyi");
     await vi.waitFor(() => expect(ipc.navPythonStubs).toHaveBeenCalledTimes(2), { timeout: 2000 });
+  });
+
+  it("does not refresh on edits while there is no counterpart", async () => {
+    ipc.navPythonStubs.mockResolvedValue(noCounterpart());
+    const view = open();
+    await vi.waitFor(() => expect(ipc.navPythonStubs).toHaveBeenCalledOnce());
+    await new Promise((r) => setTimeout(r, 0));
+    view.dispatch({ changes: { from: 0, insert: "x = 1\n" } });
+    await new Promise((r) => setTimeout(r, 700));
+    expect(ipc.navPythonStubs).toHaveBeenCalledOnce();
+  });
+
+  it("asks again on an edit after a request that failed", async () => {
+    ipc.navPythonStubs.mockResolvedValueOnce({ status: "error", error: { kind: "internal", message: "not ready" } });
+    const view = open();
+    await vi.waitFor(() => expect(ipc.navPythonStubs).toHaveBeenCalledOnce());
+    await new Promise((r) => setTimeout(r, 0));
+    ipc.navPythonStubs.mockResolvedValue(answer("/p/m.pyi", 2));
+    view.dispatch({ changes: { from: 0, insert: "x = 1\n" } });
+    await vi.waitFor(() => expect(ipc.navPythonStubs).toHaveBeenCalledTimes(2), { timeout: 2000 });
+  });
+
+  it("refreshes on edits while there is a counterpart", async () => {
+    ipc.navPythonStubs.mockResolvedValue(answer("/p/m.pyi", 2));
+    const view = open();
+    await vi.waitFor(() => expect(view.dom.querySelector("[data-python-stub]")).not.toBeNull(), { timeout: 2000 });
+    expect(ipc.navPythonStubs).toHaveBeenCalledOnce();
+    view.dispatch({ changes: { from: 0, insert: "x = 1\n" } });
+    await vi.waitFor(() => expect(ipc.navPythonStubs).toHaveBeenCalledTimes(2), { timeout: 2000 });
+  });
+
+  it("refreshes on edits when a counterpart has no markers yet", async () => {
+    ipc.navPythonStubs.mockResolvedValue({
+      status: "ok",
+      data: { counterpart: "/p/m.pyi", links: [], candidates: ["/p/m.pyi", "/p/typings/m.pyi"] },
+    });
+    const view = open();
+    await vi.waitFor(() => expect(ipc.navPythonStubs).toHaveBeenCalledOnce());
+    await new Promise((r) => setTimeout(r, 0));
+    view.dispatch({ changes: { from: 0, insert: "x = 1\n" } });
+    await vi.waitFor(() => expect(ipc.navPythonStubs).toHaveBeenCalledTimes(2), { timeout: 2000 });
+  });
+
+  it("refreshes when a counterpart appears after none was found", async () => {
+    ipc.navPythonStubs.mockResolvedValue(noCounterpart());
+    open();
+    await vi.waitFor(() => expect(ipc.navPythonStubs).toHaveBeenCalledOnce());
+    await new Promise((r) => setTimeout(r, 0));
+    ipc.navPythonStubs.mockResolvedValue(answer("/p/m.pyi", 2));
+    changed("/p/m.pyi");
+    await vi.waitFor(() => expect(ipc.navPythonStubs).toHaveBeenCalledTimes(2), { timeout: 2000 });
+    await vi.waitFor(() => expect(view!.dom.querySelector("[data-python-stub]")).not.toBeNull(), { timeout: 2000 });
   });
 });

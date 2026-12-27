@@ -140,6 +140,11 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
         this.workspace = workspace;
     }
 
+    /** Before Maven reads the POMs, whose parents {@link LinkedWorkspace} can give it. */
+    @Override public void afterSessionStart(MavenSession session) {
+        workspace.session(session.getRepositorySession());
+    }
+
     /**
      * {@code -Dopenidea.build.output=<dir>} marks a run of the IDE's Java build. It writes to the
      * projects' own output folders, as Maven does. A project whose folders the IDE can't keep up to
@@ -175,7 +180,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
             project.getBuild().setTestOutputDirectory(new File(dir, "test-classes").getAbsolutePath());
         }
         if (!session.getUserProperties().containsKey("openidea.build.model")) return;
-        workspace.reactor(session, reactorProjects(session));
+        workspace.reactor(reactorProjects(session));
         // Projects built in parallel (-T) would each need a state of their own.
         if (session.getRequest().getDegreeOfConcurrency() == 1) resolving = resolvingProjects(session);
     }

@@ -156,9 +156,8 @@ impl RemotePluginLanguages {
                 if pins.contains_key(k) {
                     continue;
                 }
-                let resolved = ledger::resolve_program(program, (self.path_var)().as_deref()).and_then(|path| {
-                    ledger::file_hash(&path).map(|hash| BinaryGrant { path, hash }).map_err(|e| e.to_string())
-                });
+                let resolved = ledger::resolve_program(program, (self.path_var)().as_deref())
+                    .and_then(|path| ledger::approve_program(&path));
                 match resolved {
                     Ok(bin) => {
                         pins.insert(k.clone(), bin);
@@ -260,17 +259,17 @@ mod tests {
         // Granted: resolved here and pinned; persisted.
         let report = remote.sync(vec![toy(&["toylsp", "rm"])], Vec::new());
         assert_eq!(report.pinned.len(), 1, "only programs the definition starts: {report:?}");
-        let pin = project.get(&id).unwrap().language_servers[0].pinned.clone().unwrap();
+        let pin = project.get(&id).unwrap().language_servers[0].pinned.clone().unwrap().binary;
         assert!(pin.verify().is_ok());
         assert!(tmp.path().join(PINS_FILE).is_file());
 
         // Replaced: refused at start until revoked and granted again.
         std::fs::write(bin.join("toylsp"), "#!/bin/sh\necho x\n").unwrap();
         remote.sync(vec![toy(&["toylsp"])], Vec::new());
-        assert!(project.get(&id).unwrap().language_servers[0].pinned.as_ref().unwrap().verify().is_err());
+        assert!(project.get(&id).unwrap().language_servers[0].pinned.as_ref().unwrap().binary.verify().is_err());
         remote.sync(vec![toy(&[])], Vec::new());
         remote.sync(vec![toy(&["toylsp"])], Vec::new());
-        assert!(project.get(&id).unwrap().language_servers[0].pinned.as_ref().unwrap().verify().is_ok());
+        assert!(project.get(&id).unwrap().language_servers[0].pinned.as_ref().unwrap().binary.verify().is_ok());
 
         // Missing programs are reported; invalid definitions rejected; empty sync removes all.
         let mut bad = toy(&[]);
@@ -314,7 +313,7 @@ mod tests {
         assert_eq!(report.pinned.len(), 1, "only the server's own command: {report:?}");
         let yaml_servers = project.get(&yaml).unwrap().language_servers.clone();
         let meta = yaml_servers.iter().find(|s| s.name == "meta").unwrap();
-        assert!(meta.pinned.as_ref().unwrap().verify().is_ok());
+        assert!(meta.pinned.as_ref().unwrap().binary.verify().is_ok());
 
         // Bad entries are rejected without disturbing the rest; a repeated
         // sync replaces the previous contributions.

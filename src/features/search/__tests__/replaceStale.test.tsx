@@ -91,7 +91,9 @@ vi.mock("@/platform/ipc", async (orig) => {
           elapsedMs: 1,
         };
         await beforeWrite?.();
-        const all = [...disk].map(([path, lines]): ReplaceTarget => {
+        // Past the limit, a file with two names is replaced in once.
+        const files = new Map([...disk].map(([path, lines]) => [lines, path]));
+        const all = [...files].map(([lines, path]): ReplaceTarget => {
           const skip = targets.find((t) => t.path === path)?.skip ?? [];
           const at = matchesOf(lines, query.pattern).flatMap((m) =>
             m.ranges.map(([start]) => ({ line: m.line, col: m.textOffset + start })),
@@ -319,6 +321,19 @@ describe("Replace in the popup after the file changed", () => {
       await settle();
       expect(disk.get(PATH)).toEqual(after);
     }
+  });
+
+  it.each([[false], [true]])("replaces once in a file listed under two names (limit hit: %j)", async (hit) => {
+    limitHit = hit;
+    disk.set("/p/link.txt", disk.get(PATH)!);
+    await open("priceX");
+    replaceAll();
+    await settle();
+    // Past the limit all is replaced, so the popup is closed and ↵ has nothing to do.
+    expect(screen.queryByLabelText("Text to find") === null).toBe(hit);
+    if (!hit) enter();
+    await settle();
+    expect(disk.get(PATH)).toEqual(["priceX(1)", "priceX(2)", "priceX(3)"]);
   });
 
   it("searches again before Replace All past the search's limit", async () => {

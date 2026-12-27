@@ -749,6 +749,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       whileRunning: oneOf(agents.whileRunning, ["queue", "steer"] as const, d.agents.whileRunning),
       attachOpenFile: bool(agents.attachOpenFile, d.agents.attachOpenFile),
       newTaskApprovals: oneOf(agents.newTaskApprovals, ["bypass", "ask"] as const, d.agents.newTaskApprovals),
+      reviewEdits: bool(agents.reviewEdits, d.agents.reviewEdits),
       networkRetryWindow: oneOf(
         agents.networkRetryWindow,
         ["off", "15m", "1h", "4h", "24h"] as const,
