@@ -1155,6 +1155,7 @@
   "Cannot lay out the diagram: {error}": "Cannot lay out the diagram: {error}",
   "Cannot list the manage.py commands": "Cannot list the manage.py commands",
   "Cannot load Gradle configurations": "Cannot load Gradle configurations",
+  "Cannot load all rows of {table}": "Cannot load all rows of {table}",
   "Cannot load library sources": "Cannot load library sources",
   "Cannot load the image: {error}": "Cannot load the image: {error}",
   "Cannot make '{name}' static: 1 usage may call it through a class": "Cannot make '{name}' static: 1 usage may call it through a class",
