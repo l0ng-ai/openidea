@@ -466,6 +466,8 @@ pub fn run() {
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
             tracing::info!(restart, "exiting");
+            #[cfg(target_os = "linux")]
+            app_badge::clear_on_exit();
             if let Some(state) = app.try_state::<AppState>() {
                 let reason = if restart {
                     ide_agent::AgentShutdownReason::Restart

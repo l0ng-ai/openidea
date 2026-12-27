@@ -7643,6 +7643,8 @@ export type AppInfo = {
 	wayland: boolean,
 	/**  Linux: the WebKitGTK release the app runs against (`major.minor.micro`). */
 	webkitVersion: string | null,
+	/**  Linux: the desktop shows a count on the app's launcher (`app_badge.rs`). */
+	launcherBadge: boolean,
 	/**  Caption buttons of the frameless title bar: the desktop's layout on Linux. */
 	windowButtons: WindowButtonLayout,
 };
