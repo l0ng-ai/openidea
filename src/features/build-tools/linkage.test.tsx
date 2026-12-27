@@ -1041,6 +1041,40 @@ it("shows a banner above an unlinked pom.xml that loads or skips it", async () =
   expect(banner("/p/d/pom.xml")).not.toBeNull();
 });
 
+it("shows a banner above an unlinked Gradle script that loads its build or skips it", async () => {
+  const { useBanner } = useEditorBanners.getState().banners.get("gradle.unlinkedBuild")!;
+  const banner = (path: string) => renderHook(() => useBanner(path)).result.current;
+  const linked = { dir: "api", syncedAt: 1, projects: [{ path: ":", dir: "api", buildFile: "api/build.gradle.kts" }] };
+  act(() => useBuild.setState((s) => ({ model: { ...s.model!, gradle: [linked as unknown as GradleModel] } })));
+  expect(banner("/p/api/build.gradle.kts")).toBeNull();
+  expect(banner("/p/api/buildSrc/build.gradle.kts")).toBeNull();
+  expect(banner("/p/x/src/test/resources/build.gradle")).toBeNull();
+  // A module's script loads the build whose settings list it.
+  mocks.kind.mockImplementation(async (path: string) => (path === "/p/a/b/settings.gradle" ? "file" : null));
+  mocks.link.mockResolvedValue(useBuild.getState().model);
+  const shown = banner("/p/a/b/app/build.gradle")!;
+  await act(async () => shown.actions![0]!.run());
+  await waitFor(() => expect(mocks.link).toHaveBeenCalledWith(["/p/a/b/settings.gradle"]));
+
+  const skip = banner("/p/c/build.gradle")!.actions![1]!;
+  act(() => skip.run());
+  expect(banner("/p/c/build.gradle")).toBeNull();
+  expect(banner("/p/c/sub/build.gradle")).toBeNull();
+  expect(banner("/p/d/build.gradle")).not.toBeNull();
+});
+
+it("shows a banner above an unlinked build.sbt, not one of a build above", () => {
+  const { useBanner } = useEditorBanners.getState().banners.get("sbt.unlinkedBuild")!;
+  const banner = (path: string) => renderHook(() => useBanner(path)).result.current;
+  const sbt = [{ dir: "api", syncedAt: 1 }] as unknown as BuildModel["sbt"];
+  act(() => useBuild.setState((s) => ({ model: { ...s.model!, sbt } })));
+  expect(banner("/p/api/build.sbt")).toBeNull();
+  expect(banner("/p/api/core/build.sbt")).toBeNull();
+  const skip = banner("/p/a/b/c/d/build.sbt")!.actions![1]!;
+  act(() => skip.run());
+  expect(banner("/p/a/b/c/d/build.sbt")).toBeNull();
+});
+
 it("stops suggesting a project the user unlinked", async () => {
   await act(async () => {
     await executeAction("maven.unlinkProjects", { pom: "a/pom.xml" });
