@@ -557,6 +557,7 @@ export const intellijMacos: Record<string, string[]> = {
   "db.revertChanges": ["Meta+Alt+Z"],
   // Data editor (table editor / result grid), IDEA's Console.TableResult.* defaults.
   "db.reloadPage": ["Meta+R"],
+  "db.autoRefresh": [],
   "db.firstPage": [],
   "db.previousPage": ["Meta+Alt+Up"],
   "db.nextPage": ["Meta+Alt+Down"],

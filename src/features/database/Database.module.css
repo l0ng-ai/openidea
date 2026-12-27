@@ -904,6 +904,22 @@
   background: var(--border);
   flex: none;
 }
+/* Auto-Refresh's state on its icon, as IDEA draws it (IconBadge.dotX, dotY, dotRadius, borderWidth): a dot in a gap cut
+   out of the icon, which shows any toolbar tint or hover behind it. */
+.autoRefresh {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.autoRefreshOn svg {
+  mask-image: radial-gradient(circle at 13.2px 2.8px, transparent 4px, var(--fg) 4px);
+}
+.autoRefreshDot {
+  position: absolute;
+  left: calc(50% + 2px);
+  top: calc(50% - 8px);
+  pointer-events: none;
+}
 .output {
   flex: 1;
   min-height: 0;

@@ -12,6 +12,7 @@ import {
   resetNavigationModifier,
 } from "@/platform/navigationModifier";
 import { hoverExtension, hoverSource } from "./hover";
+import { startGesture } from "./navigation";
 
 const docHover: ContributedHover = (state, pos) => {
   const w = state.wordAt(pos);
@@ -108,6 +109,25 @@ describe.each([
     view = editor();
     const pending = hoverSource(view, 2);
     key("keydown", mod, { [flag]: true });
+    expect(await pending).toBeNull();
+  });
+
+  it.each(["aria-hidden", "hidden"])("drops a late hover when its pane is hidden via %s", async (attribute) => {
+    view = editor();
+    const pane = view.dom.parentElement!;
+    const pending = hoverSource(view, 2);
+    pane.setAttribute(attribute, "true");
+    expect(await pending).toBeNull();
+    expect(await hoverSource(view, 2)).toBeNull();
+
+    pane.removeAttribute(attribute);
+    expect(await hoverSource(view, 2)).not.toBeNull();
+  });
+
+  it("a navigation gesture started while the request is in flight: the late answer is dropped (#14311)", async () => {
+    view = editor();
+    const pending = hoverSource(view, 2);
+    startGesture(view);
     expect(await pending).toBeNull();
   });
 
