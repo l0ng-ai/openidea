@@ -2072,6 +2072,11 @@ export const commands = {
 	 *  packaging, duplicate definitions and unknown elements. Cancel with `cancel_request(request)`.
 	 */
 	mavenPomModelProblems: (pom: string, request: RequestId) => typedError<PomModelProblem[], IdeError>(__TAURI_INVOKE("maven_pom_model_problems", { pom, request })),
+	/**
+	 *  Usages of the Maven property at `pos` (a `${property}` reference or a `<properties>` entry):
+	 *  every declaration and reference in the project's POMs and the parent chain.
+	 */
+	mavenPropertyUsages: (pom: string, pos: Pos, request: RequestId) => typedError<Location[] | null, IdeError>(__TAURI_INVOKE("maven_property_usages", { pom, pos, request })),
 	/**  Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked. */
 	mavenSpringStarters: (path: string, request: RequestId) => typedError<SpringStarters, IdeError>(__TAURI_INVOKE("maven_spring_starters", { path, request })),
 	/**
