@@ -2002,7 +2002,8 @@ pid. If the root is missing from the snapshot, the array is empty.
 After Stop, rows keep coming while the root process shuts down.
 Once it exits, samples are empty until the rest of the run exits.
 On Linux and macOS a second Stop kills it;
-on Windows the host ends it within seconds.
+on Windows the host ends it once the Time limit for Run/Debug process
+termination setting runs out.
 
 The host sends at most 64 rows. It sets `truncated` when more processes
 belong to the run or Windows returned a partial job list. A sum of those
