@@ -12,6 +12,7 @@ import {
   resetNavigationModifier,
 } from "@/platform/navigationModifier";
 import { hoverExtension, hoverSource } from "./hover";
+import { startGesture } from "./navigation";
 
 const docHover: ContributedHover = (state, pos) => {
   const w = state.wordAt(pos);
@@ -108,6 +109,13 @@ describe.each([
     view = editor();
     const pending = hoverSource(view, 2);
     key("keydown", mod, { [flag]: true });
+    expect(await pending).toBeNull();
+  });
+
+  it("a navigation gesture started while the request is in flight: the late answer is dropped (#14311)", async () => {
+    view = editor();
+    const pending = hoverSource(view, 2);
+    startGesture(view); // ⌘-click navigated away; a hidden diff stays mounted, so only the gesture outdates the answer.
     expect(await pending).toBeNull();
   });
 

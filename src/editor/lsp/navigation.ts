@@ -527,6 +527,11 @@ let gestures = 0;
  * Starts a go-to gesture on `view`, superseding the one before (its pending hint closes): the
  * result is true once a later gesture, an edit or a closed editor outdates this one.
  */
+/** The current navigation gesture of `view`; a hover request started before a later gesture outdates it. */
+export function currentGesture(view: EditorView): number {
+  return latestGesture.get(view) ?? 0;
+}
+
 export function startGesture(view: EditorView): () => boolean {
   const gesture = ++gestures;
   latestGesture.set(view, gesture);
