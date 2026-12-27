@@ -490,15 +490,27 @@ export const openideaTheme = EditorView.theme({
   ...overviewStyles,
 
   // Sticky lines (cm/stickyScroll.ts)
-  ".cm-openidea-sticky": {
+  ".cm-openidea-stickyLayer": {
     position: "absolute",
-    zIndex: "2",
+    top: "0",
+    left: "0",
+    // Over the gutter (200), which the rows cover too.
+    zIndex: "201",
+    userSelect: "none",
+  },
+  ".cm-openidea-stickyScope": { position: "absolute", left: "0", pointerEvents: "none" },
+  ".cm-openidea-sticky": {
+    position: "sticky",
+    left: "0",
     boxSizing: "border-box",
     backgroundColor: "var(--bg-editor, var(--bg-island, var(--bg-app)))",
-    borderBottom: "1px solid var(--editor-gutter-border)",
-    boxShadow: "0 3px 6px -2px color-mix(in srgb, var(--fg-strong) 12%, transparent)",
     overflow: "hidden",
     cursor: "default",
+    pointerEvents: "auto",
+  },
+  ".cm-openidea-sticky[data-edge]": {
+    boxShadow:
+      "0 1px 0 var(--editor-gutter-border), 0 3px 6px -2px color-mix(in srgb, var(--fg-strong) 12%, transparent)",
   },
   ".cm-openidea-stickyLine": { display: "flex", whiteSpace: "pre" },
   ".cm-openidea-stickyLine:hover": { backgroundColor: "var(--editor-caret-row)" },
