@@ -74,6 +74,7 @@ use ide_vcs::Repo;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::Hasher;
@@ -6180,7 +6181,7 @@ impl AgentManager {
                 let (grouped, backfill) = read_changes(&self.shared, at.cwd().to_path_buf(), move |wc| {
                     if let Some(wc) = wc {
                         let uncommitted = backend_changes::changes(wc, &before, saved.as_deref(), touched.as_deref())?;
-                        return Ok((AgentChanges { uncommitted, commits: Vec::new() }, None));
+                        return Ok((AgentChanges { uncommitted, ..Default::default() }, None));
                     }
                     let orig_at = at.clone();
                     let orig_touched = touched.clone();
@@ -6305,27 +6306,32 @@ impl AgentManager {
             else {
                 return Ok(None);
             };
-            let rev =
-                if let Some(wt_root) = worktree::nested_linked_worktree_for_path(at.cwd(), &path, trust.as_deref()) {
-                    match view {
-                        AgentChangesView::Group => worktree::head_commit(&wt_root)?,
-                        _ => worktree::inspect_linked_worktree(at.cwd(), &wt_root)
-                            .and_then(|info| info.base_commit)
-                            .or(worktree::head_commit(&wt_root)?),
+            let rev = if let Some(wt_root) =
+                worktree::nested_linked_worktree_for_path(at.cwd(), &path, trust.as_deref())
+            {
+                match view {
+                    AgentChangesView::Group => worktree::head_commit(&wt_root)?,
+                    _ => worktree::inspect_linked_worktree(at.cwd(), &wt_root)
+                        .and_then(|info| info.base_commit)
+                        .or(worktree::head_commit(&wt_root)?),
+                }
+            } else if worktree::path_under_claude_worktree(at.cwd(), &path) {
+                return Ok(None);
+            } else {
+                let (rev, before) = match view {
+                    AgentChangesView::Group => {
+                        let head = worktree::head_commit(at.cwd())?;
+                        let before = at.uncommitted_before(&before, head.as_deref())?;
+                        (head, before)
                     }
-                } else if worktree::path_under_claude_worktree(at.cwd(), &path) {
-                    return Ok(None);
-                } else {
-                    if view == AgentChangesView::SinceStart
-                        && let Some(text) = worktree::text_at_task_start(&at, &path, &before, saved.as_deref())?
-                    {
-                        return Ok(text);
-                    }
-                    match view {
-                        AgentChangesView::Group => worktree::head_commit(at.cwd())?,
-                        _ => at.rev()?,
-                    }
+                    _ => (at.rev()?, Cow::Borrowed(&*before)),
                 };
+                let start = worktree::text_at_task_start(at.cwd(), &path, rev.as_deref(), &before, saved.as_deref())?;
+                if let Some(text) = start {
+                    return Ok(text);
+                }
+                rev
+            };
             match rev {
                 Some(rev) => worktree::file_at_with_trust(at.cwd(), &path, &rev, trust.as_deref()),
                 None => Ok(None),
@@ -6846,13 +6852,21 @@ impl AgentManager {
                     backend_changes::roll_back_task(wc, &before, saved.as_deref(), touched, selected)?;
                 return Ok((base_root, restamped, restored));
             }
-            let (changes, rev) = match view {
-                AgentChangesView::Group => (
-                    at.grouped_changes(&before, saved.as_deref(), touched.as_deref())?.uncommitted,
-                    worktree::head_commit(at.cwd())?,
-                ),
+            let (changes, rev, before) = match view {
+                AgentChangesView::Group => {
+                    // As it is listed: an external worktree has commits of its own too.
+                    let at = match resolve_effective_base(&project_root, at.clone(), None, trust.as_deref()) {
+                        EffectiveBase::Resolved { base, .. } => base,
+                        EffectiveBase::Untrusted => return Err(IdeError::invalid("Git repository is not trusted")),
+                    };
+                    let changes = at.grouped_changes(&before, saved.as_deref(), touched.as_deref())?.uncommitted;
+                    let head = worktree::head_commit(at.cwd())?;
+                    let before = at.uncommitted_before(&before, head.as_deref())?;
+                    (changes, head, before)
+                }
                 AgentChangesView::SinceStart | AgentChangesView::LastTurn => {
-                    (at.changes(&before, saved.as_deref(), touched.as_deref())?, at.rev()?)
+                    let changes = at.changes(&before, saved.as_deref(), touched.as_deref())?;
+                    (changes, at.rev()?, Cow::Borrowed(&*before))
                 }
             };
             let changes = worktree::made_by_task(changes, touched.as_deref());
