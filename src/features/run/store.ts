@@ -110,7 +110,7 @@ import {
 } from "./tomcatSession";
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
-import { t, tx, txPart } from "@/platform/i18n";
+import { tx, txPart } from "@/platform/i18n";
 import { promptInput } from "@/workbench/inputDialogs";
 import { followLaunchBuild } from "@/workbench/contributions";
 import { UnityTestRunEvents } from "./testing/unity";
@@ -1319,12 +1319,12 @@ async function runUnityTestsSession(sessionId: string, generation: number, confi
 
 async function remoteElevationPassword(): Promise<string | null> {
   return promptInput({
-    title: t("Run with elevated privileges"),
-    label: t("Enter the password for sudo on the remote host:"),
-    hint: t("Used once for this launch and not saved."),
+    title: tx("Run with elevated privileges"),
+    label: tx("Enter the password for sudo on the remote host:"),
+    hint: tx("Used once for this launch and not saved."),
     secret: true,
     keepWhitespace: true,
-    validate: (value) => (value.length > 0 ? null : t("Password is required")),
+    validate: (value) => (value.length > 0 ? null : tx("Password is required")),
   });
 }
 
@@ -1701,7 +1701,7 @@ async function startRunIn(
       if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
         return getSession(sessionId) ?? null;
       if (elevationPassword === null) {
-        enqueue(sessionId, { kind: "system", text: t("Elevated launch cancelled.") + "\n" });
+        enqueue(sessionId, { kind: "system", text: tx("Elevated launch cancelled.") + "\n" });
         flush(sessionId);
         patchSession(sessionId, { status: "failed", endedAt: Date.now() });
         return getSession(sessionId) ?? null;

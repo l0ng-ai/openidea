@@ -2,7 +2,7 @@
  * Debug sessions as the UI sees them, fed by `IdeEvent::Debug` and by pulls
  * (threads, frames, locals) after each stop.
  */
-import { t, tx } from "@/platform/i18n";
+import { tx } from "@/platform/i18n";
 import { promptInput } from "@/workbench/inputDialogs";
 import { logError } from "@/platform/errorLog";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -1086,12 +1086,12 @@ function attachedAt(cwd: string | null): (() => AttachedModule) | undefined {
 
 async function remoteElevationPassword(): Promise<string | null> {
   return promptInput({
-    title: t("Run with elevated privileges"),
-    label: t("Enter the password for sudo on the remote host:"),
-    hint: t("Used once for this launch and not saved."),
+    title: tx("Run with elevated privileges"),
+    label: tx("Enter the password for sudo on the remote host:"),
+    hint: tx("Used once for this launch and not saved."),
     secret: true,
     keepWhitespace: true,
-    validate: (value) => (value.length > 0 ? null : t("Password is required")),
+    validate: (value) => (value.length > 0 ? null : tx("Password is required")),
   });
 }
 
