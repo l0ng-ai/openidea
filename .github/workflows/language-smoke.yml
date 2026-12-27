@@ -379,5 +379,9 @@ jobs:
           pattern="^($(echo "${{ join(matrix.group.languages, '|') }}"))$"
           status=0
           pnpm smoke smoke/run.test.ts -t "$pattern" || status=1
-          pnpm smoke smoke/debug.test.ts -t "$pattern" || status=1
+          debug_pattern="$pattern"
+          if [[ " ${{ join(matrix.group.languages, ' ') }} " == *" java "* ]]; then
+            debug_pattern="$pattern|^java Maven POM "
+          fi
+          pnpm smoke smoke/debug.test.ts -t "$debug_pattern" || status=1
           exit "$status"

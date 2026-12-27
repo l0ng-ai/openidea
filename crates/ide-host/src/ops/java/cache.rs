@@ -15,6 +15,8 @@ use std::time::SystemTime;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Outputs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected_classpath: Option<Vec<PathBuf>>,
     fingerprint: Option<LaunchFingerprint>,
     pub snapshot: PathBuf,
     pub originals: Vec<PathBuf>,
@@ -282,6 +284,58 @@ impl Session {
         }
     }
 
+    pub(super) fn selected_classpath(&self, module: &Path, test: bool) -> Option<Vec<PathBuf>> {
+        let record = record_path(module, &self.cache, module, test)?;
+        let output: Outputs = serde_json::from_slice(&fs::read(record).ok()?).ok()?;
+        let classpath = output.selected_classpath?;
+        (output.snapshot.is_dir() && classpath.iter().all(|path| path.exists())).then_some(classpath)
+    }
+
+    pub(super) fn save_selected_classpath(
+        &mut self,
+        module: &Path,
+        test: bool,
+        classpath: &str,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<PathBuf>> {
+        self.initialize();
+        let record = record_path(module, &self.cache, module, test).unwrap();
+        let snapshots = self.cache.join("java-launch/snapshots");
+        fs::create_dir_all(&snapshots)?;
+        let snapshot = tempfile::Builder::new().prefix("launch-").tempdir_in(snapshots)?;
+        let mut originals = Vec::new();
+        let mut paths = Vec::new();
+        for path in std::env::split_paths(classpath) {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            if path.is_dir() {
+                let copy = snapshot.path().join(originals.len().to_string());
+                ide_vfs::copy(&path, &copy)?;
+                originals.push(path);
+                paths.push(copy);
+            } else {
+                paths.push(path);
+            }
+        }
+        let previous = fs::read(&record).ok().and_then(|bytes| serde_json::from_slice::<Outputs>(&bytes).ok());
+        let output = Outputs {
+            selected_classpath: Some(paths.clone()),
+            fingerprint: None,
+            snapshot: snapshot.path().to_owned(),
+            originals,
+            output_stamps: None,
+            failure: None,
+            authoritative: false,
+        };
+        write_record(&record, &output)?;
+        snapshot.keep();
+        if let Some(previous) = previous {
+            self.unreferenced.push(previous.snapshot);
+        }
+        Ok(paths)
+    }
+
     pub(super) fn build(
         &mut self,
         root: &Path,
@@ -514,7 +568,15 @@ impl Session {
                 "Maven outputs changed or lacked classes while copying the launch snapshot; it will not be reused"
             );
         }
-        let mut outputs = Outputs { fingerprint: None, snapshot, originals, output_stamps, failure, authoritative };
+        let mut outputs = Outputs {
+            selected_classpath: None,
+            fingerprint: None,
+            snapshot,
+            originals,
+            output_stamps,
+            failure,
+            authoritative,
+        };
         if outputs.failure.is_none()
             && consistent
             && complete
@@ -1452,6 +1514,7 @@ mod tests {
         let record = cache.join("java-launch/records/deep/module/test.json");
         fs::create_dir_all(record.parent().unwrap()).unwrap();
         let outputs = Outputs {
+            selected_classpath: None,
             fingerprint: None,
             snapshot: retained.clone(),
             originals: Vec::new(),

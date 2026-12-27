@@ -1865,6 +1865,34 @@ pub fn build_for_launch(
     Ok(built.pop().unwrap())
 }
 
+/// Build a selected Maven reactor and capture its classpath before another IDE build
+/// can replace its output directories.
+#[allow(clippy::too_many_arguments)]
+pub fn build_selected_maven_launch<T>(
+    root: &Path,
+    model: &BuildModel,
+    module: &Path,
+    test: bool,
+    cancel: &CancellationToken,
+    on_event: &(dyn Fn(BuildEvent) + Sync),
+    capture: impl FnOnce() -> IdeResult<T>,
+) -> IdeResult<T> {
+    let plan = launch_plan(root, model, module, test, BuildKind::Rebuild, cancel)?;
+    let outputs = maven_outputs(root);
+    let _outputs = acquire_turn(
+        || outputs.try_write(),
+        cancel,
+        || {
+            on_event(BuildEvent::Progress { message: WAITING.into(), fraction: None });
+        },
+    )?;
+    let result = run_sharing_outputs(root, &plan, cancel, on_event)?;
+    if let Some(failure) = launch_failure(&result) {
+        return Err(IdeError::internal(failure));
+    }
+    capture()
+}
+
 /// [`build_for_launch`] of several modules of one Maven reactor in a single Maven run:
 /// one result per module, in order, sharing the build's failure.
 pub fn build_for_launches(
