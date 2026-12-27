@@ -297,6 +297,18 @@ pub fn menu_fingerprint(
     cancel: &CancellationToken,
 ) -> IdeResult<Option<LaunchFingerprint>> {
     let plan = plan(root, model, BuildKind::Build, file, None, None, cancel)?;
+    menu_fingerprint_for_plan(root, model, file, &plan, cancel)
+}
+
+/// [`menu_fingerprint`] for a menu build whose [`BuildPlan`] is already known: `None` when it
+/// is not a Maven build (other build systems use their own up-to-date checks).
+pub(crate) fn menu_fingerprint_for_plan(
+    root: &Path,
+    model: &BuildModel,
+    file: Option<&Path>,
+    plan: &BuildPlan,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<LaunchFingerprint>> {
     if plan.system != BuildSystem::Maven {
         return Ok(None);
     }
@@ -305,7 +317,7 @@ pub fn menu_fingerprint(
     if projects.is_empty() {
         return Ok(None);
     }
-    let Some(collected) = collect(root, &projects, &plan, None)? else { return Ok(None) };
+    let Some(collected) = collect(root, &projects, plan, None)? else { return Ok(None) };
     let Collected { inputs, environment, steps, inherited_hash } = collected;
     let scope = file.map(|f| rel_str(root, f));
     let parameters = serde_json::to_string(&("menu-build", scope, steps, environment, inherited_hash))
@@ -364,6 +376,12 @@ impl LaunchFingerprint {
             matches!(stamp, Some((_, modified, Some(_))) if *modified > since)
                 && !path.components().any(|c| c.as_os_str() == "target")
         })
+    }
+
+    /// Whether any input was written after `since`, wherever it lives: unlike [`Self::edited_since`],
+    /// no folder is assumed to hold only build outputs.
+    pub(crate) fn any_edited_since(&self, since: SystemTime) -> bool {
+        self.files.values().any(|stamp| matches!(stamp, Some((_, modified, _)) if *modified > since))
     }
 
     /// The fingerprint of `parameters` and the files under `inputs` (see [`scan_all`]).
