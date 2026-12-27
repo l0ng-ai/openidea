@@ -506,7 +506,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `agents.limits`          | low    | API 1.24: `host::agent_usage_limits` and `agent-limits-changed` events, read the latest usage-limit windows reported by configured agents                                                                                              |
 | `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                                                                   |
 | `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                                                                             |
-| `run.metrics`            | low    | API 1.28: process ids, names, resident memory, CPU use and thread counts for runs and debug sessions in trusted projects                                                                                                               |
+| `run.metrics`            | low    | API 1.28: process ids, names, resident memory, CPU use and thread counts for runs and debug sessions (including attached processes) in trusted projects                                                                                |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's

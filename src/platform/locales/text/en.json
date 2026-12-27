@@ -5506,7 +5506,7 @@
   "Read table structures of connected database sources in trusted projects, without rows or passwords": "Read table structures of connected database sources in trusted projects, without rows or passwords",
   "Read the clipboard's text and images when you run one of its commands": "Read the clipboard's text and images when you run one of its commands",
   "Read the focused editor's file and selection": "Read the focused editor's file and selection",
-  "Read the names, memory, CPU and thread counts of processes your runs and debug sessions start in trusted projects": "Read the names, memory, CPU and thread counts of processes your runs and debug sessions start in trusted projects",
+  "Read the names, memory, CPU and thread counts of processes your runs and debug sessions start or attach to in trusted projects": "Read the names, memory, CPU and thread counts of processes your runs and debug sessions start or attach to in trusted projects",
   "Read the project's resolved Maven and Gradle dependencies": "Read the project's resolved Maven and Gradle dependencies",
   "Read the run target's PHP again": "Read the run target's PHP again",
   "Read usage limits reported by configured agents": "Read usage limits reported by configured agents",

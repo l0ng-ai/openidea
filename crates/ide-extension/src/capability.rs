@@ -219,7 +219,7 @@ impl Capability {
             Self::Agents => "Fork a recorded agent session into a new task in the open project".into(),
             Self::AgentsLimits => "Read usage limits reported by configured agents".into(),
             Self::RunOutput => "Read stdout and stderr output from Run and Debug consoles in trusted projects".into(),
-            Self::RunMetrics => "Read the names, memory, CPU and thread counts of processes your runs and debug sessions start in trusted projects".into(),
+            Self::RunMetrics => "Read the names, memory, CPU and thread counts of processes your runs and debug sessions start or attach to in trusted projects".into(),
             Self::CodeSemantics => {
                 "Query language server symbol definitions, types, references and outlines in trusted projects".into()
             }
@@ -657,7 +657,7 @@ mod tests {
         assert_eq!(capability.to_string(), "run.metrics");
         assert_eq!(
             capability.describe(),
-            "Read the names, memory, CPU and thread counts of processes your runs and debug sessions start in trusted projects"
+            "Read the names, memory, CPU and thread counts of processes your runs and debug sessions start or attach to in trusted projects"
         );
         assert_eq!(capability.risk(), Risk::Low);
     }
