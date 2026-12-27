@@ -600,6 +600,44 @@ async fn agent_review_files_ide_rename() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn agent_review_a_refactoring_during_a_turn_is_the_users() {
+    let f = Fixture::new();
+    let paths: Vec<_> = (0..200).map(|i| f.write(&format!("{i:03}"), "One\nsame\nold\n")).collect();
+    f.commit();
+    let id = f.start().await;
+    for path in &paths {
+        fs::write(path, "One\nsame\nagent\n").unwrap();
+    }
+    f.notify(&paths);
+    f.count(paths.len()).await;
+    let project = f.host.project("main").unwrap();
+    let range = Range::new(Pos::new(0, 0), Pos::new(0, 3));
+    let rename = |path: &PathBuf| FileEdit::Edit {
+        path: path.clone().into(),
+        version: None,
+        edits: vec![TextEdit { range, new_text: "Two".into() }],
+    };
+    let edit = WorkspaceEdit { files: paths.iter().map(rename).collect(), ..Default::default() };
+    // The files are read again and again while the refactoring writes them.
+    std::thread::scope(|scope| {
+        let applied = scope.spawn(|| project.documents.apply_workspace_edit_quietly(&edit).unwrap());
+        while !applied.is_finished() {
+            f.notify(&paths);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let files = f.finish(&id).await;
+    assert_eq!(files.len(), paths.len());
+    let taken: Vec<_> = files.iter().filter(|file| file.hunks != 1).map(|file| &file.path.0).collect();
+    assert!(taken.is_empty(), "the user's line is among the agent's in {} files: {taken:?}", taken.len());
+    for path in &paths {
+        let answer = project.agents.review_hunks(path).unwrap();
+        assert_eq!(answer.text, "Two\nsame\nagent\n");
+        assert_eq!(answer.hunks[0].old_text, "old\n");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn agent_review_commit_source_last_action_without_watcher() {
     let f = Fixture::new();
     let path = f.write("a", "initial\n");
