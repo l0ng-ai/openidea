@@ -4,20 +4,14 @@
  * using the run console's link parser and navigation. Like IDEA, each trace
  * is a tab of the Run tool window, next to the run sessions.
  */
-import { useState } from "react";
 import { create } from "zustand";
 import { registerActions } from "@/platform/actions";
-import { fontWeightOf } from "@/platform/editorSettings";
-import { resolveMonoFont } from "@/platform/fonts";
-import { useProject } from "@/platform/project";
-import { registerOverlay, toolWindowService } from "@/workbench/contributions";
-import { Dialog, T } from "@/ui";
+import { registerOverlay } from "@/workbench/contributions";
+import { lazyWhen } from "@/ui";
 import { ConsoleModel } from "./console";
-import { ConsoleView } from "./ConsoleView";
 import { findOutputLinks } from "./links";
 import { useRun } from "./store";
 import type { TestResults } from "./testing";
-import styles from "./StackTrace.module.css";
 import { tx } from "@/platform/i18n";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import { isThreadDump, parseThreadDump, type ThreadDump } from "./threadDump/parse";
@@ -173,76 +167,10 @@ async function openDialog() {
   useStackTraces.setState({ dialog: countFrames(normalizeTrace(clip)) > 0 ? clip : "" });
 }
 
-function StackTraceDialogOverlay() {
-  const initial = useStackTraces((s) => s.dialog);
-  if (initial === null) return null;
-  return <StackTraceDialog initial={initial} />;
-}
-
-function StackTraceDialog({ initial }: { initial: string }) {
-  const [text, setText] = useState(initial);
-  const editor = useProject((s) => s.settings?.editor);
-  const { family, size } = resolveMonoFont(undefined, editor);
-  const close = () => useStackTraces.setState({ dialog: null });
-  const ok = () => {
-    if (!addStackTrace(text)) return;
-    close();
-    toolWindowService().show("run", true);
-  };
-  return (
-    <Dialog
-      open
-      title="Analyze Stack Trace"
-      onClose={close}
-      width={634}
-      minWidth={340}
-      minHeight={220}
-      resizable="both"
-      className={styles.dialog}
-      buttons={[
-        { label: "Analyze", role: "default", disabled: !text.trim(), onClick: ok },
-        { label: "Cancel", role: "cancel" },
-      ]}
-    >
-      <div className={styles.form}>
-        <label className={styles.label} htmlFor="stacktrace-text">
-          <T>Put a stack trace or a complete thread dump here:</T>
-        </label>
-        <textarea
-          id="stacktrace-text"
-          className={styles.text}
-          spellCheck={false}
-          style={{
-            fontFamily: family,
-            fontSize: size,
-            fontWeight: fontWeightOf(editor?.fontWeight, 400),
-            lineHeight: editor?.lineHeight ? `${editor.lineHeight}px` : undefined,
-            tabSize: editor?.tabSize || 4,
-          }}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          data-autofocus=""
-        />
-      </div>
-    </Dialog>
-  );
-}
-
-/** A trace tab's console in the Run tool window. */
-export function StackTracePanel({ tab }: { tab: TraceTab }) {
-  const root = useProject((s) => s.project?.root ?? "/");
-  return (
-    <ConsoleView
-      model={tab.model}
-      version={tab.model.size}
-      softWrap={false}
-      follow={false}
-      onFollowChange={() => {}}
-      cwd={root}
-      aria-label={tx`Stack trace ${tab.title}`}
-    />
-  );
-}
+const StackTraceDialogOverlay = lazyWhen(
+  () => useStackTraces((s) => s.dialog !== null),
+  () => import("./StackTraceViews").then((m) => m.StackTraceDialogOverlay),
+);
 
 export function activateStackTrace(): () => void {
   const disposers = [

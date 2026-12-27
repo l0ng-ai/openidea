@@ -10,6 +10,7 @@ import {
   type EditorService,
 } from "@/workbench/contributions";
 import { useFormFactor } from "@/platform/formFactor";
+import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { setCompactMode, useCompactMode } from "@/ui/density";
 import { isToolWindowVisible, resetToolWindowLayout, showToolWindow } from "@/workbench/toolwindows/store";
@@ -25,6 +26,7 @@ import { defineViewUiPoints } from "../uiPoints";
 import { clearUiContributions, syncUiContributions } from "../projection";
 import { usePlugins } from "../store";
 import * as ptyModule from "../views/ptyBridge";
+import { CustomEditor, customEditorInput } from "../views/customEditor";
 import { clearPendingViewMessages, deliverViewMessage, onViewMessage } from "../views/viewStore";
 import { FRAME_TAG, frameDocument } from "../views/frame";
 import {
@@ -319,6 +321,49 @@ describe("WebView", () => {
         ],
       ]),
     );
+  });
+
+  it("notifies a binary editor once per disk change to its own file", async () => {
+    setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl: async () => "about:blank" });
+    const path = "/project/report.pdf";
+    const input = customEditorInput(
+      "acme.draw",
+      {
+        id: "draw",
+        title: "Draw",
+        patterns: ["*.pdf"],
+        priority: "default",
+        binary: true,
+        web: "web/index.html",
+      },
+      path,
+    );
+    const view = render(<CustomEditor input={input} />);
+    const { posted, send } = await frameOf(view.container);
+    const changes = () => posted.flatMap((message) => (message.document ? [message.document] : []));
+    act(() => {
+      emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/project/other.pdf"], removed: [] });
+      emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [path], removed: [] });
+      emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [], removed: [path] });
+      emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [path], removed: [] });
+    });
+    expect(changes()).toEqual([
+      { version: 1, text: "" },
+      { version: 2, text: "" },
+      { version: 3, text: "" },
+    ]);
+    send({ call: 1, op: "document.get" });
+    await waitFor(() =>
+      expect(posted.find((event) => event.reply === 1)?.value).toEqual({
+        version: 3,
+        text: "",
+        readOnly: true,
+        name: "report.pdf",
+      }),
+    );
+    view.unmount();
+    emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [], removed: [] });
+    expect(changes()).toHaveLength(3);
   });
 
   it("reads only bounded ranges from a binary editor's document", async () => {

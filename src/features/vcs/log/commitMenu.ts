@@ -1,3 +1,4 @@
+import { lazyFunction } from "@/platform/lazyFunction";
 import type { Commit } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
@@ -6,9 +7,10 @@ import { branchMenu, inRepo } from "../branchMenu";
 import { gitLogContextActions } from "../gitPluginActions";
 import { canApplyCommits, commitKey, commitRepo, type RepoCommit } from "../multiRoot";
 import { undoCommitProblem } from "../rebasePlan";
-import { browseRepositoryAt } from "../RevisionBrowser";
 import { currentRepoRoot, knownGitBranches, useVcs, vcsKindOf } from "../store";
 import type { FileHistoryCommitArg, FileHistoryCommitsArg } from "../historyActions";
+
+const browseRepositoryAt = lazyFunction(() => import("../RevisionBrowser"), "browseRepositoryAt");
 
 /**
  * The commit context menu in Git Log and File History, in the order of the IDE's Git Log menu.

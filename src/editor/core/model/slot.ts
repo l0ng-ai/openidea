@@ -35,7 +35,14 @@ import {
 import { showContextMenu } from "@/ui";
 import { usePlatform } from "@/platform/platformInfo";
 import { alignScrollOnWayland } from "../cm/alignScrollOnWayland";
-import { appearanceEffects, baseExtensions, compartments, contributionExtensions, prefsOf } from "../cm/setup";
+import {
+  appearanceEffects,
+  baseExtensions,
+  compartments,
+  contributionExtensions,
+  prefsOf,
+  type BuiltContributions,
+} from "../cm/setup";
 import {
   effectiveAppearance,
   fontZoomVersion,
@@ -143,6 +150,7 @@ export class EditorSlot {
   /** First visible line (0-based) when the view was last unmounted. */
   private savedTopLine: number | undefined;
   private contributionsVersion: number;
+  private readonly contributions: BuiltContributions = new Map();
   disposed = false;
   /** Focus the view as soon as it is mounted. */
   wantsFocus = false;
@@ -188,6 +196,7 @@ export class EditorSlot {
           wrapOverride: model.softWrapOverride,
           renderedDocsOverride: model.renderedDocsOverride,
           extra: this.slotExtensions(),
+          contributions: contributionExtensions(model.ctx(), this.contributions),
         }),
       ],
     });
@@ -511,12 +520,15 @@ export class EditorSlot {
     if (this.handle) this.handle.ctx = this.model.ctx();
   }
 
-  /** Re-applies editor contributions if the registry changed since this state was built. */
+  /** Applies what was registered and removed since; `force` rebuilds all, for a changed document context. */
   syncContributions(force = false) {
     const version = this.model.manager.contributionsVersion;
     if (!force && version === this.contributionsVersion) return;
     this.contributionsVersion = version;
-    this.reconfigure([compartments.contributions.reconfigure(contributionExtensions(this.model.ctx()))]);
+    if (force) this.contributions.clear();
+    this.reconfigure([
+      compartments.contributions.reconfigure(contributionExtensions(this.model.ctx(), this.contributions)),
+    ]);
   }
 
   // --- selection --------------------------------------------------------------

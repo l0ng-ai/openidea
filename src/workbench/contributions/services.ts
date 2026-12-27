@@ -443,6 +443,8 @@ export interface EndpointEntry {
 
 export interface EndpointProvider {
   id: string;
+  /** Stands in until the provider of the same id loads; taking its place changes no endpoints. */
+  placeholder?: boolean;
   endpoints(root: string): Promise<EndpointEntry[]>;
 }
 
@@ -472,8 +474,9 @@ export function runConfigurationsChanged() {
 }
 
 export function registerEndpointProvider(p: EndpointProvider): () => void {
+  const replaced = endpointProviders.get(p.id);
   endpointProviders.set(p.id, p);
-  endpointsChanged(true);
+  if (!replaced?.placeholder) endpointsChanged(true);
   return () => {
     if (endpointProviders.get(p.id) === p) {
       endpointProviders.delete(p.id);

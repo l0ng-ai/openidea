@@ -58,12 +58,6 @@ import {
 } from "./resources";
 import styles from "./RemoteResources.module.css";
 
-export const REMOTE_RESOURCES_WIDGET = {
-  id: "remote.resources",
-  title: "Remote Host Resources",
-  defaultVisible: true,
-} as const;
-
 const SPARK_W = 176;
 const SPARK_H = 28;
 const MIN_NET_CEILING_BPS = 256 * 1024;

@@ -21,7 +21,7 @@ import {
   focusedCellEditor,
   mirroredChange,
 } from "@/editor/api";
-import { openideaTheme } from "@/editor/core/cm/theme";
+import { openideaTheme, textCursorFor } from "@/editor/core/cm/theme";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { selectionMarks } from "@/editor/core/cm/selectionMarks";
 import { seamlessSelection } from "@/editor/core/cm/selectionLayer";
@@ -32,6 +32,7 @@ import { lineCommentStyle } from "@/editor/core/cm/comments";
 import { codeSoftWraps } from "@/editor/core/cm/prefs";
 import { cellPairing } from "./cellPairing";
 import { editorPrefs, lineCommentStyleFor } from "@/platform/editorSettings";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import type { EditorSettings } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -104,6 +105,8 @@ export function CellEditor({
     const configuration = [
       // Completion and hover popups leave the cell, whose border clips its content.
       tooltips({ parent: document.body, tooltipSpace: tooltipBounds }),
+      // Before `openideaTheme`, so the drawn I-beam wins over the theme's `cursor: text` (#14300).
+      textCursorFor(usePlatform.getState().os),
       openideaTheme,
       syntaxHighlighting(openideaHighlightStyle),
       lineNumbers(),

@@ -6,7 +6,8 @@ import { commands, type ProjectDiscovery } from "@/platform/ipc";
 import { provideProjectTrustPrompt } from "@/platform/projectTrust";
 import { useProject } from "@/platform/project";
 import { MessagesHost } from "@/workbench/messages";
-import { WorkspaceDialogHost, showWorkspaceDialog } from "../WorkspaceDialog";
+import { WorkspaceDialogHost } from "../WorkspaceDialog";
+import { showWorkspaceDialog } from "../workspaceDialogState";
 import { openProjectWithPolicy } from "../windows";
 import { openRemoteProject } from "@/workbench/projectWindow";
 

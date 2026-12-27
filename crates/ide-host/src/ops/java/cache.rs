@@ -568,9 +568,18 @@ pub(super) fn unchanged_build(
     .then_some(record.class_dirs)
 }
 
-/// Records a Maven build of a launch without jdtls for [`unchanged_build`]: `fingerprint` is
-/// that of its inputs when it succeeded and they didn't change while it ran, else `None`,
-/// which forgets the last one.
+/// Whether an input of the last Maven build of a launch without jdtls is gone from `current`:
+/// Maven never deletes the copy of a deleted resource from `target/classes`, only a clean does.
+pub(super) fn lost_input(root: &Path, cache: &Path, module: &Path, test: bool, current: &LaunchFingerprint) -> bool {
+    build_record_path(root, cache, module, test)
+        .and_then(|path| fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<BuildRecord>(&bytes).ok())
+        .is_some_and(|record| record.fingerprint.has_removed_input(current))
+}
+
+/// Records a Maven build of a launch without jdtls: `fingerprint` is that of its inputs.
+/// `class_dirs` is empty when it failed or they changed while it ran; the record then only
+/// serves [`lost_input`], not [`unchanged_build`].
 pub(super) fn record_build(
     root: &Path,
     cache: &Path,
@@ -938,6 +947,25 @@ mod delegation_tests {
         assert!(!needs_cleanup(root, &cache, &model, root, false));
         assert!(!needs_cleanup(root, &cache, &model, root, true));
         assert!(!root.join("target/test-classes/OldTest.class").exists());
+    }
+
+    #[test]
+    fn a_failed_build_still_tells_which_inputs_are_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let resource = root.join("src/main/resources/app.properties");
+        fs::create_dir_all(resource.parent().unwrap()).unwrap();
+        fs::write(&resource, "value=true").unwrap();
+        let model = fixture(root, false);
+        let cache = root.join("cache");
+        let inputs = || fingerprint(root, &model, root, false, &None, &CancellationToken::new()).unwrap();
+        let before = inputs().unwrap();
+
+        record_build(root, &cache, root, false, Some(before.clone()), &[]);
+        assert!(unchanged_build(root, &cache, root, false, &before).is_none());
+        assert!(!lost_input(root, &cache, root, false, &before));
+        fs::remove_file(&resource).unwrap();
+        assert!(lost_input(root, &cache, root, false, &inputs().unwrap()));
     }
 
     #[test]

@@ -35,6 +35,7 @@ on:
       - "src/editor/TextField.tsx"
       - "src/editor/gradleCatalogGate.ts"
       - "src/editor/navigationProviders.ts"
+      - "src/editor/pendingSupport.ts"
       - "src/editor/refactorProviders.ts"
       - "src/editor/relatedProviders.ts"
       - "src/editor/sqlEditorLanguage.ts"
@@ -73,6 +74,9 @@ on:
       - "src/assets/openidea-logo.svg"
       - "smoke/**"
       - "vite.config.ts"
+      - "scripts/ascii-source.ts"
+      - "scripts/linked-source-maps.ts"
+      - "scripts/tsconfig.json"
       - "tsconfig.json"
       - "package.json"
       - "pnpm-lock.yaml"
@@ -146,7 +150,7 @@ jobs:
           # runs in the default English locale).
           unused='^(crates/(ide-agent|ide-analysis|ide-cli|ide-clipboard|ide-coverage|ide-db|ide-docker|ide-fonts|ide-github|ide-mcp|ide-profiler|ide-scaffold|ide-spell|ide-ssh|ide-vcs|ide-web)/|src/platform/locales/text/)'
           # The workflow's paths, less those handled per language below.
-          smoke='^(crates/|Cargo\.(toml|lock)$|src/features/(run|debugger|build|build-tools)/|src/platform/|src/workbench/|src/ui/|src/editor/(api|gradleCatalogGate|navigationProviders|refactorProviders|relatedProviders|sqlEditorLanguage|core/cm/(baseKeymap|cornerInset|emptyTagCollapse|iconArea|imeCommit|indentGuides|inlineBg|lineInset|lineMarks|lineNumberOptions|localAppearance|rainbowBrackets|spaceWidth|stickySelection|theme|verticalMotion|visibleColumn)|core/markedFiles|core/model/docMeta|core/sync/diff|lsp/(availability|diagnostics|docLinks/symbols|files|hint|lsp|positions|snippet|unresolvedTypes))\.ts$|src/editor/TextField\.tsx$|src/bindings\.ts$|src/styles/tokens\.css$|src/test/setup\.ts$|src/assets/openidea-logo\.svg$|smoke/|vite\.config\.ts$|tsconfig\.json$|package\.json$|pnpm-(lock|workspace)\.yaml$|patches/|\.github/workflows/language-smoke\.yml$|\.github/tool-versions\.env$)'
+          smoke='^(crates/|Cargo\.(toml|lock)$|src/features/(run|debugger|build|build-tools)/|src/platform/|src/workbench/|src/ui/|src/editor/(api|gradleCatalogGate|navigationProviders|pendingSupport|refactorProviders|relatedProviders|sqlEditorLanguage|core/cm/(baseKeymap|cornerInset|emptyTagCollapse|iconArea|imeCommit|indentGuides|inlineBg|lineInset|lineMarks|lineNumberOptions|localAppearance|rainbowBrackets|spaceWidth|stickySelection|theme|verticalMotion|visibleColumn)|core/markedFiles|core/model/docMeta|core/sync/diff|lsp/(availability|diagnostics|docLinks/symbols|files|hint|lsp|positions|snippet|unresolvedTypes))\.ts$|src/editor/TextField\.tsx$|src/bindings\.ts$|src/styles/tokens\.css$|src/test/setup\.ts$|src/assets/openidea-logo\.svg$|smoke/|vite\.config\.ts$|scripts/(ascii-source\.ts|linked-source-maps\.ts|tsconfig\.json)$|tsconfig\.json$|package\.json$|pnpm-(lock|workspace)\.yaml$|patches/|\.github/workflows/language-smoke\.yml$|\.github/tool-versions\.env$)'
           langs=""
           while read -r f; do
             case "$f" in

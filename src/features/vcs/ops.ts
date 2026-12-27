@@ -36,6 +36,9 @@ import {
   useVcs,
   vcsKindOf,
 } from "./store";
+import { errorMessage } from "./errorMessage";
+
+export { errorMessage };
 
 // ---------------------------------------------------------------------------
 // Console (Git tool window → Console tab)
@@ -81,10 +84,6 @@ export function logConsole(kind: ConsoleKind, text: string) {
 
 export function clearConsole() {
   useVcsConsole.setState({ lines: [] });
-}
-
-export function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
 }
 
 /** Feedback for an explicit Git command stays visible when background VCS notifications are muted. */

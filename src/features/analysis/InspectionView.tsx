@@ -4,7 +4,6 @@
  */
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, relativePath, useProject } from "@/platform/project";
@@ -43,6 +42,7 @@ import {
   type InspectionProblem,
   type SeverityKey,
 } from "./inspect";
+import { useInspectionOptions } from "./inspectionOptions";
 import styles from "./Analysis.module.css";
 
 type Node =
@@ -56,58 +56,6 @@ const SEVERITY_LABEL: Record<SeverityKey, string> = {
   warning: "Warnings",
   info: "Weak warnings and hints",
 };
-
-// ---------------------------------------------------------------------------
-// View options (persisted), in the tool window's ⋮ menu. IDEA's defaults:
-// grouped by inspection, no autoscroll.
-
-const OPTIONS_KEY = "openidea.inspection.view.v1";
-
-interface InspectionOptions {
-  groupBySeverity: boolean;
-  autoscroll: boolean;
-}
-
-function loadOptions(): Partial<InspectionOptions> {
-  try {
-    return JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}") as Partial<InspectionOptions>;
-  } catch {
-    return {};
-  }
-}
-
-export const useInspectionOptions = create<InspectionOptions>(() => ({
-  groupBySeverity: false,
-  autoscroll: false,
-  ...loadOptions(),
-}));
-
-useInspectionOptions.subscribe((s) => {
-  try {
-    globalThis.localStorage?.setItem(OPTIONS_KEY, JSON.stringify(s));
-  } catch {
-    /* storage unavailable */
-  }
-});
-
-/** The Inspection Results tool window's ⋮ menu entries. */
-export function useInspectionHeaderMenu(): MenuItem[] {
-  const o = useInspectionOptions();
-  return [
-    {
-      id: "groupBySeverity",
-      label: "Group by Severity",
-      checked: o.groupBySeverity,
-      run: () => useInspectionOptions.setState({ groupBySeverity: !o.groupBySeverity }),
-    },
-    {
-      id: "autoscroll",
-      label: "Autoscroll to Source",
-      checked: o.autoscroll,
-      run: () => useInspectionOptions.setState({ autoscroll: !o.autoscroll }),
-    },
-  ];
-}
 
 const SEVERITY_RANK: Record<SeverityKey, number> = { error: 0, warning: 1, info: 2 };
 

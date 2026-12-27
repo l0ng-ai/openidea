@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Diagnostic } from "@/platform/ipc";
 import { resetInspection, useInspection } from "./inspect";
-import { InspectionHeaderActions, InspectionView, useInspectionOptions } from "./InspectionView";
+import { InspectionHeaderActions, InspectionView } from "./InspectionView";
+import { useInspectionOptions } from "./inspectionOptions";
 
 const diag = (line: number, code: string): Diagnostic => ({
   range: { start: { line, col: 0 }, end: { line, col: 4 } },

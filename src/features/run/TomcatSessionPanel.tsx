@@ -7,7 +7,7 @@ import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { basename } from "@/platform/project";
 import { setConsoleSoftWrap, useWorkflowSettings } from "@/platform/workflowSettings";
 import { Icon, IconButton, SplitGroup, SplitHandle, SplitPanel, T, Tabs, type TabItem } from "@/ui";
-import { SERVICES_WINDOW, type DebugSessionExtension } from "@/workbench/contributions";
+import { SERVICES_WINDOW } from "@/workbench/contributions";
 import { showApplicationUpdate, useApplicationUpdates } from "./applicationUpdate";
 import { ConsoleView } from "./ConsoleView";
 import { openUrl, runDirectory } from "./navigate";
@@ -650,7 +650,7 @@ function useBackingTomcatSession(config: RunConfig, processId: RunId | null): Ru
   }, [sessions, config, processId]);
 }
 
-function TomcatDebugServerTab({
+export function TomcatDebugServerTab({
   config,
   processId,
   fallback,
@@ -665,12 +665,12 @@ function TomcatDebugServerTab({
   return <TomcatServerTab session={session} occurrencesScope={SERVICES_WINDOW} />;
 }
 
-function TomcatDebugDeploymentTab({ config, processId }: { config: RunConfig; processId: RunId | null }) {
+export function TomcatDebugDeploymentTab({ config, processId }: { config: RunConfig; processId: RunId | null }) {
   const session = useBackingTomcatSession(config, processId);
   return <TomcatDeploymentTab session={session} />;
 }
 
-function TomcatDebugLogTab({
+export function TomcatDebugLogTab({
   config,
   processId,
   logKind,
@@ -681,30 +681,4 @@ function TomcatDebugLogTab({
 }) {
   const session = useBackingTomcatSession(config, processId);
   return <TomcatLogTab session={session} logKind={logKind} />;
-}
-
-export function tomcatDebugExtension(config: RunConfig, processId: RunId | null): DebugSessionExtension {
-  return {
-    consoleLabel: "Server",
-    consolePane: (fallback?: ReactNode) => (
-      <TomcatDebugServerTab config={config} processId={processId} fallback={fallback} />
-    ),
-    extraTabs: [
-      {
-        id: "tomcat-deployment",
-        label: "Deployment",
-        render: () => <TomcatDebugDeploymentTab config={config} processId={processId} />,
-      },
-      {
-        id: "tomcat-localhost",
-        label: "Tomcat Localhost Log",
-        render: () => <TomcatDebugLogTab config={config} processId={processId} logKind="localhost" />,
-      },
-      {
-        id: "tomcat-catalina",
-        label: "Tomcat Catalina Log",
-        render: () => <TomcatDebugLogTab config={config} processId={processId} logKind="catalina" />,
-      },
-    ],
-  };
 }

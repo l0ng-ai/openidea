@@ -31,3 +31,17 @@ export function revealColumnWhenOpen(input: EditorInput, column: string) {
 export function takePendingColumn(key: string) {
   usePendingColumns.setState(({ [key]: _, ...rest }) => rest, true);
 }
+
+/** What cancels the load running in a table tab, by tab id: two splits can show the same table. */
+const tableLoads = new Map<string, () => void>();
+
+/** Lets Cancel Running Statements stop the load of tab `tabId`; returns what to call once the load is over. */
+export function registerTableLoad(tabId: string, cancel: () => void): () => void {
+  tableLoads.set(tabId, cancel);
+  return () => {
+    if (tableLoads.get(tabId) === cancel) tableLoads.delete(tabId);
+  };
+}
+
+/** Stops loading rows in tab `tabId`, in the database too, and shows the rows it had; null when nothing loads there. */
+export const tableLoadCancel = (tabId: string): (() => void) | null => tableLoads.get(tabId) ?? null;

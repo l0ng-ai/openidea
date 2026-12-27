@@ -6,12 +6,29 @@
  * this is the one place to hook.
  */
 import {
+  Channel as RuntimeChannel,
   invoke as invokeRuntime,
   type InvokeArgs,
   type InvokeOptions,
 } from "../../node_modules/@tauri-apps/api/core.js";
 
 export * from "../../node_modules/@tauri-apps/api/core.js";
+
+/** Stands in for a channel where nothing can send to one. */
+class SilentChannel<T> {
+  id = 0;
+  constructor(public onmessage: (message: T) => void = () => {}) {}
+}
+
+/**
+ * The package's `Channel`, which needs a Tauri runtime to be created. In plain-browser mode an
+ * installed route may still answer the command it is passed to (`perf/`), without streaming.
+ */
+export const Channel = function <T>(onmessage?: (message: T) => void) {
+  return !route || "__TAURI_INTERNALS__" in window ? new RuntimeChannel(onmessage) : new SilentChannel(onmessage);
+} as unknown as typeof RuntimeChannel;
+// `instanceof` finds the real ones (`remote.ts` routes them).
+Object.defineProperty(Channel, "prototype", { value: RuntimeChannel.prototype });
 /** This process's own Tauri runtime, wherever commands are routed. */
 export { invokeRuntime };
 

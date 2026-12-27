@@ -5,18 +5,14 @@
 import { openCodeLocation } from "@/editor/api";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
 import { CodePreview } from "@/editor/CodePreview";
 import { tokenSpans, useLineTokens } from "@/editor/lineTokens";
 import { ResultLine, currentRange } from "@/editor/resultPositions";
-import { save } from "@/platform/dialog";
-import { writeDesktopText } from "@/platform/desktopFiles";
-import { formatMessage, tx, useTx } from "@/platform/i18n";
+import { formatMessage, useTx } from "@/platform/i18n";
 import { formatBinding, shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, useProject } from "@/platform/project";
-import type { RootFolder } from "@/platform/languageSettings";
-import { currentRoots, useEffectiveRoots, type ProjectFileSet } from "@/platform/projectRoots";
-import { notifications, useOccurrenceNavigator } from "@/workbench/contributions";
+import { useEffectiveRoots } from "@/platform/projectRoots";
+import { useOccurrenceNavigator } from "@/workbench/contributions";
 import {
   EmptyState,
   Icon,
@@ -29,7 +25,6 @@ import {
   Tree,
   fileIconName,
   showContextMenu,
-  type MenuItem,
   type TreeHandle,
   type TreeRowState,
   T,
@@ -44,20 +39,17 @@ import {
   useUsagesOptions,
   type Usage,
   type UsageGroup,
-  type UsageSearch,
 } from "./usages";
 import styles from "./UsagesView.module.css";
 
 import {
   UsageAccessFilter,
   UsageScopeSelect,
-  filterUsageAccess,
   supportsUsageAccess,
   useUsageAccessOptions,
-  currentUsageFileSet,
   useUsageFileSet,
-  type UsageAccessOptions,
 } from "./UsageAccessFilter";
+import { NONE, shownGroups, usageKey, usageTabLabel, useExcluded } from "./usagesExport";
 
 type Node =
   | { kind: "summary"; key: string }
@@ -74,17 +66,6 @@ export function UsagePreview({ usage }: { usage: Usage }) {
       {tokenSpans(text, to, text.length, tokens, "a:")}
     </span>
   );
-}
-
-function usageTabLabel(t: UsageSearch, tx: (text: string) => string): string {
-  if (!t.symbol) return tx("Usages");
-  const text =
-    t.scope === "project"
-      ? tx("Usages of '{symbol}' in Project Files")
-      : t.scope === "libraries"
-        ? tx("Usages of '{symbol}' in Project and Libraries")
-        : tx("Usages of '{symbol}'");
-  return formatMessage(text, { symbol: t.symbol });
 }
 
 /** Tool window header: one content tab per search (`Usages of 'foo'`). */
@@ -136,13 +117,6 @@ export function UsagesTabs() {
 
 const SUMMARY_KEY = "\u0000summary";
 
-const usageKey = (u: Usage) =>
-  `${u.path}:${u.line}:${u.col}:${u.sourceLocation?.range.end.line ?? u.line}:${u.sourceLocation?.range.end.col ?? u.endCol}`;
-
-/** Excluded (⌫) usages per search. */
-const useExcluded = create<{ byTab: Record<number, ReadonlySet<string>> }>(() => ({ byTab: {} }));
-const NONE: ReadonlySet<string> = new Set();
-
 /** Usages under a node (itself for a usage). */
 function nodeUsages(n: Node, files: readonly Node[]): Usage[] {
   if (n.kind === "usage") return [n.usage];
@@ -157,99 +131,6 @@ export function toggleExcludedUsages(excluded: ReadonlySet<string>, usages: read
   if (keys.every((k) => excluded.has(k))) keys.forEach((k) => next.delete(k));
   else keys.forEach((k) => next.add(k));
   return next;
-}
-
-/** The search's file groups as the tree shows them (access filter applied, files left empty dropped). */
-function shownGroups(
-  groups: readonly UsageGroup[],
-  options: UsageAccessOptions,
-  fileSet: ProjectFileSet,
-  roots: readonly RootFolder[],
-): UsageGroup[] {
-  return groups
-    .map((g) => ({ ...g, usages: filterUsageAccess(g.usages, options, fileSet, roots) }))
-    .filter((g) => g.usages.length > 0);
-}
-
-function exportedGroups(
-  groups: readonly UsageGroup[],
-  options: UsageAccessOptions,
-  fileSet: ProjectFileSet,
-  roots: readonly RootFolder[],
-  excluded: ReadonlySet<string>,
-): UsageGroup[] {
-  return shownGroups(groups, options, fileSet, roots)
-    .map((g) => ({ ...g, usages: g.usages.filter((u) => !excluded.has(usageKey(u))) }))
-    .filter((g) => g.usages.length > 0);
-}
-
-/** The file set a search is limited to; result-only searches (Safe Delete's usages) have none. */
-const setOf = (search: UsageSearch) => (search.rerun === null ? "all" : currentUsageFileSet(search.scope));
-
-/** Export to Text File: the tree as shown (access filter applied), indented four spaces a level, without excluded usages. */
-export function usagesReportText(
-  search: UsageSearch,
-  root: string,
-  options: UsageAccessOptions,
-  excluded: ReadonlySet<string>,
-  fileSet: ProjectFileSet = setOf(search),
-  roots: readonly RootFolder[] = currentRoots(),
-): string {
-  const files = exportedGroups(search.groups, options, fileSet, roots, excluded);
-  const total = usageCount(files);
-  const note = search.note ? `  ${search.note}` : "";
-  const lines = [
-    usageTabLabel(search, tx),
-    `${tx("Found usages")}  (${total} ${tx(total === 1 ? "result" : "results")})${note}`,
-  ];
-  for (const g of files) {
-    const dir = relativeDir(root, g.path);
-    const n = g.usages.length;
-    lines.push(`    ${basename(g.path)}${dir ? `  ${dir}` : ""}  (${n} ${tx(n === 1 ? "usage" : "usages")})`);
-    for (const u of g.usages) lines.push(`        ${currentRange(u).line + 1}  ${u.text.trim()}`);
-  }
-  return `${lines.join("\n")}\n`;
-}
-
-const excludedIn = (search: UsageSearch) => useExcluded.getState().byTab[search.id] ?? NONE;
-
-/** Whether the active search has usages to export (shown and not excluded). */
-export function canExportUsages(): boolean {
-  const search = activeUsageSearch(useUsages.getState());
-  return (
-    !!search &&
-    !search.loading &&
-    exportedGroups(search.groups, useUsageAccessOptions.getState(), setOf(search), currentRoots(), excludedIn(search))
-      .length > 0
-  );
-}
-
-/** Saves the active search's results as text, to a file picked in the save dialog. */
-export async function exportUsagesToTextFile(): Promise<void> {
-  const search = activeUsageSearch(useUsages.getState());
-  if (!search || !canExportUsages()) return;
-  const text = usagesReportText(
-    search,
-    useProject.getState().project?.root ?? "",
-    useUsageAccessOptions.getState(),
-    excludedIn(search),
-  );
-  const path = await save({
-    title: tx("Export to Text File"),
-    defaultPath: `${usageTabLabel(search, tx).replace(/[/\\:*?"<>|]/g, "_")}.txt`,
-    filters: [{ name: tx("Text file"), extensions: ["txt"] }],
-  });
-  if (!path) return;
-  try {
-    await writeDesktopText(path, text);
-  } catch (e) {
-    notifications().notify({
-      level: "error",
-      title: tx("Cannot export the usages"),
-      body: e instanceof Error ? e.message : String(e),
-      key: "usages.export",
-    });
-  }
 }
 
 /** `lead` among the results shown: a rerun can find another usage where this one was. */
@@ -530,36 +411,6 @@ export function UsagesView() {
       </div>
     </div>
   );
-}
-
-// ---------------------------------------------------------------------------
-// ⋮ menu entries (options live with the tab model in ./usages).
-
-/** The Find Usages tool window's ⋮ menu entries. */
-export function useUsagesHeaderMenu(): MenuItem[] {
-  const preview = useUsagesOptions((s) => s.preview);
-  const autoscroll = useUsagesOptions((s) => s.autoscroll);
-  const openInNewTab = useUsagesOptions((s) => s.openInNewTab);
-  return [
-    {
-      id: "preview",
-      label: "Preview Source",
-      checked: preview,
-      run: () => useUsagesOptions.setState({ preview: !preview }),
-    },
-    {
-      id: "autoscroll",
-      label: "Autoscroll to Source",
-      checked: autoscroll,
-      run: () => useUsagesOptions.setState({ autoscroll: !autoscroll }),
-    },
-    {
-      id: "openInNewTab",
-      label: "Open Results in New Tab",
-      checked: openInNewTab,
-      run: () => useUsagesOptions.setState({ openInNewTab: !openInNewTab }),
-    },
-  ];
 }
 
 const DEFAULT_PREVIEW_LAYOUT = { usages: 50, preview: 50 };

@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { create } from "zustand";
 import {
   call,
   commands,
@@ -19,12 +18,10 @@ import { tx } from "@/platform/i18n";
 import { Button, Checkbox, Dialog, Icon, IconButton, Input, T } from "@/ui";
 import { openProjectWithPolicy } from "./windows";
 import styles from "./WorkspaceDialog.module.css";
+import { useWorkspaceDialog } from "./workspaceDialogState";
 
 /** Projects of an existing workspace named in the question about it. */
 const MAX_NAMED_PROJECTS = 5;
-
-const useWorkspaceDialog = create<{ mode: "create" | "manage" | null }>(() => ({ mode: null }));
-export const showWorkspaceDialog = (mode: "create" | "manage") => useWorkspaceDialog.setState({ mode });
 
 export function WorkspaceDialogHost() {
   const mode = useWorkspaceDialog((s) => s.mode);

@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index a16387f..877ce1e 100644
+index a16387f46d565aa3716de5650757b6d593683207..67630726b3ffa5ebc252ee7d75b004b892afd7fe 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -3103,7 +3103,16 @@ class DocView {
@@ -221,7 +221,18 @@ index a16387f..877ce1e 100644
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -8826,7 +8929,12 @@ class EditorView {
+@@ -8476,6 +8579,10 @@ class EditorView {
+         if (this.state.readOnly)
+             contentAttrs["aria-readonly"] = "true";
+         attrsFromFacet(this, contentAttributes, contentAttrs);
++        // On Windows, Chromium 149 loses every other text an input method commits into an element with
++        // autocorrect="off" (https://crbug.com/521205128). It corrects nothing on its own there.
++        if (browser.windows && browser.chrome && contentAttrs.autocorrect == "off")
++            delete contentAttrs.autocorrect;
+         let changed = this.observer.ignore(() => {
+             let changedContent = updateAttrs(this.contentDOM, this.contentAttrs, contentAttrs);
+             let changedEditor = updateAttrs(this.dom, this.editorAttrs, editorAttrs);
+@@ -8826,7 +8933,12 @@ class EditorView {
      */
      focus() {
          this.observer.ignore(() => {
@@ -234,7 +245,7 @@ index a16387f..877ce1e 100644
              this.docView.updateSelection();
          });
      }
-@@ -9840,7 +9948,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
+@@ -9840,7 +9952,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
@@ -245,7 +256,7 @@ index a16387f..877ce1e 100644
                      backgroundColor: "Highlight !important"
                  }
              } : {}
-@@ -11670,7 +11780,8 @@ const gutterView = ViewPlugin.fromClass(class {
+@@ -11670,7 +11784,8 @@ const gutterView = ViewPlugin.fromClass(class {
              // faster.
              let vpA = this.prevViewport, vpB = update.view.viewport;
              let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);
@@ -256,7 +267,7 @@ index a16387f..877ce1e 100644
          if (update.geometryChanged) {
              let min = (this.view.contentHeight / this.view.scaleY) + "px";
 diff --git a/dist/index.js b/dist/index.js
-index 66dd7d5..158a9b3 100644
+index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..4196835c72bdeb9cf9062b42dfe52714adcbfed3 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -3099,7 +3099,16 @@ class DocView {
@@ -478,7 +489,18 @@ index 66dd7d5..158a9b3 100644
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -8821,7 +8924,12 @@ class EditorView {
+@@ -8471,6 +8574,10 @@ class EditorView {
+         if (this.state.readOnly)
+             contentAttrs["aria-readonly"] = "true";
+         attrsFromFacet(this, contentAttributes, contentAttrs);
++        // On Windows, Chromium 149 loses every other text an input method commits into an element with
++        // autocorrect="off" (https://crbug.com/521205128). It corrects nothing on its own there.
++        if (browser.windows && browser.chrome && contentAttrs.autocorrect == "off")
++            delete contentAttrs.autocorrect;
+         let changed = this.observer.ignore(() => {
+             let changedContent = updateAttrs(this.contentDOM, this.contentAttrs, contentAttrs);
+             let changedEditor = updateAttrs(this.dom, this.editorAttrs, editorAttrs);
+@@ -8821,7 +8928,12 @@ class EditorView {
      */
      focus() {
          this.observer.ignore(() => {
@@ -491,7 +513,7 @@ index 66dd7d5..158a9b3 100644
              this.docView.updateSelection();
          });
      }
-@@ -9835,7 +9943,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
+@@ -9835,7 +9947,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
@@ -502,7 +524,7 @@ index 66dd7d5..158a9b3 100644
                      backgroundColor: "Highlight !important"
                  }
              } : {}
-@@ -11665,7 +11775,8 @@ const gutterView = /*@__PURE__*/ViewPlugin.fromClass(class {
+@@ -11665,7 +11779,8 @@ const gutterView = /*@__PURE__*/ViewPlugin.fromClass(class {
              // faster.
              let vpA = this.prevViewport, vpB = update.view.viewport;
              let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);

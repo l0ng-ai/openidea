@@ -4,7 +4,7 @@ import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import type { DockerImage } from "@/platform/ipc";
 import { Dialog, Input, T } from "@/ui";
-import { openServicesDialog } from "./dialogs";
+import { openServicesDialog } from "./dialogStack";
 import { imageRef, imageRemovalRef, isUntaggedImage } from "./model";
 import { containerName, dockerImageType, typedConfig } from "./runTypes";
 import { connectionState, newId, useServices } from "./store";

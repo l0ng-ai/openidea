@@ -122,6 +122,7 @@ import {
 } from "./links";
 import { featureBackoff } from "./availability";
 import { foregroundStarted } from "./foreground";
+import { currentGesture, lastGesture, nextGesture } from "./gesture";
 import { requestHover, showPhpConstructDocumentation } from "./hover";
 import { declarationSummary, renderCode } from "./markdown";
 import { enclosingType } from "@/editor/navigation/lineMarkers";
@@ -518,26 +519,19 @@ async function gotoAfterEdits(
   }
 }
 
-/** The latest go-to gesture per editor; an older one answered later must not navigate or show anything. */
-const latestGesture = new WeakMap<EditorView, number>();
 const pendingGestureHints = new WeakMap<EditorView, () => void>();
-let gestures = 0;
 
 /**
  * Starts a go-to gesture on `view`, superseding the one before (its pending hint closes): the
  * result is true once a later gesture, an edit or a closed editor outdates this one.
  */
 export function startGesture(view: EditorView): () => boolean {
-  const gesture = ++gestures;
-  latestGesture.set(view, gesture);
+  const gesture = nextGesture(view);
   pendingGestureHints.get(view)?.();
   const source = view.state.doc;
   const context = docOf(view);
   return () =>
-    latestGesture.get(view) !== gesture ||
-    !view.dom.isConnected ||
-    view.state.doc !== source ||
-    docOf(view) !== context;
+    currentGesture(view) !== gesture || !view.dom.isConnected || view.state.doc !== source || docOf(view) !== context;
 }
 
 export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number): Promise<void> {
@@ -1326,10 +1320,10 @@ async function gotoResolved(
  * be gone by then.
  */
 async function navigateWithNote(target: Location, note: string) {
-  const gesture = gestures;
+  const gesture = lastGesture();
   await navigateTo(target);
   setTimeout(() => {
-    if (gestures !== gesture) return;
+    if (lastGesture() !== gesture) return;
     const view = activeEditor()?.view;
     if (view) showHint(view, note, { timeout: 2500 });
   }, 150);
