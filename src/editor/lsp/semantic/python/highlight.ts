@@ -748,6 +748,17 @@ class WindowSymbols implements SymbolInfo {
   }
 }
 
+/** The symbols last looked up in a tree, shared by the windows of one pass. */
+const symbolsOf = new WeakMap<Tree, { doc: Text; symbols: WindowSymbols }>();
+
+function windowSymbols(tree: Tree, doc: Text): WindowSymbols {
+  const known = symbolsOf.get(tree);
+  if (known?.doc === doc) return known.symbols;
+  const symbols = new WindowSymbols(tree, doc);
+  symbolsOf.set(tree, { doc, symbols });
+  return symbols;
+}
+
 /** Python categories absent from LSP tokens, derived from the editor's existing parse tree. */
 
 const SYNTAX_NODE_NAMES = new Set([
@@ -1104,7 +1115,7 @@ export function pythonRangesIn(
 ): { syntax: SemanticRange[]; fallback: SemanticRange[] } {
   const syntax: SemanticRange[] = [];
   const fallback: SemanticRange[] = [];
-  const symbols = new WindowSymbols(tree, doc);
+  const symbols = windowSymbols(tree, doc);
   const firstStatements = new Map<number, number>();
   const seen = new Set<string>();
   const skipChildren = new Set<string>();
