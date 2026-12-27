@@ -7,6 +7,7 @@ import type { AgentChange, AgentCommit, AgentRecordedChange, AgentTask } from "@
 import { CombinedDiffView, type CombinedDiffHandle, type CombinedDiffItem } from "@/features/vcs/CombinedDiff";
 import { commitFileDiffData, diffInput, openDiff, withChain, type DiffData } from "@/features/vcs/diffInput";
 import { useDiffSource } from "@/features/vcs/diffSource";
+import { errorMessage } from "@/features/vcs/errorMessage";
 import { repositoryPath } from "@/features/vcs/repositoryPaths";
 import { useFormFactor } from "@/platform/formFactor";
 import { writeClipboardText } from "@/platform/clipboard";
@@ -1282,8 +1283,11 @@ async function changeDiffData(
     left = { type: "text", text: "", label: baseLabel, absent: true };
   } else if (scope === "turn") {
     // The last turn can change while the diff is open. Keep its snapshot for the whole chain.
-    const base = await call(commands.agentBaseText(task.id, path, "lastTurn")).catch(() => null);
-    left = { type: "text", text: base ?? "", label: baseLabel };
+    const base = await call(commands.agentBaseText(task.id, path, "lastTurn")).then(
+      (text) => ({ text: text ?? "" }),
+      (error) => ({ text: "", error: errorMessage(error) }),
+    );
+    left = { type: "text", label: baseLabel, ...base };
   } else {
     left = { type: "agentBase", task: task.id, label: baseLabel };
   }

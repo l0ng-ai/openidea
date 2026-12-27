@@ -68,7 +68,10 @@ export const commands = {
 	agentBackgroundOutput: (task: string, background: string, from: number | null) => typedError<AgentBackgroundOutput, IdeError>(__TAURI_INVOKE("agent_background_output", { task, background, from })),
 	/**  Content of `path` as `view` compares it (without: when the task started), the left side of its diff. */
 	agentBaseText: (task: string, path: IpcPath, view: 
-/**  Everything since the commit the task started from. */
+/**
+ *  Everything since the task started: against the commit then, or the user's uncommitted
+ *  version of the file.
+ */
 "sinceStart" | 
 /**  The uncommitted files against `HEAD`; commits made since the start stay. */
 "group" | 
@@ -80,7 +83,10 @@ export const commands = {
 	agentCancel: (task: string, subagent: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_cancel", { task, subagent })),
 	/**  The task's changed files as `view` compares them (without: since it started). */
 	agentChanges: (task: string, view: 
-/**  Everything since the commit the task started from. */
+/**
+ *  Everything since the task started: against the commit then, or the user's uncommitted
+ *  version of the file.
+ */
 "sinceStart" | 
 /**  The uncommitted files against `HEAD`; commits made since the start stay. */
 "group" | 
@@ -353,7 +359,10 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("agent_rollback", { task, turns, files })),
 	/**  Rollback: the task's changed files among `paths` (all without) back as `view` compares them. */
 	agentRollbackChanges: (task: string, paths: string[] | null, view: 
-/**  Everything since the commit the task started from. */
+/**
+ *  Everything since the task started: against the commit then, or the user's uncommitted
+ *  version of the file.
+ */
 "sinceStart" | 
 /**  The uncommitted files against `HEAD`; commits made since the start stay. */
 "group" | 
@@ -4807,13 +4816,13 @@ export type AgentCapabilities_Serialize = {
 
 /**
  *  A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
- *  grouped view.
+ *  grouped view. A file already changed as the task started is compared with how it was then.
  */
 export type AgentChange = AgentChange_Serialize | AgentChange_Deserialize;
 
 /**
  *  A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
- *  grouped view.
+ *  grouped view. A file already changed as the task started is compared with how it was then.
  */
 export type AgentChange_Deserialize = {
 	path: IpcPath,
@@ -4834,7 +4843,7 @@ export type AgentChange_Deserialize = {
 
 /**
  *  A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
- *  grouped view.
+ *  grouped view. A file already changed as the task started is compared with how it was then.
  */
 export type AgentChange_Serialize = {
 	path: IpcPath,
@@ -4858,7 +4867,10 @@ export type AgentChanges = AgentChanges_Serialize | AgentChanges_Deserialize;
 
 /**  Which comparison a rollback of the task's changes uses. */
 export type AgentChangesView = 
-/**  Everything since the commit the task started from. */
+/**
+ *  Everything since the task started: against the commit then, or the user's uncommitted
+ *  version of the file.
+ */
 "sinceStart" | 
 /**  The uncommitted files against `HEAD`; commits made since the start stay. */
 "group" | 
@@ -7631,6 +7643,8 @@ export type AppInfo = {
 	wayland: boolean,
 	/**  Linux: the WebKitGTK release the app runs against (`major.minor.micro`). */
 	webkitVersion: string | null,
+	/**  Linux: the desktop shows a count on the app's launcher (`app_badge.rs`). */
+	launcherBadge: boolean,
 	/**  Caption buttons of the frameless title bar: the desktop's layout on Linux. */
 	windowButtons: WindowButtonLayout,
 };
