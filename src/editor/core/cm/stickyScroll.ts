@@ -11,11 +11,13 @@ import { foldNodeProp, syntaxTree } from "@codemirror/language";
 import { backendFolds } from "./folding";
 import { LINE_INSET } from "./lineInset";
 import { bracketScanner } from "./rainbowBrackets";
-import { MAX_PREVIEW_LINE_LENGTH, previewHighlightSets, renderLineContent } from "./renderLineContent";
+import {
+  MAX_PREVIEW_LINE_LENGTH,
+  previewHighlightSets,
+  renderLineContent,
+  samePreviewHighlightSets,
+} from "./renderLineContent";
 import { editorLineNumber } from "./relativeLineNumbers";
-
-const sameSets = (a: readonly unknown[], b: readonly unknown[]) =>
-  a.length === b.length && a.every((set, i) => set === b[i]);
 
 /** Maximum number of sticky lines (Settings › Editor › Code Editing). */
 export const stickyMaxLines = Facet.define<number, number>({
@@ -310,7 +312,7 @@ class StickyScroll {
       u.transactions.some((tr) => tr.reconfigured) ||
       syntaxTree(u.startState) !== syntaxTree(u.state) ||
       u.startState.field(backendFolds, false) !== u.state.field(backendFolds, false) ||
-      !sameSets(previewHighlightSets(u.startState), previewHighlightSets(u.state))
+      !samePreviewHighlightSets(previewHighlightSets(u.startState), previewHighlightSets(u.state))
     )
       this.schedule();
   }
@@ -359,7 +361,7 @@ class StickyScroll {
           prev.tree === tree &&
           prev.doc === (scanner ? state.doc : null) &&
           prev.scanner === scanner &&
-          sameSets(prev.highlights, highlights) &&
+          samePreviewHighlightSets(prev.highlights, highlights) &&
           texts.every((t, i) => t === prev.texts[i]) &&
           numbers.every((number, i) => number === prev.numbers[i]);
         if (!lines.length) {
