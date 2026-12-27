@@ -6655,6 +6655,8 @@
   "Soft line breaks": "Soft line breaks",
   "Soft-Wrap": "Soft-Wrap",
   "Soft-wrap": "Soft-wrap",
+  "Wrap at the \"Hard wrap at\" column": "Wrap at the \"Hard wrap at\" column",
+  "The column is set in Code Style. An editor narrower than that still wraps at its edge.": "The column is set in Code Style. An editor narrower than that still wraps at its edge.",
   "Solution": "Solution",
   "Solution name:": "Solution name:",
   "Some comparison attempts could not start": "Some comparison attempts could not start",

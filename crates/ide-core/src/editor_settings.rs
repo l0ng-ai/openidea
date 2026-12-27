@@ -29,6 +29,8 @@ pub struct EditorGeneralSettings {
     pub soft_wrap_files: String,
     /// Wrapped parts keep the original line's indent.
     pub soft_wrap_indent: bool,
+    /// Soft-wrapped lines of the editor also break at the hard wrap column, not only at its edge.
+    pub soft_wrap_at_margin: bool,
     /// Show virtual space at the file bottom.
     pub scroll_past_end: bool,
     /// Remove trailing spaces on save from: `modified` lines | `all` lines.
@@ -57,6 +59,7 @@ impl Default for EditorGeneralSettings {
             word_move_stops: "current".into(),
             soft_wrap_files: "*.md; *.txt; *.rst; *.adoc".into(),
             soft_wrap_indent: true,
+            soft_wrap_at_margin: false,
             scroll_past_end: false,
             strip_trailing_scope: "modified".into(),
             keep_trailing_on_caret_line: true,

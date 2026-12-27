@@ -184,6 +184,12 @@ const GENERAL = editorPage({
           },
           children: [
             { t: "check", key: `${P}.general.softWrapIndent`, label: "Use original line's indent for wrapped parts" },
+            {
+              t: "check",
+              key: `${P}.general.softWrapAtMargin`,
+              label: 'Wrap at the "Hard wrap at" column',
+              hint: "The column is set in Code Style. An editor narrower than that still wraps at its edge.",
+            },
           ],
         },
       ],

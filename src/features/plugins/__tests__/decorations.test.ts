@@ -287,7 +287,7 @@ it("draws a label that would cross the text's right edge leftwards from its char
   });
   const styles = vi
     .spyOn(window, "getComputedStyle")
-    .mockImplementation(() => ({ width: "auto" }) as CSSStyleDeclaration);
+    .mockImplementation(() => ({ width: "auto", getPropertyValue: () => "" }) as unknown as CSSStyleDeclaration);
   const boxes = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
   ) {

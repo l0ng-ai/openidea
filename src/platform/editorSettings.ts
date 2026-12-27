@@ -195,6 +195,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     wordMoveStops: "current" as WordMoveStops,
     softWrapFiles: "*.md; *.txt; *.rst; *.adoc",
     softWrapIndent: true,
+    softWrapAtMargin: false,
     scrollPastEnd: false,
     stripTrailingScope: "modified",
     keepTrailingOnCaretLine: true,

@@ -12568,6 +12568,8 @@ export type EditorGeneralSettings = {
 	softWrapFiles?: string,
 	/**  Wrapped parts keep the original line's indent. */
 	softWrapIndent?: boolean,
+	/**  Soft-wrapped lines of the editor also break at the hard wrap column, not only at its edge. */
+	softWrapAtMargin?: boolean,
 	/**  Show virtual space at the file bottom. */
 	scrollPastEnd?: boolean,
 	/**  Remove trailing spaces on save from: `modified` lines | `all` lines. */
