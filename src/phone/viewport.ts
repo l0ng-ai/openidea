@@ -10,15 +10,17 @@ export function installPhoneViewport(win: Window = window): () => void {
   const root = win.document.documentElement;
   const vv = win.visualViewport;
   if (!vv) return () => {};
+  // Android reports its keyboard (MainActivity.kt); elsewhere it is told from the visible height.
+  let reported = win.navigator.userAgent.includes("Android") && "__TAURI_INTERNALS__" in win ? false : undefined;
   const fit = () => {
     // iOS keeps screen dimensions in portrait order even after the webview rotates.
-    // Android can resize innerHeight itself when the keyboard opens.
+    // Android in a browser can resize innerHeight itself when the keyboard opens.
     const screen = win.screen;
     const screenHeight = win.innerWidth === screen.height ? screen.width : screen.height;
     const full = Math.max(win.innerHeight, screenHeight);
     // With a hardware keyboard iOS still shows a short accessory bar over the bottom edge.
     const editing = hasFocusedTextField(win.document);
-    const keyboard = full - vv.height > 120 || (editing && vv.height < win.innerHeight - 1);
+    const keyboard = reported ?? (full - vv.height > 120 || (editing && vv.height < win.innerHeight - 1));
     const zoom = cssZoomFactor(root);
     // On iOS the first visualViewport measurement can still exclude the safe areas.
     // Pinning that height in pixels leaves the webview short even after viewport-fit takes effect.
@@ -38,6 +40,11 @@ export function installPhoneViewport(win: Window = window): () => void {
     win.clearTimeout(settle);
     settle = win.setTimeout(fit, 350);
   };
+  const onAndroidKeyboard = (e: Event) => {
+    reported = (e as CustomEvent<boolean>).detail;
+    fit();
+  };
+  win.addEventListener("openidea:android-keyboard", onAndroidKeyboard);
   vv.addEventListener("resize", fit);
   win.document.addEventListener("focusin", refit);
   win.document.addEventListener("focusout", refit);
@@ -48,6 +55,7 @@ export function installPhoneViewport(win: Window = window): () => void {
     win.clearTimeout(settle);
     win.document.removeEventListener("focusin", refit);
     win.document.removeEventListener("focusout", refit);
+    win.removeEventListener("openidea:android-keyboard", onAndroidKeyboard);
     vv.removeEventListener("resize", fit);
     vv.removeEventListener("scroll", fit);
     win.removeEventListener("scroll", fit);
