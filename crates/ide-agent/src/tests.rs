@@ -12723,7 +12723,7 @@ async fn whole_task_committed_file_is_listed_again_once_it_changes() {
         .await;
         // The commit took the first two; what became of the third is in no commit.
         let lost = ("lost.txt".to_owned(), ide_vcs::ChangeKind::Deleted, 0, 1);
-        assert_eq!(whole_task(&mgr, &id).await, [lost.clone()], "{eol:?}");
+        assert_eq!(whole_task(&mgr, &id).await, std::slice::from_ref(&lost), "{eol:?}");
 
         one_turn(&mgr, &id, Some("Hello"), || repo.write("a.txt", "base\nmine\nagent\nagain\n")).await;
         assert_eq!(
