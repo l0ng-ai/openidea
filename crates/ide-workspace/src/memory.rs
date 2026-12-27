@@ -127,10 +127,10 @@ impl ProcessTable {
 
     /// Root first, then descendants by level and pid, then detached members by pid.
     pub fn owned_tree(&self, owner: &Ownership) -> Vec<u32> {
-        let &root = match owner {
-            Ownership::Root { root } => return self.get(*root).map(|e| e.pid).into_iter().collect(),
-            Ownership::Tree { root } | Ownership::Job { root, .. } | Ownership::JobSubtree { root, .. } => root,
-        };
+        let root = owner.root();
+        if matches!(owner, Ownership::Root { .. }) {
+            return self.get(root).map(|e| e.pid).into_iter().collect();
+        }
         let (mut tree, seen) = self.walk(root);
         if tree.is_empty() {
             return tree;

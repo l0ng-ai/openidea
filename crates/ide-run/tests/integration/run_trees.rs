@@ -1,4 +1,3 @@
-use ide_core::process::Ownership;
 use ide_run::{ProcessManager, StartOptions, detect};
 use ide_workspace::memory::{ProcessTable, exe_path};
 use std::fmt::Write;
@@ -28,12 +27,6 @@ fn check(tool: &str, kind: &str, task: &str, exe: &str, files: &[(&str, &str)]) 
     let mut saw_program = false;
     while Instant::now() < deadline {
         let Some(owner) = pm.ownership(info.id) else { break };
-        let root_pid = match &owner {
-            Ownership::Tree { root }
-            | Ownership::Root { root }
-            | Ownership::Job { root, .. }
-            | Ownership::JobSubtree { root, .. } => *root,
-        };
         let table = ProcessTable::snapshot();
         let pids = table.owned_tree(&owner);
         let app = fs::read_to_string(root.join("app.pid")).ok().and_then(|s| s.trim().parse::<u32>().ok());
@@ -49,7 +42,7 @@ fn check(tool: &str, kind: &str, task: &str, exe: &str, files: &[(&str, &str)]) 
         }
         print!("{output}");
         if let Some(&first) = pids.first() {
-            assert_eq!(first, root_pid, "{tool} listed a different root");
+            assert_eq!(first, owner.root(), "{tool} listed a different root");
             saw_root = true;
         }
         if saw_program || (tool == "gradle" && saw_root && app.is_some()) {

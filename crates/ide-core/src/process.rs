@@ -625,24 +625,32 @@ const TREE_EXIT_WAIT: Duration = Duration::from_secs(5);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ownership {
     /// Descendants and, for a group leader, the rest of its process group.
-    Tree {
-        root: u32,
-    },
+    Tree { root: u32 },
     /// A Windows run owns every member of its job.
     Job {
         root: u32,
         members: Vec<u32>,
+        /// Windows returned only part of the job's process ID list.
         partial: bool,
     },
     /// A Windows debuggee shares its job with the adapter.
     JobSubtree {
         root: u32,
         members: Vec<u32>,
+        /// Windows returned only part of the job's process ID list.
         partial: bool,
     },
-    Root {
-        root: u32,
-    },
+    /// The OS tracks no ownership for this launch, so only the root is listed.
+    Root { root: u32 },
+}
+
+impl Ownership {
+    /// The process ID at the root of this launch.
+    pub fn root(&self) -> u32 {
+        match self {
+            Self::Tree { root } | Self::Root { root } | Self::Job { root, .. } | Self::JobSubtree { root, .. } => *root,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -1905,6 +1913,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn ownership_reports_the_root_process() {
+        assert_eq!(Ownership::Tree { root: 10 }.root(), 10);
+        assert_eq!(Ownership::Job { root: 20, members: vec![21, 20], partial: false }.root(), 20);
+        assert_eq!(Ownership::JobSubtree { root: 30, members: vec![31], partial: true }.root(), 30);
+        assert_eq!(Ownership::Root { root: 40 }.root(), 40);
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
