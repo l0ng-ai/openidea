@@ -33,12 +33,19 @@ import {
 import { logOptions } from "./logOptions";
 import { goToRef, selectedCommits, toggleCherryHighlight, updateLogOptions, useGitLog } from "./logStore";
 import { commitKey } from "./multiRoot";
-import { dropSelectedChanges, extractSelectedChanges } from "./rebase";
-import { copyLogChangesAsPatch, showCreatePatchForLogChanges } from "./patches";
 import { openRevisionFile } from "./revisionInput";
 import { currentRepoRoot, focusRepo } from "./store";
 import { showCompareBranches, type BranchComparisonTarget, type BranchComparisonData } from "./CompareBranches";
 import { showCompareRevisions } from "./operations";
+import { lazyFunction } from "@/platform/lazyFunction";
+
+const rebaseModule = () => import("./rebase");
+const dropSelectedChanges = lazyFunction(rebaseModule, "dropSelectedChanges");
+const extractSelectedChanges = lazyFunction(rebaseModule, "extractSelectedChanges");
+
+const patchesModule = () => import("./patches");
+const copyLogChangesAsPatch = lazyFunction(patchesModule, "copyLogChangesAsPatch");
+const showCreatePatchForLogChanges = lazyFunction(patchesModule, "showCreatePatchForLogChanges");
 
 const VCS = "vcsAvailable";
 const LOG = "vcsAvailable || projectOpen || vcsLogFocus";

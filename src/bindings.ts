@@ -64,6 +64,8 @@ export const commands = {
 	 *  and scheduler/boot-service status.
 	 */
 	agentAutomationSnapshot: (remote: boolean) => typedError<AutomationSnapshot_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_snapshot", { remote })),
+	/**  What one of the task's background tasks printed after byte `from`; `null`: its last part. */
+	agentBackgroundOutput: (task: string, background: string, from: number | null) => typedError<AgentBackgroundOutput, IdeError>(__TAURI_INVOKE("agent_background_output", { task, background, from })),
 	/**  Content of `path` as `view` compares it (without: when the task started), the left side of its diff. */
 	agentBaseText: (task: string, path: IpcPath, view: 
 /**  Everything since the commit the task started from. */
@@ -1632,10 +1634,11 @@ export const commands = {
 	 *  A module with Kotlin / Groovy / Scala sources is built by its build system, whose class directories come first.
 	 *  The build streams its console, messages and progress on `on_event` while it runs; a launch
 	 *  whose build another launch's build joins receives that build's events.
+	 *  `gradle`: Gradle runs the program, so Gradle builds the module even when it has a POM too.
 	 *  Run and Debug build a module the same way, so HotSwap reloads classes of the compiler whose
 	 *  classes the program runs.
 	 */
-	javaResolveLaunch: (module: string, test: boolean, policy: BuildPolicy, request: RequestId, includeProvided: boolean, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, policy, request, includeProvided, onEvent })),
+	javaResolveLaunch: (module: string, test: boolean, policy: BuildPolicy, request: RequestId, includeProvided: boolean, gradle: boolean, onEvent: Channel<BuildEvent>) => typedError<JavaLaunchInfo, IdeError>(__TAURI_INVOKE("java_resolve_launch", { module, test, policy, request, includeProvided, gradle, onEvent })),
 	/**
 	 *  Downloads the latest `vendor` JDK of Java `version` into `location` (default:
 	 *  [`jdk_download_location`]), streaming progress through `on_event`; cancellable
@@ -3011,6 +3014,11 @@ export const commands = {
 	 *  tree, else the one carrying `token` (the run's marker property).
 	 */
 	runJvmThreadDump: (id: RunId, token: string | null) => typedError<JvmThreadsResult, IdeError>(__TAURI_INVOKE("run_jvm_thread_dump", { id, token })),
+	/**
+	 *  Ids of the configurations that loading the project in `dir` would add, for the "not loaded" banner
+	 *  above its build file; none when the user removed one of them.
+	 */
+	runLinkableConfigs: (dir: string) => typedError<string[], IdeError>(__TAURI_INVOKE("run_linkable_configs", { dir })),
 	runList: () => __TAURI_INVOKE<RunInfo[]>("run_list"),
 	/**  Terminal size of a run started with "Emulate terminal in output console". */
 	runResize: (id: RunId, cols: number, rows: number) => typedError<null, IdeError>(__TAURI_INVOKE("run_resize", { id, cols, rows })),
@@ -3376,8 +3384,8 @@ export const commands = {
 	settingsSyncTestConnection: () => typedError<null, IdeError>(__TAURI_INVOKE("settings_sync_test_connection")),
 	/**  Claim the warnings for this window, once per settings file across all windows of this host. */
 	settingsTakeWarnings: () => typedError<SettingsWarning[], IdeError>(__TAURI_INVOKE("settings_take_warnings")),
-	/**  When a balloon is shown and OpenIDEA is unfocused, mirror it to the OS. */
-	showSystemNotification: (title: string, body: string) => typedError<null, IdeError>(__TAURI_INVOKE("show_system_notification", { title, body })),
+	/**  When a balloon is shown and OpenIDEA is unfocused, mirror it to the OS; `silent`: without its sound. */
+	showSystemNotification: (title: string, body: string, silent: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("show_system_notification", { title, body, silent })),
 	/**
 	 *  Misspelt words in the comments, string literals and declared names of
 	 *  `doc` that `scope` includes (all of its text for prose). Cancel with
@@ -4244,6 +4252,8 @@ export const commands = {
 	windowSetSmoothScrolling: (enabled: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_smooth_scrolling", { enabled })),
 	/**  Height of the web title bar in native logical pixels (CSS height × IDE zoom). */
 	windowSetTitlebarHeight: (height: number | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_titlebar_height", { height })),
+	/**  The agent tasks of this window's project that wait for the user, for the number on the app's icon. */
+	windowSetWaitingAgentTasks: (tasks: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_waiting_agent_tasks", { tasks })),
 	/**
 	 *  Starts the system's dictation in this window's focused text field (macOS Dictation, Windows
 	 *  voice typing). Unavailable on other systems.
@@ -4681,6 +4691,15 @@ export type AgentAutomation_Serialize = {
 	updatedMs: number | null,
 };
 
+/**  What a background task has printed. */
+export type AgentBackgroundOutput = {
+	text: string,
+	/**  Where the next read goes on (a byte offset in the output). */
+	end: number | null,
+	/**  `text` is the last part of the output and replaces what was read before. */
+	reset: boolean,
+};
+
 /**  A task the agent runs in the background while the conversation goes on. */
 export type AgentBackgroundTask = {
 	id: string,
@@ -4689,6 +4708,8 @@ export type AgentBackgroundTask = {
 	description: string,
 	/**  When the client first saw it (ms since the epoch). */
 	startedMs: number | null,
+	/**  The agent writes its output to a file, which `agent_background_output` reads. */
+	hasOutput?: boolean,
 };
 
 export type AgentBatchCreated = AgentBatchCreated_Serialize | AgentBatchCreated_Deserialize;
@@ -5705,11 +5726,13 @@ export type AgentPluginCapabilities_Deserialize = {
 	lspCommands?: string[],
 	/**  Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`). */
 	monitorCommands?: string[],
+	/**  Copilot extensions (JavaScript modules Copilot CLI runs with Node.js), by path in the plugin. */
+	extensions?: string[],
 	hasLsp?: boolean,
 	hasCanvasOrApp?: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands`, `extensions` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent?: boolean,
 };
@@ -5729,11 +5752,13 @@ export type AgentPluginCapabilities_Serialize = {
 	lspCommands?: string[],
 	/**  Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`). */
 	monitorCommands?: string[],
+	/**  Copilot extensions (JavaScript modules Copilot CLI runs with Node.js), by path in the plugin. */
+	extensions?: string[],
 	hasLsp: boolean,
 	hasCanvasOrApp: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands`, `extensions` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent: boolean,
 };
@@ -6801,6 +6826,14 @@ export type AgentSkill_Serialize = {
 	pluginId?: string | null,
 	/**  Display name of the parent agent plugin. */
 	pluginName?: string | null,
+};
+
+/**  `none` | `chime` | `doubleChime` | `rising` | `falling` for each event that raises an agent notification. */
+export type AgentSoundSettings = {
+	finished?: string,
+	/**  The agent waits for an answer. */
+	input?: string,
+	failed?: string,
 };
 
 /**  Where an agent comes from. */
@@ -8524,6 +8557,11 @@ export type BuildResult = {
 	warnings: number,
 	durationMs: number | null,
 	messages: BuildMessage[],
+	/**
+	 *  Class folders of the modules the IDE's Java build built, which can be apart from the build
+	 *  tool's; empty for other builds.
+	 */
+	outputDirs: string[],
 };
 
 /**  Build, Execution, Deployment › Compiler. */
@@ -11099,7 +11137,14 @@ export type DebugEvent =
  *  The program runs in a terminal the IDE gave it (`runInTerminal`): what is typed for it
  *  in the debug console reaches its input.
  */
-{ kind: "programInput" } | { kind: "breakpointsChanged"; path: IpcPath } | { kind: "terminated" } | { kind: "exited"; code: number; 
+{ kind: "programInput" } | { kind: "breakpointsChanged"; path: IpcPath } | 
+/**
+ *  The debugger set (or lost) a method breakpoint, e.g. java-debug when its class loads.
+ *  `index` is its place in the list last sent.
+ */
+{ kind: "functionBreakpointChanged"; index: number; name: string; verified: boolean; message: string | null } | 
+/**  The same for a field watchpoint. */
+{ kind: "dataBreakpointChanged"; index: number; dataId: string; verified: boolean; message: string | null } | { kind: "terminated" } | { kind: "exited"; code: number; 
 /**
  *  The signal the IDE stopped the program with, when its adapter did not report
  *  `exited` itself (java-debug on a launch Stop).
@@ -18575,10 +18620,14 @@ export type NotificationLevel = "info" | "warning" | "error";
 export type NotificationSettings = {
 	balloons?: boolean,
 	sound?: boolean,
+	/**  Sounds of agent events, whatever `sound` and the popup type of their group say. */
+	agentSounds?: AgentSoundSettings,
 	/**  Mirror balloon notifications to the OS when no OpenIDEA window is focused. */
 	systemNotifications?: boolean,
 	/**  Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused. */
 	flashTaskbarOnAgentRequest?: boolean,
+	/**  Show the number of agent tasks waiting for the user on the app's icon (macOS: the Dock icon). */
+	showAgentTasksOnAppIcon?: boolean,
 	/**  Terminal command completions (#3712): `off` | `longRunning` | `all`. */
 	terminalCompletion?: string,
 	/**  `longRunning`: the run time a finished command must reach, in seconds. */
@@ -20320,6 +20369,11 @@ export type ProjectStructureSettings_Deserialize = {
 	excluded?: string[],
 	/**  Auto-detected roots (from `pom.xml`, `build.gradle`, `Cargo.toml`, …) the user unmarked. */
 	unmarked?: string[],
+	/**
+	 *  Project-relative folders whose build files (`package.json`, `pyproject.toml`, `Cargo.toml`, …) are
+	 *  loaded in addition to the discovered ones. Maven, Gradle and sbt builds have settings of their own.
+	 */
+	linkedProjects?: string[],
 	/**  Content roots besides the project folder (absolute paths), shown and searched with it. */
 	contentRoots?: string[],
 	/**  Other projects (absolute paths) this project depends on; indexed and navigable like content roots. */
@@ -20353,6 +20407,11 @@ export type ProjectStructureSettings_Serialize = {
 	excluded: string[],
 	/**  Auto-detected roots (from `pom.xml`, `build.gradle`, `Cargo.toml`, …) the user unmarked. */
 	unmarked: string[],
+	/**
+	 *  Project-relative folders whose build files (`package.json`, `pyproject.toml`, `Cargo.toml`, …) are
+	 *  loaded in addition to the discovered ones. Maven, Gradle and sbt builds have settings of their own.
+	 */
+	linkedProjects: string[],
 	/**  Content roots besides the project folder (absolute paths), shown and searched with it. */
 	contentRoots: string[],
 	/**  Other projects (absolute paths) this project depends on; indexed and navigable like content roots. */

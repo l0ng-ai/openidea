@@ -5,6 +5,7 @@ import { whenSynced, type EditorDocContext } from "@/editor/api";
 import { call, commands } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { reviewField, setReview, type ReviewHunk } from "./hunks";
+import { planAfter } from "./navigation";
 import { queuedFile, queuePath } from "./store";
 
 const warn = (title: string, body?: string) => notifications().notify({ level: "warning", title, body });
@@ -18,14 +19,17 @@ export async function keepInEditor(view: EditorView, ctx: EditorDocContext, hunk
   // Of the answer on screen: a file that moved on since is refused.
   const { revision } = view.state.field(reviewField);
   const target = { path: file.path, revision, hunk: hunk ? { start: hunk.start, lines: hunk.lines } : null };
+  const after = planAfter(view, ctx.path, hunk);
   try {
     await whenSynced(view);
     const refused = await call(commands.agentReviewKeep([target]));
-    if (!refused.length) return;
+    if (!refused.length) return await after.go();
     warn("This change is no longer the same; review it again");
     view.dispatch({ effects: setReview.of(await call(commands.agentReviewHunks(queuePath(ctx.path)))) });
   } catch (e) {
     failed(e);
+  } finally {
+    after.stop();
   }
 }
 

@@ -45,7 +45,7 @@ import {
   selectFlutterDevice,
   useFlutterDevices,
 } from "@/workbench/flutterDevices";
-import { chooserJustClosed, ConfigChooserOverlay } from "./ConfigChooser";
+import { chooserJustClosed } from "./chooserClosed";
 import {
   discover,
   resetUnitTests,
@@ -79,6 +79,7 @@ import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
 import { watchJetbrainsImportOffer } from "./importOffer";
+import { registerUnlinkedProject } from "./unlinkedProject";
 import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
 import { registerInstallDependencies } from "./installDependencies";
@@ -103,7 +104,7 @@ import {
   runServiceSelection,
   watchServiceRunningCount,
 } from "./services";
-import { tomcatDebugExtension } from "./TomcatSessionPanel";
+import { tomcatDebugExtension } from "./tomcatDebug";
 import { liveServiceSession, serviceSessions, withoutAttachedDebug } from "./serviceSessions";
 import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
@@ -191,6 +192,11 @@ import { loadDeviceProviders, onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, UNITY_TEST_KIND, showUnityAttach } from "./unity";
 import { registerUnityTestActions } from "./unityActions";
+
+const ConfigChooserOverlay = lazyWhen(
+  () => useRun((s) => s.chooserOpen),
+  () => import("./ConfigChooser").then((m) => m.ConfigChooserOverlay),
+);
 
 function trackFailedTestSelection(): () => void {
   let signature = "";
@@ -777,6 +783,7 @@ export function activate(): () => void {
     registerCocoaPodsActions(),
     registerRunTabActions(),
     registerComposerInstall(),
+    registerUnlinkedProject(),
     registerNpmInstall(),
     registerInstallDependencies(),
     syncClangdDatabase(),

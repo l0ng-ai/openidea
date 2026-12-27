@@ -396,6 +396,8 @@ export async function createPullRequest(input: {
     body: input.body.trim() ? input.body : null,
     draft: input.draft,
   });
+  // In a repository chosen meanwhile, the number belongs to another issue or pull request.
+  if (useGhRepository.getState().connection?.repository.id !== repository.id) return pr;
   const n = pr.number;
   if (input.reviewers?.length || input.assignees?.length || input.labels?.length) input.onSettingMetadata?.();
   await settle([

@@ -347,6 +347,7 @@ const result = (messages: BuildMessage[], success: boolean): BuildResult => ({
   warnings: messages.filter((m) => m.severity === "warning").length,
   durationMs: 3000,
   messages,
+  outputDirs: [],
 });
 
 describe("build feature", () => {
@@ -1195,7 +1196,7 @@ describe("build feature", () => {
       fake.resolve(result([], true));
       await single;
       expect(events).toEqual([
-        { kind: "compileFile", file: "/p/core/src/A.java", system: "maven", userInitiated: true },
+        { kind: "compileFile", file: "/p/core/src/A.java", system: "maven", userInitiated: true, outputDirs: [] },
       ]);
 
       const failed = startCompileFile("/p/core/src/Broken.java", true);

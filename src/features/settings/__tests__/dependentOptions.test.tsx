@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { PageContext } from "../components/context";
 import { DEFAULT_SETTINGS } from "../model/schema";
@@ -13,6 +14,7 @@ import type { PageSpec } from "../pages/spec";
 afterEach(cleanup);
 
 const APPEARANCE_CONTEXT = { pageId: "appearance", scope: "global" } as const;
+const NOTIFICATIONS_CONTEXT = { pageId: "notifications", scope: "global" } as const;
 
 const PAGE: PageSpec = {
   id: "test.dependentOptions",
@@ -131,6 +133,28 @@ describe("dependent options of a checkbox", () => {
     expect(fullWidth).toBeEnabled();
     expect(fullWidth).toBeChecked();
     expect(input).toHaveValue("40");
+  });
+
+  it.each([true, false])("shows the agent tasks number on the app's icon only where it works (%s)", (appBadge) => {
+    const platform = usePlatform.getState();
+    usePlatform.setState({ appBadge });
+    const notifications = BEHAVIOR_PAGES.find((p) => p.id === "notifications")!;
+    useProject.setState({ settings: structuredClone(DEFAULT_SETTINGS), project: null });
+    openSettings(notifications.id);
+    render(
+      <PageContext.Provider value={NOTIFICATIONS_CONTEXT}>
+        <OptionsPage spec={notifications} />
+      </PageContext.Provider>,
+    );
+    const toggle = screen.queryByRole("checkbox", { name: /^Show the number of agent tasks/ });
+    if (appBadge) {
+      expect(toggle).toBeChecked();
+      fireEvent.click(toggle!);
+      expect(stagedValue(useSettingsDialog.getState(), "global", "notifications.showAgentTasksOnAppIcon")).toBe(false);
+    } else {
+      expect(toggle).toBeNull();
+    }
+    usePlatform.setState(platform);
   });
 
   it("shows the sticky folders toggle and row count", () => {

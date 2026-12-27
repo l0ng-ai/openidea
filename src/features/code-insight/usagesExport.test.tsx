@@ -21,7 +21,8 @@ vi.mock(import("@/platform/ipc"), async (importOriginal) => ({
 }));
 vi.mock(import("@/editor/api"), async (importOriginal) => ({ ...(await importOriginal()), editorsFor: () => [] }));
 
-const { UsagesView, canExportUsages, exportUsagesToTextFile, usagesReportText } = await import("./UsagesView");
+const { UsagesView } = await import("./UsagesView");
+const { canExportUsages, exportUsagesToTextFile, usagesReportText } = await import("./usagesExport");
 const { useUsages } = await import("./usages");
 const { useUsageAccessOptions } = await import("./UsageAccessFilter");
 const { useProject } = await import("@/platform/project");

@@ -10,7 +10,6 @@ import { ViewPlugin, type EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { inspectionControlProviders, offsetsToRange, type EditorDocContext } from "@/editor/api";
 import { holdFileDiagnostics, setFileDiagnostics } from "@/editor/lsp/diagnostics";
-import { lspRequest } from "@/editor/lsp/lsp";
 import { tx } from "@/platform/i18n";
 import {
   applyProfile,
@@ -21,7 +20,8 @@ import {
   subscribeInspectionProfile,
   type ProfileOverrides,
 } from "@/platform/inspections";
-import { commands, isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
+import { isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
+import { pythonFactsOf } from "./pythonFacts";
 import { isSuppressed, suppressControls, type FactsOf } from "./pythonSuppression";
 
 /** Larger documents are not scanned after each edit. */
@@ -177,7 +177,7 @@ export function pythonLoopTargetInspectionExtension(ctx: EditorDocContext): Exte
         return;
       }
       try {
-        const facts = await lspRequest(() => commands.docPythonFacts(ctx.doc));
+        const facts = await pythonFactsOf(ctx.doc, doc);
         if (destroyed || current !== generation || view.state.doc !== doc) return;
         const profile = inspectionProfile();
         if (!isOn(profile)) {

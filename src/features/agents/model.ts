@@ -179,6 +179,10 @@ export function backgroundTaskIcon(task: Pick<AgentTask, "background">): IconNam
 export const isInterrupted = (t: Pick<AgentTask, "status" | "interrupted"> | null | undefined) =>
   t?.status === "ready" && !!t.interrupted;
 
+/** The tasks that wait for the user, as counted on the Agents icon and the app's icon. */
+export const waitingTasks = (tasks: Iterable<AgentTask>, unread: ReadonlySet<string>) =>
+  [...tasks].filter((t) => t.status === "needsInput" || isInterrupted(t) || unread.has(t.id));
+
 export const isWaitingForNetwork = (t: Pick<AgentTask, "status" | "retry"> | null | undefined) =>
   !!t && isBusy(t.status) && t.retry?.deadlineMs != null;
 

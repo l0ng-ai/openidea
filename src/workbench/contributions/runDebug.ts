@@ -509,6 +509,8 @@ export interface BuildCompletedEvent {
   file: string | null;
   system: string;
   userInitiated: boolean;
+  /** Where the IDE's Java build of these modules keeps its classes; empty when Maven or Gradle built. */
+  outputDirs?: string[];
 }
 
 const buildCompletedListeners = new Set<(event: BuildCompletedEvent) => void>();
@@ -524,6 +526,18 @@ export function onBuildCompleted(listener: (event: BuildCompletedEvent) => void)
 /** Publishes a successful build completion to listeners (debugger HotSwap, server deployment sync…). */
 export function notifyBuildCompleted(event: BuildCompletedEvent): void {
   notifyEach(buildCompletedListeners, (listener) => listener(event), "build completed");
+}
+
+/** What a JVM the debugger attached to runs, for HotSwap: its launch can't tell. */
+export interface AttachedModule {
+  /** Its module's folder (absolute); `null` for the whole project. */
+  module: string | null;
+  /** It can run any module of the build in that folder. */
+  nested?: boolean;
+  /** It runs the module's tests. */
+  test: boolean;
+  /** Gradle started it: Gradle builds the module, even one that has a POM too. */
+  gradle?: boolean;
 }
 
 type LaunchBuildFollowerFactory = (

@@ -5,6 +5,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
+import { asciiSourcePlugin } from "./scripts/ascii-source.ts";
+import { linkedSourceMapsPlugin } from "./scripts/linked-source-maps.ts";
 
 /**
  * Splits the icon SVG strings into a small core set used by the first frame and the rest,
@@ -35,21 +37,29 @@ function iconsPlugin(eager: boolean): Plugin {
   return {
     name: "openidea:icons",
     resolveId(id) {
-      if (id === "virtual:icons-core" || id === "virtual:icons-rest") return `\0${id}`;
-      return null;
+      return id === "virtual:icons-core" || id.startsWith("virtual:icons-rest") ? `\0${id}` : null;
     },
     load(id) {
-      if (id !== "\0virtual:icons-core" && id !== "\0virtual:icons-rest") return null;
-      const rest = id.endsWith("icons-rest");
+      const REST = "\0virtual:icons-rest";
+      if (id !== "\0virtual:icons-core" && !id.startsWith(REST)) return null;
+      // In core mode every icon is synchronous (tests, dev); in production the rest load by folder.
+      const inCore = (rel: string) => eager || core.some((prefix) => rel.startsWith(prefix)) || coreFiles.has(rel);
+      const all = directories
+        .flatMap((directory) => walk(path.join(root, directory)))
+        .map((file) => path.relative(root, file).split(path.sep).join("/"));
+      const folderOf = (rel: string) => rel.slice(0, rel.lastIndexOf("/"));
+      if (id === REST) {
+        const folders = [...new Set(all.filter((rel) => !inCore(rel)).map(folderOf))].sort();
+        const entries = folders.map(
+          (folder) => `${JSON.stringify(folder)}: () => import(${JSON.stringify(`virtual:icons-rest/${folder}`)})`,
+        );
+        return `export default { ${entries.join(", ")} };`;
+      }
+      const folder = id.startsWith(`${REST}/`) ? id.slice(REST.length + 1) : null;
       const icons: Record<string, string> = {};
-      for (const directory of directories) {
-        for (const file of walk(path.join(root, directory))) {
-          const rel = path.relative(root, file).split(path.sep).join("/");
-          const inCore = eager || core.some((prefix) => rel.startsWith(prefix)) || coreFiles.has(rel);
-          // In core mode every icon is synchronous (tests, dev); in production the rest are lazy.
-          if (rest ? inCore : !inCore) continue;
-          icons[`./${rel}`] = readFileSync(file, "utf8");
-        }
+      for (const rel of all) {
+        if (folder === null ? inCore(rel) : !inCore(rel) && folderOf(rel) === folder)
+          icons[`./${rel}`] = readFileSync(path.join(root, rel), "utf8");
       }
       return `export default ${JSON.stringify(icons)};`;
     },
@@ -137,7 +147,13 @@ export default defineConfig(({ mode }) => ({
         : "width=device-width, initial-scale=1.0",
     ),
   },
-  plugins: [iconsPlugin(mode !== "production" && mode !== "perf"), react(), mdxGuestBundlePlugin()],
+  plugins: [
+    iconsPlugin(mode !== "production" && mode !== "perf"),
+    react(),
+    mdxGuestBundlePlugin(),
+    asciiSourcePlugin(),
+    linkedSourceMapsPlugin(),
+  ],
   resolve: {
     alias: [
       { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },

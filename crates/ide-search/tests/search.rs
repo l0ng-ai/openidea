@@ -4,7 +4,7 @@ use ide_search::{
     FileMatches, LineMatch, SearchQuery, SearchScope, SearchSummary, TextSource, replace_in_text, search,
 };
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tempfile::TempDir;
@@ -849,6 +849,79 @@ fn a_project_inside_a_repository_keeps_the_repositorys_gitignore() {
     assert_eq!(paths(&views), ["src/a.txt"]);
 }
 
+/// `proj` is opened below a repository with the rules `outer`.
+fn project_below(outer: &[u8]) -> TempDir {
+    project(&[
+        (".git/HEAD", b"ref: refs/heads/main\n"),
+        (".gitignore", outer),
+        ("proj/plain/Bar.java", b"hit\n"),
+        ("proj/plain/build/out.txt", b"hit\n"),
+        ("proj/mod/.git/HEAD", b"ref: refs/heads/main\n"),
+        ("proj/mod/.gitignore", b"target/\n"),
+        ("proj/mod/src/Foo.java", b"hit\n"),
+        ("proj/mod/target/Foo.txt", b"hit\n"),
+        ("proj/group/loose.txt", b"hit\n"),
+        ("proj/group/sub/.git/HEAD", b"ref: refs/heads/main\n"),
+        ("proj/group/sub/Sub.java", b"hit\n"),
+    ])
+}
+
+#[test]
+fn a_repository_in_the_project_is_searched_whatever_the_outer_one_ignores() {
+    let repositories = ["group/sub/Sub.java", "mod/src/Foo.java"];
+    let listed = ["group/loose.txt", "group/sub/Sub.java", "mod/src/Foo.java", "plain/Bar.java"];
+    for (outer, all) in [
+        ("/proj/*\nbuild/\n", &repositories[..]),
+        ("*\n!.gitignore\nbuild/\n", &repositories),
+        ("/proj/mod/\n/proj/group/sub/\nbuild/\n", &listed),
+        ("build/\n", &listed),
+    ] {
+        let p = project_below(outer.as_bytes());
+        let root = p.path().join("proj");
+        assert_eq!(paths(&run(&root, &query("hit")).0), all, "{outer:?}");
+        let q = SearchQuery { scope: SearchScope::Directory { path: "".into() }, ..query("hit") };
+        // `*` matches `proj` itself: choosing such a folder searches all of it.
+        if !outer.starts_with('*') {
+            assert_eq!(paths(&run(&root, &q).0), all, "directory scope, {outer:?}");
+        }
+    }
+}
+
+#[test]
+fn a_repository_in_a_nested_content_root_or_excluded_folder_is_left_to_it() {
+    let p = project_below(b"/proj/*\n");
+    let root = p.path().join("proj");
+    let found = |nested_roots: &[PathBuf], exclude: &[&str]| {
+        let q = SearchQuery { exclude: exclude.iter().map(|e| e.to_string()).collect(), ..query("hit") };
+        let priority = ide_search::SearchPriority {
+            open_files: &[],
+            indexed_priority_files: &[],
+            defer_non_priority: None,
+            nested_roots,
+            project_root: None,
+        };
+        let files = Mutex::new(Vec::new());
+        ide_search::search_prioritized(
+            &root,
+            &q,
+            None,
+            None,
+            TextSource::detected(&|_| None),
+            Some(priority),
+            &CancellationToken::new(),
+            &|f| files.lock().unwrap().push(f.rel_path),
+        )
+        .unwrap();
+        let mut files = files.into_inner().unwrap();
+        files.sort();
+        files
+    };
+    assert_eq!(found(&[], &[]), ["group/sub/Sub.java", "mod/src/Foo.java"]);
+    assert_eq!(found(&[root.join("group")], &[]), ["mod/src/Foo.java"]);
+    assert_eq!(found(&[root.join("mod/src")], &[]), ["group/sub/Sub.java"]);
+    assert_eq!(found(&[], &["group/**"]), ["mod/src/Foo.java"]);
+}
+
 fn gbk(text: &str) -> Vec<u8> {
     encoding_rs::GBK.encode(text).0.into_owned()
 }
@@ -1268,7 +1341,13 @@ fn known_binary_extensions_are_skipped_without_reading() {
         None,
         None,
         TextSource::detected(&overlay),
-        Some(ide_search::SearchPriority { open_files: &[png], indexed_priority_files: &[], defer_non_priority: None }),
+        Some(ide_search::SearchPriority {
+            open_files: &[png],
+            indexed_priority_files: &[],
+            defer_non_priority: None,
+            nested_roots: &[],
+            project_root: None,
+        }),
         &CancellationToken::new(),
         &|f| out.lock().unwrap().push(f.rel_path),
     )
@@ -1324,6 +1403,8 @@ fn prioritized_search_streams_open_then_code_then_other_without_duplicates() {
             open_files: &open,
             indexed_priority_files: &[],
             defer_non_priority: Some(&is_code),
+            nested_roots: &[],
+            project_root: None,
         },
     );
     assert_eq!((summary.files, summary.matches), (6, 7));
@@ -1344,7 +1425,13 @@ fn prioritized_search_streams_open_then_code_then_other_without_duplicates() {
     ];
     let (order, summary) = collect(
         &query("needle"),
-        ide_search::SearchPriority { open_files: &open, indexed_priority_files: &indexed, defer_non_priority: None },
+        ide_search::SearchPriority {
+            open_files: &open,
+            indexed_priority_files: &indexed,
+            defer_non_priority: None,
+            nested_roots: &[],
+            project_root: None,
+        },
     );
     assert_eq!((summary.files, summary.matches), (6, 7));
     assert_eq!(order.len(), 6);
@@ -1357,7 +1444,13 @@ fn prioritized_search_streams_open_then_code_then_other_without_duplicates() {
     // Match limit exceeded inside Wave 1 (`open.json` has 1, `z_code.cs` has 2 > budget 2): stops before Wave 2.
     let (order, summary) = collect(
         &SearchQuery { max_matches: 2, ..query("needle") },
-        ide_search::SearchPriority { open_files: &open, indexed_priority_files: &indexed, defer_non_priority: None },
+        ide_search::SearchPriority {
+            open_files: &open,
+            indexed_priority_files: &indexed,
+            defer_non_priority: None,
+            nested_roots: &[],
+            project_root: None,
+        },
     );
     assert!(summary.limit_hit);
     assert_eq!((summary.files, summary.matches), (2, 2));
@@ -1370,6 +1463,8 @@ fn prioritized_search_streams_open_then_code_then_other_without_duplicates() {
             open_files: &open,
             indexed_priority_files: &indexed,
             defer_non_priority: Some(&is_code),
+            nested_roots: &[],
+            project_root: None,
         },
     );
     assert_eq!((summary.files, summary.matches), (2, 2));
@@ -1420,6 +1515,8 @@ fn prioritized_search_guards_dotgit_traversal_ignored_dirs_and_case_dedup() {
             open_files: &git_open,
             indexed_priority_files: &git_open,
             defer_non_priority: None,
+            nested_roots: &[],
+            project_root: None,
         }),
         &CancellationToken::new(),
         &|f| git_order.lock().unwrap().push(f.rel_path),
@@ -1441,6 +1538,8 @@ fn prioritized_search_guards_dotgit_traversal_ignored_dirs_and_case_dedup() {
             open_files: &[escape.clone(), unnormalized],
             indexed_priority_files: &[escape],
             defer_non_priority: None,
+            nested_roots: &[],
+            project_root: None,
         },
     );
     assert_eq!(order, ["sub/keep.cs"]);
@@ -1450,7 +1549,13 @@ fn prioritized_search_guards_dotgit_traversal_ignored_dirs_and_case_dedup() {
     let venv_open = vec![p.path().join("venv/pkg/open.py")];
     let (order, summary) = collect(
         &SearchQuery { scope: SearchScope::Directory { path: "venv/pkg".into() }, ..query("needle") },
-        ide_search::SearchPriority { open_files: &venv_open, indexed_priority_files: &[], defer_non_priority: None },
+        ide_search::SearchPriority {
+            open_files: &venv_open,
+            indexed_priority_files: &[],
+            defer_non_priority: None,
+            nested_roots: &[],
+            project_root: None,
+        },
     );
     assert_eq!(order, ["venv/pkg/open.py", "venv/pkg/other.py"]);
     assert_eq!((summary.files, summary.matches), (2, 2));
@@ -1461,7 +1566,13 @@ fn prioritized_search_guards_dotgit_traversal_ignored_dirs_and_case_dedup() {
         let cased = vec![p.path().join("sub/KEEP.CS")];
         let (order, summary) = collect(
             &SearchQuery { scope: SearchScope::Directory { path: "sub".into() }, ..query("needle") },
-            ide_search::SearchPriority { open_files: &cased, indexed_priority_files: &[], defer_non_priority: None },
+            ide_search::SearchPriority {
+                open_files: &cased,
+                indexed_priority_files: &[],
+                defer_non_priority: None,
+                nested_roots: &[],
+                project_root: None,
+            },
         );
         assert_eq!(order.len(), 1, "duplicate match for case variant: {order:?}");
         assert_eq!((summary.files, summary.matches), (1, 1));
@@ -1491,6 +1602,8 @@ fn prioritized_search_never_follows_symlinked_ancestors_or_files() {
                 open_files: &linked_paths,
                 indexed_priority_files: &linked_paths,
                 defer_non_priority: None,
+                nested_roots: &[],
+                project_root: None,
             }),
             &CancellationToken::new(),
             &|f| out.lock().unwrap().push(f.rel_path),

@@ -42,8 +42,8 @@ const {
   initialRows,
   refactorHierarchy,
   startHierarchyRefactoring,
-  useHierarchyDialog,
 } = await import("./hierarchy");
+const { useHierarchyDialog } = await import("./dialogStores");
 const { useLspPopup, closePopup } = await import("@/editor/lsp/popupStore");
 const { lspDoc } = await import("@/editor/lsp/lsp");
 

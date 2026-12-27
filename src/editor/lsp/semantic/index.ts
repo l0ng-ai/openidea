@@ -285,6 +285,10 @@ export function mergeRangeTokens(into: SemanticTokens, answer: SemanticTokens, f
 const SETTLE_MS = 300;
 /** More separate edited places than this (Replace All, many carets) are recomputed with the whole file at once. */
 const MAX_WINDOWS = 8;
+/** Files shorter than this settle with one synchronous pass (see `settlePass`). */
+const SETTLE_SLICE_MIN = 20_000;
+/** Settle slices walk about this many characters of the document at a time (see `settlePass`). */
+const SETTLE_SLICE_CHARS = 30_000;
 
 /** `ranges` grown to whole lines, sorted and merged. */
 function lineWindows(doc: Text, ranges: ReadonlyArray<{ from: number; to: number }>) {
@@ -303,11 +307,18 @@ function lineWindows(doc: Text, ranges: ReadonlyArray<{ from: number; to: number
   return out;
 }
 
+/** Whether two server answers carry the same tokens. */
+function sameTokens(a: SemanticTokens | null, b: SemanticTokens | null): boolean {
+  if (!a || !b) return a === b;
+  const same = (x: readonly unknown[], y: readonly unknown[]) => x.length === y.length && x.every((v, i) => v === y[i]);
+  return same(a.data, b.data) && same(a.tokenTypes, b.tokenTypes) && same(a.tokenModifiers, b.tokenModifiers);
+}
+
 const semanticPlugin = ViewPlugin.fromClass(
   class {
     private refresh = debounce(() => void this.run(), 600);
     private settle = debounce(() => {
-      if (!this.destroyed) this.refreshSyntax(this.view.state.doc);
+      if (!this.destroyed) this.settlePass(this.view.state.doc);
     }, SETTLE_MS);
     /** Changed ranges (in the current document) waiting for `refreshWindows`; null when none is queued. */
     private pending: Array<{ from: number; to: number }> | null = null;
@@ -323,6 +334,17 @@ const semanticPlugin = ViewPlugin.fromClass(
     private docstringFormat = editorPrefs().docstringFormat;
     /** Last answer, re-decorated without a request when Semantic highlighting is toggled. */
     private last: { doc: Text; tokens: SemanticTokens | null } | null = null;
+    /** Inputs of the last whole-file `decorate` computation, so a repeated call with the same answer skips it. */
+    private decorated: {
+      doc: Text;
+      tokens: SemanticTokens | null;
+      tree: Tree;
+      rainbow: boolean;
+      docstringFormat: string;
+      semantics: LanguageSemantics | undefined;
+    } | null = null;
+    /** Generation of the sliced settle pass; an edit, a new tree or a new answer cancels the pending slices. */
+    private sliceToken = 0;
     private destroyed = false;
     private tree: Tree | null = null;
     private semantics: LanguageSemantics | undefined;
@@ -368,10 +390,13 @@ const semanticPlugin = ViewPlugin.fromClass(
       const switched = semantics !== this.semantics;
       this.semantics = semantics;
       // The answer in flight is for text that is gone; `run` starts over once the edits settle.
-      if (u.docChanged) this.cancelRange();
-      else if (u.viewportChanged && this.ranged) this.fetchRanges();
+      if (u.docChanged) {
+        this.cancelRange();
+        this.sliceToken++;
+      } else if (u.viewportChanged && this.ranged) this.fetchRanges();
       if (u.docChanged || tree !== this.tree || switched) {
         this.tree = tree;
+        this.sliceToken++;
         this.refresh();
         const edited =
           switched ||
@@ -475,26 +500,75 @@ const semanticPlugin = ViewPlugin.fromClass(
         this.rainbow ? (name) => `cm-sem-rainbow-${rainbowIndex(name)}` : undefined,
         editorPrefs().docstringFormat,
       );
-      for (const w of windows) {
-        const touches = (r: { from: number; to: number }) => r.from <= w.to && r.to >= w.from;
-        const shown = syntax.filter((r) => nonEmpty(r) && touches(r));
-        const covered = rangeCoverage([...shown]);
-        const keep = (from: number, to: number, d: Decoration) =>
-          !d.spec.languageSyntax && !covered(from, to) && d.spec.symbol === doc.sliceString(from, to);
-        const retained: Array<{ from: number; to: number }> = [];
-        deco.between(w.from, w.to, (from, to, d) => {
-          if (keep(from, to, d)) retained.push({ from, to });
-        });
-        const retainedCovered = rangeCoverage(retained);
-        const add: Range<Decoration>[] = shown.map((r) => markFor(r.className, r.source).range(r.from, r.to));
-        for (const r of fallback)
-          if (nonEmpty(r) && touches(r) && !covered(r.from, r.to) && !retainedCovered(r.from, r.to))
-            add.push(markFor(r.className, r.source).range(r.from, r.to));
-        deco = deco.update({ filter: keep, filterFrom: w.from, filterTo: w.to, add, sort: true });
-      }
+      for (const w of windows) deco = this.applyWindowRanges(deco, doc, w, syntax, fallback);
       this.view.dispatch({ effects: setSemantic.of(deco) });
       this.unsettled = true;
       if (edit) this.settle();
+    }
+    /**
+     * `deco` with window `w`'s parse-tree marks replaced by a fresh pass: shown `syntax` ranges win, the
+     * `fallback` fills what neither they nor the server tokens already shown there cover.
+     */
+    private applyWindowRanges(
+      deco: DecorationSet,
+      doc: Text,
+      w: { from: number; to: number },
+      syntax: SemanticRange[],
+      fallback: SemanticRange[],
+    ): DecorationSet {
+      const touches = (r: { from: number; to: number }) => r.from <= w.to && r.to >= w.from;
+      const shown = syntax.filter((r) => nonEmpty(r) && touches(r));
+      const covered = rangeCoverage([...shown]);
+      const keep = (from: number, to: number, d: Decoration) =>
+        !d.spec.languageSyntax && !covered(from, to) && d.spec.symbol === doc.sliceString(from, to);
+      const retained: Array<{ from: number; to: number }> = [];
+      deco.between(w.from, w.to, (from, to, d) => {
+        if (keep(from, to, d)) retained.push({ from, to });
+      });
+      const retainedCovered = rangeCoverage(retained);
+      const add: Range<Decoration>[] = shown.map((r) => markFor(r.className, r.source).range(r.from, r.to));
+      for (const r of fallback)
+        if (nonEmpty(r) && touches(r) && !covered(r.from, r.to) && !retainedCovered(r.from, r.to))
+          add.push(markFor(r.className, r.source).range(r.from, r.to));
+      return deco.update({ filter: keep, filterFrom: w.from, filterTo: w.to, add, sort: true });
+    }
+    /**
+     * The whole-file pass `settle` runs. When the language's `rangesIn` can compute any window on its own
+     * (its contract makes windows independent), the file is walked as complete-line windows about
+     * `SETTLE_SLICE_CHARS` wide, one dispatched per macrotask: a long file's pause no longer blocks typing
+     * for the length of the whole-tree passes, and an edit that arrives mid-pass cancels the remaining
+     * slices (its own windowed recomputation and a new `settle` take over). Smaller files keep the one
+     * synchronous pass, as do languages without `rangesIn`.
+     */
+    settlePass(doc: Text) {
+      const semantics = languageSemantics(docOf(this.view)?.language);
+      if (!semantics?.rangesIn || highlightingLevelOf(this.view.state) === "none" || doc.length < SETTLE_SLICE_MIN)
+        return this.refreshSyntax(doc);
+      const token = ++this.sliceToken;
+      const per = Math.max(1, Math.round(SETTLE_SLICE_CHARS / (doc.length / doc.lines)));
+      const windows: Array<{ from: number; to: number }> = [];
+      for (let first = 0; first < doc.lines; first += per) {
+        const last = Math.min(doc.lines - 1, first + per - 1);
+        windows.push({ from: doc.line(first + 1).from, to: doc.line(last + 1).to });
+      }
+      const rainbow = this.rainbow ? (name: string) => `cm-sem-rainbow-${rainbowIndex(name)}` : undefined;
+      const format = editorPrefs().docstringFormat;
+      const step = (index: number) => {
+        if (this.destroyed || token !== this.sliceToken || this.view.state.doc !== doc) return;
+        const state = this.view.state;
+        const tree = syntaxTree(state);
+        const { syntax, fallback } = semantics.rangesIn!(tree, state.doc, [windows[index]!], rainbow, format);
+        const deco = this.applyWindowRanges(state.field(semanticField), state.doc, windows[index]!, syntax, fallback);
+        this.view.dispatch({ effects: setSemantic.of(deco) });
+        if (index + 1 >= windows.length) {
+          this.unsettled = false;
+          this.wholeQueued = false;
+          this.edited = null;
+          return;
+        }
+        setTimeout(() => step(index + 1), 0);
+      };
+      step(0);
     }
     /** `this.edited` with the ranges `u` changed, mapped to its document; null past `MAX_WINDOWS` places. */
     editedRanges(u: ViewUpdate): Array<{ from: number; to: number }> | null {
@@ -521,6 +595,7 @@ const semanticPlugin = ViewPlugin.fromClass(
       if (deco.size !== before.size) this.view.dispatch({ effects: setSemantic.of(deco) });
     }
     refreshSyntax(doc: Text) {
+      this.sliceToken++;
       this.unsettled = false;
       this.wholeQueued = false;
       this.edited = null;
@@ -567,17 +642,42 @@ const semanticPlugin = ViewPlugin.fromClass(
     decorate(doc: Text, tokens: SemanticTokens | null) {
       this.last = { doc, tokens };
       this.unsettled = false;
+      this.sliceToken++;
       if (highlightingLevelOf(this.view.state) === "none") {
+        this.decorated = null;
         this.view.dispatch({ effects: setSemantic.of(Decoration.none) });
         return;
       }
+      const state = this.view.state;
+      const tree = syntaxTree(state);
+      const rainbow = this.rainbow;
+      const docstringFormat = editorPrefs().docstringFormat;
+      // The whole-file passes below cost hundreds of milliseconds on a large file; a repeated call
+      // with the same answer (a server refresh while nothing changed) reuses the last computation.
+      if (
+        this.decorated &&
+        this.decorated.doc === doc &&
+        this.decorated.tree === tree &&
+        this.decorated.rainbow === rainbow &&
+        this.decorated.docstringFormat === docstringFormat &&
+        this.decorated.semantics === this.semantics &&
+        sameTokens(this.decorated.tokens, tokens)
+      )
+        return;
       const ranges = semanticRanges(
         doc,
         tokens ?? { data: [], tokenTypes: [], tokenModifiers: [] },
         this.rainbow,
         docOf(this.view)?.language,
-        syntaxTree(this.view.state),
+        tree,
       );
+      // A copy: `mergeRangeTokens` adds each range answer to the same object.
+      const seen = tokens && {
+        ...tokens,
+        tokenTypes: [...tokens.tokenTypes],
+        tokenModifiers: [...tokens.tokenModifiers],
+      };
+      this.decorated = { doc, tokens: seen, tree, rainbow, docstringFormat, semantics: this.semantics };
       this.view.dispatch({
         effects: setSemantic.of(
           Decoration.set(
@@ -649,6 +749,7 @@ const semanticPlugin = ViewPlugin.fromClass(
     }
     destroy() {
       this.destroyed = true;
+      this.sliceToken++;
       this.cancelRange();
       this.refresh.cancel();
       this.settle.cancel();

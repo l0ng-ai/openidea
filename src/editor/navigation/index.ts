@@ -409,5 +409,4 @@ export { recursionGutter } from "./recursionGutter";
 export { lambdaGutter } from "./lambdaGutter";
 export { springBeanGutter } from "./springBeanGutter";
 export { pythonStubGutter } from "./pythonStubs";
-export { PythonCreateTestDialog } from "./PythonCreateTestDialog";
 export { PYTHON_CREATE_TEST_DIALOG_ID } from "./pythonTestDialogStore";

@@ -25,10 +25,11 @@ const RAINBOW_FILL_HIGHLIGHT_STRENGTH = "35%";
  * The editor's own I-beam, for Windows: WebView2's GPU compositing drops the inverted (Aero)
  * system pointer once the editor scrolls, leaving a bar that shows on dark text only. This one
  * is drawn rather than inverted — a white bar inside a dark outline — so it reads on either
- * background and does not depend on the compositor (#8458).
+ * background and does not depend on the compositor (#8458). It is drawn at the size of the
+ * system I-beam, 16x20 CSS px, so it matches the pointer the window's other inputs show.
  */
 const I_BEAM =
-  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='32' viewBox='0 0 24 32'%3E%3Cpath d='M12 4v24M7 4h10M7 28h10' fill='none' stroke='%23000' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M12 4v24M7 4h10M7 28h10' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E\") 12 16, text";
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='20' viewBox='0 0 24 32'%3E%3Cpath d='M12 4v24M7 4h10M7 28h10' fill='none' stroke='%23000' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M12 4v24M7 4h10M7 28h10' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E\") 8 10, text";
 
 /** The CSS `cursor` the editor uses on Windows ([`I_BEAM`] with `text` as its fallback). */
 export const WINDOWS_TEXT_CURSOR = I_BEAM;

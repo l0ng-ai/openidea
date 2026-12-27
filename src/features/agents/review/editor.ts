@@ -20,6 +20,8 @@ import { useAgents } from "../storeState";
 import { reviewActions, reviewContext } from "./context";
 import { holdingCaretLine, hunkAtCaret, reviewField, setControls, setReview } from "./hunks";
 import { keepInEditor } from "./keep";
+import { arrive, arriveKept, isArriving } from "./navigation";
+import { reviewPanel } from "./panel";
 import { queuedFile, queuePath, setRealPath, useReview } from "./store";
 import { undoInEditor } from "./undo";
 import { agentWorking } from "./working";
@@ -87,6 +89,11 @@ class ReviewFetcher implements PluginValue {
   update(u: ViewUpdate) {
     if (u.selectionSet || u.focusChanged || u.startState.field(reviewField) !== u.state.field(reviewField))
       this.context();
+    // Not during an update, where nothing may be dispatched.
+    if (u.focusChanged && u.view.hasFocus && isArriving(this.path))
+      setTimeout(() => {
+        if (!this.destroyed) arriveKept(this.view, this.path);
+      });
     if (!u.docChanged || !queuedFile(this.path)) return;
     this.editedAt = Date.now();
     this.schedule(EDIT_DELAY);
@@ -108,7 +115,11 @@ class ReviewFetcher implements PluginValue {
       const answer = await call(commands.agentReviewHunks(queuePath(this.path)));
       // Its line numbers are for the document it was asked about.
       if (ticket !== this.seq || this.view.state.doc !== doc) return;
-      holdingCaretLine(this.view, () => this.view.dispatch({ effects: setReview.of(answer) }));
+      const show = () => this.view.dispatch({ effects: setReview.of(answer) });
+      // A file opened for one of its hunks goes there instead of keeping its place.
+      if (!isArriving(this.path)) return holdingCaretLine(this.view, show);
+      show();
+      arrive(this.view, this.path);
     } catch {
       if (ticket === this.seq) this.clear();
     }
@@ -333,7 +344,7 @@ const geometry = ViewPlugin.fromClass(
 const wanted = () => useReview.getState().files.size > 0 || !!useProject.getState().settings?.agents?.reviewEdits;
 
 /** Puts `parts` into the editor while they are wanted: with review off it does no work. */
-function whileWanted(parts: Extension): Extension {
+function whileWanted(path: string, parts: Extension): Extension {
   const installed = new Compartment();
   const follow = ViewPlugin.define((view) => {
     let on = view.state.facet(reviewContext) !== null;
@@ -344,7 +355,11 @@ function whileWanted(parts: Extension): Extension {
       clearTimeout(timer);
       timer = setTimeout(() => {
         on = wanted();
-        view.dispatch({ effects: installed.reconfigure(on ? parts : []) });
+        const apply = () => view.dispatch({ effects: installed.reconfigure(on ? parts : []) });
+        // The bar, removed lines and buttons come and go with the parts. A file about to be
+        // moved to its change has no place to keep.
+        if (isArriving(path)) apply();
+        else holdingCaretLine(view, apply);
       });
     };
     const unqueue = useReview.subscribe(check);
@@ -364,13 +379,14 @@ function whileWanted(parts: Extension): Extension {
 export function reviewExtension(ctx: EditorDocContext): Extension {
   // Library classes are not in the checkout, and the phone has no review.
   if (ctx.virtual || useFormFactor.getState().formFactor === "phone") return [];
-  return whileWanted([
+  return whileWanted(ctx.path, [
     reviewContext.of(ctx),
     reviewActions.of({
       undo: (view, hunk) => void undoInEditor(view, ctx, view.state.field(reviewField).hunks[hunk]),
       keep: (view, hunk) => void keepInEditor(view, ctx, view.state.field(reviewField).hunks[hunk]),
     }),
     reviewField,
+    reviewPanel(ctx),
     marks,
     geometry,
     theme,

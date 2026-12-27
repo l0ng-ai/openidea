@@ -115,7 +115,7 @@ describe("MergeEditor external conflict resolution", () => {
   it("closes the merge editor tab when the conflict is resolved and committed externally", async () => {
     setConflictedRepo();
     render(<MergeEditor input={mergeInput(FILE_PATH)} />);
-    await screen.findByText("1 change left, 1 conflict");
+    await screen.findByText("No changes, 1 conflict");
 
     act(() => {
       useVcs.setState({ operations: {} });
@@ -128,7 +128,7 @@ describe("MergeEditor external conflict resolution", () => {
   it("closes the merge editor tab when the conflict is resolved and staged externally", async () => {
     setConflictedRepo();
     render(<MergeEditor input={mergeInput(FILE_PATH)} />);
-    await screen.findByText("1 change left, 1 conflict");
+    await screen.findByText("No changes, 1 conflict");
 
     act(() => {
       applyStatus([modified(FILE_PATH)], { head: "fix/permission-system", operation: "merge" } as never, "/repo");
@@ -157,13 +157,13 @@ describe("MergeEditor external conflict resolution", () => {
   it("preserves unsaved result edits, warns, and disables stale merge actions when resolved externally", async () => {
     setConflictedRepo();
     render(<MergeEditor input={mergeInput(FILE_PATH)} />);
-    await screen.findByText("1 change left, 1 conflict");
+    await screen.findByText("No changes, 1 conflict");
 
     // Make an edit in the Result pane by resolving the conflict via both gutter controls.
     const accept = document.querySelector(".cm-merge-accept") as HTMLElement | null;
     expect(accept).not.toBeNull();
     fireEvent.click(accept!, { metaKey: true });
-    await screen.findByText("All changes processed");
+    await screen.findByText("All conflicts resolved");
 
     // External tool resolves and commits the merge.
     act(() => {
@@ -222,12 +222,12 @@ describe("MergeEditor external conflict resolution", () => {
 
     setConflictedRepo();
     render(<MergeEditor input={mergeInput(FILE_PATH)} />);
-    await screen.findByText("1 change left, 1 conflict");
+    await screen.findByText("No changes, 1 conflict");
 
     const accept = document.querySelector(".cm-merge-accept") as HTMLElement | null;
     expect(accept).not.toBeNull();
     fireEvent.click(accept!, { metaKey: true });
-    await screen.findByText("All changes processed");
+    await screen.findByText("All conflicts resolved");
 
     // External tool resolves and commits the first merge.
     act(() => {
@@ -269,7 +269,7 @@ describe("MergeEditor external conflict resolution", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Discard and Reload" }));
     await waitFor(() => expect(screen.queryByText("Merge conflicts changed on disk.")).toBeNull());
-    await screen.findByText("1 change left, 1 conflict");
+    await screen.findByText("No changes, 1 conflict");
     expect(document.body.textContent).toContain("new-ours");
     expect(document.body.textContent).toContain("new-theirs");
     expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled();
@@ -281,11 +281,11 @@ describe("MergeEditor external conflict resolution", () => {
 
     setConflictedRepo();
     render(<MergeEditor input={mergeInput(FILE_PATH)} />);
-    await screen.findByText("1 change left, 1 conflict");
+    await screen.findByText("No changes, 1 conflict");
 
     const accept = document.querySelector(".cm-merge-accept") as HTMLElement | null;
     fireEvent.click(accept!, { metaKey: true });
-    await screen.findByText("All changes processed");
+    await screen.findByText("All conflicts resolved");
 
     act(() => {
       useVcs.setState({ operations: {} });
@@ -330,14 +330,14 @@ describe("MergeEditor external conflict resolution", () => {
   it("does not close while another file resolves, before status loads, or when the repository is unavailable", async () => {
     // Before VCS loads (like standalone e2e harnesses): stays open.
     const { unmount } = render(<MergeEditor input={mergeInput(FILE_PATH)} />);
-    await screen.findByText("1 change left, 1 conflict");
+    await screen.findByText("No changes, 1 conflict");
     expect(closeInput).not.toHaveBeenCalled();
     unmount();
 
     // Two conflicted files; resolving only the other file keeps this merge tab open.
     setConflictedRepo([conflicted(FILE_PATH), conflicted(OTHER_PATH)]);
     render(<MergeEditor input={mergeInput(FILE_PATH)} />);
-    await screen.findByText("1 change left, 1 conflict");
+    await screen.findByText("No changes, 1 conflict");
 
     act(() => {
       applyStatus(

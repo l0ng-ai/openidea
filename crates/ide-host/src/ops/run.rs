@@ -16,6 +16,25 @@ pub async fn run_configs(host: &Arc<Host>, window: &str) -> IdeResult<Vec<RunCon
     super::blocking(move || configs(&host, &window)).await
 }
 
+/// Ids of the configurations that loading the project in `dir` would add, for the "not loaded" banner
+/// above its build file; none when the user removed one of them.
+#[command(trust = trusted)]
+pub async fn run_linkable_configs(host: &Arc<Host>, window: &str, dir: PathBuf) -> IdeResult<Vec<String>> {
+    let project = host.project(window)?;
+    super::blocking(move || {
+        let root = &project.root;
+        if dir == *root || !dir.starts_with(root) {
+            return Ok(Vec::new());
+        }
+        let settings = project.settings.effective();
+        let configs = ide_run::detect_linkable(root, &dir, &settings.cmake, &settings.toolchains);
+        let ids: Vec<_> = configs.into_iter().map(|c| c.id).collect();
+        let suppressed = ide_run::load_suppressed_config_ids(root)?;
+        Ok(if ids.iter().any(|id| suppressed.contains(id)) { Vec::new() } else { ids })
+    })
+    .await
+}
+
 /// Cargo's runnable targets whose entry point is this source file.
 #[command(trust = trusted)]
 pub async fn run_cargo_targets(
@@ -145,7 +164,13 @@ pub(super) fn cmake_configs(
                 .filter(|rel| !rel.as_os_str().is_empty())
                 .is_some_and(|rel| excludes.is_match(rel))
         };
-        let detected = ide_run::detect_cmake(dir, &settings.cmake, &settings.toolchains, &skip_dir);
+        let detected = ide_run::detect_cmake(
+            dir,
+            &settings.cmake,
+            &settings.toolchains,
+            &skip_dir,
+            &settings.project_structure.linked_dirs(dir),
+        );
         ide_run::refresh_saved_cmake_profiles(&mut saved, &detected);
         let mut all: Vec<RunConfig> = detected
             .into_iter()
@@ -215,6 +240,7 @@ fn detected_and_saved(
         &settings.cmake,
         &settings.toolchains,
         &skip_dir,
+        &settings.project_structure.linked_dirs(root),
     );
     ide_run::refresh_saved_cmake_profiles(&mut saved, &detected);
     let (maven_dirs, gradle_dirs) = linked_build_dirs(root, settings, gradle.as_deref(), &detected);
@@ -1435,6 +1461,44 @@ mod ownership_tests {
         assert!(configs.is_empty(), "{configs:?}");
     }
 
+    #[test]
+    fn linked_projects_of_any_kind_are_detected_at_any_depth() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (dir, file, text) in [
+            ("web", "package.json", r#"{"scripts":{"start":"ng serve"}}"#),
+            ("src/main/resources/webapp", "package.json", r#"{"scripts":{"start":"ng serve"}}"#),
+            ("a/b/c/d/py", "manage.py", ""),
+            ("a/b/c/d/rust", "Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\n"),
+            ("a/b/c/d/make", "Makefile", "all:\n\ttrue\n"),
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join(file), text).unwrap();
+        }
+        let mut settings = ide_core::settings::Settings::default();
+        let dirs = |settings: &ide_core::settings::Settings| -> Vec<String> {
+            let configs = detected_and_saved(root, settings, &[], &[]);
+            let mut dirs: Vec<_> =
+                configs.iter().filter_map(|c| c.cwd.as_deref()).map(|d| d.display().to_string()).collect();
+            dirs.sort();
+            dirs.dedup();
+            dirs
+        };
+        assert_eq!(dirs(&settings), ["web"]);
+        let linkable = |dir: &str| {
+            let configs = ide_run::detect_linkable(root, &root.join(dir), &settings.cmake, &[]);
+            configs.into_iter().map(|c| c.id).collect::<Vec<_>>()
+        };
+        assert_eq!(linkable("src/main/resources/webapp"), ["npm:src/main/resources/webapp:start"]);
+        assert!(linkable("a/b/c").is_empty());
+        let all = ["a/b/c/d/make", "a/b/c/d/py", "a/b/c/d/rust", "src/main/resources/webapp", "web"];
+        // Missing folders and ones outside the project add nothing.
+        settings.project_structure.linked_projects = all.iter().chain(&["gone", "../x"]).map(|d| (*d).into()).collect();
+        assert_eq!(dirs(&settings), all);
+        let starts = detected_and_saved(root, &settings, &[], &[]).iter().filter(|c| c.id == "npm:web:start").count();
+        assert_eq!(starts, 1);
+    }
+
     /// #4066: a build linked explicitly is detected beyond the folder search depth.
     #[test]
     fn linked_builds_are_detected_at_any_depth() {
@@ -1765,6 +1829,7 @@ ide_command::domain!(
     run_configs,
     run_container_path,
     run_container_xdebug,
+    run_linkable_configs,
     run_list,
     run_resize,
     run_save_configs,

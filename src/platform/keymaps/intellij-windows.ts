@@ -435,6 +435,8 @@ export const intellijWindows: Record<string, string[]> = {
   "agents.review.undoChange": ["Alt+Shift+Backspace"],
   "agents.review.keepChange": ["Alt+Shift+K"],
   "agents.review.keepFile": ["Alt+Shift+S"],
+  "agents.review.nextChange": ["Alt+Shift+PageDown"],
+  "agents.review.previousChange": ["Alt+Shift+PageUp"],
   "vcs.addToVcs": ["Ctrl+Alt+A"],
   "vcs.showDiff": ["Ctrl+D"],
   "vcs.log.changes.showDiff": ["Ctrl+D"],
@@ -483,6 +485,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Diff viewer (after Debug: F7 / ⇧F7 / F4 there win while a diff is focused)
   "editor.resetFontSize": [],
   "editor.resetFontSizeAll": [],
+  "merge.apply": ["Ctrl+Enter"],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": jumpToSource,

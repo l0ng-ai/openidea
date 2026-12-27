@@ -41,7 +41,7 @@ import { registerActions } from "@/platform/actions";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
-import { CLONED, installCloneFinishedEvents, installCloneHandoff } from "../clone";
+import { CLONED, installCloneFinishedEvents, installCloneHandoff } from "../cloneHandoff";
 
 const DEST = "/work/cloned";
 const running = { root: "/work/running", name: "running", trusted: true, isGit: false, settings: {} };

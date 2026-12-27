@@ -6,6 +6,7 @@
 // `commands::catalogue!` recurses once per command, so the limit grows with the command count.
 #![recursion_limit = "1024"]
 
+mod app_badge;
 mod app_icon;
 mod application_focus;
 mod built_in_server;
@@ -19,6 +20,8 @@ mod dock_menu;
 mod events;
 mod ipc_trace;
 mod jump_list;
+#[cfg(target_os = "linux")]
+mod linux_frame_rate;
 #[cfg(any(target_os = "linux", test))]
 mod linux_webkit;
 #[cfg(any(target_os = "linux", test))]
@@ -298,6 +301,7 @@ pub fn run() {
             windows::report_cli_error(app.handle(), error);
         }
         app.manage(application_focus::ApplicationFocus::default());
+        app.manage(app_badge::AppBadge::default());
         system_notifications::init(app.handle());
         #[cfg(target_os = "macos")]
         macos::intercept_system_quit(app.handle());
@@ -370,6 +374,7 @@ pub fn run() {
                 state.new_project_hosts.lock().remove(window.label());
             }
             window_zoom::forget(window.label());
+            app_badge::forget(window.app_handle(), window.label());
             if let Some(menu_state) = window.try_state::<menu::MenuState>() {
                 menu_state.disabled_by_window.lock().remove(window.label());
             }

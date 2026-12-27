@@ -9,6 +9,7 @@
  * icons that start them.
  */
 import { executeAction, registerActions } from "@/platform/actions";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { activeEditor, registerEditorContribution } from "@/editor/api";
 import {
   SERVICES_WINDOW,
@@ -25,7 +26,7 @@ import {
   useServicesRunningCount,
 } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
-import { addFileIconProvider } from "@/ui";
+import { lazyWhen, lazyComponent, addFileIconProvider } from "@/ui";
 import {
   activateComposeFiles,
   composeAutoDetectBanner,
@@ -38,10 +39,8 @@ import { composeEditorExtension } from "./composeEditor";
 import { dockerGutter } from "./dockerGutter";
 import { pullImageIntention, type ImageReference } from "./imageReference";
 import { gutterActions, registerDockerRunTypes } from "./runTypes";
-import { ServicesDialogHost } from "./dialogs";
-import { openCreateContainerDialog } from "./createContainer";
 import { dockerProvider, selectedTarget } from "./docker";
-import { DOCKER_LOG_EDITOR_KIND, DockerLogEditor, dockerLogEditorTitle, openContainerLogInEditor } from "./logEditor";
+import { DOCKER_LOG_EDITOR_KIND, dockerLogEditorTitle, openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
 import {
   canRemove,
@@ -57,8 +56,7 @@ import {
   start,
   stop,
 } from "./ops";
-import { SERVICES_VIEW_FOCUS, ServicesTreeView, showAddServiceMenu } from "./ServicesTree";
-import { ServicesHeaderActions, ServicesHost, ServicesTabs } from "./ServicesHost";
+import { SERVICES_VIEW_FOCUS, showAddServiceMenu } from "./ServicesTree";
 import {
   connectConnection,
   connectionState,
@@ -74,6 +72,22 @@ import { SERVICES_TREE_VIEW, indexTree, useServicesTree } from "./tree";
 import { selectedServices, selectionActions } from "./selection";
 import { isRunning } from "./model";
 import type { PruneTarget } from "@/platform/ipc";
+import { useDialogs } from "./dialogStack";
+
+const ServicesDialogHost = lazyWhen(
+  () => useDialogs((s) => s.stack.length > 0),
+  () => import("./dialogs").then((m) => m.ServicesDialogHost),
+);
+
+const ServicesHeaderActions = lazyComponent(() => import("./ServicesHost").then((m) => m.ServicesHeaderActions));
+const ServicesHost = lazyComponent(() => import("./ServicesHost").then((m) => m.ServicesHost));
+const ServicesTabs = lazyComponent(() => import("./ServicesHost").then((m) => m.ServicesTabs));
+
+const DockerLogEditor = lazyComponent(() => import("./logEditor").then((m) => m.DockerLogEditor));
+
+const ServicesTreeView = lazyComponent(() => import("./ServicesTree").then((m) => m.ServicesTreeView));
+
+const openCreateContainerDialog = lazyFunction(() => import("./createContainer"), "openCreateContainerDialog");
 
 const PROJECT = "projectOpen";
 
