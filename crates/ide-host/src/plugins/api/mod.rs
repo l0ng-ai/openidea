@@ -1267,6 +1267,8 @@ pub(super) struct Shared {
     /// plugin → files it shows problems for, withdrawn when it stops.
     diagnostics: Mutex<HashMap<String, BTreeSet<PathBuf>>>,
     project_generations: Mutex<HashMap<PathBuf, u64>>,
+    /// How often each project was closed. Its generation also moves on with every file change.
+    project_closes: Mutex<HashMap<PathBuf, u64>>,
     pub secrets: RwLock<Arc<dyn SecretStore>>,
     pub path_var: RwLock<super::PathVar>,
     pub languages: Arc<super::PluginLanguages>,
@@ -1410,6 +1412,7 @@ impl Shared {
             timers: Mutex::default(),
             diagnostics: Mutex::default(),
             project_generations: Mutex::default(),
+            project_closes: Mutex::default(),
             log_tabs: Mutex::default(),
             setting_schemas: RwLock::default(),
         })
@@ -1434,7 +1437,14 @@ impl Shared {
     /// Moves a closed project's generation on rather than forgetting it, so a handle
     /// taken before the close stays stale if the project is opened again.
     pub(super) fn close_project_generation(&self, root: &Path) {
+        *self.project_closes.lock().entry(root.to_path_buf()).or_default() += 1;
         self.bump_project_generation(root);
+    }
+
+    /// Stays the same while `root` is open, and differs once it was closed and opened again.
+    fn project_closes(&self, root: &Path) -> Result<u64, HostError> {
+        self.project_generation(root)?;
+        Ok(self.project_closes.lock().get(root).copied().unwrap_or_default())
     }
 
     pub(super) fn workspace(&self) -> Option<Arc<dyn PluginWorkspace>> {
@@ -2191,11 +2201,11 @@ impl PluginApi {
         let key = cap.to_string();
         let denied = || HostError::Denied(format!("{cap}: {reason}"));
         let window_root = self.shared.project_of(review.client);
-        let generation = root.map(|r| self.shared.project_generation(r)).transpose()?;
+        let closes = root.map(|r| self.shared.project_closes(r)).transpose()?;
         let check = || {
             if review.cancel.is_cancelled()
                 || self.shared.client_closed(review.client)
-                || generation != root.map(|r| self.shared.project_generation(r)).transpose()?
+                || closes != root.map(|r| self.shared.project_closes(r)).transpose()?
                 || window_root != self.shared.project_of(review.client)
             {
                 return Err(HostError::Cancelled);
