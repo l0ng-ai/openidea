@@ -1479,7 +1479,7 @@ mod ownership_tests {
         let dirs = |settings: &ide_core::settings::Settings| -> Vec<String> {
             let configs = detected_and_saved(root, settings, &[], &[]);
             let mut dirs: Vec<_> =
-                configs.iter().filter_map(|c| c.cwd.as_deref()).map(|d| d.display().to_string()).collect();
+                configs.iter().filter_map(|c| c.cwd.as_deref()).map(ide_core::ipc_path::to_ipc).collect();
             dirs.sort();
             dirs.dedup();
             dirs
