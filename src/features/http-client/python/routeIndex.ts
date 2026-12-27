@@ -88,6 +88,8 @@ async function parsedRoutes(root: string): Promise<PythonRoute[]> {
  * gutter while the file is being edited.
  */
 export async function pythonEndpointsOf(root: string, path: string, text: string): Promise<EndpointEntry[]> {
+  // Most files can't declare one: reading the project's sources for them would cost far more than the answer.
+  if (!mayDeclareRoutes(text)) return [];
   const files = new Map(await updated(current(root), root));
   const source = sourceAt(root, ipcPath(path), text);
   if (!source) return [];
@@ -180,6 +182,14 @@ async function addNamedModules(
 /** The backend's filter: any other source declares no route. */
 const FRAMEWORK = /flask|fastapi|rest_framework|ViewSet|\.register|urlpatterns|django\.(?:conf\.)?urls|ROOT_URLCONF/;
 const mentionsFramework = (text: string) => FRAMEWORK.test(text);
+
+/**
+ * How a file that names no framework still declares a route: on an app or router it imports from
+ * another module, or as an action of a view set whose base class it imports.
+ */
+const ROUTE_ON_IMPORTED =
+  /@[ \t]*[\w.]+\.(?:route|api_route|get|post|put|patch|delete|head|options|trace)[ \t]*\(|\.add_url_rule[ \t]*\(|@(?:\w+\.)?action\b|\bdef[ \t]+(?:list|create|retrieve|update|partial_update|destroy)[ \t]*\(/;
+const mayDeclareRoutes = (text: string) => mentionsFramework(text) || ROUTE_ON_IMPORTED.test(text);
 
 /** `path` as a source of the project folder it belongs to; null outside the project or in installed packages. */
 function sourceAt(root: string, path: string, text: string) {

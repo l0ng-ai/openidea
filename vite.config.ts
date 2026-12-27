@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
 import { asciiSourcePlugin } from "./scripts/ascii-source.ts";
+import { linkedSourceMapsPlugin } from "./scripts/linked-source-maps.ts";
 
 /**
  * Splits the icon SVG strings into a small core set used by the first frame and the rest,
@@ -151,6 +152,7 @@ export default defineConfig(({ mode }) => ({
     react(),
     mdxGuestBundlePlugin(),
     asciiSourcePlugin(),
+    linkedSourceMapsPlugin(),
   ],
   resolve: {
     alias: [

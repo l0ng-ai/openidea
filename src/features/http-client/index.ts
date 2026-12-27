@@ -64,13 +64,16 @@ import {
   useEndpointsHeaderMenu,
 } from "./endpointsWindow/viewState";
 import { moduleDir } from "./endpointsWindow/model";
-import { installEndpointsStore, refreshEndpoints } from "./endpointsWindow/store";
+import { installEndpointsStore, preloadEndpoints, refreshEndpoints } from "./endpointsWindow/store";
 import type { EndpointEntry } from "@/workbench/contributions";
 
 const EndpointsHeaderActions = lazyComponent(() =>
   import("./endpointsWindow/EndpointsView").then((m) => m.EndpointsHeaderActions),
 );
-const EndpointsView = lazyComponent(() => import("./endpointsWindow/EndpointsView").then((m) => m.EndpointsView));
+const EndpointsView = lazyComponent(() => {
+  preloadEndpoints();
+  return import("./endpointsWindow/EndpointsView").then((m) => m.EndpointsView);
+});
 
 const MoveRequestsDialog = lazyWhen(
   () => useMoveRequestsDialog((s) => s.request !== null),
