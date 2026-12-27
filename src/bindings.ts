@@ -5726,11 +5726,13 @@ export type AgentPluginCapabilities_Deserialize = {
 	lspCommands?: string[],
 	/**  Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`). */
 	monitorCommands?: string[],
+	/**  Copilot extensions (JavaScript modules Copilot CLI runs with Node.js), by path in the plugin. */
+	extensions?: string[],
 	hasLsp?: boolean,
 	hasCanvasOrApp?: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands`, `extensions` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent?: boolean,
 };
@@ -5750,11 +5752,13 @@ export type AgentPluginCapabilities_Serialize = {
 	lspCommands?: string[],
 	/**  Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`). */
 	monitorCommands?: string[],
+	/**  Copilot extensions (JavaScript modules Copilot CLI runs with Node.js), by path in the plugin. */
+	extensions?: string[],
 	hasLsp: boolean,
 	hasCanvasOrApp: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands`, `extensions` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent: boolean,
 };
