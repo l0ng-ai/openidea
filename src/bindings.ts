@@ -2295,6 +2295,11 @@ export const commands = {
 	pluginAnswerPrompt: (promptId: string, answer: string[] | null) => __TAURI_INVOKE<boolean>("plugin_answer_prompt", { promptId, answer }),
 	pluginAnswerRunTarget: (id: string, useTarget: boolean) => typedError<Settings_Serialize, IdeError>(__TAURI_INVOKE("plugin_answer_run_target", { id, useTarget })),
 	/**
+	 *  Approves `path` for the plugin's `fs.read:setting:<key>` grant (applied in
+	 *  Settings, or the pending row); refused when the setting no longer holds it.
+	 */
+	pluginApproveFsReadSetting: (id: string, setting: string, path: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_approve_fs_read_setting", { id, setting, path })),
+	/**
 	 *  Approves `host` for the plugin's `net:setting:<key>` grant (applied in
 	 *  Settings, or the pending row); refused when the setting no longer holds it.
 	 */
@@ -2361,11 +2366,21 @@ export const commands = {
 	/**  Reports exactly one completion from the operation's launching window. */
 	pluginFinishOperation: (id: string, status: number | null, stopped: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("plugin_finish_operation", { id, status, stopped })),
 	/**
+	 *  Drops the approved folder path of a `fs.read:setting:<key>` grant (revoked,
+	 *  or the setting's value cleared).
+	 */
+	pluginForgetFsReadSetting: (id: string, setting: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_forget_fs_read_setting", { id, setting })),
+	/**
 	 *  Drops the approved host of a `net:setting:<key>` grant (revoked, or the
 	 *  setting's value cleared).
 	 */
 	pluginForgetNetSetting: (id: string, setting: string, http: boolean) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_forget_net_setting", { id, setting, http })),
 	pluginFormatters: () => typedError<FormatterChoice[], IdeError>(__TAURI_INVOKE("plugin_formatters")),
+	/**
+	 *  The folder path a `fs.read:setting:` grant derives from `value`, validated
+	 *  with the manifest path rules; an error refuses the value.
+	 */
+	pluginFsReadSettingPath: (id: string, setting: string, value: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_fs_read_setting_path", { id, setting, value })),
 	/**  Confirms a plugin waiting for consent (project plugins, new capabilities). */
 	pluginGrant: (id: string, consent: Consent) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_grant", { id, consent })),
 	pluginGutterActions: (doc: DocId) => typedError<PluginGutterActions, IdeError>(__TAURI_INVOKE("plugin_gutter_actions", { doc })),
@@ -19487,6 +19502,16 @@ export type PluginFileFilter = {
 	extensions: string[],
 };
 
+/**  A `fs.read:setting:` grant's folder for Settings › Plugins: the approved one while the setting holds it, else the pending one. */
+export type PluginFsReadSetting = {
+	/**  The setting key the folder path comes from (`uploadDir` of `fs.read:setting:uploadDir`). */
+	setting: string,
+	/**  The approved folder path, while the setting still holds it. */
+	path: string | null,
+	/**  The folder path the setting holds now when it is not the approved one. */
+	pending: string | null,
+};
+
 /**
  *  The gutter actions of plugin language visuals alone: asking again for the plugins that were
  *  too late leaves the document's injections, colors and hover actions as they are.
@@ -19539,6 +19564,8 @@ export type PluginInfo = {
 	netHosts: string[],
 	/**  Setting-derived hosts (`net:setting:`), approved in Settings, listed next to the `net:ask` ones. */
 	netSettings: PluginNetSetting[],
+	/**  Setting-derived readable folders (`fs.read:setting:`), approved in Settings. */
+	fsReadSettings?: PluginFsReadSetting[],
 	/**  What it contributes while live (point + label). */
 	contributions: ContributionInfo[],
 	/**  `activation` events of the manifest. */

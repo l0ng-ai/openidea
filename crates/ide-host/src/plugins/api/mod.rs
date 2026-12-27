@@ -1229,6 +1229,9 @@ pub(super) struct Shared {
     /// Setting-derived approvals kept for the session only (remote hosts),
     /// plugin → `net:setting:` grant → its approved host.
     pub(super) session_setting_hosts: Mutex<HashMap<String, BTreeMap<String, String>>>,
+    /// Setting-derived folder approvals kept for the session only (remote hosts),
+    /// plugin → `fs.read:setting:` grant → its approved folder path.
+    pub(super) session_setting_fs_paths: Mutex<HashMap<String, BTreeMap<String, String>>>,
     pub(super) next_prompt: AtomicU64,
     pub(super) run_configurations: super::run_detectors::DynamicConfigurations,
     pub(super) dev_roots: RwLock<HashMap<String, PathBuf>>,
@@ -1297,12 +1300,22 @@ type SettingSchemaMap = HashMap<String, super::ui_points::SettingSchema>;
 /// A window's log tabs of one plugin: key → what it runs, oldest first.
 type LogTabs = Vec<(String, ide_plugin::ServiceLog)>;
 
-/// The settings key a `net:setting:` grant derives its host from.
+/// The settings key a `net:setting:` or `fs.read:setting:` grant derives its value from.
 fn setting_key(cap: &Capability) -> String {
     match cap {
-        Capability::NetSetting { key, .. } => key.clone(),
+        Capability::NetSetting { key, .. } | Capability::FsReadSetting(key) => key.clone(),
         _ => String::new(),
     }
+}
+
+/// The folder path a setting value names for `fs.read:setting:<key>`: absolute
+/// (or `~/…`), no `..`, and not a filesystem root. `Ok(None)` when empty.
+pub(super) fn setting_fs_path(value: &str) -> Result<Option<String>, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    ide_extension::valid_fs_setting_path(trimmed).map(Some)
 }
 
 /// The host a setting value names: a bare host, or a URL the user pasted
@@ -1370,6 +1383,7 @@ impl Shared {
             net_hosts_session_only: AtomicBool::new(false),
             session_net_hosts: Mutex::default(),
             session_setting_hosts: Mutex::default(),
+            session_setting_fs_paths: Mutex::default(),
             next_prompt: AtomicU64::new(1),
             run_configurations: Arc::default(),
             dev_roots: RwLock::default(),
@@ -1703,6 +1717,7 @@ impl Shared {
         self.program_reviews.lock().retain(|(id, _, _), _| id != plugin);
         self.session_net_hosts.lock().remove(plugin);
         self.session_setting_hosts.lock().remove(plugin);
+        self.session_setting_fs_paths.lock().remove(plugin);
         let removed: Vec<(Option<String>, String)> = {
             let mut contexts = self.contexts.lock();
             let keys: Vec<_> = contexts.keys().filter(|(_, p, _)| p == plugin).cloned().collect();
@@ -2591,6 +2606,54 @@ impl PluginApi {
                     .find(|host| current.as_deref() == Some(host))
                     .map(str::to_owned);
                 let pending = current.filter(|host| approved.as_deref() != Some(host));
+                (cap, approved, pending)
+            })
+            .collect()
+    }
+
+    /// The plugin's `fs.read:setting:` grants whose folder path is approved, each with the
+    /// `fs.read:<path>` capability it stands for.
+    pub(super) fn approved_setting_fs_paths(&self, subject: &Subject) -> Vec<(Capability, Capability)> {
+        self.fs_read_setting_paths(subject)
+            .into_iter()
+            .filter_map(|(cap, approved, _pending)| {
+                let path = approved?;
+                Some((cap, Capability::FsRead(path)))
+            })
+            .collect()
+    }
+
+    /// The plugin's `fs.read:setting:` grants with their folder paths: the approved path
+    /// while the setting still holds it, and the pending one to approve otherwise
+    /// (`None` when the value is unset or not a valid folder path).
+    pub(super) fn fs_read_setting_paths(&self, subject: &Subject) -> Vec<(Capability, Option<String>, Option<String>)> {
+        let derived: Vec<Capability> = self
+            .pkg
+            .manifest
+            .capabilities
+            .all()
+            .filter(|c| matches!(c, Capability::FsReadSetting(_)))
+            .cloned()
+            .collect();
+        if derived.is_empty() {
+            return Vec::new();
+        }
+        let ledger = self.shared.ledger.lock();
+        let grant = ledger.get(subject).filter(|g| g.confirmed);
+        let session = self.shared.session_setting_fs_paths.lock().get(self.id()).cloned().unwrap_or_default();
+        derived
+            .into_iter()
+            .map(|cap| {
+                let current = self.setting_value(&setting_key(&cap)).and_then(|v| setting_fs_path(&v).ok()).flatten();
+                let record = grant.and_then(|g| g.setting_fs_paths.get(&cap.to_string())).map(String::as_str);
+                let session_path = session.get(&cap.to_string()).map(String::as_str);
+                // An approval covers reads only while the setting still holds that exact path.
+                let approved = [record, session_path]
+                    .into_iter()
+                    .flatten()
+                    .find(|path| current.as_deref() == Some(path))
+                    .map(str::to_owned);
+                let pending = current.filter(|path| approved.as_deref() != Some(path));
                 (cap, approved, pending)
             })
             .collect()
