@@ -3,17 +3,21 @@
  * configuration under its runtime's coverage tool, then shows the report in
  * the Coverage tool window, as editor gutter stripes and as project tree badges.
  */
+import { lazyComponent } from "@/ui";
 import { registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { registerOverlay, registerRunExecutor, registerToolWindow, toolWindowService } from "@/workbench/contributions";
-import { CoverageHeaderActions, CoverageTabs, CoverageView } from "./CoverageView";
 import { coverageExecutor } from "./executor";
 import { GenerateReportOverlay, closeGenerateReport, openGenerateReport } from "./GenerateReportDialog";
 import { coverageGutter } from "./gutter";
 import { ManageReportsOverlay, closeManageReports, importReport, openManageReports } from "./reports";
 import { resetCoverage, setCoverageVisible, syncCoverageViews, useCoverage } from "./store";
 import { useCoverageHeaderMenu } from "./viewOptions";
+
+const CoverageHeaderActions = lazyComponent(() => import("./CoverageView").then((m) => m.CoverageHeaderActions));
+const CoverageTabs = lazyComponent(() => import("./CoverageView").then((m) => m.CoverageTabs));
+const CoverageView = lazyComponent(() => import("./CoverageView").then((m) => m.CoverageView));
 
 export function activate(): () => void {
   const disposers: Array<() => void> = [

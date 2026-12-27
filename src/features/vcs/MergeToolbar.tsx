@@ -1,13 +1,14 @@
 /** The merge editor's toolbar and the buttons along its bottom, after IntelliJ's merge dialog. */
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
-import { Button, IconButton, T } from "@/ui";
+import { Button, Icon, IconButton, T } from "@/ui";
 import type { MergeCommand } from "./mergeActions";
 import type { MergeSummary } from "./mergeModel";
 import styles from "./MergeEditor.module.css";
 
 export interface ToolbarProps {
   summary: MergeSummary;
+  collapsed: boolean;
   /** Moves between the unresolved changes of this merge editor. */
   step: (dir: 1 | -1) => void;
   /** Runs a command on this merge editor, whether or not it has focus. */
@@ -25,13 +26,19 @@ const direct = (run: () => void) => (e: React.MouseEvent) => {
 function statusText({ pending, conflicts }: MergeSummary, stale?: "resolved" | "changed") {
   if (stale === "resolved") return tx("No merge conflicts");
   if (stale === "changed") return tx("Conflicts changed");
-  if (!pending) return tx("All changes processed");
-  const left = pending === 1 ? tx`${pending} change left` : tx`${pending} changes left`;
-  if (!conflicts) return left;
-  return `${left}, ${conflicts === 1 ? tx`${conflicts} conflict` : tx`${conflicts} conflicts`}`;
+  if (!pending) return tx("All conflicts resolved");
+  const changes = pending - conflicts;
+  const ordinary = !changes ? tx("No changes") : changes === 1 ? tx`${changes} change` : tx`${changes} changes`;
+  const conflicting = !conflicts
+    ? tx("No conflicts")
+    : conflicts === 1
+      ? tx`${conflicts} conflict`
+      : tx`${conflicts} conflicts`;
+  return tx`${ordinary}, ${conflicting}`;
 }
 
-export function MergeToolbar({ summary, step, run, stale }: ToolbarProps) {
+export function MergeToolbar({ summary, collapsed, step, run, stale }: ToolbarProps) {
+  const done = !summary.pending && !stale;
   return (
     <div className={styles.toolbar} role="toolbar" aria-label={tx("Merge")}>
       <IconButton
@@ -52,29 +59,61 @@ export function MergeToolbar({ summary, step, run, stale }: ToolbarProps) {
       />
       <span className={styles.sep} />
       <IconButton
-        icon="diff-apply-left"
-        title="Apply Non-Conflicting Changes from the Left Side"
+        icon="diff"
+        title="Compare Contents"
         size="small"
-        disabled={!summary.left}
-        action="merge.applyLeft"
-        onClick={direct(() => run("applyLeft"))}
+        action="merge.compare"
+        onClick={direct(() => run("compare"))}
+        data-merge-menu="compare"
       />
       <IconButton
-        icon="diff-apply-all"
-        title="Apply All Non-Conflicting Changes"
+        icon="collapse-all"
+        title="Collapse Unchanged Fragments"
+        action="merge.collapse"
+        pressed={collapsed}
         size="small"
-        disabled={!summary.all}
-        action="merge.applyAll"
-        onClick={direct(() => run("applyAll"))}
+        onClick={direct(() => run("collapse"))}
       />
-      <IconButton
-        icon="diff-apply-right"
-        title="Apply Non-Conflicting Changes from the Right Side"
-        size="small"
-        disabled={!summary.right}
-        action="merge.applyRight"
-        onClick={direct(() => run("applyRight"))}
-      />
+      <span className={styles.sep} />
+      <div className={styles.applyGroup} role="group" aria-label={tx("Apply non-conflicting changes")}>
+        <span className={styles.applyTitle}>
+          <T>Apply non-conflicting changes:</T>
+        </span>
+        {(
+          [
+            [
+              "applyLeft",
+              "diff-apply-left",
+              tx("Left"),
+              tx("Apply Non-Conflicting Changes from the Left Side"),
+              summary.left,
+            ],
+            ["applyAll", "diff-apply-all", tx("All"), tx("Apply All Non-Conflicting Changes"), summary.all],
+            [
+              "applyRight",
+              "diff-apply-right",
+              tx("Right"),
+              tx("Apply Non-Conflicting Changes from the Right Side"),
+              summary.right,
+            ],
+          ] as const
+        ).map(([id, icon, label, title, enabled]) => (
+          <Button
+            key={id}
+            variant="ghost"
+            size="small"
+            className={styles.applyButton}
+            aria-label={title}
+            data-tooltip={title}
+            disabled={!enabled}
+            onClick={direct(() => run(id))}
+          >
+            <Icon name={icon} size={16} />
+            <span>{label}</span>
+          </Button>
+        ))}
+      </div>
+      <span className={styles.sep} />
       <IconButton
         icon="diff-magic-toolbar"
         title="Resolve Simple Conflicts"
@@ -92,29 +131,27 @@ export function MergeToolbar({ summary, step, run, stale }: ToolbarProps) {
         action="merge.revert"
         onClick={direct(() => run("revert"))}
       />
-      <span className={styles.sep} />
-      <IconButton
-        icon="diff"
-        title="Compare Contents"
-        size="small"
-        action="merge.compare"
-        onClick={direct(() => run("compare"))}
-        data-merge-menu="compare"
-      />
       <span
-        className={clsx(styles.status, (!summary.pending || stale === "resolved") && styles.statusDone)}
+        className={clsx(
+          styles.status,
+          (done || stale === "resolved") && styles.statusDone,
+          stale === "changed" && styles.statusWarning,
+        )}
         role="status"
       >
+        {done && <Icon name="green-checkmark" size={16} />}
         {statusText(summary, stale)}
       </span>
-      <IconButton
-        icon="refresh"
-        title="Reload from Disk"
-        size="small"
-        disabled={stale === "resolved"}
-        action="merge.reload"
-        onClick={direct(() => run("reload"))}
-      />
+      {stale && (
+        <IconButton
+          icon="refresh"
+          title="Reload from Disk"
+          size="small"
+          disabled={stale === "resolved"}
+          action="merge.reload"
+          onClick={direct(() => run("reload"))}
+        />
+      )}
       <IconButton
         icon="settings"
         title="Settings"

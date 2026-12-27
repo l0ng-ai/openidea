@@ -26,7 +26,7 @@ import {
 } from "@/workbench/contributions";
 import { provideRevisionComparisonService } from "@/workbench/gitActions";
 import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
-import { lazyComponent } from "@/ui";
+import { lazyWhen, lazyComponent } from "@/ui";
 import { commitWindowFocused, registerVcsActions } from "./actions";
 import { listedGroup } from "./changes";
 import { installChangelists } from "./changelists";
@@ -50,22 +50,16 @@ import {
 import { annotationsShown, blameSlot } from "./blame";
 import { activateRevisionAnnotations } from "./annotateRevisionProvider";
 import { inlineBlame } from "./inlineBlame";
-import {
-  BranchWidget,
-  BranchesPopupHost,
-  STATUS_BRANCH_WIDGET,
-  StatusBranchWidget,
-  useBranchesPopup,
-} from "./BranchWidget";
-import { SyncCommitsPopupHost } from "./SyncCommitsPopup";
+import { BranchWidget, StatusBranchWidget } from "./BranchWidget";
+import { STATUS_BRANCH_WIDGET, useBranchesPopup } from "./branchesPopupState";
 import { clearUnstashConflictNotices, mergeResolved, showConflictsDialog } from "./conflictsUi";
 import { registerCompareActions } from "./compare";
 import { activateDiffViewer } from "./diffViewer";
 import { installDiffEditorHost } from "./DiffWindow";
 import { VcsDialogHost } from "./dialogs";
-import { installCloneFinishedEvents, installCloneHandoff } from "./clone";
+import { installCloneFinishedEvents, installCloneHandoff } from "./cloneHandoff";
 import { changeMarkers, hasLinkedHistory } from "./gutter";
-import { installHunkPopup } from "./HunkPopup";
+import { installHunkPopup } from "./hunkPopupLoader";
 import { LOCAL_HISTORY_KIND, LOCAL_SELECTION_HISTORY_KIND } from "./localHistoryKind";
 import { DIRECTORY_COMPARE_KIND, directoryCompareTitle, type DirectoryCompareData } from "./directoryCompareKind";
 import { SELECTION_HISTORY_KIND, type SelectionHistoryData } from "./selectionHistoryKind";
@@ -88,7 +82,7 @@ import { installFileConfirmations } from "./confirmations";
 import { installIgnoredAdditions } from "./ignoredAdditions";
 import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
-import { installSvnToolWindow } from "./svnWorkingCopies";
+import { installSvnToolWindow } from "./svnDetection";
 import {
   currentRepoRoot,
   annotateLabel,
@@ -115,6 +109,17 @@ import { copyBranchNameActions } from "./copyBranchName";
 import { copyRepositoryPathActions, registerCopyRepositoryPath } from "./copyRepositoryPath";
 import { activateSettingsPages } from "./settingsPages";
 import { registerStagedEditor } from "./StagedEditor";
+import { useSyncCommits } from "./syncCommitsState";
+
+const BranchesPopupHost = lazyWhen(
+  () => useBranchesPopup((s) => s.open),
+  () => import("./BranchesPopup").then((m) => m.BranchesPopupHost),
+);
+
+const SyncCommitsPopupHost = lazyWhen(
+  () => useSyncCommits((s) => s.source !== null),
+  () => import("./SyncCommitsPopup").then((m) => m.SyncCommitsPopupHost),
+);
 
 /** The Resolve/Continue/Abort buttons exist in the title bar only while there is something to resolve. */
 function trackMergeRebaseItem(): () => void {
@@ -191,7 +196,7 @@ export function trackCommitWindow(): () => void {
         icon: "toolwindow-commit",
         anchor: "left",
         order: 1,
-        component: lazyComponent(() => import("./CommitView").then((m) => m.CommitToolWindow), { prefetch: true }),
+        component: lazyComponent(() => import("./CommitView").then((m) => m.CommitToolWindow)),
         headerContent: lazyComponent(() => import("./CommitView").then((m) => m.CommitTabs)),
         tabsReplaceTitle: true,
         useBadge: () => {

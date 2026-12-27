@@ -23,7 +23,6 @@ import {
   toolWindowService,
 } from "@/workbench/contributions";
 import { lazyComponent } from "@/ui";
-import { GradleView, MavenView } from "./BuildToolView";
 import { SbtView, sbtExpandableKeys, useSbtTree } from "./SbtView";
 import { EditStartersHost, springPom } from "./EditStarters";
 import { ExecutePopupHost } from "./ExecutePopup";
@@ -81,6 +80,9 @@ import {
   toggleSkipTests,
   useBuild,
 } from "./store";
+
+const GradleView = lazyComponent(() => import("./BuildToolView").then((m) => m.GradleView));
+const MavenView = lazyComponent(() => import("./BuildToolView").then((m) => m.MavenView));
 
 export const MAVEN_WHEN = "projectOpen && build.maven";
 export const GRADLE_WHEN = "projectOpen && build.gradle";

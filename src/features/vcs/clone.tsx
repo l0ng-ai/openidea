@@ -6,12 +6,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { executeAction } from "@/platform/actions";
 import { logError } from "@/platform/errorLog";
 import { tx } from "@/platform/i18n";
-import { call, callDesktop, commands, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
+import { call, callDesktop, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { ipcPath, isAbsolutePath } from "@/platform/paths";
-import { openProject, useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { commandSession } from "@/platform/hostCommands";
 import {
@@ -28,11 +26,10 @@ import {
   type DialogButton,
 } from "@/ui";
 import { cloneSourceList, notifications, useCloneSources } from "@/workbench/contributions";
-import { openRemoteProject } from "@/workbench/projectWindow";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import { openDialog } from "./dialogs";
-import { baseName, progressFraction } from "./model";
+import { progressFraction } from "./model";
 import {
   SvnCheckoutOptionsDialog,
   SvnRepositoryTree,
@@ -43,8 +40,9 @@ import {
 } from "./svnCheckout";
 import { useAppIcon } from "@/platform/appIcon";
 import styles from "./clone.module.css";
+import { openCloned } from "./cloneHandoff";
+import { readParent, writeParent, parentOf } from "./cloneParent";
 
-const PARENT_KEY = "openidea.vcs.cloneParent";
 const RECENT_URLS_KEY = "openidea.vcs.cloneRecentUrls";
 const MAX_RECENT_URLS = 10;
 
@@ -115,22 +113,6 @@ export function parseCloneDepth(value: string): number | null {
   return Number.isSafeInteger(depth) && depth > 0 && depth <= 4_294_967_295 ? depth : null;
 }
 
-function readParent(): string {
-  try {
-    return localStorage.getItem(PARENT_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function writeParent(path: string) {
-  try {
-    localStorage.setItem(PARENT_KEY, path);
-  } catch {
-    // remembering the folder is a convenience only
-  }
-}
-
 function readRecentUrls(): string[] {
   try {
     const value = JSON.parse(localStorage.getItem(RECENT_URLS_KEY) ?? "[]");
@@ -151,8 +133,6 @@ function rememberUrl(url: string) {
   }
 }
 
-const parentOf = (p: string) => p.replace(/[/\\]+$/, "").replace(/[/\\][^/\\]*$/, "");
-
 async function defaultParent(): Promise<string> {
   const saved = readParent();
   if (saved) return saved;
@@ -164,9 +144,6 @@ async function defaultParent(): Promise<string> {
   }
   return "";
 }
-
-/** Sent by the Get from VCS window to its project window with the cloned folder. */
-export const CLONED = "openidea://clone/cloned";
 
 export function showCloneDialog(initialUrl = "", initialSystem?: "git" | "subversion") {
   if (!isTauri()) {
@@ -195,94 +172,6 @@ export function showCloneDialog(initialUrl = "", initialSystem?: "git" | "subver
  */
 export function runSvnCheckout(plan: SvnCheckoutPlan) {
   openDialog((close) => <CloneDialog onClose={close} initialUrl="" initialSystem="subversion" svnCheckout={plan} />);
-}
-
-/**
- * Opens a cloned folder as File › Open does, following "Open project in". `remote`: the host it
- * was cloned on, from a remote window.
- */
-async function openCloned(dir: string, remote = useRemote.getState().session?.target) {
-  const failed = (e: unknown) => {
-    if (isCancelled(e)) return;
-    notifications().notify({
-      group: "vcs",
-      level: "error",
-      title: "Cloned, but the project could not be opened",
-      body: e instanceof Error ? e.message : String(e),
-    });
-  };
-  try {
-    // A folder in a WSL distro's share is that distro's project: the remote host knows it by its Linux path.
-    const wsl = remote ? await commands.wslResolve(dir).catch(() => null) : null;
-    // The phone has one window: the clone opens in it.
-    if (import.meta.env.VITE_OPENIDEA_PHONE) await openProject(dir);
-    else if (wsl) await openRemoteProject(wsl.target, wsl.path);
-    else if (remote) await openRemoteProject(remote, dir);
-    else await executeAction("file.openProjectPath", { path: dir, onFailed: failed });
-  } catch (e) {
-    failed(e);
-  }
-}
-
-/** Notifies once a clone/checkout that was moved to background finishes. */
-export function installCloneFinishedEvents(): () => void {
-  return onIdeEvent("cloneFinished", ({ dest, vcs, error, cancelled }) => {
-    if (cancelled) return;
-    const name = baseName(dest) || dest;
-    if (error) {
-      notifications().notify({
-        group: "vcs",
-        level: "error",
-        title: vcs === "subversion" ? tx("Checkout failed") : tx("Clone failed"),
-        body: error,
-      });
-      return;
-    }
-    writeParent(parentOf(dest));
-    // Where it was cloned, however the window has changed by the time Open is picked.
-    const remote = useRemote.getState().session?.target;
-    notifications().notify({
-      group: "vcs",
-      level: "info",
-      title: vcs === "subversion" ? tx`Checked out ${name}` : tx`Cloned ${name}`,
-      body: dest,
-      actions: [
-        {
-          label: tx("Open"),
-          run: () => {
-            const { project, lightEdit } = useProject.getState();
-            // On a phone, as a recent project opens there.
-            if (import.meta.env.VITE_OPENIDEA_PHONE && (project || lightEdit))
-              void executeAction("file.openRecentProject", { path: dest, window: "new" });
-            else void openCloned(dest, remote);
-          },
-        },
-      ],
-    });
-  });
-}
-
-/** Opens what the Get from VCS window cloned, here in its project window. */
-export function installCloneHandoff(): () => void {
-  if (!isTauri()) return () => {};
-  let self: ReturnType<typeof getCurrentWebviewWindow>;
-  try {
-    self = getCurrentWebviewWindow();
-  } catch {
-    return () => {}; // Not a desktop window (tests).
-  }
-  let disposed = false;
-  let off: (() => void) | undefined;
-  void self
-    .listen<{ dir: string }>(CLONED, ({ payload }) => {
-      void self.setFocus().catch(() => {});
-      void openCloned(payload.dir);
-    })
-    .then((u) => (disposed ? u() : (off = u)));
-  return () => {
-    disposed = true;
-    off?.();
-  };
 }
 
 interface FrameProps {

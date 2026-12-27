@@ -54,11 +54,10 @@ import {
   routeSourceTouched,
   type InheritedIndex,
 } from "./routeIndex";
+import { FIND_FEIGN_CLIENTS, GO_TO_FEIGN_ENDPOINT } from "./actionIds";
 import { isServiceConfiguration, loadServiceName, sourceModule } from "./serviceIdentity";
 import styles from "../HttpClient.module.css";
 
-export const GO_TO_FEIGN_ENDPOINT = "http.goToFeignEndpoint";
-export const FIND_FEIGN_CLIENTS = "http.findFeignClients";
 const TARGET_LIMIT = 256;
 const serviceNames = new Map<string, Promise<string | null>>();
 const changedSources = new Set<string>();

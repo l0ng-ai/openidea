@@ -34,6 +34,7 @@ import styles from "./common.module.css";
 import remoteStyles from "./GitRemotes.module.css";
 import commandStyles from "./GitCommandDialog.module.css";
 import { tx } from "@/platform/i18n";
+import { useBranches, remoteBranchesOf, useBranchInfo } from "./branchQueries";
 
 // --- shared -----------------------------------------------------------------
 
@@ -137,23 +138,6 @@ function restoreFlags<F extends string>(
   return flags;
 }
 
-const NO_BRANCHES: Branch[] = [];
-
-export function useBranches(repo: string | null, enabled = true, refresh = 0): Branch[] {
-  const [loaded, setLoaded] = useState<{ repo: string | null; branches: Branch[] } | null>(null);
-  useEffect(() => {
-    if (!enabled) return;
-    let live = true;
-    void call(commands.vcsBranches(repo))
-      .then((branches) => live && setLoaded({ repo, branches }))
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [enabled, repo, refresh]);
-  return loaded?.repo === repo ? loaded.branches : NO_BRANCHES;
-}
-
 const branchOptions = (list: readonly Branch[]): SelectOption[] =>
   list
     .filter((b) => !b.name.endsWith("/HEAD"))
@@ -164,40 +148,11 @@ function BranchSelect(props: Omit<SelectProps, "searchable">) {
   return <Select {...props} searchable />;
 }
 
-/** Remote branches of `remote` without the remote prefix (`origin/main` → `main`). */
-export function remoteBranchesOf(branches: readonly Branch[], remote: string, remotes = [remote]): string[] {
-  const prefix = `${remote}/`;
-  return sortRemote(branches).flatMap(({ name }) => {
-    if (!name.startsWith(prefix)) return [];
-    const ref = splitTracked(name, remotes);
-    return ref.remote === remote && ref.branch !== "HEAD" ? [ref.branch] : [];
-  });
-}
-
 // --- Pull -------------------------------------------------------------------
 
 /** `repo`: the repository it starts on (the context's), else the selected one. */
 export function showPullDialog(repo?: string | null) {
   openDialog((close) => <PullDialog initialRepo={repo} onClose={close} />);
-}
-
-/** The repository's branch info: the store's for the selected repository, else read from git. */
-export function useBranchInfo(repo: string | null) {
-  // The store's branch is the selected repository's, whatever its system (a working copy's `trunk`).
-  const [initial] = useState(() => ({ repo: currentRepo(), info: useVcs.getState().branch }));
-  const [loaded, setLoaded] = useState<{ repo: string | null; info: BranchInfo | null } | null>(null);
-  useEffect(() => {
-    if (repo === initial.repo) return;
-    let live = true;
-    void call(commands.vcsBranchInfo(repo))
-      .then((info) => live && setLoaded({ repo, info }))
-      .catch(() => live && setLoaded({ repo, info: null }));
-    return () => {
-      live = false;
-    };
-  }, [repo, initial.repo]);
-  if (repo === initial.repo) return initial.info;
-  return loaded?.repo === repo ? loaded.info : null;
 }
 
 type PullFlag = IntegrationFlag | "rebase" | "noVerify";

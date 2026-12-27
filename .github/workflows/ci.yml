@@ -420,6 +420,7 @@ jobs:
       - run: pnpm knip
       - run: pnpm test
       - run: pnpm build
+      - run: pnpm check:bundle
 
   # A backend-only change can still drop a string the text catalog uses: run that one test.
   catalog:
