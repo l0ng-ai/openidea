@@ -1,5 +1,5 @@
 /** Diff editor inputs and helpers to open them. */
-import type { ChangedFile, FileStatus, RevisionChange } from "@/bindings";
+import type { AgentChangesView, ChangedFile, FileStatus, RevisionChange } from "@/bindings";
 import { COMBINED_DIFF_KIND, combinedOf, type CombinedDiffData } from "./allInOneDiff";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { call, commands, isTauri, type LineEnding } from "@/platform/ipc";
@@ -49,8 +49,8 @@ export type DiffSide =
       error?: string;
       gitlinkSource?: GitDiffSide;
     }
-  /** The file at the start of an agent task, read when this diff is displayed. */
-  | { type: "agentBase"; task: string; label: string; beforeTask?: boolean }
+  /** The file at the start of an agent task, or as `view` compares it, read when this diff is displayed. */
+  | { type: "agentBase"; task: string; label: string; beforeTask?: boolean; view?: AgentChangesView }
   /** A Local History revision. */
   | { type: "history"; id: string; label: string };
 
@@ -130,7 +130,7 @@ export function sideKey(s: DiffSide): string {
     case "text":
       return `text:${s.label}:${textHash(s.text)}`;
     case "agentBase":
-      return s.beforeTask ? `agentBefore:${s.task}` : `agentBase:${s.task}`;
+      return s.beforeTask ? `agentBefore:${s.task}` : `agentBase:${s.task}${s.view ? `:${s.view}` : ""}`;
     case "history":
       return `hist:${s.id}`;
   }
@@ -527,7 +527,7 @@ export async function readDiffSide(path: string, side: DiffSide): Promise<string
         ? typeof commands.agentBeforeText === "function"
           ? call(commands.agentBeforeText(side.task, path))
           : Promise.resolve(null)
-        : call(commands.agentBaseText(side.task, path, null));
+        : call(commands.agentBaseText(side.task, path, side.view ?? null));
       const text = req.catch((error) => {
         agentBases.delete(side);
         // Recorded edits say with `hasBefore` whether there is an older version.

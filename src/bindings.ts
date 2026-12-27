@@ -73,7 +73,7 @@ export const commands = {
  *  version of the file.
  */
 "sinceStart" | 
-/**  The uncommitted files against `HEAD`; commits made since the start stay. */
+/**  The uncommitted files, as [`AgentChanges`] compares them; commits made since the start stay. */
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_base_text", { task, path, view })),
@@ -88,7 +88,7 @@ export const commands = {
  *  version of the file.
  */
 "sinceStart" | 
-/**  The uncommitted files against `HEAD`; commits made since the start stay. */
+/**  The uncommitted files, as [`AgentChanges`] compares them; commits made since the start stay. */
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<AgentChange_Serialize[], IdeError>(__TAURI_INVOKE("agent_changes", { task, view })),
@@ -364,7 +364,7 @@ export const commands = {
  *  version of the file.
  */
 "sinceStart" | 
-/**  The uncommitted files against `HEAD`; commits made since the start stay. */
+/**  The uncommitted files, as [`AgentChanges`] compares them; commits made since the start stay. */
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rollback_changes", { task, paths, view })),
@@ -4882,7 +4882,7 @@ export type AgentChangesView =
  *  version of the file.
  */
 "sinceStart" | 
-/**  The uncommitted files against `HEAD`; commits made since the start stay. */
+/**  The uncommitted files, as [`AgentChanges`] compares them; commits made since the start stay. */
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn";
@@ -4891,6 +4891,16 @@ export type AgentChangesView =
 export type AgentChanges_Deserialize = {
 	/**  Files changed against `HEAD`, less those changed before the task started and untouched since. */
 	uncommitted: AgentChange_Deserialize[],
+	/**
+	 *  The `rel_path`s among `uncommitted` that are compared with, and roll back to, how the task
+	 *  found them: they had uncommitted edits then, and no commit made since changed them.
+	 */
+	fromStart?: string[],
+	/**
+	 *  The `rel_path`s among `uncommitted` whose rollback to `HEAD` also drops edits from before
+	 *  the task: they are still in the file, and the commits made since left them out.
+	 */
+	dropsEarlierEdits?: string[],
 	/**
 	 *  Commits from the task's start (exclusive) to `HEAD` (inclusive), newest first. Empty
 	 *  for tasks working in the project's own checkout.
@@ -4902,6 +4912,16 @@ export type AgentChanges_Deserialize = {
 export type AgentChanges_Serialize = {
 	/**  Files changed against `HEAD`, less those changed before the task started and untouched since. */
 	uncommitted: AgentChange_Serialize[],
+	/**
+	 *  The `rel_path`s among `uncommitted` that are compared with, and roll back to, how the task
+	 *  found them: they had uncommitted edits then, and no commit made since changed them.
+	 */
+	fromStart?: string[],
+	/**
+	 *  The `rel_path`s among `uncommitted` whose rollback to `HEAD` also drops edits from before
+	 *  the task: they are still in the file, and the commits made since left them out.
+	 */
+	dropsEarlierEdits?: string[],
 	/**
 	 *  Commits from the task's start (exclusive) to `HEAD` (inclusive), newest first. Empty
 	 *  for tasks working in the project's own checkout.

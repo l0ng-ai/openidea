@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentChange, AgentCommit, AgentRecordedChange, AgentTask } from "@/bindings";
+import type { AgentChange, AgentChanges, AgentCommit, AgentRecordedChange, AgentTask } from "@/bindings";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { ContextMenuHost } from "@/ui";
@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   accepted: [] as Array<[string, string[] | null]>,
   changes: [] as AgentChange[],
   changesByTask: new Map<string, AgentChange[]>(),
-  grouped: { uncommitted: [] as AgentChange[], commits: [] as AgentCommit[] },
+  grouped: { uncommitted: [], commits: [] } as AgentChanges,
   recorded: [] as AgentRecordedChange[],
 }));
 
@@ -91,6 +91,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 });
 
 import { setChangesOptions } from "./changesOptions";
+import { loadSide } from "@/features/vcs/diffInput";
 import { focusedDiffSource } from "@/features/vcs/diffSource";
 import { commands } from "@/platform/ipc";
 import { addAgentDiffComment, resetAgentDiffComments, taskDiffComments } from "./diffReviewComments";
@@ -98,6 +99,7 @@ import { CHANGES_KIND, changesKey } from "./model";
 import { ChangesTab, ComparisonChangesView } from "./session/ChangesTab";
 import { SessionHeader } from "./session/SessionHeader";
 import { composerDraft, useAgents } from "./store";
+import { confirm } from "@/workbench/messages";
 
 const makeTask = (overrides: Partial<AgentTask> = {}): AgentTask => ({
   id: "task-1",
@@ -455,6 +457,72 @@ describe("ChangesTab file tree context menu and copy/jump shortcuts (#10708)", (
     expect(source).not.toBeNull();
     const diffData = await source!.diff?.();
     expect(diffData?.path).toBe("/repo/src/service.ts");
+  });
+
+  const groupedTask = (grouped: AgentChanges) => {
+    setChangesOptions({ scope: "task", groupByCommit: true });
+    mocks.grouped = grouped;
+    useAgents.setState({
+      tasks: new Map([["task-1", makeTask({ isolation: "worktree", branch: "agent/task-1" })]]),
+      groupedChanges: new Map([["task-1", grouped]]),
+    });
+  };
+
+  it("groups files changed before the task against what the backend rolls them back to", async () => {
+    const moved = { ...makeChange("src/moved.ts", "renamed"), oldPath: "src/old.ts" };
+    groupedTask({
+      uncommitted: [makeChange("src/clean.ts"), moved, makeChange("src/service.ts")],
+      commits: [],
+      fromStart: ["src/moved.ts", "src/service.ts"],
+    });
+    const base = vi.mocked(commands.agentBaseText);
+    base.mockImplementation(async (_task, path) => ({ status: "ok", data: `start of ${path}` }));
+    try {
+      renderTab();
+      const tree = await screen.findByRole("tree", { name: "Changed files" });
+      const row = (await within(tree).findByText("service.ts")).closest<HTMLElement>('[role="treeitem"]')!;
+      act(() => {
+        fireEvent.mouseDown(row);
+        row.focus();
+      });
+      const diff = (await focusedDiffSource(row)!.diff!())!;
+      expect(await loadSide(diff.path, diff.left)).toBe("start of /repo/src/service.ts");
+      expect(base).toHaveBeenLastCalledWith("task-1", "/repo/src/service.ts", "group");
+      const [clean, renamed] = diff.chain!;
+      expect(clean!.left).toMatchObject({ type: "rev", rev: "HEAD" });
+      expect(await loadSide(renamed!.path, renamed!.left)).toBe("start of /repo/src/moved.ts");
+    } finally {
+      base.mockImplementation(async () => ({ status: "ok", data: "" }));
+    }
+  });
+
+  it("warns before a grouped rollback that drops edits from before the task", async () => {
+    groupedTask({
+      uncommitted: [makeChange("src/legacy.ts"), makeChange("src/service.ts")],
+      commits: [],
+      dropsEarlierEdits: ["src/service.ts"],
+    });
+    renderTab();
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const rollBack = async (name: string) => {
+      const row = (await within(tree).findByText(name)).closest('[role="treeitem"]')!;
+      fireEvent.contextMenu(row);
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rollback…" }));
+      await waitFor(() => expect(mocks.rolledBack).toHaveLength(1));
+      mocks.rolledBack = [];
+      const { container, unmount } = render(<>{vi.mocked(confirm).mock.lastCall![0].message}</>);
+      const text = container.textContent;
+      unmount();
+      return text;
+    };
+    const kept = "Uncommitted edits from before the task are kept.";
+    const lost = "Edits from before the task that the last commit doesn't have are lost too: src/service.ts.";
+    const dropping = await rollBack("service.ts");
+    expect(dropping).toContain(lost);
+    expect(dropping).not.toContain(kept);
+    const keeping = await rollBack("legacy.ts");
+    expect(keeping).toContain(kept);
+    expect(keeping).not.toContain("are lost too");
   });
 
   it("shows comment count badges on tree rows and sends or discards queued comments from the toolbar (#8979)", async () => {

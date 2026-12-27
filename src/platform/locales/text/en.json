@@ -7229,6 +7229,8 @@
   "They go back to how they were when the task started, in the task's worktree.": "They go back to how they were when the task started, in the task's worktree.",
   "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.": "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
   "They go back to the last commit; changes made after it are lost.": "They go back to the last commit; changes made after it are lost.",
+  "They go back to the last commit; changes made after it are lost. Uncommitted edits from before the task are kept.": "They go back to the last commit; changes made after it are lost. Uncommitted edits from before the task are kept.",
+  "Edits from before the task that the last commit doesn't have are lost too: {droppingNames}.": "Edits from before the task that the last commit doesn't have are lost too: {droppingNames}.",
   "They land uncommitted. Files you changed yourself are left alone.": "They land uncommitted. Files you changed yourself are left alone.",
   "Thinking…": "Thinking…",
   "This Black cannot format a selection (Black 23.11 or later can); formatted the whole file": "This Black cannot format a selection (Black 23.11 or later can); formatted the whole file",

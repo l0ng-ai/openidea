@@ -6589,6 +6589,26 @@ async fn imported_claude_worktree_session_rolls_back_only_files_changed_by_its_o
     assert_eq!(std::fs::read_to_string(wt.join("src/already.txt")).unwrap(), "already-dirty\n");
     assert_eq!(std::fs::read_to_string(wt.join("src/branch_only.txt")).unwrap(), "branch\n");
 
+    // 5. Group rollback of a file changed before the task goes back to the commit the task made, as listed.
+    agent.go.store(0, Ordering::Release);
+    let prompts = agent.prompts.lock().len();
+    mgr.prompt(&task.id, AgentPrompt { text: "hold".into(), ..Default::default() }, false).await.unwrap();
+    until(|| {
+        agent.prompts.lock().len() > prompts && handle.state.lock().history.turns.last().is_some_and(Option::is_some)
+    })
+    .await;
+    std::fs::write(wt.join("src/already.txt"), "already-dirty\nagent\n").unwrap();
+    git(&wt, &["add", "src/already.txt"]);
+    git(&wt, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "agent work"]);
+    std::fs::write(wt.join("src/already.txt"), "already-dirty\nagent\nagain\n").unwrap();
+    agent.go.store(1, Ordering::Release);
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let grouped = mgr.grouped_changes(&task.id).await.unwrap();
+    let row = grouped.uncommitted.iter().find(|c| c.rel_path == "src/already.txt").unwrap();
+    assert_eq!((row.added, row.removed, row.read_only), (1, 0, false));
+    mgr.rollback_changes(&task.id, None, AgentChangesView::Group).await.unwrap();
+    assert_eq!(std::fs::read_to_string(wt.join("src/already.txt")).unwrap(), "already-dirty\nagent\n");
+
     // Branch checkout stays refused on external worktrees.
     assert!(mgr.checkout_branch(&task.id, "other-branch", true).await.is_err());
 }
@@ -12474,6 +12494,196 @@ async fn the_group_view_rolls_back_only_uncommitted_files() {
         mgr.rollback_changes(&task.id, None, AgentChangesView::Group).await.unwrap();
         assert_eq!(repo.read("a.txt"), "agent\n", "{eol:?}: back to the commit, not to the start");
         assert!(mgr.grouped_changes(&task.id).await.unwrap().uncommitted.is_empty(), "{eol:?}");
+    }
+}
+
+/// A task started in the worktree of an earlier one (**Existing worktrees**), where `dirty` left
+/// uncommitted work.
+struct ReusedWorktree {
+    /// The worktree, to write and commit in.
+    at: Checkout,
+    mgr: AgentManager,
+    id: String,
+}
+
+impl ReusedWorktree {
+    async fn new(eol: Eol, dirty: impl FnOnce(&Checkout)) -> Self {
+        let mut at = Checkout::new(eol);
+        at.write("a.txt", "base\n");
+        at.commit("init");
+        let mgr = manager(&at.dir, Arc::new(FakeAgent::default()));
+        let new = |worktree_path, idle| NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Worktree,
+            worktree_path,
+            idle,
+            ..Default::default()
+        };
+        let first = mgr.create(new(None, true)).await.unwrap();
+        at.dir = first.cwd.0.clone();
+        dirty(&at);
+        let task = mgr.create(new(Some(first.cwd), false)).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+        Self { at, mgr, id: task.id }
+    }
+
+    /// Ends the turn the task started with, so that its changes can be rolled back.
+    async fn stop(&self) {
+        self.mgr.cancel(&self.id, None).unwrap();
+        wait_for(&self.mgr, &self.id, AgentStatus::Ready).await;
+    }
+
+    async fn uncommitted(&self) -> Vec<(String, ide_vcs::ChangeKind, u32, u32)> {
+        let grouped = self.mgr.grouped_changes(&self.id).await.unwrap();
+        grouped.uncommitted.into_iter().map(|c| (c.rel_path, c.kind, c.added, c.removed)).collect()
+    }
+
+    /// The left side of the grouped diff, with LF line endings.
+    async fn base(&self, rel: &str) -> Option<String> {
+        let text = self.mgr.base_text(&self.id, self.at.dir.join(rel), AgentChangesView::Group).await.unwrap();
+        text.map(|t| t.replace("\r\n", "\n"))
+    }
+
+    async fn roll_back(&self) {
+        self.mgr.rollback_changes(&self.id, None, AgentChangesView::Group).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_group_view_keeps_committed_work_when_rolling_back_a_file_changed_before_the_task() {
+    for eol in EOLS {
+        let wt = ReusedWorktree::new(eol, |at| at.write("a.txt", "base\nmine\n")).await;
+        wt.at.write("a.txt", "base\nmine\nagent\n");
+        wt.at.commit("agent work");
+        wt.at.write("a.txt", "base\nmine\nagent\nagain\n");
+        wt.stop().await;
+
+        assert_eq!(wt.uncommitted().await, [("a.txt".to_owned(), ide_vcs::ChangeKind::Modified, 1, 0)], "{eol:?}");
+        assert_eq!(wt.base("a.txt").await.as_deref(), Some("base\nmine\nagent\n"), "{eol:?}");
+
+        wt.roll_back().await;
+        assert_eq!(wt.at.read("a.txt"), "base\nmine\nagent\n", "{eol:?}: back to the commit, which stays on disk");
+        assert!(wt.uncommitted().await.is_empty(), "{eol:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_group_view_compares_an_uncommitted_file_with_how_the_task_found_it() {
+    for eol in EOLS {
+        let wt = ReusedWorktree::new(eol, |at| at.write("a.txt", "base\nmine\n")).await;
+        wt.at.write("a.txt", "base\nmine\nagent\n");
+        wt.stop().await;
+
+        assert_eq!(wt.uncommitted().await, [("a.txt".to_owned(), ide_vcs::ChangeKind::Modified, 1, 0)], "{eol:?}");
+        assert_eq!(wt.base("a.txt").await.as_deref(), Some("base\nmine\n"), "{eol:?}");
+
+        wt.roll_back().await;
+        assert_eq!(wt.at.read("a.txt"), "base\nmine\n", "{eol:?}: the edits from before the task stay");
+        assert!(wt.uncommitted().await.is_empty(), "{eol:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_group_view_shows_an_untracked_file_from_before_the_task_as_modified() {
+    for eol in EOLS {
+        let wt = ReusedWorktree::new(eol, |at| at.write("mine.txt", "one\ntwo\n")).await;
+        wt.at.write("mine.txt", "one\nagent\n");
+        wt.stop().await;
+
+        assert_eq!(wt.uncommitted().await, [("mine.txt".to_owned(), ide_vcs::ChangeKind::Modified, 1, 1)], "{eol:?}");
+        assert_eq!(wt.base("mine.txt").await.as_deref(), Some("one\ntwo\n"), "{eol:?}");
+
+        wt.roll_back().await;
+        assert_eq!(wt.at.read("mine.txt"), "one\ntwo\n", "{eol:?}");
+        assert!(wt.uncommitted().await.is_empty(), "{eol:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_group_view_tells_which_rollbacks_drop_edits_from_before_the_task() {
+    for eol in EOLS {
+        let wt = ReusedWorktree::new(eol, |at| {
+            at.write("a.txt", "base\nmine\n");
+            at.write("whole.txt", "mine\n");
+        })
+        .await;
+        // The agent commits its own part of `a.txt`, and all of `whole.txt`.
+        wt.at.write("a.txt", "agent\nbase\n");
+        wt.at.write("whole.txt", "mine\nagent\n");
+        wt.at.commit("agent work");
+        wt.at.write("a.txt", "agent\nbase\nmine\nagain\n");
+        wt.at.write("whole.txt", "mine\nagent\nagain\n");
+        wt.stop().await;
+
+        let grouped = wt.mgr.grouped_changes(&wt.id).await.unwrap();
+        assert_eq!(grouped.drops_earlier_edits, ["a.txt"], "{eol:?}");
+        assert!(grouped.from_start.is_empty(), "{eol:?}: both are compared with the commit");
+        assert_eq!(
+            wt.uncommitted().await,
+            [
+                ("a.txt".to_owned(), ide_vcs::ChangeKind::Modified, 2, 0),
+                ("whole.txt".to_owned(), ide_vcs::ChangeKind::Modified, 1, 0)
+            ],
+            "{eol:?}"
+        );
+
+        wt.roll_back().await;
+        assert_eq!(wt.at.read("a.txt"), "agent\nbase\n", "{eol:?}");
+        assert_eq!(wt.at.read("whole.txt"), "mine\nagent\n", "{eol:?}");
+        // How the task found the file is still there to go back to.
+        wt.mgr.rollback_changes(&wt.id, Some(vec!["a.txt".into()]), AgentChangesView::SinceStart).await.unwrap();
+        assert_eq!(wt.at.read("a.txt"), "base\nmine\n", "{eol:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_group_view_compares_a_renamed_file_with_how_the_task_found_it() {
+    for eol in EOLS {
+        let lines = "one\ntwo\nthree\nfour\n";
+        let wt = ReusedWorktree::new(eol, |at| {
+            at.write("old.txt", lines);
+            at.commit("old");
+            at.write("old.txt", &format!("{lines}mine\n"));
+        })
+        .await;
+        wt.at.git(&["mv", "old.txt", "new.txt"]);
+        wt.at.write("new.txt", &format!("{lines}mine\nagent\n"));
+        wt.stop().await;
+
+        let grouped = wt.mgr.grouped_changes(&wt.id).await.unwrap();
+        assert_eq!(grouped.from_start, ["new.txt"], "{eol:?}");
+        assert_eq!(grouped.uncommitted[0].old_path.as_deref(), Some("old.txt"), "{eol:?}");
+        assert_eq!(wt.uncommitted().await, [("new.txt".to_owned(), ide_vcs::ChangeKind::Renamed, 1, 0)], "{eol:?}");
+        assert_eq!(wt.base("new.txt").await, Some(format!("{lines}mine\n")), "{eol:?}");
+
+        wt.roll_back().await;
+        assert_eq!(wt.at.read("old.txt"), format!("{lines}mine\n"), "{eol:?}");
+        assert!(!wt.at.dir.join("new.txt").exists(), "{eol:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_group_view_leaves_out_edits_from_before_the_task_that_it_only_committed_in_part() {
+    for eol in EOLS {
+        let wt = ReusedWorktree::new(eol, |at| at.write("a.txt", "mine\nbase\nmine too\n")).await;
+        // The agent commits one of the user's two edits; the file itself stays untouched.
+        let half = wt.at.dir.join("half.txt");
+        std::fs::write(&half, "mine\nbase\n").unwrap();
+        let blob = std::process::Command::new("git")
+            .args(["hash-object", "-w", "half.txt"])
+            .current_dir(&wt.at.dir)
+            .output()
+            .unwrap();
+        std::fs::remove_file(&half).unwrap();
+        let blob = String::from_utf8(blob.stdout).unwrap();
+        wt.at.git(&["update-index", "--cacheinfo", &format!("100644,{},a.txt", blob.trim())]);
+        wt.at.git(&["commit", "-q", "-m", "half of it"]);
+        wt.stop().await;
+
+        assert!(wt.uncommitted().await.is_empty(), "{eol:?}");
+        wt.roll_back().await;
+        assert_eq!(wt.at.read("a.txt"), "mine\nbase\nmine too\n", "{eol:?}");
     }
 }
 
