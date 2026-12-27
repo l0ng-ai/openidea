@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useRemote } from "@/platform/remote";
 import { SourceDialog } from "./SourceDialog";
 
-const ipc = vi.hoisted(() => ({ call: vi.fn(), cancel: vi.fn(), saveSource: vi.fn(), desktop: true }));
+const ipc = vi.hoisted(() => ({ call: vi.fn(), cancel: vi.fn(async () => {}), saveSource: vi.fn(), desktop: true }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   // The commands `call` receives must not reach Tauri's invoke, which jsdom lacks.
