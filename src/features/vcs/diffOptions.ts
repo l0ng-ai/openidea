@@ -44,18 +44,18 @@ export interface DiffViewOptions {
 }
 
 export const IGNORE_OPTIONS: ReadonlyArray<{ value: IgnorePolicy; label: string }> = [
-  { value: "none", label: "None" },
+  { value: "none", label: "Do not ignore" },
   { value: "trim", label: "Trim whitespaces" },
   { value: "whitespace", label: "Ignore whitespaces" },
   { value: "whitespaceAndLines", label: "Ignore whitespaces and empty lines" },
 ];
 
 export const HIGHLIGHT_OPTIONS: ReadonlyArray<{ value: HighlightPolicy; label: string }> = [
-  { value: "lines", label: "Lines" },
-  { value: "words", label: "Words" },
-  { value: "split", label: "Split changes" },
-  { value: "characters", label: "Characters" },
-  { value: "none", label: "None" },
+  { value: "lines", label: "Highlight lines" },
+  { value: "words", label: "Highlight words" },
+  { value: "split", label: "Highlight split changes" },
+  { value: "characters", label: "Highlight characters" },
+  { value: "none", label: "Do not highlight" },
 ];
 
 export const IMAGE_DIFF_MODES: ReadonlyArray<{ value: ImageDiffMode; label: string }> = [

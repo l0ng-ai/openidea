@@ -491,6 +491,7 @@ const ICONS = {
   unlock: "openidea/general/unlocked",
   scratches: "fileTypes/scratches",
   "external-link": "ide/externalLink",
+  "synchronize-scrolling": "actions/synchronizeScrolling",
   "collapse-all": "general/collapseAll",
   "expand-all": "general/expandAll",
   locate: "general/locate",

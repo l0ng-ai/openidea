@@ -594,11 +594,12 @@ describe("Diff & Merge colors", () => {
     expect(preview.style.getPropertyValue("--diff-modified-stripe")).toBe("#ff4081");
   });
 
-  it("shows the wave default following the theme's subtle text", () => {
+  it("shows IntelliJ's default wave colours for Islands Dark and Light", () => {
     _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8"));
     try {
-      // The default resolves from --fg-subtle, not a hardcoded IDEA colour.
-      expect(resolvedAttribute("dark", "diffSeparatorWave").foreground).toBe("#73767c");
+      // Both Islands themes give the wave its own colour independent of --fg-subtle.
+      expect(resolvedAttribute("dark", "diffSeparatorWave").foreground).toBe("#555555");
+      expect(resolvedAttribute("light", "diffSeparatorWave").foreground).toBe("#d0d0d0");
       act(() => stage("editor.colorScheme", "global", "editor.colorScheme", "dark"));
       schemePage("editor.colorScheme.diff-and-merge");
       const tree = screen.getByRole("tree", { name: "Color scheme attributes" });

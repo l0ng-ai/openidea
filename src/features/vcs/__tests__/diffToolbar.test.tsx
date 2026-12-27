@@ -149,7 +149,7 @@ describe("Diff toolbar", () => {
           <ContextMenuHost />
         </>,
       );
-      fireEvent.click(screen.getByRole("button", { name: "Diff Options" }));
+      fireEvent.click(screen.getByRole("button", { name: "Settings" }));
       fireEvent.click(await screen.findByRole("menuitem", { name: "Show Diff in Separate Window" }));
       await waitFor(() => expect(run).toHaveBeenCalled());
       expect(run.mock.calls[0]![0].arg).toBe(input.data);
@@ -167,8 +167,7 @@ describe("Diff toolbar", () => {
           <ContextMenuHost />
         </>,
       );
-      fireEvent.click(screen.getByRole("button", { name: "Diff Options" }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Help" }));
+      fireEvent.click(screen.getByRole("button", { name: "Help" }));
       expect(open).toHaveBeenCalledExactlyOnceWith(
         "https://openidea.sh/en/guide/vcs#diff-viewer",
         "_blank",
@@ -184,7 +183,8 @@ describe("Diff toolbar", () => {
     const mounted = render(<DiffEditor input={input} />);
     await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(2));
     localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", imageMode: "swipe" }));
-    fireEvent.click(screen.getByRole("button", { name: "Unified Viewer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Viewer" }));
+    fireEvent.click(screen.getByRole("option", { name: "Unified viewer" }));
     expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!)).toMatchObject({
       mode: "unified",
       imageMode: "swipe",
@@ -220,8 +220,7 @@ describe("Diff toolbar", () => {
     // Nothing to compare word by word: the lines are tinted, without darker fragments.
     expect(mounted.container.querySelector(".cm-changedText")).toBeNull();
     expect(wordsIn(mounted.container)).toEqual([]);
-    expect(screen.queryByRole("button", { name: "Side-by-side Viewer" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Unified Viewer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Viewer" })).toBeNull();
     expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).mode).toBe("split");
     mounted.unmount();
     localStorage.removeItem("openidea.vcs.diffOptions");
@@ -432,8 +431,7 @@ describe("Diff toolbar", () => {
       "Next Difference",
       "Jump to Source",
     ]);
-    // Jump to Source follows the difference arrows, separated as in the comparison toolbar.
-    expect(buttons[1]!.nextElementSibling?.nextElementSibling).toBe(buttons[2]);
+    expect(buttons[1]!.nextElementSibling).toBe(buttons[2]);
     expect(buttons[2]!.nextElementSibling).not.toBe(buttons[3]);
   });
 
@@ -449,7 +447,7 @@ describe("Diff toolbar", () => {
     expect(probe).toHaveBeenCalledWith("/p/a.ts");
   });
 
-  it("groups the comparison modes on the right and keeps advanced options in Settings", async () => {
+  it("offers comparison options on the toolbar and editor appearance in Settings", async () => {
     render(
       <>
         <DiffEditor input={input} />
@@ -457,32 +455,26 @@ describe("Diff toolbar", () => {
       </>,
     );
     const toolbar = screen.getByRole("toolbar", { name: "Diff" });
-    const modes = within(toolbar).getByRole("group", { name: "Viewer" });
-    expect(
-      within(modes)
-        .getAllByRole("button")
-        .map((button) => button.getAttribute("aria-label")),
-    ).toEqual(["Side-by-side Viewer", "Unified Viewer"]);
+    const modes = within(toolbar).getByRole("button", { name: "Viewer" });
+    expect(modes).toHaveTextContent("Side-by-side viewer");
     const next = within(toolbar).getByRole("button", { name: "Next Difference" });
     expect(within(toolbar).queryByRole("button", { name: "Refresh" })).toBeNull();
     expect(within(toolbar).queryByRole("button", { name: "Revert Change" })).toBeNull();
     const collapse = within(toolbar).getByRole("button", { name: "Collapse Unchanged Fragments" });
-    const settings = within(toolbar).getByRole("button", { name: "Diff Options" });
+    const settings = within(toolbar).getByRole("button", { name: "Settings" });
     expect(next.compareDocumentPosition(modes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(collapse.compareDocumentPosition(modes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(modes.compareDocumentPosition(collapse) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(collapse.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(toolbar).queryByRole("button", { name: "Ignore whitespace" })).toBeNull();
-    expect(within(toolbar).queryByRole("button", { name: "Highlighting" })).toBeNull();
-    expect(within(toolbar).queryByRole("button", { name: "Synchronize Scrolling" })).toBeNull();
+    expect(within(toolbar).getByRole("button", { name: "Ignore whitespace" })).toHaveTextContent("Do not ignore");
+    expect(within(toolbar).getByRole("button", { name: "Highlighting" })).toHaveTextContent("Highlight words");
+    expect(within(toolbar).getByRole("button", { name: "Synchronize Scrolling" })).toBeInTheDocument();
+    expect(within(toolbar).getByRole("button", { name: "Help" })).toBeInTheDocument();
     fireEvent.click(settings);
-    expect(await screen.findAllByRole("menuitemcheckbox", { name: "None" })).toHaveLength(2);
-    expect(screen.getByRole("menuitemcheckbox", { name: "Words" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitemcheckbox", { name: "Synchronize Scrolling" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Appearance" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Help" })).toBeInTheDocument();
+    expect(await screen.findByRole("menuitemcheckbox", { name: "Show Whitespaces" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Breadcrumbs" })).toBeInTheDocument();
   });
 
-  it("applies editor appearance toggles from the submenu without rebuilding the editors", async () => {
+  it("applies editor appearance toggles from Settings without rebuilding the editors", async () => {
     render(
       <>
         <DiffEditor input={input} />
@@ -492,8 +484,7 @@ describe("Diff toolbar", () => {
     await waitFor(() => expect(document.querySelectorAll(".cm-editor")).toHaveLength(2));
     const panes = [...document.querySelectorAll<HTMLElement>(".cm-editor")];
     const toggle = async (label: string) => {
-      fireEvent.click(screen.getByRole("button", { name: "Diff Options" }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Appearance" }));
+      fireEvent.click(screen.getByRole("button", { name: "Settings" }));
       fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: label }));
     };
     await toggle("Show Whitespaces");
@@ -525,11 +516,10 @@ describe("Diff toolbar", () => {
     expect(document.querySelector(".cm-merge-b .cm-lineNumbers .cm-diffGutter-inserted")?.textContent).toBe("2");
     // Turning synchronized scrolling off preserves the panes.
     const divider = document.querySelector(".cm-diffDivider");
-    (await screen.findByRole("button", { name: "Diff Options" })).click();
-    (await screen.findByRole("menuitemcheckbox", { name: "Synchronize Scrolling" })).click();
+    (await screen.findByRole("button", { name: "Synchronize Scrolling" })).click();
     await waitFor(() => expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).syncScroll).toBe(false));
     expect(document.querySelector(".cm-diffDivider")).toBe(divider);
-    (await screen.findByRole("button", { name: "Diff Options" })).click();
+    (await screen.findByRole("button", { name: "Settings" })).click();
     const item = await screen.findByRole("menuitemcheckbox", { name: "Align Changes In Side-by-Side Diff" });
     expect(item.getAttribute("aria-checked")).toBe("false");
     item.click();
@@ -599,8 +589,7 @@ describe("Diff toolbar", () => {
       expect(wrapped()).toEqual(Array(count).fill(true));
       editorSettings(true, "*.ts");
       expect(wrapped()).toEqual(Array(count).fill(true));
-      fireEvent.click(screen.getByRole("button", { name: "Diff Options" }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Appearance" }));
+      fireEvent.click(screen.getByRole("button", { name: "Settings" }));
       fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Soft-Wrap" }));
       await waitFor(() => expect(wrapped()).toEqual(Array(count).fill(false)));
       expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).softWrap).toBe(false);
@@ -629,8 +618,7 @@ describe("Diff toolbar", () => {
       );
       await waitFor(() => expect(document.querySelectorAll(".cm-mergeViewEditor .cm-editor")).toHaveLength(2));
       expect(wrapped()).toEqual([false, false]);
-      (await screen.findByRole("button", { name: "Diff Options" })).click();
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Appearance" }));
+      (await screen.findByRole("button", { name: "Settings" })).click();
       const item = await screen.findByRole("menuitemcheckbox", { name: "Soft-Wrap" });
       expect(item.getAttribute("aria-checked")).toBe("false");
       item.click();
@@ -762,7 +750,7 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     screen.getByRole("button", { name: "Compare Next File" }),
   ];
 
-  it("keeps the combined comparison action out of Diff Options", async () => {
+  it("keeps the combined comparison action out of Settings", async () => {
     render(
       <>
         <DiffEditor input={chained(1)} onClose={vi.fn()} />
@@ -770,8 +758,8 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
       </>,
     );
     const toolbar = screen.getByRole("toolbar", { name: "Diff" });
-    fireEvent.click(within(toolbar).getByRole("button", { name: "Diff Options" }));
-    await screen.findByRole("menuitem", { name: "Appearance" });
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Settings" }));
+    await screen.findByRole("menuitem", { name: "Breadcrumbs" });
     expect(screen.queryByRole("menuitemcheckbox", { name: "Show All Files in One Diff View" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Show All Files in One Diff View" })).toBeNull();
   });
@@ -784,7 +772,13 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
         .getAllByRole("button")
         .slice(0, 5)
         .map((b) => b.getAttribute("aria-label") ?? b.textContent),
-    ).toEqual(["Previous Difference", "Next Difference", "Compare Previous File", "2/3 files", "Compare Next File"]);
+    ).toEqual([
+      "Previous Difference",
+      "Next Difference",
+      "Compare Previous File",
+      "Compare Next File",
+      "Go to Changed File",
+    ]);
     fireEvent.click(fileButtons()[1]!);
     await waitFor(() => expect(openInput).toHaveBeenCalledOnce());
     expect(openInput.mock.calls[0]![0].data).toMatchObject({
@@ -809,15 +803,15 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
       right: { type: "rev", rev: "abc123" },
     } as const;
     render(<DiffEditor input={diffInput({ ...item, chain: [item] })} />);
-    const counter = screen.getByRole("button", { name: "1 file" });
+    const counter = screen.getByRole("button", { name: "Go to Changed File" });
     expect(counter).toBeDisabled();
   });
 
-  it("lists the change set's files under the files counter, as IntelliJ's diff window does", async () => {
+  it("lists the change set's files from Go to Changed File", async () => {
     useVcs.setState({ root: "/p", roots: ["/p"] });
     render(<DiffEditor input={chained(0)} />);
-    const counter = screen.getByRole("button", { name: "1/3 files" });
-    expect(counter).toHaveAttribute("title", "Go to Changed File");
+    const counter = screen.getByRole("button", { name: "Go to Changed File" });
+    expect(counter).toHaveAttribute("data-tooltip", "Go to Changed File (1/3 files)");
     expect(counter).toBeEnabled();
     fireEvent.click(counter);
     const popup = await screen.findByRole("dialog", { name: "Changed files" });
@@ -865,7 +859,7 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     const roots = buildChangeTree(status, "/p", true, undefined, ["/p/api", "/p/web"], true);
     const unstaged = changeFileNodes(roots).find((n) => n.group === "unstaged" && n.label === "Order.java")!;
     render(<DiffEditor input={diffInput(changeTreeDiffData(roots, unstaged))} />);
-    fireEvent.click(screen.getByRole("button", { name: "3/4 files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to Changed File" }));
     const popup = await screen.findByRole("dialog", { name: "Changed files" });
     const rows = within(within(popup).getByRole("tree", { name: "Changed files" })).getAllByRole("treeitem");
     expect(rows.map((row) => row.textContent)).toEqual([
@@ -912,7 +906,7 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
         <ContextMenuHost />
       </>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "1/2 files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to Changed File" }));
     const popup = await screen.findByRole("dialog", { name: "Changed files" });
     const rows = () =>
       within(within(popup).getByRole("tree", { name: "Changed files" }))
@@ -965,7 +959,7 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     render(<DiffEditor input={input} />);
     expect(screen.queryByRole("button", { name: "Compare Next File" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Compare Previous File" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /files?$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Go to Changed File" })).toBeNull();
   });
 });
 

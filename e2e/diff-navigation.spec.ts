@@ -105,7 +105,8 @@ test("includes and excludes original and working lines in a unified diff selecti
   await page.keyboard.press("Space");
   await expect(marker).not.toBeChecked();
   await expect(toolbar).toContainText("1 difference, 0 included");
-  await toolbar.getByRole("button", { name: "Side-by-side Viewer", exact: true }).click();
+  await toolbar.getByRole("button", { name: "Viewer", exact: true }).click();
+  await page.getByRole("option", { name: "Side-by-side viewer", exact: true }).click();
   await expect(file).not.toBeChecked();
   await expect
     .poll(async () => {
@@ -271,9 +272,9 @@ test("a narrow diff keeps navigation, settings and the difference count visible"
     });
   });
   expect(clipped).toEqual([]);
-  await toolbar.getByRole("button", { name: "Diff Options", exact: true }).click();
+  await toolbar.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("menuitem", { name: "Viewer", exact: true }).click();
-  await page.getByRole("menuitemcheckbox", { name: "Unified Viewer", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Unified viewer", exact: true }).click();
   await expect(toolbar.locator("..").locator(".cm-editor")).toHaveCount(1);
   await toolbar.getByRole("button", { name: "Next Difference", exact: true }).click();
   await expect(toolbar).toContainText("1 of 1 differences");
@@ -362,20 +363,20 @@ test("a medium-width diff keeps its full status beside the viewer tools", async 
 
   const toolbar = page.getByRole("toolbar", { name: "Diff", exact: true });
   const status = toolbar.getByText("Contents differ only in line separators", { exact: true });
-  const settings = toolbar.getByRole("button", { name: "Diff Options", exact: true });
+  const settings = toolbar.getByRole("button", { name: "Settings", exact: true });
   await expect(status).toBeVisible();
   expect((await toolbar.boundingBox())!.width).toBeGreaterThan(380);
   await expect.poll(() => status.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
   const message = (await status.boundingBox())!;
   const gear = (await settings.boundingBox())!;
-  expect(gear.x).toBeGreaterThanOrEqual(message.x + message.width);
+  expect(message.x).toBeGreaterThanOrEqual(gear.x + gear.width);
   expect(Math.abs(gear.y + gear.height / 2 - message.y - message.height / 2)).toBeLessThan(2);
 
   await expect(toolbar.getByRole("button", { name: "Compare Next File", exact: true })).toBeVisible();
-  await expect(toolbar.getByRole("button", { name: "Unified Viewer", exact: true })).toBeHidden();
+  await expect(toolbar.getByRole("button", { name: "Viewer", exact: true })).toBeHidden();
   await settings.click();
   await page.getByRole("menuitem", { name: "Viewer", exact: true }).click();
-  await page.getByRole("menuitemcheckbox", { name: "Unified Viewer", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Unified viewer", exact: true }).click();
   await expect(toolbar.locator("..").locator(".cm-editor")).toHaveCount(1);
 });
 
