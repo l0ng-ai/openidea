@@ -544,6 +544,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "markdown.editorAndPreview": ["Meta+K V"],
   "markdown.previewOnly": ["Meta+Shift+V"],
   // Diff editor (VS Code: workbench.action.compareEditor.nextChange / previousChange)
+  "merge.apply": [],
   "diff.nextDifference": ["F7"],
   "diff.applyLeftSide": [],
   "diff.applyRightSide": [],

@@ -223,6 +223,7 @@
   --diff-inserted-stripe: var(--diff-deleted-stripe);
 }
 .host {
+  composes: appearance from "./diffAppearance.module.css";
   flex: 1;
   min-height: 0;
   display: flex;
@@ -309,33 +310,6 @@
 .hunkButtons > button:focus-visible {
   background: var(--bg-hover);
   color: var(--fg);
-}
-.host :global(.cm-diffBreadcrumbs) {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-  overflow: auto;
-  padding-inline: var(--space-2);
-  color: var(--fg-muted);
-  background: var(--bg-editor);
-}
-.host :global(.cm-diffBreadcrumbs:empty) {
-  display: none;
-}
-.host :global(.cm-diffBreadcrumbs button) {
-  white-space: nowrap;
-  padding: var(--space-1);
-  font: inherit;
-  border-radius: var(--radius-small);
-}
-.host :global(.cm-diffBreadcrumbs button:hover) {
-  background: var(--bg-toolbar-hover);
-}
-.host :global(.cm-diffHideLineNumbers .cm-lineNumbers),
-.host :global(.cm-diffHideLineNumbers .cm-diffNumbers-original),
-.host :global(.cm-diffHideLineNumbers .cm-diffNumbers-modified) {
-  display: none;
 }
 .host :global(.cm-diffArrows) {
   display: flex;
