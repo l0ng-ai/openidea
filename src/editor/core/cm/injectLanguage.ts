@@ -13,7 +13,9 @@ import {
   commentFragment,
   commentStart,
   fragmentLiterals,
+  LANGUAGE_IDS,
   literalsJoinedTo,
+  type CommentedString,
   type CommentHost,
 } from "./languageComments";
 
@@ -78,10 +80,17 @@ function* targetsOf(literals: readonly SyntaxNode[], host: CommentHost, input: I
   }
 }
 
+/** The string at the caret in a mode that finds it in the text. */
+function textStringAtCaret(state: EditorState): CommentedString | null {
+  const { head } = state.selection.main;
+  type Find = (state: EditorState, pos: number) => CommentedString | null;
+  return state.languageDataAt<Find>("commentedStringAt", head)[0]?.(state, head) ?? null;
+}
+
 /** The `language=` comment that names the language of the string at the caret. */
-function commentAtCaret(state: EditorState): SyntaxNode | null {
+function commentAtCaret(state: EditorState): { from: number; to: number } | null {
   const at = stringAtCaret(state);
-  if (!at) return null;
+  if (!at) return textStringAtCaret(state)?.comment ?? null;
   const input = inputOf(state);
   for (const target of targetsOf(at.literals, at.data.host, input)) {
     const found = commentFragment(target, input, at.data.host);
@@ -98,10 +107,32 @@ function sameLine(state: EditorState, literal: SyntaxNode, target: SyntaxNode): 
   return true;
 }
 
+/** The comment for `id`, on the line above `above` or else right before `before`. */
+function commentAt(
+  state: EditorState,
+  above: number | null,
+  before: number | null,
+  { line, block }: CommentTokens,
+): ((id: string) => ChangeSpec) | null {
+  if (above !== null) {
+    const { from } = state.doc.lineAt(above);
+    const indent = state.sliceDoc(from, above);
+    return (id) => ({ from, insert: `${indent}${line} language=${id}${state.lineBreak}` });
+  }
+  if (before === null || !block) return null;
+  return (id) => ({ from: before, insert: `${block.open} language=${id} ${block.close} ` });
+}
+
 /** The comment for `id`: above the declaration, statement or string, or right before the string. */
 function insertion(state: EditorState): ((id: string) => ChangeSpec) | null {
   const at = stringAtCaret(state);
-  if (!at || commentAtCaret(state)) return null;
+  if (!at) {
+    const string = textStringAtCaret(state);
+    if (!string || string.comment) return null;
+    const [tokens] = state.languageDataAt<CommentTokens>("commentTokens", string.before, 1);
+    return tokens ? commentAt(state, string.above, string.before, tokens) : null;
+  }
+  if (commentAtCaret(state)) return null;
   const { literals, data } = at;
   const { host } = data;
   const literal = literals[0]!;
@@ -124,14 +155,7 @@ function insertion(state: EditorState): ((id: string) => ChangeSpec) | null {
     above = start;
     break;
   }
-  if (above !== null) {
-    const { from } = state.doc.lineAt(above);
-    const indent = state.sliceDoc(from, above);
-    return (id) => ({ from, insert: `${indent}${line} language=${id}${state.lineBreak}` });
-  }
-  if (before === null || !inline) return null;
-  const from = before;
-  return (id) => ({ from, insert: `${inline.open} language=${id} ${inline.close} ` });
+  return commentAt(state, above, before, { line, block: inline ?? undefined });
 }
 
 /** Deletes a comment, with its line when nothing else is on it. */
@@ -149,13 +173,13 @@ function removal(state: EditorState): ChangeSpec | null {
 }
 
 function chooseLanguage(view: EditorView): void {
-  const at = stringAtCaret(view.state);
-  if (!at) return;
+  const ids = stringAtCaret(view.state)?.data.ids ?? (textStringAtCaret(view.state) && LANGUAGE_IDS);
+  if (!ids) return;
   openPopup({
     kind: "list",
     anchor: caretAnchor(view, view.state.selection.main.head),
     title: tx("Inject Language"),
-    items: at.data.ids.map((id) => ({
+    items: ids.map((id) => ({
       id,
       label: id,
       run: () => {
