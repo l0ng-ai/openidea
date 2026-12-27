@@ -6,7 +6,8 @@ import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel } from "
 import { IconButton, Spinner, T } from "@/ui";
 import { DiffEditor } from "./DiffEditor";
 import { displayPath } from "./compareData";
-import { DiffDialogFrame, showFront } from "./diffDialog";
+import { DiffDialogFrame } from "./diffDialog";
+import { showFront } from "./diffFront";
 import { diffInput, withChain, type DiffData, type DiffSide } from "./diffInput";
 import { errorMessage } from "./ops";
 import { compareThreeTexts } from "./ThreePaneDiff";

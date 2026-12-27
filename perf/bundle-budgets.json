@@ -1,0 +1,55 @@
+{
+  "workbench": {
+    "entries": ["src/main.tsx", "src/workbenchBoot.ts"],
+    "maxKb": 4750
+  },
+  "features": {
+    "entries": ["src/main.tsx", "src/workbenchBoot.ts", "@features"],
+    "maxKb": 16000,
+    "forbidden": [
+      "/mermaid/",
+      "/katex/",
+      "/@xterm/",
+      "/@tiptap/",
+      "src/features/agents/AgentsView",
+      "src/features/vcs/GitLog.tsx",
+      "src/features/settings/pages/registry"
+    ]
+  },
+  "settings": {
+    "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/settingsWindowBoot.ts"],
+    "maxKb": 4200,
+    "forbidden": ["@codemirror/view"]
+  },
+  "newProject": {
+    "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/newProjectWindowBoot.ts"],
+    "maxKb": 3300,
+    "forbidden": ["@codemirror/view"]
+  },
+  "connect": {
+    "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/connectWindowBoot.ts"],
+    "maxKb": 3250,
+    "forbidden": ["@codemirror/view"]
+  },
+  "clone": {
+    "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/cloneWindowBoot.ts"],
+    "maxKb": 3450,
+    "forbidden": ["@codemirror/view"]
+  },
+  "editor": {
+    "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/editorWindowBoot.ts"],
+    "maxKb": 7500
+  },
+  "diff": {
+    "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/diffWindowBoot.ts"],
+    "maxKb": 8650
+  },
+  "comparison": {
+    "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/comparisonWindowBoot.ts"],
+    "maxKb": 8950
+  },
+  "deployment": {
+    "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/deploymentWindowBoot.ts"],
+    "maxKb": 7300
+  }
+}

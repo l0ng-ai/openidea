@@ -15,11 +15,13 @@ import { foldNodeProp, syntaxTree } from "@codemirror/language";
 import { backendFolds } from "./folding";
 import { LINE_INSET } from "./lineInset";
 import { bracketScanner } from "./rainbowBrackets";
-import { MAX_PREVIEW_LINE_LENGTH, previewHighlightSets, renderLineContent } from "./renderLineContent";
+import {
+  MAX_PREVIEW_LINE_LENGTH,
+  previewHighlightSets,
+  renderLineContent,
+  samePreviewHighlightSets,
+} from "./renderLineContent";
 import { editorLineNumber } from "./relativeLineNumbers";
-
-const sameSets = (a: readonly unknown[], b: readonly unknown[]) =>
-  a.length === b.length && a.every((set, i) => set === b[i]);
 
 const MAX_STICKY_LINES = 20;
 
@@ -389,7 +391,7 @@ class StickyScroll {
       u.transactions.some((tr) => tr.reconfigured) ||
       syntaxTree(u.startState) !== syntaxTree(u.state) ||
       u.startState.field(backendFolds, false) !== u.state.field(backendFolds, false) ||
-      !sameSets(previewHighlightSets(u.startState), previewHighlightSets(u.state))
+      !samePreviewHighlightSets(previewHighlightSets(u.startState), previewHighlightSets(u.state))
     )
       this.schedule();
   }
@@ -476,7 +478,7 @@ class StickyScroll {
           prev.tree === from.tree &&
           prev.doc === from.doc &&
           prev.scanner === scanner &&
-          sameSets(prev.highlights, from.highlights) &&
+          samePreviewHighlightSets(prev.highlights, from.highlights) &&
           prev.gutterWidth === gutterWidth &&
           prev.numberWidth === numberWidth &&
           prev.numberLeft === numberLeft;

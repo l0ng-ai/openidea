@@ -387,7 +387,7 @@ describe("a project with Git and Subversion roots", () => {
     }
   });
 
-  it("rolls back a working copy's selected rows from the toolbar with the staging area on (Review #3 Medium 14)", () => {
+  it("rolls back a working copy's selected rows from the toolbar with the staging area on (Review #3 Medium 14)", async () => {
     const row = (path: string, group: ChangeNode["group"], status: FileStatus = file(path)): ChangeNode => ({
       key: `${group}:${path}`,
       type: "file",
@@ -405,7 +405,7 @@ describe("a project with Git and Subversion roots", () => {
     setContext("activeToolWindow", "commit");
     useCommit.setState({ selection: [svnFile], unstagedSelection: [] });
     try {
-      getAction("vcs.rollback")!.run({ arg: undefined } as never);
+      await getAction("vcs.rollback")!.run({ arg: undefined } as never);
       expect(rollbackDialog).toHaveBeenCalledWith([svnFile]);
     } finally {
       setContext("activeToolWindow", undefined);

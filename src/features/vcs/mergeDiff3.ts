@@ -4,6 +4,7 @@
  * level, each classified as one-sided, identical or conflicting, and the word-level merge
  * that resolves a conflict whose sides touched different words.
  */
+import type { MergeIgnore } from "./mergeOptions";
 import { diff } from "@codemirror/merge";
 import { changesBetween, optimizeLineChunks, unchangedBetween } from "./chunkOptimizer";
 import { myersDiff } from "./myersDiff";
@@ -188,9 +189,20 @@ export interface TextChange {
 }
 
 /** The changes between the versions line by line; `null` when the files are too different to compare. */
-export function mergeChanges(left: string, base: string, right: string): TextChange[] | null {
+export function mergeChanges(
+  left: string,
+  base: string,
+  right: string,
+  ignore: MergeIgnore = "none",
+): TextChange[] | null {
   const lines = [splitLines(left), splitLines(base), splitLines(right)] as const;
-  const clusters = diff3(lines[0], lines[1], lines[2], undefined, 3000, true);
+  // Compare keys only. The ranges and the text applied to Result always come from the originals.
+  const key = (line: string) => {
+    if (ignore === "none") return line;
+    if (ignore === "whitespace") return line.replace(HORIZONTAL_SPACE, "");
+    return line.trim() + (line.endsWith("\n") ? "\n" : "");
+  };
+  const clusters = diff3(lines[0], lines[1], lines[2], key, 3000, true);
   if (!clusters) return null;
   const offsets = (ls: readonly string[]) => {
     const out = [0];
@@ -204,7 +216,12 @@ export function mergeChanges(left: string, base: string, right: string): TextCha
     const l = slice(left, 0, c.left);
     const b = slice(base, 1, c.base);
     const r = slice(right, 2, c.right);
-    const kind = classify(l, b, r, (x, y) => x === y);
+    const kind = classify(
+      l,
+      b,
+      r,
+      (x, y) => x === y || (ignore !== "none" && splitLines(x).map(key).join("") === splitLines(y).map(key).join("")),
+    );
     if (!kind) continue;
     out.push({
       baseFrom: at[1][c.base[0]]!,

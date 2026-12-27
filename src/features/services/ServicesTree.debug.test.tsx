@@ -8,7 +8,7 @@ import { adoptSession, appendConsole, useDebug } from "@/features/debugger/state
 import { DebugServiceConsole } from "@/features/debugger/ui/DebugConsole";
 import { DebugServiceView } from "@/features/debugger/ui/DebugToolWindow";
 import { registerRunServiceActions, runServiceProvider, useAddedTypes } from "@/features/run/services";
-import { tomcatDebugExtension } from "@/features/run/TomcatSessionPanel";
+import { tomcatDebugExtension } from "@/features/run/tomcatDebug";
 import { onRunExited, runtime, startRun, useRun } from "@/features/run/store";
 import {
   provideToolWindowService,

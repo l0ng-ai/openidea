@@ -6,7 +6,6 @@ import { IterMode, type SyntaxNode, type Tree } from "@lezer/common";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import {
   ATOMS,
-  frontMatterEnd,
   isWord,
   pairPosition,
   PARSE_BUDGET_MS,
@@ -17,6 +16,7 @@ import {
   type Block,
   type Span,
 } from "./markdownStyle";
+import { frontMatterEnd } from "./markdownFrontMatter";
 
 /** `text` as a link's address when it is a URL, else null. */
 function linkAddress(text: string): string | null {

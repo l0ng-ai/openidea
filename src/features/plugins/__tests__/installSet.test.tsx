@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CapabilityInfo, ConsentedPackage, InstallPreview, InstallSet, MarketPlugin } from "@/bindings";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
-import { ConsentDialogHost, installProblemText, provideConsentDialog } from "../consent";
+import { ConsentDialogHost, installProblemText } from "../consent";
+import { provideConsentDialog } from "../consentQueue";
 import { installFromMarket, updateAllPlugins, usePlugins } from "../store";
 
 const cap = (id: string, more: Partial<CapabilityInfo> = {}): CapabilityInfo => ({

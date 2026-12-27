@@ -3,7 +3,6 @@
  * grouped by module, and details with the generated HTTP Client request.
  */
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { create } from "zustand";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
@@ -42,91 +41,7 @@ import {
 } from "./model";
 import { refreshEndpoints, useEndpoints } from "./store";
 import styles from "./EndpointsView.module.css";
-
-export const ENDPOINTS_WINDOW = "endpoints";
-const OPTIONS_KEY = "openidea.endpoints.view.v1";
-
-interface ViewOptions {
-  groupByFile: boolean;
-  autoscroll: boolean;
-  details: boolean;
-}
-
-function loadOptions(): Partial<ViewOptions> {
-  try {
-    return JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}") as Partial<ViewOptions>;
-  } catch {
-    return {};
-  }
-}
-
-export const useEndpointsViewOptions = create<ViewOptions>(() => ({
-  groupByFile: false,
-  autoscroll: false,
-  details: true,
-  ...loadOptions(),
-}));
-
-useEndpointsViewOptions.subscribe((s) => {
-  try {
-    globalThis.localStorage?.setItem(OPTIONS_KEY, JSON.stringify(s));
-  } catch {
-    /* storage unavailable */
-  }
-});
-
-type DetailsTab = "http" | "docs";
-
-interface ViewState {
-  query: string;
-  hiddenModules: Set<string>;
-  hiddenTypes: Set<string>;
-  hiddenFrameworks: Set<string>;
-  collapsed: Set<string>;
-  tab: DetailsTab;
-  currentId: string | null;
-  /** Show All Endpoints of Module: only the endpoints of this module folder. */
-  scope: string | null;
-}
-
-export const useEndpointsView = create<ViewState>(() => ({
-  query: "",
-  hiddenModules: new Set(),
-  hiddenTypes: new Set(),
-  hiddenFrameworks: new Set(),
-  collapsed: new Set(),
-  tab: "http",
-  currentId: null,
-  scope: null,
-}));
-
-export function resetEndpointsView(): void {
-  useEndpointsView.setState({
-    query: "",
-    hiddenModules: new Set(),
-    hiddenTypes: new Set(),
-    hiddenFrameworks: new Set(),
-    collapsed: new Set(),
-    currentId: null,
-    scope: null,
-  });
-}
-
-/** Only the endpoints of the module at `dir`, whatever was filtered or searched before. */
-export function showModuleEndpoints(dir: string): void {
-  resetEndpointsView();
-  useEndpointsView.setState({ scope: dir });
-}
-
-export function useEndpointsHeaderMenu(): MenuItem[] {
-  const o = useEndpointsViewOptions();
-  const toggle = (key: keyof ViewOptions) => () => useEndpointsViewOptions.setState({ [key]: !o[key] });
-  return [
-    { id: "group", label: "Group by File", checked: o.groupByFile, run: toggle("groupByFile") },
-    { id: "details", label: "Show Details", checked: o.details, run: toggle("details") },
-    { id: "autoscroll", label: "Autoscroll to Source", checked: o.autoscroll, run: toggle("autoscroll") },
-  ];
-}
+import { type DetailsTab, ENDPOINTS_WINDOW, useEndpointsViewOptions, useEndpointsView } from "./viewState";
 
 type Node =
   | { kind: "module"; key: string; name: string; endpoints: EndpointRow[] }

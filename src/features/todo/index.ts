@@ -3,12 +3,15 @@ import { registerActions } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import { registerEditorContribution } from "@/editor/api";
 import { registerToolWindow, toolWindowService } from "@/workbench/contributions";
-import { hasIcon } from "@/ui";
-import { installTodoReviews, TodoTabs, TodoView, useTodoBadge, useTodoHeaderMenu, useTodoView } from "./TodoView";
+import { lazyComponent, hasIcon } from "@/ui";
+import { useTodoBadge } from "./todoGroups";
+import { installTodoReviews, useTodoHeaderMenu, useTodoView, useTodoLead } from "./todoViewState";
 import { todoEditorExtension } from "./highlight";
 import { syncTodoSettingsFromStorage, type TodoItem } from "@/platform/todo";
 import { installTodoIndex, scanProject } from "./store";
-import { useTodoLead } from "./TodoView";
+
+const TodoTabs = lazyComponent(() => import("./TodoView").then((m) => m.TodoTabs));
+const TodoView = lazyComponent(() => import("./TodoView").then((m) => m.TodoView));
 
 function isTodoItem(value: unknown): value is TodoItem {
   if (!value || typeof value !== "object") return false;

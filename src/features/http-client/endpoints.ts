@@ -11,7 +11,8 @@ import { appendGeneratedRequests } from "./generatedRequests";
 import { headerCompletion, methodCompletion, requestTemplateContexts } from "./headers";
 import { scriptCompletion } from "./scriptCompletion";
 import { applyHostVariable } from "./hostVariable";
-import { sourceReader } from "./spring/editor";
+import { aspnetRoutes, goRoutes, nodeRoutes, phpRoutes, pythonRoutes } from "./routeProviders";
+import { sourceReader } from "./spring/sourceReader";
 import { findHost } from "./spring/request";
 import { METHODS } from "./language";
 import { INLINE_SCRIPT, scriptEnd } from "./scriptScan";
@@ -53,7 +54,7 @@ export async function endpointRequest(endpoint: EndpointEntry): Promise<string> 
   const host =
     (!endpoint.pluginId && DEFAULT_HOSTS[endpoint.framework ?? ""]) ||
     (!endpoint.pluginId && endpoint.framework === "ASP.NET Core"
-      ? await (await import("./aspnet/routeIndex")).aspnetHost(endpoint.path, root)
+      ? await (await aspnetRoutes.load()).aspnetHost(endpoint.path, root)
       : await findHost(endpoint.path, root, sourceReader));
   const [block] = await applyHostVariable([renderEndpoint(endpoint, host)], host);
   return block!;
@@ -212,17 +213,30 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
           const own: Promise<EndpointEntry[]> = !root
             ? Promise.resolve([])
             : ctx.language === "python"
-              ? import("./python/routeIndex").then((m) => m.pythonEndpointsOf(root, ctx.path, text())).catch(() => [])
+              ? pythonRoutes
+                  .load()
+                  .then((m) => m.pythonEndpointsOf(root, ctx.path, text()))
+                  .catch(() => [])
               : ctx.language === "php" || ctx.language === "yaml"
-                ? import("./php/routeIndex").then((m) => m.phpEndpointsOf(root, ctx.path, text())).catch(() => [])
+                ? phpRoutes
+                    .load()
+                    .then((m) => m.phpEndpointsOf(root, ctx.path, text()))
+                    .catch(() => [])
                 : /\.(?:cs|cshtml)$/i.test(ctx.path)
-                  ? import("./aspnet/routeIndex")
+                  ? aspnetRoutes
+                      .load()
                       .then((m) => m.aspnetEndpointsOf(root, ctx.path, text()))
                       .catch(() => [])
                   : /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(ctx.path)
-                    ? import("./node/routeIndex").then((m) => m.nodeEndpointsOf(root, ctx.path, text())).catch(() => [])
+                    ? nodeRoutes
+                        .load()
+                        .then((m) => m.nodeEndpointsOf(root, ctx.path, text()))
+                        .catch(() => [])
                     : ctx.language === "go"
-                      ? import("./go/routeIndex").then((m) => m.goEndpointsOf(root, ctx.path, text())).catch(() => [])
+                      ? goRoutes
+                          .load()
+                          .then((m) => m.goEndpointsOf(root, ctx.path, text()))
+                          .catch(() => [])
                       : Promise.resolve([]);
           void Promise.all([searchEndpoints(root, isPluginProvider), own]).then(([plugins, routes]) => {
             const entries = [...plugins.filter((e) => e.pluginId), ...routes];
