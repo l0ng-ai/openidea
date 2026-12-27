@@ -9,7 +9,8 @@
 import { act, render } from "@testing-library/react";
 import { describe, it } from "vitest";
 import type { Diagnostic, Severity } from "@/bindings";
-import { ProblemsTabs, ProblemsView, useProblemsView } from "./ProblemsView";
+import { ProblemsTabs, ProblemsView } from "./ProblemsView";
+import { useProblemsView } from "./problemsViewState";
 import { applyDiagnosticsEvent, clearProblems } from "./problemsStore";
 
 const FILES = 2000;

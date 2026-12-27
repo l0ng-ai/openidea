@@ -1925,7 +1925,10 @@ fn inspect_fetched_subtree(
         } else if rel == ".lsp.json" || rel == "lsp.json" {
             has_lsp = true;
             native_harnesses.insert("claude".into());
-        } else if rel == ".app.json" || rel.starts_with("extensions/") {
+        } else if COPILOT_LSP_FILES.contains(&rel.as_str()) {
+            has_lsp = true;
+            native_harnesses.insert("copilot".into());
+        } else if rel == ".app.json" {
             has_canvas_or_app = true;
         }
     }
@@ -1936,10 +1939,15 @@ fn inspect_fetched_subtree(
         stdio_commands,
         lsp_commands,
         monitor_commands,
+        extensions,
         hook_files,
         capability_hash,
         ..
     } = executable;
+    if !extensions.is_empty() {
+        has_canvas_or_app = true;
+        native_harnesses.insert("copilot".into());
+    }
 
     if formats.is_empty()
         && skill_names.is_empty()
@@ -1948,6 +1956,7 @@ fn inspect_fetched_subtree(
         && hook_files.is_empty()
         && lsp_commands.is_empty()
         && monitor_commands.is_empty()
+        && extensions.is_empty()
         && subagent_count == 0
         && command_count == 0
     {
@@ -1981,6 +1990,7 @@ fn inspect_fetched_subtree(
             stdio_commands,
             lsp_commands,
             monitor_commands,
+            extensions,
             has_lsp,
             has_canvas_or_app,
             native_harnesses: native_harnesses.into_iter().collect(),
@@ -2237,12 +2247,55 @@ fn read_default_component(
     value
 }
 
+/// Language server files only Copilot CLI reads: of an Agent Plugins 1.0 plugin, of a legacy one,
+/// and the place its reference suggests.
+const COPILOT_LSP_FILES: [&str; 3] = ["com.github.copilot/lsp.json", ".github/lsp.json", "lsp-config/servers.json"];
+
+/// Folders whose JavaScript modules Copilot CLI runs with Node.js.
+const COPILOT_EXTENSION_DIRS: [&str; 2] = ["extensions", "com.github.copilot/extensions"];
+
+/// What a manifest's `extensions` names as Copilot extension folders: a path, a list of them or
+/// `{ "paths": … }`. In Agent Plugins 1.0 the field holds client data by namespace instead.
+fn declared_extension_dirs(value: &Value, out: &mut BTreeSet<String>) {
+    match value {
+        Value::String(raw) => {
+            out.insert(raw.trim().to_owned());
+        }
+        Value::Array(items) => items.iter().for_each(|item| declared_extension_dirs(item, out)),
+        Value::Object(map) => {
+            for nested in [map.get("paths"), map.get("com.github.copilot").and_then(|own| own.get("extensions"))] {
+                nested.into_iter().for_each(|nested| declared_extension_dirs(nested, out));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Lists each extension in the folder `raw` by its path and pins every file of it.
+fn collect_extensions(raw: &str, files: &dyn PluginFiles, out: &mut BTreeSet<String>, opaque: &mut OpaqueFiles) {
+    let rel = hook_token_relative_path(raw).map(|rel| rel.trim_end_matches('/').to_owned());
+    let mut found = rel.as_deref().map(|rel| files.files_under(rel)).unwrap_or_default();
+    if let Some(rel) = rel.as_ref().filter(|rel| found.is_empty() && files.digest(rel).is_some()) {
+        found.push(rel.clone());
+    }
+    for file in found {
+        let dir = rel.as_deref().unwrap_or_default();
+        let below = file.strip_prefix(dir).unwrap_or_default().trim_start_matches('/');
+        let name = below.split('/').next().unwrap_or_default();
+        out.insert(if name.is_empty() { dir.to_owned() } else { format!("{dir}/{name}") });
+        let digest = files.digest(&file);
+        opaque.insert(file, digest);
+    }
+}
+
 /// What a plugin can execute, resolved identically for previews and installed folders.
 struct ExecutableCapabilities {
     mcp_names: BTreeSet<String>,
     stdio_commands: Vec<String>,
     lsp_commands: Vec<String>,
     monitor_commands: Vec<String>,
+    /// Copilot extensions, by path.
+    extensions: Vec<String>,
     hook_files: Vec<String>,
     hook_harnesses: BTreeSet<String>,
     capability_hash: Option<String>,
@@ -2331,13 +2384,32 @@ fn resolve_executable_capabilities(files: &dyn PluginFiles, entries: &[&Value]) 
             collect_in_memory_mcp_summary(&value, files, &mut mcp_names, &mut stdio_commands, &mut opaque);
         }
     }
-    for rel in [".lsp.json", "lsp.json"] {
+    for rel in [".lsp.json", "lsp.json"].into_iter().chain(COPILOT_LSP_FILES) {
         if let Some(value) = read_default_component(rel, files, &mut opaque, &mut lsp_commands) {
             collect_lsp_commands(&value, files, &mut lsp_commands, &mut opaque, &mut HashSet::new());
         }
     }
     if let Some(value) = read_default_component("monitors/monitors.json", files, &mut opaque, &mut monitor_commands) {
         collect_monitor_commands(&value, files, &mut monitor_commands, &mut opaque, &mut HashSet::new());
+    }
+    let mut extensions = BTreeSet::new();
+    for rel in COPILOT_EXTENSION_DIRS {
+        collect_extensions(rel, files, &mut extensions, &mut opaque);
+    }
+    let mut declared = BTreeSet::new();
+    for (_, manifest) in &manifests {
+        manifest.get("extensions").into_iter().for_each(|value| declared_extension_dirs(value, &mut declared));
+    }
+    for raw in declared {
+        let before = opaque.len();
+        collect_extensions(&raw, files, &mut extensions, &mut opaque);
+        // Outside the plugin or missing: listed by name, as Copilot CLI may still find it.
+        if opaque.len() == before
+            && !COPILOT_EXTENSION_DIRS.contains(&raw.trim_start_matches("./").trim_end_matches('/'))
+        {
+            opaque.insert(raw.clone(), None);
+            extensions.insert(raw);
+        }
     }
     if !monitor_commands.is_empty() {
         hook_harnesses.insert("claude".into());
@@ -2373,6 +2445,7 @@ fn resolve_executable_capabilities(files: &dyn PluginFiles, entries: &[&Value]) 
         stdio_commands,
         lsp_commands,
         monitor_commands,
+        extensions: extensions.into_iter().collect(),
         hook_files: hook_files.into_iter().collect(),
         hook_harnesses,
         capability_hash,
@@ -2496,12 +2569,7 @@ fn collect_lsp_commands(
                 return;
             }
             for (name, entry) in obj {
-                let Some(cmd) = entry.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-                else {
-                    continue;
-                };
-                let mut parts = vec![cmd.to_owned()];
-                parts.extend(extract_string_array(entry.get("args")));
+                let args = extract_string_array(entry.get("args"));
                 let env = entry
                     .get("env")
                     .and_then(Value::as_object)
@@ -2510,10 +2578,19 @@ fn collect_lsp_commands(
                     .map(|(key, value)| format!("{}={}", key, scalar_capability_value(value)))
                     .collect::<Vec<_>>()
                     .join(" ");
-                if !env.is_empty() {
-                    parts.push(format!("env:{env}"));
+                // Copilot CLI takes a script per shell instead of `command`.
+                for (key, shell) in [("command", None), ("bash", Some("bash")), ("powershell", Some("powershell"))] {
+                    let Some(cmd) = entry.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let mut parts: Vec<String> = shell.into_iter().chain([cmd]).map(str::to_owned).collect();
+                    parts.extend(args.iter().cloned());
+                    if !env.is_empty() {
+                        parts.push(format!("env:{env}"));
+                    }
+                    out.insert(format!("{name}: {}", parts.join(" ")));
                 }
-                out.insert(format!("{name}: {}", parts.join(" ")));
             }
         }
         _ => {}
@@ -2812,7 +2889,11 @@ pub fn inspect_plugin_dir(
         has_canvas_or_app = true;
         native_harnesses.insert("codex".into());
     }
-    if dir.join("extensions").is_dir() {
+    if COPILOT_LSP_FILES.iter().any(|rel| dir.join(rel).is_file()) {
+        has_lsp = true;
+        native_harnesses.insert("copilot".into());
+    }
+    if !executable.extensions.is_empty() {
         has_canvas_or_app = true;
         native_harnesses.insert("copilot".into());
     }
@@ -2825,6 +2906,7 @@ pub fn inspect_plugin_dir(
                 && hook_rel_names.is_empty()
                 && executable.lsp_commands.is_empty()
                 && executable.monitor_commands.is_empty()
+                && executable.extensions.is_empty()
                 && subagent_count == 0
                 && command_count == 0)
         {
@@ -2884,6 +2966,7 @@ pub fn inspect_plugin_dir(
             stdio_commands: executable.stdio_commands,
             lsp_commands: executable.lsp_commands,
             monitor_commands: executable.monitor_commands,
+            extensions: executable.extensions,
             has_lsp,
             has_canvas_or_app,
             native_harnesses: native_harnesses.into_iter().collect(),

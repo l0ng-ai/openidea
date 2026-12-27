@@ -78,6 +78,7 @@ test("Sticky Lines follows editor text, line numbers and the viewport below Find
   });
 
   const sticky = editor.locator(".cm-openidea-sticky");
+  const top = sticky.first();
   const pinned = sticky.locator('.cm-openidea-stickyLine[data-line="3"]');
   const gutter = pinned.locator(".cm-openidea-stickyGutter");
   const text = pinned.locator(".cm-openidea-stickyInner");
@@ -90,10 +91,10 @@ test("Sticky Lines follows editor text, line numbers and the viewport below Find
   expect(pinnedGutter!.x).toBeCloseTo(liveGutter!.x, 0);
   expect(pinnedGutter!.width).toBeCloseTo(liveGutter!.width, 0);
   expect(await codeStart(text)).toBeCloseTo(liveX, 0);
-  await expect(sticky).toHaveCSS("font-size", "16px");
+  await expect(top).toHaveCSS("font-size", "16px");
   await expect(sticky.locator(".cm-openidea-stickyNumber").first()).toHaveCSS("font-size", "15px");
   await expect(editor.locator(".cm-lineNumbers .cm-gutterElement").first()).toHaveCSS("font-size", "15px");
-  await expect(sticky).toHaveCSS("tab-size", await content.evaluate((element) => getComputedStyle(element).tabSize));
+  await expect(top).toHaveCSS("tab-size", await content.evaluate((element) => getComputedStyle(element).tabSize));
   await scroller.evaluate((element) => {
     element.scrollLeft = 32;
   });
@@ -106,17 +107,13 @@ test("Sticky Lines follows editor text, line numbers and the viewport below Find
   const find = page.getByRole("search", { name: "Find in file" }).getByRole("textbox", { name: "Find", exact: true });
   await expect(find).toBeFocused();
   await expect(pinned).toBeVisible();
-  expect((await sticky.boundingBox())!.y).toBeCloseTo((await scroller.boundingBox())!.y, 0);
-  expect((await find.boundingBox())!.y).toBeLessThan((await sticky.boundingBox())!.y);
+  expect((await top.boundingBox())!.y).toBeCloseTo((await scroller.boundingBox())!.y, 0);
+  expect((await find.boundingBox())!.y).toBeLessThan((await top.boundingBox())!.y);
 
   await page.setViewportSize({ width: 470, height: 520 });
-  await expect(sticky).toBeInViewport({ ratio: 1 });
+  await expect(top).toBeInViewport({ ratio: 1 });
   const overview = editor.locator(".cm-openidea-overview");
-  const [stickyBox, lane, row] = await Promise.all([
-    sticky.boundingBox(),
-    overview.boundingBox(),
-    pinned.boundingBox(),
-  ]);
+  const [stickyBox, lane, row] = await Promise.all([top.boundingBox(), overview.boundingBox(), pinned.boundingBox()]);
   expect(stickyBox!.x + stickyBox!.width).toBeCloseTo(lane!.x + lane!.width, 0);
   expect(row!.x + row!.width).toBeCloseTo(lane!.x, 0);
   expect(
@@ -141,6 +138,52 @@ test("Sticky Lines follows editor text, line numbers and the viewport below Find
     return useProject.getState().settings?.editor?.codeEditing?.stickyLinesDisabledLanguages;
   });
   expect(disabled).toContain("typescript");
+});
+
+test("a sticky line waits at its header, and the end of its scope pushes it out", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.setViewportSize({ width: 1200, height: 760 });
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicesPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    const { editorService } = await import(/* @vite-ignore */ servicesPath);
+    const source = Array.from({ length: 40 }, (_, i) =>
+      [`export function entry${i}(input: number) {`, ...Array(18).fill("  input += 1;"), "}"].join("\n"),
+    ).join("\n");
+    docBackend().files.set("/dev/acme-api/sticky-push.ts", source);
+    await editorService().openFile("/dev/acme-api/sticky-push.ts");
+  });
+  const editor = page.locator('.cm-editor[data-language="TypeScript"]');
+  const scroller = editor.locator(".cm-scroller");
+  await expect(editor.locator(".cm-line").first()).toContainText("entry0");
+  const lineHeight = (await editor.locator(".cm-line").first().boundingBox())!.height;
+
+  // The second function's header is still two lines below the top as the view scrolls towards it.
+  const waiting = await scroller.evaluate(async (element, lh) => {
+    const frame = () => new Promise((done) => requestAnimationFrame(done));
+    for (let line = 12; line <= 18; line++) {
+      element.scrollTop = line * lh;
+      await frame();
+    }
+    await frame();
+    const row = element.querySelector('.cm-openidea-stickyLine[data-line="21"]');
+    return row && row.getBoundingClientRect().top - element.getBoundingClientRect().top;
+  }, lineHeight);
+  expect(waiting).toBeCloseTo(2 * lineHeight, 0);
+
+  // At rest only what sticks is kept.
+  await expect(editor.locator(".cm-openidea-stickyLine")).toHaveCount(1);
+  await expect(editor.locator(".cm-openidea-stickyLine")).toHaveAttribute("data-line", "1");
+
+  // Half a line of the first function is left.
+  await scroller.evaluate((element, y) => element.scrollTo(0, y), 19.5 * lineHeight);
+  await expect(editor.locator(".cm-openidea-stickyLine")).toHaveCount(1);
+  const [row, view] = await Promise.all([
+    editor.locator('.cm-openidea-stickyLine[data-line="1"]').boundingBox(),
+    scroller.boundingBox(),
+  ]);
+  expect(row!.y - view!.y).toBeCloseTo(-lineHeight / 2, 0);
 });
 
 test("Sticky Lines keep the syntax colours the backend gives a language without an editor mode (#13281)", async ({

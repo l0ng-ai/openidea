@@ -84,7 +84,7 @@ test("a new Maven module joins the parent chosen in the wizard", async ({ workbe
         settings: { ...useProject.getState().settings, projectStructure: {}, languages: { java: {} } } as never,
       });
       handlers.settings_get = () => useProject.getState().settings;
-      const modulePath = "/src/features/app/NewModule.tsx";
+      const modulePath = "/src/features/app/newModuleState.ts";
       const { showNewModule } = await import(/* @vite-ignore */ modulePath);
       showNewModule();
     },

@@ -20,6 +20,8 @@ mod dock_menu;
 mod events;
 mod ipc_trace;
 mod jump_list;
+#[cfg(target_os = "linux")]
+mod linux_frame_rate;
 #[cfg(any(target_os = "linux", test))]
 mod linux_webkit;
 #[cfg(any(target_os = "linux", test))]

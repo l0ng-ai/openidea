@@ -1023,8 +1023,8 @@ function CapabilityConsentDialog({
       <div className={styles.dialogBody}>
         <span className={styles.hint}>
           <T>
-            This agent plugin declares local MCP processes, language servers, background monitors or lifecycle hooks
-            that execute commands when active. Review its capabilities before enabling:
+            This agent plugin declares local MCP processes, language servers, background monitors, extensions or
+            lifecycle hooks that execute commands when active. Review its capabilities before enabling:
           </T>
         </span>
 
@@ -1057,6 +1057,16 @@ function CapabilityConsentDialog({
                 </strong>
               </div>
               <div className={styles.codeLine}>{cmd}</div>
+            </div>
+          ))}
+          {(cap.extensions ?? []).map((path) => (
+            <div key={`extension:${path}`}>
+              <div>
+                <strong>
+                  <T>Copilot Extension</T>
+                </strong>
+              </div>
+              <div className={styles.codeLine}>{path}</div>
             </div>
           ))}
           {(cap.hookFiles ?? []).map((hf) => (
@@ -1597,6 +1607,11 @@ function InstallPluginDialog({
                   Monitor: {cmd}
                 </div>
               ))}
+              {(preview.capabilities.extensions ?? []).map((path) => (
+                <div key={`extension:${path}`} className={styles.codeLine}>
+                  Extension: {path}
+                </div>
+              ))}
               {(preview.capabilities.hookFiles ?? []).map((hf) => (
                 <div key={hf} className={styles.codeLine}>
                   Hook: {hf}
@@ -1613,7 +1628,9 @@ function InstallPluginDialog({
               <Checkbox
                 checked={approveCaps}
                 onChange={setApproveCaps}
-                label={tx("Approve bundled MCP server, language server, monitor and lifecycle hook execution")}
+                label={tx(
+                  "Approve bundled MCP server, language server, monitor, extension and lifecycle hook execution",
+                )}
               />
             )}
             {hasScanWarnings && (

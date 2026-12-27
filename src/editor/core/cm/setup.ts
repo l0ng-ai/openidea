@@ -28,7 +28,7 @@ import type { EditorConfigProps } from "@/bindings";
 import type { EditorSettings } from "@/platform/ipc";
 import { editorPrefs, lineCommentStyleFor, type EditorExtras } from "@/platform/editorSettings";
 import { usePlatform } from "@/platform/platformInfo";
-import { editorContributions, HEAVY_LIMIT, type EditorDocContext } from "@/editor/api";
+import { editorContributions, HEAVY_LIMIT, type EditorContribution, type EditorDocContext } from "@/editor/api";
 import { distractionFreeWidth, isDistractionFree } from "@/workbench/distractionFree";
 import { boundedSyntaxHighlighting } from "./boundedHighlighting";
 import { bottomSpace, openideaTheme, textCursorFor } from "./theme";
@@ -360,16 +360,27 @@ export function appearanceEffects(o: AppearanceOptions): StateEffect<unknown>[] 
   ];
 }
 
-export function contributionExtensions(ctx: EditorDocContext): Extension {
-  const out: Extension[] = [];
+/** What each contribution built for one editor. */
+export type BuiltContributions = Map<EditorContribution, Extension>;
+
+/**
+ * The extensions of every contribution for `ctx`. Those `built` has already are taken from it, so
+ * an editor keeps their state (an open popup, a hover being answered) when another one registers.
+ */
+export function contributionExtensions(ctx: EditorDocContext, built?: BuiltContributions): Extension {
+  const out: BuiltContributions = new Map();
   for (const c of editorContributions()) {
     try {
-      out.push(c.extensions(ctx));
+      out.set(c, built?.get(c) ?? c.extensions(ctx));
     } catch (e) {
       console.error(`editor contribution ${c.id} failed`, e);
     }
   }
-  return out;
+  if (built) {
+    built.clear();
+    for (const [c, extension] of out) built.set(c, extension);
+  }
+  return [...out.values()];
 }
 
 export interface SetupOptions {

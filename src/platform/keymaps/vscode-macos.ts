@@ -42,6 +42,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.exportData": [],
   "db.goToRelatedRows": [],
   "db.editCell": [],
+  "db.cancelRunningStatements": [],
   "navigate.relatedSymbol": [],
   // vscode-clangd's clangd.switchheadersource.
   "navigate.headerSource": ["Alt+O"],
@@ -544,6 +545,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "markdown.editorAndPreview": ["Meta+K V"],
   "markdown.previewOnly": ["Meta+Shift+V"],
   // Diff editor (VS Code: workbench.action.compareEditor.nextChange / previousChange)
+  "merge.apply": [],
   "diff.nextDifference": ["F7"],
   "diff.applyLeftSide": [],
   "diff.applyRightSide": [],

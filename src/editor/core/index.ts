@@ -38,6 +38,7 @@ import { fieldIndent } from "./fileTabSize";
 import { customDocuments, documentDirty } from "./model/customDocuments";
 import { releaseKeptViews } from "./model/slot";
 import { registerEditorActions } from "./actions";
+import { installMarkdownEditing } from "./cm/markdownEditing";
 import { registerLibrarySourcesActions } from "./librarySources";
 import { installColorScheme } from "./colorSchemeRuntime";
 import { documentBanner } from "./view/Banner";
@@ -138,6 +139,7 @@ export function activate(): void | (() => void) {
     installColorScheme(),
     provideEditorArea(EditorAreaView),
     registerEditorActions(),
+    installMarkdownEditing(),
     registerLibrarySourcesActions(),
     registerPasteHistoryActions(),
     registerEditorBanner(documentBanner),

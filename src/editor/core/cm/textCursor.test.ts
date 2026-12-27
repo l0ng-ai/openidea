@@ -18,6 +18,12 @@ describe("the editor's I-beam on Windows (#8458)", () => {
     expect(WINDOWS_TEXT_CURSOR).toContain("stroke='%23fff'");
   });
 
+  it("is drawn at the size of the system I-beam it stands in for", () => {
+    // Windows' own I-beam is about 16x20 CSS px; drawing 24x32 left the editor's half
+    // again as tall as the one every other input in the window shows (#14281).
+    expect(WINDOWS_TEXT_CURSOR).toContain("width='16' height='20'");
+  });
+
   it("puts the hotspot in the middle of the drawn bar", () => {
     const size = /width='(\d+)' height='(\d+)'/.exec(WINDOWS_TEXT_CURSOR);
     const hotspot = /"\) (\d+) (\d+), text$/.exec(WINDOWS_TEXT_CURSOR);

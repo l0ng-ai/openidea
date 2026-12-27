@@ -9,6 +9,7 @@
  * is most of the workbench bundle, and waiting for it only delays startup.
  * Their activation order still follows the list below.
  */
+import { holdRegistrations } from "@/platform/registryStore";
 import { activate as projectTree } from "./project-tree";
 import { prefetchLazyComponents } from "@/ui/lazy";
 import {
@@ -221,6 +222,7 @@ function activation() {
   /** Imports the features in parallel and activates them in their declared order. */
   const run = (features: Feature[], done: () => void, yieldBetween = false) => {
     const loaded = features.map(load);
+    const release = holdRegistrations();
     void (async () => {
       // Imports ran in parallel; activation stays in the declared order.
       for (const entry of loaded) {
@@ -232,7 +234,9 @@ function activation() {
         // oxlint-disable-next-line no-await-in-loop -- background features yield to input between activations
         if (yieldBetween) await yieldToMain();
       }
-    })().finally(done);
+    })()
+      .finally(release)
+      .finally(done);
   };
   return {
     run,

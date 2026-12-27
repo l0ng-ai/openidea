@@ -21,7 +21,6 @@ import {
 import {
   EditorSelection,
   EditorState,
-  Facet,
   Prec,
   StateEffect,
   StateField,
@@ -43,8 +42,7 @@ import {
 import { getContext } from "@/platform/context";
 import { structure, type StructuralRanges } from "@/editor/structure";
 import { showHint } from "@/editor/lsp/hint";
-import { docOf } from "@/editor/lsp/lsp";
-import { hoistRefusal } from "@/editor/refactor/introduce";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor/serverIntroduce";
 import {
   bodyFromText,
@@ -69,7 +67,7 @@ import {
 } from "./postfix/model";
 import { usePostfixSettings } from "./postfix/store";
 import { showChooser, type ChooserItem } from "./popup/store";
-import { promptAbbreviation } from "./emmet/AbbreviationDialog";
+import { promptAbbreviation } from "./emmet/abbreviationPrompt";
 import { expandEmmetAtCaret, isJsxRange, surroundSyntax } from "./emmet/editor";
 import { hasEmmet, JSX_LANGUAGES, loadEmmet, wrapWithAbbreviation, type EmmetSyntax } from "./emmet/model";
 import { useEmmetSettings, type EmmetExpandKey } from "./emmet/store";
@@ -85,32 +83,9 @@ import { charAround } from "@/platform/codePoints";
 import { tx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { knownUser, loadUserName } from "./userName";
+import { templateDoc } from "./target";
 
-export interface TemplateDocInfo {
-  path: string;
-  language: string;
-}
-
-/** The view a template action runs in: the focused editable diff pane, else the active editor. */
-export function templateTarget(): { view: EditorView; ctx: EditorDocContext } | null {
-  const context = getContext();
-  if (context.diffEditorFocus || context.embeddedEditorFocus) {
-    const view = focusedDiffPane(true);
-    if (!view) return null;
-    const info = view.state.facet(templateDoc);
-    return {
-      view,
-      ctx: docOf(view) ?? { doc: -1, path: info.path, language: info.language, uiMode: null, readOnly: false },
-    };
-  }
-  const editor = activeEditor();
-  return editor ? { view: editor.view, ctx: editor.ctx } : null;
-}
-
-/** Document path / language for template contexts. */
-export const templateDoc = Facet.define<TemplateDocInfo, TemplateDocInfo>({
-  combine: (v) => v[v.length - 1] ?? { path: "", language: "plaintext" },
-});
+const hoistRefusal = lazyFunction(() => import("@/editor/refactor/introduce"), "hoistRefusal");
 
 /**
  * Language-data key under which the template completion source is published.

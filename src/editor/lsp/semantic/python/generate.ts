@@ -3,7 +3,7 @@
  * properties (getter and setter) for the chosen attributes, besides Override / Implement Methods.
  */
 import type { EditorView } from "@codemirror/view";
-import { PYTHON_KEYWORDS } from "@/editor/refactor/signature";
+import { PYTHON_KEYWORDS } from "@/editor/refactor/identifiers";
 import { showHint } from "../../hint";
 import { chooseMembers } from "../../memberChooser";
 import type { GenerateEntry } from "../languages";

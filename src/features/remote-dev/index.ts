@@ -17,7 +17,7 @@ import {
   upgradeRemoteServer,
   useRemote,
 } from "@/platform/remote";
-import { lazyComponent } from "@/ui";
+import { lazyWhen, lazyComponent } from "@/ui";
 import {
   maybeEditorService,
   notifications,
@@ -30,7 +30,6 @@ import { isStatusItemVisible, setStatusWidgetAvailable, setStatusWidgetVisible }
 import { ask, confirm } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
 import { confirmLeaveProject, useProject } from "@/platform/project";
-import { ConnectHost } from "./ConnectDialog";
 import { closeChangeLimitsDialog, DevContainerLimitsDialogHost } from "./ChangeLimitsDialog";
 import { installConnectHandoff, showConnect } from "./connectWindow";
 import {
@@ -40,13 +39,22 @@ import {
   reopenInContainer,
 } from "./container";
 import { installDirenvNotifications, reloadEnvironment } from "./environment";
-import { REMOTE_RESOURCES_WIDGET, RemoteResources } from "./RemoteResources";
+import { REMOTE_RESOURCES_WIDGET, canMonitorRemoteHost, refreshRemoteResources, useRemoteResources } from "./resources";
 import { RemoteStatus } from "./RemoteStatus";
 import { ServerMismatchBanner } from "./ServerMismatchBanner";
-import { closeConnectDialog } from "./model";
+import { closeConnectDialog, useConnectDialog } from "./model";
 import { restorePorts, usePorts } from "./ports";
 import { installReconnect, reconnectNow } from "./reconnect";
-import { canMonitorRemoteHost, refreshRemoteResources, useRemoteResources } from "./resources";
+
+const RemoteResources = lazyWhen(
+  () => useRemote((s) => s.session !== null),
+  () => import("./RemoteResources").then((m) => m.RemoteResources),
+);
+
+const ConnectHost = lazyWhen(
+  () => useConnectDialog((s) => s.open),
+  () => import("./ConnectDialog").then((m) => m.ConnectHost),
+);
 
 /** Polls active iroh P2P transport diagnostics into `useRemote.irohLink` while connected. */
 function trackIrohLinkStatus(): () => void {

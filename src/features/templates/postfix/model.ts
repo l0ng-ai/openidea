@@ -1629,7 +1629,7 @@ export function findPostfixTarget(state: EditorState, pos: number, language: str
   const start = windowFrom + scanExpressionStart(text, text.length, language);
   if (start >= dot) return null;
   const inner = state.sliceDoc(start, dot);
-  if (/^\d[\d']*$/.test(inner)) return null; // `1.` is a number literal being typed
+  if (!key && /^\d[\d'_]*$/.test(inner)) return null; // `1.` is a number literal being typed
   const cFamily = C_LANGS.includes(language);
   if (cFamily && /^\s*#\s*(?:import|include)\b/.test(line.text)) return null;
   const isStatement = (from: number) => lineIsBlankBefore(state, from) && (!cFamily || startsCStatement(state, from));

@@ -11,7 +11,6 @@
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { create } from "zustand";
 import {
   call,
   commands,
@@ -30,10 +29,8 @@ import { dirname, useProject } from "@/platform/project";
 import { defaultMavenParent, mavenParentDir, type MavenParentOption } from "@/platform/mavenParent";
 import { isModuleLocation } from "@/platform/projectModules";
 import { useTx, useTxTemplate } from "@/platform/i18n";
-import { logError } from "@/platform/errorLog";
 import { openRemoteProject } from "@/workbench/projectWindow";
-import { isRemoteWindow, remoteLocation, routeNewProject, useRemote } from "@/platform/remote";
-import { windowBackgroundHex } from "@/workbench/theme";
+import { remoteLocation, routeNewProject, useRemote } from "@/platform/remote";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import {
   Checkbox,
@@ -61,46 +58,10 @@ import {
 } from "./newProjectTemplate";
 import { defaultProjectDirectory, openProjectWithPolicy } from "./windows";
 import styles from "./newProject.module.css";
-
-const useNewProject = create<{ open: boolean }>(() => ({ open: false }));
-const showInPage = () => useNewProject.setState({ open: true });
-
-/** Sent by the New Project window to its project window with the created folder. */
-export const NEW_PROJECT_CREATED = "openidea://new-project/created";
-
-/** File › New Project…: its own window in the desktop app, else a dialog in this page. */
-export function showNewProject() {
-  if (!isTauri() || isRemoteWindow()) return showInPage();
-  void call(commands.windowOpenNewProject(windowBackgroundHex())).catch((e: unknown) => {
-    logError("cannot open the New Project window", e);
-    showInPage();
-  });
-}
-
-/** Opens a project the New Project window created, like the in-page dialog does. */
-export function openCreatedProject(dir: string) {
-  void getCurrentWebviewWindow()
-    .setFocus()
-    .catch(() => {});
-  return openProjectWithPolicy(dir);
-}
+import { useNewProject } from "./newProjectState";
 
 export function NewProjectOverlay() {
   const open = useNewProject((s) => s.open);
-  useEffect(() => {
-    if (!isTauri()) return;
-    let disposed = false;
-    let off: (() => void) | undefined;
-    void getCurrentWebviewWindow()
-      .listen<{ dir: string }>(NEW_PROJECT_CREATED, ({ payload }) => {
-        void openCreatedProject(payload.dir).catch((e: unknown) => logError("cannot open the new project", e));
-      })
-      .then((u) => (disposed ? u() : (off = u)));
-    return () => {
-      disposed = true;
-      off?.();
-    };
-  }, []);
   return open ? <NewProjectDialog onClose={() => useNewProject.setState({ open: false })} /> : null;
 }
 
