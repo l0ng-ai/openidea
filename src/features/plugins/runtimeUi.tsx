@@ -14,6 +14,15 @@ import {
   projectViewExpanded,
   providePluginTestParser,
   providePluginTestSelector,
+  notifications,
+  maybeAgentsService,
+  maybeCommitService,
+  maybeDatabaseService,
+  maybeEditorService,
+  maybeHttpClientEnvironmentService,
+  notifyMergeResolved,
+  onHttpEnvironmentChanged,
+  registerStatusItem,
 } from "@/workbench/contributions";
 import {
   contentTabData,
@@ -60,17 +69,6 @@ import { ipcPath } from "@/platform/paths";
 import { shortcutLabel } from "@/platform/keymap";
 import { BarButton } from "@/ui/BarButton";
 import { Icon, Menu, type MenuItem } from "@/ui";
-import {
-  notifications,
-  maybeAgentsService,
-  maybeCommitService,
-  maybeDatabaseService,
-  maybeEditorService,
-  maybeHttpClientEnvironmentService,
-  notifyMergeResolved,
-  onHttpEnvironmentChanged,
-  registerStatusItem,
-} from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { openRevisionComparison } from "@/workbench/gitActions";
 import { ask, confirm } from "@/workbench/messages";
@@ -81,7 +79,7 @@ import { askPluginPermission, confirmProgramChange } from "./permissionPrompt";
 import { confirmRemoteClipboardRead, confirmRemoteCopy, confirmRemoteOpen } from "./remoteAsk";
 import { usePluginT } from "./pluginText";
 import { setPluginOutput } from "./views/outputStore";
-import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditor";
+import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditorKind";
 import type { PluginLogEditorData } from "./views/logTab";
 import {
   PLUGIN_WEB_TAB_EDITOR_KIND,

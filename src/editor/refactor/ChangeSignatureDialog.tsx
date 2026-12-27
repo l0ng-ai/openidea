@@ -12,10 +12,10 @@ import {
   signatureChanged,
   signatureProblem,
   signatureText,
-  useSignatureDialog,
   type ParameterRow,
   type SignatureRequest,
 } from "./signature";
+import { useSignatureDialog } from "./dialogStores";
 import styles from "./ChangeSignatureDialog.module.css";
 
 export function ChangeSignatureDialog() {

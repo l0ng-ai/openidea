@@ -15,7 +15,7 @@ import {
   topLevelPaths,
 } from "./operations";
 import { IpcError } from "@/platform/ipc";
-import { closeFileRefactorDialog, pendingFileRefactorDialog } from "./FileRefactorDialogs";
+import { closeFileRefactorDialog, pendingFileRefactorDialog } from "./fileRefactorState";
 import { useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { provideEditorService, provideNotificationService, type EditorService } from "@/workbench/contributions";

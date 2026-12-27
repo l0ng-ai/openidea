@@ -28,6 +28,7 @@ import {
   searchEndpoints,
   useContributions,
   type NotificationService,
+  SettingsPageFocusContext,
 } from "@/workbench/contributions";
 import { applyThemeAttributes, previewTheme, useThemeOverride } from "@/workbench/theme";
 import { createMemoryPluginsBackend, sampleCatalog, setPluginsBackend, type PluginsBackend } from "../backend";
@@ -49,13 +50,13 @@ import { IconThemesDetails } from "../corePoints";
 import { SecretGroupDetails, SecretsDetails } from "../secrets";
 import { handleRuntimeEvent, startRuntimeUi, statusMenuItems, usePluginStatusItems } from "../runtimeUi";
 import { clearContext, evaluateWhen, getContext, setContext } from "@/platform/context";
-import { SettingsPageFocusContext } from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { defineBuiltinUiPoints } from "../points";
 import { installDownloadedPluginUpdates } from "../autoUpdate";
 import { clearUiContributions, defineUiPoint, syncUiContributions } from "../projection";
 import { catalogState, filterCatalog, filterPlugins, NO_REPOSITORY, PluginsPage } from "../PluginsPage";
-import { ConsentDialogHost, capabilityDescription, provideConsentDialog } from "../consent";
+import { ConsentDialogHost, capabilityDescription } from "../consent";
+import { provideConsentDialog } from "../consentQueue";
 import { setLocale, useI18n } from "@/platform/i18n";
 import {
   adoptIconTheme,

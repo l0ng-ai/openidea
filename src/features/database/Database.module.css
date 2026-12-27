@@ -292,6 +292,11 @@
 .sourceTinted {
   background: color-mix(in srgb, var(--db-source-tint) var(--tint-strength, 22%), transparent);
 }
+/* Red only while a statement runs: disabled, the icon has its neighbours' grey, as in IDEA. */
+.cancelStatements:disabled rect {
+  fill: none;
+  stroke: var(--icon-color);
+}
 .spacer {
   flex: 1;
 }
@@ -2152,9 +2157,15 @@
   align-items: center;
   gap: var(--space-1);
 }
+/* One highlight, the focused row: the pointer moves the focus. */
 .historyRow > [role="option"] {
   flex: 1;
   min-width: 0;
+  background: none;
+}
+.historyRow > [role="option"]:focus {
+  background: var(--bg-toolbar-selected);
+  outline: none;
 }
 .historyRow > [role="option"] span {
   overflow: hidden;

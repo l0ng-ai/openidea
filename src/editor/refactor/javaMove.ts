@@ -26,8 +26,6 @@ import { commands, isCancelled, nextRequestId, unavailableText } from "@/platfor
 import { cannotPerform } from "./catalog";
 import { applyEdit, confirmProblems, startChangeSignature } from "./signature";
 
-export const JAVA_REFACTORING_COMMAND = "java.action.applyRefactoringCommand";
-
 type Json = Record<string, unknown>;
 const record = (v: unknown): Json => (v && typeof v === "object" ? (v as Json) : {});
 const text = (v: unknown): string => (typeof v === "string" ? v : "");

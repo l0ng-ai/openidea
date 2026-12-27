@@ -487,6 +487,7 @@ export const intellijMacos: Record<string, string[]> = {
   // Diff viewer (after Debug: F7 / ⇧F7 / F4 / ⌘↓ there win while a diff is focused)
   "editor.resetFontSize": [],
   "editor.resetFontSizeAll": [],
+  "merge.apply": ["Meta+Enter"],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": jumpToSource,
@@ -570,6 +571,8 @@ export const intellijMacos: Record<string, string[]> = {
   "db.exportData": [],
   "db.goToRelatedRows": [],
   "db.editCell": [],
+  // Shares Stop's shortcut, as in IDEA: only while the focused table or console runs a statement (after `run.stop`).
+  "db.cancelRunningStatements": ["Meta+F2"],
   "db.showToolWindow": [],
   "agents.newTask": ["Meta+Shift+I"],
   // Git Log / File History, outside popups.

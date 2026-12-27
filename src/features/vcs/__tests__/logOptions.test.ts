@@ -18,7 +18,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import { collapseLinear, computeGraph, hideLongEdges, reachableFrom } from "../graph";
 import { DEFAULT_LOG_OPTIONS, parseLogOptions, refLabels, setLogOptions, useLogOptions } from "../logOptions";
 import { emptyFilters, goToRef, isMine, reloadLog, updateLogOptions, useGitLog } from "../logStore";
-import { remoteBranchesOf, validateRemoteName } from "../gitMenuDialogs";
+import { validateRemoteName } from "../gitMenuDialogs";
+import { remoteBranchesOf } from "../branchQueries";
 import type { Branch, Commit } from "@/bindings";
 
 const c = (id: string, parents: string[] = [], refs: string[] = []) => ({ id, parents, refs });

@@ -4,7 +4,7 @@ import { tx } from "@/platform/i18n";
 import { allmanHeader } from "./folding";
 import { LINE_INSET } from "./lineInset";
 import { editorLineNumber } from "./relativeLineNumbers";
-import { readEditorTopLayout, renderContextLine } from "./stickyScroll";
+import { readEditorTopLayout, renderContextLine, stickingLines } from "./stickyScroll";
 
 function matchingScope(view: EditorView) {
   const { state } = view;
@@ -21,8 +21,8 @@ function matchingScope(view: EditorView) {
 
   const layout = readEditorTopLayout(view);
   const { viewport } = layout;
-  const sticky = view.dom.querySelector<HTMLElement>(".cm-openidea-sticky");
-  const stickyHeight = sticky?.offsetHeight ?? 0;
+  const sticky = stickingLines(view);
+  const stickyHeight = sticky.length * view.defaultLineHeight;
   if (
     closing.top < viewport.top + stickyHeight * view.scaleY ||
     closing.bottom > viewport.bottom ||
@@ -33,7 +33,7 @@ function matchingScope(view: EditorView) {
     return null;
   const opening = state.doc.lineAt(match.end.from);
   const first = allmanHeader(state, opening).number;
-  if (stickyHeight && sticky?.querySelector(`[data-line="${first}"], [data-line="${opening.number}"]`)) return null;
+  if (sticky.includes(first) || sticky.includes(opening.number)) return null;
   return { first, last: opening.number, layout, stickyHeight };
 }
 

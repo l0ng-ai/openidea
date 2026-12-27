@@ -67,7 +67,6 @@ import {
   consoleHasPending,
   consoleUsesManualCommit,
   rebindConsole,
-  cancelConsole,
   closeInlineResults,
   inEditorResults,
   setInEditorResults,
@@ -595,9 +594,11 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
       )}
       <IconButton
         icon="stop"
-        title="Cancel Running Statement"
+        className={styles.cancelStatements}
+        title="Cancel Running Statements"
+        action="db.cancelRunningStatements"
+        actionArg={path}
         disabled={!running}
-        onClick={() => cancelConsole(path)}
       />
       <span className={styles.toolbarSeparator} />
       <Select

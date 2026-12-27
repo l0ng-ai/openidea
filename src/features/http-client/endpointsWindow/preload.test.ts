@@ -9,7 +9,7 @@ import { registerNodeEndpointProvider } from "../node/routeIndex";
 import { registerPhpEndpointProvider } from "../php/routeIndex";
 import { registerPythonEndpointProvider } from "../python/routeIndex";
 import { registerSpringEndpointProvider } from "../spring/routeIndex";
-import { installEndpointsStore, refreshEndpoints, useEndpoints } from "./store";
+import { installEndpointsStore, preloadEndpoints, refreshEndpoints, useEndpoints } from "./store";
 
 const project = (root: string, trusted = true) => ({ root, name: "app", trusted, settings: {}, isGit: false });
 const index = (indexing: boolean, files = 10) => emitLocalIdeEvent({ type: "indexState", indexing, files, symbols: 0 });
@@ -40,7 +40,20 @@ describe("idle endpoint preload", () => {
 
   function install() {
     disposers.push(registerEndpointProvider({ id: "http.test", endpoints: scan }), installEndpointsStore());
+    preloadEndpoints();
   }
+
+  it("reads nothing until the window's button is reached", async () => {
+    disposers.push(registerEndpointProvider({ id: "http.test", endpoints: scan }), installEndpointsStore());
+    index(false);
+    await vi.runAllTimersAsync();
+    expect(idle).not.toHaveBeenCalled();
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    preloadEndpoints();
+    await vi.advanceTimersByTimeAsync(0);
+    idle.mock.lastCall![0]();
+    expect(scan).toHaveBeenCalledExactlyOnceWith("/p");
+  });
 
   it("waits for the index and an idle turn, then warms once without opening or refreshing the panel", async () => {
     install();
@@ -146,6 +159,7 @@ describe("idle endpoint preload", () => {
         data: [{ path: "/p/routes/web.php", text: "<?php\nRoute::get('/blog', [BlogController::class, 'index']);" }],
       });
     disposers.push(registerPhpEndpointProvider(), installEndpointsStore());
+    preloadEndpoints();
     index(false);
     await vi.runAllTimersAsync();
     idle.mock.lastCall![0]();
@@ -174,6 +188,7 @@ describe("idle endpoint preload", () => {
     });
     jar.mockResolvedValue(prefix("/v1"));
     disposers.push(registerSpringEndpointProvider(), installEndpointsStore());
+    preloadEndpoints();
     index(false);
     await vi.runAllTimersAsync();
     idle.mock.lastCall![0]();
@@ -200,6 +215,7 @@ describe("idle endpoint preload", () => {
       registerGoEndpointProvider(),
       installEndpointsStore(),
     );
+    preloadEndpoints();
     index(false);
     await vi.runAllTimersAsync();
     idle.mock.lastCall![0]();
@@ -272,6 +288,7 @@ describe("idle endpoint preload", () => {
       registerEndpointProvider({ id: "plugin:example", endpoints: plugin }),
       installEndpointsStore(),
     );
+    preloadEndpoints();
     index(false);
     await vi.runAllTimersAsync();
     idle.mock.lastCall![0]();

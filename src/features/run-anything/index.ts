@@ -3,9 +3,16 @@
  * the project directory, a run configuration or a build tool goal. Features
  * add entries with `registerRunAnythingProvider`.
  */
+import { lazyWhen } from "@/ui";
 import { registerActions } from "@/platform/actions";
 import { registerOverlay } from "@/workbench/contributions";
-import { RunAnythingHost, showRunAnything } from "./RunAnything";
+import { showRunAnything, useRunAnything } from "./state";
+
+const RunAnythingHost = lazyWhen(
+  () => useRunAnything((s) => s.open),
+  () => import("./RunAnything").then((m) => m.RunAnythingHost),
+  { prefetch: true },
+);
 
 export function activate(): () => void {
   const disposers = [

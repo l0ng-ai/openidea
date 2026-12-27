@@ -6,7 +6,8 @@ import { previewExtensions } from "@/editor/core/cm/preview";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { openTestEditor } from "@/test/editorController";
 import { provideToolWindowService } from "@/workbench/contributions";
-import { UsagesView, usagesReportText } from "./UsagesView";
+import { UsagesView } from "./UsagesView";
+import { usagesReportText } from "./usagesExport";
 import { useUsageAccessOptions } from "./UsageAccessFilter";
 import { activeUsageSearch, pinUsageTab, showUsageResults, useUsages, useUsagesOptions } from "./usages";
 

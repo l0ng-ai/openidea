@@ -3,59 +3,39 @@
  * Duplicates and Search / Replace Structurally, and the Python inheritance
  * inspections the IDE computes from its own graph.
  */
-import { registerEditorContribution } from "@/editor/api";
+import { activateForLanguages } from "@/editor/languageActivation";
 import { registerActions } from "@/platform/actions";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { provideRulePrompt } from "@/platform/inspectionControls";
 import { useProject } from "@/platform/project";
 import { isSwitchingTransport, projectLocation } from "@/platform/remote";
+import { lazyComponent, lazyWhen } from "@/ui";
 import { promptInput } from "@/workbench/inputDialogs";
 import { registerOverlay, registerToolWindow } from "@/workbench/contributions";
-import {
-  showCodeCleanupDialog,
-  showDuplicatesDialog,
-  showInspectCodeDialog,
-  showReformatCodeDialog,
-  showRunInspectionByNameDialog,
-  showStructuralDialog,
-} from "./AnalysisDialogs";
-import { AnalysisDialogHost } from "./dialogs";
+import { useDialogs } from "./dialogStack";
 import { resetDuplicates, showDuplicatesDiff } from "./duplicates";
-import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
-import { htmlRequiredTitleElementExtension } from "./htmlRequiredTitleElement";
-import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
-import { htmlRequiredAltAttributeExtension } from "./htmlRequiredAltAttribute";
-import { htmlExtraClosingTagExtension } from "./htmlExtraClosingTag";
-import { htmlEmptySelfClosingTagExtension } from "./htmlEmptySelfClosingTag";
-import { pythonIncorrectDocstringExtension } from "./pythonIncorrectDocstring";
-import { pythonAugmentAssignmentExtension } from "./pythonAugmentAssignment";
-import { pythonDefaultArgumentExtension } from "./pythonDefaultArgument";
-import { pythonDivisionByZeroExtension } from "./pythonDivisionByZero";
-import { pythonMethodFirstArgAssignmentExtension } from "./pythonMethodFirstArgAssignment";
-import { pythonSimplifyBooleanCheckExtension } from "./pythonSimplifyBooleanCheck";
-import { pythonChainedComparisonsExtension } from "./pythonChainedComparisons";
-import { pythonComparisonWithNoneExtension } from "./pythonComparisonWithNone";
-import { pythonLoopTargetInspectionExtension } from "./pythonLoopTargetInspection";
-import { pythonShadowingExtension } from "./pythonShadowing";
-import { pythonShadowingBuiltinsExtension } from "./pythonShadowingBuiltins";
-import { pythonRedundantParenthesesExtension } from "./pythonRedundantParentheses";
-import { pythonListCreationExtension } from "./pythonListCreation";
-import { pythonDictCreationExtension } from "./pythonDictCreation";
-import { pythonSingleQuotedDocstringExtension } from "./pythonSingleQuotedDocstring";
-import { pythonNestedDecoratorsExtension } from "./pythonNestedDecorators";
-import { pythonDecoratorOutsideClassExtension } from "./pythonDecoratorOutsideClass";
-import { pythonUnnecessaryBackslashExtension } from "./pythonUnnecessaryBackslash";
-import { yamlRecursiveAliasExtension } from "./yamlRecursiveAlias";
-import { yamlIncompatibleTypesExtension } from "./yamlIncompatibleTypes";
-import { propertiesTrailingSpacesExtension } from "./propertiesTrailingSpaces";
-import { xmlEmptyTagBodyExtension } from "./xmlEmptyTagBody";
 import { defaultScope } from "./scope";
-import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
+import { useInspectionHeaderMenu } from "./inspectionOptions";
+
+const dialogs = () => import("./AnalysisDialogs");
+const showInspectCodeDialog = lazyFunction(dialogs, "showInspectCodeDialog");
+const showRunInspectionByNameDialog = lazyFunction(dialogs, "showRunInspectionByNameDialog");
+const showCodeCleanupDialog = lazyFunction(dialogs, "showCodeCleanupDialog");
+const showReformatCodeDialog = lazyFunction(dialogs, "showReformatCodeDialog");
+const showDuplicatesDialog = lazyFunction(dialogs, "showDuplicatesDialog");
+const showStructuralDialog = lazyFunction(dialogs, "showStructuralDialog");
+
+const DialogHost = lazyWhen(
+  () => useDialogs((s) => s.stack.length > 0),
+  () => import("./dialogs").then((m) => m.AnalysisDialogHost),
+);
 
 export function activate(): () => void {
   let location = projectLocation(useProject.getState().project?.root);
   const disposers = [
-    registerEditorContribution({ id: "analysis.python-inheritance", extensions: pythonInheritanceExtension }),
+    activateForLanguages("analysis.python", ["python"], () => import("./pythonInspections")),
+    activateForLanguages("analysis.markup", ["html", "xml", "yaml", "properties"], () => import("./markupInspections")),
     installInspectionProfileSync(),
     installInspectionReports(),
     provideRulePrompt(promptInput),
@@ -67,7 +47,7 @@ export function activate(): () => void {
       resetInspection();
       resetDuplicates();
     }),
-    registerOverlay({ id: "analysis.dialogs", component: AnalysisDialogHost }),
+    registerOverlay({ id: "analysis.dialogs", component: DialogHost }),
     registerToolWindow({
       id: "inspection",
       title: "Inspection Results",
@@ -75,8 +55,8 @@ export function activate(): () => void {
       anchor: "bottom",
       stripe: "onUse",
       order: 36,
-      component: InspectionView,
-      headerActions: InspectionHeaderActions,
+      component: lazyComponent(() => import("./InspectionView").then((m) => m.InspectionView)),
+      headerActions: lazyComponent(() => import("./InspectionView").then((m) => m.InspectionHeaderActions)),
       headerMenu: useInspectionHeaderMenu,
     }),
     registerToolWindow({
@@ -86,8 +66,8 @@ export function activate(): () => void {
       anchor: "bottom",
       stripe: "onUse",
       order: 37,
-      component: DuplicatesView,
-      headerActions: DuplicatesHeaderActions,
+      component: lazyComponent(() => import("./DuplicatesView").then((m) => m.DuplicatesView)),
+      headerActions: lazyComponent(() => import("./DuplicatesView").then((m) => m.DuplicatesHeaderActions)),
     }),
     registerActions([
       {
@@ -97,7 +77,7 @@ export function activate(): () => void {
         icon: "toolwindow-inspection",
         when: "projectOpen",
         keywords: ["inspection", "analyze", "diagnostics", "problems"],
-        run: () => void showInspectCodeDialog(),
+        run: () => showInspectCodeDialog(),
       },
       {
         // IDEA's "Inspect Code with Editor Settings": the current file, no scope dialog.
@@ -116,7 +96,7 @@ export function activate(): () => void {
         icon: "toolwindow-inspection",
         when: "projectOpen",
         keywords: ["inspection by name", "run inspection", "analyze"],
-        run: () => void showRunInspectionByNameDialog(),
+        run: () => showRunInspectionByNameDialog(),
       },
       {
         id: "code.cleanup",
@@ -124,7 +104,7 @@ export function activate(): () => void {
         category: "Code",
         when: "projectOpen",
         keywords: ["fix all", "cleanup", "organize imports", "reformat"],
-        run: () => void showCodeCleanupDialog(),
+        run: () => showCodeCleanupDialog(),
       },
       {
         id: "code.reformatFiles",
@@ -133,14 +113,14 @@ export function activate(): () => void {
         category: "Code",
         hidden: true,
         when: "projectOpen",
-        run: ({ arg }) => {
+        run: async ({ arg }) => {
           const a = (arg ?? {}) as { files?: unknown; directories?: unknown };
           const paths = (v: unknown) => (Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : []);
           const targets = [
             ...paths(a.directories).map((path) => ({ path, dir: true })),
             ...paths(a.files).map((path) => ({ path, dir: false })),
           ];
-          if (targets.length) showReformatCodeDialog(targets);
+          if (targets.length) await showReformatCodeDialog(targets);
         },
       },
       {
@@ -149,7 +129,7 @@ export function activate(): () => void {
         category: "Code",
         when: "projectOpen",
         keywords: ["duplicates", "clones", "copy paste", "cpd"],
-        run: () => void showDuplicatesDialog(),
+        run: () => showDuplicatesDialog(),
       },
       {
         id: "analysis.duplicates.showDiff",
@@ -171,7 +151,7 @@ export function activate(): () => void {
         icon: "search",
         when: "projectOpen",
         keywords: ["ssr", "structural search", "pattern", "ast"],
-        run: () => void showStructuralDialog(false),
+        run: () => showStructuralDialog(false),
       },
       {
         id: "find.replaceStructural",
@@ -180,110 +160,9 @@ export function activate(): () => void {
         icon: "replace",
         when: "projectOpen",
         keywords: ["ssr", "structural replace", "pattern", "ast"],
-        run: () => void showStructuralDialog(true),
+        run: () => showStructuralDialog(true),
       },
     ]),
-    registerEditorContribution({
-      id: "analysis.python-simplify-boolean",
-      extensions: pythonSimplifyBooleanCheckExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-loop-target-inspection",
-      extensions: pythonLoopTargetInspectionExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-single-quoted-docstring",
-      extensions: pythonSingleQuotedDocstringExtension,
-    }),
-    registerEditorContribution({ id: "analysis.python-shadowing", extensions: pythonShadowingExtension }),
-    registerEditorContribution({
-      id: "analysis.python-unnecessary-backslash",
-      extensions: pythonUnnecessaryBackslashExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-method-first-arg-assignment",
-      extensions: pythonMethodFirstArgAssignmentExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-chained-comparisons",
-      extensions: pythonChainedComparisonsExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-redundant-parentheses",
-      extensions: pythonRedundantParenthesesExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-comparison-with-none",
-      extensions: pythonComparisonWithNoneExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-list-creation",
-      extensions: pythonListCreationExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-incorrect-docstring",
-      extensions: pythonIncorrectDocstringExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-nested-decorators",
-      extensions: pythonNestedDecoratorsExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-dict-creation",
-      extensions: pythonDictCreationExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-shadowing-builtins",
-      extensions: pythonShadowingBuiltinsExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-augment-assignment",
-      extensions: pythonAugmentAssignmentExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-decorator-outside-class",
-      extensions: pythonDecoratorOutsideClassExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-default-argument",
-      extensions: pythonDefaultArgumentExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.python-division-by-zero",
-      extensions: pythonDivisionByZeroExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.html-required-alt-attribute",
-      extensions: htmlRequiredAltAttributeExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.yaml-recursive-alias",
-      extensions: yamlRecursiveAliasExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.yaml-incompatible-types",
-      extensions: yamlIncompatibleTypesExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.properties-trailing-spaces",
-      extensions: propertiesTrailingSpacesExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.html-extra-closing-tag",
-      extensions: htmlExtraClosingTagExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.html-required-title-element",
-      extensions: htmlRequiredTitleElementExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.html-empty-self-closing-tag",
-      extensions: htmlEmptySelfClosingTagExtension,
-    }),
-    registerEditorContribution({
-      id: "analysis.xml-empty-tag-body",
-      extensions: xmlEmptyTagBodyExtension,
-    }),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }

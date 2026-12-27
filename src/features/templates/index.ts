@@ -3,6 +3,7 @@
  * (`expr.if` …), Emmet (Tab expansion, Surround With, Update Tag with Emmet) and file
  * templates ("New ▸ …").
  */
+import { lazyWhen } from "@/ui";
 import { registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { activeEditor, registerEditorContribution } from "@/editor/api";
@@ -13,18 +14,10 @@ import {
   hasRunConfiguration,
   type MenuGroupContext,
 } from "@/workbench/contributions";
-import {
-  insertLiveTemplate,
-  saveAsLiveTemplate,
-  surroundTarget,
-  surroundWith,
-  templateEditorExtension,
-  templateTarget,
-} from "./editor";
-import { ChooserHost } from "./popup/Chooser";
-import { NewFileDialogHost, openNewFileDialog } from "./files/NewFileDialog";
-import { ResourceBundleDialogHost, openResourceBundleDialog } from "./files/ResourceBundleDialog";
-import { SaveFileTemplateDialogHost, openSaveFileTemplateDialog } from "./files/SaveFileTemplateDialog";
+import { templateTarget } from "./target";
+import { openNewFileDialog, useNewFile } from "./files/newFileState";
+import { openResourceBundleDialog, useResourceBundle } from "./files/resourceBundleState";
+import { openSaveFileTemplateDialog, useSaveFileTemplate } from "./files/saveTemplateState";
 import { defaultDirectory } from "./files/create";
 import { availableFileTemplates, fileTemplates, useFileTemplates, watchTemplateProject } from "./files/store";
 import type { FileTemplate } from "./files/model";
@@ -34,9 +27,43 @@ import { EDIT_POINT_LANGUAGES, moveToEditPoint } from "./emmet/editPoints";
 import { tagAtCaret, updateTag } from "./emmet/editor";
 import { loadEmmet } from "./emmet/model";
 import { useEmmetSettings, watchEmmetSettings } from "./emmet/store";
-import { AbbreviationDialogHost, promptAbbreviation } from "./emmet/AbbreviationDialog";
+import { promptAbbreviation, usePrompt } from "./emmet/abbreviationPrompt";
 import { tx, txPart } from "@/platform/i18n";
 import type { ProjectType } from "@/ui/projectType";
+import { useChooser } from "./popup/store";
+import {
+  insertLiveTemplate,
+  saveAsLiveTemplate,
+  surroundTarget,
+  surroundWith,
+  templateEditorExtension,
+} from "./editor";
+
+const ChooserHost = lazyWhen(
+  () => useChooser((s) => s.request !== null),
+  () => import("./popup/Chooser").then((m) => m.ChooserHost),
+  { prefetch: true },
+);
+
+const AbbreviationDialogHost = lazyWhen(
+  () => usePrompt((s) => s.pending !== null),
+  () => import("./emmet/AbbreviationDialog").then((m) => m.AbbreviationDialogHost),
+);
+
+const SaveFileTemplateDialogHost = lazyWhen(
+  () => useSaveFileTemplate((s) => s.request !== null),
+  () => import("./files/SaveFileTemplateDialog").then((m) => m.SaveFileTemplateDialogHost),
+);
+
+const ResourceBundleDialogHost = lazyWhen(
+  () => useResourceBundle((s) => s.directory !== null),
+  () => import("./files/ResourceBundleDialog").then((m) => m.ResourceBundleDialogHost),
+);
+
+const NewFileDialogHost = lazyWhen(
+  () => useNewFile((s) => s.request !== null),
+  () => import("./files/NewFileDialog").then((m) => m.NewFileDialogHost),
+);
 
 const EDITOR_WHEN = "textEditorActive && !editorReadOnly && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 const EDIT_POINT_WHEN = `textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus && (${EDIT_POINT_LANGUAGES.map((id) => `editorLangId == ${id}`).join(" || ")})`;
@@ -222,6 +249,7 @@ function registerFileTemplateActions(): () => void {
 
 export function activate(): () => void {
   const disposers = [
+    // Not loaded with the first editor: Tab typed before it arrived would indent instead of expanding.
     registerEditorContribution({
       id: "templates",
       order: 90,

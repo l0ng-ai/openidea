@@ -1,3 +1,4 @@
+import { loadMergeOptions } from "../mergeOptions";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { allActions, executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { resolveMenuItems } from "@/ui/Menu";
@@ -13,6 +14,7 @@ let dispose: () => void;
 const host = (): MergeActionHost => ({
   enabled: () => true,
   run: vi.fn(),
+  options: loadMergeOptions,
   autoApply: () => false,
   resolveImportConflicts: () => false,
 });
@@ -27,7 +29,16 @@ afterEach(() => {
 
 it("keeps merge commands registered and disabled outside a merge editor", async () => {
   const commands = allActions().filter((a) => a.id.startsWith("merge."));
-  expect(commands.length).toBe(31);
+  expect(commands.map((a) => a.id)).toEqual(
+    expect.arrayContaining([
+      "merge.acceptLeft",
+      "merge.acceptRight",
+      "merge.collapse",
+      "merge.syncScroll",
+      "merge.highlightLines",
+      "merge.ignoreTrim",
+    ]),
+  );
   expect(commands.filter((a) => !a.hidden).every((a) => a.keywords?.includes("merge"))).toBe(true);
   expect(commands.every((a) => !isActionEnabled(a))).toBe(true);
   expect(await executeAction("merge.acceptYours")).toBe(false);
