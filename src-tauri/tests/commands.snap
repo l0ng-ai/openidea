@@ -670,7 +670,11 @@ maven_exclude_dependency                     trusted            project_host bin
 maven_goto_declaration                       trusted            project_host bindings async
 maven_local_repository                       always             project_host bindings async
 maven_managed_declarations                   trusted            project_host bindings async
+maven_pom_model_problems                     trusted            project_host bindings async
+maven_property_usages                        trusted            project_host bindings async
 maven_spring_starters                        trusted            project_host bindings async
+maven_undefined_properties                   trusted            project_host bindings async
+maven_unused_dependencies                    trusted            project_host bindings async
 maven_user_settings_file                     always             project_host bindings async
 mcp_agent_run_closed                         trusted            project_host bindings sync
 mcp_background_projects                      always             project_host bindings sync

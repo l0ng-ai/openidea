@@ -29,6 +29,10 @@ import { EditStartersHost, springPom } from "./EditStarters";
 import { ExecutePopupHost } from "./ExecutePopup";
 import { pomCompletionExtension } from "./pomCompletion";
 import { pomDuplicateDependenciesExtension } from "./pomDuplicateDependencies";
+import { pomModelInspectionsExtension } from "./pomModelInspections";
+import { registerPomUsages } from "./pomUsages";
+import { pomUndefinedPropertiesExtension } from "./pomUndefinedProperties";
+import { pomUnusedDependenciesExtension } from "./pomUnusedDependencies";
 import { pomNavigationExtension } from "./pomNavigation";
 import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
 import { unresolvedCatalogReferences } from "./unresolvedCatalogReferences";
@@ -318,6 +322,7 @@ export function activate(): () => void {
   const scheduleLoad = () => schedule(true);
   const scheduleRecheck = () => schedule(false);
   const disposers: Array<() => void> = [
+    registerPomUsages(),
     registerOverlay({ id: "spring.editStarters", component: EditStartersHost }),
     useRemote.subscribe((s, prev) => {
       if (s.session !== prev.session && useBuild.getState().starters) useBuild.setState({ starters: null });
@@ -333,6 +338,18 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "build-tools.pomDuplicateDependencies",
       extensions: pomDuplicateDependenciesExtension,
+    }),
+    registerEditorContribution({
+      id: "build-tools.pomUndefinedProperties",
+      extensions: pomUndefinedPropertiesExtension,
+    }),
+    registerEditorContribution({
+      id: "build-tools.pomModelInspections",
+      extensions: pomModelInspectionsExtension,
+    }),
+    registerEditorContribution({
+      id: "build-tools.pomUnusedDependencies",
+      extensions: pomUnusedDependenciesExtension,
     }),
     registerRunAnythingProvider(buildToolsRunAnything),
     registerBuildToolLaunch(beforeLaunchBuildConfig),

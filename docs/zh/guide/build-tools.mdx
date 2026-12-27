@@ -64,6 +64,12 @@ Maven 和 Gradle 使用设置里配置的 wrapper 或本地安装（见下文）
 
 在 `${property}` 上 `⌘` 点击 / `Ctrl` 点击（或 **导航 › 声明或用法**，`⌘B` / `Ctrl+B`），会跳到定义它的属性，无论它在当前 POM 还是父 POM 中。在没有写版本号的依赖或插件上使用，会跳到提供版本的 `<dependencyManagement>` 或 `<pluginManagement>` 条目。在 `<module>`（或 Maven 4 的 `<subproject>`）上使用，会打开该模块的 `pom.xml`。
 
+在 `${property}` 引用或 `<properties>` 条目上执行 **查找用法**（`⌥F7` / `Alt+F7`），会列出项目内各 POM 及父 POM 链中的全部声明与引用。
+
+内置 Maven 检查包括 **重复依赖**、**未定义的 Maven 属性**、**缺少 Maven 坐标**、**依赖缺少版本**、**无效的 Maven 模型值**（`<scope>`、`<packaging>`、`<optional>`、`<modelVersion>`）、**重复的 Maven 定义**（`<property>`、`<plugin>`、`<profile>`、`<repository>`）、**未使用的 Maven 属性**、**未知的 Maven 元素**（当前上下文中 Maven 模型 schema 不允许的标签，通常是拼写错误，提示会给出最接近的合法元素）以及 **未使用的声明依赖**。按 `Alt+Enter` / `⌥↵` 可补上缺失的子元素或属性，或移除重复/未使用的声明。通用的 **有更新的依赖版本可用** 检查也会对照 Maven Central 检查字面 `<version>` 值，在补全中列出已发布版本，并可通过 `Alt+Enter` 一键升级。每项检查均可在 **设置 › 编辑器 › 检查** 中单独配置。
+
+**未使用的声明依赖**会把本地仓库中 jar 的包名与模块 Java/Kotlin 源码及资源里的 import、全限定名做比对。本地缺少 jar、以及 `runtime` / `optional` / `system` / BOM 类型或同仓库 reactor 模块的依赖会被跳过以避免误报；仅通过反射或生成代码使用的依赖仍需人工确认。
+
 ### Maven 设置
 
 **设置 › 构建、执行、部署 › Maven**：

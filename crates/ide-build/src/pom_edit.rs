@@ -121,29 +121,13 @@ pub fn declaration(text: &str, key: &ArtifactKey) -> Option<Range> {
 pub fn add_exclusion(text: &str, dependency: &ArtifactKey, exclude: &ArtifactKey) -> Option<Exclusion> {
     let project = xml::parse(text)?;
     let dep = find_dependency(&project, dependency)?;
-    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let unit = indent_unit(text, dep);
     let (g, a) = (escape(&exclude.group_id), escape(&exclude.artifact_id));
 
-    // Insert `block` (lines relative to `parent`'s indentation + one level) before `parent`'s
-    // end tag; on one line (`compact`) when `parent` is not laid out one element per line.
+    // Insert `lines` before `parent`'s end tag, one level deeper than `parent`; on one line
+    // (`compact`) when `parent` is not laid out one element per line.
     let insert = |parent: &Element, lines: &[(usize, String)], compact: String| {
-        let close_on_own_line = indent_before(text, parent.inner_end).is_some() && parent.inner_end < parent.end;
-        let (at, new_text) = match indent_before(text, parent.start) {
-            Some(base) if close_on_own_line => {
-                let mut out = String::new();
-                for (depth, line) in lines {
-                    out.push_str(base);
-                    out.push_str(&unit.repeat(depth + 1));
-                    out.push_str(line);
-                    out.push_str(nl);
-                }
-                (line_start(text, parent.inner_end), out)
-            }
-            _ => (parent.inner_end, compact),
-        };
-        let p = pos_at(text, at);
-        Exclusion::Edit(TextEdit { range: Range::point(p), new_text })
+        Exclusion::Edit(insert_lines(text, parent, &unit, 1, lines, compact))
     };
     let exclusion_lines = |depth: usize| {
         vec![
@@ -171,6 +155,117 @@ pub fn add_exclusion(text: &str, dependency: &ArtifactKey, exclude: &ArtifactKey
     lines.extend(exclusion_lines(1));
     lines.push((0, "</exclusions>".to_owned()));
     Some(insert(dep, &lines, format!("<exclusions>{compact}</exclusions>")))
+}
+
+/// Updates the version of `key` in `text` (a POM). When `managed` is false, updates the
+/// direct `<dependency>` (its `<version>`, or the `<properties>` entry it references); when
+/// `managed` is true, updates or adds a `<dependencyManagement>` entry for `key`.
+pub fn update_version(text: &str, key: &ArtifactKey, version: &str, managed: bool) -> Option<TextEdit> {
+    let project = xml::parse(text)?;
+    let props = properties(&project);
+
+    let dep = if managed {
+        project
+            .at("dependencyManagement/dependencies")
+            .and_then(|container| container.children_named("dependency").find(|d| matches(d, key, &props)))
+    } else {
+        find_dependency(&project, key)
+    };
+
+    let v = escape(version);
+    if let Some(dep) = dep {
+        if let Some(prop) = version_property(&project, dep) {
+            return Some(replace_element_text(text, prop, &v));
+        }
+        if let Some(child) = dep.child("version") {
+            return Some(replace_element_text(text, child, &v));
+        }
+        let unit = indent_unit(text, dep);
+        let line = format!("<version>{v}</version>");
+        return Some(insert_lines(text, dep, &unit, 1, &[(0, line.clone())], line));
+    }
+    if !managed {
+        return None;
+    }
+
+    let (g, a) = (escape(&key.group_id), escape(&key.artifact_id));
+    let dependency = |depth: usize| -> Vec<(usize, String)> {
+        vec![
+            (depth, "<dependency>".to_owned()),
+            (depth + 1, format!("<groupId>{g}</groupId>")),
+            (depth + 1, format!("<artifactId>{a}</artifactId>")),
+            (depth + 1, format!("<version>{v}</version>")),
+            (depth, "</dependency>".to_owned()),
+        ]
+    };
+    let compact =
+        format!("<dependency><groupId>{g}</groupId><artifactId>{a}</artifactId><version>{v}</version></dependency>");
+    let unit = indent_unit(text, &project);
+    if let Some(container) = project.at("dependencyManagement/dependencies") {
+        return Some(insert_lines(text, container, &unit, 1, &dependency(0), compact));
+    }
+    if let Some(management) = project.child("dependencyManagement") {
+        let mut lines = vec![(0, "<dependencies>".to_owned())];
+        lines.extend(dependency(1));
+        lines.push((0, "</dependencies>".to_owned()));
+        return Some(insert_lines(
+            text,
+            management,
+            &unit,
+            1,
+            &lines,
+            format!("<dependencies>{compact}</dependencies>"),
+        ));
+    }
+    let mut lines = vec![(0, "<dependencyManagement>".to_owned()), (1, "<dependencies>".to_owned())];
+    lines.extend(dependency(2));
+    lines.push((1, "</dependencies>".to_owned()));
+    lines.push((0, "</dependencyManagement>".to_owned()));
+    Some(insert_lines(
+        text,
+        &project,
+        &unit,
+        0,
+        &lines,
+        format!("<dependencyManagement><dependencies>{compact}</dependencies></dependencyManagement>"),
+    ))
+}
+
+fn version_property<'a>(project: &'a Element, dep: &Element) -> Option<&'a Element> {
+    let raw = dep.child("version")?.text.trim();
+    let name = raw.strip_prefix("${")?.strip_suffix('}')?.trim().to_owned();
+    project.child("properties")?.children.iter().find(|c| c.name == name)
+}
+
+fn replace_element_text(text: &str, e: &Element, new_text: &str) -> TextEdit {
+    let open_end = text.get(e.start..e.inner_end).and_then(|s| s.find('>')).map(|i| e.start + i + 1).unwrap_or(e.start);
+    TextEdit { range: Range::new(pos_at(text, open_end), pos_at(text, e.inner_end)), new_text: new_text.to_owned() }
+}
+
+fn insert_lines(
+    text: &str,
+    parent: &Element,
+    unit: &str,
+    levels: usize,
+    lines: &[(usize, String)],
+    compact: String,
+) -> TextEdit {
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let close_on_own_line = indent_before(text, parent.inner_end).is_some() && parent.inner_end < parent.end;
+    let (at, new_text) = match indent_before(text, parent.start) {
+        Some(base) if close_on_own_line => {
+            let mut out = String::new();
+            for (depth, line) in lines {
+                out.push_str(base);
+                out.push_str(&unit.repeat(levels + depth));
+                out.push_str(line);
+                out.push_str(nl);
+            }
+            (line_start(text, parent.inner_end), out)
+        }
+        _ => (parent.inner_end, compact),
+    };
+    TextEdit { range: Range::point(pos_at(text, at)), new_text }
 }
 
 /// The POMs that may declare a dependency of the module `pom` (project-relative), nearest
@@ -335,5 +430,38 @@ mod tests {
         assert_eq!(declaring_poms(&model, "app/pom.xml"), ["app/pom.xml", "pom.xml"]);
         assert_eq!(declaring_poms(&model, "pom.xml"), ["pom.xml"]);
         assert!(declaring_poms(&model, "missing/pom.xml").is_empty());
+    }
+
+    #[test]
+    fn update_version_replaces_literal_and_property_versions() {
+        let pom = "<project>\n  <properties>\n    <lib.version>3.12.0</lib.version>\n  </properties>\n  <dependencies>\n    <dependency>\n      <groupId>org.example</groupId>\n      <artifactId>lib</artifactId>\n      <version>${lib.version}</version>\n    </dependency>\n  </dependencies>\n</project>";
+        let edit = update_version(pom, &ArtifactKey::new("org.example", "lib"), "3.14.0", false).unwrap();
+        let updated = apply(pom, &edit);
+        assert!(updated.contains("<lib.version>3.14.0</lib.version>"));
+        assert!(updated.contains("<version>${lib.version}</version>"));
+
+        let direct = "<project>\n  <dependencies>\n    <dependency>\n      <groupId>org.example</groupId>\n      <artifactId>lib</artifactId>\n      <version>3.12.0</version>\n    </dependency>\n  </dependencies>\n</project>";
+        let edit = update_version(direct, &ArtifactKey::new("org.example", "lib"), "3.14.0", false).unwrap();
+        assert!(apply(direct, &edit).contains("<version>3.14.0</version>"));
+        assert!(update_version(direct, &ArtifactKey::new("org.example", "other"), "1.0", false).is_none());
+        let escaped = update_version(direct, &ArtifactKey::new("org.example", "lib"), "1.0&2", false).unwrap();
+        assert!(apply(direct, &escaped).contains("<version>1.0&amp;2</version>"));
+    }
+
+    #[test]
+    fn update_version_adds_missing_version_and_managed_entry() {
+        let no_version = "<project>\n  <dependencies>\n    <dependency>\n      <groupId>org.example</groupId>\n      <artifactId>lib</artifactId>\n    </dependency>\n  </dependencies>\n</project>";
+        let edit = update_version(no_version, &ArtifactKey::new("org.example", "lib"), "3.14.0", false).unwrap();
+        let updated = apply(no_version, &edit);
+        assert!(updated.contains("<version>3.14.0</version>"), "{updated}");
+
+        let plain = "<project>\n  <dependencies>\n  </dependencies>\n</project>";
+        let edit = update_version(plain, &ArtifactKey::new("org.example", "lib"), "3.14.0", true).unwrap();
+        let updated = apply(plain, &edit);
+        assert!(updated.contains("<dependencyManagement>"));
+        assert!(updated.contains("      <groupId>org.example</groupId>"));
+        assert!(updated.contains("      <version>3.14.0</version>"), "{updated}");
+        let edit = update_version(&updated, &ArtifactKey::new("org.example", "lib"), "3.15.0", true).unwrap();
+        assert!(apply(&updated, &edit).contains("<version>3.15.0</version>"));
     }
 }
