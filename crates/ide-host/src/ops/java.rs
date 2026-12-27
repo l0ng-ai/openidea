@@ -607,11 +607,18 @@ async fn resolve_launch_without_jdtls(
     let started = std::time::Instant::now();
     let kind = if policy == BuildPolicy::Rebuild { compile::BuildKind::Rebuild } else { compile::BuildKind::Build };
     let selected = selected_pom.is_some();
+    // JDT may autobuild the default POM into the same output directories.
+    let external_build = if selected && policy != BuildPolicy::NoBuild && project.lsp.java_served_by_jdtls(&module) {
+        Some(project.lsp.java_external_build(&module, cancel).await?)
+    } else {
+        None
+    };
     let (model, built, resolved_classpath, launch_cache) = {
         let (scope, module, cancel, events) = (scope.clone(), module.clone(), cancel.clone(), events.clone());
         let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
         let structure_project = project.clone();
         tokio::task::spawn_blocking(move || {
+            let _external_build = external_build;
             let mut model = load_launch_model(&scope, gradle && !selected);
             let launch_cache = match selected_pom {
                 Some(pom) => scope
@@ -660,38 +667,48 @@ async fn resolve_launch_without_jdtls(
             if selected {
                 let launches = structure_project.java_launches.for_cache(&launch_cache);
                 let mut snapshots = launches.snapshots.lock();
-                let recorded = || {
-                    snapshots
-                        .selected_classpath(test)
-                        .ok_or_else(|| IdeError::invalid("Build the selected Maven POM before starting with No Build"))
-                };
                 let root = &scope.root;
-                let class_paths = if policy == BuildPolicy::NoBuild {
-                    recorded()?
+                let (class_paths, failure) = if policy == BuildPolicy::NoBuild {
+                    let paths = snapshots.selected_classpath(test).ok_or_else(|| {
+                        IdeError::invalid("Build the selected Maven POM before starting with No Build")
+                    })?;
+                    (paths, None)
                 } else {
-                    compile::build_selected_maven_launch(root, &model, &module, test, &cancel, &on_event, || {
-                        let repo = ide_sdk::apply::maven_local_repository(root, &scope.settings);
-                        let classpath = compile::module_classpath(
-                            root,
-                            &model,
-                            &module,
-                            test,
-                            include_provided,
-                            repo,
-                            &launch_cache,
-                            &cancel,
-                        )?;
-                        snapshots.save_selected_classpath(test, &classpath, &cancel)
-                    })?
+                    cache::alternate_build_started(root, &scope.cache, &module, test)?;
+                    let built =
+                        compile::build_selected_maven_launch(root, &model, &module, test, &cancel, &on_event, || {
+                            let repo = ide_sdk::apply::maven_local_repository(root, &scope.settings);
+                            let classpath = compile::module_classpath(
+                                root,
+                                &model,
+                                &module,
+                                test,
+                                include_provided,
+                                repo,
+                                &launch_cache,
+                                &cancel,
+                            )?;
+                            snapshots.save_selected_classpath(test, &classpath, &cancel)
+                        });
+                    match built {
+                        Ok(paths) => (paths, None),
+                        Err(e) if policy == BuildPolicy::MakeAndContinueOnErrors && e.kind != ErrorKind::Cancelled => {
+                            let Some(paths) = snapshots.selected_classpath(test) else { return Err(e) };
+                            (paths, Some(e.message))
+                        }
+                        Err(e) => return Err(e),
+                    }
                 };
-                let built =
-                    compile::LaunchBuild { class_dirs: class_paths, failure: None, written_classes: Vec::new() };
+                let built = compile::LaunchBuild { class_dirs: class_paths, failure, written_classes: Vec::new() };
                 return Ok((model, Some(Ok(built)), true, launch_cache));
             }
             if policy == BuildPolicy::NoBuild {
                 return Ok((model, None, false, launch_cache));
             }
             let (root, cache_dir) = (&scope.root, &launch_cache);
+            let cleanup =
+                is_maven_module(root, &model, &module) && cache::needs_cleanup(root, cache_dir, &model, &module, test);
+            let kind = if cleanup { compile::BuildKind::Rebuild } else { kind };
             let local_repo = ide_sdk::apply::maven_local_repository(root, &scope.settings);
             let inputs = || cache::fingerprint(root, &model, &module, test, &local_repo, &cancel).ok().flatten();
             let before = inputs();
@@ -731,6 +748,10 @@ async fn resolve_launch_without_jdtls(
                 built => built,
             };
             let succeeded = built.as_ref().ok().filter(|b| b.failure.is_none());
+            if cleanup && succeeded.is_some() {
+                let mixed = compile::launch_has_non_java_sources(root, &model, &module, test);
+                cache::default_rebuild_finished(root, cache_dir, &module, test, mixed)?;
+            }
             let class_dirs = succeeded.map(|b| b.class_dirs.clone()).unwrap_or_default();
             let unchanged = succeeded
                 .and(before)

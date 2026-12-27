@@ -144,6 +144,27 @@ pub(super) fn needs_cleanup(
     delegation::required(root, cache, model, module, test)
 }
 
+/// A delegated alternate build can replace the default POM's Maven outputs.
+pub(super) fn alternate_build_started(root: &Path, cache: &Path, module: &Path, test: bool) -> IdeResult<()> {
+    if module.join("pom.xml").is_file() {
+        delegation::remember(root, cache, module, false, true)?;
+        if test {
+            delegation::remember(root, cache, module, true, true)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn default_rebuild_finished(
+    root: &Path,
+    cache: &Path,
+    module: &Path,
+    test: bool,
+    mixed: bool,
+) -> IdeResult<()> {
+    delegation::cleaned(root, cache, module, test, mixed)
+}
+
 /// Where the build of a launch streams its console, messages and progress: the run
 /// console, the status bar and the Build tool window of the launch's request.
 pub(in crate::ops) type LaunchEvents = Arc<dyn Fn(BuildEvent) + Send + Sync>;
@@ -332,7 +353,7 @@ impl Session {
             authoritative: false,
         };
         write_record(&record, &output)?;
-        snapshot.keep();
+        let _ = snapshot.keep();
         if let Some(previous) = previous {
             self.unreferenced.push(previous.snapshot);
         }

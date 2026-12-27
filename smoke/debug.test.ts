@@ -891,6 +891,56 @@ build-policy = "noBuild"
   10 * 60_000,
 );
 
+test("java Maven POM keeps its own delegated outputs when Maven shares target/classes", async () => {
+  const root = await open({
+    ...CASES.java!,
+    settings: {
+      "languageServers.jdtls.enabled": false,
+      "languageServers.java-analyzer.enabled": false,
+      "languages.java.maven.delegateBuild": true,
+      "languages.java.maven.linkedProjects": ["pom-dev.xml"],
+    },
+    setup: (root) => {
+      const pom = (name: string, build: string) => `<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId><artifactId>${name}</artifactId><version>1</version>
+  <properties><maven.compiler.release>21</maven.compiler.release></properties>
+  <dependencies>
+    <dependency><groupId>org.apache.commons</groupId><artifactId>commons-text</artifactId><version>1.12.0</version></dependency>
+  </dependencies>
+  ${build}
+</project>`;
+      writeFileSync(join(root, "pom.xml"), pom("default", ""));
+      writeFileSync(
+        join(root, "pom-dev.xml"),
+        pom(
+          "dev",
+          "<build><resources><resource><directory>src/dev-resources</directory></resource></resources></build>",
+        ),
+      );
+      for (const [folder, value] of [
+        ["target/classes", "default"],
+        ["src/dev-resources", "alternate"],
+      ] as const) {
+        mkdirSync(join(root, folder), { recursive: true });
+        writeFileSync(join(root, folder, "pom-marker.txt"), value);
+      }
+    },
+  });
+  const resolve = (policy: "make" | "noBuild") =>
+    call(commands.javaResolveLaunch("pom-dev.xml", false, policy, nextRequestId(), false, false, new Channel()));
+  await expect(resolve("noBuild")).rejects.toThrow("Build the selected Maven POM");
+  const selected = await resolve("make");
+  const marker = "pom-marker.txt";
+  const shared = join(root, "target/classes", marker);
+  expect(readFileSync(shared, "utf8")).toBe("alternate");
+  writeFileSync(shared, "default");
+  const reused = await resolve("noBuild");
+  expect(reused.classPaths).toEqual(selected.classPaths);
+  const output = reused.outputDirs.find((dir) => existsSync(join(dir, marker)));
+  expect(readFileSync(join(output!, marker), "utf8")).toBe("alternate");
+});
+
 /** More of a language's debugging, each with a project of its own (CI runs one test per language). */
 const MORE: Record<string, Array<() => Promise<void>>> = {
   java: [() => javaHotSwap(false), () => javaHotSwap(true)],
