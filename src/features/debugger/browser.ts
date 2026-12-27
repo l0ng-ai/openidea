@@ -63,7 +63,7 @@ function isAbsolute(p: string) {
   return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p);
 }
 
-function webRootOf(p: Params, root: string): string {
+export function webRootOf(p: Params, root: string): string {
   const dir = p.webRoot?.trim().replace(/^\.\//, "");
   if (!dir || dir === ".") return root;
   return isAbsolute(dir) ? dir : `${root.replace(/[\\/]$/, "")}/${dir}`;

@@ -605,6 +605,17 @@ export const commands = {
 	 *  confirmed, when the installed app's signature or version blocks the install.
 	 */
 	androidUninstall: (serial: string, applicationId: string) => typedError<null, IdeError>(__TAURI_INVOKE("android_uninstall", { serial, applicationId })),
+	androidWebviewClose: (port: number) => typedError<null, IdeError>(__TAURI_INVOKE("android_webview_close", { port })),
+	/**
+	 *  Forwards a discovered WebView DevTools socket to a local port and returns that port plus the
+	 *  pages it exposes. The forward stays until [`android_webview_close`] or a session ends.
+	 */
+	androidWebviewOpen: (request: RequestId, serial: string, socket: string) => typedError<AndroidWebViewEndpoint, IdeError>(__TAURI_INVOKE("android_webview_open", { request, serial, socket })),
+	/**
+	 *  Running processes on `serial` that expose a WebView DevTools socket. `filter` matches an
+	 *  application id and its sub-processes; empty lists every debuggable WebView process.
+	 */
+	androidWebviewProcesses: (request: RequestId, serial: string, filter: string | null) => typedError<AndroidWebViewProcess[], IdeError>(__TAURI_INVOKE("android_webview_processes", { request, serial, filter })),
 	appBuildInfo: () => __TAURI_INVOKE<BuildInfo>("app_build_info"),
 	/**  A window vetoed the quit (user cancelled its unsaved-changes prompt). */
 	appCancelQuit: () => __TAURI_INVOKE<void>("app_cancel_quit"),
@@ -992,6 +1003,16 @@ export const commands = {
 	 *  JVM to connect to `host:port`; returns the loopback port java-debug attaches to.
 	 */
 	debugListenForJvm: (request: RequestId, host: string, port: number) => typedError<number, IdeError>(__TAURI_INVOKE("debug_listen_for_jvm", { request, host, port })),
+	/**
+	 *  Scripts a JS page's debugger has loaded, including scripts without a local file (`blob:`,
+	 *  inline, eval). Runtime scripts are opened by `sourceReference` with `debug_open_loaded_source`.
+	 */
+	debugLoadedSources: (session: DebugSessionId) => typedError<LoadedSource[], IdeError>(__TAURI_INVOKE("debug_loaded_sources", { session })),
+	/**
+	 *  Copies a runtime script (`sourceReference` of `debug_loaded_sources`) to a temporary file and
+	 *  returns its path; breakpoints set in that file are sent to the adapter by the reference.
+	 */
+	debugOpenLoadedSource: (session: DebugSessionId, sourceReference: number, name: string) => typedError<string, IdeError>(__TAURI_INVOKE("debug_open_loaded_source", { session, sourceReference, name })),
 	debugPause: (session: DebugSessionId, threadId: number) => typedError<null, IdeError>(__TAURI_INVOKE("debug_pause", { session, threadId })),
 	/**
 	 *  Memory View: `count` bytes from `offset` bytes after `memory_reference` (a variable's,
@@ -1665,6 +1686,11 @@ export const commands = {
 	jdkDownloadVendors: () => __TAURI_INVOKE<JdkVendor[]>("jdk_download_vendors"),
 	/**  The Java version the window's jdtls needs; `None` while it isn't installed or doesn't tell. */
 	jdtlsRequiredJava: () => typedError<number | null, IdeError>(__TAURI_INVOKE("jdtls_required_java")),
+	/**
+	 *  Pages/targets exposed by a Chromium DevTools Protocol endpoint (`host:port`, `http(s)://?`
+	 *  or a `ws(s)://?/devtools/page/<id>` URL). Used by Attach JavaScript Debugger's CDP tab.
+	 */
+	jsCdpTargets: (endpoint: string) => typedError<JsCdpDiscovery, IdeError>(__TAURI_INVOKE("js_cdp_targets", { endpoint })),
 	/**
 	 *  Checks `url` and `token` against the server and saves them. A `?token=` in the URL
 	 *  (as JupyterLab prints it) is used when `token` is empty.
@@ -7676,6 +7702,21 @@ export type AndroidVariant = {
 	buildType: string,
 	/**  One flavor per dimension, in dimension order. */
 	flavors: string[],
+};
+
+/**  The endpoint an Android WebView was forwarded to, with the pages it exposes. */
+export type AndroidWebViewEndpoint = {
+	port: number,
+	targets: JsCdpTarget[],
+};
+
+/**  One running app process that exposes a WebView DevTools socket. */
+export type AndroidWebViewProcess = {
+	pid: number,
+	/**  The app process name (`com.example.app` or `com.example.app:webview`), else `pid <pid>`. */
+	process: string,
+	/**  The abstract socket name without its leading `@`. */
+	socket: string,
 };
 
 export type AppInfo = {
@@ -16167,6 +16208,22 @@ export type JetBrainsSettings = {
 	files: { [key in string]: string },
 };
 
+export type JsCdpDiscovery = {
+	address: string,
+	port: number,
+	targets: JsCdpTarget[],
+};
+
+/**  One debuggable page/target from a CDP endpoint's `/json/list`. */
+export type JsCdpTarget = {
+	id: string,
+	title: string,
+	url: string,
+	/**  Chromium target type (`page`, `webview`, `iframe`, ?). */
+	kind: string,
+	webSocketDebuggerUrl: string | null,
+};
+
 /**  The script frame that made a request, where the browser ran it (0-based line and column). */
 export type JsInitiator = {
 	function: string,
@@ -17028,6 +17085,19 @@ export type Link = {
 export type LinkTarget = "dir" | "file" | 
 /**  Dangling, outside the repository (absolute or above its root), or a link loop. */
 "unresolved";
+
+/**
+ *  A script the debugger reported as loaded. `sourceReference > 0` sources have no local file
+ *  (and `url` names the URL or pseudo-path the debugger gave them); a local source has `path`.
+ */
+export type LoadedSource = {
+	/**  Session that owns the reference; set by the manager. */
+	session: DebugSessionId,
+	sourceReference: number,
+	name: string,
+	url: string | null,
+	path: string | null,
+};
 
 /**  Settings › System Settings › Caches: where the local data lives. */
 export type LocalDataInfo = {
