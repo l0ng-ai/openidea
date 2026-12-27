@@ -1257,8 +1257,7 @@ impl DebugManager {
         exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
         cancel: ide_core::CancellationToken,
     ) -> IdeResult<DebugSessionId> {
-        self.start_with_cancel_and_password(config, owner, custom_command, exception_classes, cancel, None)
-            .await
+        self.start_with_cancel_and_password(config, owner, custom_command, exception_classes, cancel, None).await
     }
 
     /// [`start_with_cancel`](Self::start_with_cancel), passing a one-shot sudo password for
