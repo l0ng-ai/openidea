@@ -1066,6 +1066,7 @@ fn finish_structure_result(title: String, success: bool, started: Instant, messa
         warnings,
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
         messages,
+        output_dirs: Vec::new(),
     }
 }
 

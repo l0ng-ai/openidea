@@ -88,6 +88,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "defaults"],
     &["agents", "customModels"],
     &["agents", "newTaskApprovals"],
+    &["agents", "reviewEdits"],
     &["agents", "observability"],
     &["agents", "resumeInterrupted"],
     &["agents", "confirmTerminateOnClose"],
@@ -100,6 +101,8 @@ const USER_ONLY: &[&[&str]] = &[
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
     &["notifications", "flashTaskbarOnAgentRequest"],
+    &["notifications", "showAgentTasksOnAppIcon"],
+    &["notifications", "agentSounds"],
     &["database", "globalSqlDialect"],
     // Web server auth and listener: a downloaded project must not set a known
     // password/token or widen the bind host of the machine's server.
@@ -2113,6 +2116,22 @@ mod tests {
     }
 
     #[test]
+    fn completion_show_full_method_signatures_is_a_known_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let store = SettingsStore::load(&cfg, Some(&proj));
+
+        // Failed on main: the frontend setting key was missing from the backend `Settings`
+        // defaults, so writing it reported "unknown setting" and the toggle never applied.
+        let s = store.set(SettingsScope::Global, "editor.completion.showFullMethodSignatures", json!(true)).unwrap();
+        assert!(s.editor.completion.show_full_method_signatures);
+        let s = store.set(SettingsScope::Global, "editor.completion.showFullMethodSignatures", json!(false)).unwrap();
+        assert!(!s.editor.completion.show_full_method_signatures);
+    }
+
+    #[test]
     fn set_preserves_comments_and_validates() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
@@ -2956,6 +2975,21 @@ mod tests {
     }
 
     #[test]
+    fn review_edits_is_off_and_only_the_users_to_turn_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, project) = (tmp.path().join("cfg"), tmp.path().join("project"));
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::create_dir_all(&cfg).unwrap();
+        // Settings written before the key existed.
+        std::fs::write(cfg.join("settings.toml"), "[agents]\nnewTaskApprovals = \"ask\"\n").unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nreviewEdits = true\n").unwrap();
+        let settings = SettingsStore::load(&cfg, Some(&project));
+        assert!(!settings.effective().agents.review_edits);
+        assert!(settings.set(SettingsScope::Project, "agents.reviewEdits", json!(true)).is_err());
+        assert!(settings.set(SettingsScope::Global, "agents.reviewEdits", json!(true)).unwrap().agents.review_edits);
+    }
+
+    #[test]
     fn new_task_approvals_are_a_user_setting() {
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
@@ -3039,6 +3073,48 @@ mod tests {
         settings.set(SettingsScope::Global, KEY, json!(false)).unwrap();
         let restarted = SettingsStore::load(&config, Some(&project));
         assert!(!restarted.effective().notifications.flash_taskbar_on_agent_request);
+    }
+
+    #[test]
+    fn the_number_on_the_app_icon_is_a_user_setting() {
+        const KEY: &str = "notifications.showAgentTasksOnAppIcon";
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        // As written by the previous version: no key.
+        std::fs::write(config.join("settings.toml"), "[notifications]\nflashTaskbarOnAgentRequest = false\n").unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[notifications]\nshowAgentTasksOnAppIcon = false\n")
+            .unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        let notifications = settings.effective().notifications;
+        assert!(notifications.show_agent_tasks_on_app_icon);
+        assert!(!notifications.flash_taskbar_on_agent_request);
+        assert!(settings.set(SettingsScope::Project, KEY, json!(false)).is_err());
+        settings.set(SettingsScope::Global, KEY, json!(false)).unwrap();
+        let restarted = SettingsStore::load(&config, Some(&project));
+        assert!(!restarted.effective().notifications.show_agent_tasks_on_app_icon);
+    }
+
+    #[test]
+    fn agent_sounds_are_a_user_setting() {
+        const KEY: &str = "notifications.agentSounds.finished";
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[notifications.agentSounds]\nfinished = \"chime\"\ninput = \"chime\"\n",
+        )
+        .unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        assert_eq!(settings.effective().notifications.agent_sounds, Default::default());
+        assert!(settings.set(SettingsScope::Project, KEY, json!("chime")).is_err());
+        settings.set(SettingsScope::Global, KEY, json!("rising")).unwrap();
+        let sounds = SettingsStore::load(&config, Some(&project)).effective().notifications.agent_sounds;
+        assert_eq!((sounds.finished.as_str(), sounds.input.as_str()), ("rising", "none"));
     }
 
     #[test]

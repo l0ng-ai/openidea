@@ -431,6 +431,12 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.reformatCommitMessage": ["Ctrl+Alt+L"],
   "vcs.update": ["Ctrl+T"],
   "vcs.rollback": ["Ctrl+Alt+Z"],
+  // The agent's change at the caret (keyWhen).
+  "agents.review.undoChange": ["Alt+Shift+Backspace"],
+  "agents.review.keepChange": ["Alt+Shift+K"],
+  "agents.review.keepFile": ["Alt+Shift+S"],
+  "agents.review.nextChange": ["Alt+Shift+PageDown"],
+  "agents.review.previousChange": ["Alt+Shift+PageUp"],
   "vcs.addToVcs": ["Ctrl+Alt+A"],
   "vcs.showDiff": ["Ctrl+D"],
   "vcs.log.changes.showDiff": ["Ctrl+D"],

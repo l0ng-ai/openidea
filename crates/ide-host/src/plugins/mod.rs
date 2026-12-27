@@ -4568,8 +4568,7 @@ impl PluginHost {
         let path = ledger::resolve_program(program, path_var.as_deref())
             .map_err(|e| tracing::info!("process:{program}: {e}"))
             .ok()?;
-        let hash = ledger::file_hash(&path).ok()?;
-        Some(BinaryGrant { path, hash })
+        ledger::approve_program(&path).ok()
     }
 
     fn info(&self, p: &LoadedPlugin) -> PluginInfo {
@@ -4715,7 +4714,7 @@ impl Drop for PluginHost {
 fn agent_jar_grant(manifest: &Manifest, dir: &Path) -> Option<BinaryGrant> {
     let path = java_agents::declared_jar(manifest, dir)?;
     let hash = ledger::file_hash(&path).map_err(|e| tracing::info!("java.agent: {}: {e}", path.display())).ok()?;
-    Some(BinaryGrant { path, hash })
+    Some(BinaryGrant { path, hash, info: None })
 }
 
 /// `net:setting:<key>` grants name a `string` setting of the plugin's own

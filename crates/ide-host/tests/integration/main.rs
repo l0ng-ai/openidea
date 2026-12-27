@@ -8,6 +8,8 @@ mod agent_mcp;
 #[cfg(unix)]
 mod agent_model_refresh;
 #[cfg(unix)]
+mod agent_review;
+#[cfg(unix)]
 mod android_problems;
 #[cfg(unix)]
 mod android_resources;
@@ -53,6 +55,8 @@ mod nav_string_keys;
 #[cfg(windows)]
 mod network_images;
 mod open_project;
+mod outer_ignore;
+mod outer_ignore_random;
 mod plugin_agent_limits;
 mod plugin_apis;
 mod plugin_clipboard;

@@ -501,3 +501,30 @@ test("keeps short code tokens intact and wraps long paths cleanly in Preview Onl
     expect(result.longPathLines).toBeGreaterThanOrEqual(2);
   }
 });
+
+test("switches Markdown layout from an inactive split while a non-text tab is active (WebKit non-focusing click)", async ({
+  workbench: page,
+}) => {
+  await openSample(page, "# Split Markdown\n\nBody paragraph.\n");
+
+  const previewBtn = page.getByRole("button", { name: "Preview Only", exact: true });
+  await previewBtn.click();
+  await expect(previewBtn).toHaveAttribute("aria-pressed", "true");
+
+  // Simulate an active non-text tab (such as an Agent tab in another split) where textEditorActive is false,
+  // and click Live Preview without focusing the button first (matching macOS WKWebView button clicks).
+  await page.evaluate(async () => {
+    const contextModule = "/src/platform/context.ts";
+    const apiModule = "/src/editor/api.ts";
+    const { setContext } = await import(/* @vite-ignore */ contextModule);
+    const { _setActiveEditor } = await import(/* @vite-ignore */ apiModule);
+    _setActiveEditor(null);
+    setContext("textEditorActive", false);
+  });
+
+  const liveBtn = page.getByRole("button", { name: "Live Preview", exact: true });
+  await liveBtn.evaluate((btn: HTMLButtonElement) => btn.click());
+
+  await expect(liveBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("[data-markdown-rich-editor]")).toBeVisible();
+});

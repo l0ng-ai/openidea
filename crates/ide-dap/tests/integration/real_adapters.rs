@@ -435,7 +435,13 @@ async fn scenario(case: &Case) -> Result<Vec<String>, String> {
 
     // Method breakpoint: continue → stops in `parse`.
     if caps.function_breakpoints {
-        let fb = FunctionBreakpoint { name: case.function.into(), condition: None, hit_condition: None, enabled: true };
+        let fb = FunctionBreakpoint {
+            name: case.function.into(),
+            path: None,
+            condition: None,
+            hit_condition: None,
+            enabled: true,
+        };
         let states = m.set_function_breakpoints("test", vec![fb]).await.map_err(|e| e.message)?;
         report.push(format!("method breakpoint `{}`: verified={}", case.function, states[0].verified));
         m.set_breakpoints("test", case.source.clone(), vec![]).await.map_err(|e| e.message)?;
@@ -486,6 +492,7 @@ async fn scenario(case: &Case) -> Result<Vec<String>, String> {
             Some(data_id) => {
                 let wp = DataBreakpoint {
                     data_id: data_id.clone(),
+                    path: None,
                     access_type: Some("write".into()),
                     condition: None,
                     hit_condition: None,

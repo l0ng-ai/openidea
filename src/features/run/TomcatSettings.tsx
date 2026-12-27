@@ -18,6 +18,7 @@ import {
   withTomcatDeployments,
   type TomcatDeployment,
 } from "./tomcat";
+import { enhancedRedefinitionField } from "./jvmTypes";
 import styles from "./Run.module.css";
 
 const NO_CONFIGS: readonly RunConfig[] = [];
@@ -571,6 +572,17 @@ export function TomcatSettings({
                   items={jreMenuItems}
                   placement="bottom-end"
                   onClose={() => setJreMenuOpen(false)}
+                />
+              </div>
+            </div>
+
+            <div className={styles.tomcatFormRow}>
+              <span />
+              <div title={tx(enhancedRedefinitionField.hint)}>
+                <Checkbox
+                  checked={config.params?.enhancedClassRedefinition === "true"}
+                  onChange={(on) => setParams({ enhancedClassRedefinition: on ? "true" : "" })}
+                  label={enhancedRedefinitionField.label}
                 />
               </div>
             </div>

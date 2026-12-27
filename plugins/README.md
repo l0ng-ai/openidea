@@ -429,6 +429,19 @@ In tests, `MockHost::set_plugin_api(api, method, answer)` answers calls and
 `MockHost::plugin_api_calls()` lists those made. The
 [plugin-apis fixture](../crates/ide-plugin/tests/fixtures/plugin-apis) shows both sides.
 
+**Checks between plugins.** `openidea-plugin index` sees every package, so it also checks
+that they fit together. It looks at the newest version of each plugin, with the newest
+version its `[[depends]]` accept, and writes no index when
+
+- plugins require each other, directly or through others;
+- a plugin calls an API that the version it would get doesn't expose, or exposes in a
+  version `apis` doesn't accept. Raise the major version of a plugin that drops an API.
+
+It only warns when a new major version drops an API that an earlier listed version exposes,
+when no listed version of a dependency is accepted, and when plugins that call an API depend
+on each other through an optional dependency. A dependency that isn't in the index is not
+reported.
+
 ### Activation
 
 Code is instantiated lazily: when one of the plugin's commands runs, or when
@@ -3346,6 +3359,16 @@ approved again and pinned by path and content hash. Project choices override
 the global choice for runs, process handles, terminals and log panes. Resetting
 a choice verifies its fallback, or revokes the grant if that is unavailable.
 The plugin continues to call its declared program name.
+
+If the file changes during an upgrade, starting it from a user command
+or a direct view interaction opens a review of the replacement. **Allow new
+version** confirms the same path in the original scope and continues the
+pending call. The execution host checks the file again before saving.
+**Deny** or closing the dialog returns `denied`. Further attempts in this
+session stay blocked for that version until you approve it in Settings.
+Timers and background events cannot prompt. A plugin language server that
+cannot start because its executable changed offers **Review** in a notification.
+Older approvals may have no recorded file size, modification or approval time.
 
 With `engines.openidea = "^1.26"` a plugin can handle a tool installed after
 the user granted `process:<name>`. Call `host::program_state` to check the

@@ -32,7 +32,7 @@ pub fn run_interrupt_helper() -> Option<i32> {
     Some(if sent { 0 } else { 1 })
 }
 
-pub(crate) fn interrupt(job: &ide_core::process::Job, pid: u32) -> bool {
+pub fn interrupt(job: &ide_core::process::Job, pid: u32) -> bool {
     // Pin the process object until the helper has attached. A launcher may already
     // have exited and left its job alive, in which case its old PID is not a target.
     // SAFETY: a successful OpenProcess returns an owned handle.
@@ -67,6 +67,7 @@ mod tests {
     use super::*;
     use crate::{ProcessManager, RunConfig, StartOptions};
     use ide_core::RunId;
+    use ide_core::process::Job;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
@@ -171,5 +172,83 @@ mod tests {
         pm.stop(id).unwrap();
         wait_for(|| pm.exit_code(id).unwrap().is_some());
         assert_eq!(pm.exit_code(id).unwrap(), Some(Some(1)));
+    }
+
+    static PARENT_NOTIFIED: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "system" fn on_parent_ctrl_c(event: u32) -> i32 {
+        if event == CTRL_C_EVENT {
+            PARENT_NOTIFIED.store(true, Ordering::Release);
+        }
+        1
+    }
+
+    /// A stand-in for a dap adapter: launched without a window, it launches the program
+    /// under test as a child that shares its console, and keeps its own Ctrl+C handler,
+    /// as `dlv dap` does. Reports the child's pid and stays until told to stop.
+    #[test]
+    fn debugger_child() {
+        let Ok(mode) = std::env::var("OPENIDEA_TEST_DEBUG_CHILD") else { return };
+        // SAFETY: the callback and its atomic live for the entire process.
+        assert_ne!(unsafe { SetConsoleCtrlHandler(Some(on_parent_ctrl_c), 1) }, 0);
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "windows_console::tests::console_child"]).env("OPENIDEA_TEST_CTRL_C", mode);
+        let mut child = child.spawn().unwrap();
+        std::fs::write("child-pid", child.id().to_string()).unwrap();
+        let _status = child.wait().unwrap();
+        // A debugger keeps the session open after its program ends; leave only when the
+        // session is stopped, so the test can observe the shared Ctrl+C in between.
+        wait_for(|| std::path::Path::new("stop").exists());
+        std::fs::write("parent-notified", if PARENT_NOTIFIED.load(Ordering::Acquire) { "1" } else { "0" }).unwrap();
+    }
+
+    fn spawn_debugger(dir: &std::path::Path, mode: &str) -> (std::process::Child, Job) {
+        let mut parent = Command::new(std::env::current_exe().unwrap());
+        parent
+            .args(["--exact", "windows_console::tests::debugger_child"])
+            .env("OPENIDEA_TEST_DEBUG_CHILD", mode)
+            .current_dir(dir)
+            .creation_flags(ide_core::process::CREATE_NO_WINDOW)
+            .stdin(Stdio::null());
+        let parent = parent.spawn().unwrap();
+        let job = Job::for_child(&parent).expect("job for the adapter child");
+        // `console_child` writes `ready` into the shared cwd once its handler is set.
+        wait_for(|| dir.join("ready").exists());
+        (parent, job)
+    }
+
+    fn debuggee_pid(dir: &std::path::Path) -> u32 {
+        std::fs::read_to_string(dir.join("child-pid")).unwrap().trim().parse().unwrap()
+    }
+
+    #[test]
+    fn debugger_stop_interrupts_the_shared_console_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut parent, job) = spawn_debugger(dir.path(), "exit");
+        let pid = debuggee_pid(dir.path());
+        assert!(job.contains_pid(pid), "the program is in the adapter's job");
+        assert!(interrupt(&job, pid), "the interrupt was sent to the program");
+        wait_for(|| dir.path().join("interrupted").exists());
+        wait_for(|| !ide_core::process::process_alive(pid));
+        // The adapter shares the console, so the same Ctrl+C reached its handler too —
+        // and it must survive it, as `dlv dap` does.
+        std::fs::write(dir.path().join("stop"), "").unwrap();
+        wait_for(|| dir.path().join("parent-notified").exists());
+        assert_eq!(std::fs::read_to_string(dir.path().join("parent-notified")).unwrap().trim(), "1");
+        wait_for(|| parent.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn second_debugger_stop_forces_the_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_parent, job) = spawn_debugger(dir.path(), "ignore");
+        let pid = debuggee_pid(dir.path());
+        assert!(interrupt(&job, pid));
+        wait_for(|| dir.path().join("interrupted").exists());
+        // The program handled the Ctrl+C but ignored it: it is still running, so the
+        // session's next stop ends the whole job, adapter included.
+        assert!(job.is_running());
+        assert!(job.terminate());
+        wait_for(|| !job.is_running());
     }
 }

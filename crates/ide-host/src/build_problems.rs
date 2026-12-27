@@ -103,6 +103,11 @@ impl ReportedFiles {
         }
     }
 
+    /// Every file reported on.
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.0.lock().keys().cloned().collect()
+    }
+
     /// Clears the problems of every file except those in `unchanged` that still hold, and returns
     /// these.
     pub(crate) fn clear_except(&self, unchanged: &HashSet<PathBuf>, source: &str, sink: &SharedSink) -> Vec<PathBuf> {

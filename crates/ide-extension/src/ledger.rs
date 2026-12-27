@@ -41,6 +41,23 @@ pub struct BinaryGrant {
     pub path: PathBuf,
     /// blake3 of the file when granted.
     pub hash: String,
+    /// Display only. Grants written before executable reviews lack these details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<BinaryInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryInfo {
+    pub size: u64,
+    pub modified_ms: Option<u64>,
+    pub approved_ms: u64,
+}
+
+impl BinaryGrant {
+    pub fn same_file(&self, other: &Self) -> bool {
+        self.path == other.path && self.hash == other.hash
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -497,8 +514,17 @@ pub fn approve_program(path: &Path) -> Result<BinaryGrant, String> {
         return Err("choose an absolute executable file".into());
     }
     let path = canonical_dir(path);
-    let hash = file_hash(&path).map_err(|e| e.to_string())?;
-    Ok(BinaryGrant { path, hash })
+    let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    let hash = hash_file(file).map_err(|e| e.to_string())?;
+    let millis =
+        |time: std::time::SystemTime| time.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
+    let info = Some(BinaryInfo {
+        size: metadata.len(),
+        modified_ms: metadata.modified().ok().and_then(millis),
+        approved_ms: millis(std::time::SystemTime::now()).ok_or("invalid system clock")?,
+    });
+    Ok(BinaryGrant { path, hash, info })
 }
 
 /// Resolves a `process:` program to an absolute path once, at grant time:
@@ -565,8 +591,12 @@ fn is_executable(p: &Path) -> bool {
 
 /// blake3 of a file, hex.
 pub fn file_hash(path: &Path) -> std::io::Result<String> {
+    hash_file(std::fs::File::open(path)?)
+}
+
+fn hash_file(file: std::fs::File) -> std::io::Result<String> {
     let mut hasher = blake3::Hasher::new();
-    hasher.update_reader(std::fs::File::open(path)?)?;
+    hasher.update_reader(file)?;
     Ok(hasher.finalize().to_hex().to_string())
 }
 
@@ -830,7 +860,7 @@ mod tests {
         let mut l = Ledger::in_memory();
         let r = req("1.0.0", "h", &["process:tool"], &[]);
         let cap: Capability = "process:tool".parse().unwrap();
-        let bin = BinaryGrant { path: resolved.clone(), hash: file_hash(&resolved).unwrap() };
+        let bin = BinaryGrant { info: None, path: resolved.clone(), hash: file_hash(&resolved).unwrap() };
         l.confirm(&r, &[], [(cap.to_string(), bin)].into());
         assert_eq!(l.check_binary(&r.subject, &cap).unwrap(), resolved);
         std::fs::write(&tool, "#!/bin/sh\necho evil\n").unwrap();
@@ -866,7 +896,7 @@ mod tests {
         let mut l = Ledger::in_memory();
         let r = req("1.0.0", "h", &["process:cargo"], &[]);
         let cap: Capability = "process:cargo".parse().unwrap();
-        let bin = BinaryGrant { path: resolved.clone(), hash: file_hash(&resolved).unwrap() };
+        let bin = BinaryGrant { info: None, path: resolved.clone(), hash: file_hash(&resolved).unwrap() };
         l.confirm(&r, &[], [(cap.to_string(), bin)].into());
         assert_eq!(l.check_binary(&r.subject, &cap).unwrap(), resolved);
         std::fs::write(&target, "#!/bin/sh\necho evil\n").unwrap();
@@ -878,7 +908,7 @@ mod tests {
         let mut l = Ledger::in_memory();
         let r = req("1.0.0", "h", &[], &["java.agent"]);
         let cap = Capability::JavaAgent;
-        let jar = BinaryGrant { path: "/plugins/p/agent.jar".into(), hash: "abc".into() };
+        let jar = BinaryGrant { info: None, path: "/plugins/p/agent.jar".into(), hash: "abc".into() };
         l.confirm(&r, std::slice::from_ref(&cap), [(cap.to_string(), jar.clone())].into());
         assert_eq!(l.pinned_binary(&r.subject, &cap), Some(jar.clone()));
         l.set(&r.subject, &cap, false);
@@ -895,7 +925,7 @@ mod tests {
         let setting_cap: Capability = "net:setting:server".parse().unwrap();
         let java_agent = Capability::JavaAgent;
         let r = req("1.0.0", "h1", &["project.read"], &["net:ask", "net:setting:server", "java.agent"]);
-        let jar = BinaryGrant { path: "/plugins/p/agent.jar".into(), hash: "abc".into() };
+        let jar = BinaryGrant { info: None, path: "/plugins/p/agent.jar".into(), hash: "abc".into() };
         l.confirm(
             &r,
             &[net_ask.clone(), setting_cap.clone(), java_agent.clone()],

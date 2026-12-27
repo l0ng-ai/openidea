@@ -1320,7 +1320,7 @@ impl storage::Host for StoreData {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.get", |this| this.host.storage_get(&key)).map_err(to_wit))
+        Ok(self.trace_lookup("storage.get", |this| this.host.storage_get(&key)).map_err(to_wit))
     }
 
     fn set(&mut self, key: String, value: String) -> Fallible<()> {
@@ -1341,7 +1341,7 @@ impl storage::Host for StoreData {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.keys", |this| this.host.storage_keys(&prefix)).map_err(to_wit))
+        Ok(self.trace_lookup("storage.keys", |this| this.host.storage_keys(&prefix)).map_err(to_wit))
     }
 }
 
@@ -1357,7 +1357,7 @@ impl workspace::Host for StoreData {
     }
 
     fn project_of(&mut self, path: String) -> wasmtime::Result<Option<Resource<ProjectRes>>> {
-        self.trace_host("workspace.project-of", |this| this.host.project_of(Path::new(&path)))
+        self.trace_lookup("workspace.project-of", |this| this.host.project_of(Path::new(&path)))
             .map(|root| {
                 let generation = self.host.project_generation(&root).unwrap_or(0);
                 self.push(ProjectRes { root, generation })
@@ -1380,7 +1380,7 @@ impl workspace::Host for StoreData {
             return Ok(Err(e));
         }
         let mut out = Vec::new();
-        for root in self.trace_host("workspace.projects", |this| this.host.projects()) {
+        for root in self.trace_lookup("workspace.projects", |this| this.host.projects()) {
             let generation = self.host.project_generation(&root).unwrap_or(0);
             out.push(self.push(ProjectRes { root, generation })?);
         }
@@ -1442,7 +1442,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.read-file", |this| {
+        Ok(self.trace_lookup("workspace.read-file", |this| {
             let real = match this.resolve_in_project(&root, &path) {
                 Ok(real) => real,
                 Err(e) => {
@@ -1462,7 +1462,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.read-bytes", |this| {
+        Ok(self.trace_lookup("workspace.read-bytes", |this| {
             let real = match this.resolve_in_project(&root, &path) {
                 Ok(real) => real,
                 Err(e) => {
@@ -1480,7 +1480,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.exists", |this| match this.inside_project(&root, &path) {
+        Ok(self.trace_lookup("workspace.exists", |this| match this.inside_project(&root, &path) {
             Err(e) => Err(wit::Error::Invalid(e)),
             Ok(false) => Err(wit::Error::Invalid(format!("{path}: access outside the project root is not allowed"))),
             Ok(true) => {
@@ -1501,7 +1501,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.stat", |this| {
+        Ok(self.trace_lookup("workspace.stat", |this| {
             let real = match this.resolve_in_project(&root, &path) {
                 Ok(real) => real,
                 Err(e) => {
@@ -3135,6 +3135,23 @@ impl secrets::Host for StoreData {
 }
 
 impl StoreData {
+    fn with_process_review<T>(&mut self, call: impl FnOnce(&Self, Option<&crate::ProcessReview<'_>>) -> T) -> T {
+        let Some(client) = self.invocation.client.as_deref().filter(|_| self.user_invoked && self.interactive) else {
+            return call(self, None);
+        };
+        let review = crate::ProcessReview {
+            subject: &self.subject,
+            client,
+            cancel: &self.cancel.token(),
+            waited: Default::default(),
+        };
+        let result = call(self, Some(&review));
+        // User decision time is outside the command budget, just like approve-program.
+        self.deadline += review.waited.get();
+        self.call_started += review.waited.get();
+        result
+    }
+
     /// The `command` of `process.run-command` / `process.start`, checked: the
     /// program is the one the user approved, the sizes stay in the limits.
     fn command(&self, cmd: process::Command) -> Result<ProcessCommand, wit::Error> {
@@ -3238,8 +3255,11 @@ impl process::Host for StoreData {
         let cwd = self.cwd_of(cwd)?;
         let token = self.cancel.token();
         let timeout = self.io_timeout();
-        let outcome =
-            self.trace_host("process.run", |this| this.host.run_process(cmd, cwd.as_deref(), stdin, &token, timeout));
+        let outcome = self.trace_host("process.run", |this| {
+            this.with_process_review(|s, review| {
+                s.host.run_process_with_options(cmd, cwd.as_deref(), stdin, &token, timeout, None, review)
+            })
+        });
         if outcome.is_err() {
             self.grant_io_error_grace();
         }
@@ -3260,7 +3280,9 @@ impl process::Host for StoreData {
         let token = self.cancel.token();
         let timeout = self.io_timeout();
         let outcome = self.trace_host("process.run-command", |this| {
-            this.host.run_process(cmd, cwd.as_deref(), stdin, &token, timeout)
+            this.with_process_review(|s, review| {
+                s.host.run_process_with_options(cmd, cwd.as_deref(), stdin, &token, timeout, None, review)
+            })
         });
         if outcome.is_err() {
             self.grant_io_error_grace();
@@ -3276,7 +3298,9 @@ impl process::Host for StoreData {
         };
         let cwd = self.cwd_of(cwd)?;
         let id = match self.trace_host("process.start", |this| {
-            this.host.start_process(cmd, cwd.as_deref(), this.invocation.client.as_deref())
+            this.with_process_review(|s, review| {
+                s.host.start_process_stream(cmd, cwd.as_deref(), s.invocation.client.as_deref(), None, review)
+            })
         }) {
             Ok(id) => id,
             Err(e) => return Ok(Err(to_wit(e))),
@@ -3299,7 +3323,9 @@ impl process::Host for StoreData {
         let token = self.cancel.token();
         let timeout = self.io_timeout();
         let opts = options.map(to_process_options);
-        let outcome = self.host.run_process_with_options(cmd, cwd.as_deref(), stdin, &token, timeout, opts);
+        let outcome = self.with_process_review(|s, review| {
+            s.host.run_process_with_options(cmd, cwd.as_deref(), stdin, &token, timeout, opts, review)
+        });
         if outcome.is_err() {
             self.grant_io_error_grace();
         }
@@ -3319,7 +3345,9 @@ impl process::Host for StoreData {
         };
         let cwd = self.cwd_of(cwd)?;
         let opts = options.map(to_process_options);
-        let id = match self.host.start_process_stream(cmd, cwd.as_deref(), self.invocation.client.as_deref(), opts) {
+        let id = match self.with_process_review(|s, review| {
+            s.host.start_process_stream(cmd, cwd.as_deref(), s.invocation.client.as_deref(), opts, review)
+        }) {
             Ok(id) => id,
             Err(e) => return Ok(Err(to_wit(e))),
         };
@@ -3431,16 +3459,18 @@ impl StoreData {
             Err(e) => return Ok(Err(e)),
         };
         Ok(self
-            .host
-            .open_terminal_session(
-                self.invocation.client.as_deref().unwrap(),
-                key,
-                title,
-                cmd,
-                cwd,
-                &self.cancel.token(),
-                self.remaining(),
-            )
+            .with_process_review(|s, review| {
+                s.host.open_terminal_session(
+                    s.invocation.client.as_deref().unwrap(),
+                    key,
+                    title,
+                    cmd,
+                    cwd,
+                    &s.cancel.token(),
+                    s.remaining(),
+                    review,
+                )
+            })
             .map_err(to_wit))
     }
 }
@@ -3897,7 +3927,11 @@ impl views::Host for StoreData {
         let cwd = self.invocation.workspace_root.clone();
         let client = self.invocation.client.clone();
         let title = clip(title, crate::runtime::MAX_TITLE);
-        Ok(self.host.open_terminal(client.as_deref(), title, &program, args, cwd.as_deref()).map_err(to_wit))
+        Ok(self
+            .with_process_review(|s, review| {
+                s.host.open_terminal(client.as_deref(), title, &program, args, cwd.as_deref(), review)
+            })
+            .map_err(to_wit))
     }
 
     fn open_log_tab(&mut self, key: String, title: String, log: views::ProcessLog) -> Fallible<()> {
@@ -3921,7 +3955,7 @@ impl views::Host for StoreData {
                 .map(|t| crate::ServiceLogToggle { id: t.id, label: t.label, args: t.args })
                 .collect(),
         };
-        Ok(self.host.open_log_tab(&client, key, title, log).map_err(to_wit))
+        Ok(self.with_process_review(|s, review| s.host.open_log_tab(&client, key, title, log, review)).map_err(to_wit))
     }
 
     fn open_location(&mut self, path: String, line: u32, column: u32) -> Fallible<()> {
@@ -4100,7 +4134,7 @@ impl views::Host for StoreData {
 impl settings::Host for StoreData {
     fn get(&mut self, key: String) -> wasmtime::Result<Option<String>> {
         let root = if self.invocation.global_settings { None } else { self.invocation.workspace_root.clone() };
-        Ok(self.trace_host("settings.get", |this| this.host.setting(root.as_deref(), &clip(key, 128))))
+        Ok(self.trace_lookup("settings.get", |this| this.host.setting(root.as_deref(), &clip(key, 128))))
     }
 
     fn open(&mut self, page: Option<String>) -> Fallible<()> {
@@ -4162,11 +4196,11 @@ impl From<sandbox::Refusal> for wit::Error {
 /// `fs.write:<path>` grants.
 impl fs::Host for StoreData {
     fn plugin_dir(&mut self) -> Fallible<String> {
-        Ok(self.trace_host("fs.plugin-dir", |this| this.host.plugin_dir()).map(|dir| to_ipc(&dir)).map_err(to_wit))
+        Ok(self.trace_lookup("fs.plugin-dir", |this| this.host.plugin_dir()).map(|dir| to_ipc(&dir)).map_err(to_wit))
     }
 
     fn read_file(&mut self, path: String) -> Fallible<String> {
-        Ok(self.trace_host("fs.read-file", |this| {
+        Ok(self.trace_lookup("fs.read-file", |this| {
             let real = this.granted_file(&path)?;
             this.host.read_text_file(&real, sandbox::MAX_READ_BYTES as usize).map_err(to_wit)
         }))
@@ -4174,7 +4208,7 @@ impl fs::Host for StoreData {
 
     fn read_bytes(&mut self, path: String) -> Fallible<Vec<u8>> {
         use std::io::Read;
-        Ok(self.trace_host("fs.read-bytes", |this| {
+        Ok(self.trace_lookup("fs.read-bytes", |this| {
             let real = this.granted_file(&path)?;
             let max = sandbox::MAX_READ_BYTES;
             let read = std::fs::File::open(&real).and_then(|file| {
@@ -4196,13 +4230,13 @@ impl fs::Host for StoreData {
     }
 
     fn stat(&mut self, path: String) -> Fallible<workspace::FileStat> {
-        Ok(self.trace_host("fs.stat", |this| this.granted_file(&path).and_then(|real| file_stat(&real, &path))))
+        Ok(self.trace_lookup("fs.stat", |this| this.granted_file(&path).and_then(|real| file_stat(&real, &path))))
     }
 
     fn read_range(&mut self, path: String, offset: u64, max: u32) -> Fallible<fs::ByteRange> {
         use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
 
-        Ok(self.trace_host("fs.read-range", |this| {
+        Ok(self.trace_lookup("fs.read-range", |this| {
             let real = this.granted_file(&path)?;
             let read = std::fs::metadata(&real).and_then(|meta| {
                 if !meta.is_file() {

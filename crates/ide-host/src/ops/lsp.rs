@@ -3365,7 +3365,17 @@ pub async fn lsp_snapshot_diagnostics(
     }
     let language = project.documents.language_of(&path, text.lines().next()).language;
     let cancel = host.begin_project_read_request(window, request);
-    let result = project.lsp.snapshot_diagnostics(&path, &language, &text, &cancel).await;
+    let on_disk = if project.documents.by_path(&path).is_none() {
+        let (documents, path) = (project.documents.clone(), path.clone());
+        let max = documents.max_code_insight_bytes() as usize;
+        let loaded = blocking(move || documents.load_file_bounded(&path, max)).await;
+        loaded.is_ok_and(|disk| {
+            !disk.binary && ide_text::normalize_line_endings(&disk.text) == ide_text::normalize_line_endings(&text)
+        })
+    } else {
+        false
+    };
+    let result = project.lsp.snapshot_diagnostics(&path, &language, &text, on_disk, &cancel).await;
     host.end_request(request);
     result
 }

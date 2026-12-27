@@ -808,9 +808,10 @@ enum Probe {
     Strict,
 }
 
-/// Modified time and length of the interpreter and, in a virtualenv, its `pyvenv.cfg`.
+/// Modified time and length of the interpreter and, in a virtualenv, its `pyvenv.cfg`,
+/// plus the modified times of the base installation's folders.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Fingerprint {
+pub(crate) struct Fingerprint {
     exe: (SystemTime, u64),
     cfg: Option<(SystemTime, u64)>,
     /// Modified times of the base installation's folder and its standard library's parents
@@ -822,7 +823,9 @@ type VersionCache = HashMap<(PathBuf, Probe, Fingerprint), String>;
 
 static VERSION_CACHE: LazyLock<Mutex<VersionCache>> = LazyLock::new(Default::default);
 
-fn fingerprint(path: &Path) -> Option<Fingerprint> {
+/// What [`Fingerprint`] reads; `None` when the interpreter or its virtualenv's `pyvenv.cfg`
+/// cannot be read.
+pub(crate) fn fingerprint(path: &Path) -> Option<Fingerprint> {
     let stat = |file: &Path| -> Option<(SystemTime, u64)> {
         let meta = std::fs::metadata(file).ok()?;
         Some((meta.modified().ok()?, meta.len()))
@@ -842,7 +845,7 @@ fn fingerprint(path: &Path) -> Option<Fingerprint> {
 }
 
 /// Whether `path` is a version manager's shim: the same file runs whichever Python is selected.
-fn is_shim(path: &Path) -> bool {
+pub(crate) fn is_shim(path: &Path) -> bool {
     path.parent().is_some_and(|dir| dir.file_name() == Some(OsStr::new("shims")) || version_managers::is_shims_dir(dir))
 }
 

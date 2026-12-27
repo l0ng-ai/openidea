@@ -284,22 +284,25 @@ impl Session {
         }
     }
 
-    pub(super) fn selected_classpath(&self, module: &Path, test: bool) -> Option<Vec<PathBuf>> {
-        let record = record_path(module, &self.cache, module, test)?;
+    pub(super) fn selected_classpath(&self, test: bool) -> Option<Vec<PathBuf>> {
+        let record = self.selected_record(test);
         let output: Outputs = serde_json::from_slice(&fs::read(record).ok()?).ok()?;
         let classpath = output.selected_classpath?;
         (output.snapshot.is_dir() && classpath.iter().all(|path| path.exists())).then_some(classpath)
     }
 
+    fn selected_record(&self, test: bool) -> PathBuf {
+        self.cache.join("java-launch/records").join(if test { "test.json" } else { "main.json" })
+    }
+
     pub(super) fn save_selected_classpath(
         &mut self,
-        module: &Path,
         test: bool,
         classpath: &str,
         cancel: &CancellationToken,
     ) -> IdeResult<Vec<PathBuf>> {
         self.initialize();
-        let record = record_path(module, &self.cache, module, test).unwrap();
+        let record = self.selected_record(test);
         let snapshots = self.cache.join("java-launch/snapshots");
         fs::create_dir_all(&snapshots)?;
         let snapshot = tempfile::Builder::new().prefix("launch-").tempdir_in(snapshots)?;

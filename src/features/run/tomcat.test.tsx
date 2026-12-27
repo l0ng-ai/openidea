@@ -156,6 +156,22 @@ describe("Tomcat Local", () => {
     cleanup();
   });
 
+  it("offers Enhanced class redefinition", () => {
+    const seen: (string | undefined)[] = [];
+    function Form() {
+      const [config, setConfig] = useState(newConfigOfType(tomcatType, []));
+      seen.push(config.params?.enhancedClassRedefinition);
+      return <TomcatSettings config={config} onChange={setConfig} />;
+    }
+    render(<Form />);
+    const option = screen.getByRole("checkbox", { name: "Enhanced class redefinition" }) as HTMLInputElement;
+    expect(option.checked).toBe(false);
+    fireEvent.click(option);
+    expect(option.checked).toBe(true);
+    expect(seen.at(-1)).toBe("true");
+    cleanup();
+  });
+
   it("saves the artifact Build next to build tool steps", () => {
     const config = newConfigOfType(tomcatType, []);
     const beforeLaunch = [
@@ -404,6 +420,7 @@ describe("updating a running Tomcat deployment", () => {
       "make",
       expect.anything(),
       false,
+      false,
       expect.anything(),
     );
     expect(commands.runTomcatSync).toHaveBeenCalledWith(c, "web", ["/p/web/target/classes", "/m2/lib.jar"], false);
@@ -611,6 +628,15 @@ describe("Tomcat launch build progress and startup detection", () => {
         "INFO [main] org.apache.catalina.startup.Catalina.load Server initialization in [1062] milliseconds",
       ),
     ).toBe(false);
+  });
+
+  it("offers Enhanced class redefinition for Debug without changing the run command", () => {
+    expect(tomcatType.fields.find((field) => field.key === "enhancedClassRedefinition")).toMatchObject({
+      control: "checkbox",
+    });
+    expect(tomcatType.commandLine({ enhancedClassRedefinition: "true" })).toEqual(
+      tomcatType.commandLine({ enhancedClassRedefinition: "false" }),
+    );
   });
 
   it("trims browserUrl and normalizes trailing slashes on contextPath", () => {

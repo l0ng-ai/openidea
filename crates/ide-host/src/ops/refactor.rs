@@ -518,6 +518,8 @@ async fn copy_files(
             update_copies(edit, &sink);
         }
         for (copy, _) in copies.iter().zip(&failed).filter(|(_, error)| error.is_none()) {
+            // After `update_copies`: what the copy holds now is the text the user got.
+            project.agents.review_ide_created(&copy.to);
             super::fs::notify_vcs_of_created_file(&project, &copy.to);
         }
         Ok(failed)

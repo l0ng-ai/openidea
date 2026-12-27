@@ -6,6 +6,7 @@ import { resolveJavaLaunch } from "@/platform/javaLaunch";
 import { followLaunchBuild } from "@/workbench/contributions";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import { updatePolicyDefaults, updatePolicyFields } from "./updatePolicies";
+import { enhancedRedefinitionField } from "./jvmTypes";
 import { runUpdateBuild, updateBuildError } from "./buildUpdate";
 
 const validatePort = (value: string) =>
@@ -101,6 +102,7 @@ export const tomcatType: RunConfigTypeContribution = {
       placeholder: "Project JDK",
       hint: "Java installation directory; empty uses the project JDK",
     },
+    enhancedRedefinitionField,
     { key: "vmOptions", label: "VM options", control: "textarea", rows: 2, mono: true },
     {
       key: "httpPort",

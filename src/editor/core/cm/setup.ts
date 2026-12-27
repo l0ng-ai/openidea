@@ -66,6 +66,7 @@ import { bracketBlockSelect } from "./bracketBlockSelect";
 import { visibleGoalColumns } from "./verticalMotion";
 import { deletePairBackward, tabKeymap } from "./smartKeys";
 import { joinBraceReformat } from "./reformatOnBrace";
+import { saveCleanupHistory } from "./saveCleanupHistory";
 import { editorBaseKeymap } from "./baseKeymap";
 import { recordedInput } from "./inputRecorder";
 import { occurrenceSearch } from "./editing";
@@ -439,6 +440,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     highlightSpecialChars(),
     zeroWidthJoiners,
     history({ joinToEvent: joinBraceReformat }),
+    saveCleanupHistory,
     compartments.caret.of(caretFor(o.settings)),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),

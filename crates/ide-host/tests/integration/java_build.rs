@@ -90,6 +90,7 @@ async fn pom_launch_uses_dependency_classpath_without_a_java_project() {
                 policy,
                 RequestId::next(),
                 false,
+                false,
                 ops::Channel::new(move |event: BuildEvent| sink.lock().unwrap().push(event)),
             )
             .await
@@ -160,6 +161,7 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
         false,
         BuildPolicy::Make,
         RequestId::next(),
+        false,
         false,
         channel,
     )
@@ -269,6 +271,7 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
             BuildPolicy::Make,
             RequestId::next(),
             false,
+            false,
             channel,
         )
         .await
@@ -354,6 +357,7 @@ async fn gradle_launch_compiles_with_the_ides_java_build() {
         BuildPolicy::Make,
         RequestId::next(),
         false,
+        false,
         channel,
     )
     .await
@@ -392,6 +396,36 @@ async fn gradle_launch_compiles_with_the_ides_java_build() {
     assert_eq!(built.system, ide_build::compile::BuildSystem::Javac);
     assert_eq!(built.errors, 1, "{:?}", built.messages);
     assert!(built.messages[0].path.as_deref().is_some_and(|p| p.ends_with("a/A.java")), "{:?}", built.messages);
+    // HotSwap finds the classes of every module there.
+    for dir in ["out/t.app/classes", "out/t.lib/classes"] {
+        assert!(built.output_dirs.iter().any(|p| Path::new(p).ends_with(dir)), "{:?}", built.output_dirs);
+    }
+
+    // A POM beside the Gradle build doesn't take over the module of a program that Gradle runs.
+    write(
+        &root,
+        "lib/src/main/java/l/L.java",
+        "package l;\npublic class L { public static String name() { return \"new\"; } }\n",
+    );
+    write(
+        &root,
+        "app/pom.xml",
+        "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>app</artifactId><version>1</version></project>",
+    );
+    let info = ops::java::java_resolve_launch(
+        &host,
+        "main",
+        root.join("app"),
+        false,
+        BuildPolicy::Make,
+        RequestId::next(),
+        false,
+        true,
+        ops::Channel::new(|_: BuildEvent| {}),
+    )
+    .await
+    .unwrap();
+    assert!(info.written_classes.iter().any(|p| Path::new(p).ends_with("out/t.lib/classes/l/L.class")), "{info:?}");
     host.shutdown().await;
 }
 
@@ -407,18 +441,17 @@ async fn build_project_keeps_the_warnings_of_projects_it_leaves_out() {
     let temp = tempfile::tempdir().unwrap();
     let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
+    // `c` is linked from outside the opened folder.
+    let dirs = [root.join("a"), root.join("b"), base.join("c")];
     let source = |name: &str, warnings: usize| {
+        let dir = dirs.iter().find(|dir| dir.ends_with(name)).unwrap();
         let fields: String = (0..warnings).map(|i| format!("  Object o{i} = new Integer({i});\n")).collect();
-        write(
-            &root,
-            &format!("{name}/src/main/java/{name}/C.java"),
-            &format!("package {name};\nclass C {{\n{fields}}}\n"),
-        );
+        write(dir, &format!("src/main/java/{name}/C.java"), &format!("package {name};\nclass C {{\n{fields}}}\n"));
     };
-    for name in ["a", "b"] {
+    for (name, dir) in ["a", "b", "c"].iter().zip(&dirs) {
         write(
-            &root,
-            &format!("{name}/pom.xml"),
+            dir,
+            "pom.xml",
             &format!(
                 "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>{name}</artifactId><version>1</version>
                 <properties><maven.compiler.source>11</maven.compiler.source><maven.compiler.target>11</maven.compiler.target>
@@ -435,9 +468,16 @@ async fn build_project_keeps_the_warnings_of_projects_it_leaves_out() {
             .unwrap();
     }
     global.set(SettingsScope::Global, "languages.java.maven.delegateBuild", serde_json::json!(true)).unwrap();
-    let files = ["a", "b"].map(|name| root.join(name).join("src/main/java").join(name).join("C.java"));
+    global
+        .set(
+            SettingsScope::Global,
+            "languages.java.maven.linkedProjects",
+            serde_json::json!(dirs.each_ref().map(|dir| dir.join("pom.xml"))),
+        )
+        .unwrap();
+    let files = dirs.each_ref().map(|dir| dir.join("src/main/java").join(dir.file_name().unwrap()).join("C.java"));
     // The warnings Problems shows in each file.
-    let shown = Arc::new(Mutex::new([0, 0]));
+    let shown = Arc::new(Mutex::new([0, 0, 0]));
     let (seen, watched) = (shown.clone(), files.clone());
     let sink = Arc::new(move |event: ide_core::IdeEvent| {
         if let ide_core::IdeEvent::Diagnostics { path, source, items } = event
@@ -457,7 +497,7 @@ async fn build_project_keeps_the_warnings_of_projects_it_leaves_out() {
     let previous = Mutex::new(Vec::new());
     let build = |module: Option<usize>| {
         let (host, shown, previous) = (&host, &shown, &previous);
-        let file = module.map(|i| files[i].clone());
+        let file = module.map(|i| dirs[i].clone());
         let (fix, b) = (fix_meanwhile.clone(), files[1].clone());
         let events = ops::Channel::new(move |e: BuildEvent| {
             if matches!(e, BuildEvent::Step { .. }) && fix.swap(false, Ordering::Relaxed) {
@@ -474,23 +514,28 @@ async fn build_project_keeps_the_warnings_of_projects_it_leaves_out() {
             *shown.lock().unwrap()
         }
     };
-    assert_eq!(build(None).await, [1, 1]);
+    assert_eq!(build(None).await, [1, 1, 1]);
     source("a", 2);
-    assert_eq!(build(None).await, [2, 1]);
-    assert_eq!(build(None).await, [2, 1], "nothing changed");
+    assert_eq!(build(None).await, [2, 1, 1]);
+    assert_eq!(build(None).await, [2, 1, 1], "nothing changed");
     source("b", 0);
-    assert_eq!(build(None).await, [2, 0]);
+    assert_eq!(build(None).await, [2, 0, 1]);
     source("b", 1);
-    assert_eq!(build(None).await, [2, 1]);
+    assert_eq!(build(None).await, [2, 1, 1]);
     source("a", 1);
-    assert_eq!(build(None).await, [1, 1]);
+    assert_eq!(build(None).await, [1, 1, 1]);
     source("b", 0);
     assert_eq!(build(Some(1)).await[1], 0, "Build Module");
     source("b", 1);
     assert_eq!(build(None).await[1], 1);
     source("a", 2);
     fix_meanwhile.store(true, Ordering::Relaxed);
-    assert_eq!(build(None).await, [2, 1]);
+    assert_eq!(build(None).await[..2], [2, 1]);
     assert_eq!(build(None).await[1], 0, "fixed while `a` was built");
+    source("c", 2);
+    assert_eq!(build(Some(2)).await[2], 2);
+    assert_eq!(build(Some(2)).await[2], 2, "Build Module, nothing changed");
+    source("c", 0);
+    assert_eq!(build(None).await[2], 0);
     host.shutdown().await;
 }

@@ -186,7 +186,7 @@ impl LspManager {
                     return None;
                 }
                 let jdt = reports_import(&server);
-                if !(jdt || server.name == "java-analyzer" || is_java_analyzer(&binary(&server))) {
+                if !(jdt || is_java_analyzer_server(&server)) {
                     return None;
                 }
                 Some((self.server_workspace_roots(&server), run, jdt))
@@ -799,6 +799,10 @@ fn resolved_class_file_path(uri: &str) -> IdeResult<String> {
 /// user may configure under jdtls' name, uses a progress token instead.
 pub(crate) fn reports_import(server: &Server) -> bool {
     server.name == JDTLS && !is_java_analyzer(&binary(server))
+}
+
+pub(crate) fn is_java_analyzer_server(server: &Server) -> bool {
+    server.name == "java-analyzer" || is_java_analyzer(&binary(server))
 }
 
 /// `java-analyzer` or `java-analyzer.exe`, wherever it is installed.

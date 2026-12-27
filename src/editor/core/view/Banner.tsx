@@ -126,8 +126,16 @@ function Banner({
   );
 }
 
-function ContributedBanner({ banner, path }: { banner: EditorBannerContribution; path: string }) {
-  const notice = banner.useBanner(path);
+function ContributedBanner({
+  banner,
+  path,
+  tabId,
+}: {
+  banner: EditorBannerContribution;
+  path: string;
+  tabId?: string;
+}) {
+  const notice = banner.useBanner(path, tabId);
   if (!notice) return null;
   const { text, ...props } = notice;
   return <Banner {...props}>{notice.source ? text : <T>{text}</T>}</Banner>;
@@ -141,7 +149,7 @@ function MaterializedLibraryBanner({ path }: { path: string }) {
 }
 
 /** Banners features contribute for `path` (`registerEditorBanner`), in order. */
-export function EditorBanners({ path }: { path: string }) {
+export function EditorBanners({ path, tabId }: { path: string; tabId?: string }) {
   const map = useEditorBanners((s) => s.banners);
   const banners = useMemo(
     () => [...map.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id)),
@@ -151,7 +159,7 @@ export function EditorBanners({ path }: { path: string }) {
     <>
       <MaterializedLibraryBanner path={path} />
       {banners.map((b) => (
-        <ContributedBanner key={b.id} banner={b} path={path} />
+        <ContributedBanner key={b.id} banner={b} path={path} tabId={tabId} />
       ))}
     </>
   );

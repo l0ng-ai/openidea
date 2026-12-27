@@ -108,7 +108,7 @@ describe("Java debugging (java-debug through jdtls)", () => {
     expect(isJavaDebuggable({ ...app, kind: "maven" })).toBe(false);
     const l = await javaLaunchConfig(app, "/p");
     expect(invoked).toEqual([
-      ["javaResolveLaunch", ["api", false, "automatic", expect.any(Number), false, expect.anything()]],
+      ["javaResolveLaunch", ["api", false, "automatic", expect.any(Number), false, false, expect.anything()]],
       ["javaDebugAdapter", ["api"]],
       ["javaDebugServer", ["api"]],
       ["javaProjectName", ["/p", "a.Main"]],
@@ -131,7 +131,7 @@ describe("Java debugging (java-debug through jdtls)", () => {
     const launch = await javaLaunchConfig({ ...app, params: { mavenPom: "api/pom-dev.xml" } }, "/p");
     expect(invoked[0]).toEqual([
       "javaResolveLaunch",
-      ["api/pom-dev.xml", false, "automatic", expect.any(Number), false, expect.anything()],
+      ["api/pom-dev.xml", false, "automatic", expect.any(Number), false, false, expect.anything()],
     ]);
     expect(invoked).toContainEqual(["javaDebugServer", ["api"]]);
     expect(JSON.parse(launch.extraJson!)).toMatchObject({
@@ -284,7 +284,7 @@ it.each(["sibling", "/outside/modules"])("debugs from %s with the main class mod
     const launch = await javaLaunchConfig({ ...app, module, cwd }, "/p");
     expect(invoked).toContainEqual([
       "javaResolveLaunch",
-      ["api", false, "automatic", expect.any(Number), false, expect.anything()],
+      ["api", false, "automatic", expect.any(Number), false, false, expect.anything()],
     ]);
     expect(invoked).toContainEqual(["javaDebugServer", ["api"]]);
     expect(launch.cwd).toBe(cwd.startsWith("/") ? cwd : `/p/${cwd}`);
