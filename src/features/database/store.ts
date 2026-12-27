@@ -612,10 +612,10 @@ function sourceMutation(id: string): () => boolean {
   return () => project() && sourceMutations.get(id) === intent;
 }
 
-/** The cached names come from the server before the visibility rules are applied. */
+/** The cached names come from the server: neither visibility rules nor virtual foreign keys change them. */
 function sourceMetadataKey(source: DataSource | undefined): string | undefined {
   if (!source) return undefined;
-  const { introspection, ...connection } = source;
+  const { introspection, virtualForeignKeys: _, ...connection } = source;
   const metadata: DbIntrospection_Deserialize = {
     ...introspection,
     showSystem: !!introspection?.showSystem,

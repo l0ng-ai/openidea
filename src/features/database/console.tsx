@@ -112,6 +112,7 @@ import {
 import { exceedsSqlCodeInsightLimit } from "./sqlSupport";
 import { configuredSqlFileDialect, DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { jdbcDialect } from "./vendors";
+import { relationModel } from "./virtualKeys";
 export { SQL_LANGUAGE, previewRanges };
 const ROW_LIMITS = ["100", "500", "1000", "5000", "50000", String(ALL_ROWS)];
 
@@ -1017,7 +1018,7 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
     // A custom JDBC source (`driver: "jdbc"`) says nothing about how its server folds
     // identifiers; its URL does (`jdbc:oracle:thin:@…`). Quoting follows that dialect.
     const dialect = driver === "jdbc" ? jdbcDialect(source?.url) : null;
-    const model = id ? (useDatabase.getState().completion[id] ?? null) : null;
+    const model = id ? relationModel(id) : null;
     if (id && !model && allowsPassiveConsoleMetadata(id)) void loadCompletion(id);
     // Unqualified names resolve in the console's active schema (IDEA's schema dropdown).
     const schema = consoleSchema(path);

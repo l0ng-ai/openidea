@@ -10314,6 +10314,8 @@ export type DataSource_Deserialize = {
 	/**  Snowflake settings (`None`: not a Snowflake data source, or all defaults). */
 	snowflake?: DbSnowflake | null,
 	duckLake?: DbDuckLake_Deserialize | null,
+	/**  Kept as declared, even when a table or column they name is not there. */
+	virtualForeignKeys?: DbVirtualForeignKey_Deserialize[],
 	/**
 	 *  Stored app-wide and listed in every project. Implied by the file it is read from,
 	 *  so not written to it.
@@ -10365,6 +10367,8 @@ export type DataSource_Serialize = {
 	/**  Snowflake settings (`None`: not a Snowflake data source, or all defaults). */
 	snowflake: DbSnowflake | null,
 	duckLake?: DbDuckLake_Serialize | null,
+	/**  Kept as declared, even when a table or column they name is not there. */
+	virtualForeignKeys?: DbVirtualForeignKey_Serialize[],
 	/**
 	 *  Stored app-wide and listed in every project. Implied by the file it is read from,
 	 *  so not written to it.
@@ -11130,6 +11134,33 @@ export type DbTruncatedCell = {
 
 /**  Transaction control of the data source's consoles. */
 export type DbTxMode = "auto" | "manual";
+
+/**  A foreign key the user declared: the database has none, so only the IDE follows it. */
+export type DbVirtualForeignKey = DbVirtualForeignKey_Serialize | DbVirtualForeignKey_Deserialize;
+
+/**  A foreign key the user declared: the database has none, so only the IDE follows it. */
+export type DbVirtualForeignKey_Deserialize = {
+	/**  Database of the server both tables are in; empty: the one the data source connects to. */
+	database?: string,
+	schema?: string,
+	table?: string,
+	columns?: string[],
+	refSchema?: string,
+	refTable?: string,
+	refColumns?: string[],
+};
+
+/**  A foreign key the user declared: the database has none, so only the IDE follows it. */
+export type DbVirtualForeignKey_Serialize = {
+	/**  Database of the server both tables are in; empty: the one the data source connects to. */
+	database?: string,
+	schema: string,
+	table: string,
+	columns: string[],
+	refSchema: string,
+	refTable: string,
+	refColumns: string[],
+};
 
 export type DbVisibilityChange = { kind: "databases"; selection: DbSchemaSelection } | { kind: "schemas"; selection: DbSchemaSelection } | { kind: "databaseSchemas"; database: string; selection: DbSchemaSelection | null };
 
