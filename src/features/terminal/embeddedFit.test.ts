@@ -10,6 +10,7 @@ vi.mock("@xterm/xterm", () => ({
     rows = 24;
     resized = (_size: { cols: number; rows: number }) => {};
     loadAddon() {}
+    onWriteParsed() {}
     attachCustomKeyEventHandler() {}
     open() {}
     resize(cols: number, rows: number) {
