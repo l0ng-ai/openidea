@@ -182,6 +182,40 @@ struct Edit {
     after: String,
 }
 
+/// The edits documents reported that the update under way has not taken in. A document reports
+/// an edit before its file is written, so a text read from disk may already hold one of these.
+struct Unheard<'a> {
+    edits: &'a Mutex<Vec<Edit>>,
+    looked_at: usize,
+    before: BTreeMap<PathBuf, String>,
+}
+
+impl<'a> Unheard<'a> {
+    /// Only with the queue locked: `edits` can grow meanwhile, but is not taken.
+    fn new(edits: &'a Mutex<Vec<Edit>>) -> Self {
+        Self { edits, looked_at: 0, before: BTreeMap::new() }
+    }
+
+    /// What is on disk at `path` apart from these edits, which the queue is about to hear of.
+    fn read(&mut self, path: &Path) -> Option<String> {
+        // The disk first: an edit whose text is read here has been reported by then.
+        let text = read(path)?;
+        let new: Vec<_> = {
+            let edits = self.edits.lock();
+            let new = &edits[self.looked_at..];
+            self.looked_at = edits.len();
+            new.iter()
+                .filter(|e| !matches!(e.origin, Origin::Save | Origin::Closed))
+                .map(|e| (e.path.clone(), e.before.clone()))
+                .collect()
+        };
+        for (path, before) in new {
+            self.before.entry(ide_core::canonicalize(&path).unwrap_or(path)).or_insert(before);
+        }
+        Some(self.before.get(path).cloned().unwrap_or(text))
+    }
+}
+
 struct Turn {
     task: Weak<Task>,
     start: Arc<worktree::TurnStart>,
@@ -288,6 +322,9 @@ struct State {
     pending: Vec<Pending>,
     deleted: BTreeSet<PathBuf>,
     unsaved: BTreeMap<PathBuf, Unsaved>,
+    /// Files with an edit of the IDE's that their document has not saved yet: until then the disk
+    /// shows the text before it, or a part of the new one.
+    unwritten: BTreeSet<PathBuf>,
     revision: u32,
     removed: restored::Memory,
     started: u64,
@@ -607,13 +644,19 @@ impl State {
         !base.contains('\u{fffd}') && format.is_some()
     }
 
+    /// The text at `path` to compare with the queue; `None` also while an edit the queue knows is
+    /// still being written.
+    fn on_disk(&self, path: &Path, unheard: &mut Unheard) -> Option<String> {
+        if self.unwritten.contains(path) { None } else { unheard.read(path) }
+    }
+
     /// Takes in what another program wrote where no watcher of the project looks.
-    fn catch_up(&mut self, path: &Path) {
+    fn catch_up(&mut self, path: &Path, unheard: &mut Unheard) {
         if self.unsaved.contains_key(path) || self.pending.iter().any(|p| p.edit.path == path) {
             return;
         }
         let Some(file) = self.files.get(path) else { return };
-        let Some(after) = read(path).filter(|text| *text != file.text) else { return };
+        let Some(after) = self.on_disk(path, unheard).filter(|text| *text != file.text) else { return };
         let before = file.text.clone();
         self.edit(Edit { path: path.to_owned(), origin: Origin::Disk, absent: false, before, after });
     }
@@ -1189,6 +1232,7 @@ impl State {
         full: bool,
         open: &BTreeSet<PathBuf>,
         changed: &Changed,
+        unheard: &mut Unheard,
     ) {
         let mut candidates: BTreeSet<_> = self.files.keys().cloned().collect();
         candidates.extend(self.removed.paths().filter(|p| full || paths.contains(*p)).cloned());
@@ -1227,7 +1271,7 @@ impl State {
             if !ide_core::canonicalize(&path).is_ok_and(|canonical| canonical.starts_with(&at.base)) {
                 continue;
             }
-            let Some(text) = read(&path) else { continue };
+            let Some(text) = self.on_disk(&path, unheard) else { continue };
             self.check_vouched(&path, &text);
             if self.deleted.remove(&path) {
                 self.revision = self.revision.wrapping_add(1);
@@ -1349,6 +1393,15 @@ impl Shared {
                 edit.path = real;
             }
             if edit.path.starts_with(&checkout) {
+                match edit.origin {
+                    Origin::Ide | Origin::AgentTool => {
+                        state.unwritten.insert(edit.path.clone());
+                    }
+                    Origin::Disk | Origin::Save | Origin::Closed => {
+                        state.unwritten.remove(&edit.path);
+                    }
+                    Origin::User => {}
+                }
                 state.edit(edit);
             }
         }
@@ -1374,6 +1427,7 @@ impl Shared {
         let dirty = left_out || revision != state.revision || waiting != state.waiting();
         if state.turns.is_empty() && state.files.is_empty() && !state.commits.values().any(|gate| gate.is_locked()) {
             state.unsaved.retain(|_, u| u.outside.is_some());
+            state.unwritten.clear();
             state.heads.clear();
             state.repos.clear();
         }
@@ -1456,7 +1510,7 @@ impl Shared {
                         state.head(repo);
                     }
                     if full || !paths.is_empty() {
-                        state.scan(&at, paths, full, &open, &changed);
+                        state.scan(&at, paths, full, &open, &changed, &mut Unheard::new(&self.review.edits));
                     }
                     // The turn that ends here is the one whose cards name the files.
                     state.confirm_reported();
@@ -2003,7 +2057,7 @@ impl AgentManager {
         let unwatched = !path.starts_with(self.shared.project_root());
         let (mut answer, origin) = self.shared.review_update(|s| {
             if unwatched {
-                s.catch_up(path);
+                s.catch_up(path, &mut Unheard::new(&self.shared.review.edits));
             }
             if s.deleted.contains(path) {
                 return Err(IdeError::not_found("no pending edits"));
