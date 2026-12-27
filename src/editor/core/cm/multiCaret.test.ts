@@ -288,6 +288,35 @@ describe("Mid-drag modifier change", () => {
     ]);
   });
 
+  it("cancels a middle-button rectangular press inside a selection on Windows (#14274)", () => {
+    const previousOs = usePlatform.getState().os;
+    try {
+      usePlatform.setState({ os: "windows" });
+      useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+      view.dispatch({ selection: EditorSelection.single(0, 5) });
+      document.getSelection()?.removeAllRanges();
+      const event = new MouseEvent("mousedown", {
+        button: 1,
+        buttons: 4,
+        clientX: 0,
+        detail: 1,
+        bubbles: true,
+        cancelable: true,
+      });
+      view.contentDOM.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      document.dispatchEvent(new MouseEvent("mousemove", { button: 1, buttons: 4, clientX: 16, bubbles: true }));
+      document.dispatchEvent(new MouseEvent("mouseup", { button: 1, buttons: 0, clientX: 16, bubbles: true }));
+      expect(selection()).toEqual([
+        [0, 3],
+        [6, 9],
+        [13, 16],
+      ]);
+    } finally {
+      usePlatform.setState({ os: previousOs });
+    }
+  });
+
   it("follows the keymap: a rebound modifier switches and the old one no longer does", () => {
     useKeymap.setState({ overrides: { "editor.createRectangularSelectionOnMouseDrag": ["ctrl+button1"] } });
     // Alt is no longer the rectangular modifier: pressing it mid-drag leaves the drag linear.

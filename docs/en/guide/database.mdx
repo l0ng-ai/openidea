@@ -153,7 +153,7 @@ The console toolbar has:
 
 - **Execute** (`⌘Enter` / `Ctrl+Enter`): runs the selected statements, or the statement at the caret.
 - **Explain Plan**: shows the plan in a **Query Plan** tab. For a named DuckDB source, the tab shows DuckDB's operators, their inputs, and estimated row counts on the current connection.
-- **Cancel Running Statement**. Cancelling inside a manual transaction rolls it back.
+- **Cancel Running Statements** (`⌘F2` / `Ctrl+F2`). Cancelling inside a manual transaction rolls it back.
 - **Browse Query History**: the last 500 statements per data source, with search and **Paste**.
 - A row limit (100 to 50,000; default 500).
 - **Tx: Auto** / **Tx: Manual**. In manual mode **Commit** and **Roll Back** appear.
@@ -219,6 +219,7 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - **Add Row** (`⌘N` / `Alt+Insert`), **Delete Rows** (`Ctrl+Y` on Windows and Linux), **Set NULL** (`⌘⌫` / `Ctrl+Backspace`), **Set DEFAULT** (`⌘⇧⌫` / `Ctrl+Shift+Backspace`). `Space` toggles booleans.
 - **Add Row** and **Delete Rows** are also buttons on the toolbar. **Delete Rows** marks the selected rows; **Submit** deletes them.
 - **Reload Page** (`⌘R` / `Ctrl+F5`), **Previous Page** and **Next Page** (`⌘⌥↑` / `⌘⌥↓`, `Ctrl+Alt+Up` / `Ctrl+Alt+Down`). These, the copy commands and **Export Data** are actions: find them with **Find Action** and assign shortcuts in **Settings › Keymap**.
+- **Cancel Running Statements** (`⌘F2` / `Ctrl+F2`) on the toolbar stops loading rows, in the database too, and shows the rows the table had before.
 - **Submit** (`⌘Enter` / `Ctrl+Enter`) sends all pending changes in one transaction; **Revert** (`⌘⌥Z` / `Ctrl+Alt+Z`) discards them.
 
 Console results are editable the same way when the query is a plain select from one table that includes the primary key. Tables without a primary key, joins, aggregates, `UNION` queries, read-only data sources and ClickHouse results are read-only.
