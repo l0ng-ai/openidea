@@ -165,6 +165,88 @@ async fn run_metrics_follow_a_cargo_run_and_stop_with_it() {
     project.command(&plugins, "unsubscribe").unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn samples_are_empty_after_stop_until_the_last_descendant_exits() {
+    use ide_core::process::process_alive;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let project = Project::open(tmp.path(), true);
+    let plugins = project.install(tmp.path().join("granted"), &Consent::all());
+    project.command(&plugins, "subscribe").unwrap();
+    let script = r#"
+        /bin/sh -c '
+            trap "" INT
+            echo $$ > holder.pid
+            while [ -f holder.pid ] && [ ! -f release ]; do sleep 0.1; done
+        ' &
+        sleep 60
+    "#;
+    let config = RunConfig {
+        kind: "shell".into(),
+        command: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        ..project.config()
+    };
+    let channel = ops::Channel::new(|_| {});
+    let run = ops::run::run_start(&project.host, "main", config, channel, None).await.unwrap();
+    let root = run.pid.unwrap();
+    let id = format!("run-{}", run.id.0);
+    let mut now = Instant::now();
+    let holder = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(pid) =
+                fs::read_to_string(project.root.join("holder.pid")).ok().and_then(|s| s.trim().parse::<u32>().ok())
+                && project.tick(&plugins, &mut now).iter().any(|event| {
+                    matches!(event, RunMetricsEvent::Sample { id: sample, processes, .. }
+                        if sample == &id && processes.iter().any(|row| row.pid == pid))
+                })
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("no sample listed the holder");
+
+    ops::run::run_stop(&project.host, "main", run.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while process_alive(root) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the launcher did not exit");
+    let assert_empty_sample = |events: &[RunMetricsEvent]| {
+        assert!(
+            matches!(events, [RunMetricsEvent::Sample { id: sample, processes, .. }]
+            if sample == &id && processes.is_empty()),
+            "{events:?}"
+        );
+    };
+    for _ in 0..2 {
+        assert_empty_sample(&project.tick(&plugins, &mut now));
+        assert!(process_alive(holder));
+    }
+
+    fs::write(project.root.join("release"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let events = project.tick(&plugins, &mut now);
+            if matches!(events.as_slice(), [RunMetricsEvent::Ended { id: ended, .. }] if ended == &id) {
+                break;
+            }
+            assert_empty_sample(&events);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the series did not end");
+    assert!(!process_alive(holder));
+    assert!(project.tick(&plugins, &mut now).is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_on_an_untrusted_project_is_not_sampled() {
     let tmp = tempfile::tempdir().unwrap();
