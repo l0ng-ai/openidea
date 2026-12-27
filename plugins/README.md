@@ -1999,6 +1999,8 @@ the local debuggee. After a Go build hands off to the program, that
 program becomes the root. Descendants follow in breadth-first order, by
 ascending pid at each depth. Other owned processes follow by ascending
 pid. If the root is missing from the snapshot, the array is empty.
+After Stop, samples are empty until the rest of the run exits or a
+second Stop kills it.
 
 The host sends at most 64 rows. It sets `truncated` when more processes
 belong to the run or Windows returned a partial job list. A sum of those
@@ -2046,6 +2048,8 @@ one. If the root session is an attach, its children report nothing.
 
 The host samples eligible child sessions that report their own process,
 and whether Node child sessions report one depends on the adapter.
+A child session's processes can also appear in its parent session's
+samples, so sum the rows of one series, not of every series.
 
 See the [sample plugin](../crates/ide-plugin/tests/fixtures/run-metrics).
 
