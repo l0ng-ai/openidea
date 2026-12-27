@@ -372,6 +372,7 @@ pub fn run() {
                 state.new_project_hosts.lock().remove(window.label());
             }
             window_zoom::forget(window.label());
+            windows::forget_deferred_reveal(window.app_handle(), window.label());
             app_badge::forget(window.app_handle(), window.label());
             if let Some(menu_state) = window.try_state::<menu::MenuState>() {
                 menu_state.disabled_by_window.lock().remove(window.label());

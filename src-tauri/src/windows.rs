@@ -402,6 +402,9 @@ pub struct WindowsState {
     /// Linux keeps them with its other window sizes (`linux_window_state`).
     #[cfg(not(target_os = "linux"))]
     aux_geometry: Mutex<Option<HashMap<String, AuxGeometry>>>,
+    /// Pending Windows hidden-until-ready reveal gates, keyed by window label.
+    #[cfg(any(windows, test))]
+    deferred_reveals: Mutex<HashMap<String, DeferredReveal>>,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1413,20 +1416,41 @@ fn hex_color(hex: &str) -> Option<Color> {
 #[cfg(any(windows, test))]
 const WINDOWS_REVEAL_FALLBACK: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Which event won the race to reveal a hidden Windows project window.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RevealTrigger {
+    PageLoad,
+    FirstPaint,
+    Fallback,
+}
+
+#[cfg(any(windows, test))]
+impl RevealTrigger {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::PageLoad => "page_load",
+            Self::FirstPaint => "first_paint",
+            Self::Fallback => "fallback",
+        }
+    }
+}
+
 /// One-shot gate for revealing a hidden Windows project window once WebView2 has
-/// finished its initial page load (or after the fallback timeout), avoiding a
-/// white flash before the first frame is drawn.
+/// finished its initial page load, the workbench has painted its first frame, or
+/// the fallback timeout expires, avoiding a white flash before the first frame is drawn.
 #[cfg(any(windows, test))]
 #[derive(Clone)]
 struct DeferredReveal {
     pending: Arc<AtomicBool>,
     focused: bool,
+    created_at: std::time::Instant,
 }
 
 #[cfg(any(windows, test))]
 impl DeferredReveal {
     fn new(focused: bool) -> Self {
-        Self { pending: Arc::new(AtomicBool::new(true)), focused }
+        Self { pending: Arc::new(AtomicBool::new(true)), focused, created_at: std::time::Instant::now() }
     }
 
     /// Claims the reveal once on `PageLoadEvent::Finished`.
@@ -1434,7 +1458,7 @@ impl DeferredReveal {
         event == tauri::webview::PageLoadEvent::Finished && self.claim()
     }
 
-    /// Claims the reveal once (shared by the page-load handler and fallback timer).
+    /// Claims the reveal once (shared by page-load, first-paint, and fallback triggers).
     fn claim(&self) -> bool {
         self.pending.swap(false, Ordering::AcqRel)
     }
@@ -1442,16 +1466,83 @@ impl DeferredReveal {
     fn focused(&self) -> bool {
         self.focused
     }
+
+    fn created_at(&self) -> std::time::Instant {
+        self.created_at
+    }
+}
+
+#[cfg(any(windows, test))]
+impl WindowsState {
+    fn register_deferred_reveal(&self, label: &str, reveal: DeferredReveal) {
+        self.deferred_reveals.lock().insert(label.to_owned(), reveal);
+    }
+
+    fn take_deferred_reveal(&self, label: &str) -> Option<DeferredReveal> {
+        self.deferred_reveals.lock().remove(label)
+    }
 }
 
 #[cfg(windows)]
-fn reveal_deferred_window(window: &WebviewWindow, focused: bool) {
-    if !window.is_visible().unwrap_or(false) {
+fn startup_age_ms() -> f64 {
+    ide_workspace::process::process_age().unwrap_or_else(ide_workspace::process::uptime).as_secs_f64() * 1000.0
+}
+
+#[cfg(windows)]
+fn reveal_deferred_window(
+    window: &WebviewWindow,
+    focused: bool,
+    trigger: RevealTrigger,
+    created_at: std::time::Instant,
+) {
+    let age_ms = startup_age_ms();
+    let since_create_ms = created_at.elapsed().as_secs_f64() * 1000.0;
+    let show_started = std::time::Instant::now();
+    let already_visible = window.is_visible().unwrap_or(false);
+    if !already_visible {
         let _ = window.show();
         if focused {
             let _ = window.set_focus();
         }
     }
+    let show_ms = show_started.elapsed().as_secs_f64() * 1000.0;
+    tracing::info!(
+        "startup: window {} revealed via {} {:.0} ms after process start ({:.0} ms after create, show {:.1} ms, already_visible={})",
+        window.label(),
+        trigger.as_str(),
+        age_ms,
+        since_create_ms,
+        show_ms,
+        already_visible
+    );
+}
+
+/// Reveals a hidden Windows project window as soon as the frontend reports its first painted
+/// frame, in case `PageLoadEvent::Finished` is delayed behind subresources (#14273).
+pub(crate) fn reveal_on_first_paint(app: &AppHandle, label: &str) {
+    #[cfg(windows)]
+    {
+        let Some(reveal) = app.try_state::<WindowsState>().and_then(|w| w.take_deferred_reveal(label)) else {
+            return;
+        };
+        if reveal.claim()
+            && let Some(window) = app.get_webview_window(label)
+        {
+            reveal_deferred_window(&window, reveal.focused(), RevealTrigger::FirstPaint, reveal.created_at());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (app, label);
+}
+
+/// Drops any pending reveal gate for a window that closed before being shown.
+pub(crate) fn forget_deferred_reveal(app: &AppHandle, label: &str) {
+    #[cfg(windows)]
+    if let Some(windows) = app.try_state::<WindowsState>() {
+        windows.take_deferred_reveal(label);
+    }
+    #[cfg(not(windows))]
+    let _ = (app, label);
 }
 
 /// Builds a project window painted in the saved theme's frame colour, so it
@@ -1499,6 +1590,12 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     let dev_origin = dev_url_origin(app);
     #[cfg(windows)]
     let reveal_on_load = deferred_reveal.clone();
+    #[cfg(windows)]
+    if let Some(reveal) = &deferred_reveal
+        && let Some(windows) = app.try_state::<WindowsState>()
+    {
+        windows.register_deferred_reveal(&config.label, reveal.clone());
+    }
     let window = WebviewWindowBuilder::from_config(app, &config)
         .and_then(|b| {
             let b = macos_webview_configuration(app, webview_profile(app, b))
@@ -1507,8 +1604,20 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
             #[cfg(windows)]
             let b = if let Some(reveal) = reveal_on_load {
                 b.on_page_load(move |window, payload| {
+                    if payload.event() != tauri::webview::PageLoadEvent::Finished {
+                        return;
+                    }
+                    if let Some(windows) = window.try_state::<WindowsState>() {
+                        windows.take_deferred_reveal(window.label());
+                    }
                     if reveal.on_page_load(payload.event()) {
-                        reveal_deferred_window(&window, reveal.focused());
+                        reveal_deferred_window(&window, reveal.focused(), RevealTrigger::PageLoad, reveal.created_at());
+                    } else {
+                        tracing::info!(
+                            "startup: window {} PageLoadEvent::Finished {:.0} ms after process start (already revealed)",
+                            window.label(),
+                            startup_age_ms()
+                        );
                     }
                 })
             } else {
@@ -1516,7 +1625,19 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
             };
             b.build()
         })
-        .map_err(|e| IdeError::internal(format!("cannot create window: {e}")))?;
+        .map_err(|e| {
+            #[cfg(windows)]
+            forget_deferred_reveal(app, &config.label);
+            IdeError::internal(format!("cannot create window: {e}"))
+        })?;
+    #[cfg(windows)]
+    if deferred_reveal.is_some() {
+        tracing::info!(
+            "startup: window {} created hidden {:.0} ms after process start",
+            window.label(),
+            startup_age_ms()
+        );
+    }
     #[cfg(target_os = "linux")]
     decorate_csd(&window);
     #[cfg(target_os = "macos")]
@@ -1552,10 +1673,13 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         let fallback_label = window.label().to_owned();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(WINDOWS_REVEAL_FALLBACK).await;
+            if let Some(windows) = fallback_app.try_state::<WindowsState>() {
+                windows.take_deferred_reveal(&fallback_label);
+            }
             if reveal.claim()
                 && let Some(window) = fallback_app.get_webview_window(&fallback_label)
             {
-                reveal_deferred_window(&window, reveal.focused());
+                reveal_deferred_window(&window, reveal.focused(), RevealTrigger::Fallback, reveal.created_at());
             }
         });
     }
@@ -4005,6 +4129,26 @@ mod tests {
         assert!(!reveal.claim());
         assert!(!reveal.on_page_load(PageLoadEvent::Finished));
         assert!(WINDOWS_REVEAL_FALLBACK > std::time::Duration::ZERO);
+    }
+
+    #[test]
+    fn deferred_reveal_registry_takes_once_and_first_paint_claims_gate() {
+        use tauri::webview::PageLoadEvent;
+
+        let windows = WindowsState::default();
+        let reveal = DeferredReveal::new(true);
+        windows.register_deferred_reveal("main", reveal.clone());
+
+        let taken = windows.take_deferred_reveal("main").expect("registered reveal");
+        assert!(windows.take_deferred_reveal("main").is_none());
+        assert!(taken.claim());
+        // Neither a later PageLoadEvent::Finished nor the fallback timer can reveal again.
+        assert!(!reveal.on_page_load(PageLoadEvent::Finished));
+        assert!(!reveal.claim());
+        assert_eq!(RevealTrigger::PageLoad.as_str(), "page_load");
+        assert_eq!(RevealTrigger::FirstPaint.as_str(), "first_paint");
+        assert_eq!(RevealTrigger::Fallback.as_str(), "fallback");
+        assert!(reveal.created_at().elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]

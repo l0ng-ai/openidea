@@ -516,7 +516,10 @@ pub enum LogLevel {
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn log_frontend(level: LogLevel, message: String) {
+pub fn log_frontend(window: Window, level: LogLevel, message: String) {
+    if message.starts_with("startup: workbench painted") {
+        crate::windows::reveal_on_first_paint(window.app_handle(), window.label());
+    }
     match level {
         LogLevel::Debug => tracing::debug!(target: "frontend", "{message}"),
         LogLevel::Info => tracing::info!(target: "frontend", "{message}"),
