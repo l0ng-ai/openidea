@@ -194,6 +194,10 @@ pub struct AgentTask {
     #[serde(default, skip_serializing_if = "is_false")]
     #[specta(optional)]
     pub turn_ended: bool,
+    /// This task was imported from an external session.
+    #[serde(default)]
+    #[specta(optional)]
+    pub imported: bool,
     pub isolation: Isolation,
     /// Directory the agent works in (the worktree, or the project root).
     pub cwd: IpcPath,

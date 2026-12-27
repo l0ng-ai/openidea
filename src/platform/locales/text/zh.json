@@ -9608,6 +9608,8 @@
   "Reformat with oxfmt": "使用 oxfmt 重新格式化",
   "Reformat {length} files?": "是否重新格式化 {length} 个文件？",
   "Reformatted {formatted} of {length} files": "已重新格式化 {formatted}/{length} 个文件",
+  "Refresh Imported Session": "刷新导入的会话",
+  "Couldn't refresh the session": "无法刷新会话",
   "Refresh": "刷新",
   "Refresh Central Package Management": "刷新中央包管理",
   "Refresh Comparison": "刷新比较",

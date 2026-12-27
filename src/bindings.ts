@@ -299,6 +299,8 @@ export const commands = {
 	 *  blocking pool.
 	 */
 	agentRefreshModels: (provider: string, force: boolean, model: string | null) => typedError<AgentModelCatalog, IdeError>(__TAURI_INVOKE("agent_refresh_models", { provider, force, model })),
+	/**  Re-read the agent's recording of an imported task. */
+	agentRefreshSession: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_refresh_session", { task })),
 	/**  Refresh the subscription windows of a connected agent session. */
 	agentRefreshUsageLimits: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_refresh_usage_limits", { task })),
 	/**
@@ -7122,6 +7124,8 @@ export type AgentTask_Deserialize = {
 	status: AgentStatus,
 	/**  The task's own turn has ended; only its subagents work or wait for input. */
 	turnEnded?: boolean,
+	/**  This task was imported from an external session. */
+	imported?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
 	cwd: IpcPath,
@@ -7208,6 +7212,8 @@ export type AgentTask_Serialize = {
 	status: AgentStatus,
 	/**  The task's own turn has ended; only its subagents work or wait for input. */
 	turnEnded?: boolean,
+	/**  This task was imported from an external session. */
+	imported?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
 	cwd: IpcPath,
