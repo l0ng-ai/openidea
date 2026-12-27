@@ -8,7 +8,7 @@ use ide_workspace::{RecentProject, RecentProjectGroup};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::PathBuf;
-use tauri::{Manager, State, Window};
+use tauri::{AppHandle, Manager, State, Window};
 
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +23,8 @@ pub struct AppInfo {
     pub wayland: bool,
     /// Linux: the WebKitGTK release the app runs against (`major.minor.micro`).
     pub webkit_version: Option<String>,
+    /// Linux: the desktop shows a count on the app's launcher (`app_badge.rs`).
+    pub launcher_badge: bool,
     /// Caption buttons of the frameless title bar: the desktop's layout on Linux.
     pub window_buttons: ide_core::platform::WindowButtonLayout,
 }
@@ -39,13 +41,25 @@ fn webkit_version() -> Option<String> {
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn launcher_badge(app: &AppHandle) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::app_badge::supported(app)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 use ide_host::ops::project::LightEditInfo;
 pub use ide_host::ops::project::ProjectInfo;
 
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn app_info(state: State<'_, AppState>) -> AppInfo {
+pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
     state.note_ipc();
     AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -58,6 +72,7 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
         #[cfg(not(target_os = "linux"))]
         wayland: false,
         webkit_version: webkit_version(),
+        launcher_badge: launcher_badge(&app),
         #[cfg(target_os = "linux")]
         window_buttons: ide_core::platform::WindowButtonLayout::for_linux(
             crate::linux_window_state::decoration_layout().as_deref(),
