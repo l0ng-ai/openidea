@@ -700,6 +700,33 @@ describe("EditorController", () => {
     }
   });
 
+  it("restarts Last Edit Location from the newest edit once the caret moved", async () => {
+    const text = Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n");
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": text }));
+    ctrl.start();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    const slot = ctrl.activeSlot!;
+    const view = slot.mount(document.createElement("div"));
+    const moveTo = (line: number) =>
+      view.dispatch({ selection: EditorSelection.cursor(view.state.doc.line(line + 1).from), userEvent: "select" });
+    for (const line of [10, 40]) {
+      moveTo(line);
+      view.dispatch({ ...view.state.replaceSelection("x"), userEvent: "input.type" });
+    }
+    moveTo(60);
+    await ctrl.lastEditLocation();
+    expect(slot.caret().line).toBe(40);
+    await ctrl.lastEditLocation();
+    expect(slot.caret().line).toBe(10);
+    moveTo(70);
+    await ctrl.lastEditLocation();
+    expect(slot.caret().line).toBe(40);
+    await ctrl.lastEditLocation();
+    expect(slot.caret().line).toBe(10);
+    await ctrl.nextEditLocation();
+    expect(slot.caret().line).toBe(40);
+  });
+
   it("goes back to the file whose last tab was just closed, then to the place before it", async () => {
     const text = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n");
     ctrl = new EditorController(createMemoryBackend({ "/p/x.ts": "x\n", "/p/a.ts": text }));
