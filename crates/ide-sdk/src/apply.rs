@@ -330,11 +330,19 @@ pub fn maven_jdk(root: &Path, s: &Settings, release: Option<u32>) -> Option<crat
     }
 }
 
-/// Default environment shared by Maven sync, builds and run configurations.
+/// Default environment shared by Maven sync, builds and run configurations: the runner
+/// JRE as `JAVA_HOME`, and the settings' VM options as `MAVEN_OPTS` (or `MVND_OPTS` under
+/// the Maven Daemon, which reads no `MAVEN_OPTS`; a plain `mvn` ignores the extra variable).
 pub fn maven_build_env(root: &Path, s: &Settings, release: Option<u32>) -> std::collections::BTreeMap<String, String> {
-    maven_jdk(root, s, release)
+    let mut env = maven_jdk(root, s, release)
         .map(|jdk| std::collections::BTreeMap::from([("JAVA_HOME".into(), jdk.home.to_string_lossy().into_owned())]))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let vm = s.languages.java.maven.vm_options.trim();
+    if !vm.is_empty() {
+        env.insert("MAVEN_OPTS".into(), vm.to_owned());
+        env.insert("MVND_OPTS".into(), vm.to_owned());
+    }
+    env
 }
 
 /// `mvn` of the configured Maven home (`languages.java.maven.home`): the
@@ -3615,6 +3623,37 @@ mod maven_linkage_tests {
         let mut other = custom_server("kotlin", &LanguageServerSettings::default());
         configure_maven_sources(&mut other, &settings);
         assert_eq!(other.settings, None);
+    }
+
+    #[test]
+    fn maven_vm_options_reach_both_maven_and_the_daemon() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, mut s) = (tmp.path(), Settings::default());
+        // Empty keeps the environment's own MAVEN_OPTS: the variables stay unset.
+        assert!(maven_build_env(root, &s, None).keys().all(|k| k != "MAVEN_OPTS" && k != "MVND_OPTS"));
+        s.languages.java.maven.vm_options = "  -Xmx2g -Dfile.encoding=UTF-8  ".into();
+        let env = maven_build_env(root, &s, None);
+        // mvnd reads MVND_OPTS instead of MAVEN_OPTS; a plain mvn ignores the extra variable.
+        assert_eq!(env["MAVEN_OPTS"], "-Xmx2g -Dfile.encoding=UTF-8");
+        assert_eq!(env["MVND_OPTS"], "-Xmx2g -Dfile.encoding=UTF-8");
+        // A run configuration's own MAVEN_OPTS wins over the settings default.
+        let mut config = RunConfig {
+            id: "maven:goal:x".into(),
+            name: "x".into(),
+            kind: "maven".into(),
+            command: "mvn".into(),
+            args: vec!["compile".into()],
+            cwd: None,
+            env: std::collections::BTreeMap::from([("MAVEN_OPTS".into(), "-Xmx512m".into())]),
+            detected: true,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        apply_maven_env(&mut config, root, &s);
+        assert_eq!(config.env["MAVEN_OPTS"], "-Xmx512m");
+        assert_eq!(config.env["MVND_OPTS"], "-Xmx2g -Dfile.encoding=UTF-8");
     }
 
     #[test]
