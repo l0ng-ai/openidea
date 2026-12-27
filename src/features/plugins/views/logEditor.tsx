@@ -11,7 +11,7 @@ import { logLanguage } from "@/editor/core/cm/log";
 import { boundedAppend } from "@/editor/core/cm/logAppend";
 import { caretExtension, fontZoom, setFontZoom, softWrapActive, stepFontZoom } from "@/editor/core/cm/prefs";
 import { fontExtension, heavyExtension, lineNumbersExtension, prefsOf } from "@/editor/core/cm/setup";
-import { openideaTheme } from "@/editor/core/cm/theme";
+import { openideaTheme, textCursorFor } from "@/editor/core/cm/theme";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { executeAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -29,6 +29,7 @@ import { outputChanges } from "./outputDiff";
 import { outputKey, usePluginOutput } from "./outputStore";
 import { ptyBridge } from "./ptyBridge";
 import { wheelZoomStep } from "@/platform/wheelZoom";
+import { usePlatform } from "@/platform/platformInfo";
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g; // eslint-disable-line no-control-regex
 
@@ -164,6 +165,7 @@ function PluginLogEditorBody({ input, data }: { input: EditorInput; data: Plugin
           fontZoom,
           wheelZoom,
           caretRowHighlight,
+          textCursorFor(usePlatform.getState().os),
           openideaTheme,
           highlightSpecialChars(),
           syntaxHighlighting(openideaHighlightStyle),

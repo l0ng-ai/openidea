@@ -2796,6 +2796,7 @@ pub(crate) async fn run_menu_build(
         let problems = &launch_project.build_problems;
         // Replaces what a Gradle run of these modules reported, too.
         let android = plan.is_android().then(|| problems.begin(GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, &sink));
+        let started = std::time::SystemTime::now();
         let result = compile::run(&root, &plan, &token, &|e| {
             let _ = on_event.send(e);
         });
@@ -2815,11 +2816,11 @@ pub(crate) async fn run_menu_build(
         let recordable = kept.iter().all(|(before, file)| modified(file) == *before);
         if result.success && single && kind == BuildKind::Build && recordable {
             let model = with_profiles(load(&alone()), &cache);
-            compile::record_menu_build(&cache, &root, &model, file.as_deref(), &token);
+            compile::record_menu_build(&cache, &root, &model, file.as_deref(), started, &token);
             // Only a project build covers every changed module; after Build Module the
             // others may still be stale.
             if file.is_none() {
-                compile::record_module_build(&cache, &root, &model, &token);
+                compile::record_module_build(&cache, &root, &model, started, &token);
             }
         }
         if let Some(generation) = android {

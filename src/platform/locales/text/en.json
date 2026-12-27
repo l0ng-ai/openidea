@@ -9847,5 +9847,15 @@
   "iOS subsystem": "iOS subsystem",
   "Process or thread id": "Process or thread id",
   "Recent window (e.g. 5m)": "Recent window (e.g. 5m)",
-  "crash or stacktrace": "crash or stacktrace"
+  "crash or stacktrace": "crash or stacktrace",
+  "Read files under the folder set in the `{key}` setting, outside the project": "Read files under the folder set in the `{key}` setting, outside the project",
+  "Could not approve the folder of the {setting} setting for {name}": "Could not approve the folder of the {setting} setting for {name}",
+  "Could not revoke the folder of the {setting} setting for {name}": "Could not revoke the folder of the {setting} setting for {name}",
+  "The “{setting}” setting now holds {pending}. Approve it to let the plugin read files under this folder.": "The “{setting}” setting now holds {pending}. Approve it to let the plugin read files under this folder.",
+  "The folder set in the “{setting}” setting ({path}). Remove it to leave it unapproved.": "The folder set in the “{setting}” setting ({path}). Remove it to leave it unapproved.",
+  "Enter an absolute folder path (or ~/…).": "Enter an absolute folder path (or ~/…).",
+  "Allow {name} to read files under {folderPath}?": "Allow {name} to read files under {folderPath}?",
+  "This folder comes from the plugin's “{key}” setting.": "This folder comes from the plugin's “{key}” setting.",
+  "The plugin will be able to read any file inside this folder, outside the project.": "The plugin will be able to read any file inside this folder, outside the project.",
+  "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.": "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions."
 }

@@ -11,7 +11,7 @@ import { overviewLane } from "@/editor/core/cm/lanes";
 import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
 import { caretExtension, fontZoom, setFontZoom, stepFontZoom } from "@/editor/core/cm/prefs";
 import { foldingFor, fontExtension, heavyExtension, lineNumbersExtension } from "@/editor/core/cm/setup";
-import { openideaTheme } from "@/editor/core/cm/theme";
+import { openideaTheme, textCursorFor } from "@/editor/core/cm/theme";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { executeAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -33,6 +33,7 @@ import {
 } from "./contentTab";
 import { ensureSession } from "./contentSession";
 import { wheelZoomStep } from "@/platform/wheelZoom";
+import { usePlatform } from "@/platform/platformInfo";
 
 function isActionStroke(stroke: string | null, actionId: string): boolean {
   return !!stroke && bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
@@ -302,6 +303,7 @@ function PluginContentEditorBody({ input, initialData }: { input: EditorInput; i
           fontZoom,
           wheelZoom,
           caretRowHighlight,
+          textCursorFor(usePlatform.getState().os),
           openideaTheme,
           highlightSpecialChars(),
           syntaxHighlighting(openideaHighlightStyle),

@@ -113,6 +113,10 @@ export function capabilityDescription(cap: CapabilityInfo): string {
     const bin = cap.id.slice(8);
     return tx`Run ${bin} — equivalent to running arbitrary code on this machine`;
   }
+  if (cap.id.startsWith("fs.read:setting:")) {
+    const key = cap.id.slice("fs.read:setting:".length);
+    return tx`Read files under the folder set in the \`${key}\` setting, outside the project`;
+  }
   if (cap.id.startsWith("fs.read:")) {
     const path = cap.id.slice(8);
     return tx`Read files under ${path}, outside the project`;

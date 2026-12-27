@@ -401,6 +401,18 @@ it("records the approval when the applied host is allowed, and forgets it when c
     expect(approveNetSetting).toHaveBeenCalledWith("example.helper", "server", false, "jira.corp.example"),
   );
 
+  // Denying another host drops the approval of the earlier one.
+  fireEvent.change(screen.getByRole("textbox", { name: "Server" }), { target: { value: "other.corp.example" } });
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "other.corp.example" },
+    }),
+  );
+  const denying = applySettings();
+  await user.click(await screen.findByRole("button", { name: "Deny" }));
+  await act(() => denying);
+  expect(forgetNetSetting).toHaveBeenCalledTimes(1);
+
   // Clearing the value forgets the approval without a dialog.
   fireEvent.change(screen.getByRole("textbox", { name: "Server" }), { target: { value: "" } });
   await waitFor(() =>
@@ -409,8 +421,81 @@ it("records the approval when the applied host is allowed, and forgets it when c
     }),
   );
   await act(() => applySettings());
-  await waitFor(() => expect(forgetNetSetting).toHaveBeenCalledWith("example.helper", "server", false));
+  await waitFor(() => expect(forgetNetSetting).toHaveBeenCalledTimes(2));
+  expect(forgetNetSetting).toHaveBeenLastCalledWith("example.helper", "server", false);
   expect(screen.queryByText(/Allow Helper to connect/)).toBeNull();
+});
+
+it("approves a fs.read:setting folder when applied and forgets it when cleared", async () => {
+  const user = userEvent.setup();
+  const approveFsReadSetting = vi.fn(async () => ({}) as never);
+  const forgetFsReadSetting = vi.fn(async () => ({}) as never);
+  setPluginsBackend({ ...createMemoryPluginsBackend([]), approveFsReadSetting, forgetFsReadSetting });
+  const { usePlugins } = await import("../store");
+  const plugin = {
+    id: "example.helper",
+    name: "Helper",
+    netSettings: [],
+    fsReadSettings: [],
+    capabilities: [
+      {
+        id: "fs.read:setting:server",
+        risk: "high",
+        description: "Read files under the folder set in the `server` setting, outside the project",
+        optional: true,
+        granted: true,
+      },
+    ],
+  };
+  act(() => {
+    usePlugins.setState({ plugins: [plugin as never] });
+  });
+  render(
+    <>
+      <MessagesHost />
+      <Harness page="server" />
+    </>,
+  );
+  // Folder picker button is offered next to the setting input.
+  expect(screen.getByRole("button", { name: "Browse…" })).toBeInTheDocument();
+
+  fireEvent.change(screen.getByRole("textbox", { name: "Server" }), { target: { value: "/Users/me/uploads" } });
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "/Users/me/uploads" },
+    }),
+  );
+  const applying = applySettings();
+  await user.click(await screen.findByRole("button", { name: "Allow" }));
+  await act(() => applying);
+  await waitFor(() =>
+    expect(approveFsReadSetting).toHaveBeenCalledWith("example.helper", "server", "/Users/me/uploads"),
+  );
+
+  // Denying another folder drops the approval of the earlier one.
+  fireEvent.change(screen.getByRole("textbox", { name: "Server" }), { target: { value: "/Users/me/other" } });
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "/Users/me/other" },
+    }),
+  );
+  const denying = applySettings();
+  await user.click(await screen.findByRole("button", { name: "Deny" }));
+  await act(() => denying);
+  expect(forgetFsReadSetting).toHaveBeenCalledTimes(1);
+  expect(approveFsReadSetting).toHaveBeenCalledTimes(1);
+
+  // Clearing the value forgets the approval without a dialog.
+  fireEvent.change(screen.getByRole("textbox", { name: "Server" }), { target: { value: "" } });
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "" },
+    }),
+  );
+  await act(() => applySettings());
+  await waitFor(() => expect(forgetFsReadSetting).toHaveBeenCalledTimes(2));
+  expect(forgetFsReadSetting).toHaveBeenLastCalledWith("example.helper", "server");
+  expect(screen.queryByText(/Allow Helper to read files under/)).toBeNull();
 });
 
 it("lists the plugin's declared secrets on its settings page", async () => {

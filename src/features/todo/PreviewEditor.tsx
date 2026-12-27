@@ -16,7 +16,8 @@ import { Compartment, EditorState } from "@codemirror/state";
 import { history } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
 import { syntaxHighlighting } from "@codemirror/language";
-import { openideaTheme } from "@/editor/core/cm/theme";
+import { openideaTheme, textCursorFor } from "@/editor/core/cm/theme";
+import { usePlatform } from "@/platform/platformInfo";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { previewColours } from "@/editor/core/cm/backendHighlights";
 import { findLanguageDescription } from "@/editor/core/cm/languages";
@@ -89,6 +90,7 @@ export function PreviewEditor({
           state: EditorState.create({
             doc: att.text(),
             extensions: [
+              textCursorFor(usePlatform.getState().os),
               openideaTheme,
               syntaxHighlighting(openideaHighlightStyle),
               lineNumbers(),
