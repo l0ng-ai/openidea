@@ -81,7 +81,7 @@ import { highestImageNumber, prependImagePrompt, retainedImages } from "./compos
 import { withQuote } from "./conversation";
 import { asksInCard } from "./permission";
 import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
-import { loadReview, receiveReview, resetReview } from "./review/store";
+import { loadReview, receiveReview, resetReview, warnLeftOut } from "./review/store";
 import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from "./organizationSync";
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
 import {
@@ -1306,6 +1306,7 @@ function onEvent(e: AgentEvent) {
   switch (e.type) {
     case "review":
       receiveReview(e.files);
+      if (e.leftOut && !auxiliaryWindow()) warnLeftOut();
       break;
     case "taskOrganization":
       receiveOrganization(e.revision, e.organization);

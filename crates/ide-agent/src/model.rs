@@ -1560,6 +1560,11 @@ pub struct AgentTaskGroup {
 pub enum AgentEvent {
     Review {
         files: Vec<crate::review::AgentReviewFile>,
+        /// The queue is full: from here on files the agent changes are left out of it. Said once
+        /// until the turns under way end.
+        #[serde(default, skip_serializing_if = "is_false")]
+        #[specta(optional)]
+        left_out: bool,
     },
     TaskOrganization {
         revision: u32,

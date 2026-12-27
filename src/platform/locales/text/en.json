@@ -9490,6 +9490,8 @@
   "Keep Agent Changes in File": "Keep Agent Changes in File",
   "Keep All Agent Changes": "Keep All Agent Changes",
   "Couldn't keep the agent's changes": "Couldn't keep the agent's changes",
+  "Some agent changes aren't marked for review": "Some agent changes aren't marked for review",
+  "The changes waiting for Keep or Undo already take up 64 MB. Keep or undo some to make room for the next turn. Show changes in the task lists every file.": "The changes waiting for Keep or Undo already take up 64 MB. Keep or undo some to make room for the next turn. Show changes in the task lists every file.",
   "Some changes are new since they were shown; they still wait": "Some changes are new since they were shown; they still wait",
   "Undo Changes": "Undo Changes",
   "Delete File": "Delete File",

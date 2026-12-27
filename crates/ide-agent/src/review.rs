@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 mod checkouts;
 mod compat;
+mod files;
 mod format;
 mod keep;
 mod restored;
@@ -271,8 +272,13 @@ struct Unsaved {
 
 #[derive(Default)]
 struct State {
-    files: BTreeMap<PathBuf, File>,
+    files: files::Files,
     turns: BTreeMap<String, Turn>,
+    /// Files an agent changed in the turns under way that the queue had no room for. They stay
+    /// out until the turns end, room or not: by then the text before the agent would be a guess.
+    left_out: BTreeSet<PathBuf>,
+    /// The client was told of `left_out`.
+    told: bool,
     background: BTreeSet<String>,
     commits: BTreeMap<PathBuf, Arc<Mutex<()>>>,
     heads: BTreeMap<PathBuf, Option<String>>,
@@ -389,6 +395,22 @@ impl State {
             .collect()
     }
 
+    /// Whether a file the agent changed may enter the queue. One already there is never given up
+    /// for the limit: the user has seen it wait.
+    fn admits(&mut self, path: &Path, base: Option<&str>, text: &str) -> bool {
+        if !self.left_out.contains(path) && self.files.has_room(base, text) {
+            return true;
+        }
+        if self.left_out.insert(path.to_owned()) {
+            tracing::warn!("no room in the review queue for {}", path.display());
+        }
+        // Nothing is compared with it any more.
+        for turn in self.turns.values_mut() {
+            turn.seen.remove(path);
+        }
+        false
+    }
+
     fn put(&mut self, path: PathBuf, base: Option<String>, text: String) {
         if self.files.get(&path).is_some_and(|f| f.base == base && f.text == text) {
             return;
@@ -481,7 +503,12 @@ impl State {
             }
             // The file had left the queue: everything but the returned hunks is accepted.
             (None, Some(restored)) => Some(restored.rest.clone()),
-            (None, None) if author == Author::Agent => before.map(str::to_owned),
+            (None, None) if author == Author::Agent => {
+                if before != Some(after.as_str()) && !self.admits(&path, before, &after) {
+                    return;
+                }
+                before.map(str::to_owned)
+            }
             (None, None) => return,
         };
         if let Some((old, _)) = &previous
@@ -1192,6 +1219,9 @@ impl State {
             if open.contains(&path) || missing.contains(&path) || at.owner(&path).is_none() {
                 continue;
             }
+            if self.left_out.contains(&path) {
+                continue;
+            }
             if !ide_core::canonicalize(&path).is_ok_and(|canonical| canonical.starts_with(&at.base)) {
                 continue;
             }
@@ -1338,7 +1368,8 @@ impl Shared {
             });
         }
         // Waiting for an author changes what can be done with a file, not its revision.
-        let dirty = revision != state.revision || waiting != state.waiting();
+        let left_out = !state.left_out.is_empty() && !std::mem::replace(&mut state.told, true);
+        let dirty = left_out || revision != state.revision || waiting != state.waiting();
         if state.turns.is_empty() && state.files.is_empty() && !state.commits.values().any(|gate| gate.is_locked()) {
             state.unsaved.retain(|_, u| u.outside.is_some());
             state.heads.clear();
@@ -1346,6 +1377,8 @@ impl Shared {
         }
         if state.turns.is_empty() {
             state.vouched.clear();
+            state.left_out.clear();
+            state.told = false;
         }
         let active = state.active();
         self.review.active.store(active, Ordering::Release);
@@ -1369,7 +1402,7 @@ impl Shared {
             });
         }
         if let Some(files) = files {
-            self.emit(AgentEvent::Review { files });
+            self.emit(AgentEvent::Review { files, left_out });
         }
         result
     }
@@ -1912,6 +1945,13 @@ impl AgentManager {
                 if let (Some(mark), Ok(rest)) = (state.left.remove(&path), path.strip_prefix(from)) {
                     let target = if path == from { to.to_owned() } else { to.join(rest) };
                     state.left.insert(target, mark);
+                }
+            }
+            let left_out: Vec<_> = state.left_out.iter().filter(|p| p.starts_with(from)).cloned().collect();
+            for path in left_out {
+                state.left_out.remove(&path);
+                if let Ok(rest) = path.strip_prefix(from) {
+                    state.left_out.insert(if path == from { to.to_owned() } else { to.join(rest) });
                 }
             }
             for path in moved {
