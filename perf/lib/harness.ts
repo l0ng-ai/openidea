@@ -128,6 +128,9 @@ export class Harness {
       (error: unknown) => ({ ok: false as const, error }),
     );
     try {
+      // Evaluations run in order: once this one returned, `waitShown` watches. A page still busy would
+      // handle the input first, and what it shows would count as shown before.
+      await this.inPage(() => undefined);
       if ((await trigger()) === false) throw new Error("measurement trigger returned false");
       const result = await done;
       if (!result.ok) throw result.error;

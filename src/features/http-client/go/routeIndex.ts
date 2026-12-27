@@ -10,6 +10,7 @@ import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "
 import { fileChanges, type FileChange } from "../fileChanges";
 import { mentionsGoRoutes, routesOf, type GoRoute } from "./routes";
 import { parseGo, type GoFile } from "./source";
+import { readRouteSources } from "../routeSources";
 
 export const GO_ENDPOINTS = "http.go";
 
@@ -197,7 +198,7 @@ const mayBeFolder = (root: string, path: string) =>
 async function scan(root: string): Promise<Map<string, GoFile>> {
   const files = new Map<string, GoFile>();
   let paused = performance.now();
-  for (const source of await call(commands.goRouteSources())) {
+  for (const source of await readRouteSources("goRouteSources")) {
     const path = ipcPath(source.path);
     const rel = sourcePath(root, path);
     if (rel !== null) files.set(path, parseGo({ path, rel, text: source.text }));

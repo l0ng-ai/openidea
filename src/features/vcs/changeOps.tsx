@@ -1,6 +1,6 @@
 /** Local change operations: commit, rollback, add, stash. */
 import { Fragment, useEffect, useId, useState } from "react";
-import type { CommitApplyKind, CommitOptions, CommitSelection, FileStatus, Stash } from "@/bindings";
+import type { CommitOptions, CommitSelection, FileStatus, Stash } from "@/bindings";
 import { attachDocument, onEditorEvent } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
 import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
@@ -10,7 +10,7 @@ import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { ask } from "@/workbench/messages";
 import { upsertTaskSoon } from "@/workbench/tasks";
 import { deleteNotice, deleteToTrash } from "@/workbench/trashDelete";
-import { groupOf, remainingOverrides, renamedFromPath } from "./changes";
+import { remainingOverrides, renamedFromPath } from "./changes";
 import { runCommitChecks, runCommitModifications, syncCommitEdits } from "./commitChecks";
 import {
   commitTargetsGit,
@@ -38,7 +38,7 @@ import { useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
 import { confirmDialog, openDialog } from "./dialogs";
 import { validateBranchName } from "./branchOps";
-import { useBranches, useBranchInfo } from "./gitMenuDialogs";
+import { useBranches, useBranchInfo } from "./branchQueries";
 import { RepoPicker } from "./RepoPicker";
 import { addFilesTitle, baseName, committedRevisions, effectiveKind, stripSlash, vcsNameOf } from "./model";
 import { completedText, errorMessage, logConsole, notify, runOp, saveAll, stoppedText } from "./ops";
@@ -70,15 +70,13 @@ import { tx, txPart, txTemplate } from "@/platform/i18n";
 import type { EarlierAmend } from "./amendTargets";
 import { inspectSubmoduleRollback } from "./submoduleRollback";
 import { bulkStagePaths, hasIndex, isIntentToAdd, stashableRoots, stagingAreaOn } from "./staging";
-
-export function firstLine(message: string): string {
-  return (
-    message
-      .split("\n")
-      .find((l) => l.trim())
-      ?.trim() ?? ""
-  );
-}
+import {
+  firstLine,
+  KEEP_AMEND_COMMIT,
+  selectedApplyOperations,
+  hasSelectedApplyOperation,
+  addToVcsTargets,
+} from "./changeTargets";
 
 export interface CommittedRepository {
   repo: string | null;
@@ -86,7 +84,6 @@ export interface CommittedRepository {
   continuedApply?: true;
 }
 
-export const KEEP_AMEND_COMMIT = "vcs.keepAmendCommit";
 const AMEND_CONFLICT_NOTICE = "vcs.amendConflict";
 const KEEP_AMEND_LABEL = "Create Amend Commit Anyway";
 
@@ -239,19 +236,6 @@ export async function withCommitOperation<T>(
     activeCommit = null;
     useCommit.setState({ operation: null, committingHunk: false });
   }
-}
-
-function selectedApplyOperations(repositories: readonly (string | null)[]) {
-  const { root, roots, operations } = useVcs.getState();
-  return repositories.flatMap<{ repo: string; op: CommitApplyKind }>((target) => {
-    const repo = target ?? roots[0] ?? root;
-    const op = repo ? operations[repo] : null;
-    return repo && (op === "cherry-pick" || op === "revert") ? [{ repo, op }] : [];
-  });
-}
-
-export function hasSelectedApplyOperation(): boolean {
-  return selectedApplyOperations(currentPlan().repositories).length > 0;
 }
 
 function warnAmendTargetChanged() {
@@ -754,26 +738,6 @@ export async function deleteFiles(paths: readonly string[]) {
   );
 }
 
-/** Files the Rollback action applies to by default. */
-export function rollbackCandidates(
-  paths?: readonly string[],
-  status: readonly FileStatus[] = useVcs.getState().status,
-): FileStatus[] {
-  const changed = status.filter((f) => {
-    const g = groupOf(f);
-    return g === "changes" || g === "conflicts";
-  });
-  if (!paths?.length) return changed;
-  const set = new Set(paths.map(stripSlash));
-  // A selected change is just that change; other paths are folders and take the changes below them.
-  const entries = new Set(status.map((f) => stripSlash(f.path)));
-  const folders = [...set].filter((s) => !entries.has(s));
-  return changed.filter((f) => {
-    const p = stripSlash(f.path);
-    return set.has(p) || folders.some((s) => p.startsWith(s + "/"));
-  });
-}
-
 // Git stores an empty placeholder for intent-to-add. Restoring it would overwrite the working file.
 function rollbackKind(file: FileStatus) {
   return isIntentToAdd(file) && hasIndex(file.path) ? "added" : effectiveKind(file);
@@ -988,20 +952,6 @@ function RollbackDialog({
       </div>
     </Dialog>
   );
-}
-
-/**
- * Add to VCS targets: the unversioned files among `paths` or below a selected
- * directory. Tracked changes inside a directory are not staged (unlike `git add -A dir`).
- */
-export function addToVcsTargets(paths: readonly string[], status: readonly FileStatus[]): string[] {
-  const untracked = status.filter((f) => effectiveKind(f) === "untracked").map((f) => stripSlash(f.path));
-  const out = new Set<string>();
-  for (const raw of paths) {
-    const p = stripSlash(raw);
-    for (const u of untracked) if (u === p || u.startsWith(`${p}/`)) out.add(u);
-  }
-  return [...out];
 }
 
 /** Puts unversioned files under version control (`git add`, `svn add`). */

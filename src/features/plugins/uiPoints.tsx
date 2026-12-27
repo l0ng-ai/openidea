@@ -25,7 +25,7 @@ import { executeAction, getAction } from "@/platform/actions";
 import { evaluateWhen, getContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
-import { addFileIconProvider, bumpFileIconRevision, registerExternalIcons, type MenuItem } from "@/ui";
+import { addFileIconProvider, bumpFileIconRevision, lazyComponent, registerExternalIcons, type MenuItem } from "@/ui";
 import {
   buildNodesArg,
   buildNodeWhenContext,
@@ -39,8 +39,6 @@ import {
   type DatabaseSchemaContext,
   type DatabaseSourceContext,
   type DatabaseTableContext,
-} from "@/workbench/contributions";
-import {
   defaultTextEditorWrapperFor,
   firstMatchedFileEditorCandidate,
   maybeEditorService,
@@ -108,14 +106,9 @@ import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigF
 import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
 import { projectUrlHandler, type UrlHandlerDecl } from "./urlHandlers";
 import { registerContentActions } from "./views/contentActions";
-import {
-  PluginContentEditor,
-  pluginContentEditorDocument,
-  pluginContentEditorIcon,
-  pluginContentEditorTitle,
-} from "./views/contentEditor";
+import { pluginContentEditorDocument, pluginContentEditorIcon, pluginContentEditorTitle } from "./views/contentSession";
 import { type DocumentSessionDecl, PLUGIN_CONTENT_EDITOR_KIND } from "./views/contentTab";
-import { PLUGIN_LOG_EDITOR_KIND, PluginLogEditor, pluginLogEditorTitle } from "./views/logEditor";
+import { PLUGIN_LOG_EDITOR_KIND, pluginLogEditorTitle } from "./views/logEditorKind";
 import {
   PLUGIN_WEB_TAB_EDITOR_KIND,
   clearWebTabs,
@@ -1083,14 +1076,14 @@ export function startViewUi(
     }),
     registerEditorKind({
       kind: PLUGIN_LOG_EDITOR_KIND,
-      component: PluginLogEditor,
+      component: lazyComponent(() => import("./views/logEditor").then((m) => m.PluginLogEditor)),
       keepAlive: true,
       title: pluginLogEditorTitle,
       icon: () => "file-log",
     }),
     registerEditorKind({
       kind: PLUGIN_CONTENT_EDITOR_KIND,
-      component: PluginContentEditor,
+      component: lazyComponent(() => import("./views/contentEditor").then((m) => m.PluginContentEditor)),
       keepAlive: true,
       restorable: true,
       title: pluginContentEditorTitle,

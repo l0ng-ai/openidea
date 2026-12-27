@@ -92,7 +92,19 @@ test("the main toolbar compresses long labels before a short branch name", async
     label.evaluate((element) => ({ shown: element.clientWidth, preferred: element.scrollWidth }));
   const labels = [project, branch, run];
 
+  // A feature that is still loading may add its own toolbar button and take room from the labels.
+  await page.evaluate(async () => {
+    const readiness = "/src/platform/startupReadiness.ts";
+    await (await import(/* @vite-ignore */ readiness)).featuresReady();
+  });
   await page.setViewportSize({ width: 1150, height: 620 });
+  await expect
+    .poll(async () => {
+      const before = JSON.stringify(await Promise.all(labels.map(width)));
+      await page.waitForTimeout(150);
+      return JSON.stringify(await Promise.all(labels.map(width))) === before;
+    })
+    .toBe(true);
   const expanded = await Promise.all(labels.map(width));
   // 868: IDEA's 10px item gaps (MainToolbar.Icon.insets 6,5,4,5) take 48px more than 4px gaps
   // would, so the bar needs that much more for the two long labels to shrink while the branch stays whole.

@@ -204,13 +204,32 @@ export const useEditorRegistry = create<EditorRegistry>(() => ({
  * register at any time.
  */
 export function registerEditorContribution(c: EditorContribution): () => void {
-  useEditorRegistry.setState((s) => ({ contributions: new Map(s.contributions).set(c.id, c) }));
-  return () =>
-    useEditorRegistry.setState((s) => {
-      const contributions = new Map(s.contributions);
-      contributions.delete(c.id);
-      return { contributions };
-    });
+  updateContributions((contributions) => contributions.set(c.id, c));
+  return () => updateContributions((contributions) => contributions.delete(c.id));
+}
+
+type ContributionsUpdate = (contributions: Map<string, EditorContribution>) => void;
+let batch: ContributionsUpdate[] | null = null;
+
+function updateContributions(update: ContributionsUpdate) {
+  if (batch) return void batch.push(update);
+  useEditorRegistry.setState((s) => {
+    const contributions = new Map(s.contributions);
+    update(contributions);
+    return { contributions };
+  });
+}
+
+/** Contributions `run` registers and removes reconfigure the open editors once, after it. */
+export function batchEditorContributions<T>(run: () => T): T {
+  if (batch) return run();
+  const updates: ContributionsUpdate[] = (batch = []);
+  try {
+    return run();
+  } finally {
+    batch = null;
+    if (updates.length) updateContributions((contributions) => updates.forEach((update) => update(contributions)));
+  }
 }
 
 export function editorContributions(): EditorContribution[] {

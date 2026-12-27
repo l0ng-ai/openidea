@@ -25,41 +25,44 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties }
 import clsx from "clsx";
 import { create } from "zustand";
 import coreRaw from "virtual:icons-core";
+import iconFolders from "virtual:icons-rest";
 import { useCustomAppIcon } from "@/platform/appIcon";
+import { workbenchDocuments } from "./popupDocument";
 import styles from "./icons.module.css";
 
 const RAW: Record<string, string> = { ...coreRaw };
-let restLoading: Promise<void> | null = null;
+
+/** Folders of the icon set being loaded, and those loaded already. */
+const loadingFolders = new Set<string>();
+const settledFolders = new Set<string>();
+let repaintQueued = false;
 
 /**
- * Loads the icon set's non-core SVGs (agent logos, toolbars, file types…) after start-up.
- * The core set is synchronous so the first frame has its folder, tool window and file icons.
+ * Whether `file` is in a folder of the icon set still to load; asking starts loading it. The core
+ * set (folders, tool windows, common toolbar icons) is synchronous so the first frame has it; the
+ * other folders (file types, databases, agent logos…) load when one of their icons is first
+ * drawn, which stays empty until then.
  */
-export function loadAllIcons(): Promise<void> {
-  if (restLoading) return restLoading;
-  restLoading = import("virtual:icons-rest")
-    .then(({ default: rest }) => {
-      Object.assign(RAW, rest);
-      prepared.clear();
-      useFileIconRevision.setState((n) => n + 1, true);
+function iconFolderPending(file: string): boolean {
+  const folder = file.slice(0, file.lastIndexOf("/"));
+  if (settledFolders.has(folder) || !Object.hasOwn(iconFolders, folder)) return false;
+  if (loadingFolders.has(folder)) return true;
+  loadingFolders.add(folder);
+  iconFolders[folder]!()
+    .then(({ default: icons }) => {
+      Object.assign(RAW, icons);
+      settledFolders.add(folder);
+      // Folders asked for together arrive together: redraw once.
+      if (repaintQueued) return;
+      repaintQueued = true;
+      queueMicrotask(() => {
+        repaintQueued = false;
+        useFileIconRevision.setState((n) => n + 1, true);
+      });
     })
-    .catch((error: unknown) => {
-      restLoading = null;
-      console.error("could not load icons", error);
-    });
-  return restLoading;
-}
-
-// Let every window (including auxiliary windows that never activate the feature list)
-// fetch the remaining icons after its first paint. Development and tests include the
-// whole set in the core module already.
-if (
-  typeof window !== "undefined" &&
-  typeof window.setTimeout === "function" &&
-  import.meta.env.MODE !== "development" &&
-  import.meta.env.MODE !== "test"
-) {
-  window.setTimeout(() => void loadAllIcons(), 150);
+    .catch((error: unknown) => console.error("could not load icons", error))
+    .finally(() => loadingFolders.delete(folder));
+  return true;
 }
 
 const ICONS = {
@@ -1044,9 +1047,13 @@ interface Prepared {
   mono: boolean;
 }
 
+/** A path of the icon set as a file below `src/ui`, without the extension. */
+const iconFile = (path: string) =>
+  path.startsWith("openidea/") || path.startsWith("brands/") ? path : `expui/${path}`;
+
 function raw(path: string): string | undefined {
   if (path.startsWith(EXTERNAL_PREFIX)) return EXTERNAL.get(path);
-  return RAW[path.startsWith("openidea/") || path.startsWith("brands/") ? `./${path}.svg` : `./expui/${path}.svg`];
+  return RAW[`./${iconFile(path)}.svg`];
 }
 
 function parse(svg: string): Variant {
@@ -1121,6 +1128,8 @@ function prepare(path: string, large: boolean): Prepared | null {
   if (out !== undefined) return out;
   const base = large && raw(`${path}@20x20`) ? `${path}@20x20` : path;
   const lightSrc = raw(base);
+  // Drawn empty, and again once its folder is loaded.
+  if (!lightSrc && !path.startsWith(EXTERNAL_PREFIX) && iconFolderPending(iconFile(path))) return EMPTY;
   out = null;
   if (lightSrc) {
     const b = build(lightSrc, raw(`${base}_dark`), path.startsWith("breakpoints/"));
@@ -1325,11 +1334,13 @@ function markupData(name: string, size: number, className?: string) {
 
 function repaintMarkup() {
   if (typeof document === "undefined") return;
-  for (const el of document.querySelectorAll<HTMLElement | SVGElement>("[data-icon][data-icon-size]")) {
-    const name = el.getAttribute("data-icon") ?? "";
-    const size = Number(el.getAttribute("data-icon-size")) || 16;
-    const className = el.getAttribute("data-icon-class") ?? undefined;
-    el.outerHTML = iconMarkupOrFallback(name, size, className);
+  for (const doc of workbenchDocuments()) {
+    for (const el of doc.querySelectorAll<HTMLElement | SVGElement>("[data-icon][data-icon-size]")) {
+      const name = el.getAttribute("data-icon") ?? "";
+      const size = Number(el.getAttribute("data-icon-size")) || 16;
+      const className = el.getAttribute("data-icon-class") ?? undefined;
+      el.outerHTML = iconMarkupOrFallback(name, size, className);
+    }
   }
 }
 
