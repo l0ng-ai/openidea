@@ -68,6 +68,7 @@ import { tx } from "@/platform/i18n";
 const BookmarkPopupsOverlay = lazyWhen(
   () => useBookmarkPopups((s) => !!(s.chooser || s.list || s.editing || s.naming)),
   () => import("./bookmarks/BookmarkPopups").then((m) => m.BookmarkPopupsOverlay),
+  { prefetch: true },
 );
 
 const MAX_QUERY = 200;

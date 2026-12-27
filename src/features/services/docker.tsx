@@ -250,9 +250,6 @@ function menu(item: ServiceTreeItem): MenuItem[] {
   return items;
 }
 
-// ---------------------------------------------------------------------------
-// Detail pane
-
 export function DockerTaskBanner() {
   const task = useServices((s) => s.task);
   const txTemplate = useTxTemplate();

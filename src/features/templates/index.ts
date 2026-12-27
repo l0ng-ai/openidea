@@ -42,6 +42,7 @@ import {
 const ChooserHost = lazyWhen(
   () => useChooser((s) => s.request !== null),
   () => import("./popup/Chooser").then((m) => m.ChooserHost),
+  { prefetch: true },
 );
 
 const AbbreviationDialogHost = lazyWhen(

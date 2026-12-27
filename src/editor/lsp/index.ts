@@ -104,6 +104,7 @@ import { useLspPopup } from "./popupStore";
 const LspPopups = lazyWhen(
   () => useLspPopup((s) => s.popup !== null),
   () => import("./Popups").then((m) => m.LspPopups),
+  { prefetch: true },
 );
 const DocumentationWindow = lazyComponent(() => import("./Popups").then((m) => m.DocumentationWindow));
 

@@ -133,7 +133,6 @@ export function toggleExcludedUsages(excluded: ReadonlySet<string>, usages: read
   return next;
 }
 
-/** The search's file groups as the tree shows them (access filter applied, files left empty dropped). */
 /** `lead` among the results shown: a rerun can find another usage where this one was. */
 function shownUsage(files: readonly Node[], lead: Node & { kind: "usage" }): Node | null {
   const file = files.find((f) => f.key === lead.usage.path);
@@ -413,9 +412,6 @@ export function UsagesView() {
     </div>
   );
 }
-
-// ---------------------------------------------------------------------------
-// ⋮ menu entries (options live with the tab model in ./usages).
 
 const DEFAULT_PREVIEW_LAYOUT = { usages: 50, preview: 50 };
 

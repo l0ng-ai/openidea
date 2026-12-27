@@ -11,6 +11,7 @@ import { showRunAnything, useRunAnything } from "./state";
 const RunAnythingHost = lazyWhen(
   () => useRunAnything((s) => s.open),
   () => import("./RunAnything").then((m) => m.RunAnythingHost),
+  { prefetch: true },
 );
 
 export function activate(): () => void {

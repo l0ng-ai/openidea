@@ -1221,7 +1221,6 @@ function ImportsOnPasteDialog({ popup }: { popup: Extract<LspPopup, { kind: "imp
   );
 }
 
-/** Status bar text while ⌘⇧F7 usages are highlighted ("3 usages of 'x' found…"). */
 /** Overlay host: renders the current LSP popup, if any. */
 export function LspPopups() {
   const popup = useLspPopup((s) => s.popup);

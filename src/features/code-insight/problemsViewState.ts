@@ -1,5 +1,4 @@
 /** What the Problems window shows and how; the window itself loads when it is shown. */
-/** Problems tool window: "File" (current editor) and "Project Errors" tabs. */
 import { create } from "zustand";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";

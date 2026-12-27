@@ -57,10 +57,6 @@ const SEVERITY_LABEL: Record<SeverityKey, string> = {
   info: "Weak warnings and hints",
 };
 
-// ---------------------------------------------------------------------------
-// View options (persisted), in the tool window's ⋮ menu. IDEA's defaults:
-// grouped by inspection, no autoscroll.
-
 const SEVERITY_RANK: Record<SeverityKey, number> = { error: 0, warning: 1, info: 2 };
 
 /** Inspections across severities, merged by name (the same check may report errors and warnings). */

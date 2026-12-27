@@ -27,6 +27,7 @@ import { create } from "zustand";
 import coreRaw from "virtual:icons-core";
 import iconFolders from "virtual:icons-rest";
 import { useCustomAppIcon } from "@/platform/appIcon";
+import { workbenchDocuments } from "./popupDocument";
 import styles from "./icons.module.css";
 
 const RAW: Record<string, string> = { ...coreRaw };
@@ -1333,11 +1334,13 @@ function markupData(name: string, size: number, className?: string) {
 
 function repaintMarkup() {
   if (typeof document === "undefined") return;
-  for (const el of document.querySelectorAll<HTMLElement | SVGElement>("[data-icon][data-icon-size]")) {
-    const name = el.getAttribute("data-icon") ?? "";
-    const size = Number(el.getAttribute("data-icon-size")) || 16;
-    const className = el.getAttribute("data-icon-class") ?? undefined;
-    el.outerHTML = iconMarkupOrFallback(name, size, className);
+  for (const doc of workbenchDocuments()) {
+    for (const el of doc.querySelectorAll<HTMLElement | SVGElement>("[data-icon][data-icon-size]")) {
+      const name = el.getAttribute("data-icon") ?? "";
+      const size = Number(el.getAttribute("data-icon-size")) || 16;
+      const className = el.getAttribute("data-icon-class") ?? undefined;
+      el.outerHTML = iconMarkupOrFallback(name, size, className);
+    }
   }
 }
 

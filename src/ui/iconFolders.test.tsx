@@ -47,3 +47,15 @@ it("tries a folder that failed again when one of its icons is next drawn", async
   expect(load).toHaveBeenCalledTimes(2);
   expect(container.querySelector("path")).not.toBeNull();
 });
+
+it("draws icon markup again in detached tool windows too", async () => {
+  load.mockResolvedValue(files);
+  const { registerPopupDocument } = await import("./popupDocument");
+  const detached = document.implementation.createHTMLDocument();
+  const unregister = registerPopupDocument(detached);
+  detached.body.innerHTML = icons.iconMarkup("file-java", 14)!;
+  expect(detached.querySelector("path")).toBeNull();
+  await act(async () => {});
+  expect(detached.querySelector("path")).not.toBeNull();
+  unregister();
+});
