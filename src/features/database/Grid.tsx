@@ -108,6 +108,8 @@ export interface GridProps {
   isModified?: (row: number, col: number) => boolean;
   editable?: boolean;
   onEdit?: (row: number, col: number, value: Cell) => void;
+  /** A value started (`true`) or stopped (`false`) being typed, before `onEdit` gets it. */
+  onEditingChange?: (editing: boolean) => void;
   /** Cells are plain text (a CSV file): the menu leaves out Set NULL and Set DEFAULT. */
   plainText?: boolean;
   /** The data source's driver: which literals boolean editors write (`t`/`f`, `1`/`0`…). */
@@ -161,6 +163,15 @@ export interface GridProps {
   /** Fired when the user scrolls near the bottom of the grid (partial preview auto-loading). */
   onReachEnd?: () => void;
   "aria-label"?: string;
+}
+
+/** Reports a value as being typed until `editing` ends or its field unmounts. */
+export function useEditingReport(editing: boolean, report: GridProps["onEditingChange"]) {
+  useEffect(() => {
+    if (!editing || !report) return;
+    report(true);
+    return () => report(false);
+  }, [editing, report]);
 }
 
 /** A selected block of cells, inclusive; `lead` is the cell last moved to. */
@@ -413,6 +424,7 @@ export function Grid(props: GridProps) {
     rawEditing.col < columns.length
       ? rawEditing
       : null;
+  useEditingReport(!!editing && !editing.readOnly, props.onEditingChange);
   /** The inline editor is being replaced or closed: its blur must not commit again. */
   const skipBlurCommit = useRef(false);
   useEffect(() => {
