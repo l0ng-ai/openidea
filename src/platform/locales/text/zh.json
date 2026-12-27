@@ -16579,5 +16579,15 @@
   "iOS subsystem": "iOS 子系统",
   "Process or thread id": "进程或线程 ID",
   "Recent window (e.g. 5m)": "时间范围（如 5m）",
-  "crash or stacktrace": "崩溃或堆栈跟踪"
+  "crash or stacktrace": "崩溃或堆栈跟踪",
+  "Read files under the folder set in the `{key}` setting, outside the project": "读取 `{key}` 设置中指定文件夹下的文件（位于项目外部）",
+  "Could not approve the folder of the {setting} setting for {name}": "无法为 {name} 批准 {setting} 设置中的文件夹",
+  "Could not revoke the folder of the {setting} setting for {name}": "无法为 {name} 撤销 {setting} 设置中的文件夹",
+  "The “{setting}” setting now holds {pending}. Approve it to let the plugin read files under this folder.": "“{setting}”设置当前的值为 {pending}。批准后插件才能读取该文件夹下的文件。",
+  "The folder set in the “{setting}” setting ({path}). Remove it to leave it unapproved.": "“{setting}”设置中指定的文件夹（{path}）。移除后将取消批准。",
+  "Enter an absolute folder path (or ~/…).": "请输入绝对文件夹路径（或 ~/…）。",
+  "Allow {name} to read files under {folderPath}?": "允许 {name} 读取 {folderPath} 下的文件吗？",
+  "This folder comes from the plugin's “{key}” setting.": "该文件夹来自插件的“{key}”设置。",
+  "The plugin will be able to read any file inside this folder, outside the project.": "插件将可以读取该文件夹内位于项目外部的所有文件。",
+  "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.": "拒绝后该文件夹保持未批准状态；你可以随时在插件权限中重新批准。"
 }
