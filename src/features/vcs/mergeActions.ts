@@ -1,5 +1,6 @@
 /** Commands target the merge editor that opened a toolbar menu or Find Action. */
 import { registerActions, type Action } from "@/platform/actions";
+import type { MergeOptions } from "./mergeOptions";
 import { setContext } from "@/platform/context";
 
 const COMMANDS = [
@@ -15,6 +16,19 @@ const COMMANDS = [
   ["reload", "Reload from Disk", "refresh"],
   ["compare", "Compare Contents", "diff"],
   ["settings", "Merge Settings", "settings"],
+  ["collapse", "Collapse Unchanged Fragments", "collapse-all"],
+  ["syncScroll", "Synchronize Scrolling"],
+  ["ignoreNone", "Do Not Ignore Whitespaces"],
+  ["ignoreTrim", "Trim whitespaces"],
+  ["ignoreWhitespace", "Ignore whitespaces"],
+  ["highlightLines", "Highlight Differences by Lines"],
+  ["highlightWords", "Highlight Differences by Words"],
+  ["showWhitespaces", "Show Whitespaces"],
+  ["showLineNumbers", "Show Line Numbers"],
+  ["showIndentGuides", "Show Indent Guides"],
+  ["breadcrumbsTop", "Show Breadcrumbs at Top"],
+  ["breadcrumbsBottom", "Show Breadcrumbs at Bottom"],
+  ["breadcrumbsHidden", "Hide Breadcrumbs"],
   ["autoApply", "Automatically Apply Non-Conflicting Changes"],
   ["resolveImportConflicts", "Resolve Conflicts in Import Statements"],
   ["compareYoursResult", "Yours and Result"],
@@ -23,6 +37,8 @@ const COMMANDS = [
   ["compareBaseYours", "Base and Yours"],
   ["compareBaseResult", "Base and Result"],
   ["compareBaseTheirs", "Base and Theirs"],
+  ["acceptLeft", "Accept Left Side", "arrow-right"],
+  ["acceptRight", "Accept Right Side", "arrow-left"],
   ["accept", "Accept"],
   ["resolveUsingYours", "Resolve Using Yours"],
   ["resolveUsingTheirs", "Resolve Using Theirs"],
@@ -41,6 +57,7 @@ export type MergeCommand = (typeof COMMANDS)[number][0];
 export interface MergeActionHost {
   enabled(command: MergeCommand): boolean;
   run(command: MergeCommand, arg?: unknown): void | Promise<void>;
+  options(): MergeOptions;
   autoApply(): boolean;
   resolveImportConflicts(): boolean;
 }
@@ -61,6 +78,24 @@ export function clearFocusedMergeEditor(host: MergeActionHost) {
   if (focused === host) setFocusedMergeEditor(null);
 }
 
+const toggles: Partial<Record<MergeCommand, (host: MergeActionHost) => boolean>> = {
+  collapse: (h) => h.options().collapse,
+  syncScroll: (h) => h.options().syncScroll,
+  ignoreNone: (h) => h.options().ignore === "none",
+  ignoreTrim: (h) => h.options().ignore === "trim",
+  ignoreWhitespace: (h) => h.options().ignore === "whitespace",
+  highlightLines: (h) => h.options().highlight === "lines",
+  highlightWords: (h) => h.options().highlight === "words",
+  showWhitespaces: (h) => h.options().showWhitespaces,
+  showLineNumbers: (h) => h.options().showLineNumbers,
+  showIndentGuides: (h) => h.options().showIndentGuides,
+  breadcrumbsTop: (h) => h.options().breadcrumbs === "top",
+  breadcrumbsBottom: (h) => h.options().breadcrumbs === "bottom",
+  breadcrumbsHidden: (h) => h.options().breadcrumbs === "hidden",
+  autoApply: (h) => h.autoApply(),
+  resolveImportConflicts: (h) => h.resolveImportConflicts(),
+};
+
 export function registerMergeActions(): () => void {
   return registerActions(
     COMMANDS.map(([command, title, icon]): Action => ({
@@ -73,12 +108,7 @@ export function registerMergeActions(): () => void {
         command === "resolveImportConflicts" ? "mergeEditorFocus && merge.resolveImportConflicts" : undefined,
       keywords: ["merge", "conflict"],
       hidden: command === "change",
-      toggled:
-        command === "autoApply"
-          ? () => focused?.autoApply() ?? false
-          : command === "resolveImportConflicts"
-            ? () => focused?.resolveImportConflicts() ?? false
-            : undefined,
+      toggled: toggles[command] ? () => !!focused && toggles[command]!(focused) : undefined,
       run: ({ arg }) => focused?.run(command, arg),
     })),
   );

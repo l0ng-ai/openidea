@@ -44,8 +44,7 @@ import {
 } from "@/editor/api";
 import { findChangedRanges } from "@/editor/core/cm/find";
 import { openExternalUrl } from "@/platform/openUrl";
-import { codeSoftWraps, whitespaceMarks } from "@/editor/core/cm/prefs";
-import { indentGuides } from "@/editor/core/cm/indentGuides";
+import { codeSoftWraps } from "@/editor/core/cm/prefs";
 import { useDocMeta } from "@/editor/core/model/document";
 import { unifiedChunkRows } from "./chunkRows";
 import { smoothScrollIntoView } from "@/editor/core/cm/smoothScroll";
@@ -79,6 +78,7 @@ import {
   changedLineGutters,
   chunkKind,
   diffOverview,
+  diffAppearance,
   diffBreadcrumbs,
   diffWords,
   documentTooltips,
@@ -1068,11 +1068,7 @@ function TwoPaneDiff({
   const breadcrumbsSlot = useMemo(() => new Compartment(), []);
   const breadcrumbsRef = useRef(opts.breadcrumbs);
   breadcrumbsRef.current = opts.breadcrumbs;
-  const appearance = [
-    opts.showWhitespaces ? whitespaceMarks({ leading: true, inner: true, trailing: true }) : [],
-    opts.showIndentGuides ? indentGuides : [],
-    opts.showLineNumbers ? [] : EditorView.editorAttributes.of({ class: "cm-diffHideLineNumbers" }),
-  ];
+  const appearance = diffAppearance(opts);
   const appearanceRef = useRef<Extension>(appearance);
   appearanceRef.current = appearance;
 
