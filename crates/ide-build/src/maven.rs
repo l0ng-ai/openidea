@@ -3884,7 +3884,11 @@ pub fn undefined_properties_with(text: &str, path: &Path, options: PomNavigation
 
     // Plugins such as git-commit-id, os-maven-plugin and buildnumber-maven-plugin define
     // properties at build time that no `<properties>` entry declares; don't guess their names.
-    if uses_property_defining_plugin(root, root_ns) {
+    // An unread parent may declare any of them.
+    if uses_property_defining_plugin(root, root_ns)
+        || has_core_extensions(dir)
+        || !resolver.parents_are(&canonical, |root, ns| !uses_property_defining_plugin(root, ns))
+    {
         return Vec::new();
     }
 
@@ -3894,6 +3898,42 @@ pub fn undefined_properties_with(text: &str, path: &Path, options: PomNavigation
     out.sort_by_key(|p| (p.range.start.line, p.range.start.col));
     out.dedup_by(|a, b| a.range == b.range);
     out
+}
+
+impl Resolver {
+    /// Whether every POM of the parent chain of `path` was read and `holds` for each of them.
+    fn parents_are(&mut self, path: &Path, holds: impl Fn(roxmltree::Node<'_, '_>, Option<&str>) -> bool) -> bool {
+        let mut current = path.to_path_buf();
+        for _ in 0..MAX_PARENT_DEPTH {
+            let Some(pom) = self.pom(&current) else { return false };
+            let Some(parent) = pom.parent.as_ref() else { return true };
+            let dir = current.parent().unwrap_or(Path::new("")).to_path_buf();
+            let Some(next) = self.parent_path(&dir, parent) else { return false };
+            let Some(text) = xml::read_text(&next) else { return false };
+            let Ok(doc) = roxmltree::Document::parse(&text) else { return false };
+            let root = doc.root_element();
+            if !holds(root, root.tag_name().namespace()) {
+                return false;
+            }
+            current = next;
+        }
+        false
+    }
+}
+
+/// Whether `.mvn/extensions.xml` of the build around `dir` loads extensions, which can define
+/// properties and packagings.
+fn has_core_extensions(dir: &Path) -> bool {
+    dir.ancestors().find(|d| d.join(".mvn").is_dir()).is_some_and(|d| d.join(".mvn/extensions.xml").is_file())
+}
+
+/// Whether the POM uses a model after 4.0.0, where Maven infers a parent's coordinates and the
+/// versions of the build's own modules.
+fn infers_coordinates(root: roxmltree::Node<'_, '_>, ns: Option<&str>) -> bool {
+    match child_value(root, "modelVersion", ns) {
+        Some(version) => version != "4.0.0",
+        None => ns.is_some_and(|ns| !ns.trim().ends_with("4.0.0")),
+    }
 }
 
 /// Plugins that define `${...}` properties at build time (e.g. `git.dirty`,
@@ -4041,10 +4081,11 @@ pub struct PomModelProblem {
     pub kind: PomModelProblemKind,
     /// Range to underline (the element or child value at fault).
     pub range: Range,
-    /// Whole element range, for duplicate/unused removal quick fixes.
+    /// Whole element range of a duplicate that repeats the first declaration exactly, so that
+    /// removing it changes nothing.
     pub element: Option<Range>,
-    /// Meaning depends on `kind`: missing child name, managed coordinate, invalid element name,
-    /// duplicate kind, or unused property name.
+    /// Meaning depends on `kind`: missing child name, dependency coordinates, invalid element name,
+    /// or duplicate kind.
     pub detail: String,
     /// The offending or duplicated value (`InvalidValue` / `DuplicateDefinition`), or the
     /// closest known sibling offered as a fix (`UnknownElement`).
@@ -4053,9 +4094,8 @@ pub struct PomModelProblem {
     pub container: Option<String>,
     /// 1-based line of the first declaration (`DuplicateDefinition`).
     pub first_line: Option<u32>,
-    /// A managed version offered by the Add version quick fix (`MissingVersion`).
-    pub suggested_version: Option<String>,
-    /// Insertion point before the closing tag (`MissingCoordinate` / `MissingVersion`).
+    /// Insertion point before the closing tag (`MissingCoordinate` / `MissingVersion`); none when
+    /// the element is there but empty.
     pub insert_at: Option<Pos>,
 }
 
@@ -4107,13 +4147,35 @@ pub fn pom_model_problems_with(text: &str, path: &Path, options: PomNavigationOp
     }
     let lines = LineIndex::new(text);
     let mut out = Vec::new();
+    let inferred = infers_coordinates(root, root_ns);
     check_model_structure(root, root_ns, text, &lines, &mut out);
+    if !inferred {
+        check_parent_coordinates(root, root_ns, text, &lines, &mut out);
+    }
+    // Build extensions introduce their own packagings (`hpi`, `nar`, `aar`, `content-package`, ...),
+    // so an unknown packaging is only suspicious when the whole build is known to have none.
+    if out.iter().any(is_packaging_problem) {
+        let canonical = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let mut resolver = options.resolver();
+        resolver.poms.insert(canonical.clone(), parse_pom(text));
+        if uses_build_extensions(root, root_ns)
+            || has_core_extensions(canonical.parent().unwrap_or(Path::new("")))
+            || !resolver.parents_are(&canonical, |root, ns| !uses_build_extensions(root, ns))
+        {
+            out.retain(|p| !is_packaging_problem(p));
+        }
+    }
     check_unknown_elements(root, root_ns, text, &lines, &mut out);
-    let context = completion_context(text, path, options);
+    let mut context = completion_context(text, path, options);
+    context.complete &= !inferred;
     check_dependency_blocks(root, root_ns, text, &lines, &context, &mut out);
     out.sort_by_key(|p| (p.range.start.line, p.range.start.col, p.kind as u8, p.detail.clone()));
     out.dedup_by(|a, b| a.range == b.range && a.kind == b.kind && a.detail == b.detail);
     out
+}
+
+fn is_packaging_problem(p: &PomModelProblem) -> bool {
+    p.kind == PomModelProblemKind::InvalidValue && p.detail == "packaging"
 }
 
 fn node_range(node: roxmltree::Node<'_, '_>, text: &str, lines: &LineIndex) -> Range {
@@ -4156,7 +4218,6 @@ fn model_problem(kind: PomModelProblemKind, range: Range, detail: impl Into<Stri
         value: None,
         container: None,
         first_line: None,
-        suggested_version: None,
         insert_at: None,
     }
 }
@@ -4180,16 +4241,9 @@ fn check_model_structure(
             out.push(problem);
         }
     }
-    // Build extensions introduce their own packagings (`hpi`, `nar`, `aar`, `content-package`, ...),
-    // so an unknown packaging is only suspicious when the build has no extension.
-    let custom_packaging = uses_build_extensions(root, ns);
     if let Some(packaging) = direct_child(root, "packaging", ns) {
         let value = node_text_trimmed(packaging);
-        if !value.is_empty()
-            && !value.contains("${")
-            && !custom_packaging
-            && !VALID_PACKAGINGS.contains(&value.as_str())
-        {
+        if !value.is_empty() && !value.contains("${") && !VALID_PACKAGINGS.contains(&value.as_str()) {
             let mut problem =
                 model_problem(PomModelProblemKind::InvalidValue, node_range(packaging, text, lines), "packaging");
             problem.value = Some(value);
@@ -4201,7 +4255,6 @@ fn check_model_structure(
     check_duplicate_named_children(root, "repositories", "repository", "id", ns, text, lines, out);
     check_duplicate_named_children(root, "pluginRepositories", "pluginRepository", "id", ns, text, lines, out);
     check_duplicate_plugins(root, ns, text, lines, out);
-    check_parent_coordinates(root, ns, text, lines, out);
 }
 
 /// Whether any `<build><extensions><extension>`, `<plugin><extensions>true</extensions>`
@@ -4264,8 +4317,8 @@ fn check_parent_coordinates(
     let dep_range = open_tag_range(parent, text, lines);
     for required in ["groupId", "artifactId", "version"] {
         let (range, insert) = match direct_child(parent, required, ns) {
-            None => (dep_range.clone(), Some(insert_at)),
-            Some(e) if node_text_trimmed(e).is_empty() => (node_range(e, text, lines), Some(insert_at)),
+            None => (dep_range, Some(insert_at)),
+            Some(e) if node_text_trimmed(e).is_empty() => (node_range(e, text, lines), None),
             _ => continue,
         };
         let mut problem = model_problem(PomModelProblemKind::MissingCoordinate, range, required);
@@ -4297,21 +4350,21 @@ fn check_duplicate_named_children(
     out: &mut Vec<PomModelProblem>,
 ) {
     if node.is_element() && node.tag_name().name() == container_name && node.tag_name().namespace() == ns {
-        let mut seen: HashMap<String, u32> = HashMap::new();
+        let mut seen: HashMap<String, roxmltree::Node<'_, '_>> = HashMap::new();
         for item in child_elements(node, item_name, ns) {
             let Some(key) = child_value(item, key_name, ns) else { continue };
-            if let Some(first_line) = seen.get(&key).copied() {
+            if let Some(first) = seen.get(&key).copied() {
                 let mut problem = model_problem(
                     PomModelProblemKind::DuplicateDefinition,
                     open_tag_range(item, text, lines),
                     item_name,
                 );
-                problem.element = Some(node_range(item, text, lines));
+                problem.element = (text[first.range()] == text[item.range()]).then(|| node_range(item, text, lines));
                 problem.value = Some(key);
-                problem.first_line = Some(first_line);
+                problem.first_line = Some(line_of(first, text, lines));
                 out.push(problem);
             } else {
-                seen.insert(key, line_of(item, text, lines));
+                seen.insert(key, item);
             }
         }
     }
@@ -4328,21 +4381,21 @@ fn check_duplicate_properties(
     out: &mut Vec<PomModelProblem>,
 ) {
     if node.is_element() && node.tag_name().name() == "properties" && node.tag_name().namespace() == ns {
-        let mut seen: HashMap<String, u32> = HashMap::new();
+        let mut seen: HashMap<String, roxmltree::Node<'_, '_>> = HashMap::new();
         for prop in node.children().filter(|n| n.is_element() && n.tag_name().namespace() == ns) {
             let key = prop.tag_name().name().to_owned();
-            if let Some(first_line) = seen.get(&key).copied() {
+            if let Some(first) = seen.get(&key).copied() {
                 let mut problem = model_problem(
                     PomModelProblemKind::DuplicateDefinition,
                     open_tag_range(prop, text, lines),
                     "property",
                 );
-                problem.element = Some(node_range(prop, text, lines));
+                problem.element = (text[first.range()] == text[prop.range()]).then(|| node_range(prop, text, lines));
                 problem.value = Some(key);
-                problem.first_line = Some(first_line);
+                problem.first_line = Some(line_of(first, text, lines));
                 out.push(problem);
             } else {
-                seen.insert(key, line_of(prop, text, lines));
+                seen.insert(key, prop);
             }
         }
     }
@@ -4359,23 +4412,24 @@ fn check_duplicate_plugins(
     out: &mut Vec<PomModelProblem>,
 ) {
     if node.is_element() && node.tag_name().name() == "plugins" && node.tag_name().namespace() == ns {
-        let mut seen: HashMap<String, u32> = HashMap::new();
+        let mut seen: HashMap<String, roxmltree::Node<'_, '_>> = HashMap::new();
         for plugin in child_elements(node, "plugin", ns) {
             let group = child_value(plugin, "groupId", ns).unwrap_or_else(|| "org.apache.maven.plugins".to_owned());
             let Some(artifact) = child_value(plugin, "artifactId", ns) else { continue };
             let key = format!("{group}:{artifact}");
-            if let Some(first_line) = seen.get(&key).copied() {
+            if let Some(first) = seen.get(&key).copied() {
                 let mut problem = model_problem(
                     PomModelProblemKind::DuplicateDefinition,
                     open_tag_range(plugin, text, lines),
                     "plugin",
                 );
-                problem.element = Some(node_range(plugin, text, lines));
+                problem.element =
+                    (text[first.range()] == text[plugin.range()]).then(|| node_range(plugin, text, lines));
                 problem.value = Some(key);
-                problem.first_line = Some(first_line);
+                problem.first_line = Some(line_of(first, text, lines));
                 out.push(problem);
             } else {
-                seen.insert(key, line_of(plugin, text, lines));
+                seen.insert(key, plugin);
             }
         }
     }
@@ -4469,7 +4523,7 @@ fn check_one_dependency(
     for required in ["groupId", "artifactId"] {
         match direct_child(dep, required, ns) {
             None => {
-                let mut problem = model_problem(PomModelProblemKind::MissingCoordinate, dep_range.clone(), required);
+                let mut problem = model_problem(PomModelProblemKind::MissingCoordinate, dep_range, required);
                 problem.container = Some("dependency".to_owned());
                 problem.insert_at = Some(insert_at);
                 out.push(problem);
@@ -4478,7 +4532,6 @@ fn check_one_dependency(
                 let mut problem =
                     model_problem(PomModelProblemKind::MissingCoordinate, node_range(e, text, lines), required);
                 problem.container = Some("dependency".to_owned());
-                problem.insert_at = Some(insert_at);
                 out.push(problem);
             }
             _ => {}
@@ -4517,10 +4570,16 @@ fn check_one_dependency(
     let version = child_value(dep, "version", ns);
     let is_managed = managed.contains_key(&key);
     // A missing parent POM or imported BOM (usual right after cloning) leaves versions unresolved.
-    if complete && version.is_none() && !is_managed {
+    // An inactive profile's own `<dependencyManagement>` isn't among the managed versions.
+    let profile_manages = || {
+        dep.ancestors()
+            .find(|a| a.tag_name().name() == "profile")
+            .is_some_and(|p| direct_child(p, "dependencyManagement", ns).is_some())
+    };
+    if complete && version.is_none() && !is_managed && !profile_manages() {
         let mut problem = model_problem(PomModelProblemKind::MissingVersion, dep_range, format!("{group}:{artifact}"));
         problem.container = Some("dependency".to_owned());
-        problem.insert_at = Some(insert_at);
+        problem.insert_at = direct_child(dep, "version", ns).is_none().then_some(insert_at);
         out.push(problem);
     }
 }
@@ -9185,10 +9244,12 @@ mod duplicate_dependency_tests {
             && p.detail == "property"
             && p.value.as_deref() == Some("used.version")
             && p.first_line == Some(3)
-            && p.element.is_some()));
+            // The values differ and Maven uses the last one, so neither is safe to remove.
+            && p.element.is_none()));
         assert!(found.iter().any(|p| p.kind == PomModelProblemKind::DuplicateDefinition
             && p.detail == "plugin"
-            && p.value.as_deref() == Some("org.apache.maven.plugins:maven-compiler-plugin")));
+            && p.value.as_deref() == Some("org.apache.maven.plugins:maven-compiler-plugin")
+            && p.element.is_some()));
         assert!(found.iter().any(|p| p.kind == PomModelProblemKind::DuplicateDefinition
             && p.detail == "profile"
             && p.value.as_deref() == Some("dev")));
@@ -9353,5 +9414,69 @@ mod duplicate_dependency_tests {
                 && p.detail == "packaging"
                 && p.value.as_deref() == Some("weird")
         }));
+    }
+
+    #[test]
+    fn pom_inspections_wait_for_the_parent_chain_and_respect_its_extensions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let child = app.join("pom.xml");
+        let m2 = Some(tmp.path().join("m2"));
+        let pom = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <parent><groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version></parent>
+  <artifactId>app</artifactId>
+  <packaging>hpi</packaging>
+  <description>${from.parent}</description>
+</project>"#;
+        let counts =
+            || (undefined_properties(pom, &child, m2.clone()).len(), pom_model_problems(pom, &child, m2.clone()).len());
+        assert_eq!(counts(), (0, 0), "the parent isn't there yet");
+
+        let parent = |build: &str| {
+            let text = format!(
+                "<project><groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version><packaging>pom</packaging>{build}</project>"
+            );
+            std::fs::write(tmp.path().join("pom.xml"), text).unwrap();
+        };
+        parent("");
+        assert_eq!(counts(), (1, 1));
+        parent(
+            "<build><plugins><plugin><artifactId>os-maven-plugin</artifactId><extensions>true</extensions></plugin></plugins></build>",
+        );
+        assert_eq!(counts(), (0, 0));
+
+        parent("");
+        std::fs::create_dir_all(tmp.path().join(".mvn")).unwrap();
+        std::fs::write(tmp.path().join(".mvn/extensions.xml"), "<extensions/>").unwrap();
+        assert_eq!(counts(), (0, 0));
+    }
+
+    #[test]
+    fn pom_model_problems_leaves_inferred_and_profile_managed_versions_alone() {
+        let dependency =
+            "<dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId></dependency></dependencies>";
+        let problems = |pom: String| pom_model_problems(&pom, Path::new("pom.xml"), None);
+        let model = |version: &str| {
+            format!("<project xmlns=\"http://maven.apache.org/POM/{version}\"><parent/>{dependency}</project>")
+        };
+        assert!(problems(model("4.1.0")).is_empty());
+        assert!(!problems(model("4.0.0")).is_empty());
+
+        let managed = dependency.replace("</artifactId>", "</artifactId><version>1</version>");
+        let profile = |management: &str| {
+            format!("<project><profiles><profile><id>p</id>{management}{dependency}</profile></profiles></project>")
+        };
+        assert!(problems(profile(&format!("<dependencyManagement>{managed}</dependencyManagement>"))).is_empty());
+        assert_eq!(problems(profile("")).len(), 1);
+    }
+
+    #[test]
+    fn pom_model_problems_adds_no_second_element_beside_an_empty_one() {
+        let pom = "<project><dependencies><dependency><groupId></groupId><artifactId>a</artifactId></dependency>\
+                   <dependency><groupId>g</groupId><artifactId>a</artifactId><version/></dependency></dependencies></project>";
+        let found = pom_model_problems(pom, Path::new("pom.xml"), None);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|p| p.insert_at.is_none()));
     }
 }

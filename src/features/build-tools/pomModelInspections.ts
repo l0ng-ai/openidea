@@ -101,21 +101,20 @@ const inspectionEnabled = (id: string) => inspectionProfile()[id]?.enabled !== f
 
 /** Formats a backend finding as an editor diagnostic message. */
 export function pomModelMessage(p: PomModelProblem): string {
+  const container = p.container ?? "project";
   switch (p.kind) {
     case "missingCoordinate":
-      return tx`Missing <${p.detail}> in <${p.container ?? "dependency"}>`;
+      return tx`Missing <${p.detail}> in <${container}>`;
     case "missingVersion":
-      return p.suggestedVersion
-        ? tx`Dependency '${p.detail}' has no version (managed: ${p.suggestedVersion})`
-        : tx`Dependency '${p.detail}' has no version`;
+      return tx`Dependency '${p.detail}' has no version`;
     case "invalidValue":
       return tx`Invalid ${p.detail} '${p.value ?? ""}'`;
     case "duplicateDefinition":
       return tx`Duplicate ${p.detail} '${p.value ?? ""}' (first declared on line ${p.firstLine ?? 1})`;
     case "unknownElement":
       return p.value
-        ? tx`Unknown element <${p.detail}> in <${p.container ?? "project"}> (did you mean <${p.value}>?)`
-        : tx`Unknown element <${p.detail}> in <${p.container ?? "project"}>`;
+        ? tx`Unknown element <${p.detail}> in <${container}> (did you mean <${p.value}>?)`
+        : tx`Unknown element <${p.detail}> in <${container}>`;
   }
 }
 
@@ -183,16 +182,13 @@ export function childElementInsert(
   doc: Text,
   insertAt: number,
   tag: string,
-  value = "",
 ): { from: number; to: number; insert: string; cursor: number } | null {
   if (insertAt < 0 || insertAt > doc.length) return null;
   const line = doc.lineAt(insertAt);
   const before = doc.sliceString(line.from, insertAt);
   if (!/^[ \t]*$/.test(before)) return null;
-  const indent = before + "  ";
-  const nl = doc.toString().includes("\r\n") ? "\r\n" : "\n";
-  const insert = `${nl}${indent}<${tag}>${value}</${tag}>${nl}${before}`;
-  return { from: line.from, to: insertAt, insert, cursor: line.from + insert.indexOf(`>${value}</`) + 1 };
+  const insert = `${before}  <${tag}></${tag}>\n${before}`;
+  return { from: line.from, to: insertAt, insert, cursor: line.from + insert.indexOf("></") + 1 };
 }
 
 function fixForEntry(view: EditorView, entry: ResolvedProblem): ContributedIntention | null {
@@ -203,16 +199,11 @@ function fixForEntry(view: EditorView, entry: ResolvedProblem): ContributedInten
 
   if ((problem.kind === "missingCoordinate" || problem.kind === "missingVersion") && entry.insertAt !== null) {
     const tag = problem.kind === "missingVersion" ? "version" : problem.detail;
-    const value = problem.kind === "missingVersion" ? (problem.suggestedVersion ?? "") : "";
-    const insert = childElementInsert(doc, entry.insertAt, tag, value);
+    const insert = childElementInsert(doc, entry.insertAt, tag);
     if (!insert) return null;
-    const label =
-      problem.kind === "missingVersion" && problem.suggestedVersion
-        ? tx`Add version '${problem.suggestedVersion}'`
-        : tx`Add <${tag}>`;
     return {
       id: `maven.pomModel.add:${problem.kind}:${entry.from}`,
-      label,
+      label: tx`Add <${tag}>`,
       quickFix: true,
       emphasis: true,
       run: () => {

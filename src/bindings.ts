@@ -19976,11 +19976,14 @@ export type PomModelProblem = {
 	kind: PomModelProblemKind,
 	/**  Range to underline (the element or child value at fault). */
 	range: Range,
-	/**  Whole element range, for duplicate/unused removal quick fixes. */
+	/**
+	 *  Whole element range of a duplicate that repeats the first declaration exactly, so that
+	 *  removing it changes nothing.
+	 */
 	element: Range | null,
 	/**
-	 *  Meaning depends on `kind`: missing child name, managed coordinate, invalid element name,
-	 *  duplicate kind, or unused property name.
+	 *  Meaning depends on `kind`: missing child name, dependency coordinates, invalid element name,
+	 *  or duplicate kind.
 	 */
 	detail: string,
 	/**
@@ -19992,9 +19995,10 @@ export type PomModelProblem = {
 	container: string | null,
 	/**  1-based line of the first declaration (`DuplicateDefinition`). */
 	firstLine: number | null,
-	/**  A managed version offered by the Add version quick fix (`MissingVersion`). */
-	suggestedVersion: string | null,
-	/**  Insertion point before the closing tag (`MissingCoordinate` / `MissingVersion`). */
+	/**
+	 *  Insertion point before the closing tag (`MissingCoordinate` / `MissingVersion`); none when
+	 *  the element is there but empty.
+	 */
 	insertAt: Pos | null,
 };
 

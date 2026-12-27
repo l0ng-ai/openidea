@@ -925,7 +925,7 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     producer: MAVEN_INVALID_MODEL_VALUE_PRODUCER,
     name: "Invalid Maven model value",
     group: "Maven",
-    description: "Reports <scope>, <packaging> or <optional> values Maven does not accept.",
+    description: "Reports <scope>, <packaging>, <optional> or <modelVersion> values Maven does not accept.",
     defaultLevel: "warning",
   },
   {
@@ -934,7 +934,7 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     name: "Duplicate Maven definition",
     group: "Maven",
     description:
-      "Reports duplicate <property>, <plugin>, <profile> or <repository> declarations in a Maven POM. Alt+Enter removes the duplicate.",
+      "Reports duplicate <property>, <plugin>, <profile> or <repository> declarations in a Maven POM. Alt+Enter removes a duplicate that repeats the first declaration exactly.",
     defaultLevel: "warning",
   },
   {

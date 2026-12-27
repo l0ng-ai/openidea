@@ -117,7 +117,6 @@ const findings: PomModelProblem[] = [
     value: null,
     container: "dependency",
     firstLine: null,
-    suggestedVersion: null,
     insertAt: lineCol(pom, "</dependency>"),
   },
   {
@@ -128,7 +127,6 @@ const findings: PomModelProblem[] = [
     value: null,
     container: "dependency",
     firstLine: null,
-    suggestedVersion: null,
     insertAt: lineCol(pom, "</dependency>", pom.indexOf("<artifactId>no-group")),
   },
   {
@@ -139,7 +137,6 @@ const findings: PomModelProblem[] = [
     value: "compile-time",
     container: null,
     firstLine: null,
-    suggestedVersion: null,
     insertAt: null,
   },
   {
@@ -150,7 +147,6 @@ const findings: PomModelProblem[] = [
     value: "used.version",
     container: null,
     firstLine: 5,
-    suggestedVersion: null,
     insertAt: null,
   },
   {
@@ -161,7 +157,6 @@ const findings: PomModelProblem[] = [
     value: "packaging",
     container: "project",
     firstLine: null,
-    suggestedVersion: null,
     insertAt: null,
   },
 ];
@@ -280,7 +275,9 @@ describe("pomModelInspectionsExtension", () => {
     await flushMicrotasks();
     const at = pom.indexOf("<dependency>");
     contributedQuickFixes(view, at, at)[0]!.run();
-    expect(view.state.doc.toString()).toContain("      <version></version>\n    </dependency>");
+    expect(view.state.doc.toString()).toContain(
+      "      <artifactId>core</artifactId>\n      <version></version>\n    </dependency>",
+    );
   });
 
   it("removes a duplicate property keeping the first declaration", async () => {
