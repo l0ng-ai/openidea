@@ -1209,6 +1209,7 @@
   "Cannot show diff in a new window": "Cannot show diff in a new window",
   "Cannot show diff in an editor tab": "Cannot show diff in an editor tab",
   "Cannot show diff in external tool": "Cannot show diff in external tool",
+  "Cannot show how this file was at the start: {message}": "Cannot show how this file was at the start: {message}",
   "Cannot show the IL of {label}": "Cannot show the IL of {label}",
   "Cannot show the scope {scope}": "Cannot show the scope {scope}",
   "Cannot squash commits": "Cannot squash commits",

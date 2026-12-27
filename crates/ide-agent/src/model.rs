@@ -1431,7 +1431,7 @@ pub struct AgentBatchCreated {
 }
 
 /// A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
-/// grouped view.
+/// grouped view. A file already changed as the task started is compared with how it was then.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentChange {
@@ -1479,7 +1479,8 @@ pub struct AgentTurnSummary {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentChangesView {
-    /// Everything since the commit the task started from.
+    /// Everything since the task started: against the commit then, or the user's uncommitted
+    /// version of the file.
     #[default]
     SinceStart,
     /// The uncommitted files against `HEAD`; commits made since the start stay.

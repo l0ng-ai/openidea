@@ -1931,6 +1931,7 @@
   "Cannot show diff in a new window": "无法在新窗口中显示差异",
   "Cannot show diff in an editor tab": "无法在编辑器标签页中显示差异",
   "Cannot show diff in external tool": "无法在外部工具中显示差异",
+  "Cannot show how this file was at the start: {message}": "无法显示此文件开始时的内容：{message}",
   "Cannot show the IL of {label}": "无法显示 {label} 的 IL",
   "Cannot show the image: {error}": "无法显示该图像：{error}",
   "Cannot show the scope {scope}": "无法显示作用域 {scope}",
