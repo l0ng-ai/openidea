@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { playTone } from "./sound";
+import { isSoundId, playSound, playTone } from "./sound";
 
 interface FakeOscillator {
   frequency: { value: number };
@@ -85,6 +85,24 @@ afterEach(() => {
   vi.runAllTimers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe("playSound", () => {
+  it("plays the tones of a sound one after the other, then closes the AudioContext", () => {
+    playSound("rising");
+    const ctx = FakeAudioContext.instances[0]!;
+    expect(ctx.oscillators.map((osc) => osc.frequency.value)).toEqual([660, 990]);
+    expect(ctx.oscillators[0]!.start).toHaveBeenCalledWith(1.5);
+    expect(ctx.oscillators[1]!.start.mock.calls[0]![0]).toBeCloseTo(1.64);
+    vi.advanceTimersByTime(980);
+    expect(ctx.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(20);
+    expect(ctx.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("knows its own sounds only", () => {
+    expect(["chime", "none", "toString", undefined].map(isSoundId)).toEqual([true, false, false, false]);
+  });
 });
 
 describe("playTone", () => {

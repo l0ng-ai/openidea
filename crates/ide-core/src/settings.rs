@@ -1542,6 +1542,8 @@ impl Default for DateFormatSettings {
 pub struct NotificationSettings {
     pub balloons: bool,
     pub sound: bool,
+    /// Sounds of agent events, whatever `sound` and the popup type of their group say.
+    pub agent_sounds: AgentSoundSettings,
     /// Mirror balloon notifications to the OS when no OpenIDEA window is focused.
     #[serde(default = "default_true")]
     pub system_notifications: bool,
@@ -1579,6 +1581,7 @@ impl Default for NotificationSettings {
         Self {
             balloons: true,
             sound: false,
+            agent_sounds: AgentSoundSettings::default(),
             system_notifications: true,
             flash_taskbar_on_agent_request: true,
             show_agent_tasks_on_app_icon: true,
@@ -1587,6 +1590,22 @@ impl Default for NotificationSettings {
             groups: BTreeMap::new(),
             muted: Vec::new(),
         }
+    }
+}
+
+/// `none` | `chime` | `doubleChime` | `rising` | `falling` for each event that raises an agent notification.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentSoundSettings {
+    pub finished: String,
+    /// The agent waits for an answer.
+    pub input: String,
+    pub failed: String,
+}
+
+impl Default for AgentSoundSettings {
+    fn default() -> Self {
+        Self { finished: "none".into(), input: "none".into(), failed: "none".into() }
     }
 }
 
