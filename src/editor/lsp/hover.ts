@@ -55,6 +55,7 @@ import {
   showInDocWindow,
   useDocWindow,
 } from "./docs";
+import { currentGesture } from "./gesture";
 import { appendHoverDocumentation } from "./hoverAppend";
 import { mountHoverDoc } from "./DocView";
 import { structure } from "@/editor/structure";
@@ -402,6 +403,9 @@ export async function hoverSource(view: EditorView, pos: number) {
   const contextAtHover = docOf(view);
   let source: NativeHoverSource | undefined;
   let hover: Hover | null = null;
+  // A navigation started here while the server answers outdates the answer: in the same file the
+  // popup would open where the pointer was, over the target.
+  const gesture = currentGesture(view);
   if (editorPrefs().codeEditing.quickDocOnHover)
     try {
       hover = await requestHover(view, pos, true, (native) => {
@@ -411,7 +415,13 @@ export async function hoverSource(view: EditorView, pos: number) {
       reportLspError(view, e, false);
     }
   // ⌘/Ctrl pressed while the server answered.
-  if (hoverYields(view) || view.state.doc !== documentAtHover || docOf(view) !== contextAtHover) return null;
+  if (
+    currentGesture(view) !== gesture ||
+    hoverYields(view) ||
+    view.state.doc !== documentAtHover ||
+    docOf(view) !== contextAtHover
+  )
+    return null;
   if (!diags.length && !hover) return null;
   let from = pos,
     to = pos;
