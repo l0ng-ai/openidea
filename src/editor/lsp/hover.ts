@@ -372,7 +372,9 @@ function offerQuickFix(view: EditorView, before: HTMLElement, from: number, to: 
  * ⌘/Ctrl is held the ⌘-hover link and its brief info (`navigation.ts`) own the
  * pointer, as in IDEA. Inlay hints and folded code have their own tooltips.
  */
-export function hoverYields(): boolean {
+export function hoverYields(view: EditorView): boolean {
+  // A diff can stay mounted after navigation. Its body-level tooltip would cover the new tab.
+  if (!view.dom.isConnected || view.dom.closest("[hidden], [aria-hidden='true']")) return true;
   return navigationModifierHeld() || !!pointerTarget()?.closest?.(".cm-lsp-inlay, .cm-foldPlaceholder");
 }
 
@@ -386,7 +388,7 @@ export function hoverCard(children: HTMLElement[]): HTMLElement {
 
 /** Problems always; quick documentation per Settings › Editor › Code Editing. */
 export async function hoverSource(view: EditorView, pos: number) {
-  if (hoverYields()) return null;
+  if (hoverYields(view)) return null;
   const diags: HoverProblem[] = [
     ...contributedProblemsAt(view.state, pos).map(({ from, to, severity, message }) => ({
       from,
@@ -409,7 +411,7 @@ export async function hoverSource(view: EditorView, pos: number) {
       reportLspError(view, e, false);
     }
   // ⌘/Ctrl pressed while the server answered.
-  if (hoverYields() || view.state.doc !== documentAtHover || docOf(view) !== contextAtHover) return null;
+  if (hoverYields(view) || view.state.doc !== documentAtHover || docOf(view) !== contextAtHover) return null;
   if (!diags.length && !hover) return null;
   let from = pos,
     to = pos;
