@@ -12,7 +12,7 @@ interface PlatformInfo {
   overlayTitleBar: boolean;
   /** Frameless window: the title bar draws the main menu and caption buttons (Tauri, Windows and Linux). */
   framelessTitleBar: boolean;
-  /** The app's icon can show a number (Tauri; macOS: the Dock icon, Linux: the launcher where the desktop shows a count). */
+  /** The app's icon can show a number (Tauri; macOS: the Dock icon, Windows: the taskbar buttons, Linux: the launcher where the desktop shows a count). */
   appBadge: boolean;
   /** Linux on a Wayland display: GTK draws the frameless windows' shadow and resize edges. */
   wayland: boolean;
@@ -42,7 +42,7 @@ export const usePlatform = create<PlatformInfo>(() => {
     windowsBuildNumber: null,
     overlayTitleBar: desktop && os === "macos",
     framelessTitleBar: desktop && (os === "windows" || os === "linux"),
-    appBadge: desktop && os === "macos",
+    appBadge: desktop && (os === "macos" || os === "windows"),
     wayland: false,
     webkitVersion: null,
     windowButtons: isWebMode() ? { left: [], right: [] } : DEFAULT_WINDOW_BUTTONS,
@@ -60,7 +60,7 @@ export async function loadPlatformInfo() {
       windowsBuildNumber: info.windowsBuildNumber,
       overlayTitleBar: !web && info.platform === "macos",
       framelessTitleBar: !web && (info.platform === "windows" || info.platform === "linux"),
-      appBadge: !web && (info.platform === "macos" || info.launcherBadge),
+      appBadge: !web && (info.platform === "macos" || info.platform === "windows" || info.launcherBadge),
       wayland: !web && info.wayland,
       webkitVersion: web ? null : (info.webkitVersion ?? null),
       windowButtons: web ? { left: [], right: [] } : (info.windowButtons ?? DEFAULT_WINDOW_BUTTONS),
