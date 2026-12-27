@@ -1281,6 +1281,8 @@ export function installKeyboardDispatcher(
       reset();
       if (KEY_MODIFIER[e.key]) return;
     }
+    // While the phone app's on-screen keyboard is up, Shift only changes the letter case.
+    if (KEY_MODIFIER[e.key] && document.documentElement.hasAttribute("data-keyboard")) return;
     if (doubleModifier.keyDown(e, restricted ? undefined : heldAction)) return;
     if (isImeKey(e)) return;
     const stroke = strokeOf(e);
