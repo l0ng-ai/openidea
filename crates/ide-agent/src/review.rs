@@ -322,6 +322,8 @@ pub(super) struct Queue {
     setting: RwLock<Option<Setting>>,
     edits: Mutex<Vec<Edit>>,
     state: Mutex<State>,
+    /// Whether the IDE is moving files right now.
+    moving: RwLock<Option<Setting>>,
     /// `None` until the queue of the project's store is read.
     store: Mutex<Option<store::Store>>,
     save_due: AtomicBool,
@@ -1426,7 +1428,9 @@ impl Shared {
                     // The turn that ends here is the one whose cards name the files.
                     state.confirm_reported();
                     action(state);
-                    if state.turns.is_empty() {
+                    // A file the IDE is moving is not deleted: `review_move` waits for this update.
+                    let moving = self.review.moving.read().as_ref().is_some_and(|moving| moving());
+                    if state.turns.is_empty() && !moving {
                         for path in std::mem::take(&mut state.deleted) {
                             state.forget_deleted(&path);
                         }
@@ -1834,6 +1838,10 @@ impl AgentManager {
 
     pub fn set_review_documents(&self, sync: impl Fn(bool) -> BTreeSet<PathBuf> + Send + Sync + 'static) {
         *self.shared.review.documents.lock() = Some(Arc::new(sync));
+    }
+
+    pub fn set_review_moving_hook(&self, moving: impl Fn() -> bool + Send + Sync + 'static) {
+        *self.shared.review.moving.write() = Some(Arc::new(moving));
     }
 
     pub fn set_review_encoder(&self, encode: impl Fn(&Path, &str) -> Option<Vec<u8>> + Send + Sync + 'static) {

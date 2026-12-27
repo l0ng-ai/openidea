@@ -1122,6 +1122,18 @@ impl Documents {
         Ok(())
     }
 
+    /// Whether a workspace edit or a file move is under way: until its observers have heard, a
+    /// file that is gone may only have moved.
+    pub fn moving_files(&self) -> bool {
+        self.workspace_edit_active.load(Ordering::Relaxed) || self.file_move_active.load(Ordering::Relaxed)
+    }
+
+    /// Runs a file move with [`Self::moving_files`] set. `run` tells the observers itself.
+    pub fn while_moving<T>(&self, run: impl FnOnce() -> T) -> T {
+        let _active = ActiveEdit::new(&self.file_move_active);
+        run()
+    }
+
     pub(crate) fn notify_moved(&self, moves: &[FileMove]) {
         for observer in self.observers() {
             for movement in moves {

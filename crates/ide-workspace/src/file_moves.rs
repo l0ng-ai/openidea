@@ -144,11 +144,10 @@ impl FileMoves {
         if !paths.is_empty() {
             apply_edit(edit)?;
         }
-        if let Err(e) = crate::file_ops::move_files(moves) {
+        if let Err(e) = move_files(documents, moves) {
             restore(documents, &paths, &before);
             return Err(e);
         }
-        documents.notify_moved(moves);
         let mut edited = Vec::with_capacity(paths.len());
         for (p, before) in paths.iter().zip(before) {
             let path = moved_path(p, moves);
@@ -190,11 +189,10 @@ impl FileMoves {
             records.remove(i)
         };
         let back = reversed(&record.moves);
-        if let Err(e) = crate::file_ops::move_files(&back) {
+        if let Err(e) = move_files(documents, &back) {
             self.records.lock().push(record);
             return Err(e);
         }
-        documents.notify_moved(&back);
         let mut outcome = UndoOutcome { moves: back.clone(), conflicts: Vec::new() };
         for f in &record.edited {
             let path = moved_path(&f.path, &back);
@@ -210,6 +208,14 @@ impl FileMoves {
         }
         Ok(outcome)
     }
+}
+
+fn move_files(documents: &Documents, moves: &[FileMove]) -> IdeResult<()> {
+    documents.while_moving(|| {
+        crate::file_ops::move_files(moves)?;
+        documents.notify_moved(moves);
+        Ok(())
+    })
 }
 
 fn restore(documents: &Documents, paths: &[PathBuf], before: &[String]) {

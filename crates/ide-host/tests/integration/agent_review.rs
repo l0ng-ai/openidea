@@ -681,6 +681,25 @@ async fn agent_review_file_move_and_its_undo_keep_what_waits() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn agent_review_a_scan_during_a_file_move_forgets_nothing() {
+    let f = Fixture::new();
+    let from = f.write("One", "One\nsame\nold\n");
+    f.commit();
+    let id = f.start().await;
+    f.write("One", "One\nsame\nagent\n");
+    f.finish(&id).await;
+    let project = f.host.project("main").unwrap();
+    let to = f.root.join("Two");
+    project.documents.while_moving(|| {
+        fs::rename(&from, &to).unwrap();
+        f.notify(&[from.clone(), to.clone()]);
+        std::thread::sleep(Duration::from_millis(500));
+        project.agents.review_move(&from, &to);
+    });
+    waits_only_at(&f, &to, "One\nsame\nagent\n", &[&from, &to]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn agent_review_commit_source_last_action_without_watcher() {
     let f = Fixture::new();
     let path = f.write("a", "initial\n");
