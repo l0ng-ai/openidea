@@ -713,6 +713,8 @@ async function applyNetSettingValue(
       icon: "question",
     });
     if (answer.button === "allow") await backend.approveNetSetting(pluginId, key, http, host);
+    // A running plugin keeps the host approved before until its approval is dropped.
+    else await backend.forgetNetSetting(pluginId, key, http);
   }
   return value;
 }
