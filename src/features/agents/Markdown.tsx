@@ -18,7 +18,7 @@ import { iconNode } from "@/ui/iconNode";
 import { executeAction } from "@/platform/actions";
 import { takeDetachedHtml } from "@/platform/detachedDocument";
 import { tx } from "@/platform/i18n";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, commands, isTauri, type SymbolMatch } from "@/platform/ipc";
 import { effectiveRoots } from "@/platform/languageSettings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { ipcPath } from "@/platform/paths";
@@ -305,8 +305,8 @@ const symbolRefs = new WeakMap<Element, SymbolRef>();
 const fileChecks = new WeakMap<Element, Promise<boolean>>();
 /** Inline code naming a symbol defined in several places: the chooser's targets. */
 const choices = new WeakMap<Element, DeclarationChoice[]>();
-/** Inline code spans currently linked by `linkSymbols` (as opposed to existing-file `pathLink`s). */
-const symbolLinked = new WeakSet<Element>();
+/** Finds again what an inline code span linked to a symbol names: its definition may have moved. */
+const symbolLinked = new WeakMap<Element, () => Promise<SymbolMatch[]>>();
 /** How long a reply's text stays unchanged before its symbols are looked up. */
 const SETTLE_MS = 400;
 /** Backoff delays (ms) when retrying symbol links after transient worktree enumeration failures. */
@@ -512,6 +512,55 @@ interface SymbolLinkPass {
   retry(): void;
 }
 
+/** Opens what an inline code span links to, or offers the places a symbol is defined in. */
+function openCodeLink(code: HTMLElement) {
+  const targets = choices.get(code);
+  if (targets) {
+    const rect = code.getBoundingClientRect();
+    void editorService().chooseDeclaration?.(targets, symbolRefs.get(code)!.name, { x: rect.left, y: rect.bottom + 2 });
+    return;
+  }
+  const { path, line, col } = code.dataset;
+  if (!path) return;
+  openPathLink({
+    path,
+    line: line === undefined ? undefined : Number(line),
+    col: col === undefined ? undefined : Number(col),
+  });
+}
+
+function clearSymbolLink(code: HTMLElement) {
+  choices.delete(code);
+  delete code.dataset.path;
+  delete code.dataset.line;
+  delete code.dataset.col;
+  delete code.dataset.refPath;
+  delete code.dataset.refRel;
+  delete code.dataset.refLines;
+  code.removeAttribute("title");
+  code.classList.remove(styles.fileLink!);
+}
+
+function showSymbolLink(code: HTMLElement, targets: SymbolMatch[], cwd: string) {
+  if (targets.length > 1) {
+    code.classList.add(styles.fileLink!);
+    choices.set(code, targets);
+    return;
+  }
+  const { path, range } = targets[0]!;
+  markPath(code, { path, line: range.start.line, col: range.start.col }, cwd, false);
+}
+
+/** Points a symbol link at where its definition is now. One the index no longer has keeps its last place. */
+async function refreshSymbolLink(code: HTMLElement, cwd: string) {
+  const find = symbolLinked.get(code);
+  if (!find) return;
+  const targets = await find();
+  if (!targets.length || symbolLinked.get(code) !== find) return;
+  clearSymbolLink(code);
+  showSymbolLink(code, targets, cwd);
+}
+
 /** Links the reply's pending symbols to their definitions. */
 async function linkSymbols(
   root: HTMLElement,
@@ -558,9 +607,12 @@ async function linkSymbols(
         return;
       }
       const ref = refs[at]!;
+      const targetsIn = (symbols: SymbolMatch[]) => {
+        const found = symbolsForTask(symbols, plan, wtLookup.worktrees, unverifiedMembers);
+        return symbolTargets(ref, found, mentioned.files, cwd, targetContext);
+      };
       const raw = await answers.get(ref.name)!;
-      const found = symbolsForTask(raw, plan, wtLookup.worktrees, unverifiedMembers);
-      const targets = symbolTargets(ref, found, mentioned.files, cwd, targetContext);
+      const targets = targetsIn(raw);
       if (
         !pass.isCurrent() ||
         !code.isConnected ||
@@ -574,14 +626,10 @@ async function linkSymbols(
         needsRetry = true;
       }
       if (!targets.length) return;
-      symbolLinked.add(code);
-      if (targets.length > 1) {
-        code.classList.add(styles.fileLink!);
-        choices.set(code, targets);
-        return;
-      }
-      const { path, range } = targets[0]!;
-      markPath(code, { path, line: range.start.line, col: range.start.col }, cwd, false);
+      symbolLinked.set(code, async () =>
+        targetsIn(await lookupSymbolsAcross(lookupFolders, [ref.name]).get(ref.name)!),
+      );
+      showSymbolLink(code, targets, cwd);
     }),
   );
   if (needsRetry && pass.isCurrent()) pass.retry();
@@ -903,16 +951,7 @@ export function Markdown({
               lastSymbolContext.current = key;
               looked.current = new WeakSet<Element>();
               for (const code of spans) {
-                if (!symbolLinked.delete(code)) continue;
-                choices.delete(code);
-                delete code.dataset.path;
-                delete code.dataset.line;
-                delete code.dataset.col;
-                delete code.dataset.refPath;
-                delete code.dataset.refRel;
-                delete code.dataset.refLines;
-                code.removeAttribute("title");
-                code.classList.remove(styles.fileLink!);
+                if (symbolLinked.delete(code)) clearSymbolLink(code);
               }
             }
             return spans.filter((code) => !looked.current.has(code));
@@ -975,6 +1014,10 @@ export function Markdown({
       ref={ref}
       className={styles.markdown}
       data-streaming={streaming || undefined}
+      onMouseOver={(e) => {
+        const code = (e.target as HTMLElement).closest<HTMLElement>("code");
+        if (code) void refreshSymbolLink(code, cwd);
+      }}
       onClick={(e) => {
         const target = e.target as HTMLElement;
         const copy = target.closest<HTMLElement>("button[data-copy]");
@@ -983,21 +1026,9 @@ export function Markdown({
           return;
         }
         const code = target.closest<HTMLElement>("code");
-        const targets = code && choices.get(code);
-        if (targets && !window.getSelection()?.toString()) {
-          const rect = code.getBoundingClientRect();
-          const name = symbolRefs.get(code)!.name;
-          void editorService().chooseDeclaration?.(targets, name, {
-            x: rect.left,
-            y: rect.bottom + 2,
-          });
-          return;
-        }
-        const file = target.closest<HTMLElement>("code[data-path]");
-        if (file && !window.getSelection()?.toString()) {
-          const line = file.dataset.line === undefined ? undefined : Number(file.dataset.line);
-          const col = file.dataset.col === undefined ? undefined : Number(file.dataset.col);
-          openPathLink({ path: file.dataset.path!, line, col });
+        if (code && (choices.has(code) || code.dataset.path) && !window.getSelection()?.toString()) {
+          if (symbolLinked.has(code)) void refreshSymbolLink(code, cwd).then(() => openCodeLink(code));
+          else openCodeLink(code);
           return;
         }
         const commitEl = target.closest<HTMLElement>("code[data-commit-sha]");

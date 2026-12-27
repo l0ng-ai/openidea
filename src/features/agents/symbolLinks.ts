@@ -1,6 +1,6 @@
 /**
  * Symbol links in agent replies: the names a reply shows are looked up in the symbol index
- * in one batch, and each name only once per task folder.
+ * in one batch, and each name only once per task folder until the index changes.
  */
 import { call, commands, isTauri, onIdeEvent, type SymbolMatch } from "@/platform/ipc";
 import type { RootFolder } from "@/platform/languageSettings";
@@ -12,6 +12,7 @@ import type { ConversationContext } from "./symbolContext";
 const answers = new Map<string, Map<string, Promise<SymbolMatch[]>>>();
 const NAMES_PER_FOLDER = 2000;
 const MAX_FOLDERS = 16;
+let answersSubscribed = false;
 
 /** Linked Git worktree paths per source repository root, cached for fallback remap filtering. */
 const worktreesCache = new Map<string, Promise<LinkedWorktreesResult>>();
@@ -271,6 +272,19 @@ export function resetSymbolLinksForTests() {
   worktreesCache.clear();
 }
 
+function ensureAnswersSubscription() {
+  if (answersSubscribed || typeof onIdeEvent !== "function") return;
+  try {
+    // Reported once the index has taken in changed files, unlike `fsChanged`, which comes before.
+    onIdeEvent("indexState", (event) => {
+      if (!event.indexing) answers.clear();
+    });
+    answersSubscribed = true;
+  } catch {
+    // Ignore when running under mockIPC without Tauri window metadata.
+  }
+}
+
 function ensureRepoRootsSubscription() {
   if (repoRootsSubscribed || typeof onIdeEvent !== "function") return;
   try {
@@ -477,6 +491,7 @@ export function lookupSymbols(within: string, names: Iterable<string>): Map<stri
   if (!key) {
     return new Map([...wanted].map((name) => [name, Promise.resolve([])]));
   }
+  ensureAnswersSubscription();
   let known = answers.get(key);
   if (known) {
     answers.delete(key);
@@ -493,7 +508,12 @@ export function lookupSymbols(within: string, names: Iterable<string>): Map<stri
     else missing.push(name);
   }
   if (missing.length) {
-    const found = call(commands.findSymbolsNamed(missing, key)).catch(() => []);
+    const asked = known;
+    const found = call(commands.findSymbolsNamed(missing, key)).catch(() => {
+      // Asked again next time: a failed request says nothing about the names.
+      for (const name of missing) if (asked.get(name) === result.get(name)) asked.delete(name);
+      return [];
+    });
     for (const name of missing) {
       const promise = found.then((symbols) => symbols.filter((symbol) => symbol.name === name));
       result.set(name, promise);
