@@ -68,13 +68,15 @@ describe("Run with elevated privileges option", () => {
     expect(await screen.findByRole("menuitemcheckbox", { name: "Run with elevated privileges" })).toBeTruthy();
     cleanup();
 
-    for (const os of ["macos", "linux"]) {
+    const expectOffered = async (os: string) => {
       usePlatform.setState({ os });
       render(<ConfigForm config={config} all={[]} type={undefined} errors={{}} onChange={vi.fn()} modifyRequest={0} />);
       fireEvent.click(screen.getByRole("button", { name: /Modify options/ }));
       expect(await screen.findByRole("menuitemcheckbox", { name: "Run with elevated privileges" })).toBeTruthy();
       cleanup();
-    }
+    };
+    await expectOffered("macos");
+    await expectOffered("linux");
   });
 
   it("keeps elevated and terminal emulation mutually exclusive", () => {
