@@ -145,11 +145,8 @@ the local debuggee. After a Go build hands off to the program, that
 program becomes the root. Descendants follow in breadth-first order, by
 ascending pid at each depth. Other owned processes follow by ascending
 pid. If the root is missing from the snapshot, the array is empty.
-After Stop, rows keep coming while the root process shuts down.
-Once it exits, samples are empty until the rest of the run exits.
-On Linux and macOS a second Stop kills it;
-on Windows the host ends it once the Time limit for Run/Debug process
-termination setting runs out.
+After Stop, rows keep coming while the root process shuts down. Once it
+exits, samples are empty until the rest of the run or debug session exits.
 
 The host sends at most 64 rows. It sets `truncated` when more processes
 belong to the run or Windows returned a partial job list. A sum of those
