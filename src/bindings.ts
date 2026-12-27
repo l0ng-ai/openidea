@@ -2025,14 +2025,9 @@ export const commands = {
 	mavenManagedDeclarations: (pom: string, request: RequestId) => typedError<PomManagedDeclaration[], IdeError>(__TAURI_INVOKE("maven_managed_declarations", { pom, request })),
 	/**
 	 *  Built-in Maven POM model inspections: required coordinates and versions, invalid scope or
-	 *  packaging, duplicate definitions and unused properties. Cancel with `cancel_request(request)`.
+	 *  packaging, duplicate definitions and unknown elements. Cancel with `cancel_request(request)`.
 	 */
 	mavenPomModelProblems: (pom: string, request: RequestId) => typedError<PomModelProblem[], IdeError>(__TAURI_INVOKE("maven_pom_model_problems", { pom, request })),
-	/**
-	 *  Usages of the Maven property at `pos` (a `${property}` reference or a `<properties>` entry):
-	 *  every declaration and reference in the project's POMs and the parent chain.
-	 */
-	mavenPropertyUsages: (pom: string, pos: Pos, request: RequestId) => typedError<Location[] | null, IdeError>(__TAURI_INVOKE("maven_property_usages", { pom, pos, request })),
 	/**  Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked. */
 	mavenSpringStarters: (path: string, request: RequestId) => typedError<SpringStarters, IdeError>(__TAURI_INVOKE("maven_spring_starters", { path, request })),
 	/**
@@ -2040,8 +2035,6 @@ export const commands = {
 	 *  active profiles, `.mvn/maven.config` and Maven's built-ins. Cancel with `cancel_request(request)`.
 	 */
 	mavenUndefinedProperties: (pom: string, request: RequestId) => typedError<PomUndefinedProperty[], IdeError>(__TAURI_INVOKE("maven_undefined_properties", { pom, request })),
-	/**  Declared `<dependency>` entries in `pom` that no source or resource in the module references. */
-	mavenUnusedDependencies: (pom: string, request: RequestId) => typedError<PomUnusedDependency[], IdeError>(__TAURI_INVOKE("maven_unused_dependencies", { pom, request })),
 	/**
 	 *  Open settings.xml: the user `settings.xml` this project's Maven runs read — Settings › Maven ›
 	 *  User settings file, else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.
@@ -19947,8 +19940,6 @@ export type PomModelProblemKind =
 "invalidValue" | 
 /**  Duplicate `<property>`, `<plugin>`, `<profile>` or `<repository>` definition. */
 "duplicateDefinition" | 
-/**  A `<properties>` entry that no `${...}` reference in this POM uses. */
-"unusedProperty" | 
 /**
  *  An element the Maven model schema (`maven-4.0.0.xsd`) does not allow in its context,
  *  usually a typo. `value` is the closest known sibling when one is close enough.
@@ -19961,15 +19952,6 @@ export type PomUndefinedProperty = {
 	name: string,
 	/**  Range of the whole `${...}` reference (underlined by the diagnostic). */
 	range: Range,
-};
-
-export type PomUnusedDependency = {
-	/**  Opening `<dependency>` tag range, underlined by the diagnostic. */
-	openTag: Range,
-	/**  Full `<dependency>...</dependency>` element range, deleted by the quick fix. */
-	element: Range,
-	groupId: string,
-	artifactId: string,
 };
 
 /**  A 0-based line / UTF-16 column position. */

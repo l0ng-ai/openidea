@@ -1487,7 +1487,7 @@ async fn refresh_library_archives(
 
 /// The POM declaring `dependency` for the Maven module `pom` (project-relative): the
 /// module's own, else its nearest parent in the project; its path, text and declaration.
-pub(super) fn declaring_pom(
+fn declaring_pom(
     project: &Project,
     config: &Path,
     pom: &str,
@@ -1765,7 +1765,7 @@ pub async fn maven_undefined_properties(
 }
 
 /// Built-in Maven POM model inspections: required coordinates and versions, invalid scope or
-/// packaging, duplicate definitions and unused properties. Cancel with `cancel_request(request)`.
+/// packaging, duplicate definitions and unknown elements. Cancel with `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn maven_pom_model_problems(
     host: &Host,
@@ -1786,98 +1786,6 @@ pub async fn maven_pom_model_problems(
         let options = pom_navigation_options(&scope, &workspace::maven_dir(&project, &scope, &path));
         let problems = ide_build::maven::pom_model_problems_with(&text, &path, options);
         if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { Ok(problems) }
-    })
-    .await;
-    host.end_request(request);
-    result
-}
-
-/// Usages of the Maven property at `pos` (a `${property}` reference or a `<properties>` entry):
-/// every declaration and reference in the project's POMs and the parent chain.
-#[command(trust = trusted)]
-pub async fn maven_property_usages(
-    host: &Host,
-    window: &str,
-    pom: String,
-    pos: Pos,
-    request: RequestId,
-) -> IdeResult<Option<Vec<Location>>> {
-    let project = host.project(window)?;
-    let cancel = host.begin_project_read_request(window, request);
-    let result = blocking(move || {
-        if cancel.is_cancelled() {
-            return Err(IdeError::cancelled());
-        }
-        let given = Path::new(&pom);
-        let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
-        let text = project.text_of(&path)?;
-        let Some(name) = ide_build::maven::property_name_at(&text, pos) else {
-            return Ok(None);
-        };
-        let scope = workspace::pom_scope(&project, &path);
-        let options = pom_navigation_options(&scope, &workspace::maven_dir(&project, &scope, &path));
-        let model = load(&scope);
-        let mut files = ide_build::maven::build_files(&project.root, &model.maven.unwrap_or_default());
-        files.extend(ide_build::maven::parent_pom_files(&path, &text, options.local_repo.clone()));
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for file in files {
-            let canonical = ide_core::canonicalize(&file).unwrap_or(file.clone());
-            if !seen.insert(canonical.clone()) {
-                continue;
-            }
-            if cancel.is_cancelled() {
-                return Err(IdeError::cancelled());
-            }
-            let Some(content) = project.text_of(&file).ok().or_else(|| std::fs::read_to_string(&file).ok()) else {
-                continue;
-            };
-            for range in ide_build::maven::property_usages_in(&content, &name) {
-                out.push(Location::file(canonical.clone(), range));
-            }
-        }
-        Ok(Some(out))
-    })
-    .await;
-    host.end_request(request);
-    result
-}
-
-/// Declared `<dependency>` entries in `pom` that no source or resource in the module references.
-#[command(trust = trusted)]
-pub async fn maven_unused_dependencies(
-    host: &Host,
-    window: &str,
-    pom: String,
-    request: RequestId,
-) -> IdeResult<Vec<ide_build::maven::PomUnusedDependency>> {
-    let project = host.project(window)?;
-    let cancel = host.begin_project_read_request(window, request);
-    let result = blocking(move || {
-        if cancel.is_cancelled() {
-            return Err(IdeError::cancelled());
-        }
-        let given = Path::new(&pom);
-        let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
-        let text = project.text_of(&path)?;
-        let scope = workspace::pom_scope(&project, &path);
-        let local_repo = pom_navigation_options(&scope, &workspace::maven_dir(&project, &scope, &path)).local_repo;
-        let model = load(&scope);
-        let maven = model.maven.unwrap_or_default();
-        let canonical = ide_core::canonicalize(&path).unwrap_or(path.clone());
-        let module = maven.projects.iter().find(|p| {
-            ide_core::canonicalize(&project.root.join(&p.pom)).unwrap_or_else(|_| project.root.join(&p.pom))
-                == canonical
-        });
-        let reactor: Vec<String> = maven.projects.iter().map(|p| format!("{}:{}", p.group_id, p.artifact_id)).collect();
-        let resolved: &[ide_build::maven::MavenDependency] = module.map_or(&[], |p| p.dependencies.as_slice());
-        Ok(ide_build::maven::unused_dependencies(
-            &text,
-            path.parent().unwrap_or(&project.root),
-            local_repo.as_deref(),
-            &reactor,
-            resolved,
-        ))
     })
     .await;
     host.end_request(request);
@@ -4506,10 +4414,8 @@ ide_command::domain!(
     maven_local_repository,
     maven_managed_declarations,
     maven_pom_model_problems,
-    maven_property_usages,
     maven_spring_starters,
     maven_undefined_properties,
-    maven_unused_dependencies,
     maven_user_settings_file,
     sbt_link_projects,
     sbt_sync,
@@ -4779,123 +4685,5 @@ mod maven_duplicate_dependencies_tests {
         assert_eq!(dups[0].other_lines, vec![13]);
         assert_eq!(dups[1].coordinate, "org.acme.shared:core");
         assert_eq!(dups[1].other_lines, vec![9]);
-    }
-}
-
-#[cfg(test)]
-mod maven_property_usages_tests {
-    use super::*;
-    use crate::HostConfig;
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn finds_definition_and_references_across_poms() {
-        let tmp = tempfile::tempdir().unwrap();
-        let base = ide_core::canonicalize(tmp.path()).unwrap();
-        let root = base.join("repo");
-        std::fs::create_dir_all(root.join("app")).unwrap();
-        std::fs::create_dir_all(root.join("lib")).unwrap();
-        let parent = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
-  <groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version><packaging>pom</packaging>
-  <properties><shared.version>3.14.0</shared.version></properties>
-  <modules><module>app</module><module>lib</module></modules>
-</project>"#;
-        std::fs::write(root.join("pom.xml"), parent).unwrap();
-        let app = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
-  <parent><groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version></parent>
-  <artifactId>app</artifactId>
-  <dependencies>
-    <dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>${shared.version}</version></dependency>
-  </dependencies>
-</project>"#;
-        std::fs::write(root.join("app/pom.xml"), app).unwrap();
-        std::fs::write(
-            root.join("lib/pom.xml"),
-            r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
-  <parent><groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version></parent>
-  <artifactId>lib</artifactId>
-  <dependencies>
-    <dependency><groupId>g</groupId><artifactId>a</artifactId><version>${shared.version}</version></dependency>
-  </dependencies>
-</project>"#,
-        )
-        .unwrap();
-        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
-        host.open_project("main", &root).unwrap();
-        let at = app.find("${shared.version}").unwrap();
-        let pos = Pos::new(
-            app[..at].matches('\n').count() as u32,
-            app[..at].rsplit('\n').next().unwrap().encode_utf16().count() as u32 + 3,
-        );
-        let locations =
-            maven_property_usages(&host, "main", "app/pom.xml".into(), pos, RequestId(1)).await.unwrap().unwrap();
-        assert_eq!(locations.len(), 3);
-        let expected = |p: PathBuf| Location::file(p, Range::default()).path;
-        assert!(locations.iter().any(|l| l.path == expected(root.join("pom.xml"))));
-        assert!(locations.iter().any(|l| l.path == expected(root.join("app/pom.xml"))));
-        assert!(locations.iter().any(|l| l.path == expected(root.join("lib/pom.xml"))));
-        host.close_project("main");
-    }
-}
-
-#[cfg(test)]
-mod maven_unused_dependencies_tests {
-    use super::*;
-    use crate::HostConfig;
-    use crate::ops::project::set_settings;
-    use ide_workspace::settings::SettingsScope;
-    use std::io::Write;
-
-    fn jar_at(repo: &Path, group: &str, artifact: &str, version: &str, class: &str) {
-        let dir = repo.join(group.replace('.', "/")).join(artifact).join(version);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = std::fs::File::create(dir.join(format!("{artifact}-{version}.jar"))).unwrap();
-        let mut zip = zip::ZipWriter::new(file);
-        zip.start_file(class, zip::write::SimpleFileOptions::default()).unwrap();
-        zip.write_all(b"class").unwrap();
-        zip.finish().unwrap();
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn reports_unused_declared_dependencies_in_a_maven_module() {
-        let tmp = tempfile::tempdir().unwrap();
-        let base = ide_core::canonicalize(tmp.path()).unwrap();
-        let root = base.join("repo");
-        let repo = base.join("m2");
-        let src = root.join("app/src/main/java/com/acme");
-        std::fs::create_dir_all(&src).unwrap();
-        jar_at(&repo, "org.apache.commons", "commons-lang3", "3.14.0", "org/apache/commons/lang3/StringUtils.class");
-        jar_at(&repo, "com.google.code.gson", "gson", "2.10", "com/google/gson/Gson.class");
-        std::fs::write(
-            src.join("App.java"),
-            "package com.acme;\nimport org.apache.commons.lang3.StringUtils;\nclass App {}\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("app/pom.xml"),
-            r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
-  <groupId>com.acme</groupId><artifactId>app</artifactId><version>1.0</version>
-  <dependencies>
-    <dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>3.14.0</version></dependency>
-    <dependency><groupId>com.google.code.gson</groupId><artifactId>gson</artifactId><version>2.10</version></dependency>
-  </dependencies>
-</project>"#,
-        )
-        .unwrap();
-        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
-        host.open_project("main", &root).unwrap();
-        set_settings(
-            &host,
-            "main",
-            SettingsScope::Project,
-            "languages.java.maven.localRepository",
-            &serde_json::to_string(&repo.to_string_lossy()).unwrap(),
-        )
-        .unwrap();
-        let found = maven_unused_dependencies(&host, "main", "app/pom.xml".into(), RequestId(42)).await.unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].group_id, "com.google.code.gson");
-        assert_eq!(found[0].artifact_id, "gson");
-        assert_eq!(found[0].open_tag.start.line, 4);
-        host.close_project("main");
     }
 }

@@ -321,14 +321,8 @@ export const MAVEN_INVALID_MODEL_VALUE_PRODUCER = "maven-invalid-model-value";
 export const MAVEN_INVALID_MODEL_VALUE_INSPECTION = "builtin:maven-invalid-model-value";
 export const MAVEN_DUPLICATE_DEFINITION_PRODUCER = "maven-duplicate-definition";
 export const MAVEN_DUPLICATE_DEFINITION_INSPECTION = "builtin:maven-duplicate-definition";
-export const MAVEN_UNUSED_PROPERTY_PRODUCER = "maven-unused-property";
-export const MAVEN_UNUSED_PROPERTY_INSPECTION = "builtin:maven-unused-property";
 export const MAVEN_UNKNOWN_ELEMENT_PRODUCER = "maven-unknown-element";
 export const MAVEN_UNKNOWN_ELEMENT_INSPECTION = "builtin:maven-unknown-element";
-
-/** Declared `<dependency>` entries never referenced by the module's sources (`features/build-tools/pomUnusedDependencies.ts`). */
-export const MAVEN_UNUSED_DEPENDENCY_PRODUCER = "maven-unused-dependency";
-export const MAVEN_UNUSED_DEPENDENCY_INSPECTION = "builtin:maven-unused-dependency";
 
 /** Gherkin steps no step definition of the project matches. */
 export const CUCUMBER_UNDEFINED_STEP_PRODUCER = "cucumber-undefined-step";
@@ -944,15 +938,6 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
-    id: MAVEN_UNUSED_PROPERTY_INSPECTION,
-    producer: MAVEN_UNUSED_PROPERTY_PRODUCER,
-    name: "Unused Maven property",
-    group: "Maven",
-    description:
-      "Reports <properties> entries never referenced by ${...} in the POM. Alt+Enter removes the unused property.",
-    defaultLevel: "weakWarning",
-  },
-  {
     id: MAVEN_UNKNOWN_ELEMENT_INSPECTION,
     producer: MAVEN_UNKNOWN_ELEMENT_PRODUCER,
     name: "Unknown Maven element",
@@ -960,15 +945,6 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports elements the Maven model schema (maven-4.0.0.xsd) does not allow in their context — usually a misspelled tag name like <dependancies>.",
     defaultLevel: "error",
-  },
-  {
-    id: MAVEN_UNUSED_DEPENDENCY_INSPECTION,
-    producer: MAVEN_UNUSED_DEPENDENCY_PRODUCER,
-    name: "Unused declared dependency",
-    group: "Maven",
-    description:
-      "Reports <dependency> declarations whose packages never appear in the module's Java/Kotlin sources or resources. Alt+Enter removes the unused dependency.",
-    defaultLevel: "warning",
   },
   {
     id: "builtin:editorconfig-invalid-value",

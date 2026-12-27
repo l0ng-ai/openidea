@@ -1,6 +1,6 @@
 /**
  * Built-in Maven POM model inspections: required coordinates and versions, invalid scope /
- * packaging / optional values, duplicate definitions and unused properties.
+ * packaging / optional values, duplicate definitions and unknown elements.
  *
  * POM parsing and resolution live in `ide-build` (`maven::pom_model_problems_with`, exposed via
  * `maven_pom_model_problems`); this module publishes diagnostics per inspection, manages the
@@ -33,8 +33,6 @@ import {
   MAVEN_MISSING_VERSION_PRODUCER,
   MAVEN_UNKNOWN_ELEMENT_INSPECTION,
   MAVEN_UNKNOWN_ELEMENT_PRODUCER,
-  MAVEN_UNUSED_PROPERTY_INSPECTION,
-  MAVEN_UNUSED_PROPERTY_PRODUCER,
   subscribeInspectionProfile,
 } from "@/platform/inspections";
 import {
@@ -91,11 +89,6 @@ const BY_KIND: Record<PomModelProblemKind, { inspection: string; producer: strin
       producer: MAVEN_DUPLICATE_DEFINITION_PRODUCER,
       severity: "warning",
     },
-    unusedProperty: {
-      inspection: MAVEN_UNUSED_PROPERTY_INSPECTION,
-      producer: MAVEN_UNUSED_PROPERTY_PRODUCER,
-      severity: "warning",
-    },
     unknownElement: {
       inspection: MAVEN_UNKNOWN_ELEMENT_INSPECTION,
       producer: MAVEN_UNKNOWN_ELEMENT_PRODUCER,
@@ -119,8 +112,6 @@ export function pomModelMessage(p: PomModelProblem): string {
       return tx`Invalid ${p.detail} '${p.value ?? ""}'`;
     case "duplicateDefinition":
       return tx`Duplicate ${p.detail} '${p.value ?? ""}' (first declared on line ${p.firstLine ?? 1})`;
-    case "unusedProperty":
-      return tx`Unused property '${p.detail}'`;
     case "unknownElement":
       return p.value
         ? tx`Unknown element <${p.detail}> in <${p.container ?? "project"}> (did you mean <${p.value}>?)`
@@ -235,16 +226,9 @@ function fixForEntry(view: EditorView, entry: ResolvedProblem): ContributedInten
     };
   }
 
-  if (
-    (problem.kind === "duplicateDefinition" || problem.kind === "unusedProperty") &&
-    entry.elementFrom !== null &&
-    entry.elementTo !== null
-  ) {
+  if (problem.kind === "duplicateDefinition" && entry.elementFrom !== null && entry.elementTo !== null) {
     const remove = dependencyRemovalRange(doc, entry.elementFrom, entry.elementTo);
-    const label =
-      problem.kind === "unusedProperty"
-        ? tx`Remove unused property '${problem.detail}'`
-        : tx`Remove duplicate ${problem.detail}`;
+    const label = tx`Remove duplicate ${problem.detail}`;
     return {
       id: `maven.pomModel.remove:${problem.kind}:${entry.from}`,
       label,

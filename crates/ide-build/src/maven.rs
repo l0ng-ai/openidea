@@ -21,11 +21,9 @@ mod activation;
 pub mod completion;
 mod schema;
 pub mod sources;
-mod unused_deps;
 
 pub use activation::ProfileActivation;
 use activation::{Activation, Env, MavenConfig};
-pub use unused_deps::{PomUnusedDependency, unused_dependencies};
 
 /// Lets the IDE's own Maven runs (Reload, Build) use what the local repository already
 /// has. Maven 3.9 re-resolves an artifact whose recorded origin repository (`_remote.repositories`)
@@ -3498,6 +3496,9 @@ pub struct ManagedCompletionDep {
 pub struct PomCompletionContext {
     pub properties: HashMap<String, String>,
     pub managed: Vec<ManagedCompletionDep>,
+    /// Whether the whole parent chain and every imported BOM were read, so an unmanaged version
+    /// can be reported as an error instead of a missing-local-artifact false positive.
+    pub complete: bool,
 }
 
 /// Fingerprint of the sections of a POM that affect [`completion_context`] (`<parent>`,
@@ -3599,16 +3600,21 @@ impl Resolver {
         visited_boms: &mut HashSet<PathBuf>,
         seen: &mut HashSet<(String, String, String, Option<String>)>,
         out: &mut Vec<ManagedCompletionDep>,
+        complete: &mut bool,
     ) {
         let mut current = Some(start.to_path_buf());
         let mut parent_hops = 0usize;
         let mut visited_chain = HashSet::new();
         while let Some(path) = current.take() {
             if parent_hops >= MAX_PARENT_DEPTH || !visited_chain.insert(path.clone()) {
+                *complete = false;
                 break;
             }
             parent_hops += 1;
-            let Some(pom) = self.pom(&path) else { break };
+            let Some(pom) = self.pom(&path) else {
+                *complete = false;
+                break;
+            };
             let (on, _) = self.selection(&pom, project_dir, packaging);
             let active: Vec<&RawProfile> = pom.profiles.iter().zip(on).filter_map(|(p, on)| on.then_some(p)).collect();
 
@@ -3642,43 +3648,56 @@ impl Resolver {
             }
 
             // 2. Imported BOMs at this POM level (interpolated with each BOM's own properties).
-            if depth < MAX_PARENT_DEPTH {
-                let mut bom_paths = Vec::new();
-                for dep in active.iter().rev().flat_map(|p| p.managed.iter()).chain(pom.managed.iter()) {
-                    if is_import(dep) {
-                        let g = interpolate(dep.group_id.trim(), props);
-                        let a = interpolate(dep.artifact_id.trim(), props);
-                        let v = interpolate(dep.version.as_deref().unwrap_or_default().trim(), props);
-                        if let Some(bom) = self.repo_pom(&g, &a, &v) {
-                            bom_paths.push(bom);
-                        }
-                    }
+            for dep in active.iter().rev().flat_map(|p| p.managed.iter()).chain(pom.managed.iter()) {
+                if !is_import(dep) {
+                    continue;
                 }
-                for bom in bom_paths {
-                    let canon = ide_core::canonicalize(&bom).unwrap_or_else(|_| bom.clone());
-                    if !visited_boms.insert(canon) {
-                        continue;
-                    }
-                    let bom_dir = bom.parent().unwrap_or(Path::new("")).to_path_buf();
-                    let bom_packaging =
-                        self.pom_ref(&bom).map(|p| p.packaging().to_owned()).unwrap_or_else(|| "pom".into());
-                    let bom_props = self.effective_properties(&bom, &bom_dir, &bom_packaging);
-                    self.collect_managed_completion(
-                        &bom,
-                        &bom_dir,
-                        &bom_packaging,
-                        &bom_props,
-                        depth + 1,
-                        visited_boms,
-                        seen,
-                        out,
-                    );
+                if depth >= MAX_PARENT_DEPTH {
+                    *complete = false;
+                    continue;
                 }
+                let g = interpolate(dep.group_id.trim(), props);
+                let a = interpolate(dep.artifact_id.trim(), props);
+                let v = interpolate(dep.version.as_deref().unwrap_or_default().trim(), props);
+                let Some(bom) = self.repo_pom(&g, &a, &v) else {
+                    *complete = false;
+                    continue;
+                };
+                let canon = ide_core::canonicalize(&bom).unwrap_or_else(|_| bom.clone());
+                if !visited_boms.insert(canon) {
+                    continue;
+                }
+                let bom_dir = bom.parent().unwrap_or(Path::new("")).to_path_buf();
+                let Some(bom_packaging) = self.pom_ref(&bom).map(|p| p.packaging().to_owned()) else {
+                    *complete = false;
+                    continue;
+                };
+                let bom_props = self.effective_properties(&bom, &bom_dir, &bom_packaging);
+                self.collect_managed_completion(
+                    &bom,
+                    &bom_dir,
+                    &bom_packaging,
+                    &bom_props,
+                    depth + 1,
+                    visited_boms,
+                    seen,
+                    out,
+                    complete,
+                );
             }
 
             // 3. Continue up to parent POM.
             let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
-            current = pom.parent.as_ref().and_then(|parent| self.parent_path(&dir, parent));
+            match pom.parent.as_ref() {
+                Some(parent) => match self.parent_path(&dir, parent) {
+                    Some(p) => current = Some(p),
+                    None => {
+                        *complete = false;
+                        break;
+                    }
+                },
+                None => current = None,
+            }
         }
     }
 }
@@ -3701,6 +3720,7 @@ pub fn completion_context(text: &str, path: &Path, options: PomNavigationOptions
     let mut managed = Vec::new();
     let mut seen = HashSet::new();
     let mut visited_boms = HashSet::new();
+    let mut complete = true;
     resolver.collect_managed_completion(
         &canonical,
         &dir,
@@ -3710,8 +3730,9 @@ pub fn completion_context(text: &str, path: &Path, options: PomNavigationOptions
         &mut visited_boms,
         &mut seen,
         &mut managed,
+        &mut complete,
     );
-    PomCompletionContext { properties, managed }
+    PomCompletionContext { properties, managed, complete }
 }
 
 const MAX_DUPLICATE_SCAN_BYTES: usize = 2_000_000;
@@ -3861,19 +3882,87 @@ pub fn undefined_properties_with(text: &str, path: &Path, options: PomNavigation
     // references to them just because that profile is not active right now.
     collect_declared_property_names(root, root_ns, &mut known);
 
+    // Plugins such as git-commit-id, os-maven-plugin and buildnumber-maven-plugin define
+    // properties at build time that no `<properties>` entry declares; don't guess their names.
+    if uses_property_defining_plugin(root, root_ns) {
+        return Vec::new();
+    }
+
     let lines = LineIndex::new(text);
     let mut out = Vec::new();
-    scan_undefined_references(root, text, &known, &lines, &mut out);
+    scan_undefined_references(root, root_ns, text, &known, &lines, &mut out);
     out.sort_by_key(|p| (p.range.start.line, p.range.start.col));
     out.dedup_by(|a, b| a.range == b.range);
     out
 }
 
-/// Prefixes Maven supplies without a `<properties>` entry (`env.*`, `settings.*`, `project.*`,
-/// `${pom.*}` aliases and `maven.build.timestamp`).
-fn is_builtin_property(name: &str) -> bool {
-    name == "basedir" || ["env.", "settings.", "pom.", "project.", "maven."].iter().any(|p| name.starts_with(p))
+/// Plugins that define `${...}` properties at build time (e.g. `git.dirty`,
+/// `os.detected.classifier`, `buildNumber`). Their names aren't knowable from the POM.
+const PROPERTY_DEFINING_PLUGINS: &[&str] = &[
+    "git-commit-id-plugin",
+    "git-commit-id-maven-plugin",
+    "maven-git-commit-id-plugin",
+    "os-maven-plugin",
+    "build-helper-maven-plugin",
+    "buildnumber-maven-plugin",
+    "maven-buildnumber-plugin",
+    "maven-antrun-plugin",
+    "jgitver-maven-plugin",
+    "maven-release-plugin",
+    "templating-maven-plugin",
+];
+
+fn uses_property_defining_plugin(node: roxmltree::Node<'_, '_>, ns: Option<&str>) -> bool {
+    for plugin in descendants_named(node, "plugin", ns) {
+        if let Some(artifact) = child_value(plugin, "artifactId", ns)
+            && PROPERTY_DEFINING_PLUGINS.contains(&artifact.as_str())
+        {
+            return true;
+        }
+    }
+    false
 }
+
+/// Prefixes Maven supplies without a `<properties>` entry (`env.*`, `settings.*`, `project.*`,
+/// `${pom.*}` aliases and `maven.build.timestamp`), plus the standard Java system properties
+/// Maven exposes to interpolation (`os.name`, `user.home`, `java.home`, `java.version`, ...).
+fn is_builtin_property(name: &str) -> bool {
+    name == "basedir"
+        || ["env.", "settings.", "pom.", "project.", "maven."].iter().any(|p| name.starts_with(p))
+        || JAVA_SYSTEM_PROPERTIES.contains(&name)
+}
+
+const JAVA_SYSTEM_PROPERTIES: &[&str] = &[
+    "java.version",
+    "java.version.date",
+    "java.vendor",
+    "java.vendor.url",
+    "java.home",
+    "java.vm.specification.version",
+    "java.vm.specification.vendor",
+    "java.vm.specification.name",
+    "java.vm.version",
+    "java.vm.vendor",
+    "java.vm.name",
+    "java.specification.version",
+    "java.specification.vendor",
+    "java.specification.name",
+    "java.class.version",
+    "java.class.path",
+    "java.library.path",
+    "java.io.tmpdir",
+    "java.compiler",
+    "java.ext.dirs",
+    "os.name",
+    "os.arch",
+    "os.version",
+    "file.separator",
+    "path.separator",
+    "line.separator",
+    "user.name",
+    "user.home",
+    "user.dir",
+];
 
 fn valid_property_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -3892,11 +3981,15 @@ fn collect_declared_property_names(node: roxmltree::Node<'_, '_>, ns: Option<&st
 
 fn scan_undefined_references(
     node: roxmltree::Node<'_, '_>,
+    ns: Option<&str>,
     text: &str,
     known: &HashSet<String>,
     lines: &LineIndex,
     out: &mut Vec<PomUndefinedProperty>,
 ) {
+    if node.is_element() && node.tag_name().name() == "configuration" && node.tag_name().namespace() == ns {
+        return;
+    }
     if node.is_text() {
         let span = node.range();
         if let Some(value) = text.get(span.start..span.end) {
@@ -3920,7 +4013,7 @@ fn scan_undefined_references(
         }
     }
     for child in node.children() {
-        scan_undefined_references(child, text, known, lines, out);
+        scan_undefined_references(child, ns, text, known, lines, out);
     }
 }
 
@@ -3936,8 +4029,6 @@ pub enum PomModelProblemKind {
     InvalidValue,
     /// Duplicate `<property>`, `<plugin>`, `<profile>` or `<repository>` definition.
     DuplicateDefinition,
-    /// A `<properties>` entry that no `${...}` reference in this POM uses.
-    UnusedProperty,
     /// An element the Maven model schema (`maven-4.0.0.xsd`) does not allow in its context,
     /// usually a typo. `value` is the closest known sibling when one is close enough.
     UnknownElement,
@@ -3985,10 +4076,11 @@ const VALID_PACKAGINGS: &[&str] = &[
     "bundle",
     "eclipse-plugin",
     "eclipse-test-plugin",
+    "bom",
 ];
 
 /// Built-in Maven model inspections on `text` (stored at `path`): required coordinates,
-/// unmanaged versions, invalid scope/packaging, duplicate definitions and unused properties.
+/// unmanaged versions, invalid scope/packaging, duplicate definitions and unknown elements.
 /// Returns empty while the XML is incomplete or invalid.
 pub fn pom_model_problems(text: &str, path: &Path, local_repo: Option<PathBuf>) -> Vec<PomModelProblem> {
     pom_model_problems_with(text, path, PomNavigationOptions { local_repo, ..PomNavigationOptions::default() })
@@ -4078,7 +4170,7 @@ fn check_model_structure(
 ) {
     if let Some(model_version) = direct_child(root, "modelVersion", ns) {
         let value = node_text_trimmed(model_version);
-        if !value.is_empty() && !VALID_MODEL_VERSIONS.contains(&value.as_str()) {
+        if !value.is_empty() && !value.contains("${") && !VALID_MODEL_VERSIONS.contains(&value.as_str()) {
             let mut problem = model_problem(
                 PomModelProblemKind::InvalidValue,
                 node_range(model_version, text, lines),
@@ -4088,9 +4180,16 @@ fn check_model_structure(
             out.push(problem);
         }
     }
+    // Build extensions introduce their own packagings (`hpi`, `nar`, `aar`, `content-package`, ...),
+    // so an unknown packaging is only suspicious when the build has no extension.
+    let custom_packaging = uses_build_extensions(root, ns);
     if let Some(packaging) = direct_child(root, "packaging", ns) {
         let value = node_text_trimmed(packaging);
-        if !value.is_empty() && !VALID_PACKAGINGS.contains(&value.as_str()) {
+        if !value.is_empty()
+            && !value.contains("${")
+            && !custom_packaging
+            && !VALID_PACKAGINGS.contains(&value.as_str())
+        {
             let mut problem =
                 model_problem(PomModelProblemKind::InvalidValue, node_range(packaging, text, lines), "packaging");
             problem.value = Some(value);
@@ -4102,8 +4201,23 @@ fn check_model_structure(
     check_duplicate_named_children(root, "repositories", "repository", "id", ns, text, lines, out);
     check_duplicate_named_children(root, "pluginRepositories", "pluginRepository", "id", ns, text, lines, out);
     check_duplicate_plugins(root, ns, text, lines, out);
-    check_unused_properties(root, ns, text, lines, out);
     check_parent_coordinates(root, ns, text, lines, out);
+}
+
+/// Whether any `<build><extensions><extension>`, `<plugin><extensions>true</extensions>`
+/// or `<build><extensions>` entry is present, which can define arbitrary packaging types.
+fn uses_build_extensions(node: roxmltree::Node<'_, '_>, ns: Option<&str>) -> bool {
+    if node.is_element() && node.tag_name().namespace() == ns {
+        match node.tag_name().name() {
+            "extensions" if child_elements(node, "extension", ns).next().is_some() => return true,
+            "plugin" if child_value(node, "extensions", ns).is_some_and(|v| v.eq_ignore_ascii_case("true")) => {
+                return true;
+            }
+            "build" if direct_child(node, "extensions", ns).is_some() => return true,
+            _ => {}
+        }
+    }
+    node.children().any(|child| uses_build_extensions(child, ns))
 }
 
 /// Elements the Maven model schema does not allow in their context, usually typos like
@@ -4121,6 +4235,10 @@ fn check_unknown_elements(
         return;
     }
     let allowed = schema::allowed_children(node.tag_name().name());
+    // No vocabulary for this element: skip the whole subtree rather than flagging its children.
+    if allowed.is_empty() {
+        return;
+    }
     for child in node.children().filter(|n| n.is_element() && n.tag_name().namespace() == ns) {
         let name = child.tag_name().name();
         if schema::is_free_form(name) || allowed.contains(&name) {
@@ -4266,40 +4384,6 @@ fn check_duplicate_plugins(
     }
 }
 
-/// Maven and common plugin properties that are consumed implicitly, without a `${...}` in the POM.
-fn is_implicit_property(name: &str) -> bool {
-    name.starts_with("maven.")
-        || name.starts_with("project.")
-        || name.starts_with("pom.")
-        || name.starts_with("env.")
-        || name.starts_with("settings.")
-        || matches!(name, "basedir" | "file.encoding" | "java.version")
-}
-
-fn check_unused_properties(
-    root: roxmltree::Node<'_, '_>,
-    ns: Option<&str>,
-    text: &str,
-    lines: &LineIndex,
-    out: &mut Vec<PomModelProblem>,
-) {
-    let mut used = HashSet::new();
-    collect_property_references(root, text, &mut used);
-    let mut seen = HashSet::new();
-    for properties in descendants_named(root, "properties", ns) {
-        for prop in properties.children().filter(|n| n.is_element() && n.tag_name().namespace() == ns) {
-            let name = prop.tag_name().name().to_owned();
-            if is_implicit_property(&name) || used.contains(&name) || !seen.insert(name.clone()) {
-                continue;
-            }
-            let mut problem =
-                model_problem(PomModelProblemKind::UnusedProperty, open_tag_range(prop, text, lines), name);
-            problem.element = Some(node_range(prop, text, lines));
-            out.push(problem);
-        }
-    }
-}
-
 fn descendants_named<'a, 'input>(
     node: roxmltree::Node<'a, 'input>,
     name: &'a str,
@@ -4313,30 +4397,6 @@ fn descendants_named<'a, 'input>(
         out.extend(descendants_named(child, name, ns));
     }
     out
-}
-
-fn collect_property_references(node: roxmltree::Node<'_, '_>, text: &str, out: &mut HashSet<String>) {
-    if node.is_text() {
-        let span = node.range();
-        if let Some(value) = text.get(span.start..span.end) {
-            let mut rest = value;
-            while let Some(i) = rest.find("${") {
-                let tail = &rest[i + 2..];
-                let Some(end) = tail.find('}') else { break };
-                let name = &tail[..end];
-                if valid_property_name(name) {
-                    out.insert(name.to_owned());
-                    if let Some(alias) = name.strip_prefix("pom.") {
-                        out.insert(format!("project.{alias}"));
-                    }
-                }
-                rest = &tail[end + 1..];
-            }
-        }
-    }
-    for child in node.children() {
-        collect_property_references(child, text, out);
-    }
 }
 
 fn check_dependency_blocks(
@@ -4364,7 +4424,7 @@ fn check_dependency_blocks(
         })
         .collect();
     let mut visited = HashSet::new();
-    check_dependencies_in(root, ns, text, lines, &managed, &mut visited, out);
+    check_dependencies_in(root, ns, text, lines, &managed, context.complete, &mut visited, out);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4374,6 +4434,7 @@ fn check_dependencies_in(
     text: &str,
     lines: &LineIndex,
     managed: &HashMap<(String, String, String, String), &str>,
+    complete: bool,
     visited: &mut HashSet<usize>,
     out: &mut Vec<PomModelProblem>,
 ) {
@@ -4384,11 +4445,11 @@ fn check_dependencies_in(
     {
         let in_management = node.ancestors().any(|a| a.tag_name().name() == "dependencyManagement");
         for dep in child_elements(node, "dependency", ns) {
-            check_one_dependency(dep, ns, text, lines, in_management, managed, out);
+            check_one_dependency(dep, ns, text, lines, in_management, managed, complete, out);
         }
     }
     for child in node.children() {
-        check_dependencies_in(child, ns, text, lines, managed, visited, out);
+        check_dependencies_in(child, ns, text, lines, managed, complete, visited, out);
     }
 }
 
@@ -4400,6 +4461,7 @@ fn check_one_dependency(
     lines: &LineIndex,
     in_management: bool,
     managed: &HashMap<(String, String, String, String), &str>,
+    complete: bool,
     out: &mut Vec<PomModelProblem>,
 ) {
     let dep_range = open_tag_range(dep, text, lines);
@@ -4425,7 +4487,7 @@ fn check_one_dependency(
     if let Some(scope) = direct_child(dep, "scope", ns) {
         let value = node_text_trimmed(scope);
         let valid = VALID_SCOPES.contains(&value.as_str()) && (in_management || value != "import");
-        if !valid && !value.is_empty() {
+        if !valid && !value.is_empty() && !value.contains("${") {
             let mut problem = model_problem(PomModelProblemKind::InvalidValue, node_range(scope, text, lines), "scope");
             problem.value = Some(value);
             out.push(problem);
@@ -4433,7 +4495,11 @@ fn check_one_dependency(
     }
     if let Some(optional) = direct_child(dep, "optional", ns) {
         let value = node_text_trimmed(optional);
-        if !value.is_empty() && !value.eq_ignore_ascii_case("true") && !value.eq_ignore_ascii_case("false") {
+        if !value.is_empty()
+            && !value.contains("${")
+            && !value.eq_ignore_ascii_case("true")
+            && !value.eq_ignore_ascii_case("false")
+        {
             let mut problem =
                 model_problem(PomModelProblemKind::InvalidValue, node_range(optional, text, lines), "optional");
             problem.value = Some(value);
@@ -4450,7 +4516,8 @@ fn check_one_dependency(
     let key = (group.clone(), artifact.clone(), dep_type, classifier);
     let version = child_value(dep, "version", ns);
     let is_managed = managed.contains_key(&key);
-    if version.is_none() && !is_managed {
+    // A missing parent POM or imported BOM (usual right after cloning) leaves versions unresolved.
+    if complete && version.is_none() && !is_managed {
         let mut problem = model_problem(PomModelProblemKind::MissingVersion, dep_range, format!("{group}:{artifact}"));
         problem.container = Some("dependency".to_owned());
         problem.insert_at = Some(insert_at);
@@ -4878,7 +4945,7 @@ fn property_target(text: &str, path: &Path, name: &str, options: &PomNavigationO
         let e = root.child("parent")?.child(key)?;
         return Some(PomGoto {
             path: chain[0].0.clone(),
-            range: value_range_of(&chain[0].1, e),
+            range: range_of(&chain[0].1, e),
             kind: PomGotoKind::Property,
             label: name.clone(),
         });
@@ -4907,7 +4974,7 @@ fn property_target(text: &str, path: &Path, name: &str, options: &PomNavigationO
             let Some(e) = root.child(key).filter(|e| !e.text.trim().is_empty()) else { continue };
             return Some(PomGoto {
                 path: p.clone(),
-                range: value_range_of(text, e),
+                range: range_of(text, e),
                 kind: PomGotoKind::Property,
                 label: name.clone(),
             });
@@ -4943,7 +5010,7 @@ fn properties_target(chain: &[(PathBuf, String)], name: &str, resolver: &mut Res
         if let Some(e) = e {
             return Some(PomGoto {
                 path: p.clone(),
-                range: value_range_of(text, e),
+                range: range_of(text, e),
                 kind: PomGotoKind::Property,
                 label: name.to_owned(),
             });
@@ -5091,168 +5158,6 @@ fn dependency_key(e: &Element, props: &HashMap<String, String>) -> Option<Depend
 /// The range of element `e` in `text`.
 fn range_of(text: &str, e: &Element) -> Range {
     Range::new(pos_at(text, e.start), pos_at(text, e.end))
-}
-
-/// The trimmed text value of `e`, for property navigation: the caret lands right before the
-/// first character of the value (`3` in `<commons-lang3.version>3.22.0</commons-lang3.version>`),
-/// with the value selected rather than the whole element.
-fn value_range_of(text: &str, e: &Element) -> Range {
-    let open_end =
-        text.get(e.start..e.inner_end).and_then(|open| open.find('>').map(|i| e.start + i + 1)).unwrap_or(e.start);
-    let raw = text.get(open_end..e.inner_end.min(text.len())).unwrap_or("");
-    let from = open_end + (raw.len() - raw.trim_start().len());
-    let to = from + raw.trim().len();
-    Range::new(pos_at(text, from), pos_at(text, to))
-}
-
-/// A `<dependency>` version literal in a POM, with UTF-16 offsets of the `<version>` text.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PomDependencyVersion {
-    pub group_id: String,
-    pub artifact_id: String,
-    pub version: String,
-    /// UTF-16 offset of the first character of the version text.
-    pub from: u32,
-    /// UTF-16 offset past the last character of the version text.
-    pub to: u32,
-}
-
-/// Literal version declarations of `<dependency>` elements in a POM, for Maven Central version
-/// inspection and completion. References (`${...}`), ranges and special versions are skipped.
-pub fn pom_dependency_versions(text: &str) -> Vec<PomDependencyVersion> {
-    let Ok(doc) = roxmltree::Document::parse(text) else {
-        return Vec::new();
-    };
-    let root = doc.root_element();
-    if root.tag_name().name() != "project" {
-        return Vec::new();
-    }
-    let ns = root.tag_name().namespace();
-    let mut out = Vec::new();
-    collect_dependency_versions(root, ns, text, &mut out);
-    out
-}
-
-fn collect_dependency_versions(
-    node: roxmltree::Node<'_, '_>,
-    ns: Option<&str>,
-    text: &str,
-    out: &mut Vec<PomDependencyVersion>,
-) {
-    if node.is_element() && node.tag_name().name() == "dependency" && node.tag_name().namespace() == ns {
-        let (Some(group), Some(artifact), Some(version)) =
-            (direct_text(node, "groupId", ns), direct_text(node, "artifactId", ns), direct_text(node, "version", ns))
-        else {
-            return;
-        };
-        if group.contains("${")
-            || artifact.contains("${")
-            || version.contains("${")
-            || version.starts_with('[')
-            || version.starts_with('(')
-            || matches!(version.as_str(), "LATEST" | "RELEASE")
-            || version.ends_with("-SNAPSHOT")
-        {
-            return;
-        }
-        if let Some(vnode) = child_elements(node, "version", ns).next() {
-            let span = vnode.range();
-            if let Some(open_end) = text.get(span.start..span.end).and_then(|s| s.find('>').map(|i| span.start + i + 1))
-            {
-                let raw = text.get(open_end..span.end.min(text.len())).unwrap_or("").split("</").next().unwrap_or("");
-                let from_byte = open_end + (raw.len() - raw.trim_start().len());
-                let to_byte = from_byte + raw.trim().len();
-                if to_byte > from_byte {
-                    out.push(PomDependencyVersion {
-                        group_id: group,
-                        artifact_id: artifact,
-                        version,
-                        from: text[..from_byte].encode_utf16().count() as u32,
-                        to: text[..to_byte].encode_utf16().count() as u32,
-                    });
-                }
-            }
-        }
-    }
-    for child in node.children() {
-        collect_dependency_versions(child, ns, text, out);
-    }
-}
-
-/// The POM files in the parent chain of `path` (including `path` itself), following `relativePath`
-/// and the local repository.
-pub fn parent_pom_files(path: &Path, text: &str, local_repo: Option<PathBuf>) -> Vec<PathBuf> {
-    parent_chain(path, text, local_repo).into_iter().map(|(path, _)| path).collect()
-}
-
-/// The property name behind a caret in a POM: either a `${...}` reference or a `<properties>` child.
-pub fn property_name_at(text: &str, pos: Pos) -> Option<String> {
-    let at = offset_at(text, pos);
-    if let Some((name, _, _)) = property_ref_at(text, at)
-        && !name.is_empty()
-        && valid_property_name(name)
-    {
-        return Some(name.to_owned());
-    }
-    let doc = roxmltree::Document::parse(text).ok()?;
-    let root = doc.root_element();
-    if root.tag_name().name() != "project" {
-        return None;
-    }
-    let ns = root.tag_name().namespace();
-    for props in descendants_named(root, "properties", ns) {
-        for prop in props.children().filter(|n| n.is_element() && n.tag_name().namespace() == ns) {
-            let span = prop.range();
-            if span.start <= at && at <= span.end {
-                return Some(prop.tag_name().name().to_owned());
-            }
-        }
-    }
-    None
-}
-
-/// All `${name}` references and `<properties><name>…</name></properties>` declarations in one POM.
-/// `${pom.name}` is treated as an alias of `${project.name}`.
-pub fn property_usages_in(text: &str, name: &str) -> Vec<Range> {
-    let Ok(doc) = roxmltree::Document::parse(text) else {
-        return Vec::new();
-    };
-    let lines = LineIndex::new(text);
-    let alias = name.strip_prefix("pom.").map(|key| format!("project.{key}"));
-    let reverse_alias = name.strip_prefix("project.").map(|key| format!("pom.{key}"));
-    let mut out = Vec::new();
-    for node in doc.descendants().filter(|n| n.is_text()) {
-        let span = node.range();
-        let Some(value) = text.get(span.start..span.end) else { continue };
-        let mut rest = value;
-        let mut offset = span.start;
-        while let Some(i) = rest.find("${") {
-            let tail = &rest[i + 2..];
-            let Some(end) = tail.find('}') else { break };
-            let key = tail[..end].trim();
-            let from = offset + i;
-            let to = from + 2 + end + 1;
-            if key == name || alias.as_deref() == Some(key) || reverse_alias.as_deref() == Some(key) {
-                out.push(Range::new(lines.pos(text, from), lines.pos(text, to)));
-            }
-            rest = &tail[end + 1..];
-            offset = to;
-        }
-    }
-    let root = doc.root_element();
-    if root.tag_name().name() == "project" {
-        for props in descendants_named(root, "properties", root.tag_name().namespace()) {
-            for prop in props.children().filter(|n| n.is_element() && n.tag_name().name() == name) {
-                let start = prop.range().start;
-                let from = start + 1;
-                let to = (from + name.len()).min(prop.range().end);
-                out.push(Range::new(lines.pos(text, from), lines.pos(text, to)));
-            }
-        }
-    }
-    out.sort_by_key(|r| (r.start.line, r.start.col));
-    out.dedup();
-    out
 }
 
 #[cfg(test)]
@@ -7282,8 +7187,8 @@ mod tests {
         assert_eq!(goto.kind, PomGotoKind::Property);
         assert_eq!(goto.label, "example.version");
         assert_eq!(goto.path, path);
-        let from = text.find("<example.version>").unwrap() + "<example.version>".len();
-        let to = text.find("</example.version>").unwrap();
+        let from = text.find("<example.version>").unwrap();
+        let to = text.find("</example.version>").unwrap() + "</example.version>".len();
         assert_eq!(goto.range, Range::new(pos_at(&text, from), pos_at(&text, to)));
     }
 
@@ -7307,8 +7212,8 @@ mod tests {
         assert_eq!(goto.kind, PomGotoKind::Property);
         assert_eq!(goto.label, "project.port");
         assert_eq!(goto.path, path);
-        let from = text.find("<project.port>").unwrap() + "<project.port>".len();
-        let to = text.find("</project.port>").unwrap();
+        let from = text.find("<project.port>").unwrap();
+        let to = text.find("</project.port>").unwrap() + "</project.port>".len();
         assert_eq!(goto.range, Range::new(pos_at(&text, from), pos_at(&text, to)));
         // `${project.basedir}` has no element and no custom property: still nothing.
         let basedir = text.replace("${project.port}", "${project.basedir}");
@@ -7335,14 +7240,14 @@ mod tests {
         // `@artifactId@` in a filtered resource resolves to the own coordinate.
         let goto = goto_declaration(&text, path, at(&text, "${artifactId}"), None).unwrap();
         assert_eq!(goto.label, "artifactId");
-        let from = text.find("<artifactId>app").unwrap() + "<artifactId>".len();
+        let from = text.find("<artifactId>app").unwrap();
         assert_eq!(goto.range.start, pos_at(&text, from));
         // A custom property of the bare name wins over the shorthand. The click
         // sits inside the reference: the second one's `$` is behind the first's
         // closing `}`, which `property_ref_at` does not take for the `$` itself.
         let goto = goto_declaration(&text, path, at(&text, "groupId} docs"), None).unwrap();
         assert_eq!(goto.label, "groupId");
-        let from = text.find("<groupId>custom").unwrap() + "<groupId>".len();
+        let from = text.find("<groupId>custom").unwrap();
         assert_eq!(goto.range.start, pos_at(&text, from));
     }
 
@@ -7371,7 +7276,7 @@ mod tests {
         let goto = goto_declaration(&text, &path, at(&text, "${example.version}"), None).unwrap();
         assert_eq!(goto.kind, PomGotoKind::Property);
         assert_eq!(goto.path, canon(&tmp.path().join("pom.xml")));
-        let from = parent.find("<example.version>").unwrap() + "<example.version>".len();
+        let from = parent.find("<example.version>").unwrap();
         assert_eq!(goto.range.start, pos_at(&parent, from));
     }
 
@@ -7402,10 +7307,10 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let goto = goto_declaration(&text, &path, at(&text, "${example.version}"), None).unwrap();
         assert_eq!(goto.path, canon(&path), "the child's own definition");
-        let from = text.find("<example.version>").unwrap() + "<example.version>".len();
-        let to = text.find("</example.version>").unwrap();
+        let from = text.find("<example.version>").unwrap();
+        let to = text.find("</example.version>").unwrap() + "</example.version>".len();
         assert_eq!(goto.range, Range::new(pos_at(&text, from), pos_at(&text, to)));
-        assert_eq!(&text[from..to], "2.0.0");
+        assert!(text[from..to].contains("2.0.0"));
     }
 
     #[test]
@@ -7513,10 +7418,7 @@ mod tests {
         let goto = goto_declaration(&text, &path, at(&text, "${example.version}"), Some(repo)).unwrap();
         assert_eq!(goto.kind, PomGotoKind::Property);
         assert_eq!(goto.path, canon(&parent_dir.join("parent-1.0.pom")));
-        assert_eq!(
-            goto.range.start,
-            pos_at(&parent, parent.find("<example.version>").unwrap() + "<example.version>".len())
-        );
+        assert_eq!(goto.range.start, pos_at(&parent, parent.find("<example.version>").unwrap()));
     }
 
     #[test]
@@ -7538,30 +7440,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let goto = goto_declaration(&text, &path, at(&text, "${project.version}"), None).unwrap();
         assert_eq!(goto.path, canon(&tmp.path().join("pom.xml")), "the child has no own <version>");
-        assert_eq!(goto.range.start, pos_at(&parent, parent.find("<version>").unwrap() + "<version>".len()));
-    }
-
-    #[test]
-    fn property_navigation_lands_before_the_value_not_before_the_tag() {
-        let text = format!(
-            r#"{CHILD_HEADER}<properties>
-    <commons-lang3.version>  3.22.0  </commons-lang3.version>
-  </properties>
-  <dependencies>
-    <dependency>
-      <groupId>org.apache.commons</groupId>
-      <artifactId>commons-lang3</artifactId>
-      <version>${{commons-lang3.version}}</version>
-    </dependency>
-  </dependencies>
-</project>"#
-        );
-        let goto =
-            goto_declaration(&text, Path::new("/tmp/pom.xml"), at(&text, "${commons-lang3.version}"), None).unwrap();
-        assert_eq!(goto.kind, PomGotoKind::Property);
-        let value_start = text.find("3.22.0").unwrap();
-        let value_end = value_start + "3.22.0".len();
-        assert_eq!(goto.range, Range::new(pos_at(&text, value_start), pos_at(&text, value_end)));
+        assert_eq!(goto.range.start, pos_at(&parent, parent.find("<version>").unwrap()));
     }
 
     #[test]
@@ -9276,13 +9155,12 @@ mod duplicate_dependency_tests {
     }
 
     #[test]
-    fn pom_model_problems_reports_duplicates_and_unused_properties() {
+    fn pom_model_problems_reports_duplicates() {
         let pom = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
   <properties>
     <used.version>1.0</used.version>
     <used.version>2.0</used.version>
     <maven.compiler.release>17</maven.compiler.release>
-    <unused.prop>x</unused.prop>
   </properties>
   <build>
     <plugins>
@@ -9317,13 +9195,6 @@ mod duplicate_dependency_tests {
         assert!(found.iter().any(|p| p.kind == PomModelProblemKind::DuplicateDefinition
             && p.detail == "repository"
             && p.value.as_deref() == Some("central")));
-        assert!(found.iter().any(|p| p.kind == PomModelProblemKind::UnusedProperty && p.detail == "unused.prop"));
-        assert!(!found.iter().any(|p| p.kind == PomModelProblemKind::UnusedProperty && p.detail == "used.version"));
-        assert!(
-            !found
-                .iter()
-                .any(|p| p.kind == PomModelProblemKind::UnusedProperty && p.detail == "maven.compiler.release")
-        );
     }
 
     #[test]
@@ -9357,36 +9228,130 @@ mod duplicate_dependency_tests {
     }
 
     #[test]
-    fn property_usages_finds_definitions_and_references() {
-        let pom = "<project>\n  <properties>\n    <commons.version>3.14.0</commons.version>\n  </properties>\n  <dependencies>\n    <dependency>\n      <version>${commons.version}</version>\n    </dependency>\n    <plugin>\n      <version>${commons.version}</version>\n    </plugin>\n  </dependencies>\n</project>";
-        let at = pom.find("${commons.version}").unwrap();
-        let line = pom[..at].matches('\n').count() as u32;
-        let col = pom[..at].rsplit('\n').next().unwrap().encode_utf16().count() as u32;
-        let pos = Pos::new(line, col + 3);
-        assert_eq!(property_name_at(pom, pos).as_deref(), Some("commons.version"));
-        let decl_line = pom.find("<commons.version>").unwrap();
-        let decl_pos = Pos::new(
-            pom[..decl_line].matches('\n').count() as u32,
-            pom[..decl_line + 4].rsplit('\n').next().unwrap().encode_utf16().count() as u32,
-        );
-        assert_eq!(property_name_at(pom, decl_pos).as_deref(), Some("commons.version"));
-        assert_eq!(property_name_at(pom, Pos::new(0, 0)), None);
+    fn undefined_properties_ignores_java_system_properties_and_plugin_generated_values() {
+        let pom = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <properties>
+    <os.name>${os.name}</os.name>
+    <user.home>${user.home}</user.home>
+    <java.home>${java.home}</java.home>
+    <java.version>${java.version}</java.version>
+  </properties>
+  <build>
+    <plugins>
+      <plugin>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <argLine>-Dconfig.dir=${git.dirty} -Dclassifier=${os.detected.classifier}</argLine>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+  <dependencies>
+    <dependency>
+      <groupId>${really.missing}</groupId>
+      <artifactId>a</artifactId>
+    </dependency>
+  </dependencies>
+</project>"#;
+        let found = undefined_properties(pom, Path::new("pom.xml"), None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "really.missing");
 
-        let usages = property_usages_in(pom, "commons.version");
-        assert_eq!(usages.len(), 3);
-        assert_eq!(usages[0].start.line, 2);
-        assert_eq!(usages[0].start.col, 5);
-        assert_eq!(usages[0].end.col, 5 + "commons.version".len() as u32);
-        assert_eq!(usages[1].start.line, 6);
-        assert_eq!(usages[2].start.line, 9);
-        assert!(property_usages_in(pom, "other.version").is_empty());
+        let with_plugin = pom.replace("maven-surefire-plugin", "git-commit-id-plugin");
+        assert!(undefined_properties(&with_plugin, Path::new("pom.xml"), None).is_empty());
     }
 
     #[test]
-    fn property_usages_treat_pom_and_project_prefixes_as_aliases_both_ways() {
-        let pom = "<project>\n  <name>App</name>\n  <properties>\n    <version>${pom.version}</version>\n  </properties>\n</project>";
-        assert_eq!(property_usages_in(pom, "pom.version").len(), 1);
-        assert_eq!(property_usages_in(pom, "project.version").len(), 1);
-        assert!(property_usages_in(pom, "project.other").is_empty());
+    fn pom_model_problems_accepts_schema_containers_and_skips_interpolated_values() {
+        let pom = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>${model.ver}</modelVersion>
+  <packaging>${packaging.type}</packaging>
+  <licenses><license><name>Apache 2</name><url>https://apache.org</url></license></licenses>
+  <developers><developer><id>dev</id><roles><role>maintainer</role></roles></developer></developers>
+  <contributors><contributor><name>Ada</name></contributor></contributors>
+  <mailingLists><mailingList><name>dev</name><otherArchives><otherArchive>https://a</otherArchive></otherArchives></mailingList></mailingLists>
+  <ciManagement><system>jenkins</system><notifiers><notifier><type>mail</type><address>a@b</address></notifier></notifiers></ciManagement>
+  <distributionManagement>
+    <snapshotRepository><id>snap</id><url>https://repo</url></snapshotRepository>
+  </distributionManagement>
+  <repositories><repository><id>r</id><url>https://repo</url></repository></repositories>
+  <pluginRepositories><pluginRepository><id>pr</id><url>https://repo</url></pluginRepository></pluginRepositories>
+  <build><extensions><extension><groupId>g</groupId><artifactId>ext</artifactId></extension></extensions></build>
+  <reporting><plugins><plugin><artifactId>p</artifactId><reportSets><reportSet><inherited>true</inherited><reports><report>r</report></reports></reportSet></reportSets></plugin></plugins></reporting>
+</project>"#;
+        let found = pom_model_problems(pom, Path::new("pom.xml"), None);
+        assert!(found.is_empty(), "unexpected problems: {found:?}");
+    }
+
+    #[test]
+    fn pom_model_problems_skips_missing_version_when_parent_or_bom_is_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let child = tmp.path().join("app/pom.xml");
+        std::fs::create_dir_all(tmp.path().join("app")).unwrap();
+        let pom = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <parent><groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version></parent>
+  <artifactId>app</artifactId>
+  <dependencyManagement>
+    <dependencies>
+      <dependency><groupId>com.acme</groupId><artifactId>bom</artifactId><version>1.0</version><type>pom</type><scope>import</scope></dependency>
+    </dependencies>
+  </dependencyManagement>
+  <dependencies>
+    <dependency><groupId>com.acme</groupId><artifactId>unmanaged</artifactId></dependency>
+    <dependency><groupId>com.acme</groupId><artifactId>managed</artifactId><version>1.0</version><scope>runtime</scope><optional>${opt}</optional></dependency>
+  </dependencies>
+</project>"#;
+        // Neither the parent POM nor the BOM is in the local repository: no version error.
+        assert!(pom_model_problems(pom, &child, Some(tmp.path().join("m2"))).is_empty());
+
+        // Write the parent and the BOM into that local repository; now the missing version is real.
+        let repo = tmp.path().join("m2/com/acme");
+        std::fs::create_dir_all(repo.join("parent/1.0")).unwrap();
+        std::fs::write(
+            repo.join("parent/1.0/parent-1.0.pom"),
+            "<project><groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version><packaging>pom</packaging></project>",
+        )
+        .unwrap();
+        std::fs::create_dir_all(repo.join("bom/1.0")).unwrap();
+        std::fs::write(
+            repo.join("bom/1.0/bom-1.0.pom"),
+            "<project><groupId>com.acme</groupId><artifactId>bom</artifactId><version>1.0</version><packaging>pom</packaging></project>",
+        )
+        .unwrap();
+        let found = pom_model_problems(pom, &child, Some(tmp.path().join("m2")));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, PomModelProblemKind::MissingVersion);
+        assert_eq!(found[0].detail, "com.acme:unmanaged");
+    }
+
+    #[test]
+    fn pom_model_problems_allows_bom_and_extension_defined_packagings() {
+        let pom = |packaging: &str, extra: &str| {
+            format!(
+                r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><packaging>{packaging}</packaging>{extra}</project>"#
+            )
+        };
+        assert!(pom_model_problems(&pom("bom", ""), Path::new("pom.xml"), None).is_empty());
+        assert!(
+            pom_model_problems(
+                &pom("hpi", "<build><plugins><plugin><artifactId>maven-hpi-plugin</artifactId><extensions>true</extensions></plugin></plugins></build>"),
+                Path::new("pom.xml"),
+                None
+            )
+            .is_empty()
+        );
+        assert!(
+            pom_model_problems(
+                &pom("aar", "<build><extensions><extension><groupId>com.android.tools.build</groupId><artifactId>gradle</artifactId></extension></extensions></build>"),
+                Path::new("pom.xml"),
+                None
+            )
+            .is_empty()
+        );
+        assert!(pom_model_problems(&pom("weird", ""), Path::new("pom.xml"), None).iter().any(|p| {
+            p.kind == PomModelProblemKind::InvalidValue
+                && p.detail == "packaging"
+                && p.value.as_deref() == Some("weird")
+        }));
     }
 }

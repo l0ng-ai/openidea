@@ -58,8 +58,6 @@ import {
   MAVEN_MISSING_COORDINATE_PRODUCER,
   MAVEN_MISSING_VERSION_INSPECTION,
   MAVEN_MISSING_VERSION_PRODUCER,
-  MAVEN_UNUSED_PROPERTY_INSPECTION,
-  MAVEN_UNUSED_PROPERTY_PRODUCER,
 } from "@/platform/inspections";
 import type { PomModelProblem } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -111,17 +109,6 @@ const rangeOf = (source: string, needle: string, length = needle.length) => {
 };
 
 const findings: PomModelProblem[] = [
-  {
-    kind: "unusedProperty",
-    range: rangeOf(pom, "<unused.version>"),
-    element: rangeOf(pom, "<unused.version>2.0</unused.version>"),
-    detail: "unused.version",
-    value: null,
-    container: null,
-    firstLine: null,
-    suggestedVersion: null,
-    insertAt: null,
-  },
   {
     kind: "missingVersion",
     range: rangeOf(pom, "<dependency>\n      <groupId>com.acme</groupId>", "<dependency>".length),
@@ -223,7 +210,6 @@ afterEach(() => {
     MAVEN_MISSING_VERSION_INSPECTION,
     MAVEN_INVALID_MODEL_VALUE_INSPECTION,
     MAVEN_DUPLICATE_DEFINITION_INSPECTION,
-    MAVEN_UNUSED_PROPERTY_INSPECTION,
   ]) {
     expect(BUILTIN_INSPECTIONS.some((b) => b.id === id)).toBe(true);
   }
@@ -232,7 +218,6 @@ afterEach(() => {
     MAVEN_MISSING_VERSION_PRODUCER,
     MAVEN_INVALID_MODEL_VALUE_PRODUCER,
     MAVEN_DUPLICATE_DEFINITION_PRODUCER,
-    MAVEN_UNUSED_PROPERTY_PRODUCER,
   ]) {
     setFileDiagnostics(POM_PATH, producer, []);
   }
@@ -242,7 +227,6 @@ afterEach(() => {
 describe("pomModelMessage & childElementInsert", () => {
   it("formats every problem kind and maps to its inspection", () => {
     expect(findings.map(pomModelMessage)).toEqual([
-      "Unused property 'unused.version'",
       "Dependency 'com.acme:core' has no version",
       "Missing <groupId> in <dependency>",
       "Invalid scope 'compile-time'",
@@ -257,9 +241,9 @@ describe("pomModelMessage & childElementInsert", () => {
     ).toEqual({ id: MAVEN_MISSING_VERSION_INSPECTION, name: "Missing dependency version" });
     expect(
       applyProfile(
-        { [MAVEN_UNUSED_PROPERTY_INSPECTION]: { severity: "error" } },
-        MAVEN_UNUSED_PROPERTY_PRODUCER,
-        pomModelDiagnosticsByProducer(findings).get(MAVEN_UNUSED_PROPERTY_PRODUCER)!,
+        { [MAVEN_INVALID_MODEL_VALUE_INSPECTION]: { severity: "error" } },
+        MAVEN_INVALID_MODEL_VALUE_PRODUCER,
+        pomModelDiagnosticsByProducer(findings).get(MAVEN_INVALID_MODEL_VALUE_PRODUCER)!,
       )[0]!.severity,
     ).toBe("error");
   });
@@ -278,15 +262,10 @@ describe("pomModelInspectionsExtension", () => {
     const view = mountPom(pom);
     await flushMicrotasks();
     expect(ipc.mavenPomModelProblems).toHaveBeenCalledWith(POM_PATH, 100);
-    expect(diagnosticsFor(POM_PATH)).toHaveLength(6);
+    expect(diagnosticsFor(POM_PATH)).toHaveLength(5);
     expect(
       contributedQuickFixes(view, pom.indexOf("<dependency>"), pom.indexOf("<dependency>")).map((f) => f.label),
     ).toEqual(["Add <version>"]);
-    expect(
-      contributedQuickFixes(view, pom.indexOf("<unused.version>"), pom.indexOf("<unused.version>") + 1).map(
-        (f) => f.label,
-      ),
-    ).toEqual(["Remove unused property 'unused.version'"]);
     expect(
       contributedQuickFixes(
         view,
@@ -304,27 +283,18 @@ describe("pomModelInspectionsExtension", () => {
     expect(view.state.doc.toString()).toContain("      <version></version>\n    </dependency>");
   });
 
-  it("removes an unused property and a duplicate property declaration", async () => {
-    const view = mountPom(pom);
-    await flushMicrotasks();
-    const atUnused = pom.indexOf("<unused.version>");
-    contributedQuickFixes(view, atUnused, atUnused + 1)[0]!.run();
-    expect(view.state.doc.toString()).not.toContain("<unused.version>");
-  });
-
   it("removes a duplicate property keeping the first declaration", async () => {
     const view = mountPom(pom);
     await flushMicrotasks();
     const atDuplicate = pom.indexOf("<used.version>1.0</used.version>");
     contributedQuickFixes(view, atDuplicate, atDuplicate + 1)[0]!.run();
-    expect(view.state.doc.toString()).toContain("<unused.version>2.0</unused.version>");
     expect(view.state.doc.toString()).not.toContain("<used.version>1.0</used.version>");
   });
 
   it("respects per-inspection enablement and clears only the disabled producer", async () => {
     mountPom(pom);
     await flushMicrotasks();
-    expect(diagnosticsFor(POM_PATH)).toHaveLength(6);
+    expect(diagnosticsFor(POM_PATH)).toHaveLength(5);
 
     ipc.mavenPomModelProblems.mockClear();
     useProject.setState({
@@ -339,7 +309,7 @@ describe("pomModelInspectionsExtension", () => {
       } as never,
     });
     await flushMicrotasks();
-    expect(diagnosticsFor(POM_PATH)).toHaveLength(5);
+    expect(diagnosticsFor(POM_PATH)).toHaveLength(4);
     expect(diagnosticsFor(POM_PATH).some((d) => d.message.includes("Invalid scope"))).toBe(false);
   });
 });
