@@ -186,6 +186,8 @@ struct Turn {
     start: Arc<worktree::TurnStart>,
     dir: PathBuf,
     enabled: bool,
+    /// Its prompt is not sent yet: what changes meanwhile is not its agent's.
+    starting: bool,
     seen: BTreeMap<PathBuf, String>,
     ignored_changed: bool,
     /// Which turn started later: its record of the files is the newer one.
@@ -221,7 +223,13 @@ impl Turn {
         let rules =
             at.iter().flat_map(|at| &at.repos).map(|repo| (repo.root().to_owned(), ignore_rules(repo))).collect();
         let index = BTreeMap::new();
-        Self { task, start, dir, enabled, seen: BTreeMap::new(), ignored_changed: false, order, at, rules, index }
+        let (starting, seen, ignored_changed) = (false, BTreeMap::new(), false);
+        Self { task, start, dir, enabled, starting, seen, ignored_changed, order, at, rules, index }
+    }
+
+    /// Whether what changes now may be its agent's on review.
+    fn reviewed(&self) -> bool {
+        self.enabled && !self.starting
     }
 
     /// Only before the turn's prompt is sent.
@@ -290,6 +298,9 @@ struct State {
 
 /// Changes of the queue worth writing down show in one of these.
 type Stamp = (u32, bool, BTreeMap<PathBuf, Option<String>>, usize);
+
+/// What changed since each turn began, by the turn's order.
+type Changed = BTreeMap<u64, BTreeSet<String>>;
 
 type Setting = Arc<dyn Fn() -> bool + Send + Sync>;
 
@@ -418,7 +429,7 @@ impl State {
     /// A background command alone does not count: what changes while only it runs is taken
     /// for the user's.
     fn mid_turn(&self) -> bool {
-        self.turns.values().any(|t| t.enabled)
+        self.turns.values().any(Turn::reviewed)
     }
 
     /// An undone change may have come back to a file nothing else is watched in.
@@ -673,7 +684,7 @@ impl State {
             // `Closed` has returned above.
             Origin::AgentTool | Origin::Ide | Origin::Closed => {}
         }
-        let enabled = self.turns.iter().filter(|(_, t)| t.enabled).map(|(id, _)| id.clone()).collect();
+        let enabled = self.turns.iter().filter(|(_, t)| t.reviewed()).map(|(id, _)| id.clone()).collect();
         let modified = (edit.origin == Origin::Disk)
             .then(|| std::fs::metadata(&edit.path).ok().map(|m| ide_vfs::mtime_ms(&m)))
             .flatten();
@@ -726,7 +737,7 @@ impl State {
         let author = match unsaved.outside {
             Some((text, Some(author))) if text == edit.after => author,
             _ => {
-                let enabled = self.turns.iter().filter(|(_, t)| t.enabled).map(|(id, _)| id.clone()).collect();
+                let enabled = self.turns.iter().filter(|(_, t)| t.reviewed()).map(|(id, _)| id.clone()).collect();
                 let modified = std::fs::metadata(&edit.path).ok().map(|m| ide_vfs::mtime_ms(&m));
                 self.attribute(&edit.path, &enabled, false, modified).unwrap_or(Author::Other)
             }
@@ -737,7 +748,7 @@ impl State {
     /// Notes what was written under an unsaved buffer: the queue keeps the buffer's text until
     /// the user chooses a version.
     fn written_under(&mut self, path: &Path) {
-        let enabled = self.turns.iter().filter(|(_, t)| t.enabled).map(|(id, _)| id.clone()).collect();
+        let enabled = self.turns.iter().filter(|(_, t)| t.reviewed()).map(|(id, _)| id.clone()).collect();
         let modified = std::fs::metadata(path).ok().map(|m| ide_vfs::mtime_ms(&m));
         let author = self.attribute(path, &enabled, false, modified);
         let Some(unsaved) = self.unsaved.get_mut(path) else { return };
@@ -1102,17 +1113,19 @@ impl State {
         }
     }
 
+    /// Whether no other turn is on review. Beside one, what changed is its agent's: a second
+    /// look at the checkout would take for seen what that agent wrote since the first.
+    fn alone(&self, id: &str) -> bool {
+        !self.turns.iter().any(|(other, turn)| other != id && turn.reviewed())
+    }
+
     /// The checkpoint is taken while the session starts, the prompt sent later: whatever
     /// changed in between was on disk before the agent was asked, whoever wrote it.
-    fn take_as_before_prompt(&mut self, id: &str, cwd: &Path) {
-        // Beside another turn on review what changed is its agent's. A second look at the
-        // checkout would take for seen what that agent wrote since the first.
-        if self.turns.iter().any(|(other, turn)| other != id && turn.enabled) {
+    fn take_as_before_prompt(&mut self, id: &str, changed: BTreeSet<String>) {
+        if !self.alone(id) {
             return;
         }
-        let Some(turn) = self.turns.get(id) else { return };
-        let Ok((_, changed)) = worktree::changed_in_turn(cwd, &turn.start) else { return };
-        let Some(at) = turn.at.clone() else { return };
+        let Some(at) = self.turns.get(id).and_then(|turn| turn.at.clone()) else { return };
         let mut gone = Vec::new();
         for rel in changed {
             let path = at.base.join(&rel);
@@ -1138,39 +1151,26 @@ impl State {
         }
     }
 
-    fn scan(&mut self, at: &worktree::TurnRepos, paths: &[PathBuf], full: bool, open: &BTreeSet<PathBuf>) {
+    /// `changed` was read before the queue was locked. It only says where to look: the texts are
+    /// read here. A turn missing from it began since, after whatever this scan is for.
+    fn scan(
+        &mut self,
+        at: &worktree::TurnRepos,
+        paths: &[PathBuf],
+        full: bool,
+        open: &BTreeSet<PathBuf>,
+        changed: &Changed,
+    ) {
         let mut candidates: BTreeSet<_> = self.files.keys().cloned().collect();
-        // Ignore rules can expose old files in the same watcher batch as a new path.
-        let mut scoped = paths.to_vec();
-        if !full {
-            let folders: BTreeSet<_> = paths
-                .iter()
-                .flat_map(|path| path.ancestors().skip(1).take_while(move |dir| dir.starts_with(&at.base)))
-                .collect();
-            scoped.extend(folders.into_iter().map(|dir| dir.join(".gitignore")));
-        }
         candidates.extend(self.removed.paths().filter(|p| full || paths.contains(*p)).cloned());
         for turn in self.turns.values_mut() {
             let Some(task) = turn.task.upgrade() else { continue };
             let (cwd, _, _) = task.last_turn();
-            let changed = if full {
-                worktree::changed_in_turn(&cwd, &turn.start)
-            } else {
-                worktree::changed_in_turn_scoped(
-                    &cwd,
-                    &turn.start,
-                    &mut turn.start.before.clone(),
-                    &mut BTreeMap::new(),
-                    &scoped,
-                    &[],
-                    None,
-                )
-            };
-            if let Ok((_, changed)) = changed
+            if let Some(changed) = changed.get(&turn.order)
                 && let Some(own) = &turn.at
             {
                 turn.ignored_changed |= changed.iter().any(|p| p == ".gitignore" || p.ends_with("/.gitignore"));
-                candidates.extend(changed.into_iter().map(|p| own.base.join(p)));
+                candidates.extend(changed.iter().map(|p| own.base.join(p)));
             }
             candidates.extend(task.reported_turn_files(&cwd, &at.base).into_iter().map(|p| at.base.join(p)));
         }
@@ -1410,7 +1410,7 @@ impl Shared {
                 let Ok(Some(at)) = worktree::TurnRepos::of(root) else { return };
                 let checkout = ide_core::canonicalize(&at.base).unwrap_or_else(|_| at.base.clone());
                 self.review.state.lock().checkout = Some(checkout);
-                let checkouts = self.review_prefetch(&at, paths, full);
+                let (checkouts, changed) = self.review_prefetch(&at, paths, full);
                 self.review.state.lock().checkouts.extend(checkouts);
                 // Listed after asking Git, which takes a while: a file opened meanwhile must
                 // not pass for closed.
@@ -1421,7 +1421,7 @@ impl Shared {
                         state.head(repo);
                     }
                     if full || !paths.is_empty() {
-                        state.scan(&at, paths, full, &open);
+                        state.scan(&at, paths, full, &open, &changed);
                     }
                     // The turn that ends here is the one whose cards name the files.
                     state.confirm_reported();
@@ -1437,12 +1437,13 @@ impl Shared {
         });
     }
 
-    /// Asks Git, with the queue free, for what the update to come is going to read: the files
-    /// changed in the turns, and the queued ones when `HEAD` has moved.
-    fn review_prefetch(&self, at: &worktree::TurnRepos, paths: &[PathBuf], full: bool) -> Checkouts {
+    /// Asks Git, with the queue free, for what the update to come is going to read: which files
+    /// changed in the turns, what they held, and the queued ones when `HEAD` has moved.
+    fn review_prefetch(&self, at: &worktree::TurnRepos, paths: &[PathBuf], full: bool) -> (Checkouts, Changed) {
         let (turns, queued, heads) = {
             let state = self.review.state.lock();
-            let turns: Vec<_> = state.turns.values().map(|t| (t.task.clone(), t.start.clone(), t.at.clone())).collect();
+            let turns: Vec<_> =
+                state.turns.values().map(|t| (t.order, t.task.clone(), t.start.clone(), t.at.clone())).collect();
             (turns, state.files.keys().cloned().collect::<BTreeSet<_>>(), state.heads.clone())
         };
         let mut checkouts = Checkouts::default();
@@ -1456,20 +1457,38 @@ impl Shared {
                 checkouts.ask(repo, under(), old);
             }
         }
+        let mut all_changed = Changed::new();
         if !full && paths.is_empty() {
-            return checkouts;
+            return (checkouts, all_changed);
         }
-        for (task, start, own) in turns {
+        // Ignore rules can expose old files in the same watcher batch as a new path.
+        let mut scoped = paths.to_vec();
+        if !full {
+            let folders: BTreeSet<_> = paths
+                .iter()
+                .flat_map(|path| path.ancestors().skip(1).take_while(move |dir| dir.starts_with(&at.base)))
+                .collect();
+            scoped.extend(folders.into_iter().map(|dir| dir.join(".gitignore")));
+        }
+        for (order, task, start, own) in turns {
             let (Some(task), Some(own)) = (task.upgrade(), own) else { continue };
             let (cwd, _, _) = task.last_turn();
-            let changed: Vec<PathBuf> = if full {
-                let changed = worktree::changed_in_turn(&cwd, &start).map(|(_, all)| all).unwrap_or_default();
-                changed.into_iter().map(|rel| own.base.join(rel)).collect()
+            let changed = if full {
+                worktree::changed_in_turn(&cwd, &start)
             } else {
-                paths.to_vec()
+                worktree::changed_in_turn_scoped(
+                    &cwd,
+                    &start,
+                    &mut start.before.clone(),
+                    &mut BTreeMap::new(),
+                    &scoped,
+                    &[],
+                    None,
+                )
             };
+            let Ok((_, changed)) = changed else { continue };
             let mut wanted: BTreeMap<(&Path, &str), (&Repo, Vec<PathBuf>)> = BTreeMap::new();
-            for path in changed.into_iter().filter(|p| !queued.contains(p)) {
+            for path in changed.iter().map(|rel| own.base.join(rel)).filter(|p| !queued.contains(p)) {
                 let Ok(rel) = worktree::rel_in(&own.base, &path) else { continue };
                 if let Some((repo, head, path)) = worktree::committed_at_turn_start(&own, &rel, &start) {
                     wanted.entry((repo.root(), head)).or_insert_with(|| (repo, Vec::new())).1.push(path);
@@ -1482,8 +1501,33 @@ impl Shared {
                     files.into_iter().filter(|p| checkouts.get(repo, p, head) == Checkout::Absent).collect();
                 checkouts.ask_ignored(repo, &new);
             }
+            all_changed.insert(order, changed);
         }
-        checkouts
+        (checkouts, all_changed)
+    }
+
+    /// Ends the start of a turn. The checkout is read with the queue free: what is saved
+    /// meanwhile finds the turn `starting`.
+    fn review_before_prompt(self: &Arc<Self>, id: &str, cwd: &Path) {
+        let start = {
+            let state = self.review.state.lock();
+            state.turns.get(id).filter(|_| state.alone(id)).map(|turn| turn.start.clone())
+        };
+        let start = start.filter(|_| crate::git_enabled(self) && self.review_trusted());
+        let changed = start.and_then(|start| {
+            let known = crate::known_repos(self, &self.paths.project_root);
+            let git = self.git_executable.read().as_ref().and_then(|hook| hook());
+            let read = || worktree::with_known_repos(known, || worktree::changed_in_turn(cwd, &start));
+            Some(ide_vcs::with_git_executable(git.as_deref(), read).ok()?.1)
+        });
+        self.review_update(|state| {
+            if let Some(changed) = changed {
+                state.take_as_before_prompt(id, changed);
+            }
+            if let Some(turn) = state.turns.get_mut(id) {
+                turn.starting = false;
+            }
+        });
     }
 
     pub(super) fn review_changed(self: &Arc<Self>, paths: &[PathBuf], full: bool) {
@@ -1555,7 +1599,8 @@ impl Shared {
     /// Whether what changes in the checkout now may be an agent's on review.
     pub(super) fn review_under_way(&self) -> bool {
         let state = self.review.state.lock();
-        state.active() && (!state.background.is_empty() || state.mid_turn())
+        // A turn only starting counts: an exit now has to end it, or it is saved as under way.
+        state.active() && (!state.background.is_empty() || state.turns.values().any(|t| t.enabled))
     }
 
     /// The agents are stopped by an orderly exit: what they wrote is compared now and their
@@ -1691,10 +1736,8 @@ impl Task {
                     if let Some(mut turn) = turn {
                         state.started += 1;
                         turn.order = state.started;
+                        turn.starting = true;
                         state.turns.insert(task.id.clone(), turn);
-                        if crate::git_enabled(&task.shared) && task.shared.review_trusted() {
-                            state.take_as_before_prompt(&task.id, &cwd);
-                        }
                     }
                 } else {
                     state.flush(true);
@@ -1708,6 +1751,9 @@ impl Task {
             } else {
                 let git = task.shared.git_executable.read().as_ref().and_then(|hook| hook());
                 ide_vcs::with_git_executable(git.as_deref(), || task.shared.review_update(update));
+            }
+            if start {
+                task.shared.review_before_prompt(&task.id, &cwd);
             }
             task.shared.save_review();
             Ok(())
@@ -2108,8 +2154,34 @@ mod rules_metadata {
         state.turns.insert("new".into(), turn("new", 2));
         // The older agent writes while the new turn starts.
         std::fs::write(root.join("made"), "agent\n").unwrap();
-        state.take_as_before_prompt("new", &root);
+        state.take_as_before_prompt("new", ["made".to_owned()].into());
         assert!(state.turns["new"].seen.is_empty());
+    }
+
+    #[test]
+    fn a_change_on_disk_before_the_prompt_is_not_the_agents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap().success());
+        let dir = root.join("copies");
+        let start = Arc::new(worktree::start_turn(&root, &dir).unwrap());
+        let mut turn = Turn::new(Weak::new(), &root, start, dir, true, 1);
+        turn.starting = true;
+        let mut state = State::default();
+        state.turns.insert("turn".into(), turn);
+        // Watched all the same, or what the user does now would be missed.
+        assert!(state.active() && !state.mid_turn());
+        let path = root.join("note");
+        let write = |state: &mut State, before: &str, after: &str| {
+            std::fs::write(&path, after).unwrap();
+            let (before, after) = (before.to_owned(), after.to_owned());
+            state.edit(Edit { path: path.clone(), origin: Origin::Disk, absent: false, before, after });
+        };
+        write(&mut state, "old\n", "the user's\n");
+        assert!(state.pending.is_empty() && state.files.is_empty());
+        state.turns.get_mut("turn").unwrap().starting = false;
+        write(&mut state, "the user's\n", "someone's\n");
+        assert_eq!(state.pending.len(), 1);
     }
 
     #[test]
