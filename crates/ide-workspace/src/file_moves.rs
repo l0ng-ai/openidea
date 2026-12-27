@@ -55,6 +55,11 @@ pub fn moved_path(path: &Path, moves: &[FileMove]) -> PathBuf {
     out
 }
 
+/// What takes `moves` back.
+pub(crate) fn reversed(moves: &[FileMove]) -> Vec<FileMove> {
+    moves.iter().rev().map(|m| FileMove { from: m.to.clone(), to: m.from.clone() }).collect()
+}
+
 /// Text as the document layer sees it (normalized line endings, unsaved edits).
 pub fn read_text(documents: &Documents, path: &Path) -> IdeResult<String> {
     if let Some(text) = documents.text_of(path) {
@@ -143,6 +148,7 @@ impl FileMoves {
             restore(documents, &paths, &before);
             return Err(e);
         }
+        documents.notify_moved(moves);
         let mut edited = Vec::with_capacity(paths.len());
         for (p, before) in paths.iter().zip(before) {
             let path = moved_path(p, moves);
@@ -183,12 +189,12 @@ impl FileMoves {
                 .ok_or_else(|| IdeError::not_found("the refactoring can no longer be undone"))?;
             records.remove(i)
         };
-        let back: Vec<_> =
-            record.moves.iter().rev().map(|m| FileMove { from: m.to.clone(), to: m.from.clone() }).collect();
+        let back = reversed(&record.moves);
         if let Err(e) = crate::file_ops::move_files(&back) {
             self.records.lock().push(record);
             return Err(e);
         }
+        documents.notify_moved(&back);
         let mut outcome = UndoOutcome { moves: back.clone(), conflicts: Vec::new() };
         for f in &record.edited {
             let path = moved_path(&f.path, &back);

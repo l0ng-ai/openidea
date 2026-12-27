@@ -1922,6 +1922,14 @@ impl AgentManager {
         });
     }
 
+    /// The user took a refactoring back or made it again: the text at or under `roots` is theirs.
+    pub fn review_restored(&self, roots: &[PathBuf]) {
+        if self.observing_review() {
+            let files: Vec<_> = roots.iter().flat_map(|root| files_under(root)).collect();
+            self.shared.review_rollback(&files);
+        }
+    }
+
     /// A save the user asked for wrote `bytes` to `path`.
     pub fn review_user_saved(&self, path: &Path, bytes: &[u8]) {
         if !self.observing_review() || bytes.len() as u64 > worktree::SAVED_MAX {

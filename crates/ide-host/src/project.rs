@@ -4623,6 +4623,12 @@ impl DocumentObserver for ReviewObserver {
         }
     }
 
+    fn restored(&self, roots: &[PathBuf]) {
+        if let Some(agents) = self.0.upgrade() {
+            agents.review_restored(roots);
+        }
+    }
+
     fn observes_text(&self, path: &Path) -> bool {
         self.0.upgrade().is_some_and(|a| a.watches_review(path))
     }

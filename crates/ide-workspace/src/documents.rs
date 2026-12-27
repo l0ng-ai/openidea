@@ -141,6 +141,9 @@ pub enum EditOrigin {
 /// not reported to observers.
 pub trait DocumentObserver: Send + Sync {
     fn moved(&self, _from: &Path, _to: &Path) {}
+    /// Undo or redo of a workspace edit wrote what is at or under `roots`, after any `moved`.
+    /// Closed files among them are not reported otherwise.
+    fn restored(&self, _roots: &[PathBuf]) {}
     /// Only observers needing both versions should pay for materializing the two ropes.
     fn observes_text(&self, _path: &Path) -> bool {
         false
