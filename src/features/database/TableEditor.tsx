@@ -4,7 +4,7 @@
  * together in one transaction. Tables without a primary key are read-only.
  */
 import { canModifyTable, columnReference } from "./objects";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import clsx from "clsx";
 import {
   call,
@@ -16,7 +16,7 @@ import {
   type DbTablePage,
   type RequestId,
 } from "@/platform/ipc";
-import { Button, EmptyState, Icon, IconButton, Select, Spinner, Toolbar, showContextMenu, type MenuItem } from "@/ui";
+import { Button, EmptyState, IconButton, Select, Spinner, Toolbar, showContextMenu, type MenuItem } from "@/ui";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { SqlFilterInput } from "./SqlFilterInput";
 import { FilterHistoryMenu } from "./FilterHistoryMenu";
@@ -147,6 +147,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const [whereHistory, setWhereHistory] = useState<string[]>(() => historyEntries(ref, "where"));
   const [orderHistory, setOrderHistory] = useState<string[]>(() => historyEntries(ref, "order"));
   const [historyOpen, setHistoryOpen] = useState<FilterHistoryKind | null>(null);
+  // The history buttons come first in the labels, so each label names its input.
+  const fieldId = useId();
   const whereField = useRef<HTMLLabelElement>(null);
   const orderField = useRef<HTMLLabelElement>(null);
   const focusField = (kind: FilterHistoryKind) =>
@@ -155,7 +157,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
     if (kind === "where") setFilterText(entry);
     else setOrderDraft(entry);
     setHistoryOpen(null);
-    focusField(kind);
+    // Once the field shows the entry: an empty field opens its column list on focus, which takes Enter.
+    requestAnimationFrame(() => focusField(kind));
   };
   // The page for the current parameters (`key`); stale while loading.
   const [loadedPage, setLoadedPage] = useState<{ key: string; page: DbTablePage | null; error: string | null } | null>(
@@ -767,11 +770,24 @@ export function TableEditor({ input }: { input: EditorInput }) {
         <PanelToggle panel={panel} onChange={setPanel} />
         <TableColoringMenu />
       </Toolbar>
-      <div className={styles.filterBar}>
-        <label className={styles.filterField} ref={whereField}>
-          <Icon name="filter" size={14} />
+      <div
+        className={styles.filterBar}
+        // Both popups open under the field: its history closes when the field takes the focus.
+        onFocus={(e) => e.target.tagName === "INPUT" && setHistoryOpen(null)}
+      >
+        <label className={styles.filterField} ref={whereField} htmlFor={`${fieldId}-where`}>
+          <IconButton
+            icon="db-filter-dropdown"
+            size="small"
+            title="Filter History"
+            pressed={historyOpen === "where"}
+            aria-haspopup="listbox"
+            aria-expanded={historyOpen === "where"}
+            onClick={() => setHistoryOpen(historyOpen === "where" ? null : "where")}
+          />
           <span aria-hidden="true">WHERE</span>
           <SqlFilterInput
+            id={`${fieldId}-where`}
             kind="where"
             schema={ref.schema}
             table={ref.table}
@@ -800,19 +816,20 @@ export function TableEditor({ input }: { input: EditorInput }) {
               }
             }}
           />
-          <IconButton
-            icon="search-history"
-            size="small"
-            title="Filter History"
-            pressed={historyOpen === "where"}
-            disabled={!whereHistory.length}
-            onClick={() => setHistoryOpen(historyOpen === "where" ? null : "where")}
-          />
         </label>
-        <label className={styles.filterField} ref={orderField}>
-          <Icon name="db-sort" size={14} />
+        <label className={styles.filterField} ref={orderField} htmlFor={`${fieldId}-order`}>
+          <IconButton
+            icon="db-sort-dropdown"
+            size="small"
+            title="Order by History"
+            pressed={historyOpen === "order"}
+            aria-haspopup="listbox"
+            aria-expanded={historyOpen === "order"}
+            onClick={() => setHistoryOpen(historyOpen === "order" ? null : "order")}
+          />
           <span aria-hidden="true">ORDER BY</span>
           <SqlFilterInput
+            id={`${fieldId}-order`}
             kind="order"
             schema={ref.schema}
             table={ref.table}
@@ -821,7 +838,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
             invalid={orderInvalid}
             value={orderDraft ?? formatOrderBy(sort)}
             onChange={setOrderDraft}
-            onBlur={() => !orderInvalid && setOrderDraft(null)}
+            // Not for its own history, which takes the focus: Escape there returns to the typed text.
+            onBlur={() => !orderInvalid && historyOpen !== "order" && setOrderDraft(null)}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 if (historyOpen) setHistoryOpen(null);
@@ -847,14 +865,6 @@ export function TableEditor({ input }: { input: EditorInput }) {
               showRows({ offset: 0, sort: next });
               setOrderDraft(null);
             }}
-          />
-          <IconButton
-            icon="search-history"
-            size="small"
-            title="Order by History"
-            pressed={historyOpen === "order"}
-            disabled={!orderHistory.length}
-            onClick={() => setHistoryOpen(historyOpen === "order" ? null : "order")}
           />
         </label>
       </div>

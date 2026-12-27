@@ -10,6 +10,7 @@ import styles from "./Database.module.css";
 import { SqlHighlight } from "./SqlHighlight";
 
 export function SqlFilterInput({
+  id,
   value,
   onChange,
   onKeyDown,
@@ -21,6 +22,7 @@ export function SqlFilterInput({
   driver,
   invalid,
 }: {
+  id?: string;
   value: string;
   onChange: (value: string) => void;
   onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
@@ -111,6 +113,7 @@ export function SqlFilterInput({
         </div>
         <Input
           ref={ref}
+          id={id}
           className={value ? styles.sqlInputText : undefined}
           onScroll={(e) => {
             if (highlightRef.current) highlightRef.current.scrollLeft = e.currentTarget.scrollLeft;
