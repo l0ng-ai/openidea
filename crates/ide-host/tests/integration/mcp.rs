@@ -1891,29 +1891,38 @@ async fn a_project_without_a_window_runs_a_configuration_on_its_own() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires Maven and a JDK"]
 async fn a_windowless_java_launch_builds_its_selected_pom_before_no_build() {
-    use ide_workspace::SettingsScope;
     let h = Harness::new();
-    h.trust().await;
+    let root = h.serve_inventory();
     let pom = |artifact: &str, release: u32| {
         format!(
-            "<project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>{artifact}</artifactId>         <version>1</version><properties><maven.compiler.release>{release}</maven.compiler.release></properties>         <dependencies><dependency><groupId>org.apache.commons</groupId><artifactId>commons-text</artifactId>         <version>1.12.0</version></dependency></dependencies></project>"
+            r#"<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>example</groupId><artifactId>{artifact}</artifactId><version>1</version>
+  <properties><maven.compiler.release>{release}</maven.compiler.release></properties>
+  <dependencies>
+    <dependency>
+      <groupId>org.apache.commons</groupId><artifactId>commons-text</artifactId><version>1.12.0</version>
+    </dependency>
+  </dependencies>
+</project>"#
         )
     };
-    std::fs::write(h.root.join("pom.xml"), pom("default", 99)).unwrap();
-    std::fs::write(h.root.join("pom-dev.xml"), pom("alternate", 17)).unwrap();
-    std::fs::create_dir_all(h.root.join("src/main/java")).unwrap();
+    std::fs::write(root.join("pom.xml"), pom("default", 99)).unwrap();
+    std::fs::write(root.join("pom-dev.xml"), pom("alternate", 17)).unwrap();
+    std::fs::create_dir_all(root.join("src/main/java")).unwrap();
     std::fs::write(
-        h.root.join("src/main/java/App.java"),
+        root.join("src/main/java/App.java"),
         r#"public class App { public static void main(String[] args) { System.out.println("alternate POM"); } }"#,
     )
     .unwrap();
-    for (key, value) in [
-        ("mcpServer.runWithoutConfirmation", json!(true)),
-        ("languages.java.maven.linkedProjects", json!(["pom-dev.xml"])),
-        ("languages.java.maven.delegateBuild", json!(true)),
-    ] {
-        h.host.global_settings.set(SettingsScope::Global, key, value).unwrap();
-    }
+    std::fs::create_dir_all(root.join(".openidea")).unwrap();
+    std::fs::write(
+        root.join(".openidea/settings.toml"),
+        "[languages.java.maven]\nlinkedProjects = ['pom-dev.xml']\ndelegateBuild = true\n",
+    )
+    .unwrap();
+    h.set("runWithoutConfirmation", json!(true));
+    h.host.set_project_trust(&root, true, false).await.unwrap();
     let config = ide_run::RunConfig {
         kind: "application".into(),
         command: "java".into(),
@@ -1926,8 +1935,12 @@ async fn a_windowless_java_launch_builds_its_selected_pom_before_no_build() {
         },
         ..windowless_config()
     };
-    ide_run::save_user_configs(&h.root, &[config]).unwrap();
-    let result = h.json("execute_run_configuration", json!({"configurationName":"MCP test","timeout":10000})).await;
+    ide_run::save_user_configs(&root, &[config]).unwrap();
+    let output = h
+        .call_at(&root, "execute_run_configuration", json!({"configurationName":"MCP test","timeout":20000}))
+        .await
+        .unwrap();
+    let result: Value = serde_json::from_str(&output).unwrap();
     assert_eq!(result["exitCode"], 0, "{result}");
     assert!(result["output"].as_str().unwrap().contains("alternate POM"), "{result}");
 }
