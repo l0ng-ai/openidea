@@ -431,6 +431,31 @@ export class SqlResolver {
         !(t.kind === "word" && (isReserved(t.text, this.driver) || this.words.has(t.upper)))
       )
         kind = "alias";
+      // An output alias defined without AS, after an expression (`id n`, `count(*) n`, `end grp`),
+      // as resolve() reads it — with the same guards that keep functions, types and keywords out.
+      else if (
+        prev &&
+        (isP(prev, ")") ||
+          isP(prev, "]") ||
+          isP(prev, "}") ||
+          prev.kind === "number" ||
+          prev.kind === "string" ||
+          prev.kind === "quoted" ||
+          (prev.kind === "word" &&
+            (!CLAUSE_WORDS.has(prev.upper) || prev.upper === "END") &&
+            !(this.driver === "duckdb" && prev.upper === "QUALIFY"))) &&
+        !isP(next, "(") &&
+        !isP(next, "=>") &&
+        !(
+          t.kind === "word" &&
+          (isReserved(t.text, this.driver) ||
+            NOT_COLUMNS.has(t.upper) ||
+            this.words.has(t.upper) ||
+            (this.driver === "duckdb" && t.upper === "EXCLUDE" && isP(prev, "*")) ||
+            (this.driver === "snowflake" && (SNOWFLAKE_NOT_COLUMNS.has(t.upper) || t.upper.startsWith("METADATA$"))))
+        )
+      )
+        kind = "alias";
       else {
         const symbol = this.resolve(i, a)?.symbol;
         if (symbol !== undefined) kind = symbol ? SYMBOL_NAMES[symbol.kind] : "column";
