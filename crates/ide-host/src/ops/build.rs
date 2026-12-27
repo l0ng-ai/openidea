@@ -1736,6 +1736,62 @@ pub async fn maven_duplicate_dependencies(
     result
 }
 
+/// Undefined `${property}` references in a Maven POM, resolved through the parent chain,
+/// active profiles, `.mvn/maven.config` and Maven's built-ins. Cancel with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn maven_undefined_properties(
+    host: &Host,
+    window: &str,
+    pom: String,
+    request: RequestId,
+) -> IdeResult<Vec<ide_build::maven::PomUndefinedProperty>> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = blocking(move || {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let given = Path::new(&pom);
+        let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
+        let text = project.text_of(&path)?;
+        let scope = workspace::pom_scope(&project, &path);
+        let options = pom_navigation_options(&scope, &workspace::maven_dir(&project, &scope, &path));
+        let undefined = ide_build::maven::undefined_properties_with(&text, &path, options);
+        if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { Ok(undefined) }
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Built-in Maven POM model inspections: required coordinates and versions, invalid scope or
+/// packaging, duplicate definitions and unknown elements. Cancel with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn maven_pom_model_problems(
+    host: &Host,
+    window: &str,
+    pom: String,
+    request: RequestId,
+) -> IdeResult<Vec<ide_build::maven::PomModelProblem>> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = blocking(move || {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let given = Path::new(&pom);
+        let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
+        let text = project.text_of(&path)?;
+        let scope = workspace::pom_scope(&project, &path);
+        let options = pom_navigation_options(&scope, &workspace::maven_dir(&project, &scope, &path));
+        let problems = ide_build::maven::pom_model_problems_with(&text, &path, options);
+        if cancel.is_cancelled() { Err(IdeError::cancelled()) } else { Ok(problems) }
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 fn gradle_modules_cache(root: &Path, settings: &Settings) -> Option<PathBuf> {
     ide_sdk::apply::gradle_user_home(root, settings).map(|home| home.join("caches/modules-2/files-2.1"))
 }
@@ -4358,7 +4414,9 @@ ide_command::domain!(
     maven_goto_declaration,
     maven_local_repository,
     maven_managed_declarations,
+    maven_pom_model_problems,
     maven_spring_starters,
+    maven_undefined_properties,
     maven_user_settings_file,
     sbt_link_projects,
     sbt_sync,

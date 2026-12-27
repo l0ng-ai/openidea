@@ -2034,8 +2034,18 @@ export const commands = {
 	 *  parent POMs and imported BOMs. Cancel with `cancel_request(request)`.
 	 */
 	mavenManagedDeclarations: (pom: string, request: RequestId) => typedError<PomManagedDeclaration[], IdeError>(__TAURI_INVOKE("maven_managed_declarations", { pom, request })),
+	/**
+	 *  Built-in Maven POM model inspections: required coordinates and versions, invalid scope or
+	 *  packaging, duplicate definitions and unknown elements. Cancel with `cancel_request(request)`.
+	 */
+	mavenPomModelProblems: (pom: string, request: RequestId) => typedError<PomModelProblem[], IdeError>(__TAURI_INVOKE("maven_pom_model_problems", { pom, request })),
 	/**  Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked. */
 	mavenSpringStarters: (path: string, request: RequestId) => typedError<SpringStarters, IdeError>(__TAURI_INVOKE("maven_spring_starters", { path, request })),
+	/**
+	 *  Undefined `${property}` references in a Maven POM, resolved through the parent chain,
+	 *  active profiles, `.mvn/maven.config` and Maven's built-ins. Cancel with `cancel_request(request)`.
+	 */
+	mavenUndefinedProperties: (pom: string, request: RequestId) => typedError<PomUndefinedProperty[], IdeError>(__TAURI_INVOKE("maven_undefined_properties", { pom, request })),
 	/**
 	 *  Open settings.xml: the user `settings.xml` this project's Maven runs read — Settings › Maven ›
 	 *  User settings file, else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.
@@ -19959,6 +19969,61 @@ export type PomManagedDeclaration = {
 	version: string | null,
 	/**  The management entry, possibly in a parent POM or an imported BOM. */
 	target: PomGoto,
+};
+
+/**  One built-in POM model problem, with ranges for both the diagnostic and any removal fix. */
+export type PomModelProblem = {
+	kind: PomModelProblemKind,
+	/**  Range to underline (the element or child value at fault). */
+	range: Range,
+	/**
+	 *  Whole element range of a duplicate that repeats the first declaration exactly, so that
+	 *  removing it changes nothing.
+	 */
+	element: Range | null,
+	/**
+	 *  Meaning depends on `kind`: missing child name, dependency coordinates, invalid element name,
+	 *  or duplicate kind.
+	 */
+	detail: string,
+	/**
+	 *  The offending or duplicated value (`InvalidValue` / `DuplicateDefinition`), or the
+	 *  closest known sibling offered as a fix (`UnknownElement`).
+	 */
+	value: string | null,
+	/**  Parent element name for `MissingCoordinate` (`dependency`, `parent`, `plugin`). */
+	container: string | null,
+	/**  1-based line of the first declaration (`DuplicateDefinition`). */
+	firstLine: number | null,
+	/**
+	 *  Insertion point before the closing tag (`MissingCoordinate` / `MissingVersion`); none when
+	 *  the element is there but empty.
+	 */
+	insertAt: Pos | null,
+};
+
+/**  Categories of built-in Maven POM model inspections. */
+export type PomModelProblemKind = 
+/**  A required `<groupId>`, `<artifactId>` or `<version>` child is missing or empty. */
+"missingCoordinate" | 
+/**  A `<dependency>` has no `<version>` and no `<dependencyManagement>` entry supplies one. */
+"missingVersion" | 
+/**  An invalid `<scope>`, `<packaging>` or `<optional>` value. */
+"invalidValue" | 
+/**  Duplicate `<property>`, `<plugin>`, `<profile>` or `<repository>` definition. */
+"duplicateDefinition" | 
+/**
+ *  An element the Maven model schema (`maven-4.0.0.xsd`) does not allow in its context,
+ *  usually a typo. `value` is the closest known sibling when one is close enough.
+ */
+"unknownElement";
+
+/**  A `${property}` reference in a Maven POM with no matching property definition. */
+export type PomUndefinedProperty = {
+	/**  The property name inside `${...}`. */
+	name: string,
+	/**  Range of the whole `${...}` reference (underlined by the diagnostic). */
+	range: Range,
 };
 
 /**  A 0-based line / UTF-16 column position. */
