@@ -1006,6 +1006,13 @@
   color: var(--fg);
 }
 .adbSourceNote {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   color: var(--fg);
   font-size: var(--fs-small);
+}
+.adbSourceLock {
+  color: var(--fg-secondary);
+  flex: none;
 }

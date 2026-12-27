@@ -19,7 +19,7 @@ import {
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
-import { Button, Checkbox, IconButton, Input, ProgressBar, Spinner, T, type SelectOption } from "@/ui";
+import { Button, Checkbox, Icon, IconButton, Input, ProgressBar, Spinner, T, type SelectOption } from "@/ui";
 import type { RemoteAdbSourceValid } from "@/platform/languageSettings";
 import { useAppliedSetting, usePageContext, useSetting } from "../components/context";
 import { NumberInput, Row, Section, SettingSelect } from "../components/Form";
@@ -326,7 +326,7 @@ export function AndroidPage() {
               <div className={styles.adbSourceRow}>
                 <Checkbox
                   checked
-                  disabled
+                  readOnly
                   onChange={() => {}}
                   label={
                     <span className={styles.adbSourceName}>
@@ -335,6 +335,7 @@ export function AndroidPage() {
                   }
                 />
                 <span className={styles.adbSourceNote}>
+                  <Icon name="lock" size={14} className={styles.adbSourceLock} />
                   <T>Always enabled</T>
                 </span>
               </div>
