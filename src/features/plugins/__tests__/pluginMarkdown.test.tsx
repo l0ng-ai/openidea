@@ -36,6 +36,7 @@ function makePlugin(overrides: Partial<PluginInfo> = {}): PluginInfo {
     capabilities: [],
     netHosts: [],
     netSettings: [],
+    fsReadSettings: [],
     contributions: [],
     activation: [],
     warnings: [],

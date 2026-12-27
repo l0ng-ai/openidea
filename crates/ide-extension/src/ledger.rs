@@ -82,6 +82,10 @@ pub struct Grant {
     /// grants, keyed by the grant: the user approved the value in Settings.
     #[serde(default)]
     pub setting_hosts: BTreeMap<String, String>,
+    /// Folder paths approved for `fs.read:setting:<key>` grants, keyed by the grant:
+    /// the user approved the value in Settings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub setting_fs_paths: BTreeMap<String, String>,
     /// Optional capabilities the user declined (not asked again until re-confirmed).
     #[serde(default)]
     pub declined: BTreeSet<String>,
@@ -260,6 +264,9 @@ impl Ledger {
         if retain_setting_hosts(grant, req) {
             changed = true;
         }
+        if retain_setting_fs_paths(grant, req) {
+            changed = true;
+        }
         if !grant.confirmed {
             return (Decision::NeedsConfirmation { new: req.required.clone(), first_time: true }, changed);
         }
@@ -290,6 +297,7 @@ impl Ledger {
             grant.net_hosts.clear();
         }
         retain_setting_hosts(grant, req);
+        retain_setting_fs_paths(grant, req);
         grant.plugin_id = req.plugin_id.to_owned();
         grant.version = req.version.to_owned();
         grant.package_hash = req.package_hash.to_owned();
@@ -364,6 +372,25 @@ impl Ledger {
 
     pub fn forget_setting_host(&mut self, subject: &Subject, cap: &Capability) -> bool {
         self.grants.get_mut(subject).is_some_and(|g| g.setting_hosts.remove(&cap.to_string()).is_some())
+    }
+
+    /// Remembers the folder path the user approved for a `fs.read:setting:` grant:
+    /// it covers reads only while the setting still holds that exact path.
+    pub fn remember_setting_fs_path(&mut self, subject: &Subject, cap: &Capability, path: &str) -> bool {
+        let Some(grant) = self.grants.get_mut(subject) else { return false };
+        if !grant.confirmed
+            || !grant.has(cap)
+            || !matches!(cap, Capability::FsReadSetting(_))
+            || crate::valid_fs_setting_path(path).is_err()
+        {
+            return false;
+        }
+        grant.setting_fs_paths.insert(cap.to_string(), path.to_owned());
+        true
+    }
+
+    pub fn forget_setting_fs_path(&mut self, subject: &Subject, cap: &Capability) -> bool {
+        self.grants.get_mut(subject).is_some_and(|g| g.setting_fs_paths.remove(&cap.to_string()).is_some())
     }
 
     /// Records the program approved for a `process:` grant (or the jar of a `java.agent` one).
@@ -480,6 +507,9 @@ fn revoke_capability(grant: &mut Grant, cap: &Capability) -> bool {
     if matches!(cap, Capability::NetSetting { .. }) {
         grant.setting_hosts.remove(&s);
     }
+    if matches!(cap, Capability::FsReadSetting(_)) {
+        grant.setting_fs_paths.remove(&s);
+    }
     if let Capability::PluginApi(id) = cap {
         grant.apis.remove(id);
     }
@@ -506,6 +536,22 @@ fn retain_setting_hosts(grant: &mut Grant, req: &Request<'_>) -> bool {
         .collect();
     grant.setting_hosts.retain(|cap, _| declared.contains(cap));
     grant.setting_hosts.len() != before
+}
+
+fn retain_setting_fs_paths(grant: &mut Grant, req: &Request<'_>) -> bool {
+    if grant.setting_fs_paths.is_empty() {
+        return false;
+    }
+    let before = grant.setting_fs_paths.len();
+    let declared: Vec<String> = req
+        .required
+        .iter()
+        .chain(&req.optional)
+        .filter(|c| matches!(c, Capability::FsReadSetting(_)))
+        .map(|c| c.to_string())
+        .collect();
+    grant.setting_fs_paths.retain(|cap, _| declared.contains(cap));
+    grant.setting_fs_paths.len() != before
 }
 
 /// Pins an explicitly selected executable, retaining a multicall shim's filename.
@@ -817,6 +863,37 @@ mod tests {
         assert!(l.get(&r.subject).unwrap().setting_hosts.is_empty());
         // Forgetting without a record is an error.
         assert!(!l.forget_setting_host(&r.subject, &cap));
+    }
+
+    #[test]
+    fn setting_fs_paths_are_approved_per_grant_and_drop_with_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut l = Ledger::load(tmp.path());
+        let r = req("1.0.0", "h", &["project.read"], &["fs.read:setting:uploadDir"]);
+        let cap: Capability = "fs.read:setting:uploadDir".parse().unwrap();
+        l.confirm(&r, std::slice::from_ref(&cap), BTreeMap::new());
+
+        assert!(!l.remember_setting_fs_path(&r.subject, &cap, "/"), "filesystem root is refused");
+        assert!(!l.remember_setting_fs_path(&r.subject, &cap, "relative/dir"), "relative path is refused");
+        assert!(l.remember_setting_fs_path(&r.subject, &cap, "/Users/me/uploads"));
+        assert_eq!(
+            l.get(&r.subject).unwrap().setting_fs_paths.get("fs.read:setting:uploadDir").map(String::as_str),
+            Some("/Users/me/uploads")
+        );
+        // The derived grant does not directly cover literal fs.read paths until materialized.
+        assert!(!l.get(&r.subject).unwrap().has(&Capability::FsRead("/Users/me/uploads".into())));
+
+        // Dropping the grant from the manifest clears its approved folder.
+        let without = req("2.0.0", "h2", &["project.read"], &[]);
+        assert!(matches!(l.decide(&without), Decision::Allowed { .. }));
+        assert!(l.get(&r.subject).unwrap().setting_fs_paths.is_empty());
+
+        // Revoking the capability also clears its approved folder.
+        l.confirm(&r, std::slice::from_ref(&cap), BTreeMap::new());
+        assert!(l.remember_setting_fs_path(&r.subject, &cap, "~/Downloads"));
+        assert!(l.set(&r.subject, &cap, false));
+        assert!(l.get(&r.subject).unwrap().setting_fs_paths.is_empty());
+        assert!(!l.forget_setting_fs_path(&r.subject, &cap));
     }
 
     #[test]

@@ -9812,5 +9812,16 @@
   "Keep All": "Keep All",
   "Undo File": "Undo File",
   "Keep File": "Keep File",
-  "More Agent Review Actions": "More Agent Review Actions"
+  "More Agent Review Actions": "More Agent Review Actions",
+  "Read files under the folder set in the `{key}` setting, outside the project": "Read files under the folder set in the `{key}` setting, outside the project",
+  "Could not approve the folder of the {setting} setting for {name}": "Could not approve the folder of the {setting} setting for {name}",
+  "Could not revoke the folder of the {setting} setting for {name}": "Could not revoke the folder of the {setting} setting for {name}",
+  "The “{setting}” setting now holds {pending}. Approve it to let the plugin read files under this folder.": "The “{setting}” setting now holds {pending}. Approve it to let the plugin read files under this folder.",
+  "The folder set in the “{setting}” setting ({path}). Remove it to leave it unapproved.": "The folder set in the “{setting}” setting ({path}). Remove it to leave it unapproved.",
+  "Choose folder…": "Choose folder…",
+  "Enter an absolute folder path (or ~/…).": "Enter an absolute folder path (or ~/…).",
+  "Allow {name} to read files under {folderPath}?": "Allow {name} to read files under {folderPath}?",
+  "This folder comes from the plugin's “{key}” setting.": "This folder comes from the plugin's “{key}” setting.",
+  "The plugin will be able to read any file inside this folder, outside the project.": "The plugin will be able to read any file inside this folder, outside the project.",
+  "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.": "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions."
 }

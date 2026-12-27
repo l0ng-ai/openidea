@@ -1519,13 +1519,22 @@ impl PluginHost {
                 return Ok((missing, false));
             }
         }
-        let read_caps: Vec<ide_extension::Capability> = loaded
+        let mut read_caps: Vec<ide_extension::Capability> = loaded
             .manifest()
             .capabilities
             .all()
             .filter(|c| matches!(c, ide_extension::Capability::FsRead(_)) && grant.has(c))
             .cloned()
             .collect();
+        if loaded.manifest().capabilities.all().any(|c| matches!(c, ide_extension::Capability::FsReadSetting(_))) {
+            let api = super::api::PluginApi { pkg: loaded.pkg.clone(), shared: self.shared.clone() };
+            read_caps.extend(
+                api.approved_setting_fs_paths(&loaded.subject())
+                    .into_iter()
+                    .filter(|(cap, _)| grant.has(cap))
+                    .map(|(_, path)| path),
+            );
+        }
         if !read_caps.is_empty() {
             match ide_plugin::resolve_granted(&read_caps, asked) {
                 Ok(real) => return Ok((real, true)),
