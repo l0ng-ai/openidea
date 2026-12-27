@@ -597,3 +597,36 @@ test("balances wide Markdown table columns in Preview Only and Live Preview", as
   expect(live.smallBalanced).toBe(false);
   expect(live.compRatios[2]! - live.compRatios[1]!).toBeLessThan(0.12);
 });
+
+test("opens a link with Mod+Click in Live Preview and keeps its URL", async ({ workbench: page }) => {
+  const source = "Read [the `setup` guide](docs/setup.md) first.\n";
+  await openSample(page, source);
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  const rich = page.locator("[data-markdown-rich-editor]");
+  const link = rich.locator("a", { hasText: "guide" });
+  await expect(link).toBeVisible();
+  await page.evaluate(async () => {
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const { editorService } = await import(/* @vite-ignore */ contributionsPath);
+    const opened: string[] = [];
+    Object.assign(window, { opened });
+    editorService().openFile = async (path: string) => void opened.push(path);
+  });
+  const opened = () => page.evaluate(() => (window as unknown as { opened: string[] }).opened);
+  const text = () =>
+    page.evaluate(async () => {
+      const apiPath = "/src/editor/api.ts";
+      const { editorsFor } = await import(/* @vite-ignore */ apiPath);
+      return editorsFor("/dev/acme-api/README.md")[0].view.state.doc.toString();
+    });
+
+  await link.locator("code").click();
+  await page.waitForTimeout(300);
+  expect(await opened()).toEqual([]);
+  expect(await text()).toBe(source);
+
+  await link.locator("code").click({ modifiers: ["ControlOrMeta"] });
+  await expect.poll(opened).toEqual(["/dev/acme-api/docs/setup.md"]);
+  await expect(link).toHaveAttribute("href", "docs/setup.md");
+  expect(await text()).toBe(source);
+});
