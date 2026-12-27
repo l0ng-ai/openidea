@@ -345,17 +345,16 @@ function ActivityBar({
   );
   const commitCount = commits.length;
   const extraRecorded = useMemo(() => {
-    if (changes === null) return [];
+    // Review lists both groups. The composer only falls back to history once live changes are empty.
+    if (changes === null || changes.length > 0) return [];
     const base = recordedChanges ?? (entries ? deriveRecordedChangesFromEntries(entries, task.cwd) : []);
-    if (!base.length) return [];
-    if (changeCount === 0 && commitCount === 0) return base;
+    if (!base.length || commitCount === 0) return base;
     const covered = new Set<string>();
-    for (const c of changes) covered.add(recordedPathKey(c.path));
     for (const commit of commits) {
       for (const f of commit.files) covered.add(recordedPathKey(f.path));
     }
     return base.filter((r) => !covered.has(recordedPathKey(r.path)));
-  }, [changes, changeCount, commitCount, commits, recordedChanges, entries, task.cwd]);
+  }, [changes, commitCount, commits, recordedChanges, entries, task.cwd]);
   const recordedCount = extraRecorded.length;
   const recordedOnly = changeCount === 0 && commitCount === 0 && recordedCount > 0;
   const added = changes?.reduce((n, c) => n + c.added, 0) ?? 0;
