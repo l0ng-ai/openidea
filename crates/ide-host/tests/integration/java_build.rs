@@ -302,6 +302,18 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
     );
     let (_, maven) = launch().await;
     assert_eq!(maven.len(), 1, "{maven:?}");
+    // A resource deleted from the sources leaves the class folder too (#14287).
+    let mapper = root.join("lib/src/main/resources/mapper/Old.xml");
+    let copied = root.join("lib/target/classes/mapper/Old.xml");
+    write(&root, "lib/src/main/resources/mapper/Old.xml", "<mapper/>");
+    launch().await;
+    assert!(copied.is_file());
+    fs::remove_file(&mapper).unwrap();
+    let (_, maven) = launch().await;
+    assert!(maven.len() == 1 && maven[0].contains(" clean "), "{maven:?}");
+    assert!(!copied.exists());
+    let (_, maven) = launch().await;
+    assert!(maven.is_empty(), "the clean build is reused: {maven:?}");
     host.shutdown().await;
 }
 
