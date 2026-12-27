@@ -1802,6 +1802,42 @@ describe("completion source", () => {
     expect(r?.options.map((o) => o.label)).toContain("for");
   });
 
+  it("offers and expands .if on a comparison ending with a numeric literal in Python and Java (#14275)", async () => {
+    const pyPrefix = "def is_prime(origin_number):\n    origin_number < 2";
+    const pyView = await editor("python", `${pyPrefix}\n    return True`, pyPrefix.length, [completionExtension()]);
+    const typeIn = (targetView: EditorView, insert: string) =>
+      targetView.dispatch({ ...targetView.state.replaceSelection(insert), userEvent: "input.type" });
+
+    // Bare `.` after a number stays quiet so typing a decimal like `2.5` is not interrupted.
+    typeIn(pyView, ".");
+    await tick();
+    expect(currentCompletions(pyView.state)).toEqual([]);
+
+    // Typing the postfix key opens the lookup and Tab expands the whole comparison.
+    typeIn(pyView, "i");
+    await vi.waitFor(() => expect(currentCompletions(pyView.state).map((c) => c.label)).toContain("if"));
+    typeIn(pyView, "f");
+    expect(expandPostfixAtCaret(pyView)).toBe(true);
+    await vi.waitFor(() =>
+      expect(pyView.state.doc.toString()).toBe(
+        "def is_prime(origin_number):\n    if origin_number < 2:\n      \n    return True",
+      ),
+    );
+
+    const javaPrefix = "class A { void f(int x) {\n  x < 2";
+    const javaView = await editor("java", `${javaPrefix}\n} }`, javaPrefix.length, [completionExtension()]);
+    typeIn(javaView, ".");
+    await tick();
+    expect(currentCompletions(javaView.state)).toEqual([]);
+    typeIn(javaView, "i");
+    await vi.waitFor(() => expect(currentCompletions(javaView.state).map((c) => c.label)).toContain("if"));
+    typeIn(javaView, "f");
+    expect(expandPostfixAtCaret(javaView)).toBe(true);
+    await vi.waitFor(() =>
+      expect(javaView.state.doc.toString()).toBe("class A { void f(int x) {\n  if (x < 2) {\n    \n  }\n} }"),
+    );
+  });
+
   it("offers live templates for a word", async () => {
     const v = await editor("typescript", "lo");
     const r = await templateCompletionSource(new CompletionContext(v.state, 2, false));
