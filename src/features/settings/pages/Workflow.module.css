@@ -175,6 +175,10 @@
 .mappingsTable > .toolbar {
   flex: none;
 }
+.mappingRows:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: -2px;
+}
 .mappingRows {
   flex: 1;
   min-height: 0;

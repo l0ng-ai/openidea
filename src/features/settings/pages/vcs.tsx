@@ -4,7 +4,7 @@
  * Behaviour lives in the vcs feature, which reads `vcs.*` through
  * `platform/workflowSettings`.
  */
-import { useCallback, useEffect, useId, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import clsx from "clsx";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -20,6 +20,7 @@ import {
 import { showInFileManagerLabel } from "@/platform/fileManager";
 import {
   Button,
+  HighlightedText,
   Icon,
   IconButton,
   Input,
@@ -30,6 +31,7 @@ import {
   type SelectOption,
   T,
 } from "@/ui";
+import { TableSpeedSearch, useTableSpeedSearch } from "@/ui/TableSpeedSearch";
 import { choosePath } from "@/platform/choosePath";
 import { useMergeEditors } from "@/workbench/contributions";
 import { modelServices, protocolLabels } from "@/workbench/modelServices";
@@ -194,7 +196,11 @@ function MappingsTable() {
 
   const activeRows = rows.filter((row) => !row.unregistered);
   const unregisteredRows = rows.filter((row) => row.unregistered);
-  const displayedRows = [...activeRows, ...unregisteredRows];
+  const displayedRows = [...activeRows, ...unregisteredRows].map((row) => {
+    const directory = mappingKey(root!.replaceAll("\\", "/"), row.path.replaceAll("\\", "/"));
+    return { ...row, name: directory === "." ? tx("<Project>") : directory };
+  });
+  const search = useTableSpeedSearch(displayedRows.map((row) => row.name));
   const selected = displayedRows.filter((row) => selection.keys.has(row.key));
   const selectedUnregistered = selected.filter((row) => row.unregistered);
   const canAdd = !selectedUnregistered.length || selectedUnregistered.length === selected.length;
@@ -243,16 +249,31 @@ function MappingsTable() {
   const revealRow = useCallback((row: HTMLTableRowElement | null) => {
     row?.scrollIntoView({ block: "nearest" });
   }, []);
-
   return (
     <div className={clsx(styles.tableBox, styles.mappingsTable)}>
       {root && (
         <div className={styles.toolbar} role="toolbar" aria-label={tx("Directory mappings actions")}>
           <IconButton icon="plus" title="Add" size="small" disabled={!canAdd} onClick={() => void add()} />
           <IconButton icon="minus" title="Remove" size="small" disabled={!canRemove} onClick={remove} />
+          <TableSpeedSearch search={search} />
         </div>
       )}
-      <div className={styles.mappingRows}>
+      <div
+        className={styles.mappingRows}
+        tabIndex={root ? 0 : undefined}
+        role="group"
+        aria-label={tx("Directory mappings")}
+        onKeyDown={(e) => {
+          const active = displayedRows.findIndex((row) => row.key === selection.anchor);
+          search.onKeyDown(e, active, (index, extend) => selectMapping(index, extend ? "range" : "single"));
+        }}
+        onBlur={search.clear}
+        onClick={(event) => {
+          if (root && event.target instanceof Element && !event.target.closest("button")) {
+            event.currentTarget.focus({ preventScroll: true });
+          }
+        }}
+      >
         <table className={styles.table} aria-label={tx("Directory mappings")}>
           <colgroup>
             <col />
@@ -270,7 +291,7 @@ function MappingsTable() {
           </thead>
           <tbody>
             {root ? (
-              activeRows.map(renderRow)
+              activeRows.map((_, index) => renderRow(index))
             ) : (
               <tr>
                 <td colSpan={2} className={styles.empty}>
@@ -286,7 +307,7 @@ function MappingsTable() {
                   <T>Unregistered roots</T>
                 </td>
               </tr>
-              {unregisteredRows.map(renderRow)}
+              {unregisteredRows.map((_, index) => renderRow(activeRows.length + index))}
             </tbody>
           )}
         </table>
@@ -294,9 +315,10 @@ function MappingsTable() {
     </div>
   );
 
-  function renderRow(row: (typeof rows)[number]) {
-    const directory = mappingKey(root!.replaceAll("\\", "/"), row.path.replaceAll("\\", "/"));
-    const name = directory === "." ? tx("<Project>") : directory;
+  function renderRow(index: number) {
+    const row = displayedRows[index]!;
+    const { name } = row;
+    const hit = search.matches[index];
     const leaf = name.lastIndexOf("/") + 1;
     const isSelected = selection.keys.has(row.key);
     return (
@@ -305,14 +327,29 @@ function MappingsTable() {
         ref={isSelected && selection.anchor === row.key ? revealRow : undefined}
         aria-selected={isSelected}
         className={clsx(isSelected && styles.selectedRow)}
-        onClick={(event) => selectMapping(event, row)}
+        onClick={(event) => {
+          if (event.currentTarget.contains(event.target as Node)) {
+            search.clear();
+            selectMapping(index, rowSelectionMode(event));
+          }
+        }}
       >
         <td title={row.path}>
           <span className={styles.mappingDirectory}>
             <Icon name="folder" size={16} className={styles.mappingIcon} />
             <span className={styles.mappingPath}>
-              {leaf > 0 && <span className={styles.mappingParent}>{name.slice(0, leaf)}</span>}
-              <span className={styles.mappingName}>{name.slice(leaf)}</span>
+              {leaf > 0 && (
+                <HighlightedText
+                  className={styles.mappingParent}
+                  text={name.slice(0, leaf)}
+                  indices={hit?.filter((i) => i < leaf)}
+                />
+              )}
+              <HighlightedText
+                className={styles.mappingName}
+                text={name.slice(leaf)}
+                indices={hit?.filter((i) => i >= leaf).map((i) => i - leaf)}
+              />
             </span>
           </span>
         </td>
@@ -348,14 +385,12 @@ function MappingsTable() {
     );
   }
 
-  function selectMapping(event: MouseEvent<HTMLTableRowElement>, row: (typeof rows)[number]) {
-    if (!event.currentTarget.contains(event.target as Node)) return;
-    const mode = rowSelectionMode(event);
+  function selectMapping(index: number, mode: ReturnType<typeof rowSelectionMode>) {
+    const row = displayedRows[index]!;
     setSelection(({ keys, anchor }) => {
       if (mode === "toggle" && keys.size === 1 && keys.has(row.key)) {
         return { keys: new Set(), anchor: null };
       }
-      const index = displayedRows.indexOf(row);
       const anchorIndex = displayedRows.findIndex((entry) => entry.key === anchor);
       const next = selectRow(
         displayedRows,
