@@ -12,6 +12,7 @@ import {
   setLibraryRoots,
   shownAgain,
   transientChange,
+  registerEditorContribution,
 } from "@/editor/api";
 import type { DocId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -1109,6 +1110,32 @@ describe("DocumentManager + slots", () => {
       link(["/linked"]);
       expect(sync).toHaveBeenCalledOnce();
       slot.dispose();
+    });
+
+    it("rebuilds an editor's other extensions only when its document context changes", async () => {
+      const file = "/p/src/Contributed.java";
+      const built: string[] = [];
+      const contribute = (id: string) =>
+        registerEditorContribution({
+          id,
+          extensions: (ctx) => {
+            if (ctx.path === file) built.push(id);
+            return [];
+          },
+        });
+      const removeFirst = contribute("test.first");
+      const { manager } = setup({ [file]: "class Foo {}" });
+      const slot = new EditorSlot(await manager.acquire(file), "t1", host);
+      built.length = 0;
+      const removeLater = contribute("test.later");
+      slot.syncContributions();
+      expect(built).toEqual(["test.later"]);
+      built.length = 0;
+      slot.syncContributions(true);
+      expect(built).toEqual(["test.first", "test.later"]);
+      slot.dispose();
+      removeLater();
+      removeFirst();
     });
 
     it("keeps a read-only change that arrives while the document opens", async () => {

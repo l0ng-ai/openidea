@@ -8128,6 +8128,123 @@ fn a_setting_grant_needs_a_string_setting_in_the_own_schema() {
     assert!(err.message.contains("net:setting:server") && err.message.contains("string"), "{err:?}");
 }
 
+/// `fs.read:setting:<key>` grants: require a `string` setting in the plugin's own schema,
+/// materialize into `fs.read:<path>` only while the setting holds the approved folder,
+/// and invalidate on change, revoke, or clear (#13621).
+#[test]
+fn fs_read_setting_grants_approve_replace_and_clear_with_the_setting() {
+    use ide_extension::ledger::{Ledger, Subject};
+    let f = fixture(Limits::default());
+    let dir = tempfile::tempdir().unwrap();
+    let allowed_dir = dir.path().join("uploads");
+    let other_dir = dir.path().join("other");
+    std::fs::create_dir_all(&allowed_dir).unwrap();
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let allowed_file = allowed_dir.join("sample.txt");
+    let other_file = other_dir.join("secret.txt");
+    std::fs::write(&allowed_file, "hello").unwrap();
+    std::fs::write(&other_file, "secret").unwrap();
+
+    // 1. Manifest must name a `string` setting in the plugin's own schema.
+    let bad_pkg = dir.path().join("fs-setting-bad");
+    copy_dir(&sample("net-setting"), &bad_pkg);
+    let bad_manifest = bad_pkg.join("plugin.toml");
+    let bad_text = std::fs::read_to_string(&bad_manifest)
+        .unwrap()
+        .replace("engines.openidea = \"^1.18\"", "engines.openidea = \"^1.27\"")
+        .replace(
+            "optional = [\"net:setting:server\", \"net.http:setting:server\"]",
+            "optional = [\"fs.read:setting:missing\"]",
+        );
+    std::fs::write(&bad_manifest, bad_text).unwrap();
+    let err = f.host.install_from_dir(&bad_pkg, &Consent::all()).unwrap_err();
+    assert!(err.message.contains("`fs.read:setting:missing`") && err.message.contains("string"), "{err:?}");
+
+    // 2. Valid package declaring `fs.read:setting:server` backed by its `string` setting `server`.
+    let pkg = dir.path().join("fs-setting-ok");
+    copy_dir(&sample("net-setting"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("engines.openidea = \"^1.18\"", "engines.openidea = \"^1.27\"")
+        .replace(
+            "optional = [\"net:setting:server\", \"net.http:setting:server\"]",
+            "optional = [\"fs.read:setting:server\"]",
+        );
+    std::fs::write(&manifest, text).unwrap();
+    f.install(&pkg);
+    let subject = Subject::Installed("netsetting".into());
+    let allowed_str = allowed_dir.to_string_lossy().into_owned();
+    let other_str = other_dir.to_string_lossy().into_owned();
+
+    // Validation accepts absolute folder paths and refuses roots / relative / `..`.
+    assert_eq!(f.host.fs_read_setting_path("netsetting", "server", &allowed_str).unwrap(), allowed_str);
+    assert!(f.host.fs_read_setting_path("netsetting", "server", "/").is_err());
+    assert!(f.host.fs_read_setting_path("netsetting", "server", "relative/dir").is_err());
+
+    let approved_caps = |host: &ide_host::plugins::PluginHost| -> Vec<ide_extension::Capability> {
+        host.info_of("netsetting")
+            .unwrap()
+            .fs_read_settings
+            .into_iter()
+            .filter_map(|entry| entry.path.map(ide_extension::Capability::FsRead))
+            .collect()
+    };
+
+    // Unset: no folder is materialized, so reading a file outside the project is denied.
+    assert!(ide_plugin::resolve_granted(&approved_caps(&f.host), &allowed_file.to_string_lossy()).is_err());
+
+    // Setting written without approval stays pending and denied.
+    set_setting(&f, "netsetting", &allowed_str);
+    let entry = f.host.info_of("netsetting").unwrap().fs_read_settings.into_iter().next().unwrap();
+    assert_eq!(entry.setting, "server");
+    assert_eq!(entry.path, None);
+    assert_eq!(entry.pending.as_deref(), Some(allowed_str.as_str()));
+    assert!(ide_plugin::resolve_granted(&approved_caps(&f.host), &allowed_file.to_string_lossy()).is_err());
+
+    // Approving a mismatched expected value is refused (guards against plugin self-widening).
+    let err = f.host.approve_fs_read_setting("netsetting", "server", &other_str).unwrap_err();
+    assert!(err.message.contains("now holds"), "{err:?}");
+
+    // Approving the current value grants sandbox access to that folder only.
+    f.host.approve_fs_read_setting("netsetting", "server", &allowed_str).unwrap();
+    let entry = f.host.info_of("netsetting").unwrap().fs_read_settings.into_iter().next().unwrap();
+    assert_eq!(entry.path.as_deref(), Some(allowed_str.as_str()));
+    assert_eq!(entry.pending, None);
+    assert_eq!(
+        Ledger::load(&f.plugins_dir)
+            .get(&subject)
+            .unwrap()
+            .setting_fs_paths
+            .get("fs.read:setting:server")
+            .map(String::as_str),
+        Some(allowed_str.as_str())
+    );
+    assert!(ide_plugin::resolve_granted(&approved_caps(&f.host), &allowed_file.to_string_lossy()).is_ok());
+    assert!(ide_plugin::resolve_granted(&approved_caps(&f.host), &other_file.to_string_lossy()).is_err());
+
+    // Changing the setting immediately invalidates the old approval and requires re-approval.
+    set_setting(&f, "netsetting", &other_str);
+    let entry = f.host.info_of("netsetting").unwrap().fs_read_settings.into_iter().next().unwrap();
+    assert_eq!(entry.path, None);
+    assert_eq!(entry.pending.as_deref(), Some(other_str.as_str()));
+    assert!(ide_plugin::resolve_granted(&approved_caps(&f.host), &allowed_file.to_string_lossy()).is_err());
+    assert!(ide_plugin::resolve_granted(&approved_caps(&f.host), &other_file.to_string_lossy()).is_err());
+
+    // Revoking the capability clears the ledger record; forgetting clears on empty value.
+    f.host.approve_fs_read_setting("netsetting", "server", &other_str).unwrap();
+    f.host.set_capability("netsetting", "fs.read:setting:server", false).unwrap();
+    assert!(Ledger::load(&f.plugins_dir).get(&subject).unwrap().setting_fs_paths.is_empty());
+    f.host.set_capability("netsetting", "fs.read:setting:server", true).unwrap();
+    f.host.approve_fs_read_setting("netsetting", "server", &other_str).unwrap();
+    set_setting(&f, "netsetting", "");
+    f.host.forget_fs_read_setting("netsetting", "server").unwrap();
+    assert!(Ledger::load(&f.plugins_dir).get(&subject).unwrap().setting_fs_paths.is_empty());
+    let entry = f.host.info_of("netsetting").unwrap().fs_read_settings.into_iter().next().unwrap();
+    assert_eq!(entry.path, None);
+    assert_eq!(entry.pending, None);
+}
+
 /// Runs api14's `fetch` in its window; once the `net:ask` question arrives,
 /// answers it (`None`: dismisses). Returns the command's result and the prompt.
 fn net_ask_run_and_answer(

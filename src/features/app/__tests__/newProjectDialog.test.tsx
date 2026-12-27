@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useRemote } from "@/platform/remote";
 import type { Field, GeneratorInfo } from "@/bindings";
-import { NewProjectDialog, NewProjectOverlay, showNewProject } from "../NewProject";
+import { NewProjectDialog, NewProjectOverlay } from "../NewProject";
+import { showNewProject } from "../newProjectState";
 
 const mocks = vi.hoisted(() => ({
   freeName: vi.fn(),

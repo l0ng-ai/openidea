@@ -63,7 +63,6 @@ import styles from "./common.module.css";
 import resetStyles from "./ResetDialog.module.css";
 import tagStyles from "./TagDialog.module.css";
 import { ComparisonTree, chainedDiff } from "./ComparisonTree";
-import { showComparisonTab, showWorktreeComparison } from "./compareTool";
 import { buildFileTree, type FileTreeNode } from "./fileTree";
 import { filesUnder, getFilesFromRevision, type RevisionFile } from "./logChanges";
 import { tx, txPart } from "@/platform/i18n";
@@ -72,6 +71,11 @@ import { repositoryPath } from "./repositoryPaths";
 import { RepoPicker } from "./RepoPicker";
 import { openRevisionFile } from "./revisionInput";
 import { ipcPath } from "@/platform/paths";
+import { lazyFunction } from "@/platform/lazyFunction";
+
+const compareToolModule = () => import("./compareTool");
+const showComparisonTab = lazyFunction(compareToolModule, "showComparisonTab");
+const showWorktreeComparison = lazyFunction(compareToolModule, "showWorktreeComparison");
 
 // ---------------------------------------------------------------------------
 // Operation in progress

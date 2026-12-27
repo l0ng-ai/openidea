@@ -37,10 +37,11 @@ afterEach(() => {
   dispose();
 });
 
-function openFor(img: DockerImage) {
+async function openFor(img: DockerImage) {
   const items = nodeMenu({ conn: "box", node: { kind: "image", key: "image:x", image: img } });
   const item = items.find((i) => "label" in i && i.label === "Create Container…") as { run: () => void };
-  act(() => item.run());
+  await act(async () => item.run());
+  await screen.findByRole("textbox", { name: "Container name" });
 }
 const field = (name: string) => screen.getByRole("textbox", { name });
 const type = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
@@ -48,8 +49,8 @@ const runButton = () => screen.getByRole("button", { name: "Run" });
 const started = () =>
   run.mock.calls[0]![0] as { config: RunConfig; onExit: (code: number | null, stopped: boolean) => void };
 
-it("runs the image in the background on its own connection with the options entered", () => {
-  openFor(image("ghcr.io/acme/db", "16"));
+it("runs the image in the background on its own connection with the options entered", async () => {
+  await openFor(image("ghcr.io/acme/db", "16"));
   expect(field("Container name")).toHaveValue("db");
   type("Container name", " orders ");
   type("Bind ports", "5432:5432, 9187:9187");
@@ -71,9 +72,9 @@ it("runs the image in the background on its own connection with the options ente
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("refuses the name of an existing container", () => {
+it("refuses the name of an existing container", async () => {
   withContainers("redis", "redis-2", "cache");
-  openFor(image("redis", "7"));
+  await openFor(image("redis", "7"));
   expect(field("Container name")).toHaveValue("redis-3");
   type("Container name", "cache ");
   expect(screen.getByRole("alert")).toHaveTextContent("A container named 'cache' already exists.");
@@ -86,15 +87,15 @@ it("refuses the name of an existing container", () => {
   expect(started().config.params).toMatchObject({ containerName: "cache-2" });
 });
 
-it("refuses a name taken while the dialog is open", () => {
-  openFor(image("redis", "7"));
+it("refuses a name taken while the dialog is open", async () => {
+  await openFor(image("redis", "7"));
   expect(runButton()).toBeEnabled();
   act(() => withContainers("redis"));
   expect(runButton()).toBeDisabled();
 });
 
-it("comes back with what was entered when the container did not start", () => {
-  openFor(image("redis", "7"));
+it("comes back with what was entered when the container did not start", async () => {
+  await openFor(image("redis", "7"));
   type("Container name", "cache");
   type("Bind ports", "6379:6379");
   fireEvent.click(runButton());
@@ -112,8 +113,8 @@ it("comes back with what was entered when the container did not start", () => {
   expect(screen.getByRole("alert")).toHaveTextContent("A container named 'cache' already exists.");
 });
 
-it("reveals no container when the run failed, as the name may be another's", () => {
-  openFor(image("redis", "7"));
+it("reveals no container when the run failed, as the name may be another's", async () => {
+  await openFor(image("redis", "7"));
   fireEvent.click(runButton());
   const { config } = started();
   backend.snapshot.mockReset().mockReturnValue(new Promise(() => {}));
@@ -126,8 +127,8 @@ it("reveals no container when the run failed, as the name may be another's", () 
 it.each([
   ["an untagged image", image("<none>", "<none>"), "container"],
   ["an image pulled by digest", image("redis", "<none>"), "redis"],
-])("runs %s by id", (_, img, name) => {
-  openFor(img);
+])("runs %s by id", async (_, img, name) => {
+  await openFor(img);
   expect(field("Container name")).toHaveValue(name);
   fireEvent.click(runButton());
   expect(started().config.params).toMatchObject({ image: "sha256:0a1b2c", containerName: name });

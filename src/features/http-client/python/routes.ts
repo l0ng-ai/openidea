@@ -117,43 +117,44 @@ export function moduleOf(rel: string): string {
 export function maskPython(text: string): { code: string; strings: Map<number, string | null> } {
   const out: string[] = [];
   const strings = new Map<number, string | null>();
+  const special = /[#"']/g;
   let i = 0;
   while (i < text.length) {
-    const c = text[i]!;
+    special.lastIndex = i;
+    const at = special.exec(text)?.index ?? text.length;
+    if (at > i) out.push(text.slice(i, at));
+    if (at === text.length) break;
+    const c = text[at]!;
     if (c === "#") {
-      while (i < text.length && text[i] !== "\n") {
-        out.push(" ");
-        i++;
-      }
-      continue;
-    }
-    if (c !== '"' && c !== "'") {
-      out.push(c);
-      i++;
+      const newline = text.indexOf("\n", at);
+      i = newline < 0 ? text.length : newline;
+      out.push(" ".repeat(i - at));
       continue;
     }
     // A prefix (`r`, `f`, `rb`, …) right before the quote decides escapes and f-strings.
-    const prefix = /[A-Za-z]{1,2}$/.exec(text.slice(Math.max(0, i - 2), i))?.[0]?.toLowerCase() ?? "";
+    const prefix = /[A-Za-z]{1,2}$/.exec(text.slice(Math.max(0, at - 2), at))?.[0]?.toLowerCase() ?? "";
     const raw = prefix.includes("r");
-    const quote = text.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
-    const start = i;
-    i += quote.length;
-    let value = "";
+    const quote = text.startsWith(c.repeat(3), at) ? c.repeat(3) : c;
+    const inside = at + quote.length;
+    i = inside;
+    // Taken in runs: a value or text built up character by character keeps a rope of them.
+    const value: string[] = [];
+    let run = inside;
     while (i < text.length && !text.startsWith(quote, i)) {
       if (quote.length === 1 && text[i] === "\n") break;
       if (text[i] === "\\" && i + 1 < text.length) {
-        value += raw ? text.slice(i, i + 2) : text[i + 1];
+        if (!raw) {
+          value.push(text.slice(run, i));
+          run = i + 1;
+        }
         i += 2;
-        continue;
-      }
-      value += text[i];
-      i++;
+      } else i++;
     }
+    value.push(text.slice(run, i));
     const end = Math.min(text.length, i + (text.startsWith(quote, i) ? quote.length : 0));
-    strings.set(start, prefix.includes("f") ? null : value);
-    out.push(quote);
-    for (let k = start + quote.length; k < end - quote.length; k++) out.push(text[k] === "\n" ? "\n" : " ");
-    if (end - start >= 2 * quote.length) out.push(quote);
+    strings.set(at, prefix.includes("f") ? null : value.join(""));
+    out.push(quote, text.slice(inside, end - quote.length).replace(/[^\n]/g, " "));
+    if (end - at >= 2 * quote.length) out.push(quote);
     i = end;
   }
   return { code: out.join(""), strings };

@@ -4,7 +4,6 @@
  */
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { create } from "zustand";
 import type { ServerRefactored } from "@/bindings";
 import { whenSynced } from "@/editor/api";
 import { docOf, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
@@ -18,6 +17,7 @@ import { IpcError, commands, isCancelled, unavailableText } from "@/platform/ipc
 import { projectRelative } from "@/platform/projectRoots";
 import { cannotPerform } from "./catalog";
 import { applyEdit, cancellable, confirmProblems } from "./signature";
+import { usePythonMoveDialog } from "./dialogStores";
 
 export interface MovableSymbol {
   name: string;
@@ -37,7 +37,6 @@ export interface PythonMoveRequest {
   symbols: MovableSymbol[];
 }
 
-export const usePythonMoveDialog = create<{ request: PythonMoveRequest | null }>(() => ({ request: null }));
 let seq = 0;
 let running: AbortController | null = null;
 

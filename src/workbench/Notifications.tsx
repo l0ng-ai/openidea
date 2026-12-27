@@ -15,7 +15,7 @@ import {
   useNotifications,
   type IdeNotification,
 } from "./notificationStore";
-import { useEffectiveVisible, useToolWindows } from "./toolwindows/ToolWindows";
+import { useEffectiveVisible, useToolWindows } from "./toolwindows/visible";
 import styles from "./Notifications.module.css";
 
 const MAX_BALLOONS = 3;

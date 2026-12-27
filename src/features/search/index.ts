@@ -23,7 +23,6 @@ import {
   registerToolWindow,
   searchCategories,
 } from "@/workbench/contributions";
-import { BookmarkPopupsOverlay } from "./bookmarks/BookmarkPopups";
 import { bookmarkGutter, followClosedBookmarks } from "./bookmarks/gutter";
 import {
   fileBookmarksInList,
@@ -65,6 +64,12 @@ import { cycleSwitcher, hideRecentPopup, showRecentPopup, useRecentPopup } from 
 import { useFileStructurePopup } from "./structure/popupStore";
 import { useOutline, useStructureHeaderMenu, useStructureOptions } from "./structure/store";
 import { tx } from "@/platform/i18n";
+
+const BookmarkPopupsOverlay = lazyWhen(
+  () => useBookmarkPopups((s) => !!(s.chooser || s.list || s.editing || s.naming)),
+  () => import("./bookmarks/BookmarkPopups").then((m) => m.BookmarkPopupsOverlay),
+  { prefetch: true },
+);
 
 const MAX_QUERY = 200;
 

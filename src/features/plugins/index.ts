@@ -1,3 +1,4 @@
+import { lazyWhen } from "@/ui";
 import { pluginLanguageVisuals } from "./languageVisuals";
 /**
  * Plugins: Settings › Plugins (installed list, enable/disable, install from
@@ -23,7 +24,7 @@ import { useProject } from "@/platform/project";
 import { editorService, registerOverlay } from "@/workbench/contributions";
 import { installDownloadedUpdatesAtStart } from "./autoUpdate";
 import { providePluginThemePreviews, startPluginBridge } from "./bridge";
-import { ConsentDialogHost, provideConsentDialog } from "./consent";
+import { provideConsentDialog, usePending } from "./consentQueue";
 import { pluginLineMarkerGutter } from "./lineMarkerGutter";
 import { reviewActions } from "./views/reviewActions";
 import { startViewUi } from "./uiPoints";
@@ -51,6 +52,11 @@ import {
   updateAllPlugins,
   usePlugins,
 } from "./store";
+
+const ConsentDialogHost = lazyWhen(
+  () => usePending((s) => s.queue.length > 0),
+  () => import("./consent").then((m) => m.ConsentDialogHost),
+);
 
 export function activate(): () => void {
   const disposers = [

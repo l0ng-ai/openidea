@@ -24,7 +24,7 @@ import { activeRepository } from "./activeRepository";
 import { isProtectedBranch } from "./branches";
 import { validateBranchName } from "./branchOps";
 import { isDialogOpen, openDialog } from "./dialogs";
-import { useBranches } from "./gitMenuDialogs";
+import { useBranches } from "./branchQueries";
 import { saveVcsSetting } from "./settingsUi";
 import { formatTime } from "./model";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";

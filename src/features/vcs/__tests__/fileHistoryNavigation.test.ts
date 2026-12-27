@@ -231,11 +231,11 @@ describe("File History actions", () => {
     expect(mocks.showWorktreeComparison).not.toHaveBeenCalled();
   });
 
-  it("keeps ordinary Git Log Compare with Local repository-scoped", () => {
+  it("keeps ordinary Git Log Compare with Local repository-scoped", async () => {
     showCompareWithLocal(commit);
 
     expect(mocks.openVcsDiff).not.toHaveBeenCalled();
-    expect(mocks.showWorktreeComparison).toHaveBeenCalledWith(commit.id, commit.shortId);
+    await vi.waitFor(() => expect(mocks.showWorktreeComparison).toHaveBeenCalledWith(commit.id, commit.shortId));
   });
 
   it("compares each historical path at its revision in chronological order", () => {
@@ -360,7 +360,7 @@ describe("File History actions", () => {
     await getAction("vcs.log.compareWithLocal")!.run({ arg: commit, ctx: {} });
 
     expect(mocks.openVcsDiff).not.toHaveBeenCalled();
-    expect(mocks.showWorktreeComparison).toHaveBeenCalledWith(commit.id, commit.shortId);
+    await vi.waitFor(() => expect(mocks.showWorktreeComparison).toHaveBeenCalledWith(commit.id, commit.shortId));
   });
 
   it("keeps command-based Compare with Local repository-scoped in the normal log", async () => {
@@ -368,7 +368,7 @@ describe("File History actions", () => {
     await getAction("vcs.log.compareWithLocal")!.run({ ctx: {} });
 
     expect(mocks.openVcsDiff).not.toHaveBeenCalled();
-    expect(mocks.showWorktreeComparison).toHaveBeenCalledWith(commit.id, commit.shortId);
+    await vi.waitFor(() => expect(mocks.showWorktreeComparison).toHaveBeenCalledWith(commit.id, commit.shortId));
   });
 });
 

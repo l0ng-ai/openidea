@@ -7,16 +7,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { choosePaths } from "@/platform/choosePath";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
-import type {
-  ApplyOutcome,
-  ChangedFile,
-  Changelist,
-  ChangelistState,
-  FileStatus,
-  ShelvedChangeList,
-  ShelfDiffFile,
-} from "@/bindings";
+import type { ApplyOutcome, ChangedFile, Changelist, ChangelistState, FileStatus, ShelvedChangeList } from "@/bindings";
 import { setContext } from "@/platform/context";
 import { shortcutLabel } from "@/platform/keymap";
 import { diffInput, openDiff, openVcsDiff, withChain, workingDiffData, type DiffData } from "./diffInput";
@@ -77,6 +68,8 @@ import styles from "./common.module.css";
 import viewStyles from "./CommitView.module.css";
 import shelfStyles from "./Shelf.module.css";
 import { tx } from "@/platform/i18n";
+import { useShelf, ShelfTarget, shelfTarget } from "./shelfState";
+import { loadShelves } from "./shelfLoading";
 
 const DiffEditor = lazyComponent(() => import("./DiffEditor").then((m) => m.DiffEditor));
 
@@ -97,45 +90,6 @@ function saveShelfViewOption(option: ShelfViewOption, value: boolean) {
   } catch {
     // The view remains usable if browser storage is unavailable.
   }
-}
-
-interface ShelfState {
-  shelves: ShelvedChangeList[];
-  loaded: boolean;
-  diffs: Record<string, ShelfDiffFile[]>;
-  /** Expanded shelf and group nodes; kept here so the tree keeps its state while the tab is not shown. */
-  expanded: { root: string | null; grouping: string; keys: ReadonlySet<string> } | null;
-}
-
-export const useShelf = create<ShelfState>(() => ({ shelves: [], loaded: false, diffs: {}, expanded: null }));
-
-export async function loadShelves(): Promise<ShelvedChangeList[]> {
-  const root = useVcs.getState().root;
-  const shelves = await call(commands.vcsShelves());
-  if (useVcs.getState().root !== root) return shelves;
-  useShelf.setState({ shelves, loaded: true, diffs: {} });
-  for (const entry of shelves) {
-    void call(commands.vcsShelfDiff(entry.id))
-      .then((files) => {
-        if (useShelf.getState().shelves !== shelves) return;
-        useShelf.setState((state) => ({ diffs: { ...state.diffs, [entry.id]: files } }));
-      })
-      .catch(() => undefined);
-  }
-  return shelves;
-}
-
-/** Reloads the shelves only when the list on disk changed (cheap enough to run after each VCS refresh). */
-export async function syncShelves(): Promise<void> {
-  const root = useVcs.getState().root;
-  const shelves = await call(commands.vcsShelves());
-  const current = useShelf.getState();
-  if (
-    useVcs.getState().root !== root ||
-    (current.loaded && JSON.stringify(current.shelves) === JSON.stringify(shelves))
-  )
-    return;
-  await loadShelves();
 }
 
 export function showShelf() {
@@ -662,24 +616,6 @@ function shelfDirKeys(nodes: readonly ShelfNode[], out: string[] = []): string[]
       shelfDirKeys(node.children, out);
     }
   return out;
-}
-
-export interface ShelfTarget {
-  id: string;
-  path?: string;
-}
-
-export function shelfTarget(arg?: unknown): { entry: ShelvedChangeList; path?: string } | null {
-  const key = typeof arg === "string" ? arg : useCommit.getState().selectedShelf;
-  const target =
-    arg && typeof arg === "object" && "id" in arg
-      ? (arg as ShelfTarget)
-      : key
-        ? { id: key.split("\u0000")[0]!, path: key.split("\u0000")[1] }
-        : null;
-  const entry = useShelf.getState().shelves.find((s) => s.id === target?.id);
-  if (!entry || (target?.path && !entry.files.some((f) => f.path === target.path))) return null;
-  return { entry, path: target?.path };
 }
 
 /** Legacy shelves were created in the primary repository, regardless of the selected one. */

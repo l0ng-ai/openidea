@@ -17,6 +17,7 @@ import {
   onJavaRouteInvalidated,
   scanJavaRouteSources,
 } from "../spring/routeIndex";
+import { indexKey } from "../indexKey";
 import { parseSource, type SourceFile } from "../spring/source";
 import {
   customHttpMethodNames,
@@ -281,10 +282,6 @@ export function sourceAt(root: string, project: ProjectInfo | null, path: string
 export function projectOf(root: string): ProjectInfo | null {
   const current = useProject.getState().project;
   return current?.root === root ? current : null;
-}
-
-export function indexKey(root: string, project: ProjectInfo | null): string {
-  return JSON.stringify([root, project?.workspace?.projects ?? null]);
 }
 
 function ensureIndex(root: string): Index {

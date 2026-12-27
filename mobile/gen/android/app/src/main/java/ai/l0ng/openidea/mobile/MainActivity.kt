@@ -11,6 +11,7 @@ import androidx.core.view.WindowInsetsCompat
 class MainActivity : TauriActivity() {
   private var webViewRef: WebView? = null
   private var topInsetDp: Float = 0f
+  private var keyboardVisible = false
 
   fun applyTopInset() {
     val webView = webViewRef ?: return
@@ -18,6 +19,18 @@ class MainActivity : TauriActivity() {
     webView.post {
       webView.evaluateJavascript(
         "document.documentElement.style.setProperty('--android-safe-top', '${dp}px')",
+        null,
+      )
+    }
+  }
+
+  /** The page can't tell from its height: a bubble or split screen is shorter than the display too. */
+  private fun applyKeyboard() {
+    val webView = webViewRef ?: return
+    val visible = keyboardVisible
+    webView.post {
+      webView.evaluateJavascript(
+        "window.dispatchEvent(new CustomEvent('openidea:android-keyboard', { detail: ${visible} }))",
         null,
       )
     }
@@ -56,6 +69,11 @@ class MainActivity : TauriActivity() {
       topInsetDp = safe.top / density
       view.setPadding(safe.left, 0, safe.right, safe.bottom)
       applyTopInset()
+      val visible = insets.isVisible(WindowInsetsCompat.Type.ime())
+      if (visible != keyboardVisible) {
+        keyboardVisible = visible
+        applyKeyboard()
+      }
       WindowInsetsCompat.CONSUMED
     }
     ViewCompat.requestApplyInsets(content)

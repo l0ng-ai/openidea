@@ -50,7 +50,6 @@ import { authorLabel, authorSummary, authorTooltip, blameFor, onBlameInvalidated
 import { tx } from "@/platform/i18n";
 import { languageInfo, languagesForPath } from "@/editor/core/cm/languages";
 import { overrideKey, userFileType, validateFileTypeOverrides, validateFileTypes } from "@/platform/fileTypes";
-import { showFileUsages } from "@/editor/refactor";
 
 const LENS_KINDS = new Set<SymbolKind>([
   "class",
@@ -578,7 +577,7 @@ class UsagesLensPlugin {
           tooltip: tx("Find where this component is imported and used"),
           order: 5,
           kind: "usages",
-          run: () => void showFileUsages(path),
+          run: () => void import("@/editor/refactor").then((m) => m.showFileUsages(path)),
         });
       }
       for (const t of visible) {

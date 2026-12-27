@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { booleanLiterals, defaultLiteralOf, enumValuesOfType, isBooleanType, NULL_INPUT } from "./cellEditors";
+import {
+  booleanLiterals,
+  defaultLiteralOf,
+  displayedBoolean,
+  enumValuesOfType,
+  isBooleanType,
+  NULL_INPUT,
+  writtenBoolean,
+} from "./cellEditors";
 
 describe("boolean cell editing", () => {
   it("detects the column types that edit as a boolean", () => {
@@ -24,6 +32,32 @@ describe("boolean cell editing", () => {
     expect(booleanLiterals("snowflake")).toEqual({ t: "true", f: "false" });
     expect(isBooleanType("BOOLEAN", "snowflake")).toBe(true);
     expect(booleanLiterals(undefined)).toEqual({ t: "true", f: "false" });
+  });
+
+  it("shows PostgreSQL's t and f as true and false, and writes them back as t and f", () => {
+    expect(["t", "f", null, "x"].map((v) => displayedBoolean(v, "boolean", "postgres"))).toEqual([
+      "true",
+      "false",
+      null,
+      "x",
+    ]);
+    expect(displayedBoolean("t", "BOOL", "postgres")).toBe("true"); // the type name of a query result
+    expect(displayedBoolean("t", "text", "postgres")).toBe("t");
+    expect(displayedBoolean("1", "tinyint(1)", "mysql")).toBe("1");
+    expect(displayedBoolean("t", "boolean", "sqlite")).toBe("t");
+    const typed = ["true", "false", null, "x", "TRUE", "False", "T", "0"];
+    expect(typed.map((v) => writtenBoolean(v, "boolean", "postgres"))).toEqual([
+      "t",
+      "f",
+      null,
+      "x",
+      "t",
+      "f",
+      "t",
+      "f",
+    ]);
+    expect(writtenBoolean("true", "text", "postgres")).toBe("true");
+    expect(writtenBoolean("true", "boolean", "sqlite")).toBe("true");
   });
 
   it("keeps the select editor's NULL option value off the cell alphabet", () => {

@@ -9,6 +9,7 @@ import { setContext, type ContextKeys } from "@/platform/context";
 /** Toolbar and row commands of a table editor or result grid, run as `db.*` actions. */
 export type TableCommand =
   | "reload"
+  | "autoRefresh"
   | "firstPage"
   | "previousPage"
   | "nextPage"

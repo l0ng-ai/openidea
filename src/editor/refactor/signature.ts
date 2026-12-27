@@ -8,7 +8,6 @@ import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
-import { create } from "zustand";
 import type {
   Location,
   MethodSignature,
@@ -39,6 +38,8 @@ import {
   parseGoDeclarationHeader,
   type GoDeclarationHeader,
 } from "./goSignature";
+import { JAVA_NAME, PYTHON_KEYWORDS, PYTHON_NAME } from "./identifiers";
+import { useSignatureDialog } from "./dialogStores";
 
 /** Languages that change signatures through the dialog: Java through jdtls, Python through rope, Go through gopls. */
 export const SIGNATURE_LANGUAGES = new Set(["go", "java", "python"]);
@@ -140,16 +141,6 @@ export function modifiersText(keywords: readonly string[], from: string, to: str
   return changed.filter(Boolean).join(" ");
 }
 
-/** A Java identifier: letters of any script, `$` and `_`, then digits and combining marks too. */
-export const JAVA_NAME = /^[\p{L}\p{Nl}\p{Sc}\p{Pc}][\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mn}\p{Mc}]*$/u;
-
-/** A Python name: letters, digits and `_`, not starting with a digit, and not a keyword. */
-const PYTHON_NAME = /^[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}]*$/u;
-export const PYTHON_KEYWORDS = new Set(
-  "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield".split(
-    " ",
-  ),
-);
 const pythonName = (name: string) => PYTHON_NAME.test(name) && !PYTHON_KEYWORDS.has(name);
 
 /** Python's own checks; rope refuses the rest (a parameter order Python rejects, for one). */
@@ -226,7 +217,6 @@ export interface SignatureRequest {
   modifiers: readonly string[];
 }
 
-export const useSignatureDialog = create<{ request: SignatureRequest | null }>(() => ({ request: null }));
 let seq = 0;
 let running: AbortController | null = null;
 

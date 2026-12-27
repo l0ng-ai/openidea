@@ -1,7 +1,7 @@
 import { history } from "@codemirror/commands";
 import { EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
-import { deduplicateJavaImports, mergeImports, resolveJavaImportConflicts } from "../mergeJavaImports";
+import { deduplicateJavaImports, mergeImports, resolveImportConflicts } from "../mergeJavaImports";
 import { mergeField, mergeHistory, revertResolved, startMerge, summarize, unresolved } from "../mergeModel";
 
 function createMergeState(left: string, base: string, right: string) {
@@ -23,7 +23,7 @@ function createMergeState(left: string, base: string, right: string) {
       return state.doc.toString();
     },
     dispatch,
-    resolveImports: () => dispatch(resolveJavaImportConflicts(state, left, right)),
+    resolveImports: () => dispatch(resolveImportConflicts(state, left, right)),
     revert: () => dispatch(revertResolved(state)),
   };
 }
@@ -95,7 +95,7 @@ describe("mergeImports (#13766)", () => {
   });
 });
 
-describe("resolveJavaImportConflicts (#8326)", () => {
+describe("resolveImportConflicts (#8326)", () => {
   it("resolves two branches adding different imports to their deduplicated union and updates conflict count", () => {
     const base = ["package com.example;", "", "import java.util.List;", "", "class App {}", ""].join("\n");
     const ours = [
@@ -326,7 +326,7 @@ describe("resolveJavaImportConflicts (#8326)", () => {
     ].join("\n");
 
     const m = createMergeState(ours, base, theirs);
-    const spec = resolveJavaImportConflicts(m.state, ours, theirs);
+    const spec = resolveImportConflicts(m.state, ours, theirs);
     expect(spec).not.toBeNull();
     m.dispatch({ ...spec!, annotations: Transaction.addToHistory.of(false) });
     expect(summarize(m.state).conflicts).toBe(0);
@@ -445,4 +445,24 @@ describe("deduplicateJavaImports (#10879)", () => {
     const doc = ["package app;", "import a.A;", "import b.B;", "class App {}", ""].join("\n");
     expect(dedup(doc)).toBeNull();
   });
+});
+
+describe("Kotlin import conflicts", () => {
+  const file = (imports: string) => "package app\n\n" + imports + "\n\nclass App\n";
+  it("combines independent imports including aliases", () => {
+    const left = file("import foo.One as First"),
+      right = file("import bar.Two");
+    const m = createMergeState(left, file("import old.Name"), right);
+    expect(m.dispatch(resolveImportConflicts(m.state, left, right, true))).toBe(true);
+    expect(m.text).toBe(file("import foo.One as First\nimport bar.Two"));
+  });
+  it.each(["import bar.One", "import bar.*", "import bar.Two // custom", "val two = 2"])(
+    "leaves ambiguous or mixed content unresolved (%s)",
+    (line) => {
+      const left = file("import foo.One"),
+        right = file(line);
+      const m = createMergeState(left, file("import old.Name"), right);
+      expect(resolveImportConflicts(m.state, left, right, true)).toBeNull();
+    },
+  );
 });

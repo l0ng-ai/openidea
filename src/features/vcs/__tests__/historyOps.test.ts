@@ -1,7 +1,7 @@
 import type { Commit } from "@/bindings";
 import { getAction, isActionEnabled } from "@/platform/actions";
 import { describe, expect, it } from "vitest";
-import { operationActions } from "../BranchWidget";
+import { operationActions } from "../BranchesPopup";
 import { registerHistoryActions } from "../historyActions";
 import { commitMenu } from "../log/commitMenu";
 import { extendCommitSelection, selectCommit, selectedCommits, toggleCommitSelection, useGitLog } from "../logStore";

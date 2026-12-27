@@ -315,3 +315,9 @@ export async function endRemoteProcess(pid: number): Promise<void> {
     useRemoteResources.setState({ error: e instanceof Error ? e.message : String(e) });
   }
 }
+
+export const REMOTE_RESOURCES_WIDGET = {
+  id: "remote.resources",
+  title: "Remote Host Resources",
+  defaultVisible: true,
+} as const;

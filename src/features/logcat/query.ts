@@ -33,6 +33,7 @@ export type QueryField =
   | "process"
   | "subsystem"
   | "message"
+  | "line"
   | "pid"
   | "level"
   | "age"
@@ -71,6 +72,7 @@ const FIELD_ALIASES: Record<string, QueryField> = {
   subsystem: "subsystem",
   message: MESSAGE_FIELD,
   msg: MESSAGE_FIELD,
+  line: "line",
   pid: "pid",
   level: "level",
   age: "age",
@@ -268,13 +270,13 @@ function loggedAt(line: LogcatLine): number {
 }
 
 /** "MyApp (com.example:net)" → ["MyApp", "com.example:net"]; a plain tag has no subsystem. */
-function tagParts(tag: string): [string, string] {
+export function tagParts(tag: string): [string, string] {
   const open = tag.indexOf(" (");
   return open < 0 || !tag.endsWith(")") ? [tag, ""] : [tag.slice(0, open), tag.slice(open + 2, -1)];
 }
 
 /** "com.example.app:remote" → "com.example.app": an app's processes share its package. */
-function packageOf(line: LogcatLine): string | null {
+export function packageOf(line: LogcatLine): string | null {
   const name = line.processName;
   if (!name) return null;
   const colon = name.indexOf(":");
@@ -311,6 +313,13 @@ function termMatcher(term: QueryTerm, mine: readonly string[]): Matcher {
       return (line) => hit(tagParts(line.tag)[1]);
     case "message":
       return (line) => hit(line.message);
+    case "line":
+      return (line) =>
+        hit(line.message) ||
+        hit(line.tag) ||
+        (line.processName != null && hit(line.processName)) ||
+        hit(line.time) ||
+        hit(String(line.pid));
     case "pid":
       return (line) => line.pid === Number(term.value) || line.tid === Number(term.value);
     case "level":

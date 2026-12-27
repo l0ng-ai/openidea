@@ -1,7 +1,8 @@
 /** Mouse caret and rectangular selection gestures follow the keymap. */
 import { EditorSelection, type Extension } from "@codemirror/state";
-import { EditorView, type MouseSelectionStyle } from "@codemirror/view";
+import { EditorView, ViewPlugin, type MouseSelectionStyle } from "@codemirror/view";
 import { bindingsFor, mouseStrokeOf, normalizeBinding } from "@/platform/keymap";
+import { usePlatform } from "@/platform/platformInfo";
 import { blockStyle, isColumnMode } from "./columnMode";
 
 /** The selection after a caret click / drag from `anchor` to `head` on top of `start`. */
@@ -185,10 +186,33 @@ const rectOnModifierChange = EditorView.domEventHandlers({
   keyup: swapToRectangularStyle,
 });
 
+/**
+ * On Windows, CodeMirror leaves a rectangular middle-button press inside an existing
+ * selection uncancelled (its MouseSelection waits for a native drag that only happens on
+ * the primary button), letting WebView2 start middle-click autoscroll (#14274).
+ */
+const cancelWindowsMiddleAutoscroll = ViewPlugin.fromClass(
+  class {
+    private readonly onMouseDown: (event: MouseEvent) => void;
+    constructor(private readonly view: EditorView) {
+      this.onMouseDown = (event: MouseEvent) => {
+        if (event.button !== 1 || event.defaultPrevented || usePlatform.getState().os !== "windows") return;
+        const input = this.view as unknown as { inputState?: { mouseSelection?: LiveMouseSelection | null } };
+        if (input.inputState?.mouseSelection?.startEvent === event) event.preventDefault();
+      };
+      view.dom.addEventListener("mousedown", this.onMouseDown);
+    }
+    destroy() {
+      this.view.dom.removeEventListener("mousedown", this.onMouseDown);
+    }
+  },
+);
+
 export const multiCaretMouse: Extension = [
   addCaretStyle,
   // CodeMirror's default (⌘click) would clash with ⌘click navigation.
   EditorView.clickAddsSelectionRange.of(() => false),
   rectangularStyle,
   rectOnModifierChange,
+  cancelWindowsMiddleAutoscroll,
 ];

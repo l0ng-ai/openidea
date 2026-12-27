@@ -68,9 +68,12 @@ export const commands = {
 	agentBackgroundOutput: (task: string, background: string, from: number | null) => typedError<AgentBackgroundOutput, IdeError>(__TAURI_INVOKE("agent_background_output", { task, background, from })),
 	/**  Content of `path` as `view` compares it (without: when the task started), the left side of its diff. */
 	agentBaseText: (task: string, path: IpcPath, view: 
-/**  Everything since the commit the task started from. */
+/**
+ *  Everything since the task started: against the commit then, or the user's uncommitted
+ *  version of the file.
+ */
 "sinceStart" | 
-/**  The uncommitted files against `HEAD`; commits made since the start stay. */
+/**  The uncommitted files, as [`AgentChanges`] compares them; commits made since the start stay. */
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_base_text", { task, path, view })),
@@ -80,9 +83,12 @@ export const commands = {
 	agentCancel: (task: string, subagent: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_cancel", { task, subagent })),
 	/**  The task's changed files as `view` compares them (without: since it started). */
 	agentChanges: (task: string, view: 
-/**  Everything since the commit the task started from. */
+/**
+ *  Everything since the task started: against the commit then, or the user's uncommitted
+ *  version of the file.
+ */
 "sinceStart" | 
-/**  The uncommitted files against `HEAD`; commits made since the start stay. */
+/**  The uncommitted files, as [`AgentChanges`] compares them; commits made since the start stay. */
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<AgentChange_Serialize[], IdeError>(__TAURI_INVOKE("agent_changes", { task, view })),
@@ -293,6 +299,8 @@ export const commands = {
 	 *  blocking pool.
 	 */
 	agentRefreshModels: (provider: string, force: boolean, model: string | null) => typedError<AgentModelCatalog, IdeError>(__TAURI_INVOKE("agent_refresh_models", { provider, force, model })),
+	/**  Re-read the agent's recording of an imported task. */
+	agentRefreshSession: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_refresh_session", { task })),
 	/**  Refresh the subscription windows of a connected agent session. */
 	agentRefreshUsageLimits: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_refresh_usage_limits", { task })),
 	/**
@@ -353,9 +361,12 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("agent_rollback", { task, turns, files })),
 	/**  Rollback: the task's changed files among `paths` (all without) back as `view` compares them. */
 	agentRollbackChanges: (task: string, paths: string[] | null, view: 
-/**  Everything since the commit the task started from. */
+/**
+ *  Everything since the task started: against the commit then, or the user's uncommitted
+ *  version of the file.
+ */
 "sinceStart" | 
-/**  The uncommitted files against `HEAD`; commits made since the start stay. */
+/**  The uncommitted files, as [`AgentChanges`] compares them; commits made since the start stay. */
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rollback_changes", { task, paths, view })),
@@ -2025,8 +2036,18 @@ export const commands = {
 	 *  parent POMs and imported BOMs. Cancel with `cancel_request(request)`.
 	 */
 	mavenManagedDeclarations: (pom: string, request: RequestId) => typedError<PomManagedDeclaration[], IdeError>(__TAURI_INVOKE("maven_managed_declarations", { pom, request })),
+	/**
+	 *  Built-in Maven POM model inspections: required coordinates and versions, invalid scope or
+	 *  packaging, duplicate definitions and unknown elements. Cancel with `cancel_request(request)`.
+	 */
+	mavenPomModelProblems: (pom: string, request: RequestId) => typedError<PomModelProblem[], IdeError>(__TAURI_INVOKE("maven_pom_model_problems", { pom, request })),
 	/**  Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked. */
 	mavenSpringStarters: (path: string, request: RequestId) => typedError<SpringStarters, IdeError>(__TAURI_INVOKE("maven_spring_starters", { path, request })),
+	/**
+	 *  Undefined `${property}` references in a Maven POM, resolved through the parent chain,
+	 *  active profiles, `.mvn/maven.config` and Maven's built-ins. Cancel with `cancel_request(request)`.
+	 */
+	mavenUndefinedProperties: (pom: string, request: RequestId) => typedError<PomUndefinedProperty[], IdeError>(__TAURI_INVOKE("maven_undefined_properties", { pom, request })),
 	/**
 	 *  Open settings.xml: the user `settings.xml` this project's Maven runs read — Settings › Maven ›
 	 *  User settings file, else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.
@@ -2295,6 +2316,11 @@ export const commands = {
 	pluginAnswerPrompt: (promptId: string, answer: string[] | null) => __TAURI_INVOKE<boolean>("plugin_answer_prompt", { promptId, answer }),
 	pluginAnswerRunTarget: (id: string, useTarget: boolean) => typedError<Settings_Serialize, IdeError>(__TAURI_INVOKE("plugin_answer_run_target", { id, useTarget })),
 	/**
+	 *  Approves `path` for the plugin's `fs.read:setting:<key>` grant (applied in
+	 *  Settings, or the pending row); refused when the setting no longer holds it.
+	 */
+	pluginApproveFsReadSetting: (id: string, setting: string, path: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_approve_fs_read_setting", { id, setting, path })),
+	/**
 	 *  Approves `host` for the plugin's `net:setting:<key>` grant (applied in
 	 *  Settings, or the pending row); refused when the setting no longer holds it.
 	 */
@@ -2361,11 +2387,21 @@ export const commands = {
 	/**  Reports exactly one completion from the operation's launching window. */
 	pluginFinishOperation: (id: string, status: number | null, stopped: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("plugin_finish_operation", { id, status, stopped })),
 	/**
+	 *  Drops the approved folder path of a `fs.read:setting:<key>` grant (revoked,
+	 *  or the setting's value cleared).
+	 */
+	pluginForgetFsReadSetting: (id: string, setting: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_forget_fs_read_setting", { id, setting })),
+	/**
 	 *  Drops the approved host of a `net:setting:<key>` grant (revoked, or the
 	 *  setting's value cleared).
 	 */
 	pluginForgetNetSetting: (id: string, setting: string, http: boolean) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_forget_net_setting", { id, setting, http })),
 	pluginFormatters: () => typedError<FormatterChoice[], IdeError>(__TAURI_INVOKE("plugin_formatters")),
+	/**
+	 *  The folder path a `fs.read:setting:` grant derives from `value`, validated
+	 *  with the manifest path rules; an error refuses the value.
+	 */
+	pluginFsReadSettingPath: (id: string, setting: string, value: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_fs_read_setting_path", { id, setting, value })),
 	/**  Confirms a plugin waiting for consent (project plugins, new capabilities). */
 	pluginGrant: (id: string, consent: Consent) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_grant", { id, consent })),
 	pluginGutterActions: (doc: DocId) => typedError<PluginGutterActions, IdeError>(__TAURI_INVOKE("plugin_gutter_actions", { doc })),
@@ -4792,13 +4828,13 @@ export type AgentCapabilities_Serialize = {
 
 /**
  *  A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
- *  grouped view.
+ *  grouped view. A file already changed as the task started is compared with how it was then.
  */
 export type AgentChange = AgentChange_Serialize | AgentChange_Deserialize;
 
 /**
  *  A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
- *  grouped view.
+ *  grouped view. A file already changed as the task started is compared with how it was then.
  */
 export type AgentChange_Deserialize = {
 	path: IpcPath,
@@ -4819,7 +4855,7 @@ export type AgentChange_Deserialize = {
 
 /**
  *  A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
- *  grouped view.
+ *  grouped view. A file already changed as the task started is compared with how it was then.
  */
 export type AgentChange_Serialize = {
 	path: IpcPath,
@@ -4843,9 +4879,12 @@ export type AgentChanges = AgentChanges_Serialize | AgentChanges_Deserialize;
 
 /**  Which comparison a rollback of the task's changes uses. */
 export type AgentChangesView = 
-/**  Everything since the commit the task started from. */
+/**
+ *  Everything since the task started: against the commit then, or the user's uncommitted
+ *  version of the file.
+ */
 "sinceStart" | 
-/**  The uncommitted files against `HEAD`; commits made since the start stay. */
+/**  The uncommitted files, as [`AgentChanges`] compares them; commits made since the start stay. */
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn";
@@ -4854,6 +4893,16 @@ export type AgentChangesView =
 export type AgentChanges_Deserialize = {
 	/**  Files changed against `HEAD`, less those changed before the task started and untouched since. */
 	uncommitted: AgentChange_Deserialize[],
+	/**
+	 *  The `rel_path`s among `uncommitted` that are compared with, and roll back to, how the task
+	 *  found them: they had uncommitted edits then, and no commit made since changed them.
+	 */
+	fromStart?: string[],
+	/**
+	 *  The `rel_path`s among `uncommitted` whose rollback to `HEAD` also drops edits from before
+	 *  the task: they are still in the file, and the commits made since left them out.
+	 */
+	dropsEarlierEdits?: string[],
 	/**
 	 *  Commits from the task's start (exclusive) to `HEAD` (inclusive), newest first. Empty
 	 *  for tasks working in the project's own checkout.
@@ -4865,6 +4914,16 @@ export type AgentChanges_Deserialize = {
 export type AgentChanges_Serialize = {
 	/**  Files changed against `HEAD`, less those changed before the task started and untouched since. */
 	uncommitted: AgentChange_Serialize[],
+	/**
+	 *  The `rel_path`s among `uncommitted` that are compared with, and roll back to, how the task
+	 *  found them: they had uncommitted edits then, and no commit made since changed them.
+	 */
+	fromStart?: string[],
+	/**
+	 *  The `rel_path`s among `uncommitted` whose rollback to `HEAD` also drops edits from before
+	 *  the task: they are still in the file, and the commits made since left them out.
+	 */
+	dropsEarlierEdits?: string[],
 	/**
 	 *  Commits from the task's start (exclusive) to `HEAD` (inclusive), newest first. Empty
 	 *  for tasks working in the project's own checkout.
@@ -5726,11 +5785,13 @@ export type AgentPluginCapabilities_Deserialize = {
 	lspCommands?: string[],
 	/**  Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`). */
 	monitorCommands?: string[],
+	/**  Copilot extensions (JavaScript modules Copilot CLI runs with Node.js), by path in the plugin. */
+	extensions?: string[],
 	hasLsp?: boolean,
 	hasCanvasOrApp?: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands`, `extensions` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent?: boolean,
 };
@@ -5750,11 +5811,13 @@ export type AgentPluginCapabilities_Serialize = {
 	lspCommands?: string[],
 	/**  Commands the agent keeps running in the background (`monitors/monitors.json`, a manifest's `monitors`). */
 	monitorCommands?: string[],
+	/**  Copilot extensions (JavaScript modules Copilot CLI runs with Node.js), by path in the plugin. */
+	extensions?: string[],
 	hasLsp: boolean,
 	hasCanvasOrApp: boolean,
 	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
 	nativeHarnesses?: string[],
-	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands` and `hook_files` contents). */
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands`, `lsp_commands`, `monitor_commands`, `extensions` and `hook_files` contents). */
 	capabilityHash?: string | null,
 	requiresConsent: boolean,
 };
@@ -7061,6 +7124,8 @@ export type AgentTask_Deserialize = {
 	status: AgentStatus,
 	/**  The task's own turn has ended; only its subagents work or wait for input. */
 	turnEnded?: boolean,
+	/**  This task was imported from an external session. */
+	imported?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
 	cwd: IpcPath,
@@ -7147,6 +7212,8 @@ export type AgentTask_Serialize = {
 	status: AgentStatus,
 	/**  The task's own turn has ended; only its subagents work or wait for input. */
 	turnEnded?: boolean,
+	/**  This task was imported from an external session. */
+	imported?: boolean,
 	isolation: Isolation,
 	/**  Directory the agent works in (the worktree, or the project root). */
 	cwd: IpcPath,
@@ -7612,6 +7679,8 @@ export type AppInfo = {
 	wayland: boolean,
 	/**  Linux: the WebKitGTK release the app runs against (`major.minor.micro`). */
 	webkitVersion: string | null,
+	/**  Linux: the desktop shows a count on the app's launcher (`app_badge.rs`). */
+	launcherBadge: boolean,
 	/**  Caption buttons of the frameless title bar: the desktop's layout on Linux. */
 	windowButtons: WindowButtonLayout,
 };
@@ -19483,6 +19552,16 @@ export type PluginFileFilter = {
 	extensions: string[],
 };
 
+/**  A `fs.read:setting:` grant's folder for Settings › Plugins: the approved one while the setting holds it, else the pending one. */
+export type PluginFsReadSetting = {
+	/**  The setting key the folder path comes from (`uploadDir` of `fs.read:setting:uploadDir`). */
+	setting: string,
+	/**  The approved folder path, while the setting still holds it. */
+	path: string | null,
+	/**  The folder path the setting holds now when it is not the approved one. */
+	pending: string | null,
+};
+
 /**
  *  The gutter actions of plugin language visuals alone: asking again for the plugins that were
  *  too late leaves the document's injections, colors and hover actions as they are.
@@ -19535,6 +19614,8 @@ export type PluginInfo = {
 	netHosts: string[],
 	/**  Setting-derived hosts (`net:setting:`), approved in Settings, listed next to the `net:ask` ones. */
 	netSettings: PluginNetSetting[],
+	/**  Setting-derived readable folders (`fs.read:setting:`), approved in Settings. */
+	fsReadSettings?: PluginFsReadSetting[],
 	/**  What it contributes while live (point + label). */
 	contributions: ContributionInfo[],
 	/**  `activation` events of the manifest. */
@@ -19914,6 +19995,61 @@ export type PomManagedDeclaration = {
 	version: string | null,
 	/**  The management entry, possibly in a parent POM or an imported BOM. */
 	target: PomGoto,
+};
+
+/**  One built-in POM model problem, with ranges for both the diagnostic and any removal fix. */
+export type PomModelProblem = {
+	kind: PomModelProblemKind,
+	/**  Range to underline (the element or child value at fault). */
+	range: Range,
+	/**
+	 *  Whole element range of a duplicate that repeats the first declaration exactly, so that
+	 *  removing it changes nothing.
+	 */
+	element: Range | null,
+	/**
+	 *  Meaning depends on `kind`: missing child name, dependency coordinates, invalid element name,
+	 *  or duplicate kind.
+	 */
+	detail: string,
+	/**
+	 *  The offending or duplicated value (`InvalidValue` / `DuplicateDefinition`), or the
+	 *  closest known sibling offered as a fix (`UnknownElement`).
+	 */
+	value: string | null,
+	/**  Parent element name for `MissingCoordinate` (`dependency`, `parent`, `plugin`). */
+	container: string | null,
+	/**  1-based line of the first declaration (`DuplicateDefinition`). */
+	firstLine: number | null,
+	/**
+	 *  Insertion point before the closing tag (`MissingCoordinate` / `MissingVersion`); none when
+	 *  the element is there but empty.
+	 */
+	insertAt: Pos | null,
+};
+
+/**  Categories of built-in Maven POM model inspections. */
+export type PomModelProblemKind = 
+/**  A required `<groupId>`, `<artifactId>` or `<version>` child is missing or empty. */
+"missingCoordinate" | 
+/**  A `<dependency>` has no `<version>` and no `<dependencyManagement>` entry supplies one. */
+"missingVersion" | 
+/**  An invalid `<scope>`, `<packaging>` or `<optional>` value. */
+"invalidValue" | 
+/**  Duplicate `<property>`, `<plugin>`, `<profile>` or `<repository>` definition. */
+"duplicateDefinition" | 
+/**
+ *  An element the Maven model schema (`maven-4.0.0.xsd`) does not allow in its context,
+ *  usually a typo. `value` is the closest known sibling when one is close enough.
+ */
+"unknownElement";
+
+/**  A `${property}` reference in a Maven POM with no matching property definition. */
+export type PomUndefinedProperty = {
+	/**  The property name inside `${...}`. */
+	name: string,
+	/**  Range of the whole `${...}` reference (underlined by the diagnostic). */
+	range: Range,
 };
 
 /**  A 0-based line / UTF-16 column position. */

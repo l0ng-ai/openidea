@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Diagnostic } from "@/bindings";
-import { ProblemsView, useProblemsHeaderMenu, useProblemsOptions, useProblemsView } from "./ProblemsView";
+import { ProblemsView } from "./ProblemsView";
+import { useProblemsHeaderMenu, useProblemsOptions, useProblemsView } from "./problemsViewState";
 import { applyDiagnosticsEvent, clearProblems } from "./problemsStore";
 
 const problem = (line: number, message: string, code: string | null = null): Diagnostic =>

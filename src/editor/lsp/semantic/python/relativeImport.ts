@@ -8,7 +8,7 @@ import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { whenSynced, type ContributedIntention } from "@/editor/api";
-import { PYTHON_KEYWORDS } from "@/editor/refactor/signature";
+import { PYTHON_KEYWORDS } from "@/editor/refactor/identifiers";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { docOf } from "../../lsp";

@@ -13,11 +13,12 @@ import type { DocBackend } from "../backend";
 import { previewColours } from "./backendHighlights";
 import { embeddedEditorKeys } from "./baseKeymap";
 import { openideaHighlightStyle } from "./highlight";
-import { openideaTheme } from "./theme";
+import { openideaTheme, textCursorFor } from "./theme";
 import { languageAndModeFor, languageAttribute, languageDescriptionFor, loadSupport } from "./languages";
 import { compartments, fontExtension, wrapExtension } from "./setup";
 import { fileTabSizeExtension } from "../fileTabSize";
 import { tx } from "@/platform/i18n";
+import { usePlatform } from "@/platform/platformInfo";
 import { selectableText } from "@/ui";
 
 /**
@@ -64,6 +65,7 @@ export async function previewExtensions(
   const colours = await previewColours(path, language, desc);
   return [
     fontExtension(settings),
+    textCursorFor(usePlatform.getState().os),
     openideaTheme,
     fileTabSizeExtension(path),
     compartments.wrap.of(wrapExtension(settings, path)),

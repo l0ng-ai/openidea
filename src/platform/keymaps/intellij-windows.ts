@@ -485,6 +485,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Diff viewer (after Debug: F7 / ⇧F7 / F4 there win while a diff is focused)
   "editor.resetFontSize": [],
   "editor.resetFontSizeAll": [],
+  "merge.apply": ["Ctrl+Enter"],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": jumpToSource,
@@ -554,6 +555,7 @@ export const intellijWindows: Record<string, string[]> = {
   "db.revertChanges": ["Ctrl+Alt+Z"],
   // Data editor (table editor / result grid), IDEA's Console.TableResult.* defaults.
   "db.reloadPage": ["Ctrl+F5"],
+  "db.autoRefresh": [],
   "db.firstPage": [],
   "db.previousPage": ["Ctrl+Alt+Up"],
   "db.nextPage": ["Ctrl+Alt+Down"],
@@ -568,6 +570,8 @@ export const intellijWindows: Record<string, string[]> = {
   "db.exportData": [],
   "db.goToRelatedRows": [],
   "db.editCell": [],
+  // Shares Stop's shortcut, as in IDEA: only while the focused table or console runs a statement (after `run.stop`).
+  "db.cancelRunningStatements": ["Ctrl+F2"],
   "db.showToolWindow": [],
   "agents.newTask": ["Ctrl+Alt+Shift+I"],
   // Git Log / File History (outside popups): before the Agents input, which yields to a panel claiming Ctrl+L.
