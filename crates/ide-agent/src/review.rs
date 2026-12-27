@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 mod checkouts;
 mod compat;
+mod files;
 mod format;
 mod keep;
 mod restored;
@@ -181,6 +182,40 @@ struct Edit {
     after: String,
 }
 
+/// The edits documents reported that the update under way has not taken in. A document reports
+/// an edit before its file is written, so a text read from disk may already hold one of these.
+struct Unheard<'a> {
+    edits: &'a Mutex<Vec<Edit>>,
+    looked_at: usize,
+    before: BTreeMap<PathBuf, String>,
+}
+
+impl<'a> Unheard<'a> {
+    /// Only with the queue locked: `edits` can grow meanwhile, but is not taken.
+    fn new(edits: &'a Mutex<Vec<Edit>>) -> Self {
+        Self { edits, looked_at: 0, before: BTreeMap::new() }
+    }
+
+    /// What is on disk at `path` apart from these edits, which the queue is about to hear of.
+    fn read(&mut self, path: &Path) -> Option<String> {
+        // The disk first: an edit whose text is read here has been reported by then.
+        let text = read(path)?;
+        let new: Vec<_> = {
+            let edits = self.edits.lock();
+            let new = &edits[self.looked_at..];
+            self.looked_at = edits.len();
+            new.iter()
+                .filter(|e| !matches!(e.origin, Origin::Save | Origin::Closed))
+                .map(|e| (e.path.clone(), e.before.clone()))
+                .collect()
+        };
+        for (path, before) in new {
+            self.before.entry(ide_core::canonicalize(&path).unwrap_or(path)).or_insert(before);
+        }
+        Some(self.before.get(path).cloned().unwrap_or(text))
+    }
+}
+
 struct Turn {
     task: Weak<Task>,
     start: Arc<worktree::TurnStart>,
@@ -271,8 +306,13 @@ struct Unsaved {
 
 #[derive(Default)]
 struct State {
-    files: BTreeMap<PathBuf, File>,
+    files: files::Files,
     turns: BTreeMap<String, Turn>,
+    /// Files an agent changed in the turns under way that the queue had no room for. They stay
+    /// out until the turns end, room or not: by then the text before the agent would be a guess.
+    left_out: BTreeSet<PathBuf>,
+    /// The client was told of `left_out`.
+    told: bool,
     background: BTreeSet<String>,
     commits: BTreeMap<PathBuf, Arc<Mutex<()>>>,
     heads: BTreeMap<PathBuf, Option<String>>,
@@ -282,6 +322,9 @@ struct State {
     pending: Vec<Pending>,
     deleted: BTreeSet<PathBuf>,
     unsaved: BTreeMap<PathBuf, Unsaved>,
+    /// Files with an edit of the IDE's that their document has not saved yet: until then the disk
+    /// shows the text before it, or a part of the new one.
+    unwritten: BTreeSet<PathBuf>,
     revision: u32,
     removed: restored::Memory,
     started: u64,
@@ -322,6 +365,8 @@ pub(super) struct Queue {
     setting: RwLock<Option<Setting>>,
     edits: Mutex<Vec<Edit>>,
     state: Mutex<State>,
+    /// Whether the IDE is moving files right now.
+    moving: RwLock<Option<Setting>>,
     /// `None` until the queue of the project's store is read.
     store: Mutex<Option<store::Store>>,
     save_due: AtomicBool,
@@ -387,6 +432,22 @@ impl State {
                 unconfirmed: f.base.is_none() && !f.confirmed,
             })
             .collect()
+    }
+
+    /// Whether a file the agent changed may enter the queue. One already there is never given up
+    /// for the limit: the user has seen it wait.
+    fn admits(&mut self, path: &Path, base: Option<&str>, text: &str) -> bool {
+        if !self.left_out.contains(path) && self.files.has_room(base, text) {
+            return true;
+        }
+        if self.left_out.insert(path.to_owned()) {
+            tracing::warn!("no room in the review queue for {}", path.display());
+        }
+        // Nothing is compared with it any more.
+        for turn in self.turns.values_mut() {
+            turn.seen.remove(path);
+        }
+        false
     }
 
     fn put(&mut self, path: PathBuf, base: Option<String>, text: String) {
@@ -481,7 +542,12 @@ impl State {
             }
             // The file had left the queue: everything but the returned hunks is accepted.
             (None, Some(restored)) => Some(restored.rest.clone()),
-            (None, None) if author == Author::Agent => before.map(str::to_owned),
+            (None, None) if author == Author::Agent => {
+                if before != Some(after.as_str()) && !self.admits(&path, before, &after) {
+                    return;
+                }
+                before.map(str::to_owned)
+            }
             (None, None) => return,
         };
         if let Some((old, _)) = &previous
@@ -578,13 +644,19 @@ impl State {
         !base.contains('\u{fffd}') && format.is_some()
     }
 
+    /// The text at `path` to compare with the queue; `None` also while an edit the queue knows is
+    /// still being written.
+    fn on_disk(&self, path: &Path, unheard: &mut Unheard) -> Option<String> {
+        if self.unwritten.contains(path) { None } else { unheard.read(path) }
+    }
+
     /// Takes in what another program wrote where no watcher of the project looks.
-    fn catch_up(&mut self, path: &Path) {
+    fn catch_up(&mut self, path: &Path, unheard: &mut Unheard) {
         if self.unsaved.contains_key(path) || self.pending.iter().any(|p| p.edit.path == path) {
             return;
         }
         let Some(file) = self.files.get(path) else { return };
-        let Some(after) = read(path).filter(|text| *text != file.text) else { return };
+        let Some(after) = self.on_disk(path, unheard).filter(|text| *text != file.text) else { return };
         let before = file.text.clone();
         self.edit(Edit { path: path.to_owned(), origin: Origin::Disk, absent: false, before, after });
     }
@@ -1160,6 +1232,7 @@ impl State {
         full: bool,
         open: &BTreeSet<PathBuf>,
         changed: &Changed,
+        unheard: &mut Unheard,
     ) {
         let mut candidates: BTreeSet<_> = self.files.keys().cloned().collect();
         candidates.extend(self.removed.paths().filter(|p| full || paths.contains(*p)).cloned());
@@ -1192,10 +1265,13 @@ impl State {
             if open.contains(&path) || missing.contains(&path) || at.owner(&path).is_none() {
                 continue;
             }
+            if self.left_out.contains(&path) {
+                continue;
+            }
             if !ide_core::canonicalize(&path).is_ok_and(|canonical| canonical.starts_with(&at.base)) {
                 continue;
             }
-            let Some(text) = read(&path) else { continue };
+            let Some(text) = self.on_disk(&path, unheard) else { continue };
             self.check_vouched(&path, &text);
             if self.deleted.remove(&path) {
                 self.revision = self.revision.wrapping_add(1);
@@ -1317,6 +1393,15 @@ impl Shared {
                 edit.path = real;
             }
             if edit.path.starts_with(&checkout) {
+                match edit.origin {
+                    Origin::Ide | Origin::AgentTool => {
+                        state.unwritten.insert(edit.path.clone());
+                    }
+                    Origin::Disk | Origin::Save | Origin::Closed => {
+                        state.unwritten.remove(&edit.path);
+                    }
+                    Origin::User => {}
+                }
                 state.edit(edit);
             }
         }
@@ -1338,14 +1423,18 @@ impl Shared {
             });
         }
         // Waiting for an author changes what can be done with a file, not its revision.
-        let dirty = revision != state.revision || waiting != state.waiting();
+        let left_out = !state.left_out.is_empty() && !std::mem::replace(&mut state.told, true);
+        let dirty = left_out || revision != state.revision || waiting != state.waiting();
         if state.turns.is_empty() && state.files.is_empty() && !state.commits.values().any(|gate| gate.is_locked()) {
             state.unsaved.retain(|_, u| u.outside.is_some());
+            state.unwritten.clear();
             state.heads.clear();
             state.repos.clear();
         }
         if state.turns.is_empty() {
             state.vouched.clear();
+            state.left_out.clear();
+            state.told = false;
         }
         let active = state.active();
         self.review.active.store(active, Ordering::Release);
@@ -1369,7 +1458,7 @@ impl Shared {
             });
         }
         if let Some(files) = files {
-            self.emit(AgentEvent::Review { files });
+            self.emit(AgentEvent::Review { files, left_out });
         }
         result
     }
@@ -1421,12 +1510,14 @@ impl Shared {
                         state.head(repo);
                     }
                     if full || !paths.is_empty() {
-                        state.scan(&at, paths, full, &open, &changed);
+                        state.scan(&at, paths, full, &open, &changed, &mut Unheard::new(&self.review.edits));
                     }
                     // The turn that ends here is the one whose cards name the files.
                     state.confirm_reported();
                     action(state);
-                    if state.turns.is_empty() {
+                    // A file the IDE is moving is not deleted: `review_move` waits for this update.
+                    let moving = self.review.moving.read().as_ref().is_some_and(|moving| moving());
+                    if state.turns.is_empty() && !moving {
                         for path in std::mem::take(&mut state.deleted) {
                             state.forget_deleted(&path);
                         }
@@ -1836,6 +1927,10 @@ impl AgentManager {
         *self.shared.review.documents.lock() = Some(Arc::new(sync));
     }
 
+    pub fn set_review_moving_hook(&self, moving: impl Fn() -> bool + Send + Sync + 'static) {
+        *self.shared.review.moving.write() = Some(Arc::new(moving));
+    }
+
     pub fn set_review_encoder(&self, encode: impl Fn(&Path, &str) -> Option<Vec<u8>> + Send + Sync + 'static) {
         *self.shared.review.encoder.write() = Some(Arc::new(encode));
     }
@@ -1914,12 +2009,27 @@ impl AgentManager {
                     state.left.insert(target, mark);
                 }
             }
+            let left_out: Vec<_> = state.left_out.iter().filter(|p| p.starts_with(from)).cloned().collect();
+            for path in left_out {
+                state.left_out.remove(&path);
+                if let Ok(rest) = path.strip_prefix(from) {
+                    state.left_out.insert(if path == from { to.to_owned() } else { to.join(rest) });
+                }
+            }
             for path in moved {
                 if !state.files.contains_key(&path) {
                     state.ide_wrote(path);
                 }
             }
         });
+    }
+
+    /// The user took a refactoring back or made it again: the text at or under `roots` is theirs.
+    pub fn review_restored(&self, roots: &[PathBuf]) {
+        if self.observing_review() {
+            let files: Vec<_> = roots.iter().flat_map(|root| files_under(root)).collect();
+            self.shared.review_rollback(&files);
+        }
     }
 
     /// A save the user asked for wrote `bytes` to `path`.
@@ -1947,7 +2057,7 @@ impl AgentManager {
         let unwatched = !path.starts_with(self.shared.project_root());
         let (mut answer, origin) = self.shared.review_update(|s| {
             if unwatched {
-                s.catch_up(path);
+                s.catch_up(path, &mut Unheard::new(&self.shared.review.edits));
             }
             if s.deleted.contains(path) {
                 return Err(IdeError::not_found("no pending edits"));

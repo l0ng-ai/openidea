@@ -243,3 +243,25 @@ describe("textFieldMenuFor shortcuts", () => {
     expect(shortcuts()).toEqual(["⌘X", "⌘C", "⌘V", "⌘A"]);
   });
 });
+
+describe("textFieldMenuFor on a link in editable text", () => {
+  const labels = (html: string, target: string) =>
+    (textFieldMenuFor(mount(html).querySelector(target)) ?? []).flatMap((i) => ("label" in i ? [i.label] : []));
+  const text = (href: string) => `<div contenteditable="true"><a href="${href}"><code>x</code></a></div>`;
+  const edit = ["Cut", "Copy", "Paste"];
+
+  it("offers the link's items next to the edit items", () => {
+    expect(labels(text("https://example.org/"), "code")).toEqual([
+      ...edit,
+      "Copy Link Address",
+      "Open in Browser",
+      "Select All",
+    ]);
+    expect(labels(text("docs/setup.md"), "code")).toEqual([...edit, "Copy Link Address", "Select All"]);
+    expect(labels(text("#top"), "code")).toEqual([...edit, "Select All"]);
+  });
+
+  it("leaves a text field inside a link to its own text", () => {
+    expect(labels(`<a href="https://example.org/"><input></a>`, "input")).toEqual([...edit, "Select All"]);
+  });
+});

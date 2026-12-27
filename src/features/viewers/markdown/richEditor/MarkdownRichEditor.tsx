@@ -237,6 +237,17 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           // cursor beats the class rules, while links and controls keep their own cursors.
           ...(usePlatform.getState().os === "windows" ? { style: `cursor: ${WINDOWS_TEXT_CURSOR}` } : {}),
         },
+        handleDOMEvents: {
+          // Mod+Click opens the link and leaves the caret alone. ProseMirror would select the whole block, and
+          // a caret entering a table shows its toolbar, which moves the link away before the click.
+          mousedown(pmView, event) {
+            if (event.button !== 0 || !(event.metaKey || event.ctrlKey)) return false;
+            if (!(event.target as HTMLElement | null)?.closest("a[href]")) return false;
+            event.preventDefault();
+            pmView.focus();
+            return true;
+          },
+        },
         handlePaste(pmView, event) {
           if (readOnlyRef.current || draftView) return false;
           const items = event.clipboardData?.items;
@@ -427,13 +438,13 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
 
   const handleLinkClick = useCallback(
     (e: MouseEvent<HTMLDivElement>) => {
-      const anchor = (e.target as HTMLElement | null)?.closest("a");
+      const anchor = (e.target as HTMLElement | null)?.closest("a[href]");
       if (!anchor) return;
+      e.preventDefault();
       if (!(e.metaKey || e.ctrlKey) && !readOnly) return;
       const rawHref = anchor.getAttribute("href") ?? "";
       const target = resolveLink(filePath, rawHref);
       if (!target) return;
-      e.preventDefault();
       e.stopPropagation();
 
       if (target.kind === "external") {

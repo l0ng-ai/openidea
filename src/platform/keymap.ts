@@ -674,7 +674,7 @@ const DOUBLE_TAP_STEP_MS = 300;
 const DOUBLE_TAP_TYPING_GUARD_MS = 100;
 const WHEEL_GESTURE_GAP_MS = 150;
 
-function isDiscreteWheelEvent(e: WheelEvent): boolean {
+export function isDiscreteWheelEvent(e: WheelEvent): boolean {
   // WebViews also send mouse notches in pixel mode, with legacy ticks in units of 120.
   const ticks = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
   return e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || (!!ticks && ticks % 120 === 0);
@@ -1469,8 +1469,8 @@ export function installKeyboardDispatcher(
     const stroke = mouseStrokeOf(e);
     if (!stroke) return;
     if (e.button === 0) {
-      // The editor sets the caret under the pointer before dispatching the action.
-      if (e.target instanceof Element && e.target.closest(".cm-content")) return;
+      // The editor sets the caret under the pointer before dispatching the action; rich text opens its own links.
+      if (e.target instanceof Element && e.target.closest(".cm-content, [contenteditable='true'] a[href]")) return;
       if (!dispatchMouseShortcut(e)) return;
       e.preventDefault();
       e.stopPropagation();

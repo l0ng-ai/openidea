@@ -118,6 +118,7 @@ import {
   commitComparisonTitle,
   commitSessionTitle,
   taskActions,
+  taskMenu,
   trackComparisonAvailability,
   useAgentsHeaderMenu,
 } from "./taskActions";
@@ -379,6 +380,17 @@ export function activate(): () => void {
         : { openInWindow: (input) => moveTaskToWindow((input.data as { task: string }).task) }),
       // Rebuilding a long conversation on every switch back is slow.
       keepAlive: true,
+    }),
+    registerMenuGroup({
+      id: "agents.editorTab",
+      menus: ["editorTab"],
+      order: 10,
+      items: (_, { input }) => {
+        if (input?.kind !== SESSION_KIND) return [];
+        const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
+        // A submenu: the task and the tab each have their own Pin and Rename….
+        return task ? [{ label: "Task", icon: "toolwindow-agents", submenu: taskMenu([task]) }] : [];
+      },
     }),
     registerEditorKind({
       kind: SWARM_KIND,

@@ -30,6 +30,22 @@ function selectionCovers(sel: Selection | null, target: Node): boolean {
   return false;
 }
 
+/** The destination of the link `el` is in; empty for an in-page one. */
+function linkOf(el: Element): string {
+  const href = el.closest("a[href]")?.getAttribute("href") ?? "";
+  return href.startsWith("#") ? "" : href;
+}
+
+function linkItems(link: string, doc: Document): MenuItem[] {
+  if (!link) return [];
+  const items: MenuItem[] = [{ id: "copy-link", label: "Copy Link Address", run: () => void copyText(link, doc) }];
+  if (/^https?:\/\//i.test(link)) {
+    // Bypass plugin URL handlers so the user always has a direct browser escape hatch.
+    items.push({ id: "open-in-browser", label: "Open in Browser", run: () => void openExternalUrl(link) });
+  }
+  return items;
+}
+
 /**
  * The Copy menu for a right-click on `target`, or null when it is not on readable text. On a link
  * it also offers Copy Link Address, as browsers do; Copy keeps copying the selected text.
@@ -41,10 +57,9 @@ export function copyMenuFor(target: EventTarget | null): MenuItem[] | null {
   if (!el || el.closest(EDITABLE)) return null;
   const sel = el.ownerDocument.getSelection();
   const text = selectionCovers(sel, el) ? sel!.toString() : "";
-  const href = el.closest("a[href]")?.getAttribute("href") ?? "";
-  const link = href.startsWith("#") ? "" : href;
+  const link = linkOf(el);
   if (!text && !link && !el.closest(`.${selectableText}`)) return null;
-  const items: MenuItem[] = [
+  return [
     {
       id: "copy",
       label: "Copy",
@@ -53,15 +68,8 @@ export function copyMenuFor(target: EventTarget | null): MenuItem[] | null {
       disabled: !text,
       run: () => void copyText(text, el.ownerDocument),
     },
+    ...linkItems(link, el.ownerDocument),
   ];
-  if (link) {
-    items.push({ id: "copy-link", label: "Copy Link Address", run: () => void copyText(link, el.ownerDocument) });
-    if (/^https?:\/\//i.test(link)) {
-      // Bypass plugin URL handlers so the user always has a direct browser escape hatch.
-      items.push({ id: "open-in-browser", label: "Open in Browser", run: () => void openExternalUrl(link) });
-    }
-  }
-  return items;
 }
 
 type TextField = HTMLInputElement | HTMLTextAreaElement;
@@ -79,6 +87,7 @@ function fieldSelection(el: TextField): string {
 /**
  * Cut / Copy / Paste / Select All for a right-click in a text field or other editable
  * text no component gave a menu of its own, as desktop text fields offer; null elsewhere.
+ * On a link in editable text it also offers what `copyMenuFor` does for the link.
  * Edits go through the field's own editing commands, so its undo and input events follow.
  */
 export function textFieldMenuFor(target: EventTarget | null): MenuItem[] | null {
@@ -90,6 +99,8 @@ export function textFieldMenuFor(target: EventTarget | null): MenuItem[] | null 
   const editable = field ? !field.disabled && !field.readOnly : el.isContentEditable;
   const secret = field instanceof HTMLInputElement && field.type === "password";
   const selected = field ? fieldSelection(field) : (window.getSelection()?.toString() ?? "");
+  // A field can sit inside a link, as a linked image's path does; that link isn't its text.
+  const link = field ? [] : linkItems(linkOf(node!), el.ownerDocument);
   const focus = () => el.focus({ preventScroll: true });
   return [
     {
@@ -127,6 +138,7 @@ export function textFieldMenuFor(target: EventTarget | null): MenuItem[] | null 
           .catch(() => {}),
     },
     { kind: "separator" },
+    ...(link.length ? [...link, { kind: "separator" } as const] : []),
     {
       id: "selectAll",
       label: "Select All",
