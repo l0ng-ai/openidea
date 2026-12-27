@@ -401,6 +401,18 @@ it("records the approval when the applied host is allowed, and forgets it when c
     expect(approveNetSetting).toHaveBeenCalledWith("example.helper", "server", false, "jira.corp.example"),
   );
 
+  // Denying another host drops the approval of the earlier one.
+  fireEvent.change(screen.getByRole("textbox", { name: "Server" }), { target: { value: "other.corp.example" } });
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "other.corp.example" },
+    }),
+  );
+  const denying = applySettings();
+  await user.click(await screen.findByRole("button", { name: "Deny" }));
+  await act(() => denying);
+  expect(forgetNetSetting).toHaveBeenCalledTimes(1);
+
   // Clearing the value forgets the approval without a dialog.
   fireEvent.change(screen.getByRole("textbox", { name: "Server" }), { target: { value: "" } });
   await waitFor(() =>
@@ -409,7 +421,8 @@ it("records the approval when the applied host is allowed, and forgets it when c
     }),
   );
   await act(() => applySettings());
-  await waitFor(() => expect(forgetNetSetting).toHaveBeenCalledWith("example.helper", "server", false));
+  await waitFor(() => expect(forgetNetSetting).toHaveBeenCalledTimes(2));
+  expect(forgetNetSetting).toHaveBeenLastCalledWith("example.helper", "server", false);
   expect(screen.queryByText(/Allow Helper to connect/)).toBeNull();
 });
 
