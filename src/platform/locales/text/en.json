@@ -5410,6 +5410,8 @@
   "Reformat with dprint": "Reformat with dprint",
   "Reformat {length} files?": "Reformat {length} files?",
   "Reformatted {formatted} of {length} files": "Reformatted {formatted} of {length} files",
+  "Refresh Imported Session": "Refresh Imported Session",
+  "Couldn't refresh the session": "Couldn't refresh the session",
   "Refresh": "Refresh",
   "Refresh Central Package Management": "Refresh Central Package Management",
   "Refresh Comparison": "Refresh Comparison",
