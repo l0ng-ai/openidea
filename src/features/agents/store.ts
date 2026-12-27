@@ -3361,6 +3361,9 @@ export function sendAgentDiffComments(taskId: string): number {
 export const cancelTask = (task: string, subagent: string | null = null) => call(commands.agentCancel(task, subagent));
 export const stopBackgroundTask = (task: string, background: string) =>
   call(commands.agentStopBackground(task, background));
+/** What a background task printed after byte `from`; `null`: its last part. */
+export const backgroundOutput = (task: string, background: string, from: number | null) =>
+  call(commands.agentBackgroundOutput(task, background, from));
 export const respond = (task: string, permission: number, option: string | null) =>
   call(commands.agentRespond(task, permission, option));
 
