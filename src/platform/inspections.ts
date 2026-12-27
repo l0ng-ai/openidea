@@ -308,6 +308,22 @@ export const GRADLE_CATALOG_REFERENCE_INSPECTION = "builtin:gradle-catalog-unres
 export const MAVEN_DUPLICATE_DEPENDENCIES_PRODUCER = "maven-duplicate-dependencies";
 export const MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION = "builtin:maven-duplicate-dependencies";
 
+/** Undefined `${property}` references in Maven POM files (`features/build-tools/pomUndefinedProperties.ts`). */
+export const MAVEN_UNDEFINED_PROPERTY_PRODUCER = "maven-undefined-property";
+export const MAVEN_UNDEFINED_PROPERTY_INSPECTION = "builtin:maven-undefined-property";
+
+/** Built-in Maven POM model inspections (`features/build-tools/pomModelInspections.ts`). */
+export const MAVEN_MISSING_COORDINATE_PRODUCER = "maven-missing-coordinate";
+export const MAVEN_MISSING_COORDINATE_INSPECTION = "builtin:maven-missing-coordinate";
+export const MAVEN_MISSING_VERSION_PRODUCER = "maven-missing-version";
+export const MAVEN_MISSING_VERSION_INSPECTION = "builtin:maven-missing-version";
+export const MAVEN_INVALID_MODEL_VALUE_PRODUCER = "maven-invalid-model-value";
+export const MAVEN_INVALID_MODEL_VALUE_INSPECTION = "builtin:maven-invalid-model-value";
+export const MAVEN_DUPLICATE_DEFINITION_PRODUCER = "maven-duplicate-definition";
+export const MAVEN_DUPLICATE_DEFINITION_INSPECTION = "builtin:maven-duplicate-definition";
+export const MAVEN_UNKNOWN_ELEMENT_PRODUCER = "maven-unknown-element";
+export const MAVEN_UNKNOWN_ELEMENT_INSPECTION = "builtin:maven-unknown-element";
+
 /** Gherkin steps no step definition of the project matches. */
 export const CUCUMBER_UNDEFINED_STEP_PRODUCER = "cucumber-undefined-step";
 export const CUCUMBER_UNDEFINED_STEP_INSPECTION = "builtin:cucumber-undefined-step";
@@ -876,6 +892,59 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports duplicate <dependency> declarations with the same groupId, artifactId, type and classifier inside a Maven POM <dependencies> block. Alt+Enter removes the duplicate declaration.",
     defaultLevel: "warning",
+  },
+  {
+    id: MAVEN_UNDEFINED_PROPERTY_INSPECTION,
+    producer: MAVEN_UNDEFINED_PROPERTY_PRODUCER,
+    name: "Undefined Maven property",
+    group: "Maven",
+    description:
+      "Reports ${property} references in a Maven POM that no property in the POM, its parent chain, active profiles or Maven built-ins defines. Alt+Enter adds the property to <properties>.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MAVEN_MISSING_COORDINATE_INSPECTION,
+    producer: MAVEN_MISSING_COORDINATE_PRODUCER,
+    name: "Missing Maven coordinate",
+    group: "Maven",
+    description:
+      "Reports required <groupId>, <artifactId> or <version> children missing from a Maven POM <dependency> or <parent> element. Alt+Enter adds the missing element.",
+    defaultLevel: "error",
+  },
+  {
+    id: MAVEN_MISSING_VERSION_INSPECTION,
+    producer: MAVEN_MISSING_VERSION_PRODUCER,
+    name: "Missing dependency version",
+    group: "Maven",
+    description:
+      "Reports <dependency> declarations with no <version> and no <dependencyManagement> entry providing one.",
+    defaultLevel: "error",
+  },
+  {
+    id: MAVEN_INVALID_MODEL_VALUE_INSPECTION,
+    producer: MAVEN_INVALID_MODEL_VALUE_PRODUCER,
+    name: "Invalid Maven model value",
+    group: "Maven",
+    description: "Reports <scope>, <packaging>, <optional> or <modelVersion> values Maven does not accept.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MAVEN_DUPLICATE_DEFINITION_INSPECTION,
+    producer: MAVEN_DUPLICATE_DEFINITION_PRODUCER,
+    name: "Duplicate Maven definition",
+    group: "Maven",
+    description:
+      "Reports duplicate <property>, <plugin>, <profile> or <repository> declarations in a Maven POM. Alt+Enter removes a duplicate that repeats the first declaration exactly.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MAVEN_UNKNOWN_ELEMENT_INSPECTION,
+    producer: MAVEN_UNKNOWN_ELEMENT_PRODUCER,
+    name: "Unknown Maven element",
+    group: "Maven",
+    description:
+      "Reports elements the Maven model schema (maven-4.0.0.xsd) does not allow in their context — usually a misspelled tag name like <dependancies>.",
+    defaultLevel: "error",
   },
   {
     id: "builtin:editorconfig-invalid-value",

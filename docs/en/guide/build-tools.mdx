@@ -64,6 +64,8 @@ When you edit a POM in the editor, the tool window shows **Build files changed s
 
 `⌘`-click / `Ctrl`-click (or **Navigate › Declaration or Usages**, `⌘B` / `Ctrl+B`) on a `${property}` opens the property that defines it, in this POM or a parent POM. On a dependency or plugin without a version, it opens the `<dependencyManagement>` or `<pluginManagement>` entry that supplies it. On a `<module>` (or Maven 4 `<subproject>`), it opens that module's `pom.xml`.
 
+Built-in Maven inspections cover **Duplicate dependencies**, **Undefined Maven property**, **Missing Maven coordinate**, **Missing dependency version**, **Invalid Maven model value** (`<scope>`, `<packaging>`, `<optional>`, `<modelVersion>`), **Duplicate Maven definition** (`<property>`, `<plugin>`, `<profile>`, `<repository>`), **Unknown Maven element** (a tag the Maven model schema does not allow in its context, usually a typo; the message suggests the closest known element). `Alt+Enter` / `⌥↵` adds a missing child element or property, or removes a duplicate that repeats the first declaration exactly. Each inspection can be configured under **Settings › Editor › Inspections**.
+
 ### Maven settings
 
 **Settings › Build, Execution, Deployment › Maven**:

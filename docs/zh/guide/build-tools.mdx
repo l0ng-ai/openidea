@@ -64,6 +64,8 @@ Maven 和 Gradle 使用设置里配置的 wrapper 或本地安装（见下文）
 
 在 `${property}` 上 `⌘` 点击 / `Ctrl` 点击（或 **导航 › 声明或用法**，`⌘B` / `Ctrl+B`），会跳到定义它的属性，无论它在当前 POM 还是父 POM 中。在没有写版本号的依赖或插件上使用，会跳到提供版本的 `<dependencyManagement>` 或 `<pluginManagement>` 条目。在 `<module>`（或 Maven 4 的 `<subproject>`）上使用，会打开该模块的 `pom.xml`。
 
+内置 Maven 检查包括 **重复依赖**、**未定义的 Maven 属性**、**缺少 Maven 坐标**、**依赖缺少版本**、**无效的 Maven 模型值**（`<scope>`、`<packaging>`、`<optional>`、`<modelVersion>`）、**重复的 Maven 定义**（`<property>`、`<plugin>`、`<profile>`、`<repository>`）、**未知的 Maven 元素**（当前上下文中 Maven 模型 schema 不允许的标签，通常是拼写错误，提示会给出最接近的合法元素）。按 `Alt+Enter` / `⌥↵` 可补上缺失的子元素或属性，或移除与首个声明完全相同的重复项。每项检查均可在 **设置 › 编辑器 › 检查** 中单独配置。
+
 ### Maven 设置
 
 **设置 › 构建、执行、部署 › Maven**：
