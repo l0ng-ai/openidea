@@ -19,7 +19,9 @@ import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { EditorView } from "@codemirror/view";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
+import { WINDOWS_TEXT_CURSOR } from "@/editor/core/cm/theme";
 import { imageName, saveImage } from "@/editor/core/cm/markdownImages";
+import { usePlatform } from "@/platform/platformInfo";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
 import { openExternalUrl as openPlatformExternalUrl } from "@/platform/openUrl";
@@ -231,6 +233,9 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           "aria-label": tx("Rich Markdown editor"),
           "aria-readonly": readOnly ? "true" : "false",
           spellcheck: "false",
+          // On Windows use the editor's drawn I-beam like the code editor (#14301); the inline
+          // cursor beats the class rules, while links and controls keep their own cursors.
+          ...(usePlatform.getState().os === "windows" ? { style: `cursor: ${WINDOWS_TEXT_CURSOR}` } : {}),
         },
         handlePaste(pmView, event) {
           if (readOnlyRef.current || draftView) return false;

@@ -4,6 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { Editor } from "@tiptap/react";
 import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { imageUrl } from "../../previewImages";
 import { SELECTION_MATCH_HIGHLIGHT } from "../highlight";
@@ -75,6 +76,24 @@ afterEach(() => {
 });
 
 describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
+  it("uses the editor's drawn Windows I-beam in Live Preview and keeps other platforms unchanged (#14301)", () => {
+    const doc = "# Getting started\n\nSome text.\n";
+    const os = usePlatform.getState().os;
+    usePlatform.setState({ os: "windows" });
+    try {
+      const { rendered } = mountBackedEditor(doc);
+      const prose = rendered.container.querySelector("[contenteditable='true']")!;
+      expect(getComputedStyle(prose).cursor).toContain("url(");
+      cleanup();
+      usePlatform.setState({ os: "macos" });
+      const other = mountBackedEditor(doc).rendered;
+      const proseOther = other.container.querySelector("[contenteditable='true']")!;
+      expect(proseOther.getAttribute("style")).toBeNull();
+    } finally {
+      usePlatform.setState({ os });
+    }
+  });
+
   it("renders rich Markdown without exposing raw syntax tokens and omits non-Markdown toolbar controls", () => {
     const doc = "# Getting started\n\nSome **bold** and *italic* text.\n";
     const { view, rendered } = mountBackedEditor(doc);
