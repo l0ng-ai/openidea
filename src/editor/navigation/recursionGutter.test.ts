@@ -335,6 +335,25 @@ describe("recursion gutter", () => {
     expect(ipc.lspGotos).toHaveBeenCalledTimes(3);
   });
 
+  it("asks nothing when only its own file is saved", async () => {
+    await showAll();
+    ide.listeners.get("fsChanged")!({ created: [], modified: [PATH], removed: [] });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(ipc.lspGotos).toHaveBeenCalledOnce();
+    ide.listeners.get("fsChanged")!({ created: [], modified: [PATH, "/p/Sub.java"], removed: [] });
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledTimes(2), { timeout: 2000 });
+  });
+
+  it("asks again when saved after the server withdrew its answer", async () => {
+    ipc.lspGotos.mockResolvedValueOnce({ status: "error", error: { kind: "cancelled", message: "" } });
+    ipc.lspGotos.mockImplementation(answerDefinitions);
+    ipc.docOutline.mockResolvedValue({ status: "ok", data: SUB_OUTLINE });
+    open();
+    await vi.waitFor(() => expect(ipc.lspGotos).toHaveBeenCalledOnce(), { timeout: 2000 });
+    ide.listeners.get("fsChanged")!({ created: [], modified: [PATH], removed: [] });
+    await vi.waitFor(() => expect(icons()).toHaveLength(6), { timeout: 2000 });
+  });
+
   it("asks nothing for calls in a fold, and reads one outline per file and pass", async () => {
     // A.f calls Sub.f() twice; B.f, folded, three times.
     const source = subCalls(2) + "\nclass B {\n  static void f() {\n    Sub.f();\n    Sub.f();\n    Sub.f();\n  }\n}";

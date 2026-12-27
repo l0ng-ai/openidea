@@ -89,6 +89,25 @@ fn follows_the_block_through_edits_and_a_rename() {
 }
 
 #[test]
+fn selection_history_preserves_real_b_directories_and_spaces() {
+    let fx = Fixture::new();
+    let name = "b/my notes.txt";
+    std::fs::create_dir(fx.path("b")).unwrap();
+    fx.write(name, "first\n");
+    fx.commit("Add notes");
+    let repo = fx.repo();
+    let path = fx.path(name);
+    let cancel = CancellationToken::new();
+    for no_prefix in ["false", "true"] {
+        fx.git(&["config", "diff.noprefix", no_prefix]);
+        let full = history(&repo, &path, None, (0, 0));
+        let summary = repo.block_history_summary(&path, None, (0, 0), encoding_rs::UTF_8, &cancel).unwrap();
+        assert_eq!(full.revisions[0].path, name);
+        assert_eq!(summary.diffs[0].path, name);
+    }
+}
+
+#[test]
 fn keeps_added_lines_that_look_like_file_headers() {
     let fx = Fixture::new();
     fx.write("counter.cpp", "void bump(int& count) {\n-- count;\n}\n");

@@ -348,7 +348,7 @@ fn library_builds(
         .into_iter()
         .take_while(|_| !cancel.is_cancelled())
         .map(|scope| {
-            let model = super::build::load(&scope.root, &scope.cache, &scope.settings);
+            let model = super::build::load(&scope);
             (scope, model)
         })
         .collect()

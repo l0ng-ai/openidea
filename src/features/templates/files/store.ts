@@ -6,9 +6,11 @@
  */
 import { useContributedFileTemplates } from "@/workbench/contributions";
 export { addContributedFileTemplate } from "@/workbench/contributions";
+import { registerJavaDocTemplateSource } from "@/platform/javaDocTemplates";
 import { create } from "zustand";
 import { useProject } from "@/platform/project";
 import { loadJson, saveJson } from "../storage";
+import { knownUser } from "../userName";
 import { BUILTIN_CODE_TEMPLATES, BUILTIN_FILE_TEMPLATES, BUILTIN_INCLUDES } from "./builtins";
 import { fragmentResolver, type FileTemplate, type IncludeResolver, type TemplateFragment } from "./model";
 
@@ -120,6 +122,10 @@ function snapshot(root: string | null): FileTemplatesState {
 }
 
 export const useFileTemplates = create<FileTemplatesState>(() => snapshot(projectRoot()));
+registerJavaDocTemplateSource({
+  templates: () => useFileTemplates.getState().codeTemplates,
+  user: () => knownUser() ?? "",
+});
 useContributedFileTemplates.subscribe(() => {
   useFileTemplates.setState((s) => ({ templates: mergeFileTemplates(s.custom) }));
 });

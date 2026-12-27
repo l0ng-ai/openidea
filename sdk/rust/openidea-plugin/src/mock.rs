@@ -308,6 +308,8 @@ struct State {
     lsp_document_symbols: BTreeMap<(String, String), Vec<SymbolInfo>>,
     mcp_stdio: Option<Vec<String>>,
     extension_points: BTreeMap<String, Vec<crate::Contribution>>,
+    plugin_apis: BTreeMap<(String, String), Result<String, Error>>,
+    plugin_api_calls: Vec<MockApiCall>,
     run_targets: BTreeMap<(String, String), crate::PluginRunTargetWithOverrides>,
     run_configurations: BTreeMap<String, crate::PluginRunConfiguration>,
     execution_configurations: BTreeMap<String, crate::PluginExecutionConfiguration>,
@@ -332,6 +334,15 @@ struct State {
     locale: Option<String>,
     appearance: Appearance,
     http_environments: BTreeMap<String, String>,
+}
+
+/// A call the plugin made to another plugin's API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MockApiCall {
+    pub api: String,
+    pub method: String,
+    /// JSON, as the plugin passed it.
+    pub params: Option<String>,
 }
 
 /// What the plugin sent a language server.
@@ -1239,6 +1250,19 @@ impl MockHost {
     /// The notifications the plugin sent to language servers, in order.
     pub fn language_server_notifications(&self) -> Vec<MockServerMessage> {
         self.state.borrow().lsp_notifications.clone()
+    }
+    /// Makes another plugin answer `method` of its `api` with `answer` (JSON, or its error).
+    /// An API with no answer set is not installed: calls to it are not-found.
+    pub fn set_plugin_api(&self, api: &str, method: &str, answer: Result<&str, Error>) {
+        self.state.borrow_mut().plugin_apis.insert((api.into(), method.into()), answer.map(str::to_owned));
+    }
+    /// The calls the plugin made to other plugins' APIs, in order.
+    pub fn plugin_api_calls(&self) -> Vec<MockApiCall> {
+        self.state.borrow().plugin_api_calls.clone()
+    }
+    /// The open project, to call an [`ApiProvider`](crate::ApiProvider) as the IDE does.
+    pub fn project(&self) -> crate::Project {
+        self.invocation().project().expect("the mock has a project")
     }
     /// Configures only argv discovery; the mock has no token or URL.
     pub fn set_mcp_stdio_command(&self, command: Option<Vec<String>>) {
@@ -4036,6 +4060,33 @@ pub mod current {
             let answer = s.lsp_responses.get(&(server.to_owned(), method.to_owned())).cloned();
             s.lsp_requests.push(message);
             answer.ok_or_else(|| Error::Failed(format!("{server}: method not found: {method}")))
+        })
+    }
+    pub fn plugin_api_call(
+        _project: &ProjectRes,
+        api: &str,
+        method: &str,
+        params: Option<&str>,
+    ) -> Result<String, Error> {
+        with(|s| {
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            if !s.plugin_apis.keys().any(|(known, _)| known == api) {
+                return Err(Error::NotFound(format!("{api} is not available")));
+            }
+            require(s, &format!("plugin:{api}"))?;
+            let answer = s
+                .plugin_apis
+                .get(&(api.to_owned(), method.to_owned()))
+                .cloned()
+                .ok_or_else(|| Error::NotFound(format!("{api} has no method {method}")))?;
+            s.plugin_api_calls.push(MockApiCall {
+                api: api.into(),
+                method: method.into(),
+                params: params.map(str::to_owned),
+            });
+            answer
         })
     }
     pub fn lsp_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {

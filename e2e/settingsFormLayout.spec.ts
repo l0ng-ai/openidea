@@ -38,7 +38,7 @@ test("Git settings expose fetch tag modes and the check-only mode", async ({ wor
   await expect(dialog.getByRole("button", { name: "Apply", exact: true })).toBeEnabled();
 });
 
-test("indented rows lay out their own columns and font metrics stay on one row", async ({ workbench: page }) => {
+test("indented rows lay out their own columns and font fields share one", async ({ workbench: page }) => {
   await page.keyboard.press("Meta+,");
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
   await expect(dialog).toBeVisible();
@@ -69,8 +69,8 @@ test("indented rows lay out their own columns and font metrics stay on one row",
   await expect(line).toBeVisible();
   const [fontBox, sizeBox, lineBox] = await Promise.all([font.boundingBox(), size.boundingBox(), line.boundingBox()]);
   expect(fontBox!.x).toBeCloseTo(sizeBox!.x, 0);
-  expect(lineBox!.y).toBeCloseTo(sizeBox!.y, 0);
-  expect(lineBox!.x).toBeGreaterThan(sizeBox!.x + sizeBox!.width);
+  expect(lineBox!.x).toBeCloseTo(sizeBox!.x, 0);
+  expect(lineBox!.y).toBeGreaterThan(sizeBox!.y + sizeBox!.height);
   const weights = await Promise.all(
     ["Main font weight", "Bold font weight"].map((name) =>
       dialog.getByRole("button", { name, exact: true }).boundingBox(),

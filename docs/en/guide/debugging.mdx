@@ -59,6 +59,7 @@ Click a line number to add or remove a line breakpoint, or use **Toggle Line Bre
 - `⇧`-click (`Shift`-click) adds a logging breakpoint that does not suspend the program, and opens its properties.
 - Middle-click enables or disables an existing breakpoint. From the keyboard, **Toggle Breakpoint Enabled** (Find Action) enables or disables every breakpoint on the caret line, or on each line a selection or caret covers.
 - Right-click a breakpoint to edit its properties.
+- Drag a line breakpoint to another line with code to move it with its condition, log expression and other properties. Hold `Ctrl` (`⌥` on macOS) while dropping to leave the original and add a copy. `Esc` cancels.
 
 Blank and comment-only lines take no breakpoint. By default line breakpoints can only go into files of languages that have a debugger; turn on **Allow placing breakpoints in any file** in **Settings › Build, Execution, Deployment › Debugger** to lift that.
 
@@ -84,7 +85,7 @@ In the Breakpoints dialog the same options are available, plus **Remove once hit
 | Field watchpoint          | **Toggle Field Watchpoint** on a field declaration, or **Add Field Watchpoint** on a value in the Variables view. Choose whether it stops on **Field access**, **Field modification** or both. |
 | Exception breakpoints     | The **Exception Breakpoints** section of the Breakpoints dialog lists the exception filters the adapter offers (for example caught and uncaught exceptions).                                   |
 
-Method breakpoints and field watchpoints need an adapter that supports DAP function and data breakpoints. Filters for debugpy, java-debug, js-debug and CodeLLDB are listed right away; other adapters' filters appear after you have debugged with them once.
+Method breakpoints and field watchpoints need an adapter that supports DAP function and data breakpoints. While you debug with an adapter that lacks them, they are shown as unverified: hover one to see why. When a java-analyzer session starts, its Debug console also lists the ones set in Java files. Filters for debugpy, java-debug, js-debug and CodeLLDB are listed right away; other adapters' filters appear after you have debugged with them once.
 
 ### The Breakpoints dialog
 
@@ -131,7 +132,7 @@ While the program is suspended:
 - Hovering a variable in the editor shows its value. `⌥`-click (`Alt`-click) or **Quick Evaluate Expression** (`⌘⌥F8` / `Ctrl+Alt+F8`) evaluates the expression under the mouse or the selection.
 - Values of local variables are shown inline after the lines that use them, including variables in string templates such as `${name}`, a Python f-string or a Rust `println!("{name}")`.
 - An **inline watch** shows the value of an expression at the end of a line, at every stop in that file. While suspended, choose **Add Inline Watch** in the editor's context menu (it takes the selection or the expression at the caret, or asks for one), or click an inline value, expand it, right-click a field and choose **Add as Inline Watch**. In the Variables view the same item puts the watch on the execution line. Inline watches of the selected frame's file are listed at the top of the Variables view, where you can edit and remove them; the cross next to the value removes one too. They follow their lines as you edit and when the file changes on disk while the project is open, also without a tab, and are kept with the project.
-- **Evaluate Expression…** (`⌥F8` / `Alt+F8`) opens a dialog that evaluates any expression in the selected frame, keeps a history, and can add the expression to watches. It starts with the selection or the expression at the caret, or, from the Variables view, the selected value's expression.
+- **Evaluate Expression…** (`⌥F8` / `Alt+F8`) opens a dialog that evaluates any expression in the selected frame, keeps a history, and can add the expression to watches. It starts with the selection or the expression at the caret, or, from the Variables view, the selected value's expression. The dialog stays open while you work in the rest of the IDE, evaluates in the session and frame selected at that moment, and closes when the last session ends. In an expression of more than one line, `Tab` and `⇧Tab` / `Shift+Tab` indent and unindent; press `Esc`, then `Tab` to move the focus instead, or `Esc` twice to close the dialog. While the completion list is open, `Tab` inserts the selected item.
 
 Expressions use the language of the program and are evaluated by the debug adapter, so what you can write depends on the adapter.
 

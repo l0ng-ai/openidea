@@ -251,31 +251,81 @@ pub struct PluginFileFilter {
     pub extensions: Vec<String>,
 }
 
+/// A host-inspected replacement. Times are milliseconds since the Unix epoch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgramChange {
+    pub capability: String,
+    pub path: String,
+    pub project: bool,
+    pub approved_ms: Option<u64>,
+    pub previous_size: Option<u64>,
+    pub previous_modified_ms: Option<u64>,
+    pub size: u64,
+    pub modified_ms: Option<u64>,
+}
+
 /// What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
 /// `ui.input-multiline`, `ui.confirm`, `ui.message`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Prompt {
     #[serde(rename_all = "camelCase")]
-    QuickPick { title: String, items: Vec<PickItem>, multiple: bool, anchor: Option<PickAnchor> },
+    QuickPick {
+        title: String,
+        items: Vec<PickItem>,
+        multiple: bool,
+        anchor: Option<PickAnchor>,
+    },
     #[serde(rename_all = "camelCase")]
-    SearchPick { title: String, items: Vec<PickItem>, multiple: bool },
+    SearchPick {
+        title: String,
+        items: Vec<PickItem>,
+        multiple: bool,
+    },
     #[serde(rename_all = "camelCase")]
-    Input { prompt: String, value: Option<String>, multiline: bool },
+    Input {
+        prompt: String,
+        value: Option<String>,
+        multiline: bool,
+    },
     #[serde(rename_all = "camelCase")]
-    Confirm { title: String, message: String },
+    Confirm {
+        title: String,
+        message: String,
+    },
     #[serde(rename_all = "camelCase")]
-    Message { level: NotificationLevel, title: String, message: String },
+    Message {
+        level: NotificationLevel,
+        title: String,
+        message: String,
+    },
     #[serde(rename_all = "camelCase")]
-    PickDirectory { title: String, initial: Option<String> },
+    PickDirectory {
+        title: String,
+        initial: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
-    PickFile { title: String, save: bool, name: Option<String>, filters: Vec<PluginFileFilter> },
+    PickFile {
+        title: String,
+        save: bool,
+        name: Option<String>,
+        filters: Vec<PluginFileFilter>,
+    },
     /// A host-resolved executable for a previously granted process capability.
-    ProgramPermission { path: String },
+    ProgramPermission {
+        path: String,
+    },
+    ProgramChanged {
+        change: ProgramChange,
+    },
     /// The host's own question under `net:ask` (never plugin-initiated): the
     /// plugin reached an HTTPS host its manifest does not list.
     #[serde(rename_all = "camelCase")]
-    NetPermission { host: String, session_only: bool },
+    NetPermission {
+        host: String,
+        session_only: bool,
+    },
 }
 
 /// Kinds of workbench events a plugin can subscribe to (`on-event:<kind>`).
@@ -936,6 +986,15 @@ pub struct ProcessOutput {
     pub status: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+}
+
+/// Only the runtime can supply this, during an interactive user action.
+/// The guest cannot manufacture a client or opt a background call in.
+pub struct ProcessReview<'a> {
+    pub subject: &'a ide_extension::ledger::Subject,
+    pub client: &'a str,
+    pub cancel: &'a ide_core::CancellationToken,
+    pub waited: std::cell::Cell<Duration>,
 }
 
 /// What to run: the approved file of `process:<program>`, its arguments and

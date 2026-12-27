@@ -225,6 +225,33 @@ async fn table_sizes_report_postgres_data_and_indexes() -> IdeResult<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn tables_name_the_parent_of_a_declarative_partition() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let schema = format!("oi_parts_{}'pg", uuid::Uuid::new_v4().simple());
+    let qualified = format!("\"{schema}\"");
+    let c = CancellationToken::new();
+    for sql in [
+        format!("CREATE SCHEMA {qualified}"),
+        format!("CREATE TABLE {qualified}.orders (id integer) PARTITION BY RANGE (id)"),
+        format!("CREATE TABLE {qualified}.orders_2024 PARTITION OF {qualified}.orders FOR VALUES FROM (1) TO (2)"),
+        format!("CREATE TABLE {qualified}.plain (id integer)"),
+        format!("CREATE TABLE {qualified}.inherited () INHERITS ({qualified}.plain)"),
+    ] {
+        db.execute("p", &sql, 1, &c).await?;
+    }
+    let tables = db.connected_tables("p", &schema).await?;
+    let parent = |name: &str| tables.iter().find(|t| t.name == name).and_then(|t| t.parent.clone());
+    assert_eq!(parent("orders_2024").as_deref(), Some(format!("{schema}.orders").as_str()));
+    assert_eq!(parent("orders").as_deref(), None);
+    assert_eq!(parent("plain").as_deref(), None);
+    // A plain INHERITS child is not a declarative partition.
+    assert_eq!(parent("inherited").as_deref(), None);
+    db.execute("p", &format!("DROP SCHEMA {qualified} CASCADE"), 1, &c).await?;
+    Ok(())
+}
+
 async fn create_schemas(db: &DbManager) {
     let c = CancellationToken::new();
     for (schema, tag) in [("oi_a", "from a"), ("oi_b", "from b")] {

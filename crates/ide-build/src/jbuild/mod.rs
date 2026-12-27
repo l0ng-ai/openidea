@@ -37,7 +37,7 @@ pub use model::{CompilerConfig, ProjectModel, ReactorModel, ResourceRoot, Source
 use crate::compile::fingerprint;
 use crate::compile::{
     BuildEvent, BuildKind, BuildMessage, BuildPlan, BuildStep, BuildSystem, LaunchFingerprint, gradle_build_step,
-    maven_build_step, maven_reactor_dir, reactor_projects_of,
+    maven_build_step, maven_reactor_dir, offer_local_parents, reactor_projects_of,
 };
 use crate::process;
 use crate::{BuildModel, maven};
@@ -727,7 +727,8 @@ struct SetBuild<'a> {
 /// What a launch runs after its build.
 #[derive(Debug, Default)]
 pub struct LaunchOutputs {
-    /// The class folders of the launch's projects, then its runtime classpath.
+    /// The class folders of the launch's projects, then its runtime classpath; every class folder
+    /// for [`Target::Module`] and [`Target::Project`].
     pub class_paths: Vec<PathBuf>,
     /// Why the build failed; the class folders keep the last successful classes.
     pub failure: Option<String>,
@@ -1409,7 +1410,7 @@ impl JavaBuild<'_> {
             }
             let projects = match select(target, &reactor_model) {
                 Ok((projects, launch)) => {
-                    class_path = launch;
+                    class_path.extend(launch);
                     projects
                 }
                 Err(reason) => return Ok(Built::Unsupported(reason)),
@@ -1973,7 +1974,10 @@ impl JavaBuild<'_> {
                     linked_inputs.push(file);
                     linked_inputs.extend(workspace.iter().map(|l| l.pom.clone()));
                 }
-                let step = model::maven_step(self.root, top, self.jar, &out, Some(&model_file), &args);
+                let mut step = model::maven_step(self.root, top, self.jar, &out, Some(&model_file), &args);
+                for step in std::iter::once(&mut step).chain(&mut without_linked) {
+                    offer_local_parents(m, top, step)?;
+                }
                 let fingerprint = model::prepare_fingerprint(
                     self.root,
                     &reactor,
@@ -2024,6 +2028,7 @@ impl JavaBuild<'_> {
             on_event(event);
         };
         let mut result = crate::compile::run_sharing_outputs(self.root, &plan, cancel, &on_event)?;
+        let mut used_open_parent = crate::compile::used_open_parent(&plan.steps[0]);
         // Why the recorded model keeps the linked projects' installed jars, said again on reuse.
         let fallback = dir.join("fallback.txt");
         let _ = std::fs::remove_file(&fallback);
@@ -2040,6 +2045,7 @@ impl JavaBuild<'_> {
             let plan = BuildPlan { system: top.system(), title: String::new(), steps: vec![step] };
             console.lock().unwrap().clear();
             result = crate::compile::run_sharing_outputs(self.root, &plan, cancel, &on_event)?;
+            used_open_parent |= crate::compile::used_open_parent(&plan.steps[0]);
             if result.success {
                 std::fs::write(&fallback, text)?;
             }
@@ -2048,7 +2054,7 @@ impl JavaBuild<'_> {
             return Ok(Err(crate::sync::error_headline(console.into_inner().unwrap())));
         }
         let reactor_model = model::read_model(&model_file)?;
-        if let Some(fingerprint) = fingerprint {
+        if let Some(fingerprint) = fingerprint.filter(|_| !used_open_parent) {
             model::save_record(dir, &model::PrepareRecord { fingerprint, model: reactor_model.clone() })?;
         }
         if matches!(top, Reactor::Maven(_)) {
@@ -2108,7 +2114,11 @@ impl JavaBuild<'_> {
                 if changed.iter().any(|(_, test, _)| *test) {
                     extra.push(MAVEN_TEST_RESOURCES.into());
                 }
-                model::maven_step(self.root, top, self.jar, &out, None, &extra)
+                let mut step = model::maven_step(self.root, top, self.jar, &out, None, &extra);
+                if let Some(m) = &self.model.maven {
+                    offer_local_parents(m, top, &mut step)?;
+                }
+                step
             }
             Reactor::Gradle(g) => {
                 let mut tasks = vec!["-q".to_owned()];
@@ -2739,6 +2749,7 @@ fn select<'m>(target: Target, model: &'m ReactorModel) -> Result<(Sets<'m>, Vec<
             }
         }
     };
+    let outputs = |sets: &Sets<'m>| sets.iter().map(|(p, test)| p.set(*test).output.clone()).collect();
     match target {
         Target::Launch { module, test, include_provided } => {
             let Some(project) = model.projects.iter().find(|p| p.dir == module) else {
@@ -2754,7 +2765,8 @@ fn select<'m>(target: Target, model: &'m ReactorModel) -> Result<(Sets<'m>, Vec<
             for member in model.projects.iter().filter(|p| p.dir.starts_with(&project.dir)) {
                 merge(&mut all, launch_projects(model, member, true));
             }
-            Ok((all, Vec::new()))
+            let outputs = outputs(&all);
+            Ok((all, outputs))
         }
         Target::File(file) => {
             let Some(project) = project_at(file) else {
@@ -2768,7 +2780,8 @@ fn select<'m>(target: Target, model: &'m ReactorModel) -> Result<(Sets<'m>, Vec<
             for project in &model.projects {
                 merge(&mut all, launch_projects(model, project, true));
             }
-            Ok((all, Vec::new()))
+            let outputs = outputs(&all);
+            Ok((all, outputs))
         }
     }
 }

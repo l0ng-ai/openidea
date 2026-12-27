@@ -108,6 +108,34 @@ it("installs a plugin and what it needs from one dialog, each with its own permi
   await waitFor(() => expect(released.sort()).toEqual(["/dl/app", "/dl/base"]));
 });
 
+it("shows whose API a plugin calls, for a plugin installed with it", async () => {
+  const api = cap("plugin:orm.entities", { risk: "low", api: { plugin: "ORM", description: "Entities it found" } });
+  const { backend } = market({ "": { plugins: items(preview("orm"), preview("app")) } }, [
+    preview("app", { capabilities: [api] }),
+    preview("orm"),
+  ]);
+  const together: (readonly string[] | undefined)[] = [];
+  setPluginsBackend({
+    ...backend,
+    previewInstall: (dir, dirs?: readonly string[]) => {
+      together.push(dirs);
+      return backend.previewInstall(dir);
+    },
+  });
+  render(<ConsentDialogHost />);
+  const done = installFromMarket("app");
+  const own = within(await screen.findByRole("list", { name: "Permissions of APP" }));
+  expect(own.getByText("Call an API of the ORM plugin, which answers with its own permissions")).toBeInTheDocument();
+  expect(own.getByText("ORM describes it as:")).toBeInTheDocument();
+  expect(own.getByText("Entities it found")).toBeInTheDocument();
+  expect(together).toEqual([
+    ["/dl/orm", "/dl/app"],
+    ["/dl/orm", "/dl/app"],
+  ]);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+  await done;
+});
+
 it("offers optional plugins unchecked and downloads them once chosen", async () => {
   const [app, extra] = [preview("app"), preview("extra", { capabilities: [cap("storage")] })];
   const optional = items(extra);

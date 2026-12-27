@@ -543,6 +543,7 @@ async function executeBuild(
           file: meta.file,
           system: result.system,
           userInitiated: meta.userInitiated,
+          outputDirs: result.outputDirs,
         });
     } else {
       showFailure();
