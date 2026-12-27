@@ -747,12 +747,12 @@ fn launch_helper(exe: &Path, port: u16, secret_path: &Path) -> IdeResult<Option<
         let exe = exe.to_string_lossy();
         let secret_path = secret_path.to_string_lossy();
         let command =
-            format!("{} {HELPER_FLAG} {port} {} >/dev/null 2>&1 &", shell_quote(&exe), shell_quote(&secret_path));
+            format!("{} {HELPER_FLAG} {port} {} >/dev/null 2>&1", shell_quote(&exe), shell_quote(&secret_path));
         let script = format!(
             "do shell script \"{}\" with administrator privileges",
             command.replace('\\', "\\\\").replace('"', "\\\"")
         );
-        let mut command = Command::new("osascript");
+        let mut command = Command::new("/usr/bin/osascript");
         command.args(["-e", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         let child = command
             .spawn()
