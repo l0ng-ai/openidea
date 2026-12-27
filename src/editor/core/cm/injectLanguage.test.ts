@@ -201,6 +201,59 @@ const CASES: [mode: string, what: string, before: string, after: string][] = [
     `a:\n  k: 1\np:\n  # language=SQL\n  "@b/a": sel|ect 1\n${LONG_MAPPING}`,
   ],
   ["YAML", "the first nested key", "a:\n  q: 'sel|ect 1'\n", "a:\n  # language=SQL\n  q: 'sel|ect 1'\n"],
+  ["Kotlin", "a property", 'private const val Q = "sel|ect 1"', '// language=SQL\nprivate const val Q = "sel|ect 1"'],
+  [
+    "Kotlin",
+    "a return",
+    'fun q(): String {\n  return "sel|ect 1"\n}',
+    'fun q(): String {\n  // language=SQL\n  return "sel|ect 1"\n}',
+  ],
+  [
+    "Kotlin",
+    "a raw string on a line of its own",
+    'val s = Step(\n  "https://a.b/",\n  wrap(\n    """\n  sel|ect 1\n    """.trimIndent()\n  ),\n)',
+    'val s = Step(\n  "https://a.b/",\n  wrap(\n    // language=SQL\n    """\n  sel|ect 1\n    """.trimIndent()\n  ),\n)',
+  ],
+  [
+    "Kotlin",
+    "a raw string after other code",
+    'run(a, """\n  x\n""", """\n  sel|ect 1\n""")',
+    'run(a, """\n  x\n""", /* language=SQL */ """\n  sel|ect 1\n""")',
+  ],
+  ["Kotlin", "a later argument", 'run("a", "sel|ect 1")', 'run("a", /* language=SQL */ "sel|ect 1")'],
+  [
+    "Kotlin",
+    "a named argument",
+    'run(\n  id = "x",\n  sql = "sel|ect 1",\n)',
+    'run(\n  id = "x",\n  // language=SQL\n  sql = "sel|ect 1",\n)',
+  ],
+  [
+    "Kotlin",
+    "strings joined with +, from the second",
+    'val q = "select 1 " +\n  "fr|om a"',
+    '// language=SQL\nval q = "select 1 " +\n  "fr|om a"',
+  ],
+  [
+    "Kotlin",
+    "a string in a call between joined strings",
+    'val q = "a" + f("sel|ect 1") + "b"',
+    'val q = "a" + f(/* language=SQL */ "sel|ect 1") + "b"',
+  ],
+  ["Kotlin", "a function's body", 'fun q() = "sel|ect 1"', 'fun q() = /* language=SQL */ "sel|ect 1"'],
+  ["Kotlin", "a lambda", 'val q by lazy { "sel|ect 1" }', 'val q by lazy { /* language=SQL */ "sel|ect 1" }'],
+  [
+    "Kotlin",
+    "an annotation",
+    '@Query("sel|ect 1")\nfun q(): Int',
+    '@Query(/* language=SQL */ "sel|ect 1")\nfun q(): Int',
+  ],
+  ["Kotlin", "an empty string", 'val q = "|"', '// language=SQL\nval q = "|"'],
+  [
+    "Kotlin",
+    "text after a substitution",
+    'val q = "a $b ${c("d")} sel|ect 1"',
+    '// language=SQL\nval q = "a $b ${c("d")} sel|ect 1"',
+  ],
 ];
 
 /** `¦` is the caret in a text that has a `|` of its own. */
@@ -267,7 +320,10 @@ describe("Inject language", () => {
     ["Python", "in an argument without a line of its own", 'run(a, "x", "sel|ect 1")\n'],
     ["YAML", "in a key", "ke|y: 1\n"],
     ["YAML", "in the first key of a list item", "- q: 'sel|ect 1'\n"],
-    ["Kotlin", "in Kotlin, whose mode has no nodes for expressions", 'val q = "sel|ect 1"'],
+    ["Kotlin", "outside a string", 'val q| = "x"'],
+    ["Kotlin", "in a comment", '// "sel|ect 1"\nval q = "x"'],
+    ["Kotlin", "in a name of a string", 'val q = "a $b|c d"'],
+    ["Kotlin", "in the code of a substitution", 'val q = "a ${b("c|")} d"'],
   ])("%s: offers nothing %s", (mode, _, text) => {
     expect(labels(editor(mode, text))).toEqual([]);
   });
@@ -323,6 +379,13 @@ describe("Uninject language", () => {
     expect(labels(view)).toEqual([UNINJECT]);
     run(view, UNINJECT);
     expect(marked(view)).toBe(after);
+  });
+
+  it("removes the comment of an empty string in Kotlin", () => {
+    const view = editor("Kotlin", '/* language=SQL */ val q = "|"');
+    expect(labels(view)).toEqual([UNINJECT]);
+    run(view, UNINJECT);
+    expect(marked(view)).toBe('val q = "|"');
   });
 
   it("leaves the comment of another string alone", () => {
