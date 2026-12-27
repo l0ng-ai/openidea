@@ -9,6 +9,7 @@ import { isImeKey } from "@/platform/ime";
 import { executeAction, registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { bindingsFor, normalizeBinding, strokeOf } from "@/platform/keymap";
+import { usePlatform } from "@/platform/platformInfo";
 import {
   Dialog,
   IconButton,
@@ -31,7 +32,7 @@ import { clipLabel, clipboardHistory, recordClipboard, removeClipboardEntries } 
 import { openideaHighlightStyle } from "../cm/highlight";
 import { compartments } from "../cm/setup";
 import { fontZoom } from "../cm/prefs";
-import { openideaTheme } from "../cm/theme";
+import { openideaTheme, textCursorFor } from "../cm/theme";
 import styles from "./PasteHistoryDialog.module.css";
 
 export type PasteMode = "normal" | "plain";
@@ -307,6 +308,7 @@ function PastePreview({ source, text }: { source?: EditorView; text: string }) {
       state: EditorState.create({
         doc: text,
         extensions: [
+          textCursorFor(usePlatform.getState().os),
           openideaTheme,
           syntaxHighlighting(openideaHighlightStyle),
           source?.state.facet(language)?.extension ?? [],
