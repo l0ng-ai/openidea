@@ -53,6 +53,7 @@ const dev = (serial: string, state = "device", model: string | null = null) => (
   product: null,
   device: null,
   transportId: null,
+  source: "local",
 });
 const avd = (name: string, displayName: string, apiLevel: number | null, serial: string | null = null) => ({
   name,
@@ -60,6 +61,7 @@ const avd = (name: string, displayName: string, apiLevel: number | null, serial:
   apiLevel,
   device: null,
   serial,
+  source: "local",
 });
 
 const appModule = {
@@ -208,7 +210,7 @@ describe("Android device provider", () => {
       expect(commands.androidLaunchAvd).toHaveBeenCalledWith("Pixel_9", true);
       expect(useDevices.getState().selected[KEY]?.id).toBe("avd:Pixel_9");
       await stopEmulator("avd:Pixel_9");
-      expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5554");
+      expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5554", "local");
     } finally {
       vi.useRealTimers();
     }
@@ -227,6 +229,20 @@ describe("Android device provider", () => {
     expect(chosenDevice(install)?.device.id).toBe("avd:Pixel_9");
     expect((await onDevice(install, "run")).env.ANDROID_SERIAL).toBe("emulator-5554");
     expect(withDevice(config(["connectedDebugAndroidTest"]), "debug").env.ANDROID_SERIAL).toBe("avd:Pixel_9");
+  });
+
+  it("keeps a remote source's serial distinct and passes both to runs", async () => {
+    targets = {
+      devices: [{ ...dev("REMOTE123", "device", "Remote Phone"), source: "remote:adb1" }],
+      avds: [],
+      avdError: null,
+    };
+    await refreshDevices(provider());
+    const device = useDevices.getState().devices[KEY]![0]!;
+    expect(device.id).toBe("remote:adb1|REMOTE123");
+    selectDevice(provider(), device);
+    const run = await onDevice(config([":app:installDebug"]), "run");
+    expect(run.env).toMatchObject({ ANDROID_SERIAL: "REMOTE123", OPENIDEA_ADB_SOURCE: "remote:adb1" });
   });
 
   it("lists again before starting an AVD that the last listing showed stopped", async () => {
@@ -481,7 +497,7 @@ describe("preparing a run while devices change", () => {
     answerOld();
     await old;
     await stopEmulator("avd:Pixel_9");
-    expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5556");
+    expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5556", "local");
   });
 
   it("drops the serials of a listing that ends in another project", async () => {
@@ -496,7 +512,7 @@ describe("preparing a run while devices change", () => {
     answer();
     await listing;
     await stopEmulator("avd:Pixel_9");
-    expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5554");
+    expect(commands.androidStopEmulator).toHaveBeenCalledWith("emulator-5554", "local");
   });
 
   it("fails when the devices cannot be listed, instead of using the last serial", async () => {

@@ -16553,5 +16553,18 @@
   "Keep All": "全部保留",
   "Undo File": "撤销此文件",
   "Keep File": "保留此文件",
-  "More Agent Review Actions": "更多代理审查操作"
+  "More Agent Review Actions": "更多代理审查操作",
+  "ADB sources": "ADB 来源",
+  "ADB over SSH": "通过 SSH 使用 ADB",
+  "ADB over SSH is only available for projects opened on this computer.": "通过 SSH 使用 ADB 仅适用于在此计算机上打开的项目。",
+  "This computer's adb": "本机 adb",
+  "Always enabled": "始终启用",
+  "SSH adb source": "SSH adb 来源",
+  "Enable SSH adb source": "启用 SSH adb 来源",
+  "adb server address on the SSH host": "SSH 主机上的 adb 服务器地址",
+  "adb server port on the SSH host": "SSH 主机上的 adb 服务器端口",
+  "Add SSH source": "添加 SSH 来源",
+  "Devices from this computer and every enabled SSH adb source are listed in the device chooser. Disabled sources are not contacted.": "设备选择器会列出本机以及每个已启用的 SSH adb 来源中的设备。不会联系已禁用的来源。",
+  "Local adb is always enabled; add an SSH source to include devices attached to another computer.": "本机 adb 始终启用；添加 SSH 来源即可包含连接到另一台计算机的设备。",
+  "Connected through localhost:{port}": "已通过 localhost:{port} 连接"
 }

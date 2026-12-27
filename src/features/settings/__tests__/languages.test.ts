@@ -343,6 +343,28 @@ describe("languages settings", () => {
       expect(validateLanguages({ java: { jdtlsShared: invalid } }).java.jdtlsShared).toBe(false);
   });
 
+  it("normalizes remote adb sources and keeps a valid port", () => {
+    const android = validateLanguages({
+      android: {
+        remoteAdbSources: [
+          { sshConfig: " devbox ", host: " 10.0.0.2 ", port: 5555 },
+          { sshConfig: "other", host: "", port: 0, enabled: false },
+        ],
+      },
+    }).android;
+    expect(android.remoteAdbSources).toEqual([
+      { id: "adb1", sshConfig: "devbox", host: "10.0.0.2", port: 5555, enabled: true },
+      { id: "adb2", sshConfig: "other", host: "", port: 5037, enabled: false },
+    ]);
+    for (const port of [0, 65536, "5555", 12.5]) {
+      const invalid = validateLanguages({
+        android: { remoteAdbSources: [{ sshConfig: "devbox", host: "", port }] },
+      }).android;
+      expect(invalid.remoteAdbSources[0]?.port).toBe(5037);
+    }
+    expect(validateLanguages({}).android.remoteAdbSources).toEqual([]);
+  });
+
   it("defaults Java language level to SDK default and keeps only supported levels", () => {
     expect(validateLanguages({}).java.languageLevel).toBe("");
     expect(validateLanguages({ java: { languageLevel: "8" } }).java.languageLevel).toBe("8");

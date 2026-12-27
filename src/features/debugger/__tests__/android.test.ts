@@ -85,19 +85,20 @@ describe("debugAndroidApp", () => {
       "com.example.notes.MainActivity",
       null,
       false,
+      "local",
     );
     expect(ipc.androidDebugStop).not.toHaveBeenCalled();
     useDebug.setState({ sessions: { 5: { id: 5, status: "terminated" } as never } });
     useDebug.setState({ sessions: {} });
     expect(ipc.androidDebugStop).toHaveBeenCalledTimes(1);
-    expect(ipc.androidDebugStop).toHaveBeenCalledWith("R5GL72BXTLY", "com.example.notes.free.debug", 38211);
+    expect(ipc.androidDebugStop).toHaveBeenCalledWith("R5GL72BXTLY", "com.example.notes.free.debug", 38211, "local");
   });
 
   it("asks the backend to force-stop an app a run started for debugging", async () => {
     preparesThen(async () => null);
     await debugAndroidApp({ ...request, activity: null, stopApp: true });
-    expect(ipc.androidDebugStart.mock.calls[0]!.slice(3)).toEqual([null, null, true]);
-    expect(ipc.androidDebugStop).toHaveBeenCalledWith("R5GL72BXTLY", "com.example.notes.free.debug", 38211);
+    expect(ipc.androidDebugStart.mock.calls[0]!.slice(3)).toEqual([null, null, true, "local"]);
+    expect(ipc.androidDebugStop).toHaveBeenCalledWith("R5GL72BXTLY", "com.example.notes.free.debug", 38211, "local");
   });
 
   it("repeats the whole request, or what the run asks for, once a missing debugger is installed", async () => {
@@ -168,7 +169,7 @@ describe("debugAndroidApp", () => {
     });
     await debugAndroidApp({ ...request, activity: null, pid: 4242 });
     expect(ipc.cancelRequest).toHaveBeenCalledTimes(1);
-    expect(ipc.androidDebugStart.mock.calls[0]!.slice(3)).toEqual([null, 4242, false]);
+    expect(ipc.androidDebugStart.mock.calls[0]!.slice(3)).toEqual([null, 4242, false, "local"]);
     expect(ipc.androidDebugStop).not.toHaveBeenCalled();
   });
 });

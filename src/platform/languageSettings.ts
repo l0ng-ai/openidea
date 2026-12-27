@@ -32,6 +32,15 @@ const DEFAULT_GO_BUILD_TAGS: GoBuildTags = {
   experiments: "",
 };
 
+/** One remote adb source (a configured SSH host and its adb server). */
+export interface RemoteAdbSourceValid {
+  id: string;
+  sshConfig: string;
+  host: string;
+  port: number;
+  enabled: boolean;
+}
+
 /** An external formatter (Prettier, oxfmt, Biome, dprint, Ruff, Black) and the languages it formats. */
 interface ExternalFormatterValid {
   path: string;
@@ -211,8 +220,15 @@ export interface LanguagesValid {
   flutter: { sdk: string };
   /** `Xcode.app` (or its `Contents/Developer`) the project's Apple tools use; empty = `xcode-select`'s. */
   swift: { xcode: string };
-  /** Android SDK folder (empty = `local.properties` / `ANDROID_HOME` / default), build variants, and preview defaults. */
-  android: { sdk: string; buildVariants: Record<string, string>; previewDevice: string; previewTheme: string };
+  /** Android SDK folder (empty = `local.properties` / `ANDROID_HOME` / default), build variants, preview defaults, and remote adb sources. */
+  android: {
+    sdk: string;
+    buildVariants: Record<string, string>;
+    previewDevice: string;
+    previewTheme: string;
+    /** Remote adb servers over SSH; this computer's adb is always enabled. */
+    remoteAdbSources: RemoteAdbSourceValid[];
+  };
   /** The running Unity Editor imports saved files. */
   unity: { refreshOnSave: boolean };
   /** sbt: `linkedProjects` null = automatic discovery; `home` empty = the build's `sbt` script, else `sbt` on PATH. */
@@ -381,7 +397,13 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   zig: { zig: "" },
   flutter: { sdk: "" },
   swift: { xcode: "" },
-  android: { sdk: "", buildVariants: {}, previewDevice: "", previewTheme: "" },
+  android: {
+    sdk: "",
+    buildVariants: {},
+    previewDevice: "",
+    previewTheme: "",
+    remoteAdbSources: [],
+  },
   unity: { refreshOnSave: true },
   sbt: { linkedProjects: null, home: "" },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
@@ -483,6 +505,26 @@ const text = (v: unknown, d: string) => (typeof v === "string" ? v.trim() : d);
 const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
   typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : d;
+const tcpPort = (v: unknown, d: number) =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 65535 ? v : d;
+function validateRemoteAdbSources(raw: unknown): RemoteAdbSourceValid[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  return raw.map((x, i) => {
+    const o = obj(x);
+    let id = text(o.id, "");
+    if (!id) id = `adb${i + 1}`;
+    while (seen.has(id)) id += "_";
+    seen.add(id);
+    return {
+      id,
+      sshConfig: text(o.sshConfig, ""),
+      host: text(o.host, ""),
+      port: tcpPort(o.port, 5037),
+      enabled: bool(o.enabled, true),
+    };
+  });
+}
 const markdownDefaultViewMode = (v: unknown): MarkdownDefaultViewMode =>
   oneOf(v, ["remember", "editor", "split", "live", "preview"], DEFAULT_LANGUAGES.markdown.defaultViewMode);
 const markdownPreviewLayout = (v: unknown): MarkdownPreviewLayout =>
@@ -623,6 +665,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       ),
       previewDevice: text(android.previewDevice, d.android.previewDevice),
       previewTheme: text(android.previewTheme, d.android.previewTheme),
+      remoteAdbSources: validateRemoteAdbSources(android.remoteAdbSources),
     },
     unity: { refreshOnSave: bool(unity.refreshOnSave, d.unity.refreshOnSave) },
     sbt: {

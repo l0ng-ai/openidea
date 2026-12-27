@@ -101,6 +101,9 @@ async fn forward(listener: TcpListener, session: Arc<Session>, target: Target, s
             accepted = listener.accept() => accepted,
         };
         let Ok((mut socket, _)) = accepted else { return };
+        // Forwarded protocols (JDWP, adb) are request/response over small packets; Nagle on
+        // this side adds a delayed-ACK stall to every round trip.
+        let _ = socket.set_nodelay(true);
         let session = session.clone();
         let target = target.clone();
         connections.spawn(async move {

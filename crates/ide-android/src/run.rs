@@ -2,6 +2,9 @@
 //! the device, pick the APK a build wrote for it, install it, start it, and stop it. Every
 //! step that talks to the device honours a [`CancellationToken`], so Stop ends it at once.
 
+use crate::Adb;
+#[cfg(test)]
+use crate::AdbEndpoint;
 use crate::process;
 use ide_core::cli_process::{CliTool, Decoding, Stream};
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -315,10 +318,8 @@ pub fn start_error(output: &str) -> Option<String> {
     (!errors.is_empty()).then(|| errors.join("\n"))
 }
 
-fn adb_command(adb: &Path, serial: &str) -> Command {
-    let mut cmd = Command::new(adb);
-    cmd.args(["-s", serial]);
-    cmd
+fn adb_command(adb: &Adb, serial: &str) -> Command {
+    adb.serial(serial)
 }
 
 fn trimmed(out: &process::Output) -> String {
@@ -329,10 +330,11 @@ fn trimmed(out: &process::Output) -> String {
 /// Fails unless `serial` is online: not connected, unauthorized and offline devices each say
 /// what to do.
 pub fn require_online(serial: &str, cancel: &CancellationToken) -> IdeResult<()> {
-    require_online_with(&super::executable()?, serial, cancel)
+    require_online_on(&Adb::local()?, serial, cancel)
 }
 
-fn require_online_with(adb: &Path, serial: &str, cancel: &CancellationToken) -> IdeResult<()> {
+/// [`require_online`] through `adb`'s endpoint.
+pub fn require_online_on(adb: &Adb, serial: &str, cancel: &CancellationToken) -> IdeResult<()> {
     let mut cmd = adb_command(adb, serial);
     cmd.arg("get-state");
     let out = process::run(cmd, QUERY, Some(cancel))?;
@@ -353,7 +355,13 @@ fn require_online_with(adb: &Path, serial: &str, cancel: &CancellationToken) -> 
     }))
 }
 
-fn getprop(adb: &Path, serial: &str, name: &str, cancel: &CancellationToken) -> IdeResult<String> {
+/// The local-path test helper of [`require_online_on`].
+#[cfg(test)]
+fn require_online_with(adb: &Path, serial: &str, cancel: &CancellationToken) -> IdeResult<()> {
+    require_online_on(&Adb::from_program(adb, AdbEndpoint::local()), serial, cancel)
+}
+
+fn getprop(adb: &Adb, serial: &str, name: &str, cancel: &CancellationToken) -> IdeResult<String> {
     let mut cmd = adb_command(adb, serial);
     cmd.args(["shell", "getprop", name]);
     let out = process::run(cmd, QUERY, Some(cancel))?;
@@ -363,11 +371,12 @@ fn getprop(adb: &Path, serial: &str, name: &str, cancel: &CancellationToken) -> 
 /// Waits until `serial` reports `sys.boot_completed=1` (a just-started emulator is online to
 /// adb long before it can install anything). `on_wait` is told once, when it has to wait.
 pub fn wait_for_boot(serial: &str, cancel: &CancellationToken, on_wait: &mut dyn FnMut()) -> IdeResult<()> {
-    wait_for_boot_with(&super::executable()?, serial, cancel, BOOT_TIMEOUT, on_wait)
+    wait_for_boot_on(&Adb::local()?, serial, cancel, BOOT_TIMEOUT, on_wait)
 }
 
-fn wait_for_boot_with(
-    adb: &Path,
+/// [`wait_for_boot`] through `adb`'s endpoint.
+pub fn wait_for_boot_on(
+    adb: &Adb,
     serial: &str,
     cancel: &CancellationToken,
     timeout: Duration,
@@ -396,17 +405,34 @@ fn wait_for_boot_with(
     }
 }
 
-/// The device's ABIs, most preferred first.
-pub fn device_abis(serial: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
-    device_abis_with(&super::executable()?, serial, cancel)
+#[cfg(test)]
+fn wait_for_boot_with(
+    adb: &Path,
+    serial: &str,
+    cancel: &CancellationToken,
+    timeout: Duration,
+    on_wait: &mut dyn FnMut(),
+) -> IdeResult<()> {
+    wait_for_boot_on(&Adb::from_program(adb, AdbEndpoint::local()), serial, cancel, timeout, on_wait)
 }
 
-fn device_abis_with(adb: &Path, serial: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
+/// The device's ABIs, most preferred first.
+pub fn device_abis(serial: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
+    device_abis_on(&Adb::local()?, serial, cancel)
+}
+
+/// [`device_abis`] through `adb`'s endpoint.
+pub fn device_abis_on(adb: &Adb, serial: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
     let mut list = getprop(adb, serial, "ro.product.cpu.abilist", cancel)?;
     if list.is_empty() {
         list = getprop(adb, serial, "ro.product.cpu.abi", cancel)?;
     }
     Ok(list.split(',').map(str::trim).filter(|a| !a.is_empty()).map(str::to_owned).collect())
+}
+
+#[cfg(test)]
+fn device_abis_with(adb: &Path, serial: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
+    device_abis_on(&Adb::from_program(adb, AdbEndpoint::local()), serial, cancel)
 }
 
 /// `adb install <flags> <apk>` on `serial`, its output lines handed to `on_line`. A failure
@@ -419,11 +445,12 @@ pub fn install(
     cancel: &CancellationToken,
     on_line: &mut dyn FnMut(Stream, String),
 ) -> IdeResult<()> {
-    install_with(&super::executable()?, serial, flags, apk, app_id, cancel, on_line)
+    install_on(&Adb::local()?, serial, flags, apk, app_id, cancel, on_line)
 }
 
-fn install_with(
-    adb: &Path,
+/// [`install`] through `adb`'s endpoint.
+pub fn install_on(
+    adb: &Adb,
     serial: &str,
     flags: &[String],
     apk: &Path,
@@ -449,12 +476,26 @@ fn install_with(
     }
 }
 
-/// `adb shell am <args>`: what it printed, or why it could not start the app.
-pub fn start(serial: &str, am_args: &[String], cancel: &CancellationToken) -> IdeResult<String> {
-    start_with(&super::executable()?, serial, am_args, cancel)
+#[cfg(test)]
+fn install_with(
+    adb: &Path,
+    serial: &str,
+    flags: &[String],
+    apk: &Path,
+    app_id: &str,
+    cancel: &CancellationToken,
+    on_line: &mut dyn FnMut(Stream, String),
+) -> IdeResult<()> {
+    install_on(&Adb::from_program(adb, AdbEndpoint::local()), serial, flags, apk, app_id, cancel, on_line)
 }
 
-fn start_with(adb: &Path, serial: &str, am_args: &[String], cancel: &CancellationToken) -> IdeResult<String> {
+/// `adb shell am <args>`: what it printed, or why it could not start the app.
+pub fn start(serial: &str, am_args: &[String], cancel: &CancellationToken) -> IdeResult<String> {
+    start_on(&Adb::local()?, serial, am_args, cancel)
+}
+
+/// [`start`] through `adb`'s endpoint.
+pub fn start_on(adb: &Adb, serial: &str, am_args: &[String], cancel: &CancellationToken) -> IdeResult<String> {
     let mut cmd = adb_command(adb, serial);
     cmd.args(["shell", &format!("am {}", shell_line(am_args))]);
     let out = process::run(cmd, START, Some(cancel))?;
@@ -466,12 +507,18 @@ fn start_with(adb: &Path, serial: &str, am_args: &[String], cancel: &Cancellatio
     }
 }
 
-/// `adb uninstall <app id>` on `serial`.
-pub fn uninstall(serial: &str, app_id: &str) -> IdeResult<()> {
-    uninstall_with(&super::executable()?, serial, app_id)
+#[cfg(test)]
+fn start_with(adb: &Path, serial: &str, am_args: &[String], cancel: &CancellationToken) -> IdeResult<String> {
+    start_on(&Adb::from_program(adb, AdbEndpoint::local()), serial, am_args, cancel)
 }
 
-fn uninstall_with(adb: &Path, serial: &str, app_id: &str) -> IdeResult<()> {
+/// `adb uninstall <app id>` on `serial`.
+pub fn uninstall(serial: &str, app_id: &str) -> IdeResult<()> {
+    uninstall_on(&Adb::local()?, serial, app_id)
+}
+
+/// [`uninstall`] through `adb`'s endpoint.
+pub fn uninstall_on(adb: &Adb, serial: &str, app_id: &str) -> IdeResult<()> {
     let mut cmd = adb_command(adb, serial);
     cmd.args(["uninstall", app_id]);
     let out = process::run(cmd, UNINSTALL, None)?;
@@ -482,9 +529,20 @@ fn uninstall_with(adb: &Path, serial: &str, app_id: &str) -> IdeResult<()> {
     }
 }
 
+#[cfg(test)]
+fn uninstall_with(adb: &Path, serial: &str, app_id: &str) -> IdeResult<()> {
+    uninstall_on(&Adb::from_program(adb, AdbEndpoint::local()), serial, app_id)
+}
+
 /// The adb program and arguments of Stop: `adb -s <serial> shell am force-stop <app id>`.
 pub fn force_stop_command(serial: &str, app_id: &str) -> IdeResult<(PathBuf, Vec<String>)> {
-    Ok((super::executable()?, ["-s", serial, "shell", "am", "force-stop", app_id].map(str::to_owned).to_vec()))
+    Ok(force_stop_command_on(&Adb::local()?, serial, app_id))
+}
+
+/// [`force_stop_command`] through `adb`'s endpoint.
+pub fn force_stop_command_on(adb: &Adb, serial: &str, app_id: &str) -> (PathBuf, Vec<String>) {
+    let args = ["-s", serial, "shell", "am", "force-stop", app_id].map(str::to_owned).to_vec();
+    (adb.program().to_path_buf(), args)
 }
 
 /// How many times, 0.2 s apart, the follower looks for the app's process before giving up:
@@ -496,7 +554,12 @@ const WATCH_POLLS: u32 = 75;
 /// (crashed, closed, or force-stopped by Stop). Without `pidof` (before Android 7) it says the
 /// app is not running after the wait.
 pub fn watch_command(serial: &str, app_id: &str) -> IdeResult<(PathBuf, Vec<String>)> {
-    Ok((super::executable()?, watch_args(serial, app_id, WATCH_POLLS)))
+    Ok(watch_command_on(&Adb::local()?, serial, app_id))
+}
+
+/// [`watch_command`] through `adb`'s endpoint.
+pub fn watch_command_on(adb: &Adb, serial: &str, app_id: &str) -> (PathBuf, Vec<String>) {
+    (adb.program().to_path_buf(), watch_args(serial, app_id, WATCH_POLLS))
 }
 
 fn watch_args(serial: &str, app_id: &str, polls: u32) -> Vec<String> {

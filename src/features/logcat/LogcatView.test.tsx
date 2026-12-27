@@ -30,6 +30,7 @@ const devices: AndroidDevice[] = ["A", "B"].map((serial) => ({
   product: null,
   device: null,
   transportId: null,
+  source: "local",
 }));
 
 interface Stream {

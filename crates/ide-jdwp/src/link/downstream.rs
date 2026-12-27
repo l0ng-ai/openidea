@@ -43,7 +43,26 @@ pub(super) async fn run(
                     skip_body(&mut jvm, body_len).await?;
                     continue;
                 }
-                Route::Adapter => shared.update(|core| core.adapter_reply(h.id, h.error())),
+                Route::Adapter { fields } => {
+                    shared.update(|core| core.adapter_reply(h.id, h.error()));
+                    if h.error() == 0
+                        && let Some(layout) = fields
+                    {
+                        let body = read_body(&mut jvm, body_len).await?;
+                        let filtered = shared.update(|core| core.filter_field_list(layout, &body));
+                        if let Some(filtered) = filtered {
+                            let mut out_header = header;
+                            out_header[0..4].copy_from_slice(&((HEADER_LEN + filtered.len()) as u32).to_be_bytes());
+                            adapter.write_all(&out_header).await?;
+                            adapter.write_all(&filtered).await?;
+                        } else {
+                            adapter.write_all(&header).await?;
+                            adapter.write_all(&body).await?;
+                        }
+                        adapter.flush().await?;
+                        continue;
+                    }
+                }
             }
         } else if h.command() == (64, 100) && len <= MAX_EVENT {
             let mut packet = vec![0; len];

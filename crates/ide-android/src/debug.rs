@@ -3,10 +3,14 @@
 //! port to it (`adb forward tcp:0 jdwp:<pid>`); the JDWP debug adapter then attaches to that port.
 //! [`stop`] removes the forward and, when the IDE started the app, force-stops it.
 
+use crate::Adb;
+#[cfg(test)]
+use crate::AdbEndpoint;
 use crate::process;
 use ide_core::cli_process::{Poll, Stream};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::collections::HashSet;
+#[cfg(test)]
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -33,15 +37,15 @@ pub struct AndroidDebugTarget {
     pub launched: bool,
 }
 
-fn adb(exe: &Path, serial: &str, args: &[&str]) -> Command {
-    let mut cmd = Command::new(exe);
-    cmd.args(["-s", serial]).args(args);
+fn adb_command(adb: &Adb, serial: &str, args: &[&str]) -> Command {
+    let mut cmd = adb.serial(serial);
+    cmd.args(args);
     cmd
 }
 
 /// Runs a bounded adb call; a failed one becomes an error with what adb printed.
-fn call(exe: &Path, serial: &str, args: &[&str], cancel: &CancellationToken) -> IdeResult<String> {
-    let out = process::run(adb(exe, serial, args), CALL, Some(cancel))?;
+fn call(adb: &Adb, serial: &str, args: &[&str], cancel: &CancellationToken) -> IdeResult<String> {
+    let out = process::run(adb_command(adb, serial, args), CALL, Some(cancel))?;
     if out.success {
         return Ok(out.stdout);
     }
@@ -83,12 +87,12 @@ fn package_uid(dumpsys: &str, app: &str) -> Option<u32> {
 
 /// Fails unless `app` is installed on the device and debuggable (a release build isn't); returns
 /// its [`package_uid`].
-fn check_debuggable(exe: &Path, serial: &str, app: &str, cancel: &CancellationToken) -> IdeResult<Option<u32>> {
+fn check_debuggable(adb: &Adb, serial: &str, app: &str, cancel: &CancellationToken) -> IdeResult<Option<u32>> {
     if app.is_empty() || app.starts_with('-') {
         return Err(IdeError::invalid(format!("'{app}' is not an Android application id")));
     }
     let quoted_app = shell_arg(app);
-    let dumpsys = call(exe, serial, &["shell", "dumpsys", "package", &quoted_app], cancel)?;
+    let dumpsys = call(adb, serial, &["shell", "dumpsys", "package", &quoted_app], cancel)?;
     match package_state(&dumpsys, app) {
         (false, _) => {
             Err(IdeError::not_found(format!("{app} is not installed on {serial}: build and install it first")))
@@ -160,9 +164,9 @@ fn start_error(output: &str) -> Option<String> {
 
 /// The VMs `adb jdwp` lists right now. Most devices end it after the list; some keep it open, yet
 /// print no later VM through a pipe. So each call starts it afresh, reads the list and stops it.
-fn jdwp_snapshot(exe: &Path, serial: &str, cancel: &CancellationToken) -> IdeResult<HashSet<u32>> {
+fn jdwp_snapshot(adb: &Adb, serial: &str, cancel: &CancellationToken) -> IdeResult<HashSet<u32>> {
     let stream_cancel = cancel.child_token();
-    let mut jdwp = process::lines(adb(exe, serial, &["jdwp"]), &stream_cancel)?;
+    let mut jdwp = process::lines(adb_command(adb, serial, &["jdwp"]), &stream_cancel)?;
     let mut vms = HashSet::new();
     let mut stderr = Vec::new();
     let deadline = Instant::now() + SNAPSHOT;
@@ -204,7 +208,7 @@ fn jdwp_snapshot(exe: &Path, serial: &str, cancel: &CancellationToken) -> IdeRes
 /// (`waiting`), else the one named after the app.
 #[allow(clippy::too_many_arguments)]
 fn wait_for_jdwp(
-    exe: &Path,
+    adb: &Adb,
     serial: &str,
     app: &str,
     uid: Option<u32>,
@@ -217,16 +221,16 @@ fn wait_for_jdwp(
     let mut found: Vec<(u32, String)> = pid.map(|p| (p, app.to_owned())).into_iter().collect();
     loop {
         if pid.is_none() {
-            let ps = call(exe, serial, &["shell", "ps -A -o UID,PID,NAME 2>/dev/null || ps"], cancel)?;
+            let ps = call(adb, serial, &["shell", "ps -A -o UID,PID,NAME 2>/dev/null || ps"], cancel)?;
             found = app_processes(&ps, app, uid);
         }
         if !found.is_empty() {
-            let vms = jdwp_snapshot(exe, serial, cancel)?;
+            let vms = jdwp_snapshot(adb, serial, cancel)?;
             let ready: Vec<&(u32, String)> = found.iter().filter(|(p, _)| vms.contains(p)).collect();
             if ready.len() > 1 && waiting {
                 // No match (grep fails) leaves the process named after the app.
                 let script = "dumpsys activity processes | grep mDebugApp=";
-                let dump = call(exe, serial, &["shell", script], cancel).unwrap_or_default();
+                let dump = call(adb, serial, &["shell", script], cancel).unwrap_or_default();
                 let name = debug_app(&dump);
                 if let Some((p, _)) = ready.iter().find(|(_, n)| Some(n.as_str()) == name) {
                     return Ok(*p);
@@ -263,11 +267,11 @@ fn wait_for_jdwp(
 
 /// `adb forward tcp:0 jdwp:<pid>`, which prints the port adb picked. A bind failure (the port adb
 /// picked was taken in between) is retried.
-fn forward(exe: &Path, serial: &str, pid: u32, cancel: &CancellationToken) -> IdeResult<u16> {
+fn forward(adb_client: &Adb, serial: &str, pid: u32, cancel: &CancellationToken) -> IdeResult<u16> {
     let target = format!("jdwp:{pid}");
     let mut last = None;
     for _ in 0..3 {
-        match call(exe, serial, &["forward", "tcp:0", &target], cancel) {
+        match call(adb_client, serial, &["forward", "tcp:0", &target], cancel) {
             Ok(out) => {
                 return out
                     .trim()
@@ -294,6 +298,7 @@ fn started() -> std::sync::MutexGuard<'static, Vec<(String, String, AndroidDebug
 /// `stop_app`: the app was started for this session by someone else (a run). An app started for the
 /// session is force-stopped when it ends, and when this fails or is cancelled.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub fn start_with(
     exe: &Path,
     serial: &str,
@@ -304,8 +309,23 @@ pub fn start_with(
     wait: Duration,
     cancel: &CancellationToken,
 ) -> IdeResult<AndroidDebugTarget> {
+    start_on(&Adb::from_program(exe, AdbEndpoint::local()), serial, app, activity, pid, stop_app, wait, cancel)
+}
+
+/// [`start_with`] through `adb`'s executable and endpoint.
+#[allow(clippy::too_many_arguments)]
+pub fn start_on(
+    adb: &Adb,
+    serial: &str,
+    app: &str,
+    activity: Option<&str>,
+    pid: Option<u32>,
+    stop_app: bool,
+    wait: Duration,
+    cancel: &CancellationToken,
+) -> IdeResult<AndroidDebugTarget> {
     let mut launched = stop_app;
-    let attached = attach(exe, serial, app, activity, pid, wait, cancel, &mut launched);
+    let attached = attach(adb, serial, app, activity, pid, wait, cancel, &mut launched);
     match attached {
         Ok((pid, port)) => {
             let target = AndroidDebugTarget { pid, port, launched };
@@ -315,18 +335,18 @@ pub fn start_with(
         Err(e) => {
             if launched {
                 // Left alone it would wait for a debugger forever.
-                let _ = call(exe, serial, &["shell", "am", "force-stop", &shell_arg(app)], &CancellationToken::new());
+                let _ = call(adb, serial, &["shell", "am", "force-stop", &shell_arg(app)], &CancellationToken::new());
             }
             Err(e)
         }
     }
 }
 
-/// The steps of [`start_with`]: the process and the port forwarded to it. Sets `launched` once it
+/// The steps of [`start_on`]: the process and the port forwarded to it. Sets `launched` once it
 /// may have started the app.
 #[allow(clippy::too_many_arguments)]
 fn attach(
-    exe: &Path,
+    adb: &Adb,
     serial: &str,
     app: &str,
     activity: Option<&str>,
@@ -335,7 +355,7 @@ fn attach(
     cancel: &CancellationToken,
     launched: &mut bool,
 ) -> IdeResult<(u32, u16)> {
-    let uid = check_debuggable(exe, serial, app, cancel)?;
+    let uid = check_debuggable(adb, serial, app, cancel)?;
     if let Some(activity) = activity {
         if activity.is_empty() || activity.starts_with('-') {
             return Err(IdeError::invalid(format!("'{activity}' is not an Android activity name")));
@@ -344,21 +364,27 @@ fn attach(
         let quoted_component = shell_arg(&component);
         *launched = true;
         // -S stops a running instance first, so the process found next is the one waiting for us.
-        let out = call(exe, serial, &["shell", "am", "start", "-D", "-S", "-n", &quoted_component], cancel)?;
+        let out = call(adb, serial, &["shell", "am", "start", "-D", "-S", "-n", &quoted_component], cancel)?;
         if let Some(e) = start_error(&out) {
             return Err(IdeError::unavailable(format!("am start {component} failed: {e}")));
         }
     }
     // A started app is a new process: a pid from before names the one -S stopped.
     let pid = if activity.is_some() { None } else { pid };
-    let pid = wait_for_jdwp(exe, serial, app, uid, pid, *launched, wait, cancel)?;
-    Ok((pid, forward(exe, serial, pid, cancel)?))
+    let pid = wait_for_jdwp(adb, serial, app, uid, pid, *launched, wait, cancel)?;
+    Ok((pid, forward(adb, serial, pid, cancel)?))
 }
 
-/// Undoes what [`start_with`] set up for `app` on `serial` at `port`: removes the forward and,
+/// Undoes what [`start_on`] set up for `app` on `serial` at `port`: removes the forward and,
 /// when it started the app, force-stops it. Anything it didn't set up is left alone. A device that
 /// is gone took its forwards with it, so failures are ignored; a failed removal is tried once more.
+#[cfg(test)]
 pub fn stop_with(exe: &Path, serial: &str, app: &str, port: u16) {
+    stop_on(&Adb::from_program(exe, AdbEndpoint::local()), serial, app, port);
+}
+
+/// [`stop_with`] through `adb`'s executable and endpoint.
+pub fn stop_on(adb: &Adb, serial: &str, app: &str, port: u16) {
     let target = {
         let mut started = started();
         let Some(i) = started.iter().position(|(s, a, t)| s == serial && a == app && t.port == port) else {
@@ -368,11 +394,11 @@ pub fn stop_with(exe: &Path, serial: &str, app: &str, port: u16) {
     };
     let cancel = CancellationToken::new();
     let port = format!("tcp:{}", target.port);
-    let remove = || call(exe, serial, &["forward", "--remove", &port], &cancel);
+    let remove = || call(adb, serial, &["forward", "--remove", &port], &cancel);
     let removed = remove();
     if target.launched {
         let quoted_app = shell_arg(app);
-        let _ = call(exe, serial, &["shell", "am", "force-stop", &quoted_app], &cancel);
+        let _ = call(adb, serial, &["shell", "am", "force-stop", &quoted_app], &cancel);
     }
     if removed.is_err() {
         let _ = remove();

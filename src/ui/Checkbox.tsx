@@ -9,6 +9,8 @@ export interface CheckboxProps {
   onChange: (checked: boolean) => void;
   label?: ReactNode;
   disabled?: boolean;
+  /** Fixed value: looks enabled, stays checked, and cannot be changed. */
+  readOnly?: boolean;
   /** Tri-state display. */
   indeterminate?: boolean;
   className?: string;
@@ -23,6 +25,7 @@ export function Checkbox({
   onChange,
   label,
   disabled,
+  readOnly,
   indeterminate,
   className,
   tabIndex,
@@ -38,12 +41,15 @@ export function Checkbox({
           type="checkbox"
           className={styles.native}
           checked={checked}
-          disabled={disabled}
+          disabled={disabled || readOnly}
           tabIndex={tabIndex}
           aria-checked={indeterminate ? "mixed" : checked}
+          aria-readonly={readOnly || undefined}
           aria-label={tx(aria["aria-label"])}
           aria-describedby={aria["aria-describedby"]}
-          onChange={(e) => onChange(e.target.checked)}
+          onChange={(e) => {
+            if (!readOnly) onChange(e.target.checked);
+          }}
           ref={(el) => {
             if (el) el.indeterminate = !!indeterminate;
           }}

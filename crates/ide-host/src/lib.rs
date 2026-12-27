@@ -168,6 +168,8 @@ pub struct Host {
     pub remote: Arc<ide_remote::RemoteService>,
     /// Tunnels of Docker connections made through an SSH configuration.
     pub docker_tunnels: ops::docker::DockerTunnels,
+    /// Tunnels to the remote adb servers configured per project.
+    pub remote_adb: ops::remote_adb::RemoteAdb,
     /// What child processes get beyond this process's environment (Reload Environment, `remoteEnv`).
     pub environment: environment::Environment,
     /// The built-in web server (Open In › Browser, the editor's browser bar). On a remote host the
@@ -376,6 +378,7 @@ impl Host {
             remote: Arc::new(ide_remote::RemoteService::new(ssh.clone(), data_dir.join("remote"))),
             ssh,
             docker_tunnels: Default::default(),
+            remote_adb: Default::default(),
             environment: environment::Environment::new(project_environment, local_data_dir.clone()),
             web: ide_web::WebServer::new(),
             global_settings,
@@ -670,6 +673,10 @@ impl Host {
                 self.environment.direnv_closed(&project.root);
                 crate::android_env::project_closed(&project);
                 crate::github_auth::clear_project_env(&project);
+                let (remote, ssh, root) = (self.remote_adb.clone(), self.ssh.clone(), project.root.clone());
+                self.runtime.spawn(async move {
+                    remote.close_project(&ssh, &root).await;
+                });
             }
         }
         if let Some(bridge) = &project.kotlin_bridge {
@@ -1005,6 +1012,7 @@ impl Host {
     pub async fn shutdown(&self) {
         // A capture's dump may hold secrets from the debuggee's memory: delete it before exiting.
         ops::heap::shutdown(self).await;
+        self.remote_adb.close_all(&self.ssh).await;
         self.environment.shutdown();
         self.terminals.kill_all();
         self.java_build.servers.shutdown();

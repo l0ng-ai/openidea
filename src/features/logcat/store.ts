@@ -4,6 +4,7 @@
  */
 import { create } from "zustand";
 import type { AndroidDevice, BootedSimulator, LogcatLevel, LogcatLine } from "@/platform/ipc";
+import { androidDeviceKey } from "@/platform/android";
 import { loadFilters } from "./history";
 import { LineBuffer } from "./lines";
 
@@ -107,7 +108,7 @@ export function clearLines() {
 export function setDevices(devices: AndroidDevice[], simulators: BootedSimulator[] = []) {
   const { serial } = useLogcat.getState();
   const usable = [
-    ...devices.filter((d) => d.state === "device").map((d) => d.serial),
+    ...devices.filter((d) => d.state === "device").map((d) => androidDeviceKey(d.source, d.serial)),
     ...simulators.map((s) => IOS_PREFIX + s.udid),
   ];
   useLogcat.setState({

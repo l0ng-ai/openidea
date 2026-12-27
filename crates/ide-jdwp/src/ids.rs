@@ -39,6 +39,55 @@ pub enum ReplyIds {
     ArrayRegion,
 }
 
+/// Reply layout of a reference type's field list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldListLayout {
+    /// `ReferenceType.Fields` (2/4): fieldID, name, signature, modBits.
+    Fields,
+    /// `ReferenceType.FieldsWithGeneric` (2/14): the plain fields plus a generic signature.
+    WithGeneric,
+}
+
+const ACC_STATIC: i32 = 0x0008;
+
+/// Drops static fields from a `Fields` / `FieldsWithGeneric` reply body.
+///
+/// Some Android JDWP targets stop answering `ReferenceType.GetValues` for static fields after
+/// the VM is suspended. JDI asks for all fields, including inherited static ones, when an
+/// object is expanded; with them removed the adapter only reads instance fields through
+/// `ObjectReference.GetValues`.
+pub(crate) fn without_static_fields(
+    body: &[u8],
+    layout: FieldListLayout,
+    sizes: &IdSizes,
+) -> Result<Vec<u8>, CodecError> {
+    let mut r = Reader::new(body);
+    let count = r.count()?;
+    let mut kept: Vec<&[u8]> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let start = r.position();
+        r.id(sizes.field)?;
+        r.string()?;
+        r.string()?;
+        if layout == FieldListLayout::WithGeneric {
+            r.string()?;
+        }
+        let mod_bits = r.i32()?;
+        if mod_bits & ACC_STATIC == 0 {
+            kept.push(&body[start..r.position()]);
+        }
+    }
+    if r.remaining() != 0 {
+        return Err(CodecError::BadLength(u32::try_from(r.remaining()).unwrap_or(u32::MAX)));
+    }
+    let mut out = Vec::with_capacity(4 + body.len());
+    out.extend_from_slice(&(kept.len() as i32).to_be_bytes());
+    for field in kept {
+        out.extend_from_slice(field);
+    }
+    Ok(out)
+}
+
 /// ObjectIDs of `body` in encounter order, one element per occurrence; null (0) is skipped.
 ///
 /// Strict on purpose: these ids feed `DisposeObjects`, so a body that does not match `layout`
@@ -402,6 +451,41 @@ mod tests {
             }
             let _ = stop_of(&body, &sizes);
             let _ = IdSizes::parse(&body);
+        }
+    }
+    #[test]
+    fn static_fields_are_removed_from_field_lists() {
+        let field = |name: &str, mods: i32, generic: Option<&str>| {
+            let mut w = Writer::new();
+            w.id(7, S8.field);
+            w.string(name);
+            w.string("I");
+            if let Some(g) = generic {
+                w.string(g);
+            }
+            w.i32(mods);
+            w.into_vec()
+        };
+        for (layout, generic) in [(FieldListLayout::Fields, false), (FieldListLayout::WithGeneric, true)] {
+            let g = generic.then_some("TT;");
+            let mut w = Writer::new();
+            w.i32(3);
+            let entries = [field("CONST", 0x0008 | 0x0001, g), field("value", 0x0002, g), field("STATIC", 0x0008, g)];
+            let mut body = w.into_vec();
+            for entry in &entries {
+                body.extend_from_slice(entry);
+            }
+            let out = without_static_fields(&body, layout, &S8).unwrap();
+            let mut r = Reader::new(&out);
+            assert_eq!(r.count().unwrap(), 1);
+            r.id(S8.field).unwrap();
+            assert_eq!(r.string().unwrap(), "value");
+            assert_eq!(r.string().unwrap(), "I");
+            if generic {
+                assert_eq!(r.string().unwrap(), "TT;");
+            }
+            assert_eq!(r.i32().unwrap(), 0x0002);
+            assert_eq!(r.remaining(), 0);
         }
     }
 }
