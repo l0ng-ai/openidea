@@ -20,7 +20,7 @@ it.each([
 
 it.each([
   ["macos", false, true],
-  ["windows", false, false],
+  ["windows", false, true],
   ["linux", false, false],
   ["linux", true, true],
 ] as const)(
