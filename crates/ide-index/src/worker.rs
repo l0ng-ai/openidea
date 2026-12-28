@@ -10,6 +10,7 @@ use ide_language::{LanguageRegistry, Syntax};
 use parking_lot::{Condvar, Mutex, RwLock, RwLockWriteGuard};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -101,7 +102,8 @@ pub(crate) const MAX_RECENT: usize = 50;
 /// How a snapshot's folder reads at start-up.
 enum Folder {
     Same,
-    Stale,
+    /// With the names in it now, when it could be listed.
+    Stale(Option<HashSet<OsString>>),
     Gone,
 }
 
@@ -539,12 +541,15 @@ impl Shared {
                     if cancelled.load(Ordering::Relaxed) {
                         return Folder::Same;
                     }
-                    match std::fs::symlink_metadata(folder(snapshot.dir(i))) {
+                    let path = folder(snapshot.dir(i));
+                    match std::fs::symlink_metadata(&path) {
                         Ok(meta) if meta.is_dir() && mtime_of(&meta) == snapshot.dir_mtime(i) => Folder::Same,
-                        Ok(meta) if meta.is_dir() => Folder::Stale,
+                        Ok(meta) if meta.is_dir() => Folder::Stale(
+                            std::fs::read_dir(path).ok().map(|dir| dir.flatten().map(|e| e.file_name()).collect()),
+                        ),
                         Ok(_) => Folder::Gone,
                         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Folder::Gone,
-                        Err(_) => Folder::Stale,
+                        Err(_) => Folder::Stale(None),
                     }
                 })
                 .collect()
@@ -552,11 +557,29 @@ impl Shared {
         if self.is_cancelled() {
             return Err("cancelled");
         }
+        // A case-insensitive file system still stats a folder by the name it had before a rename,
+        // so those in a changed folder are looked up by their exact names in its listing.
+        let listed: HashMap<&str, &HashSet<OsString>> = states
+            .iter()
+            .enumerate()
+            .filter_map(|(i, state)| match state {
+                Folder::Stale(Some(names)) => Some((snapshot.dir(i), names)),
+                _ => None,
+            })
+            .collect();
+        let renamed = |dir: &str| {
+            let (parent, name) = dir.rsplit_once('/').unwrap_or(("", dir));
+            !dir.is_empty() && listed.get(parent).is_some_and(|names| !names.contains(OsStr::new(name)))
+        };
         let mut changed = ChangedFolders::default();
         for (i, state) in states.iter().enumerate() {
+            if renamed(snapshot.dir(i)) {
+                changed.gone.insert(snapshot.dir(i));
+                continue;
+            }
             match state {
                 Folder::Same => {}
-                Folder::Stale => {
+                Folder::Stale(_) => {
                     changed.stale.insert(snapshot.dir(i));
                 }
                 Folder::Gone => {
@@ -2935,6 +2958,27 @@ mod metric_tests {
         index.relist(&[root.join("src")], &[], guard);
         let current = mtime_of(&std::fs::metadata(root.join("b")).unwrap());
         assert_ne!(recorded_mtime(index.store.as_ref().unwrap(), "b"), current, "saved b/ as seen");
+    }
+
+    /// On a case-insensitive file system the old name of a renamed folder still reads as a folder.
+    #[test]
+    fn a_warm_start_after_a_case_only_folder_rename_lists_each_file_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["main.rs", "Utils/a.rs", "Utils/deep/b.rs", "Lib/c.rs"];
+        let root = project_at(dir.path().join("project"), &files);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::rename(root.join("Utils"), root.join("utils")).unwrap();
+        std::fs::rename(root.join("Lib"), root.join("lib")).unwrap();
+        // The renamed folder changed too, so it is listed again itself.
+        std::fs::write(root.join("lib/d.rs"), "").unwrap();
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        let data = index.data.read();
+        let mut paths: Vec<&Path> = data.paths().map(|p| p.strip_prefix(&root).unwrap()).collect();
+        paths.sort();
+        let expected = ["lib/c.rs", "lib/d.rs", "main.rs", "utils/a.rs", "utils/deep/b.rs"];
+        assert_eq!(paths, expected.map(Path::new));
     }
 
     /// The write that follows a refused start uses a time from start-up, as the worker hands it
