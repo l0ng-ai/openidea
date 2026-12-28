@@ -35,6 +35,9 @@ its search-everything habits — to a native app with a Rust core.
 Editor, code insight, debugger, Git, terminal, database and HTTP clients,
 for 60+ languages. Builds for macOS, Windows and Linux.
 
+OpenIDEA Mobile for iPhone, iPad and Android connects to your computer or server:
+see [Connect from a phone](https://openidea.sh/en/guide/remote/mobile#install-the-app).
+
 On macOS you can also install it with Homebrew:
 
 ```bash
