@@ -1461,18 +1461,48 @@ pub fn diagnostics_from(messages: &[BuildMessage], source: &str) -> BTreeMap<Pat
 
 /// Whether the JVM module at `module` has Kotlin, Groovy or Scala sources, which jdtls does not compile.
 pub fn has_non_java_sources(module: &Path) -> bool {
-    fn walk(dir: &Path, depth: u32) -> bool {
+    has_non_java_sources_with(module, true, maven::NonJavaCompilers::all())
+}
+
+/// Whether `module/src` contains non-Java JVM sources compiled by `compilers`.
+/// Skips `src/*/resources` directories (runtime scripts and test fixtures are resources, not
+/// compiled sources) and, when `include_tests` is false, skips test source sets (`src/test`,
+/// `src/testFixtures`, `src/androidTest`).
+fn has_non_java_sources_with(module: &Path, include_tests: bool, compilers: maven::NonJavaCompilers) -> bool {
+    if !compilers.any() {
+        return false;
+    }
+    fn walk(
+        dir: &Path,
+        depth_from_src: u32,
+        max_depth: u32,
+        include_tests: bool,
+        compilers: maven::NonJavaCompilers,
+    ) -> bool {
         let Ok(entries) = std::fs::read_dir(dir) else { return false };
         entries.flatten().any(|e| {
             let p = e.path();
             if p.is_dir() {
-                depth > 0 && walk(&p, depth - 1)
+                if max_depth == 0 {
+                    return false;
+                }
+                let name = e.file_name();
+                if depth_from_src == 0
+                    && !include_tests
+                    && (name == "test" || name == "testFixtures" || name == "androidTest")
+                {
+                    return false;
+                }
+                if depth_from_src == 1 && name == "resources" {
+                    return false;
+                }
+                walk(&p, depth_from_src + 1, max_depth - 1, include_tests, compilers)
             } else {
-                p.extension().is_some_and(|x| x == "kt" || x == "groovy" || x == "scala")
+                p.extension().and_then(|x| x.to_str()).is_some_and(|x| compilers.matches_ext(x))
             }
         })
     }
-    walk(&module.join("src"), 12)
+    walk(&module.join("src"), 0, 12, include_tests, compilers)
 }
 
 fn reactor_projects<'a>(m: &'a maven::MavenModel, top: &'a maven::MavenProject) -> Vec<&'a maven::MavenProject> {
@@ -1513,7 +1543,20 @@ fn maven_launch_projects<'a>(
     module: &Path,
     test: bool,
 ) -> Vec<&'a maven::MavenProject> {
-    maven_upstream_projects(root, m, module, test, false).into_iter().map(|(project, _)| project).collect()
+    maven_upstream_projects(root, m, module, test, false).into_iter().map(|(project, _, _)| project).collect()
+}
+
+/// [`maven_launch_projects`] paired with whether each module's test sources are compiled for this launch.
+fn maven_launch_projects_with_tests<'a>(
+    root: &Path,
+    m: &'a maven::MavenModel,
+    module: &Path,
+    test: bool,
+) -> Vec<(&'a maven::MavenProject, bool)> {
+    maven_upstream_projects(root, m, module, test, false)
+        .into_iter()
+        .map(|(project, _, needs_tests)| (project, needs_tests))
+        .collect()
 }
 
 /// The upstream reactor modules whose classes a launch's classpath carries, using Maven
@@ -1543,19 +1586,27 @@ fn maven_class_projects<'a>(
 ) -> Vec<&'a maven::MavenProject> {
     maven_upstream_projects(root, m, module, test, runtime_only)
         .into_iter()
-        .filter_map(|(project, classes)| classes.then_some(project))
+        .filter_map(|(project, classes, _)| classes.then_some(project))
         .collect()
 }
 
-/// The launch module and its upstream modules in the same reactor, and whether a dependency
-/// asks for each one's own classes rather than only for a jar with another classifier.
+fn is_test_jar_dependency(dep: &maven::MavenDependency) -> bool {
+    matches!(
+        (dep.kind.as_str(), dep.classifier.as_deref()),
+        ("test-jar", None | Some("tests")) | ("jar" | "", Some("tests"))
+    )
+}
+
+/// The launch module and its upstream modules in the same reactor, whether a dependency
+/// asks for each one's own classes rather than only for a jar with another classifier, and
+/// whether this launch compiles its test sources.
 fn maven_upstream_projects<'a>(
     root: &Path,
     m: &'a maven::MavenModel,
     module: &Path,
     test: bool,
     runtime_only: bool,
-) -> Vec<(&'a maven::MavenProject, bool)> {
+) -> Vec<(&'a maven::MavenProject, bool, bool)> {
     let rel = rel_str(root, module);
     let Some(top) = maven_reactor(m, &rel) else { return Vec::new() };
     let reactor = reactor_projects(m, top);
@@ -1572,6 +1623,10 @@ fn maven_upstream_projects<'a>(
     let mut pending = vec![*start];
     let mut seen = HashSet::new();
     let mut classes = HashSet::from([&start.pom]);
+    let mut tests = HashSet::new();
+    if test {
+        tests.insert(&start.pom);
+    }
     let mut projects = Vec::new();
     while let Some(p) = pending.pop() {
         if !seen.insert(&p.pom) {
@@ -1590,11 +1645,14 @@ fn maven_upstream_projects<'a>(
                 if matches!(dep.classifier.as_deref(), None | Some("" | "tests")) || dep.kind == "test-jar" {
                     classes.insert(&upstream.pom);
                 }
+                if is_test_jar_dependency(dep) {
+                    tests.insert(&upstream.pom);
+                }
                 pending.push(upstream);
             }
         }
     }
-    projects.into_iter().map(|p| (p, classes.contains(&p.pom))).collect()
+    projects.into_iter().map(|p| (p, classes.contains(&p.pom), tests.contains(&p.pom))).collect()
 }
 
 fn reactor_dependency<'a>(
@@ -1612,13 +1670,7 @@ fn reactor_dependency<'a>(
 /// modules whose tests do not belong on the launch classpath (#13612).
 fn has_reactor_test_jar(root: &Path, model: &BuildModel, module: &Path) -> bool {
     let Some(m) = &model.maven else { return false };
-    let test_jar = |dep: &maven::MavenDependency| {
-        matches!(
-            (dep.kind.as_str(), dep.classifier.as_deref()),
-            ("test-jar", None | Some("tests")) | ("jar" | "", Some("tests"))
-        )
-    };
-    if !m.projects.iter().flat_map(|p| &p.dependencies).any(test_jar) {
+    if !m.projects.iter().flat_map(|p| &p.dependencies).any(is_test_jar_dependency) {
         return false;
     }
     let rel = rel_str(root, module);
@@ -1635,7 +1687,7 @@ fn has_reactor_test_jar(root: &Path, model: &BuildModel, module: &Path) -> bool 
                 continue;
             }
             let Some(upstream) = reactor_dependency(&reactor, dep) else { continue };
-            if test_jar(dep) {
+            if is_test_jar_dependency(dep) {
                 return true;
             }
             pending.push(upstream);
@@ -1786,16 +1838,33 @@ fn add_extension(step: &mut BuildStep) -> IdeResult<()> {
     Ok(())
 }
 
+fn maven_non_java_compilers(project: &maven::MavenProject, has_core_extensions: bool) -> maven::NonJavaCompilers {
+    let mut compilers = project.non_java_compilers.unwrap_or_else(maven::NonJavaCompilers::all);
+    if has_core_extensions {
+        compilers.unknown = true;
+    }
+    for plugin in &project.plugins {
+        compilers.record_plugin(&plugin.group_id, &plugin.artifact_id);
+    }
+    compilers
+}
+
 /// Whether a launch requires the external JVM compiler. Maven includes upstream
 /// reactor dependencies; adapter selection remains a separate, module-local decision.
 pub fn launch_has_non_java_sources(root: &Path, model: &BuildModel, module: &Path, test: bool) -> bool {
     if let Some(m) = &model.maven {
-        let projects = maven_launch_projects(root, m, module, test);
+        let projects = maven_launch_projects_with_tests(root, m, module, test);
         if !projects.is_empty() {
-            return projects.iter().any(|p| has_non_java_sources(&subdir(root, &p.dir)));
+            let has_core_extensions = m.option_files.iter().any(|f| {
+                f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("extensions.xml"))
+            });
+            return projects.iter().any(|(p, needs_tests)| {
+                let compilers = maven_non_java_compilers(p, has_core_extensions);
+                has_non_java_sources_with(&subdir(root, &p.dir), *needs_tests, compilers)
+            });
         }
     }
-    has_non_java_sources(module)
+    has_non_java_sources_with(module, test, maven::NonJavaCompilers::all())
 }
 
 fn launch_plan(
@@ -3456,6 +3525,221 @@ mod tests {
                 "another linked reactor is external"
             );
         }
+    }
+
+    #[test]
+    fn pure_java_maven_ignores_uncompiled_non_java_files_and_resources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cache = root.join("cache");
+        write(
+            root,
+            "pom.xml",
+            r#"<project>
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>reactor</artifactId>
+              <version>1.0.0</version>
+              <packaging>pom</packaging>
+              <modules><module>lib</module><module>app</module></modules>
+            </project>"#,
+        );
+        write(
+            root,
+            "lib/pom.xml",
+            r#"<project>
+              <modelVersion>4.0.0</modelVersion>
+              <parent><groupId>com.example</groupId><artifactId>reactor</artifactId><version>1.0.0</version></parent>
+              <artifactId>lib</artifactId>
+            </project>"#,
+        );
+        write(
+            root,
+            "app/pom.xml",
+            r#"<project>
+              <modelVersion>4.0.0</modelVersion>
+              <parent><groupId>com.example</groupId><artifactId>reactor</artifactId><version>1.0.0</version></parent>
+              <artifactId>app</artifactId>
+              <dependencies>
+                <dependency><groupId>com.example</groupId><artifactId>lib</artifactId><version>1.0.0</version></dependency>
+              </dependencies>
+            </project>"#,
+        );
+        write(root, "app/src/main/java/App.java", "class App {}");
+        write(root, "lib/src/main/java/com/example/script.groovy", "println 'hi'");
+        write(root, "lib/src/main/resources/scripts/rule.groovy", "println 'rule'");
+        write(root, "lib/src/main/java/com/example/Note.kt", "fun f() {}");
+        write(root, "lib/src/main/java/com/example/Note.scala", "object Note");
+
+        let model = crate::load(root, &cache, Some(root.join("m2")));
+        assert!(!launch_has_non_java_sources(root, &model, &root.join("app"), false));
+        assert!(!launch_has_non_java_sources(root, &model, &root.join("app"), true));
+        assert!(!has_non_java_sources(&root.join("nonexistent")));
+
+        // Resource directories are never treated as compiled sources, even in the 1-arg helper.
+        let res_only = tmp.path().join("res-only");
+        write(&res_only, "src/main/resources/scripts/rule.groovy", "println 'rule'");
+        write(&res_only, "src/test/resources/fixture.kt", "class Fixture");
+        assert!(!has_non_java_sources(&res_only));
+        assert!(!launch_has_non_java_sources(root, &BuildModel::default(), &res_only, true));
+    }
+
+    #[test]
+    fn maven_non_java_detection_respects_compiler_plugins_compiler_id_extensions_and_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cache = root.join("cache");
+        let load = || crate::load(root, &cache, Some(root.join("m2")));
+
+        // 1. gmavenplus-plugin on lib with a Spock test only: main launch stays on jbuild, test launch delegates.
+        write(
+            root,
+            "pom.xml",
+            r#"<project>
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>reactor</artifactId>
+              <version>1.0.0</version>
+              <packaging>pom</packaging>
+              <modules><module>lib</module><module>app</module></modules>
+            </project>"#,
+        );
+        write(
+            root,
+            "lib/pom.xml",
+            r#"<project>
+              <modelVersion>4.0.0</modelVersion>
+              <parent><groupId>com.example</groupId><artifactId>reactor</artifactId><version>1.0.0</version></parent>
+              <artifactId>lib</artifactId>
+              <build><plugins><plugin>
+                <groupId>org.codehaus.gmavenplus</groupId>
+                <artifactId>gmavenplus-plugin</artifactId>
+              </plugin></plugins></build>
+            </project>"#,
+        );
+        write(
+            root,
+            "app/pom.xml",
+            r#"<project>
+              <modelVersion>4.0.0</modelVersion>
+              <parent><groupId>com.example</groupId><artifactId>reactor</artifactId><version>1.0.0</version></parent>
+              <artifactId>app</artifactId>
+              <dependencies>
+                <dependency><groupId>com.example</groupId><artifactId>lib</artifactId><version>1.0.0</version></dependency>
+              </dependencies>
+            </project>"#,
+        );
+        write(root, "lib/src/test/groovy/LibSpec.groovy", "class LibSpec {}");
+        write(root, "lib/src/main/resources/scripts/runtime.groovy", "1 + 1");
+        let model = load();
+        assert!(!launch_has_non_java_sources(root, &model, &root.join("lib"), false));
+        assert!(launch_has_non_java_sources(root, &model, &root.join("lib"), true));
+        assert!(!launch_has_non_java_sources(root, &model, &root.join("app"), false));
+        assert!(!launch_has_non_java_sources(root, &model, &root.join("app"), true));
+
+        // Upstream test-jar dependency compiles lib's tests even for app's main launch.
+        write(
+            root,
+            "app/pom.xml",
+            r#"<project>
+              <modelVersion>4.0.0</modelVersion>
+              <parent><groupId>com.example</groupId><artifactId>reactor</artifactId><version>1.0.0</version></parent>
+              <artifactId>app</artifactId>
+              <dependencies>
+                <dependency><groupId>com.example</groupId><artifactId>lib</artifactId><version>1.0.0</version><type>test-jar</type></dependency>
+              </dependencies>
+            </project>"#,
+        );
+        assert!(launch_has_non_java_sources(root, &load(), &root.join("app"), false));
+
+        // 2. Inherited kotlin-maven-plugin from parent POM detects Kotlin under a package named `resources`,
+        //    while ignoring uncompiled Groovy scripts when only Kotlin is configured.
+        write(
+            root,
+            "pom.xml",
+            r#"<project>
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>reactor</artifactId>
+              <version>1.0.0</version>
+              <packaging>pom</packaging>
+              <modules><module>lib</module><module>app</module></modules>
+              <build><plugins><plugin>
+                <groupId>org.jetbrains.kotlin</groupId>
+                <artifactId>kotlin-maven-plugin</artifactId>
+              </plugin></plugins></build>
+            </project>"#,
+        );
+        write(
+            root,
+            "lib/pom.xml",
+            r#"<project>
+              <modelVersion>4.0.0</modelVersion>
+              <parent><groupId>com.example</groupId><artifactId>reactor</artifactId><version>1.0.0</version></parent>
+              <artifactId>lib</artifactId>
+            </project>"#,
+        );
+        write(root, "lib/src/main/java/script.groovy", "println 1");
+        assert!(!launch_has_non_java_sources(root, &load(), &root.join("lib"), false));
+        write(root, "lib/src/main/kotlin/com/example/resources/Helper.kt", "class Helper");
+        assert!(launch_has_non_java_sources(root, &load(), &root.join("lib"), false));
+
+        // 3. Non-javac `<compilerId>` (e.g. groovy-eclipse-compiler), missing parent, and `.mvn/extensions.xml`
+        //    conservatively detect non-Java sources.
+        let ec = tmp.path().join("groovy-eclipse");
+        write(
+            &ec,
+            "pom.xml",
+            r#"<project>
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>ec</artifactId>
+              <version>1.0.0</version>
+              <build><plugins><plugin>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration><compilerId>groovy-eclipse-compiler</compilerId></configuration>
+              </plugin></plugins></build>
+            </project>"#,
+        );
+        write(&ec, "src/main/java/A.groovy", "class A {}");
+        let ec_model = crate::load(&ec, &ec.join("cache"), Some(root.join("m2")));
+        assert!(launch_has_non_java_sources(&ec, &ec_model, &ec, false));
+
+        let missing = tmp.path().join("missing-parent");
+        write(
+            &missing,
+            "pom.xml",
+            r#"<project>
+              <modelVersion>4.0.0</modelVersion>
+              <parent><groupId>com.missing</groupId><artifactId>ext-parent</artifactId><version>1.0</version></parent>
+              <artifactId>child</artifactId>
+            </project>"#,
+        );
+        write(&missing, "src/main/java/A.groovy", "class A {}");
+        let missing_model = crate::load(&missing, &missing.join("cache"), Some(root.join("m2")));
+        assert!(launch_has_non_java_sources(&missing, &missing_model, &missing, false));
+
+        let ext = tmp.path().join("core-ext");
+        write(
+            &ext,
+            "pom.xml",
+            r#"<project>
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>ext</artifactId>
+              <version>1.0.0</version>
+            </project>"#,
+        );
+        write(&ext, ".mvn/extensions.xml", "<extensions/>");
+        write(&ext, "src/main/java/A.groovy", "class A {}");
+        let ext_model = crate::load(&ext, &ext.join("cache"), Some(root.join("m2")));
+        assert!(launch_has_non_java_sources(&ext, &ext_model, &ext, false));
+
+        // 4. Non-Maven (Gradle / plain) launch skips src/test on main launches and includes it on test launches.
+        let gradle = tmp.path().join("gradle-app");
+        write(&gradle, "src/test/groovy/AppSpec.groovy", "class AppSpec {}");
+        assert!(!launch_has_non_java_sources(&gradle, &BuildModel::default(), &gradle, false));
+        assert!(launch_has_non_java_sources(&gradle, &BuildModel::default(), &gradle, true));
     }
 
     #[test]

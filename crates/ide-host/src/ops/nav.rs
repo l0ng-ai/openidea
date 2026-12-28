@@ -418,7 +418,7 @@ fn python_libraries_of(config_dir: &Path, project: &Project, path: &Path) -> Vec
     if let Some(dir) = holding {
         return vec![dir.to_path_buf()];
     }
-    super::sdk::effective_python(config_dir, project, Some(path))
+    super::sdk::effective_python_recent(config_dir, project, Some(path))
         .map(|python| interpreter_site_packages(&python))
         .unwrap_or_default()
 }
@@ -890,7 +890,7 @@ pub async fn nav_python_library_imports(
         if language.as_str() != "python" {
             return Ok(Vec::new());
         }
-        let Some(python) = super::sdk::effective_python(&config_dir, &project, Some(&path)) else {
+        let Some(python) = super::sdk::effective_python_recent(&config_dir, &project, Some(&path)) else {
             return Ok(Vec::new());
         };
         let roots = interpreter_site_packages(&python);
