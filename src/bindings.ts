@@ -1220,8 +1220,13 @@ export const commands = {
 	 *  in first when a saved registry with a password serves `target`.
 	 */
 	dockerPush: (request: RequestId, endpoint: DockerEndpoint, source: string, target: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_push", { request, endpoint, source, target, onOutput })),
-	/**  Test login to `registry` (`password`, else the saved one) through `endpoint`'s daemon. */
-	dockerRegistryLogin: (endpoint: DockerEndpoint, registry: DockerRegistry, password: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("docker_registry_login", { endpoint, registry, password })),
+	/**
+	 *  Tests `registry`: with a username, logs in with `password` (else the saved one) through
+	 *  `endpoint`'s daemon; with an empty username, checks anonymous `/v2/` access and otherwise
+	 *  runs `docker login <registry>` with the Docker CLI's own configuration through the selected
+	 *  connection. Cancellable via `request`.
+	 */
+	dockerRegistryLogin: (request: RequestId, endpoint: DockerEndpoint, registry: DockerRegistry, password: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("docker_registry_login", { request, endpoint, registry, password })),
 	dockerRemove: (endpoint: DockerEndpoint, object: DockerObject, ids: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("docker_remove", { endpoint, object, ids, force })),
 	/**
 	 *  Environment for a Docker run configuration's command line: selects `endpoint`'s
@@ -6596,8 +6601,8 @@ export type AgentSettings_Deserialize = {
 	 */
 	newTaskApprovals?: NewTaskApprovals,
 	/**
-	 *  Highlight an agent's edits in the editor, to undo them piece by piece, in the modes
-	 *  that edit files without asking but ask before commands. User settings only.
+	 *  Highlight an agent's edits in the editor, to undo them piece by piece, in the modes that
+	 *  approve everything or edit files without asking but ask before commands. User settings only.
 	 */
 	reviewEdits?: boolean,
 	/**
@@ -6715,8 +6720,8 @@ export type AgentSettings_Serialize = {
 	 */
 	newTaskApprovals: NewTaskApprovals,
 	/**
-	 *  Highlight an agent's edits in the editor, to undo them piece by piece, in the modes
-	 *  that edit files without asking but ask before commands. User settings only.
+	 *  Highlight an agent's edits in the editor, to undo them piece by piece, in the modes that
+	 *  approve everything or edit files without asking but ask before commands. User settings only.
 	 */
 	reviewEdits: boolean,
 	/**

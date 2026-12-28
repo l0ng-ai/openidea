@@ -137,6 +137,8 @@
     "--border-tab-selected": "#2b9e93",
     "--bg-tab-selected-inactive": "#1f252e",
     "--border-tab-selected-inactive": "#36414f",
+    "--tab-underline-selected": "transparent",
+    "--tab-underline-selected-inactive": "transparent",
     "--bg-tab-hover": "#ffffff17",
     "--border-editor-tabs": "#1f252e",
     "--bg-tree-selected": "#22484b",

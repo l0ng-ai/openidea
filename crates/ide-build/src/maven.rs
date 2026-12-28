@@ -83,6 +83,50 @@ pub struct MavenModel {
     pub(crate) jdk_activations: std::collections::BTreeSet<String>,
 }
 
+/// Non-Java JVM compiler configuration statically inferred from a Maven POM and its parent chain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NonJavaCompilers {
+    pub kotlin: bool,
+    pub groovy: bool,
+    pub scala: bool,
+    /// Parent POMs were unreadable, build/core extensions are present, `maven-compiler-plugin`
+    /// uses a non-`javac` `<compilerId>`, or packaging is non-standard: treat any non-Java
+    /// source extension conservatively as compiled.
+    pub unknown: bool,
+}
+
+impl NonJavaCompilers {
+    pub(crate) const fn all() -> Self {
+        Self { kotlin: true, groovy: true, scala: true, unknown: true }
+    }
+
+    pub(crate) const fn any(self) -> bool {
+        self.kotlin || self.groovy || self.scala || self.unknown
+    }
+
+    pub(crate) fn matches_ext(self, ext: &str) -> bool {
+        if self.unknown {
+            matches!(ext, "kt" | "groovy" | "scala")
+        } else {
+            (self.kotlin && ext == "kt") || (self.groovy && ext == "groovy") || (self.scala && ext == "scala")
+        }
+    }
+
+    pub(crate) fn record_plugin(&mut self, group_id: &str, artifact_id: &str) {
+        let g = group_id.to_ascii_lowercase();
+        let a = artifact_id.to_ascii_lowercase();
+        if g.contains("kotlin") || a.contains("kotlin") {
+            self.kotlin = true;
+        }
+        if g.contains("groovy") || a.contains("groovy") || g.contains("gmaven") || a.contains("gmaven") {
+            self.groovy = true;
+        }
+        if g.contains("scala") || a.contains("scala") || a.contains("scalor") || a.contains("sbt-compiler") {
+            self.scala = true;
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MavenProject {
@@ -122,6 +166,11 @@ pub struct MavenProject {
     /// `groupId:artifactId:version` and the POM.
     #[serde(skip)]
     pub local_parents: Vec<(String, PathBuf)>,
+    /// Non-Java compiler configuration inferred from this POM and its parent chain.
+    /// `None` on manually constructed `MavenProject::default()` values (treated as unknown).
+    #[serde(skip)]
+    #[specta(skip)]
+    pub non_java_compilers: Option<NonJavaCompilers>,
     /// Profile ids declared in this POM.
     pub profiles: Vec<String>,
     /// Java feature version the project compiles for (`maven.compiler.release`, `java.version`…).
@@ -480,6 +529,7 @@ struct RawProfile {
     managed_plugins: Vec<RawPlugin>,
     compiler: CompilerLevel,
     managed_compiler: CompilerLevel,
+    has_extensions: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -501,6 +551,7 @@ struct RawPom {
     compiler: CompilerLevel,
     /// Of `<pluginManagement>`.
     managed_compiler: CompilerLevel,
+    has_extensions: bool,
 }
 
 impl RawPom {
@@ -528,31 +579,43 @@ impl RawPom {
     }
 }
 
-/// The Java level of a `maven-compiler-plugin` `<configuration>`.
+/// The Java level and `<compilerId>` of a `maven-compiler-plugin` `<configuration>`.
 #[derive(Clone, Debug, Default)]
 struct CompilerLevel {
     release: Option<String>,
     source: Option<String>,
     target: Option<String>,
+    compiler_id: Option<String>,
 }
 
 impl CompilerLevel {
     /// The configuration of the compiler plugin among the plugins at `path` of `e`.
     fn read(e: &Element, path: &str) -> Self {
-        let config = e
+        let plugin = e
             .list(path, "plugin")
             .into_iter()
-            .find(|p| p.text_of("artifactId").as_deref() == Some("maven-compiler-plugin"))
-            .and_then(|p| p.child("configuration"));
+            .find(|p| p.text_of("artifactId").as_deref() == Some("maven-compiler-plugin"));
+        let config = plugin.and_then(|p| p.child("configuration"));
         let value = |name: &str| config.and_then(|c| c.text_of(name));
-        Self { release: value("release"), source: value("source"), target: value("target") }
+        // An execution may override `<compilerId>` (e.g. `groovy-eclipse-compiler`) even when
+        // plugin-level `<configuration>` leaves it at default `javac`.
+        let exec_compiler_id = plugin.into_iter().flat_map(|p| p.list("executions", "execution")).find_map(|exec| {
+            exec.child("configuration")
+                .and_then(|c| c.text_of("compilerId"))
+                .filter(|id| !id.trim().eq_ignore_ascii_case("javac"))
+        });
+        let compiler_id = exec_compiler_id.or_else(|| value("compilerId"));
+        Self { release: value("release"), source: value("source"), target: value("target"), compiler_id }
     }
 
     /// Maven merges a plugin's configuration element by element: what `own` sets wins.
     fn merge(&mut self, own: &Self) {
-        for (value, own) in
-            [(&mut self.release, &own.release), (&mut self.source, &own.source), (&mut self.target, &own.target)]
-        {
+        for (value, own) in [
+            (&mut self.release, &own.release),
+            (&mut self.source, &own.source),
+            (&mut self.target, &own.target),
+            (&mut self.compiler_id, &own.compiler_id),
+        ] {
             if own.is_some() {
                 value.clone_from(own);
             }
@@ -612,6 +675,13 @@ fn module_names(e: &Element) -> Vec<String> {
     let mut names = texts(e, "modules", "module");
     names.extend(texts(e, "subprojects", "subproject"));
     names
+}
+
+fn build_has_extensions(e: &Element) -> bool {
+    e.child("build").and_then(|b| b.child("extensions")).is_some()
+        || e.list("build/plugins", "plugin")
+            .into_iter()
+            .any(|p| p.text_of("extensions").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")))
 }
 
 fn read_build(e: &Element, plugins: &mut Vec<RawPlugin>, managed: &mut Vec<RawPlugin>) {
@@ -689,6 +759,7 @@ fn read_raw(project: &Element) -> RawPom {
     read_build(project, &mut pom.plugins, &mut pom.managed_plugins);
     pom.compiler = CompilerLevel::read(project, "build/plugins");
     pom.managed_compiler = CompilerLevel::read(project, "build/pluginManagement/plugins");
+    pom.has_extensions = build_has_extensions(project);
     for p in project.list("profiles", "profile") {
         let mut profile = RawProfile {
             id: p.text_of("id").unwrap_or_else(|| "default".into()),
@@ -703,6 +774,7 @@ fn read_raw(project: &Element) -> RawPom {
                 .collect(),
             compiler: CompilerLevel::read(p, "build/plugins"),
             managed_compiler: CompilerLevel::read(p, "build/pluginManagement/plugins"),
+            has_extensions: build_has_extensions(p),
             ..RawProfile::default()
         };
         read_build(p, &mut profile.plugins, &mut profile.managed_plugins);
@@ -743,6 +815,8 @@ struct Inherited {
     /// The POM or an ancestor names a parent that is neither in the project nor in the local
     /// repository, so what it sets is unknown.
     parent_missing: bool,
+    /// The POM or an ancestor declares `<build><extensions>` or `<plugin><extensions>true</extensions>`.
+    has_extensions: bool,
     /// A profile that is off declares a system-scope dependency.
     inactive_system_deps: bool,
 }
@@ -1343,8 +1417,9 @@ impl Resolver {
                 None => Inherited { parent_missing: true, ..Inherited::default() },
             },
             _ => {
-                self.incomplete |= pom.parent.is_some();
-                Inherited::default()
+                let parent_missing = pom.parent.is_some();
+                self.incomplete |= parent_missing;
+                Inherited { parent_missing, ..Inherited::default() }
             }
         };
         let parent_ref = pom.parent.clone().unwrap_or_default();
@@ -1356,6 +1431,7 @@ impl Resolver {
         merge_plugins(&mut ctx.managed_plugins, &pom.managed_plugins);
         ctx.compiler.merge(&pom.compiler);
         ctx.managed_compiler.merge(&pom.managed_compiler);
+        ctx.has_extensions |= pom.has_extensions;
         let (on, implicit) = self.selection(&pom, project_dir, packaging);
         let active: Vec<&RawProfile> = pom.profiles.iter().zip(on).filter_map(|(p, on)| on.then_some(p)).collect();
         for p in &active {
@@ -1365,6 +1441,7 @@ impl Resolver {
             merge_plugins(&mut ctx.managed_plugins, &p.managed_plugins);
             ctx.compiler.merge(&p.compiler);
             ctx.managed_compiler.merge(&p.managed_compiler);
+            ctx.has_extensions |= p.has_extensions;
         }
         // User properties take precedence over the POM and its active profiles during interpolation.
         options.apply_properties(&mut ctx.properties);
@@ -2785,7 +2862,7 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
                 });
             }
         }
-        let plugins = plugins
+        let plugins: Vec<MavenPlugin> = plugins
             .iter()
             .map(|p| {
                 let version = p
@@ -2801,6 +2878,19 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
         // As maven-compiler-plugin hands it to javac: `release` wins over `source` and `target`, and
         // the plugin's configuration over the `maven.compiler.*` property it defaults to.
         let compiler = ctx.compiler.with_managed(&ctx.managed_compiler);
+        let compiler_id = compiler.compiler_id.as_deref().map(|v| i(v).trim().to_owned()).filter(|v| !v.is_empty());
+        let non_standard_packaging =
+            !matches!(packaging.as_str(), "jar" | "war" | "ear" | "ejb" | "pom" | "maven-plugin" | "bundle");
+        let mut non_java_compilers = NonJavaCompilers {
+            unknown: ctx.parent_missing
+                || ctx.has_extensions
+                || non_standard_packaging
+                || compiler_id.as_deref().is_some_and(|id| !id.eq_ignore_ascii_case("javac")),
+            ..NonJavaCompilers::default()
+        };
+        for p in &plugins {
+            non_java_compilers.record_plugin(&p.group_id, &p.artifact_id);
+        }
         let mut levels = vec![
             compiler.release,
             props.get("maven.compiler.release").cloned(),
@@ -2864,6 +2954,7 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
             system_paths,
             maven_system_paths,
             local_parents: Vec::new(),
+            non_java_compilers: Some(non_java_compilers),
             profiles: ctx.profiles.iter().map(|(id, ..)| id.clone()).collect(),
             java_version: jv,
             source_encoding,

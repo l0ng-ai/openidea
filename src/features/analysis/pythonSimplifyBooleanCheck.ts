@@ -5,8 +5,8 @@
  */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
-import { ViewPlugin, type EditorView } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
+import type { EditorView } from "@codemirror/view";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import {
   inspectionControlProviders,
   intentionProviders,
@@ -15,23 +15,25 @@ import {
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
-import { holdFileDiagnostics, inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
+import { inspectionsAt } from "@/editor/lsp/diagnostics";
 import { tx } from "@/platform/i18n";
 import {
-  applyProfile,
   enabledByDefault,
   inspectionOption,
   inspectionProfile,
   PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION,
   PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER,
-  subscribeInspectionProfile,
   type ProfileOverrides,
 } from "@/platform/inspections";
-import { isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
-import { pythonFactsOf } from "./pythonFacts";
-import { isSuppressed, suppressControls, type FactsOf } from "./pythonSuppression";
+import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { isSuppressed, suppressControls } from "./pythonSuppression";
+import {
+  latestSyntaxFacts,
+  latestSyntaxFindings,
+  pythonSyntaxInspection,
+  pythonSyntaxExtensions,
+} from "./pythonSyntaxRunner";
 
-const DEBOUNCE_MS = 400;
 const IGNORE_ZERO = "ignoreComparisonToZero";
 const PYTHON_SOURCE = "Python";
 
@@ -148,8 +150,9 @@ function scanStatement(
 export function simplifyBooleanCheckFindings(
   state: EditorState,
   ignoreComparisonToZero = true,
+  tree?: Tree,
 ): SimplifyBooleanCheckFinding[] {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const out: SimplifyBooleanCheckFinding[] = [];
   tree.iterate({
     enter: (ref) => {
@@ -164,149 +167,86 @@ const isOn = (profile: ProfileOverrides): boolean =>
   profile[PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION]?.enabled ??
   enabledByDefault(PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION);
 
-interface LatestFindings {
-  doc: Text;
-  findings: SimplifyBooleanCheckFinding[];
-}
-
-const latestFindings = new WeakMap<EditorView, LatestFindings>();
-const latestFacts = new WeakMap<EditorView, FactsOf>();
-
 /** Reports redundant boolean checks in Python documents and replaces them from `Alt+Enter`. */
 export function pythonSimplifyBooleanCheckExtension(ctx: EditorDocContext): Extension {
-  if (ctx.language !== "python" || ctx.virtual || ctx.readOnly || ctx.doc < 0) return [];
-  const plugin = ViewPlugin.define((view: EditorView) => {
-    if (!isTauri()) return {};
-    const release = holdFileDiagnostics(ctx.path, PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let generation = 0;
-    let destroyed = false;
-
-    const run = async () => {
-      const current = ++generation;
-      const doc = view.state.doc;
-      const profile = inspectionProfile();
-      if (!isOn(profile)) {
-        latestFindings.delete(view);
-        latestFacts.delete(view);
-        setFileDiagnostics(ctx.path, PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER, []);
-        return;
-      }
-      const findings = simplifyBooleanCheckFindings(
-        view.state,
-        inspectionOption(profile, PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION, IGNORE_ZERO),
-      );
-      if (!findings.length) {
-        latestFindings.delete(view);
-        latestFacts.delete(view);
-        setFileDiagnostics(ctx.path, PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER, []);
-        return;
-      }
-      try {
-        const facts = await pythonFactsOf(ctx.doc, doc);
-        if (destroyed || current !== generation || view.state.doc !== doc) return;
-        const now = inspectionProfile();
-        if (!isOn(now)) {
-          latestFindings.delete(view);
-          latestFacts.delete(view);
-          setFileDiagnostics(ctx.path, PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER, []);
-          return;
-        }
-        const diagnostics: Diagnostic[] = [];
-        const visible: SimplifyBooleanCheckFinding[] = [];
-        for (const finding of findings) {
-          const diagnostic: Diagnostic = {
-            range: offsetsToRange(doc, finding.from, finding.to),
-            severity: "info",
-            message: tx`Expression can be simplified`,
-            source: PYTHON_SOURCE,
-            code: PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION,
-          };
-          if (isSuppressed(diagnostic, facts.suppressions)) continue;
-          diagnostics.push(diagnostic);
-          visible.push(finding);
-        }
-        latestFindings.set(view, { doc, findings: visible });
-        latestFacts.set(view, { facts, doc });
-        setFileDiagnostics(ctx.path, PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER, [
-          ...applyProfile(now, PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER, diagnostics),
-        ]);
-      } catch (e) {
-        if (!destroyed && current === generation && !isCancelled(e)) console.debug("[pythonSimplifyBooleanCheck]", e);
-      }
-    };
-
-    const schedule = (delay = DEBOUNCE_MS) => {
-      clearTimeout(timer);
-      generation++;
-      latestFindings.delete(view);
-      latestFacts.delete(view);
-      timer = setTimeout(() => void run(), delay);
-    };
-
-    const offProfile = subscribeInspectionProfile(() => schedule(0));
-    void run();
-    return {
-      update: (update) => {
-        if (update.docChanged) schedule();
-      },
-      destroy: () => {
-        destroyed = true;
-        generation++;
-        clearTimeout(timer);
-        offProfile();
-        latestFindings.delete(view);
-        latestFacts.delete(view);
-        release();
-      },
-    };
-  });
-
-  const reports = (doc: Text, pos: number) =>
-    inspectionsAt(ctx.path, doc, pos).some((i) => i.id === PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION);
-
-  const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
-    if (view.state.readOnly) return [];
-    const current = latestFindings.get(view);
-    if (!current || current.doc !== view.state.doc || !isOn(inspectionProfile())) return [];
-    const { doc } = current;
-    const out: ContributedIntention[] = [];
-    for (const finding of current.findings) {
-      if (from > finding.to || to < finding.from) continue;
-      const pos = Math.max(finding.from, Math.min(finding.to, from));
-      if (!reports(doc, pos)) continue;
-      out.push({
-        id: `python.simplifyBooleanCheck:${finding.from}:${finding.to}`,
-        label: tx`Replace boolean expression with '${finding.replacement}'`,
-        quickFix: true,
-        run: () => {
-          // The document or profile may have changed while the popup was open.
-          if (view.state.readOnly || view.state.doc !== doc) return;
-          const now = inspectionProfile();
-          if (!isOn(now)) return;
-          const still = simplifyBooleanCheckFindings(
-            view.state,
-            inspectionOption(now, PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION, IGNORE_ZERO),
-          ).find((f) => f.from === finding.from && f.to === finding.to && f.replacement === finding.replacement);
-          if (!still || !reports(view.state.doc, still.from)) return;
-          view.dispatch({
-            changes: { from: still.from, to: still.to, insert: still.replacement },
-            userEvent: "input",
-          });
-        },
-      });
-    }
-    return out;
-  };
-
-  const suppress = inspectionControlProviders.of((view, id) => suppressControls(view, id, latestFacts.get(view)));
-  return [
-    plugin,
-    suppress,
-    quickFixProviders.of((view, from, to) => fixes(view, from, to)),
-    intentionProviders.of((view) => {
-      const { head } = view.state.selection.main;
-      return fixes(view, head, head);
-    }),
-  ];
+  return pythonSyntaxExtensions(ctx, [pythonSimplifyBooleanCheckInspection]);
 }
+
+export const pythonSimplifyBooleanCheckInspection = pythonSyntaxInspection<SimplifyBooleanCheckFinding>({
+  producer: PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER,
+  debugName: "pythonSimplifyBooleanCheck",
+  isOn,
+  find: (state, tree, profile) =>
+    simplifyBooleanCheckFindings(
+      state,
+      inspectionOption(profile, PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION, IGNORE_ZERO),
+      tree,
+    ),
+  report: (doc: Text, findings: readonly SimplifyBooleanCheckFinding[], facts: PythonFacts) => {
+    const diagnostics: Diagnostic[] = [];
+    const visible: SimplifyBooleanCheckFinding[] = [];
+    for (const finding of findings) {
+      const diagnostic: Diagnostic = {
+        range: offsetsToRange(doc, finding.from, finding.to),
+        severity: "info",
+        message: tx`Expression can be simplified`,
+        source: PYTHON_SOURCE,
+        code: PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION,
+      };
+      if (isSuppressed(diagnostic, facts.suppressions)) continue;
+      diagnostics.push(diagnostic);
+      visible.push(finding);
+    }
+    return { diagnostics, findings: visible };
+  },
+  controls: (ctx) => {
+    const reports = (doc: Text, pos: number) =>
+      inspectionsAt(ctx.path, doc, pos).some((i) => i.id === PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION);
+
+    const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
+      if (view.state.readOnly) return [];
+      const current = latestSyntaxFindings<SimplifyBooleanCheckFinding>(view, PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER);
+      if (!current || current.doc !== view.state.doc || !isOn(inspectionProfile())) return [];
+      const { doc } = current;
+      const out: ContributedIntention[] = [];
+      for (const finding of current.findings) {
+        if (from > finding.to || to < finding.from) continue;
+        const pos = Math.max(finding.from, Math.min(finding.to, from));
+        if (!reports(doc, pos)) continue;
+        out.push({
+          id: `python.simplifyBooleanCheck:${finding.from}:${finding.to}`,
+          label: tx`Replace boolean expression with '${finding.replacement}'`,
+          quickFix: true,
+          run: () => {
+            // The document or profile may have changed while the popup was open.
+            if (view.state.readOnly || view.state.doc !== doc) return;
+            const now = inspectionProfile();
+            if (!isOn(now)) return;
+            const still = simplifyBooleanCheckFindings(
+              view.state,
+              inspectionOption(now, PYTHON_SIMPLIFY_BOOLEAN_CHECK_INSPECTION, IGNORE_ZERO),
+            ).find((f) => f.from === finding.from && f.to === finding.to && f.replacement === finding.replacement);
+            if (!still || !reports(view.state.doc, still.from)) return;
+            view.dispatch({
+              changes: { from: still.from, to: still.to, insert: still.replacement },
+              userEvent: "input",
+            });
+          },
+        });
+      }
+      return out;
+    };
+
+    const suppress = inspectionControlProviders.of((view, id) =>
+      suppressControls(view, id, latestSyntaxFacts(view, PYTHON_SIMPLIFY_BOOLEAN_CHECK_PRODUCER)),
+    );
+    return [
+      suppress,
+      quickFixProviders.of((view, from, to) => fixes(view, from, to)),
+      intentionProviders.of((view) => {
+        const { head } = view.state.selection.main;
+        return fixes(view, head, head);
+      }),
+    ];
+  },
+});

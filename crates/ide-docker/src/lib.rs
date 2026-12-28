@@ -8,9 +8,11 @@ mod connection;
 mod engine;
 mod model;
 mod process;
+mod registry;
 
 pub use connection::*;
 pub use model::*;
+pub use registry::*;
 
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use process::Stream;
@@ -642,7 +644,7 @@ pub fn pull(
     let Some(auth) = auth else { return run_streaming(ep, None, &args, cancel, on_output) };
     let config = TempConfig::new()?;
     on_output(format!("Logging in to {} as {}", auth.address, auth.username));
-    login_in(ep, &config.dir, auth, Some(cancel))?;
+    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
     run_streaming(ep, Some(&config.dir), &args, cancel, on_output)
 }
 
@@ -667,7 +669,7 @@ pub fn push(
     let Some(auth) = auth else { return run_streaming(ep, None, &["push", target], cancel, on_output) };
     let config = TempConfig::new()?;
     on_output(format!("Logging in to {} as {}", auth.address, auth.username));
-    login_in(ep, &config.dir, auth, Some(cancel))?;
+    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
     run_streaming(ep, Some(&config.dir), &["push", target], cancel, on_output)
 }
 
@@ -675,33 +677,59 @@ pub fn push(
 /// stored in the user's docker config.
 pub fn login(ep: &DockerEndpoint, auth: &RegistryAuth) -> IdeResult<String> {
     let config = TempConfig::new()?;
-    login_in(ep, &config.dir, auth, None)
+    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), None)?)
 }
 
-fn login_in(
-    ep: &DockerEndpoint,
-    config: &Path,
-    auth: &RegistryAuth,
-    cancel: Option<&CancellationToken>,
-) -> IdeResult<String> {
-    let host = registry_host(&auth.address);
-    let user = auth.username.trim();
-    if host.is_empty() || host.starts_with('-') || user.is_empty() || user.starts_with('-') {
-        return Err(IdeError::invalid("the registry needs an address and a username"));
-    }
-    let mut args = vec!["login", "--username", user, "--password-stdin"];
-    // Docker Hub is the CLI's default server.
-    if host != "docker.io" {
-        args.push(&host);
-    }
-    let mut cmd = command(ep, &args)?;
-    cmd.env("DOCKER_CONFIG", config);
-    let out = process::run_with_input(cmd, QUICK, cancel, Some(&auth.password))?;
+/// [`login`] with a cancellation signal (stops the docker CLI child when cancelled).
+pub fn login_cancellable(ep: &DockerEndpoint, auth: &RegistryAuth, cancel: &CancellationToken) -> IdeResult<String> {
+    let config = TempConfig::new()?;
+    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)
+}
+
+fn login_answer(out: process::Output) -> IdeResult<String> {
     if out.success {
         Ok(out.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("Login Succeeded").to_owned())
     } else {
-        Err(failure(&args, &out.stderr, &out.stdout))
+        Err(failure(&["login"], &out.stderr, &out.stdout))
     }
+}
+
+/// Runs `docker login` through `ep`'s engine. With `auth`, it logs in with `auth`'s username
+/// and password on stdin and stores the result only in `config`. Without `auth`, it runs
+/// `docker login <registry>` with the user's own Docker configuration and stdin closed, so
+/// the Docker CLI uses its stored credentials or fails without prompting.
+pub(crate) fn login_in(
+    ep: &DockerEndpoint,
+    config: Option<&Path>,
+    address: &str,
+    auth: Option<&RegistryAuth>,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<process::Output> {
+    let host = registry_host(address);
+    if host.is_empty() || host.starts_with('-') {
+        return Err(IdeError::invalid("the registry needs an address and a username"));
+    }
+    let mut args = vec!["login"];
+    let mut password = None;
+    if let Some(auth) = auth {
+        let user = auth.username.trim();
+        if user.is_empty() || user.starts_with('-') {
+            return Err(IdeError::invalid("the registry needs an address and a username"));
+        }
+        args.extend(["--username", user, "--password-stdin"]);
+        // Docker Hub is the CLI's default server.
+        if host != "docker.io" {
+            args.push(&host);
+        }
+        password = Some(auth.password.as_str());
+    } else {
+        args.push(&host);
+    }
+    let mut cmd = command(ep, &args)?;
+    if let Some(dir) = config {
+        cmd.env("DOCKER_CONFIG", dir);
+    }
+    process::run_with_input(cmd, QUICK, cancel, password)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
