@@ -1529,10 +1529,9 @@ fn console_scripts(manifest: &toml::Table) -> Vec<(String, String)> {
 /// The `python -c` code importing `module` and calling `qualname` (through `getattr` for a
 /// dotted name), exiting with its return value as the wrapper `pip` installs for a console
 /// script does.
-fn console_script_code(module: &str, qualname: &str) -> String {
-    let mut code = format!(
-        "import importlib, sys; mod, _, attr = '{module}:{qualname}'.partition(':'); fn = importlib.import_module(mod);"
-    );
+fn console_script_code(name: &str, module: &str, qualname: &str) -> String {
+    // Its name, not `-c`, is what the script's usage text shows.
+    let mut code = format!("import importlib, sys; sys.argv[0] = '{name}'; fn = importlib.import_module('{module}');");
     for attr in qualname.split('.') {
         code.push_str(&format!(" fn = getattr(fn, '{attr}');"));
     }
@@ -1616,7 +1615,7 @@ fn detect_python(top: &Path, root: &Path, out: &mut Vec<RunConfig>) {
     if let Some(manifest) = read_toml(&root.join("pyproject.toml")) {
         for (name, target) in console_scripts(&manifest) {
             let Some((module, qualname)) = entry_point_target(&target) else { continue };
-            let code = console_script_code(module, qualname);
+            let code = console_script_code(&name, module, qualname);
             // `debugpy` has no launch conversion for `python -c` (`src/features/debugger/launch.ts`),
             // so project console scripts run only.
             out.push(py_run_config(
@@ -2362,15 +2361,15 @@ number = 3
         assert_eq!(
             configs[1].args[1],
             concat!(
-                "import importlib, sys; mod, _, attr = 'myapp.cli:main'.partition(':'); ",
-                "fn = importlib.import_module(mod); fn = getattr(fn, 'main'); sys.exit(fn())"
+                "import importlib, sys; sys.argv[0] = 'cli'; ",
+                "fn = importlib.import_module('myapp.cli'); fn = getattr(fn, 'main'); sys.exit(fn())"
             )
         );
         assert_eq!(
             configs[2].args[1],
             concat!(
-                "import importlib, sys; mod, _, attr = 'pkg.mod:Helper.run'.partition(':'); ",
-                "fn = importlib.import_module(mod); fn = getattr(fn, 'Helper'); fn = getattr(fn, 'run'); sys.exit(fn())"
+                "import importlib, sys; sys.argv[0] = 'helper'; ",
+                "fn = importlib.import_module('pkg.mod'); fn = getattr(fn, 'Helper'); fn = getattr(fn, 'run'); sys.exit(fn())"
             )
         );
     }
@@ -2398,8 +2397,8 @@ number = 3
             [
                 "-c".to_owned(),
                 concat!(
-                    "import importlib, sys; mod, _, attr = 'myapp.cli:main'.partition(':'); ",
-                    "fn = importlib.import_module(mod); fn = getattr(fn, 'main'); sys.exit(fn())"
+                    "import importlib, sys; sys.argv[0] = 'cli'; ",
+                    "fn = importlib.import_module('myapp.cli'); fn = getattr(fn, 'main'); sys.exit(fn())"
                 )
                 .to_owned(),
             ]
