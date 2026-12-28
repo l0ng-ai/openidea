@@ -54,6 +54,19 @@ export function bytecodeOf(uri: string): { classFile: string; binaryName: string
     : null;
 }
 
+/** Show Effective POM's document URI: `effective-pom:<hex of its JSON>/effective-pom.xml`. */
+export function effectivePomUri(pom: string): string {
+  const bytes = new TextEncoder().encode(JSON.stringify({ pom }));
+  const encoded = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `effective-pom:${encoded}/effective-pom.xml`;
+}
+
+/** The POM path carried by an `effective-pom:` URI. */
+export function effectivePomOf(uri: string): { pom: string } | null {
+  const v = hexJsonOf(uri, "effective-pom:");
+  return v && typeof v.pom === "string" ? { pom: v.pom } : null;
+}
+
 /** The package of a Show Bytecode document's class, `""` in the default package. */
 export function bytecodePackage(binaryName: string): string {
   return binaryName.slice(0, Math.max(0, binaryName.lastIndexOf(".")));
@@ -95,6 +108,9 @@ export function virtualContainer(uri: string): string {
   // `javap › com.acme`: the class's package.
   const bytecode = bytecodeOf(uri);
   if (bytecode) return ["javap", bytecodePackage(bytecode.binaryName)].filter(Boolean).join(" › ");
+  // `Effective POM › app/pom.xml`: the Maven module whose effective model is shown.
+  const effective = effectivePomOf(uri);
+  if (effective) return ["Effective POM", effective.pom].join(" › ");
   const scheme = uri.slice(0, uri.indexOf(":"));
   // `jar:///…/spring-boot-3.5.16.jar!/org/springframework/boot/X.class` → `spring-boot-3.5.16.jar › org.springframework.boot`
   const jar = scheme === "jar" ? /^jar:(?:file:)?(?:\/\/)?(.*?)!\/(.*)$/.exec(uri.split(/[?#]/)[0]!) : null;
@@ -141,6 +157,13 @@ export function invalidateVirtualDocument(uri: string): void {
 export function invalidateVirtualDocuments(): void {
   cache.clear();
   cachedDescriptions.clear();
+}
+
+/** Forgets cached Effective POM documents after a Maven reload; their URI stays the same. */
+export function invalidateEffectivePomDocuments(): void {
+  for (const uri of [...cache.keys()]) {
+    if (uri.startsWith("effective-pom:")) invalidateVirtualDocument(uri);
+  }
 }
 
 /** Resolved description of a cached virtual document (e.g. C# assembly name), if loaded. */

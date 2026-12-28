@@ -1290,6 +1290,8 @@ pub async fn build_sync(
             bridge.configure_maven(offline, bridge_profiles.clone());
         }
         if tool == BuildTool::Maven && model.maven.is_some() {
+            let p = project.clone();
+            let _ = blocking_value(move || refresh_effective_pom_documents(&p)).await;
             // Sources a generator wrote since the language server last heard of them.
             let (lsp, root) = (project.lsp.clone(), project.root.clone());
             tokio::spawn(async move { lsp.notify_generated_sources(&root).await });
@@ -1485,14 +1487,13 @@ async fn refresh_library_archives(
     }
 }
 
-/// The POM declaring `dependency` for the Maven module `pom` (project-relative): the
-/// module's own, else its nearest parent in the project; its path, text and declaration.
-fn declaring_pom(
+/// The POM of the Maven module `pom` (project-relative) and its parents in the project, nearest
+/// first, with their texts.
+pub(super) fn pom_and_parents(
     project: &Project,
     config: &Path,
     pom: &str,
-    dependency: &ArtifactKey,
-) -> IdeResult<(std::path::PathBuf, String, Range)> {
+) -> IdeResult<Vec<(std::path::PathBuf, String)>> {
     let scopes = workspace::scopes(project, config)?;
     let path = project.root.join(pom);
     let scope = scopes
@@ -1506,9 +1507,25 @@ fn declaring_pom(
         .iter()
         .find(|p| scope.root.join(&p.pom) == path)
         .ok_or_else(|| IdeError::not_found("Maven project is no longer linked"))?;
-    for rel in ide_build::pom_edit::declaring_poms(&model, &pom.pom) {
-        let path = scope.root.join(&rel);
-        let text = project.text_of(&path)?;
+    ide_build::pom_edit::declaring_poms(&model, &pom.pom)
+        .into_iter()
+        .map(|rel| {
+            let path = scope.root.join(rel);
+            let text = project.text_of(&path)?;
+            Ok((path, text))
+        })
+        .collect()
+}
+
+/// The POM declaring `dependency` for the Maven module `pom` (project-relative): the
+/// module's own, else its nearest parent in the project; its path, text and declaration.
+fn declaring_pom(
+    project: &Project,
+    config: &Path,
+    pom: &str,
+    dependency: &ArtifactKey,
+) -> IdeResult<(std::path::PathBuf, String, Range)> {
+    for (path, text) in pom_and_parents(project, config, pom)? {
         if let Some(range) = ide_build::pom_edit::declaration(&text, dependency) {
             return Ok((path, text, range));
         }
@@ -1790,6 +1807,124 @@ pub async fn maven_pom_model_problems(
     .await;
     host.end_request(request);
     result
+}
+
+/// Decodes the POM path carried by an `effective-pom:<hex of its JSON>/effective-pom.xml` URI.
+pub(super) fn effective_pom_uri_pom(uri: &str) -> Option<String> {
+    let hex = uri.strip_prefix("effective-pom:")?.split('/').next()?;
+    if hex.is_empty() || hex.len() % 2 != 0 {
+        return None;
+    }
+    let bytes: Vec<u8> =
+        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect::<Option<_>>()?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    json.get("pom")?.as_str().map(str::to_owned)
+}
+
+fn contains_pom(
+    top: &ide_build::maven::MavenProject,
+    target: &str,
+    projects: &[ide_build::maven::MavenProject],
+    depth: usize,
+) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    top.pom == target
+        || top.modules.iter().any(|module| {
+            module == target
+                || projects
+                    .iter()
+                    .find(|p| p.pom == *module)
+                    .is_some_and(|p| contains_pom(p, target, projects, depth + 1))
+        })
+}
+
+/// One Maven project's effective POM read from the last sync's cached `help:effective-pom` output.
+struct EffectivePom {
+    text: String,
+    display_name: String,
+    pom: String,
+}
+
+/// Reads the effective POM of one Maven project from the cache. Runs on the blocking pool; no Maven
+/// invocation.
+fn effective_pom_text(project: &Project, uri: &str) -> IdeResult<EffectivePom> {
+    let pom = effective_pom_uri_pom(uri).ok_or_else(|| IdeError::invalid("invalid effective-pom URI"))?;
+    let requested = if Path::new(&pom).is_absolute() { PathBuf::from(&pom) } else { project.root.join(&pom) };
+    let requested = ide_core::canonicalize(&requested).unwrap_or(requested);
+    let scope = workspace::scope_for(project, &requested)?;
+    let maven = load(&scope).maven.ok_or_else(|| IdeError::not_found("no Maven project"))?;
+    let target = maven
+        .projects
+        .iter()
+        .find(|p| {
+            ide_core::canonicalize(scope.root.join(&p.pom)).unwrap_or_else(|_| scope.root.join(&p.pom)) == requested
+        })
+        .ok_or_else(|| IdeError::not_found("Maven project not found"))?;
+    let tops: Vec<&ide_build::maven::MavenProject> = maven.projects.iter().filter(|p| !p.aggregated).collect();
+    let n = tops
+        .iter()
+        .position(|top| contains_pom(top, &target.pom, &maven.projects, 0))
+        .ok_or_else(|| IdeError::not_found("no top-level Maven project"))?;
+    let cached = scope.cache.join(format!("effective-pom-{n}.xml"));
+    let text = std::fs::read_to_string(&cached)
+        .map_err(|_| IdeError::not_found("Effective POM is not available; reload Maven projects first"))?;
+    let text = ide_build::maven::effective_pom_project(&text, &target.key())
+        .ok_or_else(|| IdeError::not_found("Effective POM is not available for this module"))?;
+    Ok(EffectivePom { text, display_name: target.display_name.clone(), pom: target.pom.clone() })
+}
+
+/// Open Effective POM buffers (their URI encodes the POM path).
+fn effective_pom_open_documents(documents: &ide_workspace::Documents) -> Vec<(DocId, String)> {
+    documents
+        .open_documents()
+        .into_iter()
+        .filter_map(|doc| Some((doc, documents.virtual_uri(doc).ok().flatten()?)))
+        .filter(|(_, uri)| uri.starts_with("effective-pom:"))
+        .collect()
+}
+
+/// Re-reads open Effective POM tabs after a Maven sync; their buffer would otherwise keep the
+/// resolution from before the reload even though the cached `effective-pom-N.xml` is up to date.
+fn refresh_effective_pom_documents(project: &Project) {
+    let documents = &project.documents;
+    for (doc, uri) in effective_pom_open_documents(documents) {
+        match effective_pom_text(project, &uri) {
+            Ok(pom) => {
+                if let Err(e) = documents.replace_virtual_from(doc, &pom.text, "utf-8", false, None) {
+                    tracing::debug!("refreshing {uri}: {e}");
+                }
+            }
+            Err(e) => tracing::debug!("refreshing {uri}: {e}"),
+        }
+    }
+}
+
+/// The read-only effective POM virtual document of one Maven project, read from the last sync's
+/// cached `help:effective-pom` output. Runs on the blocking pool; no Maven invocation.
+pub(crate) async fn effective_pom_virtual_document(
+    host: &Host,
+    window: &str,
+    uri: &str,
+) -> IdeResult<ide_lsp::types::VirtualDocument> {
+    let uri = uri.to_owned();
+    let project = host.project(window)?;
+    blocking(move || {
+        let pom = effective_pom_text(&project, &uri)?;
+        Ok(ide_lsp::types::VirtualDocument {
+            uri: uri.clone(),
+            text: pom.text,
+            language_id: ide_core::LanguageId::new("xml"),
+            title: format!("Effective POM ({})", pom.display_name),
+            description: Some(format!("{} › effective-pom", pom.pom)),
+            decompiled: false,
+            encoding: "utf-8".into(),
+            has_bom: false,
+            can_reload_encoding: false,
+        })
+    })
+    .await
 }
 
 fn gradle_modules_cache(root: &Path, settings: &Settings) -> Option<PathBuf> {
@@ -4686,5 +4821,35 @@ mod maven_duplicate_dependencies_tests {
         assert_eq!(dups[0].other_lines, vec![13]);
         assert_eq!(dups[1].coordinate, "org.acme.shared:core");
         assert_eq!(dups[1].other_lines, vec![9]);
+    }
+}
+
+#[cfg(test)]
+mod effective_pom_refresh_tests {
+    use super::effective_pom_open_documents;
+    use ide_workspace::Documents;
+    use std::sync::Arc;
+
+    #[test]
+    fn selects_only_open_effective_pom_buffers() {
+        let documents = Documents::new(Arc::new(|_| {}), Box::new(|_, _| ide_core::LanguageId::new("xml")));
+        let uri = "effective-pom:7b22706f6d223a226170702f706f6d2e786d6c227d/effective-pom.xml".to_owned();
+        let pom = documents
+            .open_virtual(&uri, ide_core::LanguageId::new("xml"), "<project/>", "utf-8", false, false)
+            .unwrap()
+            .id;
+        documents
+            .open_virtual(
+                "jdt://contents/lib.jar/p/X.class",
+                ide_core::LanguageId::new("xml"),
+                "<other/>",
+                "utf-8",
+                false,
+                false,
+            )
+            .unwrap();
+        assert_eq!(effective_pom_open_documents(&documents), vec![(pom, uri)]);
+        documents.close(pom);
+        assert!(effective_pom_open_documents(&documents).is_empty());
     }
 }

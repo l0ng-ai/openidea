@@ -677,6 +677,7 @@ maven_managed_declarations                   trusted            project_host bin
 maven_pom_model_problems                     trusted            project_host bindings async
 maven_spring_starters                        trusted            project_host bindings async
 maven_undefined_properties                   trusted            project_host bindings async
+maven_update_dependency_version              trusted            project_host bindings async
 maven_user_settings_file                     always             project_host bindings async
 mcp_agent_run_closed                         trusted            project_host bindings sync
 mcp_background_projects                      always             project_host bindings sync

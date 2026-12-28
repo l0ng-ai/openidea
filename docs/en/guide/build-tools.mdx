@@ -54,6 +54,8 @@ Toolbar:
 
 Profile checkboxes in the tree apply to every Maven run as well.
 
+Right-click a Maven project (or its `pom.xml`) and choose **Show Effective POM** to open the resolved POM from the last sync as a read-only XML editor tab (also available via Find Action).
+
 Right-click a dependency for **Jump to Source** (`F4`), which opens the module's `pom.xml` at its `<dependency>` (for a transitive dependency, the direct dependency that brings it in), or **Copy Coordinates**.
 
 ### Reloading after changes
@@ -120,7 +122,7 @@ OpenIDEA reads unsaved catalog edits without running Gradle. Gradle automaticall
 - version conflicts (**Show conflicts only**), as a tree or a list;
 - every path that brings a library in, with **Jump to Source** to the declaration.
 
-For Maven, **Exclude** adds an `<exclusion>` to the POM and reloads.
+For Maven, **Exclude** adds an `<exclusion>` to the POM and reloads. Right-click any dependency row and choose **Update to Latest Version** to check Maven Central and update the version in the POM that declares it (or add/update `<dependencyManagement>` for a transitive dependency), then reload the project.
 
 ## .NET
 

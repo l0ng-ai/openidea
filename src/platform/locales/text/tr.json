@@ -2782,7 +2782,6 @@
   "Newer dependency version available": "Bağımlılığın daha yeni bir sürümü mevcut",
   "Not found": "Bulunamadı",
   "Not found on PATH": "PATH üzerinde bulunamadı",
-  "Reports newer crate versions that Cargo.toml requirements do not already allow.": "Cargo.toml gereksinimlerinin henüz izin vermediği daha yeni crate sürümlerini bildirir.",
   "Run `auggie login` in a terminal.": "Bir terminalde `auggie login` komutunu çalıştırın.",
   "Run `claude auth login` in a terminal.": "Bir terminalde `claude auth login` komutunu çalıştırın.",
   "Run `codex login` in a terminal.": "Bir terminalde `codex login` komutunu çalıştırın.",

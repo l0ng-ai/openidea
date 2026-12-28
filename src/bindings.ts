@@ -2060,6 +2060,12 @@ export const commands = {
 	 */
 	mavenUndefinedProperties: (pom: string, request: RequestId) => typedError<PomUndefinedProperty[], IdeError>(__TAURI_INVOKE("maven_undefined_properties", { pom, request })),
 	/**
+	 *  Upgrades `group_id:artifact_id` to the latest published version, editing the POM that
+	 *  declares its version (or adding a `<dependencyManagement>` entry for a transitive dependency).
+	 *  Returns the new version, or `None` when no newer version is available.
+	 */
+	mavenUpdateDependencyVersion: (pom: string, groupId: string, artifactId: string, currentVersion: string, request: RequestId) => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_update_dependency_version", { pom, groupId, artifactId, currentVersion, request })),
+	/**
 	 *  Open settings.xml: the user `settings.xml` this project's Maven runs read — Settings › Maven ›
 	 *  User settings file, else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.
 	 *  The file may not exist yet.

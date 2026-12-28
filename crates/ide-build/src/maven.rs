@@ -3030,6 +3030,30 @@ pub fn parse_effective_pom_in(
     read_effective_pom(text, local_repo).0
 }
 
+/// Extracts the `<project>` XML of one module (`key` = `groupId:artifactId`) from the effective POM
+/// output cached by `help:effective-pom` (a `<projects>` wrapper or a single `<project>` root).
+/// Keeps the original XML declaration when present so the result opens as a standalone XML file.
+pub fn effective_pom_project(text: &str, key: &str) -> Option<String> {
+    let root = xml::parse(text)?;
+    let projects: Vec<&Element> =
+        if root.name == "projects" { root.children_named("project").collect() } else { vec![&root] };
+    for p in projects {
+        let raw = read_raw(p);
+        let group =
+            raw.group_id.clone().or(raw.parent.as_ref().map(|parent| parent.group_id.clone())).unwrap_or_default();
+        if format!("{group}:{}", raw.artifact_id) == key {
+            let xml = text.get(p.start..p.end)?;
+            let declaration = text.get(..root.start).unwrap_or("").trim();
+            return Some(if declaration.starts_with("<?xml") {
+                format!("{declaration}\n{xml}\n")
+            } else {
+                format!("{xml}\n")
+            });
+        }
+    }
+    None
+}
+
 type EffectiveProjects = Vec<(String, Vec<MavenPlugin>, Vec<MavenDependency>)>;
 
 /// The same, and whether a project asks for a version Maven looks up again each time (a range,
@@ -5266,6 +5290,80 @@ fn dependency_key(e: &Element, props: &HashMap<String, String>) -> Option<Depend
 /// The range of element `e` in `text`.
 fn range_of(text: &str, e: &Element) -> Range {
     Range::new(pos_at(text, e.start), pos_at(text, e.end))
+}
+
+/// A `<dependency>` version literal in a POM, with UTF-16 offsets of the `<version>` text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PomDependencyVersion {
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: String,
+    /// UTF-16 offset of the first character of the version text.
+    pub from: u32,
+    /// UTF-16 offset past the last character of the version text.
+    pub to: u32,
+}
+
+/// Literal version declarations of `<dependency>` elements in a POM, for Maven Central version
+/// inspection and completion. References (`${...}`), ranges and special versions are skipped.
+pub fn pom_dependency_versions(text: &str) -> Vec<PomDependencyVersion> {
+    let Ok(doc) = roxmltree::Document::parse(text) else {
+        return Vec::new();
+    };
+    let root = doc.root_element();
+    if root.tag_name().name() != "project" {
+        return Vec::new();
+    }
+    let ns = root.tag_name().namespace();
+    let mut out = Vec::new();
+    collect_dependency_versions(root, ns, text, &mut out);
+    out
+}
+
+fn collect_dependency_versions(
+    node: roxmltree::Node<'_, '_>,
+    ns: Option<&str>,
+    text: &str,
+    out: &mut Vec<PomDependencyVersion>,
+) {
+    if node.is_element() && node.tag_name().name() == "dependency" && node.tag_name().namespace() == ns {
+        let (Some(group), Some(artifact), Some(version)) =
+            (direct_text(node, "groupId", ns), direct_text(node, "artifactId", ns), direct_text(node, "version", ns))
+        else {
+            return;
+        };
+        if group.contains("${")
+            || artifact.contains("${")
+            || version.contains("${")
+            || version.starts_with('[')
+            || version.starts_with('(')
+            || matches!(version.as_str(), "LATEST" | "RELEASE")
+            || version.ends_with("-SNAPSHOT")
+        {
+            return;
+        }
+        if let Some(vnode) = child_elements(node, "version", ns).next() {
+            let span = vnode.range();
+            if let Some(open_end) = text.get(span.start..span.end).and_then(|s| s.find('>').map(|i| span.start + i + 1))
+            {
+                let raw = text.get(open_end..span.end.min(text.len())).unwrap_or("").split("</").next().unwrap_or("");
+                let from_byte = open_end + (raw.len() - raw.trim_start().len());
+                let to_byte = from_byte + raw.trim().len();
+                if to_byte > from_byte {
+                    out.push(PomDependencyVersion {
+                        group_id: group,
+                        artifact_id: artifact,
+                        version,
+                        from: text[..from_byte].encode_utf16().count() as u32,
+                        to: text[..to_byte].encode_utf16().count() as u32,
+                    });
+                }
+            }
+        }
+    }
+    for child in node.children() {
+        collect_dependency_versions(child, ns, text, out);
+    }
 }
 
 #[cfg(test)]
@@ -9518,6 +9616,59 @@ mod duplicate_dependency_tests {
         assert_eq!(unknown[0].detail, "dependancies");
         assert_eq!(unknown[0].container.as_deref(), Some("project"));
         assert_eq!(unknown[0].value.as_deref(), Some("dependencies"));
+    }
+
+    #[test]
+    fn pom_dependency_versions_reads_literal_versions_with_utf16_offsets() {
+        let pom = "<project>\n  <dependencies>\n    <dependency>\n      <groupId>org.apache.commons</groupId>\n      <artifactId>commons-lang3</artifactId>\n      <version>3.14.0</version>\n    </dependency>\n    <dependency>\n      <groupId>g</groupId>\n      <artifactId>prop</artifactId>\n      <version>${ver}</version>\n    </dependency>\n    <dependency>\n      <groupId>g</groupId>\n      <artifactId>snap</artifactId>\n      <version>1.0-SNAPSHOT</version>\n    </dependency>\n    <dependency>\n      <groupId>g</groupId>\n      <artifactId>range</artifactId>\n      <version>[1.0,2.0)</version>\n    </dependency>\n  </dependencies>\n</project>";
+        let found = pom_dependency_versions(pom);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].group_id, "org.apache.commons");
+        assert_eq!(found[0].artifact_id, "commons-lang3");
+        assert_eq!(found[0].version, "3.14.0");
+        let start = pom.find("3.14.0").unwrap();
+        let end = start + "3.14.0".len();
+        assert_eq!(found[0].from, pom[..start].encode_utf16().count() as u32);
+        assert_eq!(found[0].to, pom[..end].encode_utf16().count() as u32);
+
+        assert!(pom_dependency_versions("<project><a>${x}</a>").is_empty());
+    }
+
+    #[test]
+    fn effective_pom_project_extracts_the_requested_module_with_declaration() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<projects>
+  <project>
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>com.acme</groupId>
+    <artifactId>parent</artifactId>
+    <version>1.0</version>
+  </project>
+  <project>
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+      <groupId>com.acme</groupId>
+      <artifactId>parent</artifactId>
+      <version>1.0</version>
+    </parent>
+    <artifactId>app</artifactId>
+    <dependencies>
+      <dependency><groupId>g</groupId><artifactId>a</artifactId><version>1.2</version></dependency>
+    </dependencies>
+  </project>
+</projects>"#;
+        let app = effective_pom_project(xml, "com.acme:app").unwrap();
+        assert!(app.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project>"));
+        assert!(app.contains("<artifactId>app</artifactId>"));
+        assert!(app.contains("<version>1.2</version>"));
+        assert_eq!(app.matches("<project>").count(), 1);
+        assert!(!app.contains("<packaging>pom</packaging>"));
+        let parent = effective_pom_project(xml, "com.acme:parent").unwrap();
+        assert!(parent.contains("<artifactId>parent</artifactId>"));
+        assert!(!parent.contains("<artifactId>app</artifactId>"));
+        assert!(effective_pom_project(xml, "com.acme:missing").is_none());
+        let single = r#"<project><groupId>g</groupId><artifactId>a</artifactId></project>"#;
+        assert_eq!(effective_pom_project(single, "g:a").unwrap(), format!("{single}\n"));
     }
 
     #[test]
