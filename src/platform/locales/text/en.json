@@ -2964,6 +2964,7 @@
   "Fit conversation to the window width": "Fit conversation to the window width",
   "Fit to Window": "Fit to Window",
   "Fix": "Fix",
+  "Fix docstring": "Fix docstring",
   "Fix ESLint Problems": "Fix ESLint Problems",
   "Fix Ruff safe lint issues": "Fix Ruff safe lint issues",
   "Fix Stylelint Problems": "Fix Stylelint Problems",

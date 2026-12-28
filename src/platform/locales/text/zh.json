@@ -5112,6 +5112,7 @@
   "Fit conversation to the window width": "对话适应窗口宽度",
   "Fit to Window": "适应窗口",
   "Fix": "修复",
+  "Fix docstring": "修复文档字符串",
   "Fix ESLint Problems": "修复 ESLint 问题",
   "Fix Ruff safe lint issues": "修复 Ruff 安全的 lint 问题",
   "Fix Stylelint Problems": "修复 Stylelint 问题",
