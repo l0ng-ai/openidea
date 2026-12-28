@@ -371,7 +371,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       const found = exact(name, from);
       if (found.length) return Promise.resolve(found);
       const global = byName.get(name) ?? [];
-      const fallback = global.length === 1 ? global : [];
+      const fallback = global.length === 1 ? [...global] : [];
       if (!deps.moduleFile) return Promise.resolve(fallback);
       let resolved = answers.get(from);
       if (!resolved) answers.set(from, (resolved = new Map()));
