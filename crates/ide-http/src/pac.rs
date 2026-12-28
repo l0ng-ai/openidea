@@ -7,17 +7,17 @@
 //! browsers and IntelliJ IDEA (proxy-vole) do, caching the result per host.
 
 use hyper_util::client::proxy::matcher::Matcher;
-use ide_core::proxy_settings::{ProxyMode, ProxyRoute, ProxySettings};
+use ide_core::proxy_settings::{PROXY_ENV, ProxyMode, ProxyRoute, ProxySettings};
 use objc2_cf_network as cf;
 use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const PROXY_ENV: [&str; 6] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
 const PAC_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 const SCRIPT_TTL: Duration = Duration::from_secs(5 * 60);
 const RETRY_BACKOFF: Duration = Duration::from_secs(30);
@@ -36,6 +36,12 @@ fn env_no_proxy() -> String {
 fn system_settings() -> Option<CFRetained<CFDictionary>> {
     // SAFETY: plain CFNetwork call returning an owned CFDictionary or NULL.
     unsafe { cf::CFNetworkCopySystemProxySettings() }
+}
+
+/// Whether Auto mode follows a PAC. Its script starts loading, to be there once a child connects.
+pub(crate) fn pac_active() -> bool {
+    let settings = (!env_proxy_set()).then(system_settings).flatten();
+    settings.and_then(|settings| configured_pac(&settings)).map(ScriptSlot::shared).is_some()
 }
 
 /// Attaches a custom proxy following macOS's PAC or manual proxy, with the hosts it is bypassed
@@ -323,8 +329,11 @@ fn manual_proxy(
 }
 
 /// This computer is always reached directly, as in IntelliJ IDEA.
-fn is_loopback(url: &reqwest::Url) -> bool {
-    url.host_str().is_some_and(|host| ProxySettings::default().bypasses(host))
+pub(crate) fn is_loopback(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else { return false };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let ip = host.trim_matches(['[', ']']).parse::<IpAddr>().map(|ip| ip.to_canonical());
+    host == "localhost" || host.ends_with(".localhost") || ip.is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
 /// System Settings › Proxies › "Bypass proxy settings for these hosts & domains" and "Exclude
@@ -485,7 +494,7 @@ fn evaluate_sync(script: &str, url: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
@@ -570,6 +579,71 @@ mod tests {
         while slot.script().is_none() {
             assert!(Instant::now() < deadline, "PAC script did not finish loading in time");
             tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// A PAC script served to its own slot, for the tests of what asks for routes.
+    #[derive(Clone)]
+    pub(crate) struct Script {
+        url: String,
+        slot: Arc<ScriptSlot>,
+    }
+
+    impl Script {
+        fn at(port: u16) -> Self {
+            let url = format!("http://127.0.0.1:{port}/proxy.pac");
+            Self { slot: ScriptSlot::new(url.clone(), SCRIPT_TTL, RETRY_BACKOFF, ROUTE_TTL), url }
+        }
+
+        pub(crate) async fn loaded(body: &str) -> Self {
+            let script = Self::at(serve_pac(body.to_owned(), Arc::default()));
+            script.wait().await;
+            script
+        }
+
+        /// One that loads once the returned function has been called.
+        pub(crate) fn loading(body: &str) -> (Self, impl FnOnce() + use<>) {
+            let gate = Arc::new(AtomicBool::new(false));
+            let script = Self::at(serve_gated_pac(body.to_owned(), Arc::clone(&gate)));
+            (script, move || gate.store(true, Ordering::SeqCst))
+        }
+
+        pub(crate) async fn failed() -> Self {
+            let script = Self::at(TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
+            while !matches!(*script.slot.load.lock(), Load::Failed(_)) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            script
+        }
+
+        pub(crate) async fn wait(&self) {
+            wait_for_script(&self.slot).await;
+        }
+
+        /// The route of `url`, with a manual proxy on the `manual` port next to the script.
+        pub(crate) fn route(&self, url: &str, manual: Option<u16>) -> ProxyRoute {
+            let settings = || {
+                let mut entries = vec![
+                    (unsafe { cf::kCFNetworkProxiesProxyAutoConfigEnable }, as_cf_type(CFNumber::new_i32(1))),
+                    (
+                        unsafe { cf::kCFNetworkProxiesProxyAutoConfigURLString },
+                        as_cf_type(CFString::from_str(&self.url)),
+                    ),
+                ];
+                if let Some(port) = manual {
+                    let (host, port) = (|| as_cf_type(CFString::from_str("127.0.0.1")), i32::from(port));
+                    entries.extend([
+                        (unsafe { cf::kCFNetworkProxiesHTTPEnable }, as_cf_type(CFNumber::new_i32(1))),
+                        (unsafe { cf::kCFNetworkProxiesHTTPProxy }, host()),
+                        (unsafe { cf::kCFNetworkProxiesHTTPPort }, as_cf_type(CFNumber::new_i32(port))),
+                        (unsafe { cf::kCFNetworkProxiesHTTPSEnable }, as_cf_type(CFNumber::new_i32(1))),
+                        (unsafe { cf::kCFNetworkProxiesHTTPSProxy }, host()),
+                        (unsafe { cf::kCFNetworkProxiesHTTPSPort }, as_cf_type(CFNumber::new_i32(port))),
+                    ]);
+                }
+                Some(settings_dict(entries))
+            };
+            pac_route_from(url, false, settings, "", |_| Arc::clone(&self.slot)).unwrap()
         }
     }
 
@@ -875,6 +949,26 @@ mod tests {
             (unsafe { cf::kCFNetworkProxiesExceptionsList }, cf_string_array(exceptions)),
             (unsafe { cf::kCFNetworkProxiesExcludeSimpleHostnames }, as_cf_type(CFNumber::new_i32(i32::from(simple)))),
         ])
+    }
+
+    #[test]
+    fn this_computer_is_known_by_every_loopback_address() {
+        let loopback = |host: &str| is_loopback(&format!("http://{host}:8123/").parse().unwrap());
+        for host in [
+            "localhost",
+            "localhost.",
+            "app.localhost",
+            "127.0.0.1",
+            "127.0.0.2",
+            "0.0.0.0",
+            "[::1]",
+            "[::ffff:127.0.0.1]",
+        ] {
+            assert!(loopback(host), "{host}");
+        }
+        for host in ["localhost.example", "10.0.0.1", "[2001:db8::1]"] {
+            assert!(!loopback(host), "{host}");
+        }
     }
 
     #[test]

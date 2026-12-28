@@ -42,6 +42,34 @@ fn fake_venv(root: &Path, name: &str) -> std::path::PathBuf {
     py
 }
 
+/// A fake conda environment at `rel`: `conda-meta/` and a python executable in conda's
+/// layout for this platform (`bin/python` on Unix, `python.exe` at the prefix on Windows).
+fn fake_conda_env(root: &Path, rel: &str) -> std::path::PathBuf {
+    let env = root.join(rel);
+    std::fs::create_dir_all(env.join("conda-meta")).unwrap();
+    let py = if cfg!(windows) { env.join(exe("python")) } else { env.join("bin").join(exe("python")) };
+    std::fs::create_dir_all(py.parent().unwrap()).unwrap();
+    std::fs::write(&py, "").unwrap();
+    py
+}
+
+/// The folders `conda activate` puts on PATH, in order, for the environment at `env`.
+fn conda_path_dirs(env: &Path) -> Vec<std::path::PathBuf> {
+    if cfg!(windows) {
+        let library = env.join("Library");
+        vec![
+            env.to_path_buf(),
+            library.join("mingw-w64").join("bin"),
+            library.join("usr").join("bin"),
+            library.join("bin"),
+            env.join("Scripts"),
+            env.join("bin"),
+        ]
+    } else {
+        vec![env.join("bin")]
+    }
+}
+
 pub(crate) fn server(name: &str) -> LanguageServerConfig {
     LanguageServerConfig {
         name: name.into(),
@@ -333,6 +361,69 @@ fn pyright_gets_python_path_and_venv_env() {
     assert_eq!(opts["python"]["pythonPath"], py.to_string_lossy().as_ref());
     assert_eq!(cfg.env["VIRTUAL_ENV"], tmp.path().join(".venv").to_string_lossy());
     assert!(cfg.env["PATH"].starts_with(&*tmp.path().join(".venv").join(bin_dir()).to_string_lossy()));
+    assert!(!cfg.env.contains_key("CONDA_PREFIX"));
+    assert!(!cfg.env.contains_key("CONDA_DEFAULT_ENV"));
+}
+
+#[test]
+fn conda_interpreter_environment_reaches_python_language_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_conda_env(tmp.path(), "miniforge3/envs/ds");
+    let env = tmp.path().join("miniforge3/envs/ds");
+    let mut s = Settings::default();
+    s.languages.python.interpreter = python.to_string_lossy().into_owned();
+    for name in ["ty", "pyrefly", "ruff", "basedpyright"] {
+        let mut cfg = server(name);
+        configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+        if name == "basedpyright" {
+            let opts = serde_json::to_value(cfg.initialization_options.take().unwrap()).unwrap();
+            assert_eq!(opts["python"]["pythonPath"], python.to_string_lossy().as_ref());
+        }
+        assert_eq!(cfg.env["CONDA_PREFIX"], env.to_string_lossy(), "{name}");
+        assert_eq!(cfg.env["CONDA_DEFAULT_ENV"], "ds", "{name}");
+        assert!(!cfg.env.contains_key("VIRTUAL_ENV"), "{name}");
+        let path: Vec<_> = std::env::split_paths(&cfg.env["PATH"]).collect();
+        let expected = conda_path_dirs(&env);
+        assert_eq!(&path[..expected.len()], expected.as_slice(), "{name}: PATH");
+    }
+}
+
+#[test]
+fn conda_base_interpreter_is_named_base_for_python_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_conda_env(tmp.path(), "miniforge3");
+    let base = tmp.path().join("miniforge3");
+    std::fs::create_dir_all(base.join("condabin")).unwrap();
+    let mut s = Settings::default();
+    s.languages.python.interpreter = python.to_string_lossy().into_owned();
+    let mut cfg = server("ty");
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+    assert_eq!(cfg.env["CONDA_PREFIX"], base.to_string_lossy());
+    assert_eq!(cfg.env["CONDA_DEFAULT_ENV"], "base");
+    let path: Vec<_> = std::env::split_paths(&cfg.env["PATH"]).collect();
+    assert_eq!(path.first(), conda_path_dirs(&base).first());
+}
+
+#[test]
+fn language_server_env_settings_win_over_the_derived_conda_environment() {
+    use ide_core::settings::LanguageServerSettings;
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_conda_env(tmp.path(), "miniforge3/envs/ds");
+    let mut s = Settings::default();
+    s.languages.python.interpreter = python.to_string_lossy().into_owned();
+    s.language_servers.insert(
+        "ty".into(),
+        LanguageServerSettings {
+            env: BTreeMap::from([("CONDA_DEFAULT_ENV".into(), "mine".into()), ("PATH".into(), "/custom".into())]),
+            ..Default::default()
+        },
+    );
+    let mut cfg = server("ty");
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+    server_protocol_overrides(&mut cfg, &s);
+    assert_eq!(cfg.env["CONDA_PREFIX"], tmp.path().join("miniforge3/envs/ds").to_string_lossy());
+    assert_eq!(cfg.env["CONDA_DEFAULT_ENV"], "mine");
+    assert_eq!(cfg.env["PATH"], "/custom");
 }
 
 #[test]
@@ -361,6 +452,8 @@ fn a_run_target_interpreter_hides_local_pythons() {
     let opts = cfg.initialization_options.map(|o| serde_json::to_value(o).unwrap());
     assert!(opts.and_then(|o| o.pointer("/python/pythonPath").cloned()).is_none());
     assert!(!cfg.env.contains_key("VIRTUAL_ENV"));
+    assert!(!cfg.env.contains_key("CONDA_PREFIX"));
+    assert!(!cfg.env.contains_key("CONDA_DEFAULT_ENV"));
 }
 
 #[test]
