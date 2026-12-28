@@ -5,6 +5,50 @@ description: "Join a desktop, connect directly to a server, switch projects and 
 
 OpenIDEA Mobile is a client for your machines. Files, terminals and agents run there, not on your phone. You don't need an OpenIDEA account.
 
+## iOS
+
+### Supported devices and prerequisites
+
+- **iOS 15.0 or later** on an iPhone or iPad (arm64, Metal). The iOS build targets iOS 15.0 as set in `mobile/gen/apple/project.yml`.
+- A computer or Linux/macOS host to connect to, and a network path to it (P2P over the internet or LAN, or SSH).
+- For TestFlight: the Apple **TestFlight** app from the App Store.
+- For SSH connections: a compatible `openidea-server` on the SSH account's `PATH`; the phone does not install it automatically.
+- No OpenIDEA account is needed. Access is granted by pairing a desktop/server (or authorizing an SSH key), not by signing in.
+
+### Install the iOS app
+
+OpenIDEA's iOS builds are distributed through **TestFlight** (not the App Store). The `Mobile` release workflow uploads each iPhone/iPad build to App Store Connect when a `mobile-v<version>` tag is pushed; a signed `.ipa` can be produced locally with `mobile/scripts/testflight.sh`. To install:
+
+1. Install **TestFlight** from the App Store.
+2. Open the TestFlight invitation/link for the OpenIDEA Mobile build you were given and tap **Install** (or **Update**). If you do not have an invitation for the current build, ask in the project's issue tracker or Discord; TestFlight builds expire and must be refreshed.
+3. On first launch, allow **Local Network** access when iOS asks. OpenIDEA uses it to connect directly to paired computers and servers on the same Wi-Fi. You can change it later in **Settings › Privacy & Security › Local Network › OpenIDEA Mobile**.
+4. To build a development copy yourself on macOS with Xcode, follow `mobile/README.md` and `mobile/scripts/testflight.sh` (`--no-upload` exports a signed `.ipa`, `--unsigned` only archives).
+
+### First run, pairing and connecting
+
+There is no sign-in screen. The first screen is **Connections**; choose one of the routes below:
+
+- **Pair a desktop over P2P (recommended for local projects):** in OpenIDEA on the computer choose **Tools › Pair Mobile Device…**, then in the iPhone/iPad app tap **Scan QR Code** or **Enter pairing code manually**. Review the destination and **Device name**, then tap **Pair**. The desktop must stay running while you use its local projects or its open remote projects.
+- **Pair a server directly:** open the SSH or P2P project on the desktop, click the host in the status bar and choose **Pair Mobile Device with ‹host›…**; or run `openidea-server --serve` and `openidea-server pair` on the server. Scan the code with the phone. The desktop can be off afterwards.
+- **Connect directly over SSH:** tap **Connect via SSH**, enter host, port and user, choose or share a phone key (**Share Public Key**; authorize the public key on the SSH account), verify the host key fingerprint, then tap **Trust and Connect**. Jump hosts are not supported.
+
+After pairing, tap a saved project (or **Open Folder** on the host) to open it. The phone shows the project's files, terminal and agents from the host; switching projects uses **Switch Project** at the top of the workbench.
+
+### Using OpenIDEA on iOS
+
+- Files, terminals and agents run on the paired computer or server, not on the phone. Closing the app does not stop work running on the host.
+- **Agents** lists the project's tasks; tap one to read the conversation and answer approval requests. Check the host, branch and folder before replying, especially for a worktree task.
+- A new task can run in a separate Git worktree on the host, keeping its edits out of the shared checkout.
+- To remove a connection, swipe left on it and tap **Delete**, or open **⋮ › Delete Connection…**. For P2P this also asks the host to unpair the phone; for a lost phone see [Remove access](#remove-access).
+
+### Troubleshooting
+
+- **Cannot install or update the app:** check that the device runs iOS 15.0 or later. TestFlight builds expire; request a current build. An expired invitation or a build from another Apple team cannot be installed.
+- **No Local Network prompt or direct connections fail:** check **Settings › Privacy & Security › Local Network** and enable **OpenIDEA Mobile**; re-open the app.
+- **Pairing code expired or QR code not found:** request a new code on the desktop/server. Also check that the host is running and reachable; a relay is required when the phone and host are not on the same network.
+- **SSH fails:** confirm `openidea-server` is on the account's `PATH` on Linux/macOS and the public key is authorized. If the host key fingerprint changed, verify the change independently before trusting it.
+- **A project looks read-only or Restricted Mode is on:** trust the project only if you trust its contents, then reopen it.
+
 ## Add a connection
 
 In **Add Connection**, scan a QR code or tap **Enter pairing code manually** to pair over P2P (iroh) with either a desktop or a standalone server — the code identifies the destination automatically. Tap **Where do I find my QR code?** for desktop and server setup steps, or choose **Connect via SSH** to reach `openidea-server` directly over SSH.
