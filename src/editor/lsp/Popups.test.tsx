@@ -32,7 +32,7 @@ const { useDocWindow, useDocWindowOptions, hoverDoc, pushHistory, stepHistory, h
   await import("./docs");
 const { mountHoverDoc } = await import("./DocView");
 const { hoverSource } = await import("./hover");
-import type { ListPopupItem, ListPreview, LspPopup } from "./popupStore";
+import type { DocEntry, ListPopupItem, ListPreview, LspPopup } from "./popupStore";
 import popupStyles from "@/ui/Popup.module.css";
 import { registerImportsOnPasteActions } from "./importsOnPaste";
 import { EditorState } from "@codemirror/state";
@@ -803,6 +803,24 @@ describe("documentation", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /^Back/ }));
     fireEvent.click(more);
     expect(external()).not.toBeInTheDocument();
+  });
+
+  it("reads a popup entry's external documentation URL only when More Actions opens", () => {
+    let reads = 0;
+    const entry: DocEntry = {
+      markup: { kind: "plaintext", value: "docs" },
+      language: null,
+      get externalUrl() {
+        reads++;
+        return "https://example.com/manual";
+      },
+    };
+    openPopup({ kind: "doc", anchor: { x: 0, y: 0 }, entries: [entry], index: 0, themeClasses: "" });
+    render(<LspPopups />);
+    expect(reads).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "More Actions" }));
+    expect(screen.getByRole("menuitem", { name: "External Documentation" })).toBeInTheDocument();
+    expect(reads).toBeGreaterThan(0);
   });
 
   it("replaces the displayed document when a second popup moves to the same history slot", () => {

@@ -5,7 +5,7 @@
  * `python` / `python3` runs on the project interpreter: the backend swaps it at launch.
  */
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, type Sdk, type Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import type { RunConfigTypeContribution, RunConfigTypeField } from "@/workbench/contributions";
 import { formatArgs, parseArgs } from "./configs";
@@ -53,11 +53,42 @@ type InterpreterOption = { value: string; label: string; detail?: string };
 
 const interpreterPathKey = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "");
 
+/** Short-lived cache of the detected interpreters, shared by every dialog mount. */
+const DETECT_TTL_MS = 5000;
+let detectedSdks: {
+  root: string | null;
+  settings: Settings | null;
+  at: number;
+  promise: Promise<Sdk[]>;
+} | null = null;
+// A project switch or settings edit changes what detection sees: the next dialog reloads.
+useProject.subscribe(() => {
+  detectedSdks = null;
+});
+
+function detectPythonSdks(): Promise<Sdk[]> {
+  const { project, settings } = useProject.getState();
+  const root = project?.root ?? null;
+  const now = Date.now();
+  const cached = detectedSdks;
+  if (cached && cached.root === root && cached.settings === settings && now - cached.at < DETECT_TTL_MS) {
+    return cached.promise;
+  }
+  const promise = call(commands.sdkDetect("python"));
+  const entry = { root, settings, at: now, promise };
+  detectedSdks = entry;
+  // A failure is tried again next time.
+  promise.catch(() => {
+    if (detectedSdks === entry) detectedSdks = null;
+  });
+  return promise;
+}
+
 /** Detected interpreters (those removed on All Interpreters left out). */
 async function detectedInterpreterOptions(): Promise<InterpreterOption[]> {
   const python = projectPython();
   const hidden = new Set((python?.hiddenInterpreters ?? []).map(interpreterPathKey));
-  const sdks = await call(commands.sdkDetect("python"));
+  const sdks = await detectPythonSdks();
   return sdks
     .filter((sdk) => !hidden.has(interpreterPathKey(String(sdk.path))))
     .map((sdk) => ({ value: String(sdk.path), label: sdk.name || String(sdk.path), detail: String(sdk.path) }));

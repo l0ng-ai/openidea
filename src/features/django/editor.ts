@@ -4,7 +4,7 @@
  */
 import { registerEditorContribution, registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
-import { forgetTemplates } from "@/editor/templateResolution";
+import { forgetTemplates, isTemplateFilesChange, isTemplateRootSource } from "@/editor/templateResolution";
 import { onIndexListChanged } from "@/platform/indexState";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -45,7 +45,6 @@ import {
 /** What URL names are read from: a manage.py tells which folder modules are imported from. */
 const isUrls = (path: string) => /\/(?:urls|manage)\.py$/.test(path);
 const isPythonFile = (path: string) => path.endsWith(".py");
-const isTemplateFile = (path: string) => /[\\/]templates[\\/]/.test(path);
 const isTemplateTags = (path: string) => /[\\/]templatetags[\\/]/.test(path);
 
 /** A Django project's interpreter without type stubs gets the banner. */
@@ -117,9 +116,13 @@ export function activate(): () => void {
       if (changed.some(isUrls)) forgetUrlNames();
       if (changed.some(isModels)) forgetModels();
       if (changed.some(isSettings)) forgetSettings();
-      if (changed.some((path) => isPythonFile(path) || isTemplateFile(path))) forgetTemplateData();
+      if (changed.some((path) => isPythonFile(path) || isTemplateFilesChange(path))) forgetTemplateData();
       if (changed.some((path) => isTemplateTags(path) || isSettings(path))) forgetTemplateLibraries();
-      if ([...e.created, ...e.removed].some(isTemplateFile)) forgetTemplates();
+      if (
+        [...e.created, ...e.removed].some((path) => isTemplateFilesChange(String(path))) ||
+        e.modified.some((path) => isTemplateRootSource(String(path)))
+      )
+        forgetTemplates();
       if (changed.some(isStaticFilesChange)) forgetStaticFiles();
     }),
     // A fresh open races the index: manage.py, urls.py, models.py, templates and templatetags may not be indexed yet.
