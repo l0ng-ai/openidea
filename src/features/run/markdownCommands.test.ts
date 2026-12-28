@@ -12,6 +12,7 @@ import {
   trimPrompt,
   type CommandEntry,
 } from "./markdownCommands";
+import { previewBlockCommands } from "@/platform/markdownCommands";
 import { entryGutter } from "./npmGutter";
 
 const markdownCommands = (text: string, accepts: (line: string) => boolean) =>
@@ -190,6 +191,21 @@ describe("Markdown commands", () => {
   it("doesn't take a variable named like a tool for its command", () => {
     expect(markdownCommands("```php\n$mvn = new Maven();\n```", accepts)).toEqual([]);
     expect(markdownCommands("```text\n$ mvn test\n```", accepts).map((e) => e.lines)).toEqual([["mvn test"]]);
+  });
+});
+
+describe("Markdown preview commands", () => {
+  it("uses the same languages and parsing as the editor gutter", () => {
+    expect(previewBlockCommands("bash", "$ echo hi # note\necho there")).toEqual(["echo hi", "echo there"]);
+    expect(previewBlockCommands("console", "$ ls\noutput\n$ pwd")).toEqual(["ls", "pwd"]);
+    expect(previewBlockCommands("powershell", "$env:X = 1 # keep\n\n  ")).toEqual(["$env:X = 1 # keep"]);
+    expect(previewBlockCommands("bash", "cat <<EOF\n  # inside\nEOF")).toEqual(["cat <<EOF", "  # inside", "EOF"]);
+    expect(previewBlockCommands("bash", "# only a comment")).toEqual([]);
+    expect(previewBlockCommands("Bash", "ls")).toEqual(["ls"]);
+    expect(previewBlockCommands("python", "print(1)")).toEqual([]);
+    expect(previewBlockCommands("json", "{}")).toEqual([]);
+    expect(previewBlockCommands("mermaid", "graph TD")).toEqual([]);
+    expect(previewBlockCommands(null, "ls")).toEqual([]);
   });
 });
 

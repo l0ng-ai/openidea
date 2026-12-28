@@ -11,6 +11,7 @@ import { phpHighlight } from "./highlighting";
 import { phpInvertIfIntentions } from "./invertIf";
 import { phpIssetNestedAccessFixes, phpIssetNestedAccessIntentions } from "./issetNestedAccess";
 import { phpMissingKeywords } from "./keywords";
+import { phpModernCallFixes, phpModernCallIntentions } from "./modernCalls";
 import { phpLocalName } from "./locals";
 import { phpDocIntentions } from "./phpDoc";
 import { phpPromotePropertyIntentions } from "./promoteProperty";
@@ -21,6 +22,7 @@ import { phpTraditionalArrayLiteralFixes, phpTraditionalArrayLiteralIntentions }
 import { phpUnnecessaryDoubleQuotesFixes } from "./unnecessaryDoubleQuotes";
 import { phpUnnecessaryElseBranchFixes, phpUnnecessaryElseBranchIntentions } from "./unnecessaryElseBranch";
 import { phpShortListIntentions } from "./shortList";
+import { phpSwitchMatchFixes, phpSwitchMatchIntentions } from "./switchMatch";
 import { phpVoidReturnValueFixes, phpVoidReturnValueIntentions } from "./voidReturnValue";
 import { phpUnnecessaryStopStatementFixes, phpUnnecessaryStopStatementIntentions } from "./unnecessaryStopStatement";
 
@@ -117,8 +119,10 @@ const phpSemantics: LanguageSemantics = {
     ...phpDocIntentions(view),
     ...phpUnnecessaryStopStatementIntentions(view),
     ...phpUnnecessaryElseBranchIntentions(view),
+    ...phpSwitchMatchIntentions(view),
     ...phpIssetNestedAccessIntentions(view),
     ...phpArrayPushSingleElementIntentions(view),
+    ...phpModernCallIntentions(view),
     ...phpVoidReturnValueIntentions(view),
   ],
   // Alt+Enter lists local rows from `intentions`, not `quickFixes`: the caret intention covers
@@ -127,10 +131,12 @@ const phpSemantics: LanguageSemantics = {
   quickFixes: (view, from, to) => [
     ...phpUnnecessaryStopStatementFixes(view, from, to),
     ...phpUnnecessaryElseBranchFixes(view, from, to),
+    ...phpSwitchMatchFixes(view, from, to),
     ...phpIssetNestedAccessFixes(view, from, to),
     ...phpTraditionalArrayLiteralFixes(view, from, to),
     ...phpUnnecessaryDoubleQuotesFixes(view, from, to),
     ...phpArrayPushSingleElementFixes(view, from, to),
+    ...phpModernCallFixes(view, from, to),
     ...phpVoidReturnValueFixes(view, from, to),
   ],
   generate: phpGenerateEntries,
