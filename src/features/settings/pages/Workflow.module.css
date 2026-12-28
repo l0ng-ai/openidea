@@ -195,6 +195,22 @@
   border-bottom: 0;
   box-shadow: inset 0 -1px var(--border);
 }
+/* The sticky header covers the top of the focus ring. */
+.mappingRows:focus-visible th {
+  box-shadow:
+    inset 0 2px var(--focus-ring, var(--accent)),
+    inset 0 -1px var(--border);
+}
+.mappingRows:focus-visible th:first-child {
+  box-shadow:
+    inset 2px 2px var(--focus-ring, var(--accent)),
+    inset 0 -1px var(--border);
+}
+.mappingRows:focus-visible th:last-child {
+  box-shadow:
+    inset -2px 2px var(--focus-ring, var(--accent)),
+    inset 0 -1px var(--border);
+}
 .mappingVcsColumn {
   width: 112px;
 }
