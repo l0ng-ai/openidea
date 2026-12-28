@@ -38,7 +38,7 @@ const sdk = (path: string, name: string) => ({ path, name, version: null, source
 
 afterEach(() => {
   cleanup();
-  useProject.setState({ settings: null } as never);
+  useProject.setState({ project: null, settings: null } as never);
   ipc.detect.mockReset();
   ipc.probe.mockReset();
 });
@@ -227,6 +227,37 @@ describe("Python run configuration", () => {
     useProject.setState({ settings: { languages: { python: { hiddenInterpreters: [] } } } } as never);
     await waitFor(() => expect(ipc.detect).toHaveBeenCalledTimes(2));
     expect(await screen.findByRole("option", { name: /Python 3\.9/ })).toBeInTheDocument();
+  });
+
+  it("shares one detection across dialog mounts until the project or settings change", async () => {
+    ipc.detect.mockReturnValue([sdk(VENV, "Python 3.12 (app)")]);
+    const type = pythonType;
+    const config = newConfigOfType(type, []);
+    const form = () => (
+      <ConfigForm config={config} all={[config]} type={type} errors={{}} onChange={vi.fn()} modifyRequest={0} />
+    );
+    const first = render(form());
+    await waitFor(() => expect(ipc.detect).toHaveBeenCalledTimes(1));
+    first.unmount();
+
+    // A second dialog mount reuses the list instead of detecting again.
+    const second = render(form());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Interpreter" })).toBeInTheDocument());
+    expect(ipc.detect).toHaveBeenCalledTimes(1);
+    second.unmount();
+    // Direct calls share the same cached detection too.
+    expect(await interpreterOptions("")).toEqual([{ value: VENV, label: "Python 3.12 (app)", detail: VENV }]);
+    expect(await interpreterOptions("")).toEqual([{ value: VENV, label: "Python 3.12 (app)", detail: VENV }]);
+    expect(ipc.detect).toHaveBeenCalledTimes(1);
+
+    // Switching projects or editing settings drops the cached list.
+    useProject.setState({ project: { root: "/work/other" } as never });
+    expect(await interpreterOptions("")).toEqual([{ value: VENV, label: "Python 3.12 (app)", detail: VENV }]);
+    expect(ipc.detect).toHaveBeenCalledTimes(2);
+
+    useProject.setState({ settings: { languages: { python: { hiddenInterpreters: [VENV] } } } as never });
+    expect(await interpreterOptions("")).toEqual([]);
+    expect(ipc.detect).toHaveBeenCalledTimes(3);
   });
 
   it.each([

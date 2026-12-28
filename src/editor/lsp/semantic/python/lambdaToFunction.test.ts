@@ -123,6 +123,24 @@ describe("a lambda inside a statement", () => {
     );
   });
 
+  it("picks a name not used anywhere else in the file", () => {
+    expect(convert("def g():\n    return function, function1\na(¦lambda: 1)\n")).toBe(
+      "def g():\n    return function, function1\ndef function2():\n    return 1\na(function2)\n",
+    );
+    expect(convert("x = function\na(¦lambda: 1)\n")).toBe(
+      "x = function\ndef function1():\n    return 1\na(function1)\n",
+    );
+    expect(convert("a(¦lambda: 1)\nfunction = 2\n")).toBe(
+      "def function1():\n    return 1\na(function1)\nfunction = 2\n",
+    );
+  });
+
+  it("picks a name that only occurs inside longer identifiers", () => {
+    expect(convert("functionality = function1x = 1\na(¦lambda: 1)\n")).toBe(
+      "functionality = function1x = 1\ndef function():\n    return 1\na(function)\n",
+    );
+  });
+
   it("converts the innermost lambda at the caret", () => {
     expect(convert("f = lambda x: map(lambda y: ¦y, x)\n")).toBe(
       "def function(y):\n    return y\nf = lambda x: map(function, x)\n",

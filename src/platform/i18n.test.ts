@@ -434,6 +434,10 @@ describe("catalogs", () => {
     "FastAPI",
     // The FastAPI configuration's Application placeholder.
     "main:app",
+    // The Sphinx task's directory and builder placeholders.
+    "docs",
+    "docs/_build",
+    "html",
     "Flutter {framework}",
     "Dart {dart}",
     "C/C++",

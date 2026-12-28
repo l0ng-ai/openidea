@@ -3,8 +3,8 @@ use super::pytest_fixtures::{
     fixture_usages, rename_fixture,
 };
 use super::python_stubs::{
-    FileMeta, PythonStubLinks, counterpart_candidates, file_targets_cached, interpreter_site_packages, match_targets,
-    module_name, open_targets_cached, site_packages, stub_path,
+    FileMeta, PythonStubLinks, counterpart_candidates, file_targets_cached, match_targets, module_name,
+    open_targets_cached, stub_path,
 };
 use super::string_keys::{StringKeys, string_keys};
 use super::{blocking, library_files};
@@ -418,8 +418,8 @@ fn python_libraries_of(config_dir: &Path, project: &Project, path: &Path) -> Vec
     if let Some(dir) = holding {
         return vec![dir.to_path_buf()];
     }
-    super::sdk::effective_python_recent(config_dir, project, Some(path))
-        .map(|python| interpreter_site_packages(&python))
+    super::python::recent_effective_python(config_dir, project, path)
+        .map(|environment| environment.site_packages)
         .unwrap_or_default()
 }
 
@@ -794,13 +794,10 @@ pub async fn nav_python_stubs(host: &Host, window: &str, doc: DocId) -> IdeResul
             return Ok(PythonStubLinks::default());
         }
         let path = PathBuf::from(snap.path.clone());
-        // Modules are found in the project's Python roots and its virtualenv's site-packages.
+        // Modules are found in the project's Python roots and the interpreter's site-packages.
         let mut search = super::python::recent_paths(&project);
-        let settings = project.settings.effective();
-        if let Some(venv) =
-            ide_sdk::apply::python_interpreter(&project.root, &settings).and_then(|p| ide_sdk::venv_of(&p))
-        {
-            search.extend(site_packages(&venv));
+        if let Some(environment) = super::python::recent_python(&project) {
+            search.extend(environment.site_packages);
         }
         let module = module_name(&path, &search);
         let candidates = counterpart_candidates(&path, &stub_path(&project.root), module.as_deref(), &search);
@@ -890,10 +887,10 @@ pub async fn nav_python_library_imports(
         if language.as_str() != "python" {
             return Ok(Vec::new());
         }
-        let Some(python) = super::sdk::effective_python_recent(&config_dir, &project, Some(&path)) else {
+        let Some(environment) = super::python::recent_effective_python(&config_dir, &project, &path) else {
             return Ok(Vec::new());
         };
-        let roots = interpreter_site_packages(&python);
+        let roots = environment.site_packages;
         Ok(PYTHON_LIBRARIES.candidates(&roots, &syntax, &name, &token).unwrap_or_default())
     })
     .await;
