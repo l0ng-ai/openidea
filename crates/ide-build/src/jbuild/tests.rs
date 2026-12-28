@@ -4570,3 +4570,39 @@ fn a_change_in_a_shared_linked_module_reaches_every_user() {
     f.steps_of_launch();
     assert_eq!(run_app(&f.launch(false).class_paths), "2222");
 }
+
+#[test]
+fn a_skipped_test_compiles_when_it_is_run_or_recompiled() {
+    let pom = ROOT_POM.replacen("<properties>", "<properties><maven.test.skip>true</maven.test.skip>", 1);
+    assert_ne!(pom, ROOT_POM);
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &pom),
+        (
+            "lib/src/main/java/l/L.java",
+            "package l;\npublic class L { public static String name() { return \"l\"; } }\n",
+        ),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+        ("app/src/test/java/a/ATest.java", "package a;\npublic class ATest { String s = l.L.name(); }\n"),
+        ("app/src/test/resources/case.txt", "one\n"),
+        ("lib/src/test/java/l/Broken.java", "package l;\nclass Broken { Missing m; }\n"),
+    ]) else {
+        return;
+    };
+    // Ordinary builds follow the POM.
+    assert_eq!(f.build(Target::Project).failure, None);
+    let built = f.launch(true);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    let output = built.class_paths.iter().find(|dir| dir.join("a/ATest.class").is_file()).expect("the test's classes");
+    assert_eq!(fs::read_to_string(output.join("case.txt")).unwrap(), "one\n");
+    // Nothing changed: nothing to do.
+    f.steps();
+    assert_eq!(f.launch(true).failure, None);
+    assert_eq!(f.steps(), Vec::<String>::new());
+
+    let class = output.join("a/ATest.class");
+    fs::remove_file(&class).unwrap();
+    assert_eq!(f.build(Target::File(&f.root.join("app/src/test/java/a/ATest.java"))).failure, None);
+    assert!(class.is_file());
+    assert_eq!(f.build(Target::Project).failure, None);
+    assert!(class.is_file());
+}

@@ -1795,6 +1795,40 @@ describe("completion source", () => {
     },
   );
 
+  it.each([
+    ["for", "for", ["forEach", "format"]],
+    // A member can be named like any other key.
+    ["log", "log", ["log", "logAll"]],
+  ])("lists the postfix template %s where it belongs", async (key, typed, members) => {
+    const items = members.map((label) => ({
+      label,
+      insertText: label,
+      kind: "method",
+      additionalEdits: [],
+      commitCharacters: [],
+      server: 1,
+    }));
+    setInvokeRoute((cmd) => Promise.resolve(cmd === "lsp_completion" ? { isIncomplete: false, items } : null));
+    try {
+      const v = await editor("typescript", "items.", undefined, [
+        lspDoc.of({ doc: 1, path: "/p/a.ts", language: "typescript", uiMode: "TypeScript", readOnly: false }),
+        completionExtension(),
+      ]);
+      const order = () => currentCompletions(v.state).map((c) => `${c.type === "snippet" ? "postfix " : ""}${c.label}`);
+      const typeIn = (insert: string) => v.dispatch({ ...v.state.replaceSelection(insert), userEvent: "input.type" });
+      const own = items.map((item) => item.label);
+      typeIn(typed.slice(0, 2));
+      await vi.waitFor(() => expect(order().slice(0, own.length + 1)).toEqual([...own, `postfix ${key}`]));
+      typeIn(typed.slice(2));
+      const expected = key === "for" ? [`postfix ${key}`, ...own] : [...own, `postfix ${key}`];
+      await vi.waitFor(() => expect(order().slice(0, expected.length)).toEqual(expected));
+      typeIn("E");
+      await vi.waitFor(() => expect(order().filter((label) => label === `postfix ${key}`)).toEqual([]));
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
   it("offers postfix templates after a dot", async () => {
     const v = await editor("typescript", "items.");
     const r = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, false));

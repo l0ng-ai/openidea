@@ -1311,6 +1311,14 @@ async fn compact_and_lru_evict_idle_saved_task_histories_and_reload_on_demand() 
     // Unloaded history reloads seamlessly with identical entries.
     let picked_at = oldest.history_access.load(Ordering::Relaxed);
     assert_eq!(restored.entries(&ids[0], None).unwrap(), expected_first);
+    // Written once by this version, a conversation that was only read is unloaded without writing.
+    let path = task_file(tmp.path(), &ids[0]);
+    assert!(oldest.unload_history_if_idle(None));
+    let written = saves(&path);
+    assert_eq!(restored.entries(&ids[0], None).unwrap(), expected_first);
+    assert!(oldest.unload_history_if_idle(None));
+    assert_eq!(saves(&path), written);
+    assert_eq!(restored.entries(&ids[0], None).unwrap(), expected_first);
     // An eviction that picked it before this read leaves it loaded.
     assert!(!oldest.unload_history_if_idle(Some(picked_at)));
     assert!(oldest.state.lock().history.is_loaded());
@@ -3418,6 +3426,63 @@ async fn stale_queue_actions_refresh_the_queue_without_starting_another_turn() {
     }
     assert!(!handle.state.lock().busy);
     assert_eq!(mgr.unqueue("missing-task", &queued).unwrap_err().kind, ErrorKind::NotFound);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_keeps_queued_messages_when_the_agent_reports_a_normal_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let id = start_local_task(&mgr, None, "review").await;
+    mgr.prompt(&id, text("again"), false).await.unwrap();
+
+    // The agent returns end_turn when Stop cancels its permission request.
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+    assert_eq!(queued_texts(&mgr, &id), ["again"]);
+    assert_eq!(agent.prompts.lock().len(), 1);
+    assert!(!mgr.task_snapshot(&id).unwrap().unread);
+}
+
+#[tokio::test]
+async fn stop_after_send_now_keeps_the_message_queued() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let id = start_local_task(&mgr, None, "review").await;
+    mgr.prompt(&id, text("again"), false).await.unwrap();
+    let queued = mgr.task_snapshot(&id).unwrap().queue[0].id.clone();
+
+    mgr.send_queued_now(&id, &queued).await.unwrap();
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+    assert_eq!(queued_texts(&mgr, &id), ["again"]);
+    assert_eq!(agent.prompts.lock().len(), 1);
+}
+
+#[tokio::test]
+async fn stop_during_network_retry_leaves_the_next_prompt_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    agent.prompt_errors.lock().push_back((codes::INTERNAL_ERROR, "network error: connection reset by peer".into()));
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_network_probe(|_| false);
+    // Stop must wake the wait well before the next probe.
+    mgr.set_network_probe_delays(60_000, 60_000);
+    let task = mgr
+        .create(NewAgentTask { prompt: text("first"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    until(|| mgr.task_snapshot(&task.id).unwrap().retry.is_some()).await;
+    assert!(mgr.task_snapshot(&task.id).unwrap().retry.is_some());
+
+    mgr.cancel(&task.id, None).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(mgr.task_snapshot(&task.id).unwrap().retry.is_none());
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert_eq!(agent.prompts.lock().len(), 2);
+    assert_eq!(agent.prompts.lock()[1][0]["text"], "again");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -19131,7 +19196,7 @@ mod review {
             None,
             &json!({"sessionUpdate":"config_option_update", "configOptions":[{
                 "id":"mode","category":"mode","type":"select","currentValue":value,
-                "options":[{"value":"plan"},{"value":"acceptEdits"},{"value":"bypassPermissions"}]
+                "options":[{"value":"default"},{"value":"plan"},{"value":"acceptEdits"},{"value":"bypassPermissions"}]
             }]}),
         );
     }
@@ -19572,7 +19637,7 @@ exit $code
         let (repo, mgr) = setup();
         let first = start_with_option_off(&mgr).await;
         repo.write("b", "unreviewed\n");
-        mode(&mgr, &first, "bypassPermissions");
+        mode(&mgr, &first, "default");
         let second = start(&mgr).await;
         assert!(mgr.review_files().is_empty());
         finish(&mgr, &second).await;
@@ -19605,22 +19670,24 @@ exit $code
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn mode_switch_plan_accept_bypass_and_toggle() {
+    async fn mode_switch_plan_accept_bypass_default_and_toggle() {
         let (repo, mgr) = setup();
+        repo.write("a", "old\ngap\nmiddle\ngap\nlast\n");
         let id = start(&mgr).await;
         mode(&mgr, &id, "plan");
-        write(&repo, &mgr, "a", "plan\ngap\nlast\n");
+        write(&repo, &mgr, "a", "plan\ngap\nmiddle\ngap\nlast\n");
         mode(&mgr, &id, "acceptEdits");
-        write(&repo, &mgr, "a", "edit\ngap\nlast\n");
+        write(&repo, &mgr, "a", "edit\ngap\nmiddle\ngap\nlast\n");
         mode(&mgr, &id, "bypassPermissions");
-        write(&repo, &mgr, "a", "edit\ngap\nother\n");
-        mode(&mgr, &id, "acceptEdits");
+        write(&repo, &mgr, "a", "edit\ngap\nbypass\ngap\nlast\n");
+        mode(&mgr, &id, "default");
+        write(&repo, &mgr, "a", "edit\ngap\nbypass\ngap\nother\n");
+        mode(&mgr, &id, "bypassPermissions");
         mgr.set_review_setting_hook(|| false);
         mgr.review_setting_changed();
         write(&repo, &mgr, "b", "other\n");
         let hunks = mgr.review_hunks(&repo.dir.join("a")).unwrap().hunks;
-        assert_eq!(hunks.len(), 1);
-        assert_eq!(hunks[0].old_text, "plan\n");
+        assert_eq!(hunks.iter().map(|h| h.old_text.as_str()).collect::<Vec<_>>(), ["plan\n", "middle\n"]);
         assert_eq!(mgr.review_files().len(), 1);
         finish(&mgr, &id).await;
     }

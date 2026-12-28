@@ -664,7 +664,11 @@ async fn a_compaction_without_its_token_count_reads_the_context_usage() {
     let mut usage = Vec::new();
     for _ in 0..100 {
         usage = h.updates(&session, "usage_update");
-        if usage.last().is_some_and(|u| u["used"] == 4200) {
+        // The row's update is a second notification, sent after the usage.
+        let row = h.updates(&session, "tool_call_update").pop();
+        if usage.last().is_some_and(|u| u["used"] == 4200)
+            && row.is_some_and(|r| r["_meta"]["openidea"]["compaction"]["postTokens"] == 4200)
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;

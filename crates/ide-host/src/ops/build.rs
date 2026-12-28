@@ -20,6 +20,7 @@ use crate::ops::Channel;
 use crate::{Host, Project};
 use ide_command::command;
 
+use crate::sync_output::SyncOutput;
 use ide_build::compile::{self, BuildEvent, BuildKind, BuildResult};
 use ide_build::jbuild::Target;
 use ide_build::maven::completion::{
@@ -1185,6 +1186,7 @@ pub async fn build_sync(
     let config = host.config_dir.clone();
     let runtime = host.runtime.clone();
     let result = blocking(move || {
+        let output = SyncOutput::new(on_progress, runtime.clone());
         // AGP needs the SDK to configure the build: one that changed since the project opened
         // (a build just linked, a new `local.properties`) counts for this sync already.
         // The language servers follow at once, however the sync ends.
@@ -1198,6 +1200,7 @@ pub async fn build_sync(
         if selected.is_empty() {
             return Err(IdeError::not_found("Build project is no longer linked"));
         }
+        let roots: Vec<PathBuf> = selected.iter().map(|scope| scope.root.clone()).collect();
         for scope in selected {
             if token.is_cancelled() {
                 return Err(IdeError::cancelled());
@@ -1217,9 +1220,7 @@ pub async fn build_sync(
                 }
             }
             let options = SyncOptions { changed_only, ..sync_options(&scope, &current, offline, &profiles) };
-            let progress = |p: SyncProgress| {
-                let _ = on_progress.send(p);
-            };
+            let progress = |p: SyncProgress| output.send(p);
             match tool {
                 BuildTool::Maven if current.maven.is_some() => ide_build::sync_maven_skipping(
                     root,
@@ -1255,6 +1256,9 @@ pub async fn build_sync(
                 }
             }
         }
+        // The last build may have used other dependencies (another branch's): what it reported on
+        // unchanged files can no longer hold.
+        p.reported_files.clear_under(&roots, compile::DIAGNOSTICS_SOURCE, &p.sink);
         let load = p.maven_dirs.write().begin();
         let scopes = workspace::scopes(&p, &config)?;
         let model = published_model(&p.root, &scopes, tool, build_dir.as_deref(), offline, skip_model);
@@ -1361,8 +1365,10 @@ pub async fn sbt_sync(
     let project = host.project(window)?;
     let token = host.begin_project_request(window, request);
     let config = host.config_dir.clone();
+    let runtime = host.runtime.clone();
     let p = project.clone();
     let result = blocking(move || {
+        let output = SyncOutput::new(on_progress, runtime);
         let mut synced = false;
         let mut errors: Vec<String> = Vec::new();
         for scope in workspace::scopes(&p, &config)? {
@@ -1377,9 +1383,7 @@ pub async fn sbt_sync(
                     build,
                     &SyncOptions::default(),
                     &token,
-                    &|progress| {
-                        let _ = on_progress.send(progress);
-                    },
+                    &|progress| output.send(progress),
                 )?;
                 errors.extend(error);
                 synced = true;
@@ -1455,10 +1459,20 @@ async fn refresh_library_archives(
     if let Err(e) = lsp.java_refresh_archives(updates, &archives).await {
         tracing::debug!("openidea.java.refreshArchives: {e}");
     }
+    lsp.invalidate_library_archives(&archives);
+    refresh_changed_classes(lsp, documents, archives).await;
+}
+
+/// Shows open decompiled classes again whose class file or archive changed since it was read, or
+/// whose archive is one of `archives`.
+pub(super) async fn refresh_changed_classes(
+    lsp: &Arc<ide_lsp::LspManager>,
+    documents: &Arc<ide_workspace::Documents>,
+    archives: HashSet<PathBuf>,
+) {
     let changed = {
         let (lsp, documents) = (lsp.clone(), documents.clone());
         tokio::task::spawn_blocking(move || {
-            lsp.invalidate_library_archives(&archives);
             documents
                 .open_documents()
                 .into_iter()
@@ -3147,6 +3161,7 @@ pub(crate) async fn run_menu_build(
     if matches!(outcome.system, ide_build::compile::BuildSystem::Maven | ide_build::compile::BuildSystem::Javac) {
         project.lsp.sync_maven_generated_sources(&project.root).await;
     }
+    refresh_changed_classes(&project.lsp, &project.documents, HashSet::new()).await;
     Ok(outcome)
 }
 
@@ -3307,6 +3322,7 @@ pub async fn build_compile_file(
     if matches!(outcome.system, ide_build::compile::BuildSystem::Maven | ide_build::compile::BuildSystem::Javac) {
         project.lsp.sync_maven_generated_sources(&scope_root).await;
     }
+    refresh_changed_classes(&project.lsp, &project.documents, HashSet::new()).await;
     Ok(outcome)
 }
 
@@ -3437,6 +3453,7 @@ async fn run_dotnet_plan(
     })
     .await;
     host.end_request(request);
+    refresh_changed_classes(&project.lsp, &project.documents, HashSet::new()).await;
     result
 }
 

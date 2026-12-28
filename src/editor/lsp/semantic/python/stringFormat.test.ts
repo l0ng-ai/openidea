@@ -4,12 +4,12 @@ import { completedSyntaxTree } from "@/test/syntax";
 import { findLanguageDescription, loadSupport } from "../../../core/cm/languages";
 import { stringConversions } from "./stringFormat";
 
-/** `expr`'s conversions with the caret on its first character, by kind. */
-async function convert(expr: string): Promise<Record<string, string>> {
+/** `expr`'s conversions with the caret `at` characters into it, by kind. */
+async function convert(expr: string, at = 0): Promise<Record<string, string>> {
   const support = await loadSupport(findLanguageDescription("Python", "demo.py")!);
   const source = `x = ${expr}\n`;
   const state = EditorState.create({ doc: source, extensions: [support!] });
-  const found = stringConversions(completedSyntaxTree(state), state.doc, 4);
+  const found = stringConversions(completedSyntaxTree(state), state.doc, 4 + at);
   return Object.fromEntries(found.map((c) => [c.kind, c.text]));
 }
 
@@ -116,5 +116,84 @@ describe("Python string formatting conversions", () => {
     expect(await convert(`"%(b)s-%(a)s" % {"a": first(), "b": second()}`)).toEqual({
       format: `"{b}-{a}".format(a=first(), b=second())`,
     });
+  });
+
+  it("converts + concatenation rooted at a plain string literal to an f-string", async () => {
+    expect(await convert(`"a" + "b"`)).toEqual({ fString: `f"ab"` });
+    expect(await convert(`"a " + str(x) + "!"`)).toEqual({ fString: `f"a {x}!"` });
+    expect(await convert(`u'a' + 'b'`)).toEqual({ fString: `f'ab'` });
+    expect(await convert(`"a{b}" + "c"`)).toEqual({ fString: `f"a{{b}}c"` });
+    expect(await convert(`"a" + str(a + b)`)).toEqual({ fString: `f"a{a + b}"` });
+    expect(await convert(`"a" + str({1: 2})`)).toEqual({ fString: `f"a{ {1: 2}}"` });
+  });
+
+  it("converts nested + chains and inlines f-string operands", async () => {
+    const nested = `"a" + "b" + str(x) + "!"`;
+    expect(await convert(nested)).toEqual({ fString: `f"ab{x}!"` });
+    expect(await convert(nested, nested.indexOf(`"b"`))).toEqual({ fString: `f"ab{x}!"` });
+    expect(await convert(nested, nested.indexOf("str"))).toEqual({ fString: `f"ab{x}!"` });
+    expect(await convert(`"a" + f"{x}"`)).toEqual({ fString: `f"a{x}"` });
+    expect(await convert(`"a" + f"{x!r:>4}" + "b"`)).toEqual({ fString: `f"a{x!r:>4}b"` });
+    expect(await convert(`"a" + f"{d['k']}"`)).toEqual({ fString: `f"a{d['k']}"` });
+    expect(await convert(`"a" + f'{x}'`)).toEqual({ fString: `f"a{x}"` });
+  });
+
+  it("leaves + chains with unsafe operands alone", async () => {
+    const exprs = [
+      `"a" + name`,
+      `"a" + user.name`,
+      `"a" + str`,
+      `"a" + 1`,
+      `"a" + None`,
+      `"a" + b"b"`,
+      `b"a" + b"b"`,
+      `"a" + f(x)`,
+      `"a" + repr(x)`,
+      `"a" + ("b")`,
+      `"a" + (1 + 2)`,
+      `name + "a"`,
+      `f"{x}" + "a"`,
+      `"a" - "b"`,
+      `"a" + str()`,
+      `"a" + str(x, y)`,
+      `"a" + str(object=x)`,
+      `"a" + str(*args)`,
+      `"a" + str(x).upper()`,
+    ];
+    const results = await Promise.all(exprs.map((expr) => convert(expr)));
+    for (const [i, expr] of exprs.entries()) expect(results[i], expr).toEqual({});
+  });
+
+  it("escapes quotes and handles raw prefixes when merging literals", async () => {
+    expect(await convert(`"a" + 'b"c'`)).toEqual({ fString: `f"ab\\"c"` });
+    expect(await convert(`'a' + "b'c"`)).toEqual({ fString: `f'ab\\'c'` });
+    expect(await convert(`"a\\"b" + str(c)`)).toEqual({ fString: `f"a\\"b{c}"` });
+    expect(await convert(`"a" + f'"b" {x}'`)).toEqual({ fString: `f"a\\"b\\" {x}"` });
+    expect(await convert(`r'a' + r'b'`)).toEqual({ fString: `fr'ab'` });
+    expect(await convert(`r"a" + r'b"c'`)).toEqual({});
+    expect(await convert(`r"a" + "b"`)).toEqual({});
+    expect(await convert(`"a" + r"b"`)).toEqual({});
+  });
+
+  it("skips + chains whose operands contain comments", async () => {
+    expect(await convert(`("a" +  # note\n "b")`, 1)).toEqual({});
+    expect(await convert(`("a"  # note\n + "b")`, 1)).toEqual({});
+    expect(await convert(`"a" + str(  # note\n x)`)).toEqual({});
+    expect(await convert(`("a" + "b"  # note\n)`, 1)).toEqual({ fString: `f"ab"` });
+  });
+
+  it("skips inlined fields that older Pythons reject, as requires-python before 3.12 would", async () => {
+    const exprs = [
+      `"a" + str(d["k"])`,
+      `'a' + str(d['k'])`,
+      `'a' + str(r"\\n")`,
+      `'a' + str(f"#{x}")`,
+      `'a' + str((\n x\n))`,
+      `'a' + f"{d['k']}"`,
+      `"a" + f'{d["k"]}'`,
+    ];
+    const results = await Promise.all(exprs.map((expr) => convert(expr)));
+    for (const [i, expr] of exprs.entries()) expect(results[i], expr).toEqual({});
+    expect(await convert(`'a' + str(d["k"])`)).toEqual({ fString: `f'a{d["k"]}'` });
   });
 });

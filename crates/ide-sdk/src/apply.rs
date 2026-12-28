@@ -1337,9 +1337,12 @@ pub(crate) fn merge_init_options(cfg: &mut LanguageServerConfig, layer: Value) {
     }
 }
 
-/// The settings section a Python type checker reads its analysis settings from:
-/// basedpyright uses its own section, Pyright the `python` one. `None` for servers
-/// that have no `analysis.extraPaths` (ty, pyrefly, Ruff, pylsp, …).
+/// The settings section basedpyright and Pyright read `analysis.extraPaths` from:
+/// basedpyright uses its own section, Pyright the `python` one. `None` for the other
+/// Python servers: ty and Pyrefly take extra roots on `PYTHONPATH` instead (see
+/// [`configure_python_extra_paths`]), Ruff does not use `PYTHONPATH` for import
+/// classification, and the Python-implemented servers (pylsp, jedi-language-server,
+/// djlsp) must not have project roots on their own `sys.path`.
 fn python_analysis_section(name: &str) -> Option<&'static str> {
     match name {
         "basedpyright" => Some("basedpyright"),
@@ -1348,19 +1351,65 @@ fn python_analysis_section(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Adds attached dependency roots to basedpyright/Pyright's `analysis.extraPaths`, so
-/// imports into projects configured in Project Structure › Dependencies resolve in the
-/// editor too — not just in the IDE's own index/navigation.
+/// `PYTHONPATH` for ty/Pyrefly: the usable `roots` first, in order, then `existing`
+/// (the server's configured or inherited `PYTHONPATH`), de-duplicated keeping the first
+/// occurrence. A root holding the platform path-list separator is skipped (on Windows
+/// `join_paths` quotes it instead of failing, and each consumer would have to strip the
+/// quotes), as is one that cannot be joined; one bad entry does not lose the rest.
+/// `None` when there are no usable roots, leaving the environment as it was.
+pub(crate) fn python_path_with_roots(roots: &[PathBuf], existing: Option<OsString>) -> Option<String> {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        let holds_separator = root.as_os_str().to_string_lossy().contains(separator);
+        if !holds_separator && std::env::join_paths([root]).is_ok() && !paths.contains(root) {
+            paths.push(root.clone());
+        }
+    }
+    if paths.is_empty() {
+        return None;
+    }
+    if let Some(existing) = existing {
+        for path in std::env::split_paths(&existing) {
+            if !path.as_os_str().is_empty() && !paths.contains(&path) && std::env::join_paths([&path]).is_ok() {
+                paths.push(path);
+            }
+        }
+    }
+    let joined = std::env::join_paths(&paths).ok()?;
+    Some(joined.to_string_lossy().into_owned())
+}
+
+/// Gives attached dependency roots (Project Structure › Dependencies) and the folders
+/// added to the interpreter's paths to the Python type checkers, so imports into those
+/// projects resolve in the editor too — not just in the IDE's own index/navigation.
 ///
-/// Existing paths (from the user's `pyrightconfig.json` / `[tool.basedpyright]`, or a
-/// container run target) are kept first and de-duplicated: `merge` replaces arrays
-/// wholesale, so it cannot be used here. Paths are IPC-style (`/`-separated) to match
-/// the container snapshot's `extraPaths`.
+/// basedpyright and Pyright read `analysis.extraPaths`: existing paths (from the user's
+/// `pyrightconfig.json` / `[tool.basedpyright]`, or a container run target) are kept
+/// first and de-duplicated: `merge` replaces arrays wholesale, so it cannot be used
+/// here. Paths are IPC-style (`/`-separated) to match the container snapshot's
+/// `extraPaths`.
+///
+/// ty and Pyrefly read `PYTHONPATH` from their process environment instead: the roots
+/// go in front of the server's own `PYTHONPATH` in `cfg.env`, or the inherited one,
+/// de-duplicated. User-configured server environment is applied later by
+/// [`server_protocol_overrides`] and still wins. Ruff does not use `PYTHONPATH` for its
+/// import classification, and the Python-implemented servers (pylsp,
+/// jedi-language-server, djlsp) must not have project roots on their own `sys.path`,
+/// where they could shadow stdlib modules inside the server process; both are left
+/// untouched.
 pub fn configure_python_extra_paths(cfg: &mut LanguageServerConfig, roots: &[PathBuf]) {
-    let Some(section) = python_analysis_section(&cfg.name) else { return };
     if roots.is_empty() {
         return;
     }
+    if matches!(cfg.name.as_str(), "ty" | "pyrefly") {
+        let existing = cfg.env.get("PYTHONPATH").map(OsString::from).or_else(|| std::env::var_os("PYTHONPATH"));
+        if let Some(value) = python_path_with_roots(roots, existing) {
+            cfg.env.insert("PYTHONPATH".into(), value);
+        }
+        return;
+    }
+    let Some(section) = python_analysis_section(&cfg.name) else { return };
     let mut current =
         cfg.initialization_options.as_ref().and_then(|v| serde_json::to_value(v).ok()).unwrap_or_else(|| json!({}));
     let mut node = &mut current;
@@ -1672,6 +1721,12 @@ pub fn configure_server_with_trust(
             if let Some(venv) = venv_of(&python) {
                 cfg.env.insert("VIRTUAL_ENV".into(), venv.to_string_lossy().into_owned());
                 path_dirs.push(venv.join(bin_dir()));
+            } else if let Some(prefix) = conda_env_prefix(&python) {
+                // Conda and Pixi environments have no `pyvenv.cfg`: give the server what
+                // `conda activate` sets for Run/Debug, with the environment's folders first on PATH.
+                cfg.env.insert("CONDA_PREFIX".into(), prefix.to_string_lossy().into_owned());
+                cfg.env.insert("CONDA_DEFAULT_ENV".into(), ide_run::python_path::conda_env_name(&prefix));
+                path_dirs.splice(0..0, ide_run::python_path::conda_dirs(&prefix, cfg!(windows)));
             }
         }
     }

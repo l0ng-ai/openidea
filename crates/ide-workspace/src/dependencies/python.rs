@@ -1,7 +1,10 @@
 //! Python requirements in requirements files and `pyproject.toml`. Whether one is
 //! satisfied is up to the interpreter (`ide-sdk`): markers depend on it.
-use super::ManifestDependency;
+use super::{DependencyUpdate, ManifestDependency};
+use pep508_rs::pep440_rs::{Operator, Version, VersionSpecifier, VersionSpecifiers};
+use pep508_rs::{Requirement, VerbatimUrl, VersionOrUrl};
 use std::path::Path;
+use std::str::FromStr;
 use toml_edit::{Document, Item, TableLike};
 
 /// `requirements.txt`, `requirements-dev.txt`, `dev-requirements.txt`.
@@ -70,6 +73,210 @@ pub fn manifest(path: &Path, text: &str, read: &dyn Fn(&Path) -> Option<String>)
     } else {
         PythonManifest::default()
     }
+}
+
+/// The newest release a requirement should move to, and the requirement rewritten to use it.
+///
+/// Single-clause requirements (`==`, `~=`, `>=`, and `==x.*`) move to the newest release,
+/// preferring final releases unless the requirement already names a pre-release or no final
+/// release exists. `~=` keeps its release-segment count so the compatibility range stays the
+/// same shape (`~=1.4` becomes `~=2.5`, not `~=2.5.1`). Compound specifiers keep their bounds:
+/// the newest release the whole specifier allows is used, raising only its lower bound
+/// (`>=`), e.g. `>=4.2,<5` becomes `>=4.2.10,<5`. Extras, markers and specifier spacing stay.
+pub fn update(requirement: &str, versions: &[String]) -> Option<DependencyUpdate> {
+    let parsed = Requirement::<VerbatimUrl>::from_str(requirement).ok()?;
+    let Some(VersionOrUrl::VersionSpecifier(specifiers)) = &parsed.version_or_url else {
+        return None;
+    };
+    if specifiers.is_empty() {
+        return None;
+    }
+    let (spec_start, spec_end) = specifier_span(requirement)?;
+    let specifier_text = &requirement[spec_start..spec_end];
+    let clauses = parse_clauses(specifier_text)?;
+    let releases: Vec<(Version, &str)> =
+        versions.iter().filter_map(|raw| Version::from_str(raw).ok().map(|version| (version, raw.as_str()))).collect();
+    if releases.is_empty() {
+        return None;
+    }
+    let allow_prerelease = specifiers.iter().any(VersionSpecifier::any_prerelease);
+    let has_final = releases.iter().any(|(version, _)| !version.any_prerelease());
+    let allowed: Vec<&(Version, &str)> =
+        releases.iter().filter(|release| allow_prerelease || !has_final || !release.0.any_prerelease()).collect();
+    if allowed.is_empty() {
+        return None;
+    }
+    let (target, new_specifier) = if clauses.len() == 1 {
+        let clause = &clauses[0];
+        let target = allowed.iter().copied().max_by(|a, b| a.0.cmp(&b.0))?;
+        if target.0 <= clause.version {
+            return None;
+        }
+        let token = match clause.operator {
+            Operator::Equal | Operator::GreaterThanEqual => target.1.to_owned(),
+            Operator::EqualStar => {
+                format!("{}.*", compatible_precision(target, clause.version.release().len()))
+            }
+            Operator::TildeEqual => compatible_precision(target, clause.version.release().len()),
+            _ => return None,
+        };
+        (target, rewrite_clause(specifier_text, clause, &token))
+    } else {
+        let target =
+            allowed.iter().copied().filter(|release| specifiers.contains(&release.0)).max_by(|a, b| a.0.cmp(&b.0))?;
+        let clause = clauses
+            .iter()
+            .filter(|clause| clause.operator == Operator::GreaterThanEqual)
+            .max_by(|a, b| a.version.cmp(&b.version))?;
+        if target.0 <= clause.version {
+            return None;
+        }
+        (target, rewrite_clause(specifier_text, clause, target.1))
+    };
+    if new_specifier == specifier_text {
+        return None;
+    }
+    if !VersionSpecifiers::from_str(&new_specifier).ok()?.contains(&target.0) {
+        return None;
+    }
+    Some(DependencyUpdate {
+        latest: target.1.to_owned(),
+        replacement: format!("{}{}{}", &requirement[..spec_start], new_specifier, &requirement[spec_end..]),
+    })
+}
+
+/// Whether the manifest itself names a package index other than PyPI: pip's options in a
+/// requirements file, or uv, Poetry and PDM sources in `pyproject.toml`.
+pub fn names_index(text: &str) -> bool {
+    const OPTIONS: [&str; 3] = ["-i", "--index-url", "--extra-index-url"];
+    const SOURCES: [&str; 3] = ["[[tool.uv.index]]", "[[tool.poetry.source]]", "[[tool.pdm.source]]"];
+    text.lines().map(str::trim).any(|line| {
+        let option = OPTIONS.iter().find_map(|option| line.strip_prefix(option)).is_some_and(|rest| {
+            let url = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
+            url.len() < rest.len() && !url.starts_with("https://pypi.org/simple")
+        });
+        option || SOURCES.contains(&line)
+    })
+}
+
+/// Whether `requirement` is a plain package requirement from the index (`requests>=2`),
+/// rather than a direct URL reference (`pkg @ https://…`).
+pub fn registry_requirement(requirement: &str) -> bool {
+    if let Ok(parsed) = Requirement::<VerbatimUrl>::from_str(requirement) {
+        return !matches!(parsed.version_or_url, Some(VersionOrUrl::Url(_)));
+    }
+    let head = requirement.split(';').next().unwrap_or(requirement);
+    !head.contains('@')
+}
+
+struct Clause {
+    index: usize,
+    operator: Operator,
+    version: Version,
+    /// Byte range of the version token in the clause's comma-separated segment.
+    version_start: usize,
+    version_end: usize,
+}
+
+/// The operator and version parts of a PEP 440 specifier, with their text positions.
+fn parse_clauses(specifier_text: &str) -> Option<Vec<Clause>> {
+    const OPERATORS: [&str; 8] = ["===", "~=", "==", "!=", "<=", ">=", "<", ">"];
+    let mut clauses = Vec::new();
+    for (index, segment) in specifier_text.split(',').enumerate() {
+        let trimmed = segment.trim();
+        let operator = OPERATORS.iter().find(|operator| trimmed.starts_with(**operator))?;
+        let specifier = VersionSpecifier::from_str(trimmed).ok()?;
+        let after = &trimmed[operator.len()..];
+        let version_lead = after.len() - after.trim_start().len();
+        let version_text = after.trim_start();
+        if version_text.is_empty() || version_text.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let lead = segment.len() - segment.trim_start().len();
+        let version_start = lead + operator.len() + version_lead;
+        clauses.push(Clause {
+            index,
+            operator: *specifier.operator(),
+            version: specifier.version().clone(),
+            version_start,
+            version_end: version_start + version_text.len(),
+        });
+    }
+    (!clauses.is_empty()).then_some(clauses)
+}
+
+/// The requirement's version specifier, without any parentheses or surrounding whitespace.
+fn specifier_span(requirement: &str) -> Option<(usize, usize)> {
+    let bytes = requirement.as_bytes();
+    let skip_space = |mut at: usize| {
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        at
+    };
+    let mut at = skip_space(0);
+    let name_start = at;
+    while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || matches!(bytes[at], b'-' | b'_' | b'.')) {
+        at += 1;
+    }
+    if at == name_start {
+        return None;
+    }
+    at = skip_space(at);
+    if bytes.get(at) == Some(&b'[') {
+        let close = bytes[at..].iter().position(|&b| b == b']')? + at;
+        at = skip_space(close + 1);
+    }
+    if at >= bytes.len() || bytes[at] == b';' {
+        return None;
+    }
+    if bytes[at] == b'@' {
+        return None;
+    }
+    if bytes[at] == b'(' {
+        at = skip_space(at + 1);
+        let close = bytes[at..].iter().position(|&b| b == b')')? + at;
+        let mut end = close;
+        while end > at && bytes[end - 1].is_ascii_whitespace() {
+            end -= 1;
+        }
+        return (end > at).then_some((at, end));
+    }
+    let close = bytes[at..].iter().position(|&b| b == b';').map_or(bytes.len(), |position| at + position);
+    let mut end = close;
+    while end > at && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    (end > at).then_some((at, end))
+}
+
+/// A final release trimmed or zero-padded to `precision` segments; pre, post and local
+/// releases keep their full spelling so the rewrite doesn't drop them.
+fn compatible_precision(target: &(Version, &str), precision: usize) -> String {
+    let (version, raw) = target;
+    if version.epoch() != 0 || version.any_prerelease() || version.post().is_some() || !version.local().is_empty() {
+        return (*raw).to_owned();
+    }
+    (0..precision)
+        .map(|index| version.release().get(index).copied().unwrap_or(0).to_string())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn rewrite_clause(specifier_text: &str, clause: &Clause, token: &str) -> String {
+    specifier_text
+        .split(',')
+        .enumerate()
+        .map(|(index, segment)| {
+            if index != clause.index {
+                return segment.to_owned();
+            }
+            let mut replaced = segment.to_owned();
+            replaced.replace_range(clause.version_start..clause.version_end, token);
+            replaced
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// PEP 503: `Typing_Extensions` and `typing.extensions` are `typing-extensions`.
@@ -615,5 +822,103 @@ local-lib = { path = "../local" }
     fn names_normalize_per_pep_503() {
         assert_eq!(normalize("Typing__Extensions"), "typing-extensions");
         assert_eq!(normalize("zope.interface"), "zope-interface");
+    }
+
+    #[test]
+    fn finds_an_index_named_by_the_manifest() {
+        for text in [
+            "requests\n--index-url https://pypi.acme.dev/simple\n",
+            "--extra-index-url=https://pypi.acme.dev/simple\n",
+            "-i https://pypi.acme.dev/simple\n",
+            "[project]\n[[tool.uv.index]]\nurl = \"https://pypi.acme.dev\"\n",
+            "[[tool.poetry.source]]\n",
+        ] {
+            assert!(names_index(text), "{text}");
+        }
+        for text in ["requests>=2\n", "--index-url https://pypi.org/simple\n", "-r base.txt\n", "-invalid\n"] {
+            assert!(!names_index(text), "{text}");
+        }
+    }
+
+    fn releases(list: &[&str]) -> Vec<String> {
+        list.iter().map(|version| (*version).to_owned()).collect()
+    }
+
+    #[test]
+    fn updates_requirements_to_the_newest_release_preserving_shape() {
+        let latest = releases(&["2.32.3", "2.31.0"]);
+        let exact = update("requests==2.31.0", &latest).unwrap();
+        assert_eq!((exact.latest.as_str(), exact.replacement.as_str()), ("2.32.3", "requests==2.32.3"));
+        let floor = update("requests >= 2.0", &releases(&["3.0.0", "2.32.3"])).unwrap();
+        assert_eq!((floor.latest.as_str(), floor.replacement.as_str()), ("3.0.0", "requests >= 3.0.0"));
+        let compatible = update("requests~=1.4", &releases(&["2.5.1", "1.4.9"])).unwrap();
+        assert_eq!((compatible.latest.as_str(), compatible.replacement.as_str()), ("2.5.1", "requests~=2.5"));
+        let patch = update("requests~=1.4.2", &releases(&["1.4.9", "1.4.2"])).unwrap();
+        assert_eq!((patch.latest.as_str(), patch.replacement.as_str()), ("1.4.9", "requests~=1.4.9"));
+        assert!(update("requests==3.0", &latest).is_none());
+        assert!(update("requests>=2.32.3", &latest).is_none());
+        assert!(update("requests", &latest).is_none());
+    }
+
+    #[test]
+    fn keeps_extras_markers_and_parentheses() {
+        let latest = releases(&["3.0.0", "2.32.3"]);
+        let extras = update("requests[socks]>=2.31 ; python_version >= \"3.10\"", &latest).unwrap();
+        assert_eq!(extras.latest, "3.0.0");
+        assert_eq!(extras.replacement, "requests[socks]>=3.0.0 ; python_version >= \"3.10\"");
+        let parenthesized = update("flask (>=2)", &releases(&["3.0.0"])).unwrap();
+        assert_eq!(parenthesized.replacement, "flask (>=3.0.0)");
+        let marker =
+            update("typing_extensions[extra]>=4.0 ; python_version < \"3.11\"", &releases(&["4.2.0"])).unwrap();
+        assert_eq!(marker.replacement, "typing_extensions[extra]>=4.2.0 ; python_version < \"3.11\"");
+    }
+
+    #[test]
+    fn offers_prereleases_only_when_asked_or_nothing_else_exists() {
+        let stable = releases(&["2.32.3", "3.0.0b1"]);
+        let final_release = update("requests>=2.0", &stable).unwrap();
+        assert_eq!(final_release.latest, "2.32.3");
+        assert_eq!(final_release.replacement, "requests>=2.32.3");
+        let pinned = update("requests>=3.0.0a1", &stable).unwrap();
+        assert_eq!(pinned.latest, "3.0.0b1");
+        assert_eq!(pinned.replacement, "requests>=3.0.0b1");
+        let only_pre = update("requests>=2.0", &releases(&["3.0.0b1"])).unwrap();
+        assert_eq!(only_pre.latest, "3.0.0b1");
+        let final_from_rc = update("requests==3.0.0a1", &releases(&["3.0.0b1", "3.0.0"])).unwrap();
+        assert_eq!(final_from_rc.latest, "3.0.0");
+        assert_eq!(final_from_rc.replacement, "requests==3.0.0");
+    }
+
+    #[test]
+    fn updates_compound_specifiers_within_their_bounds() {
+        let latest = releases(&["5.1.0", "4.2.10", "4.2.0"]);
+        let bounded = update("Django>=4.2,<5", &latest).unwrap();
+        assert_eq!(bounded.latest, "4.2.10");
+        assert_eq!(bounded.replacement, "Django>=4.2.10,<5");
+        assert!(update("Django>=4.2,<5", &releases(&["5.1.0", "4.1.0"])).is_none());
+        let excluded = update("Django>=4.2,!=4.2.5,<5", &releases(&["5.1.0", "4.2.10", "4.2.5"])).unwrap();
+        assert_eq!(excluded.replacement, "Django>=4.2.10,!=4.2.5,<5");
+        assert!(update("Django<5", &latest).is_none());
+        assert!(update("Django!=5.0", &latest).is_none());
+        let star = update("requests==2.*", &releases(&["3.0.0", "2.32.3"])).unwrap();
+        assert_eq!((star.latest.as_str(), star.replacement.as_str()), ("3.0.0", "requests==3.*"));
+        assert!(update("requests==2.*", &releases(&["2.32.3"])).is_none());
+    }
+
+    #[test]
+    fn skips_direct_urls_paths_and_archives() {
+        let latest = releases(&["1.0"]);
+        for requirement in [
+            "pkg @ https://example.com/pkg.zip",
+            "pkg @ file:./vendor/pkg.whl",
+            "./pkg",
+            "../pkg",
+            "foo-1.0-py3-none-any.whl",
+        ] {
+            assert!(update(requirement, &latest).is_none(), "{requirement}");
+        }
+        assert!(!registry_requirement("pkg @ https://example.com/pkg.zip"));
+        assert!(registry_requirement("requests>=2"));
+        assert!(registry_requirement("requests"));
     }
 }

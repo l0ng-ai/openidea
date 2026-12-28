@@ -56,6 +56,7 @@ import {
   CONTRIBUTED_DEFINITION,
   contributedAtAll,
   activeEditor,
+  editorsFor,
   whenSynced,
   type ContributedDefinition,
   type EditorDocContext,
@@ -126,7 +127,7 @@ import { currentGesture, lastGesture, nextGesture } from "./gesture";
 import { requestHover, showPhpConstructDocumentation } from "./hover";
 import { declarationSummary, renderCode } from "./markdown";
 import { enclosingType } from "@/editor/navigation/lineMarkers";
-import { projectPythonHierarchy, pythonImplementationTargets } from "@/editor/navigation/pythonHierarchy";
+import { isPythonPath, projectPythonHierarchy, pythonImplementationTargets } from "@/editor/navigation/pythonHierarchy";
 import { importBindings } from "@/editor/navigation/inheritanceGraph";
 import { editorPrefs } from "@/platform/editorSettings";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
@@ -628,7 +629,9 @@ async function pythonImplementations(doc: EditorDocContext, pos: Pos): Promise<D
   const outline = (path: string) =>
     path === doc.path
       ? lspRequest(() => commands.docOutline(doc.doc))
-      : withDocument(path, (d) => lspRequest(() => commands.docOutline(d)));
+      : isPythonPath(path) && !editorsFor(path).length
+        ? lspRequest(() => commands.docPythonOutlineAt(path))
+        : withDocument(path, (d) => lspRequest(() => commands.docOutline(d)));
   const hierarchy = await projectPythonHierarchy().catch(() => null);
   if (!hierarchy) return [];
   return pythonImplementationTargets(hierarchy, doc.path, pos, outline).catch(() => []);

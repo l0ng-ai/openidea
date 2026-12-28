@@ -4919,10 +4919,13 @@ name = "ide-docker"
 version = "0.1.63"
 dependencies = [
  "ide-core",
+ "ide-http",
+ "reqwest",
  "serde",
  "serde_json",
  "specta",
  "tempfile",
+ "tokio",
  "tracing",
  "which",
 ]
@@ -5150,6 +5153,7 @@ dependencies = [
  "tonic",
  "tonic-health",
  "tonic-reflection",
+ "tower-service",
  "tracing",
  "uuid",
 ]
@@ -5805,6 +5809,7 @@ dependencies = [
  "ide-vfs",
  "ignore",
  "parking_lot 0.12.5",
+ "pep508_rs",
  "quick-xml 0.42.0",
  "regex",
  "semver",

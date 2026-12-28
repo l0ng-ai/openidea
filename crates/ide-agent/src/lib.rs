@@ -1148,7 +1148,7 @@ struct TaskFile {
     turn: Option<worktree::TurnStart>,
     /// The checkout as each turn of the conversation started (by turn, `None` where it wasn't
     /// recorded), the copies in the store's `<id>.turn` folder.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "worktree::saved_turns")]
     turns: Vec<Option<worktree::TurnStart>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     subagents: Vec<SavedSubagent>,
@@ -1216,7 +1216,7 @@ struct SavedBody {
     subagents: Vec<SavedSubagent>,
     #[serde(default)]
     turn: Option<worktree::TurnStart>,
-    #[serde(default)]
+    #[serde(default, with = "worktree::saved_turns")]
     turns: Vec<Option<worktree::TurnStart>>,
 }
 
@@ -8996,9 +8996,11 @@ impl Task {
         }
         let asked = self.saves_asked.fetch_add(1, Ordering::AcqRel) + 1;
         let path = self.shared.paths.store_dir.join(format!("{}.json", self.id));
-        if let Err(e) =
-            serde_json::to_vec(&task_file(&s)).map_err(|e| e.to_string()).and_then(|b| write_file(&path, &b))
-        {
+        // Most conversations were only read: a file that has it all is not written again.
+        let written = serde_json::to_vec(&task_file(&s)).map_err(|e| e.to_string()).and_then(|bytes| {
+            if std::fs::read(&path).is_ok_and(|saved| saved == bytes) { Ok(()) } else { write_file(&path, &bytes) }
+        });
+        if let Err(e) = written {
             tracing::warn!("saving agent task {}: {e}", self.id);
             return false;
         }
@@ -9507,14 +9509,9 @@ impl Task {
                     return;
                 }
             }
-            let explicit_stop = self.explicit_stop.swap(false, Ordering::AcqRel);
-            if explicit_stop && result.is_err() {
-                result = Ok("cancelled".into());
-            }
-            let cancelled = self.cancel_pending.swap(false, Ordering::AcqRel);
             if let Err(ref failure) = result
                 && failure.network
-                && !explicit_stop
+                && !self.explicit_stop.load(Ordering::Acquire)
             {
                 let window_mins = self.effective_recovery_window_mins();
                 if window_mins == 0 {
@@ -9553,11 +9550,18 @@ impl Task {
                     }
                 }
             }
-            let send_now = self.send_now.swap(false, Ordering::AcqRel);
-            // A Stop before the turn began is known only from its cancel.
-            let mut stopped = explicit_stop || cancelled && !send_now;
             let (changed, next, archived, turn_at_end, ctx_epoch_at_end, had_background) = {
                 let mut s = self.state.lock();
+                // An agent can return end_turn when Stop cancels a permission request.
+                // Take the stop under the same lock as the decision to send the next message.
+                let explicit_stop = self.explicit_stop.swap(false, Ordering::AcqRel);
+                if explicit_stop {
+                    result = Ok("cancelled".into());
+                }
+                let cancelled = self.cancel_pending.swap(false, Ordering::AcqRel);
+                let send_now = self.send_now.swap(false, Ordering::AcqRel);
+                // A Stop before the turn began is known only from its cancel.
+                let mut stopped = explicit_stop || cancelled && !send_now;
                 while s.has_child_sessions() && (stopped || self.explicit_stop.swap(false, Ordering::AcqRel)) {
                     drop(s);
                     stopped = false;
@@ -9852,6 +9856,10 @@ impl Task {
             self.finish_turn_seq(&mut s);
             let approval_mode = config::approval_fingerprint(&s.task.config);
             s.requeue_steering();
+            // Meant for this turn: left set, the next message would be taken for a stopped one.
+            self.explicit_stop.store(false, Ordering::Release);
+            self.cancel_pending.store(false, Ordering::Release);
+            self.send_now.store(false, Ordering::Release);
             s.busy = false;
             s.autonomous = AutonomousTurn::Idle;
             s.active_scheduled_turn = None;
@@ -13114,6 +13122,7 @@ impl Task {
             if s.busy {
                 // Under the lock: the turn's end takes it there before it releases the task.
                 self.explicit_stop.store(true, Ordering::Release);
+                self.send_now.store(false, Ordering::Release);
             }
             s.busy
         };

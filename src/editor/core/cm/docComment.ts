@@ -798,6 +798,46 @@ export function enterInDocComment(language: string | undefined): Command {
   };
 }
 
+/**
+ * The variable an inline `/** @var *\/` before `code` documents, as PhpStorm reads it: the one an
+ * assignment starts with (`$x = …`), or the value of a `foreach` (`as $x`, `as $k => &$x`).
+ */
+export function phpVarDocTarget(code: string): string | null {
+  const assignment = /^\s*(\$\w+)\s*(?:\?\?)?=(?![=>])/.exec(code);
+  if (assignment) return assignment[1]!;
+  const loop = /^\s*foreach\s*\(([^;{}]*?)\bas\s+(?:&?\s*\$\w+\s*=>\s*)?&?\s*(\$\w+)\s*\)/.exec(code);
+  return loop ? loop[2]! : null;
+}
+
+/**
+ * Space after a `/**` that opens a line above a PHP assignment or `foreach`: the comment becomes
+ * `/** @var  $x *\/` with the caret where the type goes, as PhpStorm completes it.
+ */
+export const spaceInPhpDocComment: Command = (view) => {
+  const { state } = view;
+  if (state.readOnly || state.selection.ranges.length !== 1) return false;
+  const r = state.selection.main;
+  if (!r.empty) return false;
+  const line = state.doc.lineAt(r.head);
+  const before = line.text.slice(0, r.head - line.from);
+  const after = line.text.slice(r.head - line.from).trim();
+  if (before.trim() !== "/**" || (after && after !== "*/")) return false;
+  if (line.number >= state.doc.lines) return false;
+  const below = state.sliceDoc(state.doc.line(line.number + 1).from, state.doc.line(line.number + 1).from + 2000);
+  const name = phpVarDocTarget(below);
+  if (!name) return false;
+  const head = " @var ";
+  view.dispatch(
+    state.update({
+      changes: { from: r.head, to: line.to, insert: `${head} ${name} */` },
+      selection: EditorSelection.cursor(r.head + head.length),
+      scrollIntoView: true,
+      userEvent: "input.type",
+    }),
+  );
+  return true;
+};
+
 /** How far back the opening `/*` of the comment around the caret is looked for. */
 const OPENER_SCAN = 20_000;
 
