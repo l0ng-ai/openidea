@@ -810,6 +810,21 @@ fn run_process_returns_output_when_descendant_holds_pipe() {
     assert!(started.elapsed() < Duration::from_secs(4));
 }
 
+/// Only new variables may be added: the IDE's own PAC proxy must not take a proxy's name.
+#[cfg(unix)]
+#[test]
+fn a_process_call_may_name_a_proxy_over_the_pac_forwarder() {
+    if ide_core::proxy_settings::PROXY_ENV.iter().any(|n| ide_core::process::host_var_os(n).is_some()) {
+        return;
+    }
+    crate::shell_env::tests::use_forwarder();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = shell("echo $HTTPS_PROXY $https_proxy");
+    cmd.env = vec![("HTTPS_PROXY".into(), "http://mine:1".into())];
+    let out = shell_api(tmp.path()).run_process(cmd, None, None, &CancellationToken::new(), Duration::from_secs(5));
+    assert_eq!(out.unwrap().stdout, "http://mine:1\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn process_output_is_drained_and_retention_is_bounded() {

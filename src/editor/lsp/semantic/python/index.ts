@@ -9,6 +9,7 @@ import {
   pythonFallbackRanges,
   pythonRangesIn,
   pythonSymbolClasses,
+  pythonSymbolKindAt,
   pythonSymbolKinds,
   pythonSyntaxRanges,
   type PythonSymbolKind,
@@ -63,6 +64,7 @@ const SYMBOL_BASES = new Set([
 
 const pythonSemantics: LanguageSemantics = {
   symbolKinds: pythonSymbolKinds,
+  symbolKindAt: pythonSymbolKindAt,
   syntaxRanges: (tree, doc, symbols, format) =>
     pythonSyntaxRanges(tree, doc, symbols as Map<string, PythonSymbolKind>, format),
   fallbackRanges: (tree, doc, rainbow, symbols) =>

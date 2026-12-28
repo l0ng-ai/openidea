@@ -5125,7 +5125,7 @@ impl HostApi for PluginApi {
         stages.approve = stages.lap();
         let cwd = self.spawn_dir(cwd);
         let mut command = StdCommand::new(&binary);
-        ide_core::process::prepare(&mut command);
+        ide_core::process::prepare_with(&mut command, cmd.env.iter().map(|(name, _)| name));
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
         stages.prepare = stages.lap();
@@ -5312,7 +5312,7 @@ impl HostApi for PluginApi {
             }
         }
         let mut command = StdCommand::new(&binary);
-        ide_core::process::prepare(&mut command);
+        ide_core::process::prepare_with(&mut command, cmd.env.iter().map(|(name, _)| name));
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
         let mut child = command

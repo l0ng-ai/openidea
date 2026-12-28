@@ -5,8 +5,8 @@
  */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
-import { ViewPlugin, type EditorView } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
+import type { EditorView } from "@codemirror/view";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import {
   inspectionControlProviders,
   intentionProviders,
@@ -15,22 +15,24 @@ import {
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
-import { holdFileDiagnostics, inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
+import { inspectionsAt } from "@/editor/lsp/diagnostics";
 import { tx } from "@/platform/i18n";
 import {
-  applyProfile,
   enabledByDefault,
   inspectionProfile,
   PYTHON_AUGMENT_ASSIGNMENT_INSPECTION,
   PYTHON_AUGMENT_ASSIGNMENT_PRODUCER,
-  subscribeInspectionProfile,
   type ProfileOverrides,
 } from "@/platform/inspections";
-import { isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
-import { pythonFactsOf } from "./pythonFacts";
-import { isSuppressed, suppressControls, type FactsOf } from "./pythonSuppression";
+import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { isSuppressed, suppressControls } from "./pythonSuppression";
+import {
+  latestSyntaxFacts,
+  latestSyntaxFindings,
+  pythonSyntaxInspection,
+  pythonSyntaxExtensions,
+} from "./pythonSyntaxRunner";
 
-const DEBOUNCE_MS = 400;
 const PYTHON_SOURCE = "Python";
 
 /** Binary operators that Python also has as augmented assignments. */
@@ -133,8 +135,8 @@ function findingForAssignment(node: SyntaxNode, doc: Text): AugmentAssignmentFin
 }
 
 /** Assignments in `state` whose right side can be written as an augmented assignment, in source order. */
-export function augmentAssignmentFindings(state: EditorState): AugmentAssignmentFinding[] {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+export function augmentAssignmentFindings(state: EditorState, tree?: Tree): AugmentAssignmentFinding[] {
+  tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
   const out: AugmentAssignmentFinding[] = [];
   tree.iterate({
@@ -152,145 +154,80 @@ export function augmentAssignmentFindings(state: EditorState): AugmentAssignment
 const isOn = (profile: ProfileOverrides): boolean =>
   profile[PYTHON_AUGMENT_ASSIGNMENT_INSPECTION]?.enabled ?? enabledByDefault(PYTHON_AUGMENT_ASSIGNMENT_INSPECTION);
 
-interface LatestFindings {
-  doc: Text;
-  findings: AugmentAssignmentFinding[];
-}
-
-const latestFindings = new WeakMap<EditorView, LatestFindings>();
-const latestFacts = new WeakMap<EditorView, FactsOf>();
-
 /** Reports assignments that can be written as augmented assignments and rewrites them from `Alt+Enter`. */
 export function pythonAugmentAssignmentExtension(ctx: EditorDocContext): Extension {
-  if (ctx.language !== "python" || ctx.virtual || ctx.readOnly || ctx.doc < 0) return [];
-  const plugin = ViewPlugin.define((view: EditorView) => {
-    if (!isTauri()) return {};
-    const release = holdFileDiagnostics(ctx.path, PYTHON_AUGMENT_ASSIGNMENT_PRODUCER);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let generation = 0;
-    let destroyed = false;
-
-    const clear = () => {
-      latestFindings.delete(view);
-      latestFacts.delete(view);
-      setFileDiagnostics(ctx.path, PYTHON_AUGMENT_ASSIGNMENT_PRODUCER, []);
-    };
-
-    const run = async () => {
-      const current = ++generation;
-      const doc = view.state.doc;
-      const profile = inspectionProfile();
-      if (!isOn(profile)) {
-        clear();
-        return;
-      }
-      const findings = augmentAssignmentFindings(view.state);
-      if (!findings.length) {
-        clear();
-        return;
-      }
-      try {
-        const facts = await pythonFactsOf(ctx.doc, doc);
-        if (destroyed || current !== generation || view.state.doc !== doc) return;
-        const now = inspectionProfile();
-        if (!isOn(now)) {
-          clear();
-          return;
-        }
-        const diagnostics: Diagnostic[] = [];
-        const visible: AugmentAssignmentFinding[] = [];
-        for (const finding of findings) {
-          const diagnostic: Diagnostic = {
-            range: offsetsToRange(doc, finding.from, finding.to),
-            severity: "info",
-            message: tx`Assignment can be replaced with an augmented assignment`,
-            source: PYTHON_SOURCE,
-            code: PYTHON_AUGMENT_ASSIGNMENT_INSPECTION,
-          };
-          if (isSuppressed(diagnostic, facts.suppressions)) continue;
-          diagnostics.push(diagnostic);
-          visible.push(finding);
-        }
-        latestFindings.set(view, { doc, findings: visible });
-        latestFacts.set(view, { facts, doc });
-        setFileDiagnostics(ctx.path, PYTHON_AUGMENT_ASSIGNMENT_PRODUCER, [
-          ...applyProfile(now, PYTHON_AUGMENT_ASSIGNMENT_PRODUCER, diagnostics),
-        ]);
-      } catch (e) {
-        if (!destroyed && current === generation && !isCancelled(e)) console.debug("[pythonAugmentAssignment]", e);
-      }
-    };
-
-    const schedule = (delay = DEBOUNCE_MS) => {
-      clearTimeout(timer);
-      generation++;
-      latestFindings.delete(view);
-      latestFacts.delete(view);
-      timer = setTimeout(() => void run(), delay);
-    };
-
-    const offProfile = subscribeInspectionProfile(() => schedule(0));
-    void run();
-    return {
-      update: (update) => {
-        if (update.docChanged) schedule();
-      },
-      destroy: () => {
-        destroyed = true;
-        generation++;
-        clearTimeout(timer);
-        offProfile();
-        latestFindings.delete(view);
-        latestFacts.delete(view);
-        release();
-      },
-    };
-  });
-
-  const reports = (doc: Text, pos: number) =>
-    inspectionsAt(ctx.path, doc, pos).some((i) => i.id === PYTHON_AUGMENT_ASSIGNMENT_INSPECTION);
-
-  const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
-    if (view.state.readOnly) return [];
-    const current = latestFindings.get(view);
-    if (!current || current.doc !== view.state.doc || !isOn(inspectionProfile())) return [];
-    const { doc } = current;
-    const out: ContributedIntention[] = [];
-    for (const finding of current.findings) {
-      if (from > finding.to || to < finding.from) continue;
-      const pos = Math.max(finding.from, Math.min(finding.to, from));
-      if (!reports(doc, pos)) continue;
-      out.push({
-        id: `python.augmentAssignment:${finding.from}:${finding.to}`,
-        label: tx`Replace assignment with augmented assignment`,
-        quickFix: true,
-        run: () => {
-          // The document or profile may have changed while the popup was open.
-          if (view.state.readOnly || view.state.doc !== doc) return;
-          const now = inspectionProfile();
-          if (!isOn(now)) return;
-          const still = augmentAssignmentFindings(view.state).find(
-            (f) => f.from === finding.from && f.to === finding.to && f.replacement === finding.replacement,
-          );
-          if (!still || !reports(view.state.doc, still.from)) return;
-          view.dispatch({
-            changes: { from: still.from, to: still.to, insert: still.replacement },
-            selection: { anchor: still.from + still.replacement.length },
-            userEvent: "input",
-          });
-        },
-      });
-    }
-    return out;
-  };
-
-  return [
-    plugin,
-    inspectionControlProviders.of((view, id) => suppressControls(view, id, latestFacts.get(view))),
-    quickFixProviders.of((view, from, to) => fixes(view, from, to)),
-    intentionProviders.of((view) => {
-      const { head } = view.state.selection.main;
-      return fixes(view, head, head);
-    }),
-  ];
+  return pythonSyntaxExtensions(ctx, [pythonAugmentAssignmentInspection]);
 }
+
+export const pythonAugmentAssignmentInspection = pythonSyntaxInspection<AugmentAssignmentFinding>({
+  producer: PYTHON_AUGMENT_ASSIGNMENT_PRODUCER,
+  debugName: "pythonAugmentAssignment",
+  isOn,
+  find: (state, tree) => augmentAssignmentFindings(state, tree),
+  report: (doc: Text, findings: readonly AugmentAssignmentFinding[], facts: PythonFacts) => {
+    const diagnostics: Diagnostic[] = [];
+    const visible: AugmentAssignmentFinding[] = [];
+    for (const finding of findings) {
+      const diagnostic: Diagnostic = {
+        range: offsetsToRange(doc, finding.from, finding.to),
+        severity: "info",
+        message: tx`Assignment can be replaced with an augmented assignment`,
+        source: PYTHON_SOURCE,
+        code: PYTHON_AUGMENT_ASSIGNMENT_INSPECTION,
+      };
+      if (isSuppressed(diagnostic, facts.suppressions)) continue;
+      diagnostics.push(diagnostic);
+      visible.push(finding);
+    }
+    return { diagnostics, findings: visible };
+  },
+  controls: (ctx) => {
+    const reports = (doc: Text, pos: number) =>
+      inspectionsAt(ctx.path, doc, pos).some((i) => i.id === PYTHON_AUGMENT_ASSIGNMENT_INSPECTION);
+
+    const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
+      if (view.state.readOnly) return [];
+      const current = latestSyntaxFindings<AugmentAssignmentFinding>(view, PYTHON_AUGMENT_ASSIGNMENT_PRODUCER);
+      if (!current || current.doc !== view.state.doc || !isOn(inspectionProfile())) return [];
+      const { doc } = current;
+      const out: ContributedIntention[] = [];
+      for (const finding of current.findings) {
+        if (from > finding.to || to < finding.from) continue;
+        const pos = Math.max(finding.from, Math.min(finding.to, from));
+        if (!reports(doc, pos)) continue;
+        out.push({
+          id: `python.augmentAssignment:${finding.from}:${finding.to}`,
+          label: tx`Replace assignment with augmented assignment`,
+          quickFix: true,
+          run: () => {
+            // The document or profile may have changed while the popup was open.
+            if (view.state.readOnly || view.state.doc !== doc) return;
+            const now = inspectionProfile();
+            if (!isOn(now)) return;
+            const still = augmentAssignmentFindings(view.state).find(
+              (f) => f.from === finding.from && f.to === finding.to && f.replacement === finding.replacement,
+            );
+            if (!still || !reports(view.state.doc, still.from)) return;
+            view.dispatch({
+              changes: { from: still.from, to: still.to, insert: still.replacement },
+              selection: { anchor: still.from + still.replacement.length },
+              userEvent: "input",
+            });
+          },
+        });
+      }
+      return out;
+    };
+
+    return [
+      inspectionControlProviders.of((view, id) =>
+        suppressControls(view, id, latestSyntaxFacts(view, PYTHON_AUGMENT_ASSIGNMENT_PRODUCER)),
+      ),
+      quickFixProviders.of((view, from, to) => fixes(view, from, to)),
+      intentionProviders.of((view) => {
+        const { head } = view.state.selection.main;
+        return fixes(view, head, head);
+      }),
+    ];
+  },
+});

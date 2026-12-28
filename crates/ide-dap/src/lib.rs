@@ -1257,6 +1257,21 @@ impl DebugManager {
         exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
         cancel: ide_core::CancellationToken,
     ) -> IdeResult<DebugSessionId> {
+        self.start_with_cancel_and_password(config, owner, custom_command, exception_classes, cancel, None).await
+    }
+
+    /// [`start_with_cancel`](Self::start_with_cancel), passing a one-shot sudo password for
+    /// elevated launches on Remote Dev hosts.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_with_cancel_and_password(
+        &self,
+        config: LaunchConfig,
+        owner: SessionOwner,
+        custom_command: impl FnOnce(&str) -> Option<String>,
+        exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
+        cancel: ide_core::CancellationToken,
+        elevation_password: Option<ide_core::elevated::ElevationPassword>,
+    ) -> IdeResult<DebugSessionId> {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -1356,6 +1371,7 @@ impl DebugManager {
                 ));
             }
             spec.elevated = true;
+            spec.elevation_password = elevation_password;
         }
         if config.adapter == "gdb" && config.request == "launch" && debug_server.is_none() {
             // GDB's DAP env replaces the entire inferior environment. Ordinary run overrides
@@ -1475,6 +1491,7 @@ impl DebugManager {
             install_hint: None,
             cwd: PathBuf::new(),
             env: Vec::new(),
+            launch_env: Vec::new(),
             server_host: None,
             server_preamble: None,
             connect: None,
@@ -1482,6 +1499,7 @@ impl DebugManager {
             resolve_lazy_variables: false,
             shared: false,
             elevated: false,
+            elevation_password: None,
         };
         let cancel = ide_core::CancellationToken::new();
         self.start_session(
@@ -1569,6 +1587,8 @@ impl DebugManager {
             && adapter_name == "lldb-dap"
             && request == "attach"
             && arguments.get(RUN_LINK).is_some();
+        // A child session keeps its parent's: the parent's program started it.
+        spec.launch_env.extend(session::launch_env_names(&arguments));
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }

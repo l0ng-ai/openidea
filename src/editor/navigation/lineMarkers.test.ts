@@ -1878,6 +1878,29 @@ describe("Rust: trait and impl markers", () => {
     }
   });
 
+  it("reads a closed Python supertype's outline by path without opening it", async () => {
+    const calls: string[] = [];
+    const base = [item("Base", "class", 0, 2, [item("run", "method", 1, 1)], 6)];
+    setInvokeRoute(async (command) => {
+      calls.push(command);
+      if (command === "doc_python_outline_at") return base;
+      if (command === "doc_open") return { id: 40 };
+      if (command === "doc_outline") return [];
+      return null;
+    });
+    try {
+      const ctx = { doc: 1, path: "/p/child.py", language: "python", uiMode: null, readOnly: false };
+      const pass = async () => markerDeps(ctx, [], 1, emptyCache()).supers.outline("/p/base.py");
+      expect(await pass()).toEqual(base);
+      expect(await pass()).toEqual(base);
+      expect(calls.filter((c) => c === "doc_python_outline_at")).toHaveLength(1);
+      expect(calls).not.toContain("doc_open");
+      expect(calls).not.toContain("doc_outline");
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
   it("forgets the markers of a library source once its module is linked to the project", () => {
     watchChanges();
     const path = "/linked/src/Service.java";

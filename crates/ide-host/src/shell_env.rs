@@ -182,7 +182,8 @@ pub(crate) fn read_login_env(shell: &str, timeout: std::time::Duration) -> Optio
     for (k, _) in ide_core::process::shell_env() {
         cmd.env_remove(k);
     }
-    ide_core::process::prepare(&mut cmd);
+    // What it prints is kept as the user's own environment, which the PAC forwarder is not.
+    ide_core::process::host_env_with(&mut cmd, ide_core::proxy_settings::PROXY_ENV);
     // An interactive shell takes job control from its inherited terminal. A new session leaves it
     // without a controlling terminal, so it cannot stop its parent's process group with SIGTTIN.
     unsafe {
@@ -242,10 +243,19 @@ pub fn inherit_login_shell_env(_identifier: &str) {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
+
+    /// Gives the children this thread starts Auto mode's proxy; other tests keep their environment.
+    pub(crate) fn use_forwarder() {
+        thread_local! {
+            static FORWARDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        ide_core::process::set_auto_proxy(|| FORWARDER.get().then(|| "http://127.0.0.1:43210".to_owned()));
+        FORWARDER.set(true);
+    }
 
     /// A stand-in login shell: runs the IDE's `-ilc` script after exporting what `rc` holds.
     fn fake_shell(dir: &std::path::Path) -> (String, std::path::PathBuf) {
@@ -280,6 +290,18 @@ mod tests {
         let third = read_login_env(&shell, Duration::from_secs(10)).unwrap();
         assert_eq!(get(&third, "OPENIDEA_TEST_RC"), None);
         assert_eq!(get(&third, "OPENIDEA_TEST_SEEN").as_deref(), Some("unset"));
+    }
+
+    /// The read is kept as the user's environment and applied over the mode chosen later.
+    #[test]
+    fn a_read_leaves_the_pac_forwarder_out() {
+        use_forwarder();
+        let tmp = tempfile::tempdir().unwrap();
+        let (shell, rc) = fake_shell(tmp.path());
+        std::fs::write(&rc, "export HTTPS_PROXY=http://from-rc:1\n").unwrap();
+        let env = read_login_env(&shell, Duration::from_secs(10)).unwrap();
+        assert!(env.contains(&("HTTPS_PROXY".into(), "http://from-rc:1".into())));
+        assert!(!env.iter().any(|(_, v)| v == "http://127.0.0.1:43210"), "{env:?}");
     }
 
     #[test]

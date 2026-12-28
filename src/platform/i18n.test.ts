@@ -458,6 +458,7 @@ describe("catalogs", () => {
     "pg_restore",
     "psql",
     "JavaDoc",
+    "Excel",
     "Markdown",
     "JavaScript",
     "TypeScript",

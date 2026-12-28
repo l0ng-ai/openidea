@@ -60,7 +60,7 @@ import { openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
 import { callDesktop, isTauri, onIdeEvent, type InputMethodState } from "@/platform/ipc";
-import { onLocalDiagnostics } from "@/platform/localDiagnostics";
+import { onLocalDiagnosticsBatch } from "@/platform/localDiagnostics";
 import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
@@ -724,7 +724,7 @@ function trackWorkbenchEvents(): () => void {
     else post(event);
   };
   const offProblems = onIdeEvent("diagnostics", (e) => problemsChanged(e.path));
-  const offLocalProblems = onLocalDiagnostics((path) => problemsChanged(path));
+  const offLocalProblems = onLocalDiagnosticsBatch((path) => problemsChanged(path));
   const offHttpEnv = onHttpEnvironmentChanged((path, environment) => {
     if (!wanted.has("http-environment-changed")) return;
     post({ kind: "httpEnvironmentChanged", value: { path, environment } });
@@ -934,6 +934,22 @@ async function answerClipboard(requestId: string, pluginId: string) {
     .catch(() => {});
 }
 
+/** IDE actions taking a structured argument; plugins pass it as a JSON object string. */
+const JSON_ARG_ACTIONS: Record<string, true> = {
+  "find.inPath": true,
+  "find.replaceInPath": true,
+};
+
+function actionArgument(id: string, arg: unknown): unknown {
+  if (typeof arg !== "string" || !JSON_ARG_ACTIONS[id]) return arg;
+  try {
+    const parsed: unknown = JSON.parse(arg);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : arg;
+  } catch {
+    return arg;
+  }
+}
+
 async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>) {
   let answer: CommandAnswer;
   try {
@@ -952,7 +968,7 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
       );
       answer = { kind: "value", value };
     } else if (getAction(e.id)) {
-      await executeActionOrThrow(e.id, e.arg);
+      await executeActionOrThrow(e.id, actionArgument(e.id, e.arg));
       answer = { kind: "value", value: null };
     } else answer = { kind: "notFound" };
   } catch (error) {

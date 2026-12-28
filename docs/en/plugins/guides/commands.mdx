@@ -385,6 +385,11 @@ commands need no capability; IDE actions and other plugins' commands need the hi
 Calls nest at most 8 deep and only from a command or event of a window; a confirmed
 [MCP tool](/en/plugins/guides/mcp#how-calls-run) call may run the plugin's own executor actions.
 
+`find.inPath` and `find.replaceInPath` accept a JSON object string with optional `query` and
+`directory` fields, so a plugin can open Find in Files with its own search text:
+`host::execute_command("find.inPath", Some(r#"{"query":"someIdentifier"}"#))`. Without `query`,
+the editor selection fills the field as for the keyboard shortcut.
+
 ## Events
 
 Commands are one entry point; workbench events are the other. Subscribe with

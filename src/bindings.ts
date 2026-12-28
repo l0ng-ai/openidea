@@ -1031,6 +1031,8 @@ export const commands = {
 	debugStackTrace: (session: DebugSessionId, threadId: number) => typedError<StackFrame_Serialize[], IdeError>(__TAURI_INVOKE("debug_stack_trace", { session, threadId })),
 	/**  Starts a session owned by this window: its events (and those of child sessions) go here only. */
 	debugStart: (config: LaunchConfig_Deserialize) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start", { config })),
+	/**  [`debug_start`] with a one-shot sudo password for elevated launches on Remote Dev hosts. */
+	debugStartElevated: (config: LaunchConfig_Deserialize, elevationPassword: string) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start_elevated", { config, elevationPassword })),
 	debugStep: (session: DebugSessionId, threadId: number, kind: StepKind) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step", { session, threadId, kind })),
 	debugStepInTarget: (session: DebugSessionId, threadId: number, targetId: number) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step_in_target", { session, threadId, targetId })),
 	/**  Smart Step Into: the calls on the current line of `frame_id`. */
@@ -1220,8 +1222,13 @@ export const commands = {
 	 *  in first when a saved registry with a password serves `target`.
 	 */
 	dockerPush: (request: RequestId, endpoint: DockerEndpoint, source: string, target: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_push", { request, endpoint, source, target, onOutput })),
-	/**  Test login to `registry` (`password`, else the saved one) through `endpoint`'s daemon. */
-	dockerRegistryLogin: (endpoint: DockerEndpoint, registry: DockerRegistry, password: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("docker_registry_login", { endpoint, registry, password })),
+	/**
+	 *  Tests `registry`: with a username, logs in with `password` (else the saved one) through
+	 *  `endpoint`'s daemon; with an empty username, checks anonymous `/v2/` access and otherwise
+	 *  runs `docker login <registry>` with the Docker CLI's own configuration through the selected
+	 *  connection. Cancellable via `request`.
+	 */
+	dockerRegistryLogin: (request: RequestId, endpoint: DockerEndpoint, registry: DockerRegistry, password: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("docker_registry_login", { request, endpoint, registry, password })),
 	dockerRemove: (endpoint: DockerEndpoint, object: DockerObject, ids: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("docker_remove", { endpoint, object, ids, force })),
 	/**
 	 *  Environment for a Docker run configuration's command line: selects `endpoint`'s
@@ -3082,6 +3089,8 @@ export const commands = {
 	runSaveConfigs: (configs: RunConfig_Deserialize[], removedDetectedIds: string[] | null) => typedError<null, IdeError>(__TAURI_INVOKE("run_save_configs", { configs, removedDetectedIds })),
 	runSaveTemplates: (templates: RunConfig_Deserialize[]) => typedError<null, IdeError>(__TAURI_INVOKE("run_save_templates", { templates })),
 	runStart: (config: RunConfig_Deserialize, onOutput: Channel<OutputChunk>, request: number | null) => typedError<RunInfo, IdeError>(__TAURI_INVOKE("run_start", { config, onOutput, request })),
+	/**  [`run_start`] with a one-shot sudo password for elevated launches on Remote Dev hosts. */
+	runStartElevated: (config: RunConfig_Deserialize, onOutput: Channel<OutputChunk>, request: number | null, elevationPassword: string) => typedError<RunInfo, IdeError>(__TAURI_INVOKE("run_start_elevated", { config, onOutput, request, elevationPassword })),
 	runStdin: (id: RunId, data: string) => typedError<null, IdeError>(__TAURI_INVOKE("run_stdin", { id, data })),
 	runStop: (id: RunId) => typedError<null, IdeError>(__TAURI_INVOKE("run_stop", { id })),
 	/**  The environment runs inherit when "Include system environment variables" is on. */
@@ -6596,8 +6605,8 @@ export type AgentSettings_Deserialize = {
 	 */
 	newTaskApprovals?: NewTaskApprovals,
 	/**
-	 *  Highlight an agent's edits in the editor, to undo them piece by piece, in the modes
-	 *  that edit files without asking but ask before commands. User settings only.
+	 *  Highlight an agent's edits in the editor, to undo them piece by piece, in the modes that
+	 *  approve everything or edit files without asking but ask before commands. User settings only.
 	 */
 	reviewEdits?: boolean,
 	/**
@@ -6715,8 +6724,8 @@ export type AgentSettings_Serialize = {
 	 */
 	newTaskApprovals: NewTaskApprovals,
 	/**
-	 *  Highlight an agent's edits in the editor, to undo them piece by piece, in the modes
-	 *  that edit files without asking but ask before commands. User settings only.
+	 *  Highlight an agent's edits in the editor, to undo them piece by piece, in the modes that
+	 *  approve everything or edit files without asking but ask before commands. User settings only.
 	 */
 	reviewEdits: boolean,
 	/**
