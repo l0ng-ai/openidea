@@ -26,9 +26,25 @@ describe("logcatCompletions", () => {
     expect(logcatCompletions("", 0, sampleLines, [], true).map((c) => c.label)).toEqual(
       expect.arrayContaining(["tag:", "package:", "line:", "message:", "level:", "is:"]),
     );
-    expect(logcatCompletions("ta", 2, sampleLines, []).map((c) => c.label)).toEqual(["tag:"]);
-    expect(logcatCompletions("-li", 3, sampleLines, []).map((c) => c.label)).toEqual(["line:"]);
-    expect(logcatCompletions("level:error pa", 14, sampleLines, []).map((c) => c.label)).toEqual(["package:"]);
+    expect(logcatCompletions("ta", 2, sampleLines, []).map((c) => c.label)).toEqual([
+      "tag:",
+      "tag~:",
+      "-tag:",
+      "-tag~:",
+    ]);
+    expect(logcatCompletions("lev", 3, sampleLines, []).map((c) => c.label)).toEqual(["level:", "-level:"]);
+    expect(logcatCompletions("level:error pa", 14, sampleLines, []).map((c) => c.label)).toContain("package:");
+  });
+
+  it("completes a negated key after its minus and marks what was typed", () => {
+    const items = logcatCompletions("-li", 3, sampleLines, []);
+    expect(items.map((c) => c.label)).toEqual(["-line:", "-line~:"]);
+    expect(items[0]!.indices).toEqual([1, 2]);
+    expect(applyLogcatCompletion("-li", items[1]!)).toEqual({ query: "-line~:", cursor: 7 });
+    expect(logcatCompletions("-", 1, sampleLines, []).map((c) => c.label)).toContain("-package:");
+    const negated = logcatCompletions("pack", 4, sampleLines, []).find((c) => c.label === "-package~:")!;
+    expect(applyLogcatCompletion("pack", negated)).toEqual({ query: "-package~:", cursor: 10 });
+    expect(logcatCompletions("tag:custom", 10, sampleLines, [])[0]!.indices).toEqual([3, 4, 5, 6, 7, 8]);
   });
 
   it("suggests recent tags and quotes tags that contain spaces", () => {

@@ -183,9 +183,7 @@ function RegistryDetail({ registry }: { registry: DockerRegistry }) {
       </dl>
       <div className={styles.detailActions}>
         <Button onClick={() => openRegistryDialog(registry)}>Edit…</Button>
-        <Button disabled={!registry.username} onClick={() => void testLogin(registry)}>
-          Test Login
-        </Button>
+        <Button onClick={() => void testLogin(registry)}>Test Login</Button>
       </div>
     </div>
   );
