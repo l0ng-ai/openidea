@@ -202,6 +202,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "files-changed",
     "editor-focused",
     "caret-moved",
+    "editor-context-changed",
     "action-performed",
     "vcs-changed",
     "problems-changed",
@@ -560,6 +561,9 @@ impl Manifest {
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output" | "project-tree-expanded"))
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if kind == "editor-context-changed") {
+                self.needs_api(&format!("`{event}`"), 27)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if kind == "problems-changed-paths" || kind == "window-focused")
             {
@@ -1479,6 +1483,14 @@ mod net_ask_api_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn editor_context_requires_api_1_27() {
+        let manifest = "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nactivation = ['on-event:editor-context-changed']";
+        let parse = |engine| Manifest::parse(&format!("{manifest}\nengines.openidea = '{engine}'"));
+        assert!(parse("^1.26").unwrap_err().contains("new in plugin API 1.27"));
+        parse("^1.27").unwrap();
     }
 
     #[test]

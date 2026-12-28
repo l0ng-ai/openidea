@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setLibraryRoots, viewShown, type EditorDocContext } from "@/editor/api";
-import { lspDoc } from "./lsp";
 import type { Diagnostic } from "@/bindings";
+import { onLocalDiagnosticsBatch } from "@/platform/localDiagnostics";
+import { emitLocalIdeEvent } from "@/platform/ipc";
+import { lspDoc } from "./lsp";
 import {
   diagnosticMarks,
   diagnosticsAt,
@@ -11,10 +13,10 @@ import {
   diagnosticsFor,
   installDiagnosticsEvents,
   setFileDiagnostics,
+  setFileDiagnosticsBatch,
   subscribeDiagnostics,
   toLintDiagnostics,
 } from "./diagnostics";
-import { emitLocalIdeEvent } from "@/platform/ipc";
 
 const d = (
   line: number,
@@ -74,6 +76,56 @@ describe("editor diagnostics store", () => {
     expect(diagnosticsFor("/sdk/Swift.String.swiftinterface")).toEqual([]);
     stop();
     dispose();
+  });
+});
+
+describe("setFileDiagnosticsBatch", () => {
+  it("publishes all sources of one pass with one editor and one problems notification", () => {
+    const path = "/p/batch.ts";
+    const editor = vi.fn();
+    const local = vi.fn();
+    const offEditor = subscribeDiagnostics(path, editor);
+    const offLocal = onLocalDiagnosticsBatch(local);
+    const first = d(0, 0, 2);
+    const second = d(1, 0, 2, "warning");
+    try {
+      setFileDiagnosticsBatch(path, [
+        { source: "first", items: [first] },
+        { source: "second", items: [second] },
+      ]);
+      expect(editor).toHaveBeenCalledTimes(1);
+      expect(editor).toHaveBeenCalledWith(undefined);
+      expect(local).toHaveBeenCalledTimes(1);
+      expect(local).toHaveBeenCalledWith(path, [
+        { producer: "first", items: [{ ...first, server: "first" }] },
+        { producer: "second", items: [{ ...second, server: "second" }] },
+      ]);
+      expect(diagnosticsFor(path).map((item) => [item.message, item.source])).toEqual([
+        ["m0:0", "first"],
+        ["m1:0", "second"],
+      ]);
+
+      editor.mockClear();
+      local.mockClear();
+      setFileDiagnosticsBatch(path, [
+        { source: "first", items: [] },
+        { source: "missing", items: [] },
+      ]);
+      expect(editor).toHaveBeenCalledTimes(1);
+      expect(local).toHaveBeenCalledTimes(1);
+      expect(local).toHaveBeenCalledWith(path, [{ producer: "first", items: [] }]);
+      expect(diagnosticsFor(path).map((item) => item.source)).toEqual(["second"]);
+
+      editor.mockClear();
+      local.mockClear();
+      setFileDiagnosticsBatch(path, [{ source: "missing", items: [] }]);
+      expect(editor).not.toHaveBeenCalled();
+      expect(local).not.toHaveBeenCalled();
+    } finally {
+      offEditor();
+      offLocal();
+      setFileDiagnostics(path, "second", []);
+    }
   });
 });
 

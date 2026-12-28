@@ -12,11 +12,10 @@ import type { ContributedIntention, EditorDocContext } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { readFileLines } from "../../files";
 import { docOf } from "../../lsp";
 import { hasError } from "./deMorgan";
+import { clearRequiresPythonCache, requiresPythonMinor } from "./pyproject";
 import { afterCutTemplate, templatePrefix } from "./quotes";
-import { requiredMinor } from "./typeHints";
 
 export type TemplateStringDirection = "fToT" | "tToF";
 
@@ -535,16 +534,10 @@ function cached<T>(key: string, compute: () => Promise<T>): Promise<T> {
 
 export function clearTemplateStringCache(): void {
   cache.clear();
+  clearRequiresPythonCache();
 }
 
 useProject.subscribe(() => clearTemplateStringCache());
-
-function pyprojectMinor(root: string): Promise<number> {
-  return cached(`pyproject:${root}`, async () => {
-    const lines = await readFileLines(`${root}/pyproject.toml`).catch(() => null);
-    return lines ? requiredMinor(lines) : 0;
-  });
-}
 
 /** The Python 3 minor version in a version string; 99 for a newer major, null when unknown. */
 export function pythonMinor(version: string | null | undefined): number | null {
@@ -564,17 +557,13 @@ function interpreterMinor(python: string): Promise<number | null> {
 }
 
 async function templatesSupported(doc: EditorDocContext, live: () => boolean): Promise<boolean> {
-  const root = useProject.getState().project?.root;
-  if (root) {
-    const minor = await pyprojectMinor(root);
-    if (!live()) return false;
-    if (minor > 0) return minor >= 14;
-  }
+  const minor = await requiresPythonMinor(doc.path);
   if (!live()) return false;
+  if (minor > 0) return minor >= 14;
   const python = await call(commands.sdkPythonEffective(doc.path)).catch(() => null);
   if (!live() || !python) return false;
-  const minor = await interpreterMinor(python);
-  return live() && minor !== null && minor >= 14;
+  const interpreter = await interpreterMinor(python);
+  return live() && interpreter !== null && interpreter >= 14;
 }
 
 export async function pythonTemplateStringIntentions(

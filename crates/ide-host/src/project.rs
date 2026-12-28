@@ -4643,9 +4643,15 @@ impl DocumentObserver for ReviewObserver {
         }
     }
 
-    fn restored(&self, roots: &[PathBuf]) {
+    fn restoring(&self, roots: &[PathBuf]) {
         if let Some(agents) = self.0.upgrade() {
-            agents.review_restored(roots);
+            agents.review_restoring(roots);
+        }
+    }
+
+    fn restored(&self, files: &[(PathBuf, PathBuf)]) {
+        if let Some(agents) = self.0.upgrade() {
+            agents.review_restored(files);
         }
     }
 

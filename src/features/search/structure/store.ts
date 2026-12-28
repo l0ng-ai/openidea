@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { editorsFor, onEditorEvent, useEditorRegistry } from "@/editor/api";
 import { onLspRefresh } from "@/editor/lsp/availability";
+import { lspRequest } from "@/editor/lsp/lsp";
 import { projectPythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
 import { call, commands, IpcError, nextRequestId, onIdeEvent, type OutlineItem, type Pos } from "@/platform/ipc";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -95,8 +96,12 @@ export const inheritedDeps = (path: string, doc: number, python = false): Inheri
   supertypes: python
     ? (p, pos) => pythonSupertypesOf(p, pos)
     : (p, pos) => (p === path ? supertypesOf(doc, pos) : withDoc(p, (d) => supertypesOf(d, pos))),
-  // Python too asks its server: the syntax tree lists no attributes assigned to `self`.
-  outline: (p) => (p === path ? call(commands.docOutline(doc)) : withDoc(p, (d) => call(commands.docOutline(d)))),
+  outline: (p) =>
+    p === path
+      ? call(commands.docOutline(doc))
+      : python && !editorsFor(p).length
+        ? lspRequest(() => commands.docPythonOutlineAt(p))
+        : withDoc(p, (d) => call(commands.docOutline(d))),
 });
 
 /** Whether a type hierarchy request for the first type reaches a server (none supporting it answers `unavailable`). */
@@ -135,7 +140,17 @@ async function loadInherited(doc: number, path: string, items: readonly OutlineI
     return;
   }
   useOutline.setState({ inheritedSupported: true });
-  const deps = inheritedDeps(path, doc, language === "python");
+  const base = inheritedDeps(path, doc, language === "python");
+  // Types in the same file often share a base: read each ancestor's outline once per pass.
+  const outlines = new Map<string, Promise<OutlineItem[]>>();
+  const deps: InheritedDeps = {
+    ...base,
+    outline: (p) => {
+      let o = outlines.get(p);
+      if (!o) outlines.set(p, (o = base.outline(p).catch(() => [] as OutlineItem[])));
+      return o;
+    },
+  };
   const active = useEditorRegistry.getState().active;
   if (language === "java" && active?.ctx.doc === doc) {
     deps.recordComponents = javaRecordComponents(active.view.state.doc);
