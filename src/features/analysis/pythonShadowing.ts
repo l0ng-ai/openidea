@@ -12,7 +12,6 @@ import {
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
-import { onServerSettled } from "@/editor/lsp/availability";
 import { inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { startRename } from "@/editor/lsp/rename";
 import { tx } from "@/platform/i18n";
@@ -24,7 +23,7 @@ import {
   inspectionProfile,
   subscribeInspectionProfile,
 } from "@/platform/inspections";
-import { isCancelled, isTauri, onIdeEvent, type Diagnostic, type Range } from "@/platform/ipc";
+import { isCancelled, isTauri, type Diagnostic, type Range } from "@/platform/ipc";
 import { pythonFactsOf } from "./pythonFacts";
 import { isSuppressed, type FactsOf } from "./pythonSuppression";
 
@@ -34,19 +33,14 @@ const SOURCE = PYTHON_SHADOWING_NAMES_PRODUCER;
 const refreshables = new Set<() => void>();
 let watching = false;
 
-const isPythonFile = (path: string) => path.endsWith(".py") || path.endsWith(".pyi");
-
 function watchChanges() {
   if (watching) return;
   watching = true;
   const refreshAll = () => {
     for (const refresh of refreshables) refresh();
   };
-  onIdeEvent("fsChanged", (e) => {
-    const changed = [...e.created, ...e.modified, ...e.removed];
-    if (changed.some(isPythonFile)) refreshAll();
-  });
-  onServerSettled(refreshAll);
+  // The results depend only on the document text and the profile: filesystem changes and
+  // server settles cannot change them, so only profile changes refresh open documents.
   subscribeInspectionProfile(refreshAll);
 }
 
@@ -62,6 +56,26 @@ const problem = (range: Range, message: string): Diagnostic => ({
   source: "Python",
   code: PYTHON_SHADOWING_NAMES_INSPECTION,
 });
+
+const sameDiagnostics = (a: readonly Diagnostic[], b: readonly Diagnostic[]): boolean =>
+  a.length === b.length &&
+  a.every((d, i) => {
+    const other = b[i]!;
+    return (
+      d.range.start.line === other.range.start.line &&
+      d.range.start.col === other.range.start.col &&
+      d.range.end.line === other.range.end.line &&
+      d.range.end.col === other.range.end.col &&
+      d.severity === other.severity &&
+      d.message === other.message &&
+      d.source === other.source &&
+      d.code === other.code &&
+      d.unnecessary === other.unnecessary &&
+      d.deprecated === other.deprecated &&
+      d.server === other.server &&
+      (d as Diagnostic & { typo?: boolean }).typo === (other as Diagnostic & { typo?: boolean }).typo
+    );
+  });
 
 const viewers = new Map<string, number>();
 const latestFacts = new WeakMap<EditorView, FactsOf>();
@@ -101,11 +115,18 @@ export function pythonShadowingExtension(ctx: EditorDocContext): Extension {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let sequence = 0;
     let disposed = false;
+    let lastPublished: readonly Diagnostic[] | null = null;
+
+    const publish = (items: readonly Diagnostic[]) => {
+      if (lastPublished && sameDiagnostics(lastPublished, items)) return;
+      lastPublished = items;
+      setFileDiagnostics(ctx.path, SOURCE, [...items]);
+    };
 
     const run = async () => {
       if (!inspectionEnabled()) {
         latestFacts.delete(view);
-        setFileDiagnostics(ctx.path, SOURCE, []);
+        publish([]);
         return;
       }
       const mine = ++sequence;
@@ -116,7 +137,7 @@ export function pythonShadowingExtension(ctx: EditorDocContext): Extension {
         const found = facts.shadowings.map((s) => problem(s.selection, tx`Shadows name '${s.name}' from outer scope`));
         latestFacts.set(view, { facts, doc: text });
         const shown = found.filter((d) => !isSuppressed(d, facts.suppressions));
-        setFileDiagnostics(ctx.path, SOURCE, [...applyProfile(inspectionProfile(), SOURCE, shown)]);
+        publish(applyProfile(inspectionProfile(), SOURCE, shown));
       } catch (e) {
         if (!isCancelled(e)) console.debug("[pythonShadowing]", e);
       }
