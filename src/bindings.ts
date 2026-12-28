@@ -1269,6 +1269,8 @@ export const commands = {
 	fileTrustStatus: (path: string) => __TAURI_INVOKE<boolean>("file_trust_status", { path }),
 	/**  Folders holding indexed files, for `@` references. */
 	findDirs: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_dirs", { query, limit })),
+	/**  The file a pasted absolute or `~/` path names, in the project or not; `None` when there is none. */
+	findFileAt: (path: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("find_file_at", { path })),
 	findFiles: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_files", { query, limit })),
 	findFilesNamed: (name: string) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("find_files_named", { name })),
 	/**
@@ -2059,6 +2061,12 @@ export const commands = {
 	 *  active profiles, `.mvn/maven.config` and Maven's built-ins. Cancel with `cancel_request(request)`.
 	 */
 	mavenUndefinedProperties: (pom: string, request: RequestId) => typedError<PomUndefinedProperty[], IdeError>(__TAURI_INVOKE("maven_undefined_properties", { pom, request })),
+	/**
+	 *  Upgrades `group_id:artifact_id` to the latest published version, editing the POM that
+	 *  declares its version (or adding a `<dependencyManagement>` entry for a transitive dependency).
+	 *  Returns the new version, or `None` when no newer version is available.
+	 */
+	mavenUpdateDependencyVersion: (pom: string, groupId: string, artifactId: string, currentVersion: string, request: RequestId) => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_update_dependency_version", { pom, groupId, artifactId, currentVersion, request })),
 	/**
 	 *  Open settings.xml: the user `settings.xml` this project's Maven runs read — Settings › Maven ›
 	 *  User settings file, else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.

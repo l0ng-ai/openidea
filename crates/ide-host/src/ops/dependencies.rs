@@ -1,11 +1,12 @@
 //! Repository version lookups for manifest inspections and completion.
 use super::build::workspace::pom_scope;
 use crate::Host;
+use ide_build::pom_edit::ArtifactKey;
 use ide_command::command;
-use ide_core::{CancellationToken, DocId, IdeError, IdeResult, RequestId};
+use ide_core::{CancellationToken, DocId, FileEdit, IdeError, IdeResult, RequestId, WorkspaceEdit};
 use ide_workspace::dependencies::{
-    DependencyVersionSource, DependencyVersions, PythonRequirements, UnsatisfiedRequirement, cargo, go, gradle, maven,
-    npm, pypi, python,
+    DependencyVersionSource, DependencyVersions, ManifestDependency, PythonRequirements, UnsatisfiedRequirement, cargo,
+    go, gradle, maven, npm, pypi, python,
 };
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -304,6 +305,57 @@ pub(crate) fn is_declared_gradle_catalog(settings_text: &str, path: &Path) -> bo
     settings_text.contains(name) || settings_text.contains(&path.to_string_lossy().replace('\\', "/"))
 }
 
+/// Upgrades `group_id:artifact_id` to the latest published version, editing the POM that
+/// declares its version (or adding a `<dependencyManagement>` entry for a transitive dependency).
+/// Returns the new version, or `None` when no newer version is available.
+#[command(trust = trusted)]
+pub async fn maven_update_dependency_version(
+    host: &Host,
+    window: &str,
+    pom: String,
+    group_id: String,
+    artifact_id: String,
+    current_version: String,
+    request: RequestId,
+) -> IdeResult<Option<String>> {
+    let project = host.project(window)?;
+    let config = host.config_dir.clone();
+    let cache = host.dependency_versions.clone();
+    let public_registries = !host.configured_registries_only();
+    let cancel = host.begin_project_request(window, request);
+    let result = host
+        .blocking(move || {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            if !public_registries {
+                return Err(IdeError::invalid("Maven Central is not used: only the configured package registries are"));
+            }
+            let package = format!("{group_id}:{artifact_id}");
+            let central = MavenRepository { id: "maven-central-versions", base: maven::MAVEN_CENTRAL };
+            let versions = cache.versions(&central, &package, &cancel)?;
+            let Some(update) = gradle::update(&current_version, &versions) else { return Ok(None) };
+            let key = ArtifactKey::new(&group_id, &artifact_id);
+            let poms = super::build::pom_and_parents(&project, &config, &pom)?;
+            let texts: Vec<&str> = poms.iter().map(|(_, text)| text.as_str()).collect();
+            let Some((at, edit)) = ide_build::pom_edit::update_version(&texts, &key, &update.latest) else {
+                return Err(IdeError::not_found(format!(
+                    "The version of {key} is not defined in a pom.xml of this project"
+                )));
+            };
+            let path = &poms[at].0;
+            let changes = WorkspaceEdit {
+                files: vec![FileEdit::Edit { path: path.clone().into(), edits: vec![edit], version: None }],
+                ..Default::default()
+            };
+            project.documents.apply_workspace_edit(&changes)?;
+            Ok(Some(update.latest))
+        })
+        .await;
+    host.end_request(request);
+    result
+}
+
 /// Version lookups for Gradle catalogs: Google Maven for Android/Google groups, the plugin
 /// portal for plugin markers, and Maven Central as the general fallback.
 fn gradle_versions(
@@ -499,6 +551,36 @@ pub async fn dependency_versions(
                 let source = go_source(&project, &config_dir, snap.path.as_ref())?;
                 let versions = cache.versions(&source, &dependency.package, &cancel)?;
                 return Ok(vec![DependencyVersions { dependency, versions, update: None }]);
+            }
+            if snap.path.file_name().and_then(|name| name.to_str()).is_some_and(ide_build::maven::pom_name_ok) {
+                if !public_registries {
+                    return Ok(Vec::new());
+                }
+                let central = MavenRepository { id: "maven-central-versions", base: maven::MAVEN_CENTRAL };
+                let mut out = Vec::new();
+                let declared = ide_build::maven::pom_dependency_versions(&snap.text);
+                let wanted =
+                    declared.into_iter().filter(|dep| offset.is_none_or(|pos| (dep.from..=dep.to).contains(&pos)));
+                for dep in wanted {
+                    if cancel.is_cancelled() {
+                        return Err(IdeError::cancelled());
+                    }
+                    let package = format!("{}:{}", dep.group_id, dep.artifact_id);
+                    let mut versions = cache.versions(&central, &package, &cancel)?;
+                    versions.sort_by(|a, b| maven::compare_versions(b, a));
+                    let update = gradle::update(&dep.version, &versions);
+                    out.push(DependencyVersions {
+                        dependency: ManifestDependency {
+                            package,
+                            requirement: dep.version,
+                            from: dep.from,
+                            to: dep.to,
+                        },
+                        versions,
+                        update,
+                    });
+                }
+                return Ok(out);
             }
             if !snap.path.file_name().is_some_and(|name| name == "Cargo.toml")
                 && snap
@@ -900,6 +982,91 @@ localRepository = "{}"
         assert!(dependency_versions(&host, "main", info.id, Some(2), RequestId(422)).await.unwrap().is_empty());
         host.close_project("main");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pom_xml_inspects_newer_versions_and_completes_at_the_cursor() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let text = "<project>\n  <dependencies>\n    <dependency>\n      <groupId>org.apache.commons</groupId>\n      <artifactId>commons-lang3</artifactId>\n      <version>1.9.0</version>\n    </dependency>\n    <dependency>\n      <groupId>g</groupId>\n      <artifactId>prop</artifactId>\n      <version>${ver}</version>\n    </dependency>\n  </dependencies>\n</project>\n";
+        let path = root.join("pom.xml");
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        host.dependency_versions
+            .versions(&CachedMavenCentral, "org.apache.commons:commons-lang3", &CancellationToken::new())
+            .unwrap();
+        let all = dependency_versions(&host, "main", info.id, None, RequestId(440)).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].dependency.package, "org.apache.commons:commons-lang3");
+        assert_eq!(all[0].dependency.requirement, "1.9.0");
+        assert_eq!(all[0].update.as_ref().unwrap().replacement, "2.1.0");
+        assert_eq!(all[0].versions, ["2.1.0", "2.0.0"]);
+        assert_eq!(&text[all[0].dependency.from as usize..all[0].dependency.to as usize], "1.9.0");
+        let at_cursor = dependency_versions(&host, "main", info.id, Some(all[0].dependency.from + 1), RequestId(441))
+            .await
+            .unwrap();
+        assert_eq!(at_cursor.len(), 1);
+        assert!(dependency_versions(&host, "main", info.id, Some(0), RequestId(442)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn analyzer_updates_declared_version_and_managed_transitive_version() {
+        use crate::HostConfig;
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("pom.xml");
+        let text = "<project>\n  <dependencies>\n    <dependency>\n      <groupId>org.apache.commons</groupId>\n      <artifactId>commons-lang3</artifactId>\n      <version>1.9.0</version>\n    </dependency>\n  </dependencies>\n</project>\n";
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        host.dependency_versions
+            .versions(&CachedMavenCentral, "org.apache.commons:commons-lang3", &CancellationToken::new())
+            .unwrap();
+        host.dependency_versions
+            .versions(&CachedMavenCentral, "org.example:transitive", &CancellationToken::new())
+            .unwrap();
+
+        let updated = maven_update_dependency_version(
+            &host,
+            "main",
+            "pom.xml".into(),
+            "org.apache.commons".into(),
+            "commons-lang3".into(),
+            "1.9.0".into(),
+            RequestId(450),
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.as_deref(), Some("2.1.0"));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("<version>2.1.0</version>"));
+
+        // A transitive dependency is not declared directly: add a dependencyManagement entry.
+        let managed = maven_update_dependency_version(
+            &host,
+            "main",
+            "pom.xml".into(),
+            "org.example".into(),
+            "transitive".into(),
+            "1.0.0".into(),
+            RequestId(451),
+        )
+        .await
+        .unwrap();
+        assert_eq!(managed.as_deref(), Some("2.1.0"));
+        let pom = std::fs::read_to_string(&path).unwrap();
+        assert!(pom.contains("<dependencyManagement>"));
+        assert!(pom.contains("<artifactId>transitive</artifactId>"));
+        assert_eq!(pom.matches("<version>2.1.0</version>").count(), 2);
+        host.close_project("main");
+    }
 }
 
-ide_command::domain!(dependencies: dependency_versions, python_requirements, pypi_package, pypi_search);
+ide_command::domain!(dependencies: dependency_versions, maven_update_dependency_version, python_requirements, pypi_package, pypi_search);

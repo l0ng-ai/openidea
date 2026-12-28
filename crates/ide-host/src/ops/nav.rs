@@ -125,6 +125,20 @@ pub async fn find_files(host: &Host, window: &str, query: String, limit: u32) ->
     blocking(move || Ok(project.index.find_files(&query, limit as usize))).await
 }
 
+/// The file a pasted absolute or `~/` path names, in the project or not; `None` when there is none.
+#[command(trust = always)]
+pub async fn find_file_at(host: &Host, path: String) -> IdeResult<Option<IpcPath>> {
+    host.blocking(move || Ok(file_at(&path, dirs::home_dir().as_deref()).map(Into::into))).await
+}
+
+fn file_at(path: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => home?.join(rest),
+        None => PathBuf::from(path),
+    };
+    (path.is_absolute() && path.is_file()).then_some(path)
+}
+
 /// Files of the libraries `roots` (a folder, `<archive>!`, or a folder inside an archive such as the
 /// JDK's `src.zip!/java.base`) matching a Files query, scored like project files: up to `limit` other
 /// files, then up to `limit` `.class` entries.
@@ -969,6 +983,7 @@ ide_command::domain!(
     find_dirs,
     find_files,
     find_files_named,
+    find_file_at,
     find_library_files,
     find_symbols,
     find_symbols_named,
@@ -1003,6 +1018,24 @@ ide_command::domain!(
     web_sass_members,
     web_unresolved_references,
 );
+
+#[cfg(test)]
+mod file_at_tests {
+    use super::file_at;
+
+    #[test]
+    fn a_pasted_path_names_an_existing_file_only() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("notes/plan.md");
+        std::fs::create_dir(home.path().join("notes")).unwrap();
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(file_at(&file.to_string_lossy(), None), Some(file.clone()));
+        assert_eq!(file_at("~/notes/plan.md", Some(home.path())), Some(file));
+        for none in ["~/notes", "~/notes/gone.md", "notes/plan.md", ""] {
+            assert_eq!(file_at(none, Some(home.path())), None, "{none}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod python_module_tests {
