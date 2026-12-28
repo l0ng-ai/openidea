@@ -49,3 +49,6 @@ export const request = (code: string) => `${JSON.stringify({ code })}\n`;
  */
 export const completeRequest = (id: number, code: string, cursor: number) =>
   `${JSON.stringify({ complete: { id, code, cursor } })}\n`;
+
+/** The stdin line that asks the driver to run the script at `path`. */
+export const fileRequest = (path: string) => `${JSON.stringify({ file: path })}\n`;

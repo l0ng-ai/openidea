@@ -5888,6 +5888,7 @@
   "Run Destination": "Run Destination",
   "Run Destination: {label}": "Run Destination: {label}",
   "Run Device": "Run Device",
+  "Run File in Python Console": "Run File in Python Console",
   "Run Gradle Task": "Run Gradle Task",
   "Run Highlighted Command Using IDE": "Run Highlighted Command Using IDE",
   "Run History": "Run History",

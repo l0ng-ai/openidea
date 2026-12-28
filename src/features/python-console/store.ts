@@ -9,7 +9,14 @@ import { tx } from "@/platform/i18n";
 import { AnsiStream, appendSpans, type Span } from "@/ui/ansi";
 import { editorService } from "@/workbench/contributions";
 import DRIVER from "./console.py?raw";
-import { completeRequest, request, stdoutParser, type ConsoleMessage, type ConsoleVariable } from "./protocol";
+import {
+  completeRequest,
+  fileRequest,
+  request,
+  stdoutParser,
+  type ConsoleMessage,
+  type ConsoleVariable,
+} from "./protocol";
 
 export type ConsoleStatus = "stopped" | "starting" | "idle" | "busy";
 export type ConsoleCompletion = { start: number; items: string[] };
@@ -82,7 +89,8 @@ let buffered: Span[] = [];
 let frame = 0;
 let runId: RunId | null = null;
 let generation = 0;
-const queue: string[] = [];
+type Queued = { code: string } | { file: string };
+const queue: Queued[] = [];
 /** Exits that arrived before their start call returned (an interpreter that fails at once). */
 const earlyExits = new Map<RunId, number | null>();
 const pendingCompletions = new Map<
@@ -142,14 +150,22 @@ function echo(code: string) {
   append([{ text: lines.map((l, i) => (i ? "... " : ">>> ") + l).join("\n") + "\n", fg: "var(--accent)" }]);
 }
 
+/** A path as a single-quoted Python string, for the echo of a file run. */
+const quotePath = (path: string) => `'${path.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+
 function next() {
   // Before the start call returns there is no run to write to yet: the code waits.
   if (runId === null) return;
-  const code = queue.shift();
-  if (code === undefined) return;
+  const queued = queue.shift();
+  if (queued === undefined) return;
   useConsole.setState({ status: "busy" });
-  echo(code);
-  void call(commands.runStdin(runId, request(code))).catch((e) => note(`${String(e)}\n`));
+  if ("file" in queued) {
+    echo(`runfile(${quotePath(queued.file)})`);
+    void call(commands.runStdin(runId, fileRequest(queued.file))).catch((e) => note(`${String(e)}\n`));
+  } else {
+    echo(queued.code);
+    void call(commands.runStdin(runId, request(queued.code))).catch((e) => note(`${String(e)}\n`));
+  }
 }
 
 function onMessage(message: ConsoleMessage) {
@@ -267,7 +283,16 @@ export function execute(code: string) {
     useConsole.setState({ history: updated });
     saveHistory(useProject.getState().project?.root, updated);
   }
-  queue.push(code);
+  queue.push({ code });
+  const { status } = useConsole.getState();
+  if (status === "stopped") void startConsole();
+  else if (status === "idle") next();
+}
+
+/** Runs the script at `path` in the console's namespace now, or after the code in progress; not kept in history. */
+export function executeFile(path: string) {
+  if (!path) return;
+  queue.push({ file: path });
   const { status } = useConsole.getState();
   if (status === "stopped") void startConsole();
   else if (status === "idle") next();

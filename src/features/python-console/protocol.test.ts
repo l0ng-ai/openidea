@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { completeRequest, request, stdoutParser } from "./protocol";
+import { completeRequest, fileRequest, request, stdoutParser } from "./protocol";
 
 describe("stdoutParser", () => {
   it("separates driver messages from output", () => {
@@ -46,4 +46,9 @@ it("encodes code as one stdin line", () => {
 
 it("encodes a completion request as one stdin line", () => {
   expect(completeRequest(1, "os.pa", 5)).toBe('{"complete":{"id":1,"code":"os.pa","cursor":5}}\n');
+});
+
+it("encodes a file to run as one stdin line", () => {
+  expect(fileRequest("/p/app.py")).toBe('{"file":"/p/app.py"}\n');
+  expect(fileRequest("C:\\p\\app.py")).toBe('{"file":"C:\\\\p\\\\app.py"}\n');
 });
