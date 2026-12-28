@@ -515,6 +515,38 @@ fn stall_notice(posts: &[SwarmPost]) -> Option<String> {
     ))
 }
 
+/// A member's post puts a finished swarm back to work: the user went on talking to the coordinator
+/// or a worker, and whoever the post calls on has to be woken.
+fn reopens(state: SwarmState, author: &str) -> bool {
+    state == SwarmState::Done && author != SYSTEM_AUTHOR
+}
+
+/// The swarm is finished when every member's turn has ended, no wake is pending and the
+/// coordinator has read everything on the board. A pending stall reminder keeps it running so
+/// the coordinator can still be woken while tracked work is open.
+fn swarm_finished(
+    swarm: &AgentSwarm,
+    views: &HashMap<String, TaskView>,
+    posts: &[SwarmPost],
+    pending_wake: bool,
+) -> bool {
+    if pending_wake || stall_notice(posts).is_some() {
+        return false;
+    }
+    if swarm.workers().next().is_none() {
+        return false;
+    }
+    let ready = |name: &str| views.get(name).is_some_and(|v| !v.busy && v.status == AgentStatus::Ready);
+    let Some(coordinator) = swarm.member(COORDINATOR) else { return false };
+    if coordinator.task.is_none() || !ready(COORDINATOR) {
+        return false;
+    }
+    if posts.iter().any(|p| p.author != COORDINATOR && p.seq > coordinator.read_seq) {
+        return false;
+    }
+    swarm.workers().all(|m| m.task.is_some() && ready(&m.name) && wake_trigger(m, posts).is_none())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Storage
 
@@ -667,7 +699,12 @@ impl AgentManager {
         self.shared.runtime.spawn(async move {
             loop {
                 let Some(manager) = weak.upgrade() else { return };
-                let active = manager.swarms.runs.lock().values().any(|r| r.swarm.workers().next().is_some());
+                let active = manager
+                    .swarms
+                    .runs
+                    .lock()
+                    .values()
+                    .any(|r| r.swarm.state == SwarmState::Running && r.swarm.workers().next().is_some());
                 if active {
                     manager.swarm_tick().await;
                 }
@@ -716,6 +753,8 @@ impl AgentManager {
             && post.text.starts_with("[done]")
         {
             run.swarm.state = SwarmState::Done;
+        } else if reopens(run.swarm.state, author) {
+            run.swarm.state = SwarmState::Running;
         }
         self.swarms.append_post(&run.swarm.id, &post);
         self.swarms.save_state(&run.swarm);
@@ -850,6 +889,10 @@ impl AgentManager {
             members.iter().filter_map(|(name, task)| Some((name.clone(), self.task_view(task.as_deref()?)?))).collect();
         let mut runs = self.swarms.runs.lock();
         let Some(run) = runs.get_mut(id) else { return Vec::new() };
+        // Nobody is woken until a member posts again (see `reopens`).
+        if run.swarm.state == SwarmState::Done {
+            return Vec::new();
+        }
         views.retain(|name, _| run.swarm.member(name).is_some_and(|m| !m.removed));
         let mut actions = Vec::new();
         let mut changed = false;
@@ -954,6 +997,13 @@ impl AgentManager {
             }
             let seen = run.seen.entry(name.clone()).or_default();
             *seen = Seen { busy: true, head_at_start: head, broadcast, reported_error_ms: seen.reported_error_ms };
+            changed = true;
+        }
+
+        let pending_wake = !actions.is_empty() || waiting_for_room;
+        if run.swarm.state == SwarmState::Running && swarm_finished(&run.swarm, &views, &run.posts, pending_wake) {
+            run.swarm.state = SwarmState::Done;
+            run.idle_ticks = 0;
             changed = true;
         }
 
@@ -3076,6 +3126,83 @@ mod tests {
         assert!(stall_notice(&posts).unwrap().contains("#6"));
         posts.push(update(7, SwarmWorkState::Done, None));
         assert!(stall_notice(&posts).is_none());
+    }
+
+    #[test]
+    fn a_finished_swarm_waits_for_every_turn_and_read_post() {
+        let swarm = AgentSwarm {
+            id: "s".into(),
+            title: "T".into(),
+            coordinator: "c".into(),
+            project_root: None,
+            state: SwarmState::Running,
+            created_ms: 0.0,
+            head: 0,
+            members: vec![member(COORDINATOR), member("api")],
+        };
+        let view = |status: AgentStatus| TaskView {
+            status,
+            busy: matches!(status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput),
+            error: None,
+            updated_ms: 0.0,
+            branch: None,
+        };
+        let all_ready = |statuses: &[(&str, AgentStatus)]| -> HashMap<String, TaskView> {
+            statuses.iter().map(|(name, status)| ((*name).to_owned(), view(*status))).collect()
+        };
+        let views = all_ready(&[(COORDINATOR, AgentStatus::Ready), ("api", AgentStatus::Ready)]);
+        assert!(swarm_finished(&swarm, &views, &[], false));
+        assert!(!swarm_finished(&swarm, &views, &[], true), "a decided wake is still pending");
+        let working = all_ready(&[(COORDINATOR, AgentStatus::Ready), ("api", AgentStatus::Running)]);
+        assert!(!swarm_finished(&swarm, &working, &[], false));
+        let busy_coordinator = all_ready(&[(COORDINATOR, AgentStatus::Running), ("api", AgentStatus::Ready)]);
+        assert!(!swarm_finished(&swarm, &busy_coordinator, &[], false));
+
+        let mut posts = vec![post(1, "api", "@coordinator report")];
+        assert!(!swarm_finished(&swarm, &views, &posts, false), "unread report keeps it running");
+        let mut read = swarm.clone();
+        read.member_mut(COORDINATOR).unwrap().read_seq = 1;
+        assert!(swarm_finished(&read, &views, &posts, false));
+        posts.push(post(2, COORDINATOR, "@api follow up"));
+        assert!(!swarm_finished(&read, &views, &posts, false), "unread mention wakes the worker");
+        read.member_mut("api").unwrap().read_seq = 2;
+        assert!(swarm_finished(&read, &views, &posts, false));
+
+        let mut track = post(3, COORDINATOR, "Review");
+        track.work_items = vec![SwarmWorkItem {
+            id: "review".into(),
+            title: "Review".into(),
+            thread: "API".into(),
+            owner: "api".into(),
+            summary: String::new(),
+            state: SwarmWorkState::InReview,
+            waiting_on: None,
+        }];
+        let tracked = agent_swarm_with_posts(&swarm, &[track]);
+        assert!(!swarm_finished(&tracked.0, &views, &tracked.1, false), "a pending stall reminder keeps it running");
+
+        let lone = AgentSwarm { members: vec![member(COORDINATOR)], ..swarm.clone() };
+        assert!(!swarm_finished(&lone, &all_ready(&[(COORDINATOR, AgentStatus::Ready)]), &[], false));
+    }
+
+    #[test]
+    fn a_members_post_reopens_a_finished_swarm() {
+        assert!(reopens(SwarmState::Done, COORDINATOR));
+        assert!(reopens(SwarmState::Done, "api"));
+        assert!(!reopens(SwarmState::Done, SYSTEM_AUTHOR));
+        assert!(!reopens(SwarmState::Stopped, COORDINATOR));
+        assert!(!reopens(SwarmState::Running, COORDINATOR));
+    }
+
+    fn agent_swarm_with_posts(swarm: &AgentSwarm, posts: &[SwarmPost]) -> (AgentSwarm, Vec<SwarmPost>) {
+        let mut swarm = swarm.clone();
+        let head = posts.iter().map(|p| p.seq).max().unwrap_or(0);
+        swarm.head = head;
+        if let Some(c) = swarm.member_mut(COORDINATOR) {
+            c.read_seq = head;
+            c.post_seq = head;
+        }
+        (swarm, posts.to_vec())
     }
 
     #[test]

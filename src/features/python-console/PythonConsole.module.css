@@ -55,6 +55,41 @@
   outline: none;
 }
 
+/* Completion above the input: menu metrics, scrolling past 12 rows. */
+.completionPopup {
+  padding: 6px 0;
+  min-width: 200px;
+  max-width: 520px;
+}
+
+.completionList {
+  max-height: calc(12 * var(--h-list-row));
+  overflow-y: auto;
+}
+
+.completionItem {
+  display: flex;
+  align-items: center;
+  height: var(--h-list-row);
+  margin: 0 6px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--radius-selection, 5px);
+  color: var(--fg-strong);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.completionActive {
+  background: var(--bg-tree-selected);
+}
+
+.completionLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .variables {
   overflow: auto;
   border-left: 1px solid var(--border);

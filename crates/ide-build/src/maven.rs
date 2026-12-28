@@ -22,6 +22,7 @@ mod activation;
 pub mod completion;
 mod schema;
 pub mod sources;
+pub mod wrapper;
 
 pub use activation::ProfileActivation;
 use activation::{Activation, Env, MavenConfig};
@@ -1007,6 +1008,7 @@ pub fn plugin_goal(goal: &str, repo: Option<&Path>, maven: Option<MavenVersion>)
     let artifact = match prefix {
         "help" => "maven-help-plugin",
         "dependency" => "maven-dependency-plugin",
+        "wrapper" => "maven-wrapper-plugin",
         _ => unreachable!("not a goal of the IDE's own: {prefix}"),
     };
     let version = repo
@@ -1026,6 +1028,9 @@ pub(crate) fn pinned_plugin(artifact: &str, maven: Option<MavenVersion>) -> &'st
         "maven-dependency-plugin" if at_least((3, 6, 3)) => "3.8.1",
         "maven-dependency-plugin" if at_least((3, 2, 5)) => "3.6.1",
         "maven-dependency-plugin" => "3.1.2",
+        "maven-wrapper-plugin" if at_least((3, 6, 3)) => "3.3.4",
+        "maven-wrapper-plugin" if at_least((3, 2, 5)) => "3.2.0",
+        "maven-wrapper-plugin" => "3.1.1",
         _ => unreachable!("not a plugin of the IDE's own: {artifact}"),
     }
 }
@@ -5742,6 +5747,19 @@ mod tests {
             plugin_goal("help:effective-pom", Some(repo), None),
             "org.apache.maven.plugins:maven-help-plugin:3.6.0:effective-pom"
         );
+    }
+
+    /// Generate Maven Wrapper pins `wrapper:wrapper` like the other goals of the IDE's own:
+    /// 3.3.x needs Maven 3.6.3, 3.2.0 needs 3.2.5, else the last 3.1.x.
+    #[test]
+    fn wrapper_plugin_goal_pins_a_version_the_maven_can_load() {
+        assert_eq!(
+            plugin_goal("wrapper:wrapper", None, Some((3, 9, 6))),
+            "org.apache.maven.plugins:maven-wrapper-plugin:3.3.4:wrapper"
+        );
+        assert_eq!(pinned_plugin("maven-wrapper-plugin", Some((3, 3, 9))), "3.2.0");
+        assert_eq!(pinned_plugin("maven-wrapper-plugin", Some((3, 0, 5))), "3.1.1");
+        assert_eq!(pinned_plugin("maven-wrapper-plugin", None), "3.3.4");
     }
 
     #[test]

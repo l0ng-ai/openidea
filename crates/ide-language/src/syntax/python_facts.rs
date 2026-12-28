@@ -95,6 +95,15 @@ pub enum MethodBody {
     Other,
 }
 
+/// An attribute assigned on a method's receiver (`self.size = 0`), with the positions the
+/// outline needs: the whole assignment and the attribute identifier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PythonAttribute {
+    pub(super) name: String,
+    pub(super) range: crate::Range,
+    pub(super) selection: crate::Range,
+}
+
 impl Syntax {
     /// The classes of a Python `text` with the facts the inheritance checks need.
     /// Every other language returns an empty result.
@@ -124,7 +133,7 @@ fn extract(tree: &Tree, text: &str) -> PythonFacts {
             definition_line: definition_line(node),
             bases: super::inheritance::class_base_names(node, text),
             methods: methods_of(node, text, &idx, &imports),
-            attributes: attributes_of(node, text),
+            attributes: attributes_of(node, text, &idx).into_iter().map(|attribute| attribute.name).collect(),
         });
     });
     PythonFacts {
@@ -230,9 +239,10 @@ fn method_definitions(class: Node) -> Vec<(Node, Node)> {
         .collect()
 }
 
-/// The names the methods of `class` assign on their first parameter, each once, in source order.
-fn attributes_of(class: Node, text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+/// The attributes the methods of `class` assign on their first parameter, each once, in source
+/// order, with the assignment and attribute-name ranges the outline shows.
+fn attributes_of(class: Node, text: &str, idx: &LineIndex) -> Vec<PythonAttribute> {
+    let mut out: Vec<PythonAttribute> = Vec::new();
     for (_, method) in method_definitions(class) {
         let Some(params) = method.child_by_field_name("parameters") else { continue };
         let Some(receiver) = params.named_child(0).and_then(|p| match p.kind() {
@@ -256,17 +266,44 @@ fn attributes_of(class: Node, text: &str) -> Vec<String> {
                 _ => vec![left],
             };
             for target in targets {
-                let field = |name| target.child_by_field_name(name).map(|n| &text[n.byte_range()]);
+                let field = |name| target.child_by_field_name(name);
                 if target.kind() == "attribute"
-                    && field("object") == Some(receiver)
-                    && let Some(name) = field("attribute")
-                    && !out.iter().any(|known| known == name)
+                    && field("object").is_some_and(|object| &text[object.byte_range()] == receiver)
+                    && let Some(name_node) = field("attribute")
+                    && let Some(name) = text.get(name_node.byte_range())
+                    && !out.iter().any(|known| known.name == name)
                 {
-                    out.push(name.to_owned());
+                    out.push(PythonAttribute {
+                        name: name.to_owned(),
+                        range: idx.range(node.start_byte(), node.end_byte()),
+                        selection: idx.range(name_node.start_byte(), name_node.end_byte()),
+                    });
                 }
             }
         });
     }
+    out
+}
+
+/// Each class's receiver-assigned attributes, keyed by the class name's selection range, in
+/// source order, for the syntax outline to nest under its class.
+pub(super) fn outline_attributes(
+    tree: &Tree,
+    text: &str,
+    idx: &LineIndex,
+) -> Vec<(crate::Range, Vec<PythonAttribute>)> {
+    let mut out = Vec::new();
+    let mut cursor = tree.walk();
+    visit(&mut cursor, &mut |node| {
+        if node.kind() != "class_definition" {
+            return;
+        }
+        let Some(name) = node.child_by_field_name("name") else { return };
+        let attributes = attributes_of(node, text, idx);
+        if !attributes.is_empty() {
+            out.push((idx.range(name.start_byte(), name.end_byte()), attributes));
+        }
+    });
     out
 }
 
