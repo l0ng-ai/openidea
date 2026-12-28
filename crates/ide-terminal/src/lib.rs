@@ -1782,22 +1782,34 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_profiles_proxy_replaces_the_forwarder() {
+    fn a_profiles_proxy_replaces_the_ides() {
         thread_local! {
             static FORWARDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         }
-        if ide_core::proxy_settings::PROXY_ENV.iter().any(|name| std::env::var_os(name).is_some()) {
-            return; // The forwarder is never used here.
-        }
+        // The forwarder is never used where the environment names a proxy.
+        let inherited = ide_core::proxy_settings::PROXY_ENV.iter().any(|name| std::env::var_os(name).is_some());
         ide_core::process::set_auto_proxy(|| FORWARDER.get().then(|| "http://127.0.0.1:1".to_owned()));
         FORWARDER.set(true);
-        for (own, expected) in [("OPENIDEA_X", "<http://127.0.0.1:1|http://127.0.0.1:1>"), ("HTTPS_PROXY", "<mine|>")] {
+        use ide_core::proxy_settings::{ProxyMode, ProxySettings, set_proxy};
+        let manual = ProxySettings { mode: ProxyMode::Manual, host: "ours".into(), port: 1, ..Default::default() };
+        for (proxy, own, expected) in [
+            (ProxySettings::default(), "OPENIDEA_X", "<http://127.0.0.1:1|http://127.0.0.1:1>"),
+            (ProxySettings::default(), "HTTPS_PROXY", "<mine|>"),
+            (manual.clone(), "OPENIDEA_X", "<http://ours:1|http://ours:1>"),
+            (manual.clone(), "HTTPS_PROXY", "<mine|>"),
+            (manual, "https_proxy", "<|mine>"),
+        ] {
+            if inherited && !proxy.manual() {
+                continue;
+            }
+            set_proxy(proxy);
             let h = harness();
             let mut opts = sh("printf '<%s|%s>' \"$HTTPS_PROXY\" \"$https_proxy\"");
             opts.env.insert(own.into(), "mine".into());
             let (info, rx) = spawn_collect(&h, opts);
             assert_eq!(wait_exit(&h, info.id), Some(0));
             let out: String = rx.try_iter().collect();
+            set_proxy(ProxySettings::default());
             assert!(out.contains(expected), "{out:?}");
         }
     }
