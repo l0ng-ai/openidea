@@ -20,7 +20,6 @@ import {
 } from "@/editor/api";
 import { onServerSettled } from "@/editor/lsp/availability";
 import { inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
-import { withDocument } from "@/editor/lsp/files";
 import { lspRequest } from "@/editor/lsp/lsp";
 import {
   ancestryResolution,
@@ -141,7 +140,7 @@ class ProjectView {
       const item = classItem(this.deps.outline, facts);
       // oxlint-disable-next-line no-await-in-loop -- classes stay in declaration order while ancestryOf fills the shared memo cache
       const { firstUnresolvedDepth } = await this.ancestryOf(decl);
-      out.push({ decl, facts, members: memberNames(item), firstUnresolvedDepth });
+      out.push({ decl, facts, members: memberNames(item, facts), firstUnresolvedDepth });
     }
     return out;
   }
@@ -189,14 +188,17 @@ class ProjectView {
   async membersOf(decl: ClassInheritance): Promise<ReadonlySet<string>> {
     if (decl.path === this.deps.path) {
       const live = this.liveOf.get(declarationKey(decl));
-      return memberNames(live ? classItem(this.deps.outline, live) : null);
+      return memberNames(live ? classItem(this.deps.outline, live) : null, live);
     }
-    const outline = await this.outlineOf(decl.path);
+    const [outline, facts] = await Promise.all([this.outlineOf(decl.path), this.factsOf(decl.path)]);
     const item = outline.find(
       (i) =>
         i.kind === "class" && i.selection_range.start.line === decl.line && i.selection_range.start.col === decl.col,
     );
-    return memberNames(item ?? null);
+    return memberNames(
+      item ?? null,
+      facts?.classes.find((c) => sameDeclaration(c, decl)),
+    );
   }
 
   private declarationOf(facts: PythonClassFacts): ClassInheritance | null {
@@ -228,9 +230,9 @@ function memo<T>(cache: Map<string, Promise<T>>, key: string, read: () => Promis
   return pending;
 }
 
-/** The names a class declares: methods, fields, properties, nested types. */
-function memberNames(item: OutlineItem | null): ReadonlySet<string> {
-  return new Set((item?.children ?? []).map((child) => baseName(child.name)));
+/** The names a class declares: methods, fields, properties, nested types, attributes its methods assign. */
+function memberNames(item: OutlineItem | null, facts?: PythonClassFacts): ReadonlySet<string> {
+  return new Set([...(item?.children ?? []).map((child) => baseName(child.name)), ...(facts?.attributes ?? [])]);
 }
 
 function classItem(outline: readonly OutlineItem[], cls: PythonClassFacts): OutlineItem | null {
@@ -587,9 +589,8 @@ export function pythonInheritanceExtension(ctx: EditorDocContext): Extension {
           facts,
           index: project.index,
           enabled,
-          factsOf: (path) =>
-            withDocument(path, (doc) => lspRequest(() => commands.docPythonFacts(doc))).catch(() => null),
-          outlineOf: (path) => withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc))).catch(() => []),
+          factsOf: (path) => lspRequest(() => commands.docPythonFactsAt(path)).catch(() => null),
+          outlineOf: (path) => lspRequest(() => commands.docPythonOutlineAt(path)).catch(() => []),
           subclasses: project.subclasses,
         });
         if (disposed || mine !== sequence || view.state.doc !== text) return;

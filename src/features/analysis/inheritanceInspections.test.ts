@@ -38,6 +38,8 @@ interface ClassSpec {
   methods?: MethodSpec[];
   /** Extra members (fields, properties, nested classes) the class declares. */
   members?: string[];
+  /** Assigned to `self` in its methods; not in the outline. */
+  attributes?: string[];
 }
 
 const range = (line: number, col: number): Range => ({ start: { line, col }, end: { line, col: col + 1 } });
@@ -109,6 +111,7 @@ class Fixture {
         definitionLine: spec.line,
         bases: spec.bases,
         methods,
+        attributes: spec.attributes ?? [],
       });
       if (!spec.unindexed)
         this.graph.push({
@@ -181,7 +184,7 @@ it("reports an @override no ancestor declares", async () => {
   expect(codes(await project.run())).toEqual([["builtin:python-override", "warning", 1]]);
 });
 
-it("accepts an @override of a method, a field or a property", async () => {
+it("accepts an @override of a method, a field, a property or an instance attribute", async () => {
   const project = withBase(
     {
       name: "C",
@@ -191,9 +194,19 @@ it("accepts an @override of a method, a field or a property", async () => {
         { name: "run", line: 1, override: true, body: OTHER },
         { name: "limit", line: 3, override: true },
         { name: "label", line: 5, override: true },
+        { name: "handler", line: 7, override: true },
       ],
     },
-    [{ name: "Base", line: 0, bases: [], methods: [{ name: "run", line: 1 }], members: ["limit", "label"] }],
+    [
+      {
+        name: "Base",
+        line: 0,
+        bases: [],
+        methods: [{ name: "run", line: 1 }],
+        members: ["limit", "label"],
+        attributes: ["handler"],
+      },
+    ],
   );
   expect(await project.run()).toEqual([]);
 });
