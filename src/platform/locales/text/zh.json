@@ -16262,7 +16262,7 @@
   "Agent change": "代理的更改",
   "Lines removed by the agent": "代理删除的行",
   "Review edits in the editor": "在编辑器中审查更改",
-  "Highlights the agent's edits so you can keep or undo each one. Works in modes that edit files without asking but ask before commands: Accept edits in Claude Code, Auto Edit in Gemini CLI. After an agent's first task, new tasks start in a mode that approves everything, where edits are not reviewed. Change that in Settings › Agents › Permissions.": "高亮代理所做的更改，以便逐处保留或撤销。适用于无需询问即可编辑文件、但执行命令前会询问的模式：Claude Code 的 Accept edits、Gemini CLI 的 Auto Edit。代理完成第一个任务后，新任务会以自动批准所有操作的模式启动，该模式下不审查更改。可在“设置 › 代理 › 权限”中修改。",
+  "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.": "高亮代理所做的更改，以便逐处保留或撤销；代理不会等待你的决定。适用于自动批准所有操作的模式，以及 Claude Code 的 Accept edits 和 Gemini CLI 的 Auto Edit。每次写入前都会询问的模式不在此列：你已经批准过更改。",
   "Couldn't undo the agent's changes": "无法撤销代理的更改",
   "An agent is working in this project: stop it to undo its changes": "此项目中有代理正在工作：请先停止它，再撤销其更改",
   "This change is no longer the same; review it again": "该更改已发生变化，请重新查看",

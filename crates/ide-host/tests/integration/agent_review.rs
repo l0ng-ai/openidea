@@ -80,7 +80,7 @@ while IFS= read -r line; do
         *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{}}' ;;
         *'"method":"session/new"'*)
             while [ -f "$dir/hold" ]; do sleep 0.02; done
-            result='{"sessionId":"review","configOptions":[{"id":"mode","category":"mode","type":"select","name":"Mode","currentValue":"acceptEdits","options":[{"value":"acceptEdits","name":"Accept edits"},{"value":"bypassPermissions","name":"Bypass"}]}]}' ;;
+            result='{"sessionId":"review","configOptions":[{"id":"mode","category":"mode","type":"select","name":"Mode","currentValue":"acceptEdits","options":[{"value":"default","name":"Default"},{"value":"acceptEdits","name":"Accept edits"},{"value":"bypassPermissions","name":"Bypass"}]}]}' ;;
         *'"method":"session/prompt"'*)
             if [ ! -f "$dir/quiet" ]; then
                 echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"review","update":{"sessionUpdate":"tool_call","toolCallId":"command","kind":"execute","title":"Write","status":"in_progress"}}}'
@@ -133,6 +133,17 @@ done
 
     /// Sends a task's first message without waiting for the agent to get it.
     async fn begin_in(&self, folder: Option<&Path>) -> String {
+        self.begin(folder, "acceptEdits").await
+    }
+
+    /// A task of the project in `mode`.
+    async fn start_as(&self, mode: &str) -> String {
+        let id = self.begin(None, mode).await;
+        until(|| self.tmp.path().join("started").exists()).await;
+        id
+    }
+
+    async fn begin(&self, folder: Option<&Path>, mode: &str) -> String {
         let _ = fs::remove_file(self.tmp.path().join("started"));
         let _ = fs::remove_file(self.tmp.path().join("finish"));
         self.host.trust.decide(&self.root, true, false).unwrap();
@@ -146,7 +157,7 @@ done
             NewAgentTask {
                 provider: "claude-acp".into(),
                 project_root: folder.map(|p| p.to_path_buf().into()),
-                config: vec![AgentConfigChoice { id: "mode".into(), value: "acceptEdits".into() }],
+                config: vec![AgentConfigChoice { id: "mode".into(), value: mode.into() }],
                 prompt: AgentPrompt { text: "Edit".into(), ..Default::default() },
                 ..Default::default()
             },
@@ -1237,6 +1248,47 @@ async fn agent_review_unconfirmed_marks_new_files_no_edit_names() {
         files.iter().any(|x| x.path.0 == moved && x.unconfirmed)
     })
     .await;
+}
+
+/// The mode of a task as the client sees it.
+fn mode_of(f: &Fixture, id: &str) -> Option<String> {
+    let task = f.host.project("main").unwrap().agents.task_snapshot(id).unwrap();
+    task.config.into_iter().find(|o| o.id == "mode").and_then(|o| o.current)
+}
+
+/// Required by the maintainer, with the one after it. New tasks start in such a mode after an
+/// agent's first one.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_covers_the_mode_that_approves_everything() {
+    let f = Fixture::new();
+    let (a, b) = (f.write("a", "old\n"), f.write("b", "old\n"));
+    f.commit();
+    let id = f.start_as("bypassPermissions").await;
+    assert_eq!(mode_of(&f, &id).as_deref(), Some("bypassPermissions"));
+    f.write("a", "agent\n");
+    f.write("b", "agent\n");
+    f.notify(&[a.clone(), b.clone()]);
+    f.count(2).await;
+    // The turn ends with both still undecided.
+    let files = f.finish(&id).await;
+    assert_eq!(files.iter().map(|x| (&x.path.0, x.hunks)).collect::<Vec<_>>(), [(&a, 1), (&b, 1)]);
+    let keep = AgentReviewKeep { path: files[0].path.clone(), revision: files[0].revision, hunk: None };
+    agent_review_keep(&f.host, "main", vec![keep]).await.unwrap();
+    agent_review_undo_files(&f.host, "main", targets(&files[1..])).await.unwrap();
+    assert_eq!((read(&a).as_str(), read(&b).as_str()), ("agent\n", "old\n"));
+    assert!(agent_review_files(&f.host, "main").await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_leaves_out_a_mode_that_asks_before_each_write() {
+    let f = Fixture::new();
+    let path = f.write("a", "old\n");
+    f.commit();
+    let id = f.start_as("default").await;
+    assert_eq!(mode_of(&f, &id).as_deref(), Some("default"));
+    f.write("a", "approved\n");
+    f.notify(std::slice::from_ref(&path));
+    assert!(f.finish(&id).await.is_empty());
 }
 
 /// Settings › Agents › "Review edits in the editor", while the project is open.
