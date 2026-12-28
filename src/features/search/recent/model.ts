@@ -4,7 +4,7 @@ import { formatTimestamp } from "@/platform/dateFormat";
 import type { CodeToken } from "@/editor/lsp/markdown";
 import { basename, relDir, symbolDisplayName } from "../common/open";
 import type { RecentLocation } from "../common/locations";
-import { byScore, matchText } from "../common/rank";
+import { matchText } from "../common/rank";
 import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 import { toolWindowTitle } from "@/workbench/toolwindows/title";
@@ -41,8 +41,7 @@ export function filterRecentFiles(
     editedOnly?: boolean;
   },
 ): RecentFileItem[] {
-  const named: Array<{ item: RecentFileItem; score: number }> = [];
-  const byPath: RecentFileItem[] = [];
+  const out: RecentFileItem[] = [];
   const seen = new Set<string>();
   for (const path of paths) {
     if (seen.has(path)) continue;
@@ -50,30 +49,22 @@ export function filterRecentFiles(
     if (opts.editedOnly && !opts.edited?.has(path)) continue;
     const rel = displayPath(path, opts.root, opts.labelled);
     const name = basename(rel);
-    const item: RecentFileItem = {
+    let indices: number[] = [];
+    if (query.trim()) {
+      const hit = matchText(name, query);
+      if (hit) indices = hit.indices;
+      // Scattered letters of a deep path match almost any query, so a path has to match word by word.
+      else if (!matchText(rel, query, { wordAligned: true })) continue;
+    }
+    out.push({
       path,
       rel,
       name,
       dir: isVirtualUri(path) ? virtualContainer(path) : (materializedLibraryContainer(path) ?? relDir(rel)),
-      indices: [],
-    };
-    if (query.trim()) {
-      const nameHit = matchText(name, query);
-      if (nameHit) {
-        item.indices = nameHit.indices;
-        named.push({ item, score: nameHit.score });
-        continue;
-      }
-      // A path-only match must be tight (contiguous or word-aligned): scattered letters in
-      // folder names otherwise match almost every file in a deep project.
-      if (!matchText(rel, query, { wordAligned: true })) continue;
-      byPath.push(item);
-      continue;
-    }
-    named.push({ item, score: 0 });
+      indices,
+    });
   }
-  // Name matches rank by score (recency breaks ties); path-only matches stay after them in recency order.
-  return [...byScore(named).map(({ item }) => item), ...byPath];
+  return out;
 }
 
 /**
@@ -123,11 +114,20 @@ export function sharedFileNames(items: readonly RecentFileItem[]): Set<string> {
   return shared;
 }
 
-/** IDEA preselects the previous file so ⌘E ↵ toggles between the last two. */
+/**
+ * IDEA preselects the previous file so ⌘E ↵ toggles between the last two. While a query filters
+ * the list, the rows stay in recency order and the best name match is selected.
+ */
 export function initialFileIndex(items: readonly RecentFileItem[], activePath: string | null, query: string): number {
   if (!items.length) return -1;
-  if (!query && items.length > 1 && items[0]!.path === activePath) return 1;
-  return 0;
+  if (!query.trim()) return items.length > 1 && items[0]!.path === activePath ? 1 : 0;
+  let best = 0;
+  let bestScore = -Infinity;
+  items.forEach((item, i) => {
+    const score = matchText(item.name, query)?.score ?? -Infinity;
+    if (score > bestScore) [best, bestScore] = [i, score];
+  });
+  return best;
 }
 
 /** Switcher (⌃⇥) files: only open editors, most recently opened first. */
