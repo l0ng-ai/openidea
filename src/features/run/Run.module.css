@@ -343,6 +343,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The end of an import path tells packages apart: cut off its start. */
+.testPackage {
+  direction: rtl;
+  text-align: left;
+}
+/* Left-to-right marks keep the path in order. With <bdi>, WebKit draws the ellipsis over the text. */
+.testPackage::before,
+.testPackage::after {
+  content: "\200e";
+}
 .testDuration {
   flex: none;
   padding-right: 8px;

@@ -237,12 +237,23 @@ fn collect(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Vec<Built>
         let first = names[0];
         let last = names[names.len() - 1];
         let sel = idx.range(first.start_byte(), last.end_byte());
+        // Python decorators sit in a `decorated_definition` wrapper: the outline range starts
+        // at the first decorator, while the selection stays on the definition's name.
+        let start = if g.spec.name == "python"
+            && let Some(parent) = node.parent()
+            && parent.kind() == "decorated_definition"
+        {
+            parent.start_byte()
+        } else {
+            node.start_byte()
+        };
+        let end = trimmed_end(&node, text);
         let raw = Raw {
             node_id: node.id(),
             pattern: m.pattern_index,
-            start: node.start_byte(),
-            end: trimmed_end(&node, text),
-            range: idx.range(node.start_byte(), trimmed_end(&node, text)),
+            start,
+            end,
+            range: idx.range(start, end),
             sel,
             kind,
             tag,

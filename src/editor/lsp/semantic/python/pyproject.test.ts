@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useProject } from "@/platform/project";
-import { clearRequiresPythonCache, requiresPythonMinor } from "./pyproject";
+import { clearRequiresPythonCache, requiredMinor, requiresPythonMinor } from "./pyproject";
 
 const files = vi.hoisted(() => ({ readFileLines: vi.fn() }));
 vi.mock("../../files", async (orig) => ({ ...(await orig<typeof import("../../files")>()), ...files }));
@@ -68,5 +68,31 @@ describe("requiresPythonMinor", () => {
     expect(await requiresPythonMinor(undefined)).toBe(0);
     expect(await requiresPythonMinor("relative/m.py")).toBe(0);
     expect(files.readFileLines).not.toHaveBeenCalled();
+  });
+});
+
+describe("requiredMinor", () => {
+  const poetry = (spec: string) => ["[tool.poetry.dependencies]", `python = "${spec}"`];
+
+  it("prefers requires-python over Poetry's python constraint", () => {
+    expect(requiredMinor(['requires-python = ">=3.10"', ...poetry("^3.9")])).toBe(10);
+    expect(requiredMinor([...poetry("^3.9"), 'requires-python = ">=3.10"'])).toBe(10);
+  });
+
+  it("reads Poetry's python constraint when requires-python is absent", () => {
+    expect(requiredMinor(poetry("^3.11"))).toBe(11);
+    expect(requiredMinor(poetry("~3.10"))).toBe(10);
+    expect(requiredMinor(poetry(">=3.9,<3.12"))).toBe(9);
+    expect(requiredMinor(poetry("^3.11 || ^3.12"))).toBe(11);
+    expect(requiredMinor(poetry("*"))).toBe(0);
+  });
+
+  it("ignores python outside the tool.poetry.dependencies table", () => {
+    expect(requiredMinor(["[tool.other]", 'python = "^3.8"'])).toBe(0);
+    expect(requiredMinor(["[tool.poetry.dependencies]", "[[tool.poetry.source]]", 'python = "^3.8"'])).toBe(0);
+  });
+
+  it("does not fall back to Poetry when requires-python sets no 3.x bound", () => {
+    expect(requiredMinor(['requires-python = ">=2.7"', ...poetry("^3.11")])).toBe(0);
   });
 });

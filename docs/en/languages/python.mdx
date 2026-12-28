@@ -188,7 +188,7 @@ With the caret inside a string literal, `⌥⏎` / `Alt+Enter` offers **Copy str
 
 ### Type comments
 
-With the caret on an assignment that ends in a type comment, `⌥⏎` / `Alt+Enter` offers **Convert to variable annotation**: `x = []  # type: List[int]` becomes `x: List[int] = []`. A comment after the type, such as `# type: ignore`, stays. Python evaluates the annotations of module and class variables, so a type that may fail there is put in quotes: one that uses a name not defined yet or imported only under `if TYPE_CHECKING:`, or syntax such as `int | None` that is newer than the oldest Python `requires-python` allows. The action is not offered for several targets (`a, b = …` or `a = b = …`), for a `global` name, or in a class where the annotation would add a field: a `NamedTuple`, a `msgspec.Struct` or a class with a decorator, such as a dataclass.
+With the caret on an assignment that ends in a type comment, `⌥⏎` / `Alt+Enter` offers **Convert to variable annotation**: `x = []  # type: List[int]` becomes `x: List[int] = []`. A comment after the type, such as `# type: ignore`, stays. Python evaluates the annotations of module and class variables, so a type that may fail there is put in quotes: one that uses a name not defined yet or imported only under `if TYPE_CHECKING:`, or syntax such as `int | None` that is newer than the oldest Python the project allows (`requires-python`, or in a Poetry project its `python` constraint). The action is not offered for several targets (`a, b = …` or `a = b = …`), for a `global` name, or in a class where the annotation would add a field: a `NamedTuple`, a `msgspec.Struct` or a class with a decorator, such as a dataclass.
 
 ### Triple-quoted strings
 
@@ -198,7 +198,7 @@ With the caret inside a triple-quoted string that is not a docstring, `⌥⏎` /
 
 With the caret anywhere inside an f-string (including its prefix), `⌥⏎` / `Alt+Enter` offers **Convert f-string to t-string**: `f"Hello {name}"` becomes `t"Hello {name}"`, and `rf"{path}"` becomes `rt"{path}"` (`fr` becomes `tr`). With the caret inside a t-string, **Convert t-string to f-string** turns `t"{value}"` back into `f"{value}"`. The raw `r` prefix and the case of each letter are preserved. Only the prefix letters change: quotes, replacement fields, format specs, conversions and debug `=` stay exactly as written.
 
-The action requires Python 3.14: it is offered when the project's `requires-python` allows 3.14 or newer, or, when `requires-python` sets no lower bound, when the selected interpreter reports Python 3.14 or newer. Without such version information it is not offered.
+The action requires Python 3.14: it is offered when the project's `requires-python` (or, in a Poetry project without one, the `python` constraint in `[tool.poetry.dependencies]`) allows 3.14 or newer, or, when neither sets a lower bound, when the selected interpreter reports Python 3.14 or newer. Without such version information it is not offered.
 
 A template string is not an ordinary string: at runtime a t-string evaluates to a `string.templatelib.Template` object (PEP 750) rather than a `str`, keeping text and interpolations as separate parts instead of joining them into one formatted string. Code that expects a `str`, such as an f-string passed to an API that only accepts strings, needs to process the template explicitly after conversion. Converting back to an f-string restores the `str` result.
 
@@ -344,7 +344,7 @@ OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `s
 
 Tools run through the project's manager: `uv run` when there is a `uv.lock`, `poetry run` with a `poetry.lock`, `pdm run` with a `pdm.lock`, the tools of `.venv` or `venv`, or `pixi run` for a pixi environment. When you select an interpreter in settings, the configurations use it directly.
 
-When that interpreter belongs to a conda environment, runs, tests and debug sessions get what `conda activate` sets: `CONDA_PREFIX`, `CONDA_DEFAULT_ENV` and the environment's folders at the front of `PATH` (on Windows also `Library\bin`, which holds the DLLs packages such as numpy load). The environment's `etc/conda/activate.d` scripts are not run, so variables they set (for example `GDAL_DATA` or `JAVA_HOME`) are missing; add them to the run configuration's environment variables.
+When that interpreter belongs to a conda environment, runs, tests and debug sessions get what `conda activate` sets: `CONDA_PREFIX`, `CONDA_DEFAULT_ENV`, the environment's folders at the front of `PATH` (on Windows also `Library\bin`, which holds the DLLs packages such as numpy load), and the variables the environment's `etc/conda/activate.d` scripts set or change (for example `GDAL_DATA` or `JAVA_HOME`). Variables you set in the run configuration keep your values.
 
 In the editor, gutter icons run or debug:
 
