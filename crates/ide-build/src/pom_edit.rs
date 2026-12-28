@@ -157,37 +157,48 @@ pub fn add_exclusion(text: &str, dependency: &ArtifactKey, exclude: &ArtifactKey
     Some(insert(dep, &lines, format!("<exclusions>{compact}</exclusions>")))
 }
 
-/// Updates the version of `key` in `text` (a POM). When `managed` is false, updates the
-/// direct `<dependency>` (its `<version>`, or the `<properties>` entry it references); when
-/// `managed` is true, updates or adds a `<dependencyManagement>` entry for `key`.
-pub fn update_version(text: &str, key: &ArtifactKey, version: &str, managed: bool) -> Option<TextEdit> {
-    let project = xml::parse(text)?;
-    let props = properties(&project);
-
-    let dep = if managed {
-        project
-            .at("dependencyManagement/dependencies")
-            .and_then(|container| container.children_named("dependency").find(|d| matches(d, key, &props)))
-    } else {
-        find_dependency(&project, key)
-    };
-
+/// Updates the version of `key` where it is declared. `poms` are the module's POM and its parents,
+/// nearest first; the edit is for the one at the returned index. The declaration is the
+/// `<dependency>` with a version, else the `<dependencyManagement>` entry, or the property either
+/// refers to. With neither, the module's POM gets a `<dependencyManagement>` entry. `None` when the
+/// version comes from a property none of `poms` defines.
+pub fn update_version(poms: &[&str], key: &ArtifactKey, version: &str) -> Option<(usize, TextEdit)> {
+    let projects = poms.iter().map(|text| xml::parse(text)).collect::<Option<Vec<_>>>()?;
     let v = escape(version);
-    if let Some(dep) = dep {
-        if let Some(prop) = version_property(&project, dep) {
-            return Some(replace_element_text(text, prop, &v));
+    let versioned = |dep: &&Element| dep.child("version").is_some();
+    let direct = |project| find_dependency(project, key).filter(versioned);
+    let managed = |project: &'_ _| managed_dependency(project, key).filter(versioned);
+    let declared = projects
+        .iter()
+        .enumerate()
+        .find_map(|(i, p)| Some((i, direct(p)?.child("version")?)))
+        .or_else(|| projects.iter().enumerate().find_map(|(i, p)| Some((i, managed(p)?.child("version")?))));
+    if let Some((i, element)) = declared {
+        let raw = element.text.trim();
+        if !raw.contains("${") {
+            return Some((i, replace_element_text(poms[i], element, &v)));
         }
-        if let Some(child) = dep.child("version") {
-            return Some(replace_element_text(text, child, &v));
-        }
-        let unit = indent_unit(text, dep);
-        let line = format!("<version>{v}</version>");
-        return Some(insert_lines(text, dep, &unit, 1, &[(0, line.clone())], line));
+        let name = raw.strip_prefix("${")?.strip_suffix('}')?.trim();
+        return projects.iter().enumerate().find_map(|(i, p)| {
+            let property = p.child("properties")?.child(name)?;
+            Some((i, replace_element_text(poms[i], property, &v)))
+        });
     }
-    if !managed {
-        return None;
-    }
+    let (text, project) = (*poms.first()?, projects.first()?);
+    Some((0, add_managed(text, project, key, &v)))
+}
 
+fn managed_dependency<'a>(project: &'a Element, key: &ArtifactKey) -> Option<&'a Element> {
+    let props = properties(project);
+    project.at("dependencyManagement/dependencies")?.children_named("dependency").find(|d| matches(d, key, &props))
+}
+
+/// Adds a `<dependencyManagement>` entry for `key`, or gives the one without a version `v` (escaped).
+fn add_managed(text: &str, project: &Element, key: &ArtifactKey, v: &str) -> TextEdit {
+    if let Some(dep) = managed_dependency(project, key) {
+        let line = format!("<version>{v}</version>");
+        return insert_lines(text, dep, &indent_unit(text, dep), 1, &[(0, line.clone())], line);
+    }
     let (g, a) = (escape(&key.group_id), escape(&key.artifact_id));
     let dependency = |depth: usize| -> Vec<(usize, String)> {
         vec![
@@ -202,39 +213,26 @@ pub fn update_version(text: &str, key: &ArtifactKey, version: &str, managed: boo
         format!("<dependency><groupId>{g}</groupId><artifactId>{a}</artifactId><version>{v}</version></dependency>");
     let unit = indent_unit(text, &project);
     if let Some(container) = project.at("dependencyManagement/dependencies") {
-        return Some(insert_lines(text, container, &unit, 1, &dependency(0), compact));
+        return insert_lines(text, container, &unit, 1, &dependency(0), compact);
     }
     if let Some(management) = project.child("dependencyManagement") {
         let mut lines = vec![(0, "<dependencies>".to_owned())];
         lines.extend(dependency(1));
         lines.push((0, "</dependencies>".to_owned()));
-        return Some(insert_lines(
-            text,
-            management,
-            &unit,
-            1,
-            &lines,
-            format!("<dependencies>{compact}</dependencies>"),
-        ));
+        return insert_lines(text, management, &unit, 1, &lines, format!("<dependencies>{compact}</dependencies>"));
     }
     let mut lines = vec![(0, "<dependencyManagement>".to_owned()), (1, "<dependencies>".to_owned())];
     lines.extend(dependency(2));
     lines.push((1, "</dependencies>".to_owned()));
     lines.push((0, "</dependencyManagement>".to_owned()));
-    Some(insert_lines(
+    insert_lines(
         text,
         &project,
         &unit,
         0,
         &lines,
         format!("<dependencyManagement><dependencies>{compact}</dependencies></dependencyManagement>"),
-    ))
-}
-
-fn version_property<'a>(project: &'a Element, dep: &Element) -> Option<&'a Element> {
-    let raw = dep.child("version")?.text.trim();
-    let name = raw.strip_prefix("${")?.strip_suffix('}')?.trim().to_owned();
-    project.child("properties")?.children.iter().find(|c| c.name == name)
+    )
 }
 
 fn replace_element_text(text: &str, e: &Element, new_text: &str) -> TextEdit {
@@ -432,36 +430,50 @@ mod tests {
         assert!(declaring_poms(&model, "missing/pom.xml").is_empty());
     }
 
-    #[test]
-    fn update_version_replaces_literal_and_property_versions() {
-        let pom = "<project>\n  <properties>\n    <lib.version>3.12.0</lib.version>\n  </properties>\n  <dependencies>\n    <dependency>\n      <groupId>org.example</groupId>\n      <artifactId>lib</artifactId>\n      <version>${lib.version}</version>\n    </dependency>\n  </dependencies>\n</project>";
-        let edit = update_version(pom, &ArtifactKey::new("org.example", "lib"), "3.14.0", false).unwrap();
-        let updated = apply(pom, &edit);
-        assert!(updated.contains("<lib.version>3.14.0</lib.version>"));
-        assert!(updated.contains("<version>${lib.version}</version>"));
+    fn updated(poms: &[&str], version: &str) -> Option<(usize, String)> {
+        let (i, edit) = update_version(poms, &ArtifactKey::new("org.example", "lib"), version)?;
+        Some((i, apply(poms[i], &edit)))
+    }
 
-        let direct = "<project>\n  <dependencies>\n    <dependency>\n      <groupId>org.example</groupId>\n      <artifactId>lib</artifactId>\n      <version>3.12.0</version>\n    </dependency>\n  </dependencies>\n</project>";
-        let edit = update_version(direct, &ArtifactKey::new("org.example", "lib"), "3.14.0", false).unwrap();
-        assert!(apply(direct, &edit).contains("<version>3.14.0</version>"));
-        assert!(update_version(direct, &ArtifactKey::new("org.example", "other"), "1.0", false).is_none());
-        let escaped = update_version(direct, &ArtifactKey::new("org.example", "lib"), "1.0&2", false).unwrap();
-        assert!(apply(direct, &escaped).contains("<version>1.0&amp;2</version>"));
+    /// A POM with `head`, then the dependency `org.example:lib` with `version` as its version element.
+    fn pom(head: &str, version: &str) -> String {
+        format!(
+            "<project>\n{head}  <dependencies>\n    <dependency>\n      <groupId>org.example</groupId>\n      <artifactId>lib</artifactId>\n{version}    </dependency>\n  </dependencies>\n</project>"
+        )
     }
 
     #[test]
-    fn update_version_adds_missing_version_and_managed_entry() {
-        let no_version = "<project>\n  <dependencies>\n    <dependency>\n      <groupId>org.example</groupId>\n      <artifactId>lib</artifactId>\n    </dependency>\n  </dependencies>\n</project>";
-        let edit = update_version(no_version, &ArtifactKey::new("org.example", "lib"), "3.14.0", false).unwrap();
-        let updated = apply(no_version, &edit);
-        assert!(updated.contains("<version>3.14.0</version>"), "{updated}");
+    fn update_version_edits_the_declared_version() {
+        let direct = pom("", "      <version>3.12.0</version>\n");
+        let (i, text) = updated(&[&direct], "3.14.0").unwrap();
+        assert_eq!((i, text), (0, direct.replace("3.12.0", "3.14.0")));
+        let (_, text) = updated(&[&direct], "1.0&2").unwrap();
+        assert!(text.contains("<version>1.0&amp;2</version>"));
+    }
 
-        let plain = "<project>\n  <dependencies>\n  </dependencies>\n</project>";
-        let edit = update_version(plain, &ArtifactKey::new("org.example", "lib"), "3.14.0", true).unwrap();
-        let updated = apply(plain, &edit);
-        assert!(updated.contains("<dependencyManagement>"));
-        assert!(updated.contains("      <groupId>org.example</groupId>"));
-        assert!(updated.contains("      <version>3.14.0</version>"), "{updated}");
-        let edit = update_version(&updated, &ArtifactKey::new("org.example", "lib"), "3.15.0", true).unwrap();
-        assert!(apply(&updated, &edit).contains("<version>3.15.0</version>"));
+    #[test]
+    fn update_version_edits_the_property_the_version_comes_from() {
+        let property = "  <properties>\n    <lib.version>3.12.0</lib.version>\n  </properties>\n";
+        let version = "      <version>${lib.version}</version>\n";
+        let own = pom(property, version);
+        assert_eq!(updated(&[&own], "3.14.0").unwrap(), (0, own.replace("3.12.0", "3.14.0")));
+        let (module, parent) = (pom("", version), format!("<project>\n{property}</project>"));
+        assert_eq!(updated(&[&module, &parent], "3.14.0").unwrap(), (1, parent.replace("3.12.0", "3.14.0")));
+        // Defined outside the project: the reference isn't overwritten with a literal.
+        assert_eq!(updated(&[&module], "3.14.0"), None);
+    }
+
+    #[test]
+    fn update_version_edits_or_adds_the_managed_version() {
+        let module = pom("", "");
+        let parent = pom("", "      <version>3.12.0</version>\n")
+            .replace("  <dependencies>", "  <dependencyManagement><dependencies>")
+            .replace("</dependencies>\n", "</dependencies></dependencyManagement>\n");
+        assert_eq!(updated(&[&module, &parent], "3.14.0").unwrap(), (1, parent.replace("3.12.0", "3.14.0")));
+
+        let (i, text) = updated(&[&module], "3.14.0").unwrap();
+        assert_eq!(i, 0);
+        assert!(text.contains("  <dependencyManagement>\n    <dependencies>\n      <dependency>\n        <groupId>org.example</groupId>"), "{text}");
+        assert_eq!(updated(&[&text], "3.15.0").unwrap(), (0, text.replace("3.14.0", "3.15.0")));
     }
 }

@@ -305,15 +305,8 @@ pub(crate) fn is_declared_gradle_catalog(settings_text: &str, path: &Path) -> bo
     settings_text.contains(name) || settings_text.contains(&path.to_string_lossy().replace('\\', "/"))
 }
 
-/// The newest published Maven Central version when it is strictly newer than `current`.
-fn maven_update(current: &str, versions: &[String]) -> Option<DependencyUpdate> {
-    let latest = versions.first()?;
-    (latest != current && maven::compare_versions(latest, current) == std::cmp::Ordering::Greater)
-        .then(|| DependencyUpdate { latest: latest.clone(), replacement: latest.clone() })
-}
-
 /// Upgrades `group_id:artifact_id` to the latest published version, editing the POM that
-/// declares it (or adding/updating `<dependencyManagement>` for a transitive dependency).
+/// declares its version (or adding a `<dependencyManagement>` entry for a transitive dependency).
 /// Returns the new version, or `None` when no newer version is available.
 #[command(trust = trusted)]
 pub async fn maven_update_dependency_version(
@@ -336,24 +329,21 @@ pub async fn maven_update_dependency_version(
                 return Err(IdeError::cancelled());
             }
             if !public_registries {
-                return Ok(None);
+                return Err(IdeError::invalid("Maven Central is not used: only the configured package registries are"));
             }
             let package = format!("{group_id}:{artifact_id}");
             let central = MavenRepository { id: "maven-central-versions", base: maven::MAVEN_CENTRAL };
-            let mut versions = cache.versions(&central, &package, &cancel)?;
-            versions.sort_by(|a, b| maven::compare_versions(b, a));
-            let Some(update) = maven_update(&current_version, &versions) else { return Ok(None) };
+            let versions = cache.versions(&central, &package, &cancel)?;
+            let Some(update) = gradle::update(&current_version, &versions) else { return Ok(None) };
             let key = ArtifactKey::new(&group_id, &artifact_id);
-            let (path, text, managed) = match super::build::declaring_pom(&project, &config, &pom, &key) {
-                Ok((path, text, _)) => (path, text, false),
-                Err(_) => {
-                    let path = project.root.join(&pom);
-                    (path.clone(), project.text_of(&path)?, true)
-                }
+            let poms = super::build::pom_and_parents(&project, &config, &pom)?;
+            let texts: Vec<&str> = poms.iter().map(|(_, text)| text.as_str()).collect();
+            let Some((at, edit)) = ide_build::pom_edit::update_version(&texts, &key, &update.latest) else {
+                return Err(IdeError::not_found(format!(
+                    "The version of {key} is not defined in a pom.xml of this project"
+                )));
             };
-            let Some(edit) = ide_build::pom_edit::update_version(&text, &key, &update.latest, managed) else {
-                return Ok(None);
-            };
+            let path = &poms[at].0;
             let changes = WorkspaceEdit {
                 files: vec![FileEdit::Edit { path: path.clone().into(), edits: vec![edit], version: None }],
                 ..Default::default()
@@ -568,17 +558,17 @@ pub async fn dependency_versions(
                 }
                 let central = MavenRepository { id: "maven-central-versions", base: maven::MAVEN_CENTRAL };
                 let mut out = Vec::new();
-                for dep in ide_build::maven::pom_dependency_versions(&snap.text).into_iter().take(40) {
-                    if offset.is_some_and(|pos| pos < dep.from || pos > dep.to) {
-                        continue;
-                    }
+                let declared = ide_build::maven::pom_dependency_versions(&snap.text);
+                let wanted =
+                    declared.into_iter().filter(|dep| offset.is_none_or(|pos| (dep.from..=dep.to).contains(&pos)));
+                for dep in wanted {
                     if cancel.is_cancelled() {
                         return Err(IdeError::cancelled());
                     }
                     let package = format!("{}:{}", dep.group_id, dep.artifact_id);
                     let mut versions = cache.versions(&central, &package, &cancel)?;
                     versions.sort_by(|a, b| maven::compare_versions(b, a));
-                    let update = maven_update(&dep.version, &versions);
+                    let update = gradle::update(&dep.version, &versions);
                     out.push(DependencyVersions {
                         dependency: ManifestDependency {
                             package,

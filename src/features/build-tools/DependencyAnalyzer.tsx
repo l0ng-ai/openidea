@@ -533,7 +533,7 @@ export function DependencyAnalyzer(_props: { input: EditorInput }) {
       if (exclusionFor(usage)) items.push({ label: "Exclude", run: () => void exclude(pom, usage) });
       if (upgradableVersion(usage.dependency))
         items.push({
-          label: tx("Update to latest version…"),
+          label: tx("Update to Latest Version"),
           run: () => void upgrade(pom, usage.dependency),
         });
     }

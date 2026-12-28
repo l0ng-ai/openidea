@@ -1487,14 +1487,13 @@ async fn refresh_library_archives(
     }
 }
 
-/// The POM declaring `dependency` for the Maven module `pom` (project-relative): the
-/// module's own, else its nearest parent in the project; its path, text and declaration.
-pub(super) fn declaring_pom(
+/// The POM of the Maven module `pom` (project-relative) and its parents in the project, nearest
+/// first, with their texts.
+pub(super) fn pom_and_parents(
     project: &Project,
     config: &Path,
     pom: &str,
-    dependency: &ArtifactKey,
-) -> IdeResult<(std::path::PathBuf, String, Range)> {
+) -> IdeResult<Vec<(std::path::PathBuf, String)>> {
     let scopes = workspace::scopes(project, config)?;
     let path = project.root.join(pom);
     let scope = scopes
@@ -1508,9 +1507,25 @@ pub(super) fn declaring_pom(
         .iter()
         .find(|p| scope.root.join(&p.pom) == path)
         .ok_or_else(|| IdeError::not_found("Maven project is no longer linked"))?;
-    for rel in ide_build::pom_edit::declaring_poms(&model, &pom.pom) {
-        let path = scope.root.join(&rel);
-        let text = project.text_of(&path)?;
+    ide_build::pom_edit::declaring_poms(&model, &pom.pom)
+        .into_iter()
+        .map(|rel| {
+            let path = scope.root.join(rel);
+            let text = project.text_of(&path)?;
+            Ok((path, text))
+        })
+        .collect()
+}
+
+/// The POM declaring `dependency` for the Maven module `pom` (project-relative): the
+/// module's own, else its nearest parent in the project; its path, text and declaration.
+fn declaring_pom(
+    project: &Project,
+    config: &Path,
+    pom: &str,
+    dependency: &ArtifactKey,
+) -> IdeResult<(std::path::PathBuf, String, Range)> {
+    for (path, text) in pom_and_parents(project, config, pom)? {
         if let Some(range) = ide_build::pom_edit::declaration(&text, dependency) {
             return Ok((path, text, range));
         }
@@ -1801,7 +1816,7 @@ pub(super) fn effective_pom_uri_pom(uri: &str) -> Option<String> {
         return None;
     }
     let bytes: Vec<u8> =
-        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect::<Option<_>>()?;
+        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect::<Option<_>>()?;
     let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     json.get("pom")?.as_str().map(str::to_owned)
 }

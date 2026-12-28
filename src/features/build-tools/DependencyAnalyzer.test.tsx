@@ -145,7 +145,7 @@ describe("dependency analyzer", () => {
       </>,
     );
     fireEvent.contextMenu(screen.getByText("com.google.guava:guava").closest("[role=treeitem]")!);
-    const item = await screen.findByRole("menuitem", { name: "Update to latest version…" });
+    const item = await screen.findByRole("menuitem", { name: "Update to Latest Version" });
     await act(async () => fireEvent.click(item));
     expect(ipc.upgrade).toHaveBeenCalledWith("pom.xml", "com.google.guava", "guava", "32.1.3-jre", expect.any(Number));
   });
