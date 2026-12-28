@@ -1017,7 +1017,8 @@ function anchoredPick(
         detail: item.description ?? undefined,
         run: () => finish([item.key]),
       })),
-      onClose: () => finish(null),
+      // A chosen row closes the popup before it runs, so let `run` answer first.
+      onClose: () => queueMicrotask(() => finish(null)),
     });
   });
 }
