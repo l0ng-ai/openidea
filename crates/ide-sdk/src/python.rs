@@ -545,14 +545,13 @@ pub(crate) enum Installer {
     Uv(PathBuf),
 }
 
-/// Bounded cache of whether an interpreter has pip, keyed by interpreter path.
+/// Bounded cache of the interpreters that have pip, keyed by path.
 const PIP_CACHE_LIMIT: usize = 16;
 
 struct CachedPip {
     fingerprint: crate::discover::Fingerprint,
     /// Modification times of the folders packages are installed into (`site-packages`).
     site: Vec<(PathBuf, Option<SystemTime>)>,
-    has_pip: bool,
 }
 
 type PipCache = HashMap<PathBuf, CachedPip>;
@@ -569,8 +568,8 @@ pub(crate) fn has_pip(python: &Path) -> bool {
 
 /// Returns the cached answer while the interpreter's fingerprint and its site-packages folders
 /// are unchanged; `python -m ensurepip` or a pip install/uninstall changes the latter. Shims and
-/// interpreters whose metadata cannot be read are asked every time, and a negative answer is
-/// cached too so an interpreter without pip does not pay the probe timeout on every request.
+/// interpreters whose metadata cannot be read are asked every time, and so is one without pip: it
+/// can be installed where these folders don't show it (the user's site-packages).
 fn cached_has_pip(python: &Path, run: impl FnOnce() -> bool) -> bool {
     cached_has_pip_in(&PIP_CACHE, python, run)
 }
@@ -586,16 +585,18 @@ fn cached_has_pip_in(cache: &Mutex<PipCache>, python: &Path, run: impl FnOnce() 
             && cached.fingerprint == fingerprint
             && cached.site == site
         {
-            return cached.has_pip;
+            return true;
         }
     }
-    let has_pip = run();
+    if !run() {
+        return false;
+    }
     let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= PIP_CACHE_LIMIT && !cache.contains_key(python) {
         cache.clear();
     }
-    cache.insert(python.to_path_buf(), CachedPip { fingerprint, site, has_pip });
-    has_pip
+    cache.insert(python.to_path_buf(), CachedPip { fingerprint, site });
+    true
 }
 
 /// The `site-packages` folders of `python` (a virtualenv's own, else its installation's), with
@@ -1726,15 +1727,15 @@ mod installer_cache_tests {
         std::fs::create_dir(site.join("pip-24.0.dist-info")).unwrap();
         assert!(!cached_has_pip(&python, || probe(&runs, false)));
         assert_eq!(runs.get(), 2);
-        // A negative answer is cached too.
-        assert!(!cached_has_pip(&python, || probe(&runs, true)));
-        assert_eq!(runs.get(), 2);
+        // No pip is asked again: it can be installed for the user, outside these folders.
+        assert!(cached_has_pip(&python, || probe(&runs, true)));
+        assert_eq!(runs.get(), 3);
 
         // Rewriting `pyvenv.cfg` with longer content changes the interpreter's fingerprint.
         let cfg = format!("home = {}\nversion_info = 3.12.1.final.0\n", tmp.path().join("base").display());
         std::fs::write(home.join("pyvenv.cfg"), cfg).unwrap();
         assert!(cached_has_pip(&python, || probe(&runs, true)));
-        assert_eq!(runs.get(), 3);
+        assert_eq!(runs.get(), 4);
     }
 
     #[test]
