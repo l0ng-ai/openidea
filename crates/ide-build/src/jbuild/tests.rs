@@ -3028,7 +3028,7 @@ fn an_aggregating_processors_resource_keeps_every_source_after_an_incremental_ch
     f.steps_of_launch();
     assert_eq!(fs::read_to_string(&services).unwrap(), "p.A\np.B\n");
     f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { int changed; }\n");
-    f.steps_of_launch();
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 3 files)"]);
     assert_eq!(fs::read_to_string(&services).unwrap(), "p.A\np.B\n");
 }
 
@@ -3284,6 +3284,96 @@ fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {
     assert!(!a_impl.exists());
     assert!(!f.out("t.app/classes/p/A.class").exists());
     assert!(f.out("t.app/classes/p/BImpl.class").is_file());
+}
+
+#[test]
+fn a_single_origin_output_follows_its_source() {
+    single_origin_output_follows_its_source(&[]);
+}
+
+#[test]
+fn a_single_origin_output_follows_its_source_through_the_servers_processor_wrapper() {
+    single_origin_output_follows_its_source(&[(".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n")]);
+}
+
+fn single_origin_output_follows_its_source(extra: &[(&str, &str)]) {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    // One resource per annotated class, naming that class as the originating element.
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    for (TypeElement a : annotations) for (Element e : env.getElementsAnnotatedWith(a)) {{\n      String simple = e.getSimpleName().toString();\n      try (Writer w = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, \"\", \"META-INF/\" + simple + \".txt\", e).openWriter()) {{\n        w.write(\"from \" + simple);\n      }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    let pom = app_pom_with_processor(&dir);
+    let files: Vec<(&str, &str)> = [
+        ("app/pom.xml", pom.as_str()),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+        ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    .collect();
+    let Some(f) = Fixture::new(&files) else {
+        return;
+    };
+    let a = f.out("t.app/classes/META-INF/A.txt");
+    let b = f.out("t.app/classes/META-INF/B.txt");
+    f.steps_of_launch();
+    assert_eq!(fs::read_to_string(&a).unwrap(), "from A");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "from B");
+
+    // A change compiles A alone and regenerates A's output.
+    f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 3 files)"], "{}", f.build_states());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "from A");
+
+    // A changed output is written again with its source.
+    fs::write(&a, "changed outside").unwrap();
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 3 files)"], "{}", f.build_states());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "from A");
+
+    // Deleting A removes its output; B's stays.
+    fs::remove_file(f.root.join("app/src/main/java/p/A.java")).unwrap();
+    f.steps_of_launch();
+    assert!(!a.exists());
+    assert_eq!(fs::read_to_string(&b).unwrap(), "from B");
+}
+
+#[test]
+fn a_multi_origin_output_compiles_the_set_from_scratch() {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    // One resource for all annotated classes, naming all of them as originating elements.
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    for (TypeElement a : annotations) {{\n      Element[] elements = env.getElementsAnnotatedWith(a).toArray(new Element[0]);\n      if (elements.length == 0) continue;\n      try (Writer w = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, \"\", \"META-INF/multi.txt\", elements).openWriter()) {{\n        for (Element e : elements) w.write(e.getSimpleName() + \"\\n\");\n      }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &app_pom_with_processor(&dir)),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+        ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
+    ]) else {
+        return;
+    };
+    let multi = f.out("t.app/classes/META-INF/multi.txt");
+    f.steps_of_launch();
+    let before = fs::read_to_string(&multi).unwrap();
+    assert!(before.contains("A") && before.contains("B"), "{before}");
+
+    f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 3 files)"], "{}", f.build_states());
+    let after = fs::read_to_string(&multi).unwrap();
+    assert!(after.contains("A") && after.contains("B"), "{after}");
 }
 
 /// A POM of `t:<artifact>:<version>` with `deps` (`artifact:version`) of group `t`.

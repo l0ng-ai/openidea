@@ -201,12 +201,38 @@ impl JavaBuildService {
         let mut restamped = false;
         if had_state && !from_scratch {
             if let Some(build_dir) = &set.maven_build_dir {
-                let known = previous.classes.values().map(|r| &r.file).chain(&previous.unowned);
+                let known = previous
+                    .classes
+                    .values()
+                    .map(|r| &r.file)
+                    .chain(&previous.unowned)
+                    .chain(previous.tracked_outputs.keys());
                 let sources = set.sources.iter().chain(previous.sources.keys());
                 remove_foreign_classes(&set.output, build_dir, sources, known.chain(&set.resource_classes));
             }
             from_scratch =
                 previous.unowned_written.iter_mut().any(|(path, written)| !written.is_current(path, &mut restamped));
+            let generated_origins = &previous.generated_origins;
+            for (path, output) in previous.tracked_outputs.iter_mut() {
+                if output.written.is_current(path, &mut restamped) {
+                    continue;
+                }
+                match &output.source {
+                    source if source_stamps.contains_key(source) => {
+                        changed.insert(source.clone());
+                    }
+                    source if removed.contains(source) => {}
+                    source => match generated_origins.get(source) {
+                        Some(origin) if source_stamps.contains_key(origin) => {
+                            changed.insert(origin.clone());
+                        }
+                        _ => {
+                            from_scratch = true;
+                            break;
+                        }
+                    },
+                }
+            }
             for record in previous.classes.values_mut() {
                 let current = match &mut record.written {
                     Some(written) => written.is_current(&record.file, &mut restamped),
@@ -271,6 +297,7 @@ impl JavaBuildService {
             generated_origins: previous.generated_origins.clone(),
             unowned: previous.unowned.clone(),
             unowned_written: previous.unowned_written.clone(),
+            tracked_outputs: previous.tracked_outputs.clone(),
             ..Default::default()
         };
         let mut api_changed = BTreeSet::new();
@@ -298,6 +325,16 @@ impl JavaBuildService {
                 state.generated_origins.remove(file);
             }
             state.generated.retain(|g| !removed_generated.contains(g));
+            let removed_outputs: Vec<PathBuf> = state
+                .tracked_outputs
+                .iter()
+                .filter(|(_, output)| removed_sources.contains(&output.source))
+                .map(|(path, _)| path.clone())
+                .collect();
+            for file in &removed_outputs {
+                let _ = std::fs::remove_file(file);
+                state.tracked_outputs.remove(file);
+            }
         }
         // Classes of removed sources go first, and count as changed.
         let gone: Vec<String> = state
@@ -323,13 +360,14 @@ impl JavaBuildService {
             } else {
                 remove_classes(&set.output, &set.resource_classes);
             }
-            for file in previous.generated.iter().chain(&previous.unowned) {
+            for file in previous.generated.iter().chain(&previous.unowned).chain(previous.tracked_outputs.keys()) {
                 let _ = std::fs::remove_file(file);
             }
             let _ = std::fs::remove_dir_all(&set.generated_dir);
             state.generated.clear();
             state.generated_origins.clear();
             state.unowned.clear();
+            state.tracked_outputs.clear();
             state.classes.retain(|_, r| r.source.as_ref().is_some_and(|s| source_stamps.contains_key(s)));
             source_stamps.keys().cloned().collect()
         } else {
@@ -388,6 +426,16 @@ impl JavaBuildService {
                 state.generated_origins.remove(generated);
             }
             state.generated.retain(|g| !generated_of_batch.contains(g));
+            let replaced_outputs: Vec<PathBuf> = state
+                .tracked_outputs
+                .iter()
+                .filter(|(_, output)| batch.contains(&output.source) || generated_of_batch.contains(&output.source))
+                .map(|(path, _)| path.clone())
+                .collect();
+            for path in &replaced_outputs {
+                let _ = std::fs::remove_file(path);
+                state.tracked_outputs.remove(path);
+            }
             let files: Vec<PathBuf> = batch.iter().cloned().collect();
             let noun = if total == 1 { "file" } else { "files" };
             let count = if files.len() == total {
@@ -504,19 +552,33 @@ impl JavaBuildService {
             for (path, source) in written {
                 let imported = source.as_ref().and_then(|s| imports.get(s));
                 let source = source.and_then(own);
-                let bytes =
-                    (path.extension().is_some_and(|e| e == "class")).then(|| std::fs::read(&path).ok()).flatten();
-                let written = bytes.as_ref().and_then(|bytes| Written::of(&path, bytes));
-                match (bytes.and_then(|bytes| classfile::parse(&bytes)), source) {
+                let is_class = path.extension().is_some_and(|e| e == "class");
+                let bytes = is_class.then(|| std::fs::read(&path).ok()).flatten();
+                let written_file = bytes.as_ref().and_then(|bytes| Written::of(&path, bytes));
+                match (bytes.as_ref().and_then(|bytes| classfile::parse(bytes)), source) {
                     (Some(class), Some(source)) => {
-                        let (name, mut record) = ClassRecord::new(class, path, Some(source));
-                        record.written = written;
+                        let (name, mut record) = ClassRecord::new(class, path.clone(), Some(source));
+                        record.written = written_file;
                         record.refs.extend(imported.into_iter().flatten().flat_map(|i| incremental::import_refs(i)));
                         record.refs.sort();
                         record.refs.dedup();
                         fresh.insert(name, record);
+                        state.tracked_outputs.remove(&path);
                     }
-                    _ => state.unowned.push(path),
+                    (_, Some(source)) if !is_class => match Written::new(&path) {
+                        Some(written) => {
+                            state.tracked_outputs.insert(path.clone(), incremental::TrackedOutput { source, written });
+                            state.unowned.retain(|unowned| unowned != &path);
+                        }
+                        None => {
+                            state.unowned.push(path.clone());
+                            state.tracked_outputs.remove(&path);
+                        }
+                    },
+                    _ => {
+                        state.unowned.push(path.clone());
+                        state.tracked_outputs.remove(&path);
+                    }
                 }
             }
             let round = incremental::diff(&replaced, &fresh);
@@ -547,7 +609,18 @@ impl JavaBuildService {
         // A class javac now attributes to a generated source is tracked in `classes`, not as an
         // unowned output, even when an earlier build recorded it as one.
         let class_files: BTreeSet<PathBuf> = state.classes.values().map(|r| r.file.clone()).collect();
-        state.unowned.retain(|path| !class_files.contains(path));
+        let tracked_conflicts: Vec<PathBuf> = state
+            .tracked_outputs
+            .keys()
+            .filter(|path| {
+                class_files.contains(*path) || state.unowned.contains(path) || state.generated.contains(path)
+            })
+            .cloned()
+            .collect();
+        for path in tracked_conflicts {
+            state.tracked_outputs.remove(&path);
+        }
+        state.unowned.retain(|path| !class_files.contains(path) && !state.tracked_outputs.contains_key(path));
         state.unowned_written =
             state.unowned.iter().filter_map(|path| Some((path.clone(), Written::new(path)?))).collect();
         state.success = true;

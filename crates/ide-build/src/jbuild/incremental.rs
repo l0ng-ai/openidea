@@ -93,6 +93,14 @@ impl ClassRecord {
     }
 }
 
+/// A non-class, non-generated-source file an annotation processor wrote from exactly one source:
+/// the source it follows and the file as the processor wrote it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub(super) struct TrackedOutput {
+    pub source: PathBuf,
+    pub written: Written,
+}
+
 /// The classes whose API one compilation of a set changed.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub(super) struct ApiChange {
@@ -201,6 +209,10 @@ pub(super) struct SetState {
     /// The files of `unowned` as the processors wrote them.
     #[serde(default)]
     pub unowned_written: BTreeMap<PathBuf, Written>,
+    /// Files processors wrote from exactly one originating source (`META-INF/services` entries,
+    /// configuration metadata…): they follow that source instead of making the set aggregate.
+    #[serde(default)]
+    pub tracked_outputs: BTreeMap<PathBuf, TrackedOutput>,
     /// Package → fingerprint of its classes in the libraries, for every package javac listed on
     /// the class path while compiling `classes`. `None` when that isn't all it depends on there.
     #[serde(default)]
