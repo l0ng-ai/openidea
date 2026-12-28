@@ -111,7 +111,7 @@ import {
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
-import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
+import { needsRemoteElevation, promptRemoteElevation, type RemoteElevation } from "@/workbench/elevation";
 import { followLaunchBuild } from "@/workbench/contributions";
 import { UnityTestRunEvents } from "./testing/unity";
 import { unityConsoleLines } from "./unityConsole";
@@ -1693,12 +1693,12 @@ async function startRunIn(
     if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
       return getSession(sessionId) ?? null;
     if (agentNote) enqueue(sessionId, { kind: "system", text: agentNote });
-    let elevationPassword: string | null = null;
-    if (started.elevated && needsSudoPassword()) {
-      elevationPassword = await promptSudoPassword();
+    let elevation: RemoteElevation | null = null;
+    if (started.elevated && needsRemoteElevation()) {
+      elevation = await promptRemoteElevation();
       if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
         return getSession(sessionId) ?? null;
-      if (elevationPassword === null) {
+      if (elevation === null) {
         enqueue(sessionId, { kind: "system", text: tx("Elevated launch cancelled.") + "\n" });
         flush(sessionId);
         patchSession(sessionId, { status: "failed", endedAt: Date.now() });
@@ -1710,9 +1710,9 @@ async function startRunIn(
     rt.resolveRequest = request;
     const info = await startWithRemedies(started, () => {
       request.controller.signal.throwIfAborted();
-      return elevationPassword === null
+      return elevation === null
         ? call(commands.runStart(started, channel, request.id))
-        : call(commands.runStartElevated(started, channel, request.id, elevationPassword));
+        : call(commands.runStartElevated(started, channel, request.id, elevation.password, elevation.username));
     }).finally(() => {
       if (rt.resolveRequest === request) delete rt.resolveRequest;
     });

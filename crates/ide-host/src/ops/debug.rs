@@ -19,21 +19,20 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
     debug_start_with_password(host, window, config, None).await
 }
 
-/// [`debug_start`] with a one-shot sudo password for elevated launches on Remote Dev hosts.
+/// [`debug_start`] with one-shot credentials for elevated launches on Remote Dev hosts.
 #[command(trust = trusted)]
 pub async fn debug_start_elevated(
     host: &Host,
     window: &str,
     config: LaunchConfig,
     elevation_password: String,
+    elevation_username: Option<String>,
 ) -> IdeResult<DebugSessionId> {
-    debug_start_with_password(
-        host,
-        window,
-        config,
-        Some(ide_core::elevated::ElevationPassword::new(elevation_password)),
-    )
-    .await
+    let credentials = match elevation_username.filter(|username| !username.is_empty()) {
+        Some(username) => ide_core::elevated::ElevationPassword::with_username(username, elevation_password),
+        None => ide_core::elevated::ElevationPassword::new(elevation_password),
+    };
+    debug_start_with_password(host, window, config, Some(credentials)).await
 }
 
 async fn debug_start_with_password(

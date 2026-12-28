@@ -35,7 +35,7 @@ import {
   type MenuItem,
   type SelectOption,
 } from "@/ui";
-import { needsSudoPassword } from "@/workbench/elevation";
+import { needsRemoteElevation } from "@/workbench/elevation";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import { ComposePortWarning } from "./ComposePortWarning";
 import { BeforeLaunchTasks } from "./BeforeLaunchTasks";
@@ -449,7 +449,7 @@ export function ConfigForm({
   const terminal = terminalApplies(config, type);
   const watchApplies = config.isTest && frameworkFor(config) === "js";
   const localElevation = usePlatform((s) => s.os === "windows" || s.os === "macos");
-  const elevatedSupported = isRemoteWindow() ? needsSudoPassword() : localElevation;
+  const elevatedSupported = needsRemoteElevation() || localElevation;
   // A terminal has no separate input file: the two options exclude each other.
   const blocked = (id: OptionId) =>
     (id === "emulateTerminal" && (isShown("stdinFile") || !!config.elevated)) ||
