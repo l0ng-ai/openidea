@@ -5662,6 +5662,7 @@ dependencies = [
  "portable-pty",
  "serde",
  "specta",
+ "tempfile",
  "tokio",
  "tracing",
 ]

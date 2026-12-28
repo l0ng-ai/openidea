@@ -22,6 +22,7 @@ import {
   type TerminalId,
   type TerminalSessionInfo,
 } from "@/platform/ipc";
+import type { TerminalSuggestion } from "@/bindings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { tx } from "@/platform/i18n";
 import {
@@ -49,6 +50,9 @@ import {
   type PromptEnd,
   type SmartCommandController,
 } from "./smartCommands";
+import { CommandCompletion } from "./commandCompletion";
+import type { TypedWord } from "./commandLine";
+import { dialectOf } from "./quote";
 import { installTerminalPaste, pasteIntoTerminal, pasteTerminalClipboard } from "./paste";
 import { ImeCommitGate } from "./imeCommit";
 import { installImeAnchor } from "./imeAnchor";
@@ -358,6 +362,7 @@ export class TerminalSession {
   private readonly linkHighlights: LinkHighlightController;
   private readonly pathLinks: ModifierPathLinksController;
   private readonly smartCommands: SmartCommandController;
+  readonly completion: CommandCompletion;
   /** Where the command being typed starts (OSC 133 B), until it runs (C). */
   private promptEnd: PromptEnd | null = null;
   /** The shell's `PATH`, `VIRTUAL_ENV` and `CONDA_PREFIX`, as shell integration reports them. */
@@ -621,7 +626,14 @@ export class TerminalSession {
       () => (this.snapshot.commandRunning ? null : this.promptEnd),
       () => this.commandContext(),
     );
-    this.disposables.push(this.linkHighlights, this.pathLinks, this.smartCommands, {
+    this.completion = new CommandCompletion(this.term, {
+      prompt: () => (this.snapshot.commandRunning ? null : this.promptEnd),
+      syntax: () => (dialectOf(this.snapshot.title, false) === "fish" ? "fish" : "posix"),
+      mode: () => workflowSettings().terminal.completionPopup,
+      suggest: (word) => this.suggestions(word),
+      send: (data) => this.send(data),
+    });
+    this.disposables.push(this.linkHighlights, this.pathLinks, this.smartCommands, this.completion, {
       dispose: () => this.setPromptEnd(undefined),
     });
     this.disposables.push(
@@ -984,7 +996,10 @@ export class TerminalSession {
   /** xterm's data event, with one IME commit's repeated emissions collapsed. */
   private fromTerminal(data: string) {
     const text = this.ime.remaining(data);
-    if (text && this.ime.accept(text)) this.input(text);
+    if (text && this.ime.accept(text)) {
+      this.completion.input(text);
+      this.input(text);
+    }
   }
 
   private writePtyOutput(chunk: string) {
@@ -1333,11 +1348,23 @@ export class TerminalSession {
   private setPromptEnd(marker: IMarker | undefined, x = this.term.buffer.active.cursorX) {
     this.promptEnd?.marker.dispose();
     this.promptEnd = marker ? { marker, x } : null;
+    if (!marker) this.completion.close();
     this.smartCommands.refresh();
   }
 
   private commandContext(): TerminalCommandContext {
     return { cwd: this.snapshot.cwd, env: this.shellEnv };
+  }
+
+  private async suggestions(word: TypedWord): Promise<TerminalSuggestion[]> {
+    const remote = commandSession();
+    // An older server.
+    if (remote && !remote.commands.includes("term_completions")) return [];
+    const { value, command, directoriesOnly } = word;
+    const { cwd } = this.snapshot;
+    return call(
+      commands.termCompletions({ cwd, path: this.shellEnv.PATH ?? null, word: value, command, directoriesOnly }),
+    );
   }
 
   /** The command typed at the prompt when the IDE recognises it (Run Highlighted Command). */
@@ -1400,6 +1427,13 @@ export class TerminalSession {
     }
     this.pendingFocus = false;
     this.term.focus();
+  }
+
+  /** The box on screen of a cell of the visible rows. */
+  cellRect(x: number, y: number): DOMRect {
+    const screen = this.term.element?.querySelector(".xterm-screen")?.getBoundingClientRect() ?? new DOMRect();
+    const [width, height] = [screen.width / this.term.cols, screen.height / this.term.rows];
+    return new DOMRect(screen.left + x * width, screen.top + y * height, width, height);
   }
 
   /** Fits again after the tool window is shown or its box changes. */
