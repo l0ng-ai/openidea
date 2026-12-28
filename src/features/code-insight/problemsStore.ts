@@ -288,6 +288,21 @@ export function clearProblems() {
 
 export function installProblemsEvents(): () => void {
   const off = onIdeEvent("diagnostics", (e) => applyDiagnosticsEvent(e.path, e.source, e.items));
+  const offFiles = onIdeEvent("fsChanged", ({ removed }) => {
+    if (!removed.length) return;
+    // A server may never send an empty diagnostics list for a deleted file.
+    const deleted = new Set(removed);
+    useProblems.setState((s) => {
+      let next = s;
+      for (const [key, sources] of s.raw) {
+        let path = cellNotebook(key) ?? key;
+        while (path && !deleted.has(path)) path = path.substring(0, path.lastIndexOf("/"));
+        if (!path) continue;
+        for (const source of sources.keys()) next = applyEvent(next, key, source, []);
+      }
+      return next;
+    });
+  });
   // Typo, file references, SQL: inspections the editor runs itself.
   const offLocal = onLocalDiagnosticsBatch(applyDiagnosticsEvents);
   const offProfile = subscribeInspectionProfile(() =>
@@ -298,6 +313,7 @@ export function installProblemsEvents(): () => void {
   );
   return () => {
     off();
+    offFiles();
     offLocal();
     offProfile();
   };

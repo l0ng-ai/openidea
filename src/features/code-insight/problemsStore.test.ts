@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Diagnostic } from "@/bindings";
+import { emitLocalIdeEvent } from "@/platform/ipc";
 import { setLibraryRoots } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import {
@@ -341,4 +342,23 @@ describe("library sources", () => {
     expect([...useProblems.getState().map.keys()]).toEqual(["/p/main.swift"]);
     dispose();
   });
+});
+
+it("drops all sources for removed files and directories without clearing similarly named paths", () => {
+  clearProblems();
+  const off = installProblemsEvents();
+  try {
+    applyDiagnosticsEvent("/p/a.gd", "godot", [d(1)]);
+    applyDiagnosticsEvent("/p/a.gd", "local", [d(2, "warning")]);
+    applyDiagnosticsEvent("/p/src/sub/b.gd", "godot", [d(3)]);
+    applyDiagnosticsEvent("/p/src2/c.gd", "godot", [d(4, "info")]);
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: ["/p/a.gd", "/p/src"] });
+    const { raw, map, counts } = useProblems.getState();
+    expect([...raw.keys()]).toEqual(["/p/src2/c.gd"]);
+    expect([...map.keys()]).toEqual(["/p/src2/c.gd"]);
+    expect(counts).toEqual({ error: 0, warning: 0, info: 1, hint: 0 });
+  } finally {
+    off();
+    clearProblems();
+  }
 });
