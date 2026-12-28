@@ -95,6 +95,7 @@ export const inheritedDeps = (path: string, doc: number, python = false): Inheri
   supertypes: python
     ? (p, pos) => pythonSupertypesOf(p, pos)
     : (p, pos) => (p === path ? supertypesOf(doc, pos) : withDoc(p, (d) => supertypesOf(d, pos))),
+  // Python too asks its server: the syntax tree lists no attributes assigned to `self`.
   outline: (p) => (p === path ? call(commands.docOutline(doc)) : withDoc(p, (d) => call(commands.docOutline(d)))),
 });
 

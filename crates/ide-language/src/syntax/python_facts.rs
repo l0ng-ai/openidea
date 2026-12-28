@@ -54,6 +54,8 @@ pub struct PythonClassFacts {
     /// Base names as written, a qualified name reduced to its last segment.
     pub bases: Vec<String>,
     pub methods: Vec<PythonMethodFacts>,
+    /// Names its methods assign on their receiver (`self.size = 0`), which the outline lacks.
+    pub attributes: Vec<String>,
 }
 
 /// A method definition the inspections can reason about.
@@ -121,6 +123,7 @@ fn extract(tree: &Tree, text: &str) -> PythonFacts {
             definition_line: definition_line(node),
             bases: super::inheritance::class_base_names(node, text),
             methods: methods_of(node, text, &idx, &imports),
+            attributes: attributes_of(node, text),
         });
     });
     PythonFacts {
@@ -209,21 +212,67 @@ fn statement_at(root: Node, byte: usize) -> Option<Node> {
     (node.start_byte() == byte && node.parent().is_some_and(|p| matches!(p.kind(), "module" | "block"))).then_some(node)
 }
 
+/// The definitions of the methods declared directly in `class`, each with the member it is in:
+/// itself, or the `decorated_definition` around it.
+fn method_definitions(class: Node) -> Vec<(Node, Node)> {
+    let Some(body) = class.child_by_field_name("body") else { return Vec::new() };
+    let mut cursor = body.walk();
+    body.named_children(&mut cursor)
+        .filter_map(|member| {
+            let method = match member.kind() {
+                "function_definition" => member,
+                "decorated_definition" => member.child_by_field_name("definition")?,
+                _ => return None,
+            };
+            (method.kind() == "function_definition").then_some((member, method))
+        })
+        .collect()
+}
+
+/// The names the methods of `class` assign on their first parameter, each once, in source order.
+fn attributes_of(class: Node, text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, method) in method_definitions(class) {
+        let Some(params) = method.child_by_field_name("parameters") else { continue };
+        let Some(receiver) = params.named_child(0).and_then(|p| match p.kind() {
+            "identifier" => Some(p),
+            "typed_parameter" => p.named_child(0).filter(|n| n.kind() == "identifier"),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let receiver = &text[receiver.byte_range()];
+        let Some(body) = method.child_by_field_name("body") else { continue };
+        let mut cursor = body.walk();
+        visit(&mut cursor, &mut |node| {
+            if node.kind() != "assignment" {
+                return;
+            }
+            let Some(left) = node.child_by_field_name("left") else { return };
+            let mut inner = left.walk();
+            let targets = match left.kind() {
+                "pattern_list" | "tuple_pattern" | "list_pattern" => left.named_children(&mut inner).collect(),
+                _ => vec![left],
+            };
+            for target in targets {
+                let field = |name| target.child_by_field_name(name).map(|n| &text[n.byte_range()]);
+                if target.kind() == "attribute"
+                    && field("object") == Some(receiver)
+                    && let Some(name) = field("attribute")
+                    && !out.iter().any(|known| known == name)
+                {
+                    out.push(name.to_owned());
+                }
+            }
+        });
+    }
+    out
+}
+
 /// The methods declared directly in `class`.
 fn methods_of(class: Node, text: &str, idx: &LineIndex, imports: &ImportBindings) -> Vec<PythonMethodFacts> {
-    let Some(body) = class.child_by_field_name("body") else { return Vec::new() };
     let mut out = Vec::new();
-    let mut cursor = body.walk();
-    for member in body.named_children(&mut cursor) {
-        // A decorated method is a `decorated_definition` wrapping the `function_definition`.
-        let method = match member.kind() {
-            "function_definition" => member,
-            "decorated_definition" => match member.child_by_field_name("definition") {
-                Some(inner) if inner.kind() == "function_definition" => inner,
-                _ => continue,
-            },
-            _ => continue,
-        };
+    for (member, method) in method_definitions(class) {
         let Some(name_node) = method.child_by_field_name("name") else { continue };
         let name = text_of(name_node, text);
         if name.is_empty() {
@@ -1053,6 +1102,14 @@ mod tests {
         assert_eq!(f.classes[1].methods.len(), 1);
         assert_eq!(f.classes[1].selection.start.line, 3);
         assert_eq!(f.classes[1].selection.start.col, 6);
+    }
+
+    #[test]
+    fn attributes_are_what_methods_assign_on_their_receiver() {
+        let f = facts(
+            "class C:\n    level = 1\n\n    def __init__(self, other):\n        self.a, self.b = 1, 2\n        self.a = 3\n        self.c: int = 0\n        other.d = 1\n        self.e.f = 1\n        if other:\n            self.g = self.h = 1\n        print(self.i)\n\n    @classmethod\n    def make(cls: type):\n        cls.j = 1\n\n    @staticmethod\n    def none():\n        pass\n",
+        );
+        assert_eq!(f.classes[0].attributes, ["a", "b", "c", "g", "h", "j"]);
     }
 
     #[test]

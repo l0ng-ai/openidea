@@ -2,7 +2,7 @@ use crate::Host;
 use crate::ops::blocking;
 use crate::project::Project;
 use ide_command::command;
-use ide_core::{DocId, IdeEvent, IdeResult, OutlineItem, Range, TextEdit};
+use ide_core::{DocId, IdeEvent, IdeResult, LanguageId, OutlineItem, Range, TextEdit};
 use ide_language::{FoldRange, SyntaxHighlights};
 use ide_text::LineEnding;
 use ide_workspace::settings::SettingsScope;
@@ -10,6 +10,7 @@ use ide_workspace::{DocumentEncoding, DocumentInfo, DocumentLanguage, FileDefaul
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
 
 /// Opens a read-only virtual document (see `lsp_virtual_document`) as an
 /// editor buffer, so syntax features and language-server requests work in it.
@@ -326,6 +327,129 @@ pub async fn doc_python_facts(host: &Host, window: &str, doc: DocId) -> IdeResul
     .await
 }
 
+/// Python facts and outlines of closed files read by path: parsed once per path, length and
+/// modification time. Upgraded packages in site-packages or the standard library are outside
+/// the watchers, so the stamp — not a file event — tells the next read to parse the file again.
+const MAX_CACHED_FILE_PARSES: usize = 32;
+
+type FileParseKey = (PathBuf, SystemTime, u64);
+
+static FILE_PYTHON_FACTS: LazyLock<Mutex<HashMap<FileParseKey, ide_language::PythonFacts>>> =
+    LazyLock::new(Default::default);
+static FILE_PYTHON_OUTLINES: LazyLock<Mutex<HashMap<FileParseKey, Vec<OutlineItem>>>> = LazyLock::new(Default::default);
+
+fn python_language() -> LanguageId {
+    LanguageId::new("python")
+}
+
+/// Length and modification time of a file on disk, when the filesystem reports both.
+fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+/// A value parsed from a closed file, kept per path, length and modification time. `read`
+/// returns the file's text (`None` when it is binary or over the code-insight limit), `build`
+/// parses the text and `empty` answers for a file without text. A file over `limit` is not
+/// read or cached; a file without a stamp (an archive entry) is parsed without caching.
+fn cached_file_parse<T: Clone>(
+    cache: &Mutex<HashMap<FileParseKey, T>>,
+    max: usize,
+    path: &Path,
+    limit: u64,
+    read: impl FnOnce() -> IdeResult<Option<String>>,
+    build: impl FnOnce(&str) -> T,
+    empty: impl FnOnce() -> T,
+) -> IdeResult<T> {
+    let stamp = file_stamp(path);
+    if let Some((len, _)) = stamp
+        && len > limit
+    {
+        return Ok(empty());
+    }
+    let key = stamp.map(|(len, modified)| (path.to_path_buf(), modified, len));
+    if let Some(key) = &key
+        && let Some(value) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(key)
+    {
+        return Ok(value.clone());
+    }
+    let Some(text) = read()? else { return Ok(empty()) };
+    let value = build(&text);
+    if let Some(key) = key {
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= max && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.insert(key, value.clone());
+    }
+    Ok(value)
+}
+
+/// Text of a closed file for parsing: decoded as opening it would, with line endings normalized.
+fn closed_file_text(project: &Project, path: &Path) -> IdeResult<Option<String>> {
+    let loaded = project.documents.load_file(path)?;
+    if loaded.binary || loaded.large {
+        return Ok(None);
+    }
+    Ok(Some(ide_text::normalize_line_endings(&loaded.text).into_owned()))
+}
+
+/// Python class facts of the file at `path`: the live document's facts when an editor has it
+/// open, otherwise the file on disk parsed once per length and modification time.
+#[command(trust = always)]
+pub async fn doc_python_facts_at(host: &Host, window: &str, path: PathBuf) -> IdeResult<ide_language::PythonFacts> {
+    let project = host.project(window)?;
+    if let Some(doc) = project.documents.by_path(&path) {
+        return doc_python_facts(host, window, doc).await;
+    }
+    let syntax = host.syntax();
+    blocking(move || {
+        let limit = project.documents.max_code_insight_bytes();
+        cached_file_parse(
+            &FILE_PYTHON_FACTS,
+            MAX_CACHED_FILE_PARSES,
+            &path,
+            limit,
+            || closed_file_text(&project, &path),
+            |text| syntax.python_facts(&python_language(), text),
+            ide_language::PythonFacts::default,
+        )
+    })
+    .await
+}
+
+/// Python outline of the file at `path`: the live document's tree-sitter outline when an editor
+/// has it open, otherwise the file on disk parsed once per length and modification time. Unlike
+/// `doc_outline` it never asks a language server, so reading another file's outline is cheap.
+#[command(trust = always)]
+pub async fn doc_python_outline_at(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<OutlineItem>> {
+    let project = host.project(window)?;
+    if let Some(doc) = project.documents.by_path(&path) {
+        return blocking(move || {
+            let snap = project.documents.text_snapshot(doc)?;
+            if snap.large {
+                return Ok(Vec::new());
+            }
+            Ok(Arc::unwrap_or_clone(project.syntax.outline(doc, &python_language(), snap.version, &snap.text)))
+        })
+        .await;
+    }
+    let syntax = host.syntax();
+    blocking(move || {
+        let limit = project.documents.max_code_insight_bytes();
+        cached_file_parse(
+            &FILE_PYTHON_OUTLINES,
+            MAX_CACHED_FILE_PARSES,
+            &path,
+            limit,
+            || closed_file_text(&project, &path),
+            |text| syntax.outline(&python_language(), text),
+            Vec::new,
+        )
+    })
+    .await
+}
+
 /// Rearrange Code: the edits that put the document's class members in arrangement order (Python,
 /// TypeScript and JavaScript); none when they already are or the language has no arrangement.
 #[command(trust = always)]
@@ -398,6 +522,8 @@ ide_command::domain!(
     doc_open_virtual,
     doc_outline,
     doc_python_facts,
+    doc_python_facts_at,
+    doc_python_outline_at,
     doc_rearrange,
     doc_remember_encoding,
     doc_script_ranges,
@@ -413,7 +539,7 @@ ide_command::domain!(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ide_core::IdeError;
+    use ide_core::{ChangeSet, IdeError, TextChange};
     use std::cell::Cell;
 
     fn facts_with(n: u32) -> ide_language::PythonFacts {
@@ -540,5 +666,121 @@ mod tests {
         assert_eq!(cache.len(), 5);
         assert!(!cache.contains_key(&(doc, 1)));
         assert!(cache.contains_key(&(doc, MAX_CACHED_PYTHON_FACTS as u32 + 5)));
+    }
+
+    /// Rewrites `path` and moves its modification time `seconds` forward, as upgrading a package does.
+    fn rewrite_with_newer_mtime(path: &Path, text: &str, seconds: u64) {
+        std::fs::write(path, text).unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() + std::time::Duration::from_secs(seconds)).unwrap();
+    }
+
+    /// A `Host` with an open project in `base/project`.
+    fn test_host(base: &Path) -> (Host, Arc<Project>) {
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let host = Host::new(crate::HostConfig::for_test(base));
+        let project = host.open_project("main", &root).unwrap();
+        (host, project)
+    }
+
+    #[test]
+    fn a_closed_file_parse_is_reused_until_its_size_or_modification_time_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mod.py");
+        std::fs::write(&path, "one").unwrap();
+        let cache: Mutex<HashMap<FileParseKey, usize>> = Mutex::new(HashMap::new());
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            Ok(Some(std::fs::read_to_string(&path).unwrap()))
+        };
+        let parse = |text: &str| text.len();
+        let first = cached_file_parse(&cache, 4, &path, 1024, read, parse, || 0).unwrap();
+        let second = cached_file_parse(&cache, 4, &path, 1024, read, parse, || 0).unwrap();
+        assert_eq!((first, second), (3, 3));
+        assert_eq!(reads.get(), 1);
+        // Same length, newer modification time: the file is read again under its new stamp.
+        rewrite_with_newer_mtime(&path, "two", 10);
+        assert_eq!(cached_file_parse(&cache, 4, &path, 1024, read, parse, || 0).unwrap(), 3);
+        assert_eq!(reads.get(), 2);
+        // Over the limit: no read and no cache entry.
+        assert_eq!(cached_file_parse(&cache, 4, &path, 2, read, parse, || 0).unwrap(), 0);
+        assert_eq!(reads.get(), 2);
+        // A path without a stamp (an archive entry) is parsed each time and never cached.
+        let unstamped = dir.path().join("missing.py");
+        for _ in 0..2 {
+            let parsed = cached_file_parse(
+                &cache,
+                4,
+                &unstamped,
+                1024,
+                || {
+                    reads.set(reads.get() + 1);
+                    Ok(Some("text".into()))
+                },
+                parse,
+                || 0,
+            )
+            .unwrap();
+            assert_eq!(parsed, 4);
+        }
+        assert_eq!(reads.get(), 4);
+        assert_eq!(cache.lock().unwrap().len(), 2);
+        // The cache is bounded: past `max` entries it starts over.
+        let other = dir.path().join("other.py");
+        std::fs::write(&other, "four").unwrap();
+        let bounded: Mutex<HashMap<FileParseKey, usize>> = Mutex::new(HashMap::new());
+        cached_file_parse(&bounded, 1, &path, 1024, read, parse, || 0).unwrap();
+        cached_file_parse(&bounded, 1, &other, 1024, read, parse, || 0).unwrap();
+        assert_eq!(bounded.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_python_file_outside_the_project_is_parsed_again_when_it_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, _project) = test_host(&base);
+        // Like site-packages or the standard library: outside the project root and its watchers.
+        let outside = base.join("site-packages").join("base.py");
+        std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        std::fs::write(&outside, "class Base:\n    def first(self):\n        pass\n").unwrap();
+
+        let facts = doc_python_facts_at(&host, "main", outside.clone()).await.unwrap();
+        assert_eq!(facts.classes[0].methods[0].name, "first");
+        let outline = doc_python_outline_at(&host, "main", outside.clone()).await.unwrap();
+        assert_eq!(outline[0].children[0].name, "first");
+
+        // An upgraded package replaces the file: no watcher event reaches the cache, the stamp does.
+        rewrite_with_newer_mtime(&outside, "class Base:\n    def other(self):\n        pass\n", 10);
+        let facts = doc_python_facts_at(&host, "main", outside.clone()).await.unwrap();
+        assert_eq!(facts.classes[0].methods[0].name, "other");
+        let outline = doc_python_outline_at(&host, "main", outside.clone()).await.unwrap();
+        assert_eq!(outline[0].children[0].name, "other");
+        crate::ops::project::close_project(&host, "main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_python_document_answers_from_its_live_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let path = project.root.join("mod.py");
+        std::fs::write(&path, "class Saved:\n    pass\n").unwrap();
+        // Warm the closed-file caches with the text on disk.
+        assert_eq!(doc_python_outline_at(&host, "main", path.clone()).await.unwrap()[0].name, "Saved");
+        assert_eq!(doc_python_facts_at(&host, "main", path.clone()).await.unwrap().classes[0].name, "Saved");
+
+        let info = project.documents.open(&path).unwrap();
+        let edit =
+            ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "class Unsaved:\n    pass\n".into() }] };
+        project.documents.edit(info.id, info.version, edit).unwrap();
+        assert_eq!(doc_python_outline_at(&host, "main", path.clone()).await.unwrap()[0].name, "Unsaved");
+        assert_eq!(doc_python_facts_at(&host, "main", path.clone()).await.unwrap().classes[0].name, "Unsaved");
+
+        project.documents.close(info.id);
+        // Once the editor closes, the file on disk answers again.
+        assert_eq!(doc_python_outline_at(&host, "main", path.clone()).await.unwrap()[0].name, "Saved");
+        crate::ops::project::close_project(&host, "main");
     }
 }
