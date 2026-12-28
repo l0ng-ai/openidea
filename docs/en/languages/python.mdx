@@ -376,7 +376,7 @@ The **Python Console** tool window (bottom) runs an interactive interpreter of t
 
 The toolbar has **Restart Console** (starts a new interpreter and clears the output; the variables are lost), **Stop Console** (ends the process; disabled while stopped — the next command starts a new one, keeping the output), **Clear** (clears the output; the interpreter and its variables stay; also **Clear Console** in Find Action) and **Show Variables** (toggles the variables pane to the right of the output; shown by default, the choice is remembered; also in Find Action). The text beside the buttons shows the interpreter, such as `Python 3.12.1 (IPython 8.20.0)`, and adds the Django version when Django is set up.
 
-Type code in the box below the output and press `Enter` to run it; `Shift+Enter` adds a line. `↑` and `↓` recall earlier commands from the first and last line of the box while no code runs; the last 200 commands are kept, and a command repeated right after itself is stored once. Each command is echoed with `>>>` and `...` prompts, output keeps its ANSI colours, error output is red, and the exit code is shown when the process ends. While code runs, the box answers its `input()` prompts: press `Enter` to send the line. Commands sent with **Execute Selection in Python Console** while another runs wait in a queue.
+Type code in the box below the output and press `Enter` to run it; `Shift+Enter` adds a line. `↑` and `↓` recall earlier commands from the first and last line of the box while no code runs; the last 200 commands are kept, and a command repeated right after itself is stored once. `Tab` or `Ctrl+Space` completes names and attributes from the console's live namespace: `↑` / `↓` select an entry, `Enter` or `Tab` inserts it and `Esc` closes the list. Each command is echoed with `>>>` and `...` prompts, output keeps its ANSI colours, error output is red, and the exit code is shown when the process ends. While code runs, the box answers its `input()` prompts: press `Enter` to send the line. Commands sent with **Execute Selection in Python Console** while another runs wait in a queue.
 
 The driver runs code in IPython when the interpreter's environment has IPython, so magics such as `%timeit` work; without it, it uses a plain interpreter with its own `__main__`, where a trailing expression prints its value as at the `>>>` prompt. `exit()` and `quit()` end the console process. matplotlib figures opened in the console go to the **Plots** tool window, as under [Plots](#plots).
 
@@ -392,7 +392,7 @@ In a project with a `manage.py` (the deepest one whose folder contains the activ
 
 ### Console limitations
 
-- The input box is a plain text box: there is no completion or syntax highlighting.
+- The input box is a plain text box: there is no syntax highlighting.
 - A running command cannot be interrupted: **Stop Console** and **Restart Console** end the process (and its variables).
 - The command history is saved per project and is there again after a restart; the output and the variables are not. Changing the project stops the console and clears them.
 - Only the last 1,000,000 characters of output are kept.
