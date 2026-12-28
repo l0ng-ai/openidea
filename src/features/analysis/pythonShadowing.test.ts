@@ -2,15 +2,16 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { contributedIntentions, contributedQuickFixes, rangeToOffsets, type EditorDocContext } from "@/editor/api";
-import { diagnosticsFor, setFileDiagnostics } from "@/editor/lsp/diagnostics";
+import { diagnosticsFor, setFileDiagnostics, subscribeDiagnostics } from "@/editor/lsp/diagnostics";
 import { PYTHON_SHADOWING_NAMES_INSPECTION, PYTHON_SHADOWING_NAMES_PRODUCER } from "@/platform/inspections";
-import type { PythonFacts, PythonShadowing, Range } from "@/platform/ipc";
+import { emitLocalIdeEvent, type PythonFacts, type PythonShadowing, type Range } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { pythonShadowingExtension } from "./pythonShadowing";
 
 const mocks = vi.hoisted(() => ({
   docPythonFacts: vi.fn<(doc: number) => Promise<unknown>>(),
   startRename: vi.fn<(view: unknown) => Promise<void>>(),
+  pythonFactsOf: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
@@ -21,6 +22,16 @@ vi.mock("@/platform/ipc", async (orig) => {
   };
 });
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {} }));
+vi.mock("./pythonFacts", async (orig) => {
+  const real = await orig<typeof import("./pythonFacts")>();
+  return {
+    ...real,
+    pythonFactsOf: (...args: Parameters<typeof real.pythonFactsOf>) => {
+      mocks.pythonFactsOf(...args);
+      return real.pythonFactsOf(...args);
+    },
+  };
+});
 vi.mock("@/editor/lsp/lsp", async () => {
   const { Facet } = await import("@codemirror/state");
   return {
@@ -75,6 +86,7 @@ beforeEach(() => {
   mocks.docPythonFacts.mockReset();
   mocks.startRename.mockReset();
   mocks.startRename.mockResolvedValue(undefined);
+  mocks.pythonFactsOf.mockReset();
   useProject.setState({ settings: null });
 });
 
@@ -84,6 +96,7 @@ afterEach(() => {
   useProject.setState({ settings: null });
   mocks.docPythonFacts.mockReset();
   mocks.startRename.mockReset();
+  mocks.pythonFactsOf.mockReset();
 });
 
 it("reports every shadowing as a weak warning in source order", async () => {
@@ -161,6 +174,56 @@ it("reports nothing while the inspection is disabled, then runs when it is enabl
   useProject.setState({ settings: null });
   await vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(3));
   expect(mocks.docPythonFacts).toHaveBeenCalledTimes(1);
+});
+
+it("does not re-run for filesystem changes", async () => {
+  mocks.docPythonFacts.mockResolvedValue(factsOf(SHADOWINGS));
+  mount(SRC);
+  await vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(3));
+  expect(mocks.pythonFactsOf).toHaveBeenCalledTimes(1);
+  emitLocalIdeEvent({ type: "fsChanged", created: ["/p/new.py"], modified: ["/p/other.py", PATH], removed: [] });
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  expect(mocks.pythonFactsOf).toHaveBeenCalledTimes(1);
+});
+
+it("does not republish identical diagnostics when an unrelated profile setting changes", async () => {
+  mocks.docPythonFacts.mockResolvedValue(factsOf(SHADOWINGS));
+  mount(SRC);
+  await vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(3));
+  let publications = 0;
+  const off = subscribeDiagnostics(PATH, () => {
+    publications++;
+  });
+  try {
+    useProject.setState({
+      settings: {
+        inspections: {
+          profile: "default",
+          default: { [PYTHON_SHADOWING_NAMES_INSPECTION]: { severity: "weakWarning" } },
+          project: {},
+          ideProfiles: {},
+          projectProfiles: {},
+        },
+      } as never,
+    });
+    await vi.waitFor(() => expect(mocks.pythonFactsOf).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    expect(publications).toBe(0);
+    useProject.setState({
+      settings: {
+        inspections: {
+          profile: "default",
+          default: { [PYTHON_SHADOWING_NAMES_INSPECTION]: { severity: "warning" } },
+          project: {},
+          ideProfiles: {},
+          projectProfiles: {},
+        },
+      } as never,
+    });
+    await vi.waitFor(() => expect(publications).toBe(1), { timeout: 3000 });
+    expect(diagnosticsFor(PATH)[0]).toMatchObject({ severity: "warning" });
+  } finally {
+    off();
+  }
 });
 
 it("offers Rename on a reported shadowing and starts it at the identifier", async () => {

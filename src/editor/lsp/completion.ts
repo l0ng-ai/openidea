@@ -72,7 +72,11 @@ import {
 } from "./completionItems";
 import { applySnippet } from "@/editor/core/cm/linkedSnippet";
 import { lspSnippetToCm, lspSnippetToPlainWithCaret, snippetVariables } from "./snippet";
-import { buildFStringVirtualRequest, pythonFStringOccurrence, type FStringVirtualRequest } from "./fstringCompletion";
+import {
+  buildFStringVirtualRequestFromDoc,
+  pythonFStringOccurrenceInState,
+  type FStringVirtualRequest,
+} from "./fstringCompletion";
 import { docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
 import { offsetToPos, posToOffset, textEditsToChanges } from "./positions";
 import { isEmptyMarkup, renderCode, renderMarkup } from "./markdown";
@@ -1081,8 +1085,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     doc.language?.toLowerCase() === "python" &&
     before.includes("{") &&
     (ctx.explicit || (!!word && !/^\d/.test(word.text)) || trigger === ".");
-  const docText = fstringEligible ? ctx.state.doc.toString() : "";
-  const occurrence = fstringEligible ? pythonFStringOccurrence(docText, ctx.pos) : null;
+  const occurrence = fstringEligible ? pythonFStringOccurrenceInState(ctx.state, ctx.pos) : null;
   if (!occurrence && !ctx.explicit && !word && !trigger) return null;
   if (!occurrence && !ctx.explicit && word && !trigger && /^\d/.test(word.text)) return null;
   const smart = ctx.state.field(smartLookup, false) ?? false;
@@ -1108,7 +1111,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     if (occurrence) {
       // The virtual document carries the `f` prefix and closing `}` the real one lacks; the
       // snapshot request sends it to the server without touching the open document.
-      fstringRequest = buildFStringVirtualRequest(docText, occurrence);
+      fstringRequest = buildFStringVirtualRequestFromDoc(ctx.state.doc, occurrence);
       const request = fstringRequest;
       const items = await lspRequest(
         () => commands.lspSnapshotCompletion(doc.path, request.text, request.pos, id),
