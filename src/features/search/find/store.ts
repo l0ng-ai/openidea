@@ -233,14 +233,19 @@ export function rememberMask(mask: string) {
 export const findHistory = searchHistory;
 export const rememberFindString = rememberSearch;
 
+/** Hidden folders and build output Find in Files skips by default in project-wide searches. */
+export const DEFAULT_FIND_EXCLUDES = ["**/.*/**", "**/target/**", "**/build/**", "**/dist/**", "**/out/**"];
+
 export function buildQuery(o: FindOptions, scope: SearchScope, maxMatches: number): SearchQuery {
+  // An explicitly chosen folder or file list searches every file in it; project-wide scopes skip build output.
+  const defaultsApply = scope.kind !== "files" && o.scopeTab !== "directory";
   const q: SearchQuery = {
     pattern: o.pattern,
     isRegex: o.isRegex,
     caseSensitive: o.caseSensitive,
     wholeWord: o.wholeWord,
     include: o.maskEnabled && o.mask.trim() ? [o.mask.trim()] : [],
-    exclude: [],
+    exclude: defaultsApply ? [...DEFAULT_FIND_EXCLUDES] : [],
     scope,
     maxMatches,
   };

@@ -357,6 +357,28 @@ mod tests {
     }
 
     #[test]
+    fn default_find_excludes_skip_hidden_and_build_output_folders() {
+        let m = mask(&[], &["**/.*/**", "**/target/**", "**/build/**", "**/dist/**", "**/out/**"]);
+        for dir in [".cache", "module/.generated", "target", "module/target", "build", "dist", "out"] {
+            assert!(m.excludes_dir(dir), "{dir}");
+        }
+        for path in ["src/main.rs", "module/src/a.ts", ".editorconfig", "src/.env"] {
+            assert!(m.matches(path), "{path}");
+        }
+        for path in [
+            ".cache/data.json",
+            "module/.generated/a.ts",
+            "target/debug/app",
+            "src/target/file.rs",
+            "module/build/out.js",
+            "dist/app.js",
+            "out/x.txt",
+        ] {
+            assert!(!m.matches(path), "{path}");
+        }
+    }
+
+    #[test]
     fn invalid_glob() {
         let err = FileMask::new(&["a[".into()], &[]).unwrap_err();
         assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);

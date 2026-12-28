@@ -90,6 +90,23 @@ describe("Find in Files search context and history", () => {
     expect(describeQuery(q, "/p")).toBe("'x' in Project, except comments");
   });
 
+  it("leaves hidden and build output folders out of project-wide searches by default", () => {
+    const base = useFindPopup.getState();
+    const defaults = ["**/.*/**", "**/target/**", "**/build/**", "**/dist/**", "**/out/**"];
+    expect(buildQuery({ ...base, pattern: "x" }, { kind: "project" }, 0).exclude).toEqual(defaults);
+    expect(
+      buildQuery({ ...base, pattern: "x", maskEnabled: true, mask: "*.ts" }, { kind: "project" }, 0),
+    ).toMatchObject({
+      include: ["*.ts"],
+      exclude: defaults,
+    });
+    // A chosen folder or file list searches everything in it, hidden folders included.
+    expect(buildQuery({ ...base, scopeTab: "directory" }, { kind: "directory", path: "/p/.cache" }, 0).exclude).toEqual(
+      [],
+    );
+    expect(buildQuery(base, { kind: "files", paths: ["/p/.cache/a.ts"] }, 0).exclude).toEqual([]);
+  });
+
   it("remembers recent strings per field, newest first and unique", () => {
     localStorage.clear();
     rememberFindString("find", "a");
