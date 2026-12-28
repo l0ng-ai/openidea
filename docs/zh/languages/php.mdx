@@ -105,6 +105,9 @@ Composer 项目没有 `vendor/`，或已安装的包与 `composer.lock` 不一�
   - `dirname(__FILE__)` › **替换为 '\_\_DIR\_\_'**；`dirname(__FILE__, 2)` 变为 `dirname(__DIR__)`。
   - `isset($a) ? $a : $b` 和 `!isset($a) ? $b : $a` › **替换为 '??'** 得到 `$a ?? $b`，从 PHP 7.0 起。
   - `is_null($x)` › **替换为 '=== null'** 得到 `$x === null`（`!is_null($x)`：`$x !== null`）。默认关闭，可在 **设置 › 编辑器 › 检查** 中打开。
+  - 方法中的 `get_class()` › **替换为 'self::class'**，`get_class($this)` › `static::class`，从 PHP 5.5 起；`get_class($x)` › `$x::class`，从 PHP 8.0 起。
+  - `intval($x)`、`floatval`、`doubleval`、`strval` 和 `boolval` › **替换为 '(int)' 类型转换** 得到 `(int) $x`（或其他类型转换）。
+  - `$x = $x + 1` › **替换为 '+='** 得到 `$x += 1`，适用于算术、位运算、`.` 以及（从 PHP 7.4 起）`??` 运算符；`$s = $s . 'a' . 'b'` 变为 `$s .= 'a' . 'b'`。目标中含有调用、`new`、`++`/`--` 或赋值时不处理。
 - **从 'void' 函数返回值**：在声明为 `: void` 的函数、方法或闭包中写 `return $value;`（PHP 会以 "A void function must not return a value" 拒绝）会在返回值上作为错误报告。按 **Alt+Enter**（macOS：**⌥↵**）可选择 **删除返回参数**（保留 `return;`）；当语法能确定值的类型时，还可选择 **将返回类型从 'void' 改为 '…'**：类中的 `$this` 和 `new Foo()` 取对应的类，字面量、类型转换、`.` 和比较分别取 `string`、`int`、`float`、`bool` 或 `array`。箭头函数和不完整的代码不会被报告。此检查只读取语法树。它默认关闭，因为 Intelephense 会报告同样的错误（P1006）；在 Intelephense 的错误上也提供这些快速修复。使用其他 PHP 服务器时，可在 **设置 › 编辑器 › 检查** 中将其打开。
 - **不必要的 'else'**：当 `if` 及之前的 `elseif` 分支都以带表达式的 `return` 或 `throw` 语句结束时，其后的 `else` 分支是多余的（如 `if ($a) { return 1; } else { return 2; }`）；按 **Alt+Enter**（macOS：**⌥↵**）› **移除 else** 可删除 `else` 关键字、去掉其花括号，并把分支体移到 `if` 之后。此检查与 JetBrains 的 INFORMATION 级别一样默认为 `none`（提示）级别，因此默认不高亮；在 **设置 › 编辑器 › 检查** 中提高级别即可高亮，在 `else` 上按 **Alt+Enter** 也仍会提供 **移除 else**。分支末尾不是直接的 `return`/`throw`（如嵌套 `if`、循环、`switch`、`try`/`catch`、`exit`/`die` 或 `goto`）、裸 `return;`、替代语法（`else:`/`endif`）、分支与 `else` 之间或 `else` 与其分支体之间的注释，以及不完整的代码都不会报告；包含注释的 `else` 分支体只报告，不提供快速修复。此检查只读取语法树。
 

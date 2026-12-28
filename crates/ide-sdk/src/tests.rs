@@ -1,8 +1,8 @@
 use crate::apply::{
     apply_to_run_configs, apply_to_run_configs_in, configure_python_extra_paths, configure_server,
     configure_vue_module_resolution, jdtls_jdk, maven_command, maven_options, project_jdk, python_interpreter,
-    ruff_configuration, server_command_paths, server_protocol_overrides, terminal_activation, tool_install_environment,
-    tsdk, without_derived, without_derived_in,
+    python_path_with_roots, ruff_configuration, server_command_paths, server_protocol_overrides, terminal_activation,
+    tool_install_environment, tsdk, without_derived, without_derived_in,
 };
 use crate::python::parse_pip_list;
 use crate::{bin_dir, exe, venv_of};
@@ -294,6 +294,10 @@ fn extra_paths(cfg: &LanguageServerConfig, section: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn joined_path(paths: &[&Path]) -> String {
+    std::env::join_paths(paths).unwrap().to_string_lossy().into_owned()
+}
+
 #[test]
 fn basedpyright_gets_dependency_roots_as_extra_paths() {
     let mut cfg = server("basedpyright");
@@ -311,6 +315,81 @@ fn pyright_gets_dependency_roots_in_the_python_section() {
     configure_python_extra_paths(&mut cfg, &[Path::new("/deps/lib").to_path_buf()]);
     assert_eq!(extra_paths(&cfg, "python"), vec!["/deps/lib"]);
     assert!(extra_paths(&cfg, "basedpyright").is_empty(), "pyright does not use the basedpyright section");
+}
+
+#[test]
+fn ty_and_pyrefly_get_dependency_roots_on_pythonpath() {
+    let roots = [Path::new("/deps/first").to_path_buf(), Path::new("/deps/second").to_path_buf()];
+    let expected = joined_path(&[Path::new("/deps/first"), Path::new("/deps/second")]);
+    for name in ["ty", "pyrefly"] {
+        let mut cfg = server(name);
+        // An empty configured value keeps the test independent of the test process's own
+        // PYTHONPATH while still emitting the roots alone.
+        cfg.env.insert("PYTHONPATH".into(), String::new());
+        configure_python_extra_paths(&mut cfg, &roots);
+        assert_eq!(cfg.env.get("PYTHONPATH"), Some(&expected));
+        assert!(cfg.initialization_options.is_none(), "{name} has no analysis.extraPaths");
+    }
+}
+
+#[test]
+fn pythonpath_roots_keep_existing_paths_and_deduplicate() {
+    let existing = joined_path(&[Path::new("/existing/a"), Path::new("/deps/first"), Path::new("/existing/b")]);
+    let roots = [
+        Path::new("/deps/first").to_path_buf(),
+        Path::new("/deps/second").to_path_buf(),
+        Path::new("/deps/first").to_path_buf(),
+    ];
+    let expected = joined_path(&[
+        Path::new("/deps/first"),
+        Path::new("/deps/second"),
+        Path::new("/existing/a"),
+        Path::new("/existing/b"),
+    ]);
+    for name in ["ty", "pyrefly"] {
+        let mut cfg = server(name);
+        cfg.env.insert("PYTHONPATH".into(), existing.clone());
+        configure_python_extra_paths(&mut cfg, &roots);
+        assert_eq!(cfg.env.get("PYTHONPATH"), Some(&expected));
+    }
+}
+
+#[test]
+fn inherited_pythonpath_follows_dependency_roots() {
+    let roots = [Path::new("/deps/first").to_path_buf(), Path::new("/deps/second").to_path_buf()];
+    let inherited =
+        std::env::join_paths([Path::new("/inherited/a"), Path::new("/deps/second"), Path::new("/inherited/b")])
+            .unwrap();
+    let expected = joined_path(&[
+        Path::new("/deps/first"),
+        Path::new("/deps/second"),
+        Path::new("/inherited/a"),
+        Path::new("/inherited/b"),
+    ]);
+    assert_eq!(python_path_with_roots(&roots, Some(inherited.clone())), Some(expected));
+    assert_eq!(
+        python_path_with_roots(&roots, None),
+        Some(joined_path(&[Path::new("/deps/first"), Path::new("/deps/second")]))
+    );
+    assert_eq!(python_path_with_roots(&[], None), None);
+    assert_eq!(python_path_with_roots(&[], Some(inherited)), None);
+}
+
+#[test]
+fn pythonpath_roots_with_the_list_separator_are_skipped() {
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    let bad = format!("/deps/bad{sep}name");
+    let roots = [Path::new(&bad).to_path_buf(), Path::new("/deps/good").to_path_buf()];
+    let expected = joined_path(&[Path::new("/deps/good")]);
+    for name in ["ty", "pyrefly"] {
+        let mut cfg = server(name);
+        cfg.env.insert("PYTHONPATH".into(), String::new());
+        configure_python_extra_paths(&mut cfg, &roots);
+        assert_eq!(cfg.env.get("PYTHONPATH"), Some(&expected));
+    }
+    let mut only_bad = server("ty");
+    configure_python_extra_paths(&mut only_bad, &[Path::new(&bad).to_path_buf()]);
+    assert!(!only_bad.env.contains_key("PYTHONPATH"));
 }
 
 #[test]
@@ -342,9 +421,31 @@ fn dependency_extra_paths_replace_a_malformed_settings_section() {
 
 #[test]
 fn non_python_servers_and_empty_roots_are_untouched() {
+    let roots = [Path::new("/deps/lib").to_path_buf()];
     let mut ruff = server("ruff");
-    configure_python_extra_paths(&mut ruff, &[Path::new("/deps/lib").to_path_buf()]);
+    configure_python_extra_paths(&mut ruff, &roots);
     assert!(ruff.initialization_options.is_none());
+    assert!(!ruff.env.contains_key("PYTHONPATH"));
+
+    let mut pylsp = server("pylsp");
+    configure_python_extra_paths(&mut pylsp, &roots);
+    assert!(pylsp.initialization_options.is_none());
+    assert!(!pylsp.env.contains_key("PYTHONPATH"));
+
+    for name in ["ty", "pyrefly"] {
+        let mut checker = server(name);
+        configure_python_extra_paths(&mut checker, &[]);
+        assert!(checker.initialization_options.is_none());
+        assert!(!checker.env.contains_key("PYTHONPATH"));
+    }
+
+    for name in ["basedpyright", "pyright"] {
+        let mut checker = server(name);
+        configure_python_extra_paths(&mut checker, &roots);
+        assert!(!checker.env.contains_key("PYTHONPATH"));
+        let section = if name == "pyright" { "python" } else { "basedpyright" };
+        assert_eq!(extra_paths(&checker, section), vec!["/deps/lib"]);
+    }
 
     let mut pyright = server("pyright");
     configure_python_extra_paths(&mut pyright, &[]);

@@ -4,6 +4,7 @@ import { getAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { spanStyle } from "@/ui/ansi";
 import { ConsoleView } from "./ConsoleView";
+import * as store from "./store";
 import { useConsole, useShowVariables } from "./store";
 
 vi.mock("@/ui/ansi", async (importOriginal) => {
@@ -126,5 +127,123 @@ describe("Show Variables", () => {
     await renderReloaded();
     expect(toggle()).toHaveAttribute("aria-pressed", "true");
     expect(variables()).toBeInTheDocument();
+  });
+});
+
+describe("completion", () => {
+  let complete: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    complete = vi.spyOn(store, "complete").mockResolvedValue({ start: 0, items: [] });
+    useShowVariables.setState(true);
+    useConsole.setState({ history: [] });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  const input = () => screen.getByRole("textbox", { name: "Python Console input" }) as HTMLTextAreaElement;
+  const listbox = () => screen.queryByRole("listbox", { name: "Completions" });
+  const type = (box: HTMLTextAreaElement, value: string) => fireEvent.change(box, { target: { value } });
+  const press = async (box: HTMLElement, init: KeyboardEventInit) => {
+    await act(async () => {
+      fireEvent.keyDown(box, init);
+      await Promise.resolve();
+    });
+  };
+
+  it("opens on Tab, moves the selection with the arrows and accepts with Enter", async () => {
+    complete.mockResolvedValue({ start: 0, items: ["print", "property"] });
+    useConsole.setState({ status: "idle", history: ["x = 1", "y = 2"] });
+    await renderView();
+    const box = input();
+    type(box, "pr");
+    await press(box, { key: "Tab" });
+    expect(complete).toHaveBeenCalledWith("pr", 2);
+    const options = () => screen.getAllByRole("option");
+    expect(screen.getByRole("listbox", { name: "Completions" })).toBeInTheDocument();
+    expect(options().map((o) => o.textContent)).toEqual(["print", "property"]);
+    expect(options()[0]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    expect(options()[1]).toHaveAttribute("aria-selected", "true");
+    expect(box.value).toBe("pr");
+    fireEvent.keyDown(box, { key: "ArrowUp" });
+    expect(options()[0]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box.value).toBe("print");
+    expect(listbox()).toBeNull();
+  });
+
+  it("completes on Ctrl+Space, accepts with Tab, and closes on Escape, typing or clicking elsewhere", async () => {
+    complete.mockResolvedValue({ start: 0, items: ["print", "property"] });
+    await renderView();
+    const box = input();
+    type(box, "pr");
+    await press(box, { key: " ", code: "Space", ctrlKey: true });
+    expect(complete).toHaveBeenCalledWith("pr", 2);
+    expect(listbox()).toBeInTheDocument();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Tab" });
+    expect(box.value).toBe("property");
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(listbox()).toBeNull();
+
+    await press(box, { key: "Tab" });
+    expect(listbox()).toBeInTheDocument();
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(listbox()).toBeNull();
+
+    await press(box, { key: "Tab" });
+    expect(listbox()).toBeInTheDocument();
+    type(box, "pri");
+    expect(listbox()).toBeNull();
+
+    await press(box, { key: "Tab" });
+    expect(listbox()).toBeInTheDocument();
+    fireEvent.pointerDown(document.body);
+    expect(listbox()).toBeNull();
+  });
+
+  it("replaces from the driver's start to the caret and keeps the rest of the line", async () => {
+    complete.mockResolvedValue({ start: "x = os.".length, items: ["path"] });
+    await renderView();
+    const box = input();
+    type(box, "x = os.pa + 1");
+    const caret = "x = os.pa".length;
+    box.setSelectionRange(caret, caret);
+    await press(box, { key: "Tab" });
+    expect(complete).toHaveBeenCalledWith("x = os.pa + 1", caret);
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box.value).toBe("x = os.path + 1");
+  });
+
+  it("does not complete on Tab without text before the caret or while busy", async () => {
+    complete.mockResolvedValue({ start: 0, items: ["print"] });
+    await renderView();
+    const box = input();
+    fireEvent.keyDown(box, { key: "Tab" });
+    expect(complete).not.toHaveBeenCalled();
+    type(box, "  ");
+    fireEvent.keyDown(box, { key: "Tab" });
+    expect(complete).not.toHaveBeenCalled();
+    await act(async () => {
+      useConsole.setState({ status: "busy" });
+    });
+    type(box, "pr");
+    fireEvent.keyDown(box, { key: "Tab" });
+    fireEvent.keyDown(box, { key: " ", code: "Space", ctrlKey: true });
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it("recalls command history with the arrow keys when no completion list is open", async () => {
+    useConsole.setState({ status: "idle", history: ["x = 1", "y = 2"] });
+    await renderView();
+    const box = input();
+    fireEvent.keyDown(box, { key: "ArrowUp" });
+    expect(box.value).toBe("y = 2");
+    fireEvent.keyDown(box, { key: "ArrowUp" });
+    expect(box.value).toBe("x = 1");
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    expect(box.value).toBe("y = 2");
   });
 });
