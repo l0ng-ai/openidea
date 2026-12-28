@@ -323,6 +323,8 @@ function validFilters(value: unknown): FileFilter[] | undefined {
 
 type PageState = { url: string } | { error: string };
 
+let detachedFrames = 0;
+
 /**
  * The `openidea-plugin` URL of the page, or why there is none. Asked again
  * whenever the plugin changes (`plugin`: its info, a new object then): the URL
@@ -331,34 +333,41 @@ type PageState = { url: string } | { error: string };
  */
 function usePageUrl(pluginId: string, view: string, plugin: unknown, detached: boolean) {
   const page = `${pluginId}/${view}`;
-  const [state, setState] = useState<{ page: string; detached: boolean; value: PageState } | null>(null);
+  const detachedFrame = useMemo(() => (detached ? String(++detachedFrames) : undefined), [detached]);
+  const [state, setState] = useState<{ page: string; detachedFrame?: string; value: PageState } | null>(null);
   useEffect(() => {
     let live = true;
     const set = (value: PageState) =>
       live &&
       setState((s) =>
-        s?.page === page && s.detached === detached && "url" in s.value && "url" in value && s.value.url === value.url
+        s?.page === page &&
+        s.detachedFrame === detachedFrame &&
+        "url" in s.value &&
+        "url" in value &&
+        s.value.url === value.url
           ? s
-          : { page, detached, value },
+          : { page, detachedFrame, value },
       );
     pluginsBackend()
-      .webPageUrl(pluginId, view, detached)
+      .webPageUrl(pluginId, view, detachedFrame)
       .then(
         (url) => set({ url }),
         (e: unknown) => set({ error: errorText(e) }),
       );
     return () => {
       live = false;
-      // Leaving the detached window, or closing the view, gives up the loopback URL it was served from.
-      if (detached)
-        void pluginsBackend()
-          .webPageUrl(pluginId, view, false)
-          .catch(() => {});
     };
-  }, [pluginId, view, page, plugin, detached]);
-  // A detached URL is not reused for the docked frame (or the other way round): the previous
-  // frame element is replaced, and its URL is no longer valid for the new one.
-  return state?.page === page && state.detached === detached ? state.value : null;
+  }, [pluginId, view, page, plugin, detachedFrame]);
+  // Only when the frame is docked or closed: a changed plugin list must not reload its page.
+  useEffect(() => {
+    if (!detachedFrame) return;
+    return () =>
+      void pluginsBackend()
+        .releaseWebPage(detachedFrame)
+        .catch(() => {});
+  }, [detachedFrame]);
+  // A detached frame's URL is of no use to the docked one, and the other way round.
+  return state?.page === page && state.detachedFrame === detachedFrame ? state.value : null;
 }
 
 export interface WebViewProps {

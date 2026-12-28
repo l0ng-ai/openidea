@@ -201,17 +201,21 @@ fn status(code: StatusCode) -> Response<Vec<u8>> {
 /// cross-origin iframe inside a window created by `window.open()`: a page
 /// served from this scheme cannot load its scripts and styles there. A view
 /// in Float/Window is therefore served from a normal HTTP server on
-/// `127.0.0.1`, behind one unguessable token for the view.
+/// `127.0.0.1`, behind one unguessable token for each detached frame.
 static LOOPBACK: OnceLock<Option<Arc<Loopback>>> = OnceLock::new();
 
 struct Loopback {
     port: u16,
-    /// token → the view it was issued for and the directory of that view's page.
     grants: Mutex<HashMap<String, ViewGrant>>,
 }
 
+/// What a token may be used for.
 #[derive(Clone)]
 struct ViewGrant {
+    /// The label of the workbench window showing the view, and the view's key in that window. The same
+    /// view can be open in several windows and panes; each has a token of its own.
+    window: String,
+    frame: String,
     plugin_id: String,
     view: String,
     /// `<plugin>/<revision>/<web dir>/`: every path served for the token starts with it.
@@ -219,42 +223,52 @@ struct ViewGrant {
 }
 
 impl Loopback {
-    /// Reuses the view's token while its page is unchanged; otherwise gives it a new one.
-    fn grant(&self, plugin_id: &str, view: &str, page_path: &str) -> Option<String> {
-        let root = page_path.rsplit_once('/').map(|(dir, _)| format!("{dir}/"))?;
-        let token = {
-            let mut grants = self.grants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let existing = grants
-                .iter()
-                .find(|(_, grant)| grant.plugin_id == plugin_id && grant.view == view && grant.root == root)
-                .map(|(token, _)| token.clone());
-            match existing {
-                Some(token) => token,
-                None => {
-                    grants.retain(|_, grant| !(grant.plugin_id == plugin_id && grant.view == view));
-                    let token = uuid::Uuid::new_v4().simple().to_string();
-                    grants.insert(
-                        token.clone(),
-                        ViewGrant { plugin_id: plugin_id.to_owned(), view: view.to_owned(), root },
-                    );
-                    token
-                }
-            }
-        };
+    fn grants(&self) -> std::sync::MutexGuard<'_, HashMap<String, ViewGrant>> {
+        self.grants.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Reuses the frame's token while its page is unchanged; otherwise gives it a new one.
+    fn grant(&self, window: &str, frame: &str, plugin_id: &str, view: &str, page_path: &str) -> Option<String> {
+        let root = page_root(page_path)?;
+        let mut grants = self.grants();
+        let of_frame = |grant: &ViewGrant| grant.window == window && grant.frame == frame;
+        let existing = grants
+            .iter()
+            .find(|(_, grant)| {
+                of_frame(grant) && grant.plugin_id == plugin_id && grant.view == view && grant.root == root
+            })
+            .map(|(token, _)| token.clone());
+        let token = existing.unwrap_or_else(|| {
+            grants.retain(|_, grant| !of_frame(grant));
+            let token = uuid::Uuid::new_v4().simple().to_string();
+            grants.insert(
+                token.clone(),
+                ViewGrant {
+                    window: window.to_owned(),
+                    frame: frame.to_owned(),
+                    plugin_id: plugin_id.to_owned(),
+                    view: view.to_owned(),
+                    root,
+                },
+            );
+            token
+        });
         tauri::Url::parse(&format!("http://127.0.0.1:{}/{token}/{page_path}", self.port))
             .ok()
             .map(|url| url.to_string())
     }
-
-    fn release(&self, plugin_id: &str, view: &str) {
-        let mut grants = self.grants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        grants.retain(|_, grant| !(grant.plugin_id == plugin_id && grant.view == view));
-    }
 }
 
-/// The loopback URL of a web view page while the view is detached, if the server started.
+/// The directory of a page, with a trailing `/`: what the page can load.
+fn page_root(page_path: &str) -> Option<String> {
+    page_path.rsplit_once('/').map(|(dir, _)| format!("{dir}/"))
+}
+
+/// The loopback URL of a web view page for a detached `frame` of `window`, if the server started.
 pub fn loopback_url(
     plugins: &Arc<ide_host::plugins::PluginHost>,
+    window: &str,
+    frame: &str,
     plugin_id: &str,
     view: &str,
     page_path: &str,
@@ -266,13 +280,20 @@ pub fn loopback_url(
             None
         }
     });
-    loopback.as_ref()?.grant(plugin_id, view, page_path)
+    loopback.as_ref()?.grant(window, frame, plugin_id, view, page_path)
 }
 
-/// Revokes a view's token (it was docked or closed).
-pub fn release_view(plugin_id: &str, view: &str) {
+/// Revokes the token of a frame that was docked or closed.
+pub fn release_frame(window: &str, frame: &str) {
     if let Some(Some(loopback)) = LOOPBACK.get() {
-        loopback.release(plugin_id, view);
+        loopback.grants().retain(|_, grant| !(grant.window == window && grant.frame == frame));
+    }
+}
+
+/// Revokes the tokens of a closed window: its views had no chance to do it.
+pub fn forget_window(window: &str) {
+    if let Some(Some(loopback)) = LOOPBACK.get() {
+        loopback.grants().retain(|_, grant| grant.window != window);
     }
 }
 
@@ -353,15 +374,12 @@ fn loopback_response(
     target: &str,
 ) -> Option<Response<Vec<u8>>> {
     let (token, path) = target.strip_prefix('/')?.split_once('/')?;
-    let grant = {
-        let grants = loopback.grants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        grants.get(token)?.clone()
-    };
+    let grant = loopback.grants().get(token)?.clone();
     // The same resolver validates the plugin, its live revision and the path; the
     // view's current page bounds what this token may serve.
     let current = plugins.web_page(&grant.plugin_id, &grant.view).ok()?;
-    let root = current.path.rsplit_once('/').map(|(dir, _)| format!("{dir}/"))?;
-    if grant.root != root || !path.starts_with(&root) {
+    let decoded = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
+    if page_root(&current.path)? != grant.root || !decoded.starts_with(&grant.root) {
         return None;
     }
     let source = format!("http://127.0.0.1:{}/{token}/", loopback.port);
@@ -470,7 +488,10 @@ mod tests {
         host.install_from_dir(&fixture, &ide_host::plugins::Consent::all()).unwrap();
         let page = host.web_page("test.web-tabs", "conversation").unwrap();
 
-        let url = loopback_url(&host, "test.web-tabs", "conversation", &page.path).expect("loopback URL");
+        let open = |window: &str, frame: &str| {
+            loopback_url(&host, window, frame, "test.web-tabs", "conversation", &page.path).expect("loopback URL")
+        };
+        let url = open("main", "1");
         let parsed = tauri::Url::parse(&url).unwrap();
         assert_eq!(parsed.host_str(), Some("127.0.0.1"));
         let port = parsed.port().unwrap();
@@ -502,11 +523,28 @@ mod tests {
         let outside = http_get(port, &escape, &host_header);
         assert!(!outside.starts_with("HTTP/1.1 200"), "{outside}");
 
-        release_view("test.web-tabs", "conversation");
+        // An encoded path is the same path.
+        let encoded = http_get(port, &path.replace("/web/", "/%77eb/"), &host_header);
+        assert!(encoded.starts_with("HTTP/1.1 200"), "{encoded}");
+
+        // The same view in another pane or window has a token of its own.
+        let (pane, window) = (open("main", "2"), open("other", "1"));
+        assert!(url != pane && url != window && pane != window);
+        assert_eq!(open("main", "1"), url, "asking again must not reload the page");
+        let status = |url: &str| {
+            let path = tauri::Url::parse(url).unwrap().path().to_owned();
+            http_get(port, &path, &host_header).split_whitespace().nth(1).unwrap().to_owned()
+        };
+        release_frame("main", "2");
+        assert_eq!([status(&url), status(&pane), status(&window)], ["200", "404", "200"]);
+        forget_window("other");
+        assert_eq!([status(&url), status(&window)], ["200", "404"]);
+
+        release_frame("main", "1");
         let revoked = http_get(port, &path, &host_header);
         assert!(revoked.starts_with("HTTP/1.1 404"), "{revoked}");
 
-        let fresh = loopback_url(&host, "test.web-tabs", "conversation", &page.path).expect("new token");
+        let fresh = open("main", "1");
         assert_ne!(fresh, url);
         let fresh_path = tauri::Url::parse(&fresh).unwrap().path().to_owned();
         assert!(http_get(port, &fresh_path, &host_header).starts_with("HTTP/1.1 200"));

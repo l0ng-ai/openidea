@@ -561,25 +561,31 @@ pub(crate) async fn plugin_event_kinds(window: tauri::Window) -> Vec<EventKind> 
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_web_page(
+    window: tauri::Window,
     state: State<'_, AppState>,
     plugin_id: String,
     view: String,
-    detached: bool,
+    detached_frame: Option<String>,
 ) -> IdeResult<ide_host::plugins::web::WebPage> {
     let page = state.plugins.web_page(&plugin_id, &view)?;
-    if !detached {
-        crate::plugin_web::release_view(&plugin_id, &view);
-    }
-    // On Windows a view in a detached window is served over loopback HTTP: WebView2
-    // does not route the subresources of a cross-origin iframe in a window.open()
+    // WebView2 does not route the subresources of a cross-origin iframe in a window.open()
     // popup to the custom protocol (see `crate::plugin_web`).
-    if detached
-        && cfg!(windows)
-        && let Some(url) = crate::plugin_web::loopback_url(&state.plugins, &plugin_id, &view, &page.path)
+    if cfg!(windows)
+        && let Some(frame) = detached_frame
+        && let Some(path) =
+            crate::plugin_web::loopback_url(&state.plugins, window.label(), &frame, &plugin_id, &view, &page.path)
     {
-        return Ok(ide_host::plugins::web::WebPage { path: url });
+        return Ok(ide_host::plugins::web::WebPage { path });
     }
     Ok(page)
+}
+
+/// Gives up the loopback URL [`plugin_web_page`] made for `detached_frame`.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_web_page_release(window: tauri::Window, detached_frame: String) {
+    crate::plugin_web::release_frame(window.label(), &detached_frame);
 }
 
 #[desktop_command(trust = trusted)]
@@ -1038,6 +1044,7 @@ ide_command::desktop_domain!(
     plugin_uninstall,
     plugin_unpack_package,
     plugin_web_page,
+    plugin_web_page_release,
     plugin_web_pty_spawn,
     plugin_web_read_file,
     plugin_web_save_file,

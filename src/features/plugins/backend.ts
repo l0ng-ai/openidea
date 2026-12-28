@@ -228,11 +228,11 @@ export interface PluginsBackend {
     onExit: (code: number | null) => void,
   ): () => void;
   /**
-   * The URL of a web view's page (`web = …`). A detached view on Windows is
-   * served from a per-view loopback URL; every other case uses the scheme.
-   * Asking with `detached = false` also gives up that view's loopback URL.
+   * The URL of a web view's page (`web = …`). In a detached window on Windows it is a
+   * loopback URL of that frame, valid until `releaseWebPage`; otherwise it uses the scheme.
    */
-  webPageUrl(pluginId: string, view: string, detached?: boolean): Promise<string>;
+  webPageUrl(pluginId: string, view: string, detachedFrame?: string): Promise<string>;
+  releaseWebPage(detachedFrame: string): Promise<void>;
   /** Save dialog for a web view's `openidea.saveFile`; the path written, or `null` when cancelled. */
   saveWebFile(name: string, filters: FileFilter[] | undefined, bytes: Uint8Array): Promise<string | null>;
   /** Open dialog for a web view's `openidea.openFile`; `null` when cancelled. */
@@ -478,9 +478,12 @@ export const tauriPluginsBackend: PluginsBackend = {
     });
     return () => void commands.cancelRequest(request);
   },
-  webPageUrl: async (pluginId, view, detached = false) => {
-    const page = await call(commands.pluginWebPage(pluginId, view, detached));
+  webPageUrl: async (pluginId, view, detachedFrame) => {
+    const page = await call(commands.pluginWebPage(pluginId, view, detachedFrame ?? null));
     return pluginPageUrl(page.path);
+  },
+  releaseWebPage: async (detachedFrame) => {
+    await commands.pluginWebPageRelease(detachedFrame);
   },
   saveWebFile: async (name, filters, bytes) => {
     const { save } = await import("@/platform/dialog");
@@ -988,6 +991,7 @@ export function createMemoryPluginsBackend(
     webPageUrl: async (pluginId, view) => {
       throw new IpcError({ kind: "unavailable", message: `${pluginId} · ${view}: web views need the desktop app` });
     },
+    releaseWebPage: async () => {},
     saveWebFile: async () => null,
     openWebFile: async () => null,
     readFileBytes: async () => {

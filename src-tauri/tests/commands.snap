@@ -861,6 +861,7 @@ plugin_view_badges                           trusted            project_host bin
 plugin_view_event                            outside_restricted project_host bindings async
 plugin_view_render                           trusted            project_host bindings async
 plugin_web_page                              outside_project    desktop      bindings sync
+plugin_web_page_release                      always             desktop      bindings sync
 plugin_web_pty_spawn                         trusted            desktop      bindings async
 plugin_web_read_file                         trusted            desktop      bindings async
 plugin_web_save_file                         trusted            desktop      bindings async

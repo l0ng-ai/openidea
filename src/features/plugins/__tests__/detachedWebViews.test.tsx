@@ -78,15 +78,15 @@ it("keeps a web view connected through detach, reload and re-dock without accept
   }
 });
 
-it("loads the detached page from the host's per-view URL and releases it when the view closes", async () => {
+it("keeps the detached page's own URL until the view closes", async () => {
   const detachedUrl = "http://127.0.0.1:51234/a-token/acme.draw/rev/web/index.html";
-  const webPageUrl = vi.fn(async (_pluginId: string, _view: string, detached = false) =>
-    detached ? detachedUrl : "openidea-plugin://localhost/acme.draw/rev/web/index.html",
+  const webPageUrl = vi.fn(async (_pluginId: string, _view: string, detachedFrame?: string) =>
+    detachedFrame ? detachedUrl : "openidea-plugin://localhost/acme.draw/rev/web/index.html",
   );
-  setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl });
-  usePlugins.setState({
-    plugins: [{ id: "acme.draw", hasCode: true, enabled: true, capabilities: [] } as unknown as PluginInfo],
-  });
+  const releaseWebPage = vi.fn(async (_detachedFrame: string) => {});
+  setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl, releaseWebPage });
+  const plugin = { id: "acme.draw", hasCode: true, enabled: true, capabilities: [] } as unknown as PluginInfo;
+  usePlugins.setState({ plugins: [plugin] });
   const popup = document.body.appendChild(document.createElement("iframe"));
   const child = popup.contentWindow!;
   const view = render(
@@ -101,10 +101,18 @@ it("loads the detached page from the host's per-view URL and releases it when th
       return found!;
     });
     expect(frame.src).toBe(detachedUrl);
-    expect(webPageUrl).toHaveBeenCalledWith("acme.draw", "draw", true);
+    const frameKey = webPageUrl.mock.calls[0]![2]!;
+    expect(webPageUrl).toHaveBeenCalledWith("acme.draw", "draw", expect.any(String));
+
+    // The plugin list is read again: the page stays.
+    act(() => usePlugins.setState({ plugins: [{ ...plugin }] }));
+    await waitFor(() => expect(webPageUrl).toHaveBeenCalledTimes(2));
+    expect(webPageUrl).toHaveBeenLastCalledWith("acme.draw", "draw", frameKey);
+    expect(view.container.querySelector("iframe")).toBe(frame);
+    expect(releaseWebPage).not.toHaveBeenCalled();
 
     view.unmount();
-    await waitFor(() => expect(webPageUrl).toHaveBeenCalledWith("acme.draw", "draw", false));
+    expect(releaseWebPage.mock.calls).toEqual([[frameKey]]);
   } finally {
     view.unmount();
     popup.remove();
