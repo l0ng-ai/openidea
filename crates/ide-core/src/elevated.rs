@@ -1386,6 +1386,48 @@ fn helper_main(port: u16, secret_path: &Path) -> i32 {
     helper_execute(stream, request)
 }
 
+/// A Windows job for the helper's child process tree, so Stop ends the whole tree even
+/// when the helper runs under a filtered token (where `taskkill` can be refused).
+struct HelperJob {
+    #[cfg(windows)]
+    job: crate::process::Job,
+}
+
+impl HelperJob {
+    #[cfg(windows)]
+    fn for_child(child: &std::process::Child) -> Option<Arc<Self>> {
+        crate::process::Job::for_child(child).map(|job| Arc::new(Self { job }))
+    }
+
+    #[cfg(not(windows))]
+    fn for_child(_child: &std::process::Child) -> Option<Arc<Self>> {
+        None
+    }
+
+    #[cfg(windows)]
+    fn terminate(&self) -> bool {
+        self.job.terminate()
+    }
+
+    #[cfg(not(windows))]
+    fn terminate(&self) -> bool {
+        false
+    }
+}
+
+fn terminate_helper_child(pid: u32, force: bool, job: Option<&Arc<HelperJob>>) {
+    if let Some(job) = job
+        && job.terminate()
+    {
+        return;
+    }
+    signal_child_tree(pid, force);
+}
+
+fn kill_child_tree(pid: u32, job: Option<&Arc<HelperJob>>) {
+    terminate_helper_child(pid, true, job);
+}
+
 fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
     let _ = stream.set_read_timeout(None);
     let _ = stream.set_write_timeout(None);
@@ -1445,6 +1487,7 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
         }
     };
     let pid = child.id();
+    let job = HelperJob::for_child(&child);
     let mut tcp_stream = None;
     if let Some(target_port) = request.tcp_target {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -1476,7 +1519,7 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
                                 )),
                             },
                         );
-                        kill_child_tree(pid);
+                        kill_child_tree(pid, job.as_ref());
                         let _ = child.wait();
                         return 1;
                     }
@@ -1486,14 +1529,14 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
         }
     }
     if send_response(&mut stream, &HelperResponse { pid: Some(pid), error: None }).is_err() {
-        kill_child_tree(pid);
+        kill_child_tree(pid, job.as_ref());
         let _ = child.wait();
         return 1;
     }
     let write_stream = match stream.try_clone() {
         Ok(stream) => Arc::new(Mutex::new(stream)),
         Err(_) => {
-            kill_child_tree(pid);
+            kill_child_tree(pid, job.as_ref());
             let _ = child.wait();
             return 1;
         }
@@ -1554,6 +1597,7 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
     }
     let child_done = Arc::new(AtomicBool::new(false));
     let child_done_reader = child_done.clone();
+    let job_reader = job.clone();
     let mut read_stream = stream;
     let command_writer = write_stream.clone();
     let reader = std::thread::Builder::new().name("openidea-elevated-helper-reader".into()).spawn(move || {
@@ -1586,12 +1630,16 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
                         }
                     }
                 }
-                Ok(Some((FRAME_CONTROL, data))) if data == b"kill" => signal_child_tree(pid, true),
-                Ok(Some((FRAME_CONTROL, data))) if data == b"term" => signal_child_tree(pid, false),
+                Ok(Some((FRAME_CONTROL, data))) if data == b"kill" => {
+                    terminate_helper_child(pid, true, job_reader.as_ref())
+                }
+                Ok(Some((FRAME_CONTROL, data))) if data == b"term" => {
+                    terminate_helper_child(pid, false, job_reader.as_ref())
+                }
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => {
                     if !child_done_reader.load(Ordering::Acquire) {
-                        kill_child_tree(pid);
+                        kill_child_tree(pid, job_reader.as_ref());
                     }
                     break;
                 }
@@ -1600,7 +1648,7 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
         let _ = command_writer;
     });
     if reader.is_err() {
-        kill_child_tree(pid);
+        kill_child_tree(pid, job.as_ref());
         let _ = child.wait();
         return 1;
     }
@@ -1667,10 +1715,6 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(
         }
         let _ = done.send(());
     });
-}
-
-fn kill_child_tree(pid: u32) {
-    signal_child_tree(pid, true);
 }
 
 fn signal_child_tree(pid: u32, force: bool) {
