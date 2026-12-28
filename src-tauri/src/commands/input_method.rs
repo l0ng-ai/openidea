@@ -1,4 +1,4 @@
-//! Switches the focused IDE window between Chinese and English input (Windows only).
+//! Switches the focused IDE window between Chinese and English input (Windows and macOS).
 //!
 //! A plugin cannot touch the OS input stack from its WebAssembly sandbox, so this
 //! module exposes the native half as desktop commands. The plugin calls a stable
@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, WebviewWindow};
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(any(windows, target_os = "macos", test))]
 mod snapshot;
 #[cfg(any(windows, target_os = "macos"))]
@@ -32,14 +34,14 @@ pub struct InputMethodState {
     pub ime_open: bool,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InputLanguage {
     En,
     Cn,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn parse_language(value: &str) -> IdeResult<InputLanguage> {
     match value.trim().to_ascii_uppercase().as_str() {
         "EN" | "ENGLISH" | "EN-US" | "EN_US" => Ok(InputLanguage::En),
@@ -138,7 +140,7 @@ pub async fn input_method_layouts() -> IdeResult<Vec<InputMethodLayout>> {
     }
     #[cfg(not(windows))]
     {
-        Err(IdeError::unavailable("Automatic input-method switching is supported only on Windows"))
+        Err(IdeError::unavailable("Win32 keyboard layout enumeration is supported only on Windows"))
     }
 }
 
@@ -174,7 +176,12 @@ pub async fn input_method_set(
         let owner = window.hwnd().map_err(|error| IdeError::internal(error.to_string()))?.0 as usize;
         imp::dispatch_set(&app, owner, target, &english_layout, &chinese_layout)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (english_layout, chinese_layout); // Win32 HKLs
+        macos::dispatch(app, window, Some(parse_language(&language)?)).await
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (app, window, language, english_layout, chinese_layout);
         Err(IdeError::unavailable(
@@ -208,7 +215,12 @@ pub async fn input_method_toggle(
             &chinese_layout,
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (english_layout, chinese_layout); // Win32 HKLs
+        macos::dispatch(app, window, None).await
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (app, window, english_layout, chinese_layout);
         Err(IdeError::unavailable(
