@@ -231,7 +231,8 @@ function googleTypes(lines: string[], types: DocTypes): void {
 }
 
 const NUMPY_PARAM_SECTIONS = new Set(["parameters", "other parameters"]);
-const NUMPY_RETURN_SECTIONS = new Set(["returns", "yields"]);
+/** Not `Yields`: a generator returns an iterator of that type, not the type. */
+const NUMPY_RETURN_SECTIONS = new Set(["returns"]);
 const NUMPY_HEADER = /^([ \t]*)([A-Za-z][\w ]*)[ \t]*$/;
 const NUMPY_UNDERLINE = /^[ \t]*-{3,}[ \t]*$/;
 
@@ -243,7 +244,7 @@ function numpyReturnType(content: string): string | null {
   return docstringType(content);
 }
 
-/** NumPy sections: `Parameters` entries `name : TYPE` and `Returns`/`Yields` entries `TYPE` or `name : TYPE`. */
+/** NumPy sections: `Parameters` entries `name : TYPE` and `Returns` entries `TYPE` or `name : TYPE`. */
 function numpyTypes(lines: string[], types: DocTypes): void {
   let section: { kind: "params" | "returns"; headerIndent: number; entryIndent: number | null } | null = null;
   for (let i = 0; i < lines.length; i++) {

@@ -179,7 +179,7 @@ describe("Add type hints from the docstring", () => {
     );
   });
 
-  it("reads NumPy Other Parameters, optional and Yields entries", () => {
+  it("reads NumPy Other Parameters and optional entries, and does not take Yields for the return type", () => {
     const doc = [
       "def gen(width, height):",
       '    """',
@@ -195,9 +195,7 @@ describe("Add type hints from the docstring", () => {
       '    """',
       "",
     ].join("\n");
-    expect(apply(mount(doc, "gen"))).toBe(
-      doc.replace("def gen(width, height):", "def gen(width, height: float) -> int:"),
-    );
+    expect(apply(mount(doc, "gen"))).toBe(doc.replace("def gen(width, height):", "def gen(width, height: float):"));
   });
 
   it.each([
