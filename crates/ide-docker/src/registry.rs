@@ -1525,10 +1525,18 @@ mod tests {
         STANDARD.decode(b64).unwrap()
     }
 
+    fn test_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+        Arc::new(rustls::crypto::ring::default_provider())
+    }
+
     fn test_tls_client_config() -> rustls::ClientConfig {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(rustls::pki_types::CertificateDer::from(der(TEST_CA_DER))).unwrap();
-        rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()
+        rustls::ClientConfig::builder_with_provider(test_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth()
     }
 
     fn test_tls_server_config() -> Arc<rustls::ServerConfig> {
@@ -1536,7 +1544,14 @@ mod tests {
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(der(
             TEST_LEAF_KEY_DER,
         )));
-        Arc::new(rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(vec![cert], key).unwrap())
+        Arc::new(
+            rustls::ServerConfig::builder_with_provider(test_crypto_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert], key)
+                .unwrap(),
+        )
     }
 
     type Responder = Arc<dyn Fn(&str, Option<&str>, SocketAddr) -> (u16, Vec<(String, String)>, String) + Send + Sync>;
@@ -2101,20 +2116,18 @@ mod tests {
         std::fs::create_dir_all(&old_dir).unwrap();
         std::fs::create_dir_all(&new_dir).unwrap();
         let marker = tmp.path().join("helper-ran");
-        let helper = old_dir.join("docker-credential-fixture");
-        std::fs::write(
-            &helper,
-            format!(
+        write_helper(
+            &old_dir,
+            "fixture",
+            &format!(
                 "#!/bin/sh\ncat >/dev/null\nprintf ran > '{}'\nprintf '%s' '{{\"ServerURL\":\"registry.example.com\",\"Username\":\"fixture\",\"Secret\":\"fixture-secret\"}}'\n",
                 marker.display()
             ),
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+            &format!(
+                "@echo off\r\necho ran>\"{}\"\r\necho {{\"ServerURL\":\"registry.example.com\",\"Username\":\"fixture\",\"Secret\":\"fixture-secret\"}}\r\n",
+                marker.display()
+            ),
+        );
         let cancel = CancellationToken::new();
         let run = |path: Option<&std::ffi::OsStr>| {
             lookup_helper_with_path(
@@ -2187,13 +2200,33 @@ mod tests {
         }
     }
 
-    fn make_executable(path: &std::path::Path, script: &str) {
-        std::fs::write(path, script).unwrap();
+    /// Writes a fake `docker-credential-<suffix>` the platform can execute: a `#!` script
+    /// on Unix, or a `.cmd` batch file on Windows that `which` finds through PATHEXT.
+    fn write_helper(dir: &std::path::Path, suffix: &str, unix: &str, windows: &str) {
+        let name = format!("docker-credential-{suffix}");
+        let path = if cfg!(windows) { dir.join(format!("{name}.cmd")) } else { dir.join(name) };
+        std::fs::write(&path, if cfg!(windows) { windows } else { unix }).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+    }
+
+    /// The test helper directory followed by the platform's usual system directories,
+    /// joined with the platform PATH separator.
+    fn helper_path(dir: &std::path::Path) -> std::ffi::OsString {
+        let mut dirs = vec![dir.to_path_buf()];
+        if cfg!(windows) {
+            let root = std::env::var_os("SystemRoot")
+                .or_else(|| std::env::var_os("WINDIR"))
+                .unwrap_or_else(|| "C:\\Windows".into());
+            dirs.push(std::path::PathBuf::from(root).join("System32"));
+        } else {
+            dirs.push("/usr/bin".into());
+            dirs.push("/bin".into());
+        }
+        std::env::join_paths(dirs).unwrap()
     }
 
     #[test]
@@ -2206,32 +2239,36 @@ mod tests {
         std::fs::create_dir_all(&helper_dir).unwrap();
         std::fs::create_dir_all(&config_dir).unwrap();
         let server_log = tmp.path().join("server.log");
-        let helper = helper_dir.join("docker-credential-fixture");
-        make_executable(
-            &helper,
+        write_helper(
+            &helper_dir,
+            "fixture",
             &format!(
                 "#!/bin/sh\nserver=$(cat)\nprintf '%s' \"$server\" > '{}'\nprintf '{{\"ServerURL\":\"%s\",\"Username\":\"fixture\",\"Secret\":\"fixture-secret\"}}' \"$server\"\n",
                 server_log.display()
             ),
+            &format!(
+                "@echo off\r\nsetlocal\r\nset \"server=\"\r\nset /p \"server=\"\r\n<nul set /p \"=%server%\">\"{}\"\r\necho {{\"ServerURL\":\"%server%\",\"Username\":\"fixture\",\"Secret\":\"fixture-secret\"}}\r\nexit /b 0\r\n",
+                server_log.display()
+            ),
         );
-        let wrong = helper_dir.join("docker-credential-wrong");
-        make_executable(
-            &wrong,
+        write_helper(
+            &helper_dir,
+            "wrong",
             "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ServerURL\":\"other.invalid\",\"Username\":\"u\",\"Secret\":\"s\"}'\n",
+            "@echo off\r\necho {\"ServerURL\":\"other.invalid\",\"Username\":\"u\",\"Secret\":\"s\"}\r\n",
         );
-        let identity = helper_dir.join("docker-credential-ident");
-        make_executable(
-            &identity,
+        write_helper(
+            &helper_dir,
+            "ident",
             "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ServerURL\":\"registry.example.test\",\"Username\":\"<token>\",\"Secret\":\"identity-fixture\"}'\n",
+            "@echo off\r\necho {\"ServerURL\":\"registry.example.test\",\"Username\":\"<token>\",\"Secret\":\"identity-fixture\"}\r\n",
         );
-        let failing = helper_dir.join("docker-credential-failing");
-        make_executable(&failing, "#!/bin/sh\nexit 3\n");
-        let garbage = helper_dir.join("docker-credential-garbage");
-        make_executable(&garbage, "#!/bin/sh\necho not-json\n");
-        let path = format!("{}:/usr/bin:/bin", helper_dir.display());
+        write_helper(&helper_dir, "failing", "#!/bin/sh\nexit 3\n", "@echo off\r\nexit /b 3\r\n");
+        write_helper(&helper_dir, "garbage", "#!/bin/sh\necho not-json\n", "@echo off\r\necho not-json\r\n");
+        let path = helper_path(&helper_dir);
         ide_core::process::set_env_overlay(vec![
             ("DOCKER_CONFIG".into(), Some(config_dir.as_os_str().to_owned())),
-            ("PATH".into(), Some(path.into())),
+            ("PATH".into(), Some(path)),
         ]);
         let target = Target::parse("https://registry.example.test").unwrap();
         let host = target.canonical.clone();
@@ -2317,10 +2354,15 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         let log = tmp.path().join("env.log");
-        make_executable(
-            &helper_dir.join("docker-credential-overlay"),
+        write_helper(
+            &helper_dir,
+            "overlay",
             &format!(
                 "#!/bin/sh\nprintf '%s|%s' \"$DOCKER_CONFIG\" \"$HOME\" > '{}'\nprintf '{{\"ServerURL\":\"%s\",\"Username\":\"u\",\"Secret\":\"p\"}}' \"$(cat)\"\n",
+                log.display()
+            ),
+            &format!(
+                "@echo off\r\nsetlocal\r\nset \"server=\"\r\nset /p \"server=\"\r\n<nul set /p \"=%DOCKER_CONFIG%|%HOME%\">\"{}\"\r\necho {{\"ServerURL\":\"%server%\",\"Username\":\"u\",\"Secret\":\"p\"}}\r\nexit /b 0\r\n",
                 log.display()
             ),
         );
@@ -2333,7 +2375,7 @@ mod tests {
         ide_core::process::set_env_overlay(vec![
             ("DOCKER_CONFIG".into(), Some(config_dir.as_os_str().to_owned())),
             ("HOME".into(), Some(home.as_os_str().to_owned())),
-            ("PATH".into(), Some(format!("{}:/usr/bin:/bin", helper_dir.display()).into())),
+            ("PATH".into(), Some(helper_path(&helper_dir))),
         ]);
         let target = Target::parse(&format!("https://{host}")).unwrap();
         let lookup = docker_cli_credentials(&target, &CancellationToken::new(), Deadline::new()).unwrap();
@@ -2350,14 +2392,16 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let config = tmp.path().join("config.json");
         let marker = tmp.path().join("started");
-        make_executable(
-            &bin.join("docker-credential-slow"),
+        write_helper(
+            &bin,
+            "slow",
             &format!("#!/bin/sh\nprintf started > '{}'\nsleep 30\n", marker.display()),
+            &format!("@echo off\r\necho started>\"{}\"\r\nping -n 30 127.0.0.1 >nul\r\n", marker.display()),
         );
         std::fs::write(&config, r#"{"credHelpers":{"registry.example.test":"slow"}}"#).unwrap();
         ide_core::process::set_env_overlay(vec![
             ("DOCKER_CONFIG".into(), Some(tmp.path().as_os_str().to_owned())),
-            ("PATH".into(), Some(format!("{}:/usr/bin:/bin", bin.display()).into())),
+            ("PATH".into(), Some(helper_path(&bin))),
         ]);
         let target = Target::parse("https://registry.example.test").unwrap();
         let cancel = CancellationToken::new();
