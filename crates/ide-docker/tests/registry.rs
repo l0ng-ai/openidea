@@ -549,7 +549,7 @@ fn fallback_rejected_reports_sign_in_required_and_hides_cli_output() {
     assert_eq!(
         err.message,
         format!(
-            "Authentication required: {} does not allow anonymous access. Run docker login {} or enter a username and password.",
+            "Authentication required: {} is reachable but refused an anonymous sign-in. Public images may still be pulled. Run docker login {} or enter a username and password.",
             server.host(),
             server.host()
         )

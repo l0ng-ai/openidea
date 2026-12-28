@@ -12,7 +12,7 @@ const locales = ["en", "zh"];
 const messages = [
   "Connected anonymously",
   "Connected with Docker CLI credentials",
-  "Authentication required: {host} does not allow anonymous access. Run docker login {host} or enter a username and password.",
+  "Authentication required: {host} is reachable but refused an anonymous sign-in. Public images may still be pulled. Run docker login {host} or enter a username and password.",
   "Authentication error: token service for {host} returned HTTP {status}",
   "Authentication error: token service for {host} returned an invalid response",
   "Authentication error: token service for {host} returned no token",

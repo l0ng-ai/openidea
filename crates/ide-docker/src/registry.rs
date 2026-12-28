@@ -95,7 +95,7 @@ fn sign_in_required(host: &str) -> IdeError {
     IdeError::new(
         ErrorKind::PermissionDenied,
         format!(
-            "Authentication required: {host} does not allow anonymous access. Run docker login {host} or enter a username and password."
+            "Authentication required: {host} is reachable but refused an anonymous sign-in. Public images may still be pulled. Run docker login {host} or enter a username and password."
         ),
     )
 }

@@ -16660,7 +16660,7 @@
   "Authentication error: token service for {host} returned HTTP {status}": "认证错误：{host} 的令牌服务返回了 HTTP {status}",
   "Authentication error: token service for {host} returned an invalid response": "认证错误：{host} 的令牌服务返回了无效响应",
   "Authentication error: token service for {host} returned no token": "认证错误：{host} 的令牌服务未返回令牌",
-  "Authentication required: {host} does not allow anonymous access. Run docker login {host} or enter a username and password.": "需要认证：{host} 不允许匿名访问。请运行 docker login {host}，或输入用户名和密码。",
+  "Authentication required: {host} is reachable but refused an anonymous sign-in. Public images may still be pulled. Run docker login {host} or enter a username and password.": "需要认证：{host} 可以访问，但拒绝了匿名登录；公开镜像可能仍可拉取。请运行 docker login {host}，或输入用户名和密码。",
   "Invalid registry: {host} does not expose the Docker Registry API (/v2/ returned HTTP {status})": "无效的注册表：{host} 未提供 Docker Registry API（/v2/ 返回 HTTP {status}）",
   "Invalid registry: {host} returned an HTML page instead of the Docker Registry API. Check the address.": "无效的注册表：{host} 返回了 HTML 页面而不是 Docker Registry API。请检查地址。",
   "Registry error: {host} returned HTTP {status} for /v2/": "注册表错误：{host} 针对 /v2/ 返回了 HTTP {status}",
