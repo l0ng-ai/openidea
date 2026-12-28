@@ -93,7 +93,7 @@ describe("completionInput", () => {
     name: string,
     kind: TerminalSuggestion["kind"] = "file",
     syntax: ShellSyntax = "posix",
-  ) => completionInput(typedWord(line, syntax)!, { name, kind }, syntax);
+  ) => completionInput(typedWord(line, syntax)!, { name, kind, description: null }, syntax);
   const backspaces = (n: number) => "\x7f".repeat(n);
 
   it("types the rest of a plain name", () => {
@@ -116,6 +116,14 @@ describe("completionInput", () => {
     expect(input("cat i", "it's", "file", "fish")).toBe(`${backspaces(1)}'it\\'s'`);
     expect(input("rm ", "-rf")).toBe("./-rf");
     expect(input("cat ", "~a")).toBe("'./~a'");
+  });
+
+  it("types what fish offers as options and values, only options unquoted", () => {
+    expect(typedWord("ls --a", "fish")?.value).toBe("--a");
+    expect(typedWord("ls --a", "posix")).toBeNull();
+    expect(input("ls --a", "--all", "argument", "fish")).toBe("ll");
+    expect(input("x --f=a", "--f=a b", "argument", "fish")).toBe(`${backspaces(5)}'--f=a b'`);
+    expect(input("git show H", "HEAD;x", "argument", "fish")).toBe(`${backspaces(1)}'HEAD;x'`);
   });
 
   it("refuses names with control characters", () => {
