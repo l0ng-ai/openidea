@@ -1859,7 +1859,7 @@ fn effective_pom_text(project: &Project, uri: &str) -> IdeResult<EffectivePom> {
         .projects
         .iter()
         .find(|p| {
-            ide_core::canonicalize(&scope.root.join(&p.pom)).unwrap_or_else(|_| scope.root.join(&p.pom)) == requested
+            ide_core::canonicalize(scope.root.join(&p.pom)).unwrap_or_else(|_| scope.root.join(&p.pom)) == requested
         })
         .ok_or_else(|| IdeError::not_found("Maven project not found"))?;
     let tops: Vec<&ide_build::maven::MavenProject> = maven.projects.iter().filter(|p| !p.aggregated).collect();

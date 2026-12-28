@@ -2061,7 +2061,7 @@ export const commands = {
 	mavenUndefinedProperties: (pom: string, request: RequestId) => typedError<PomUndefinedProperty[], IdeError>(__TAURI_INVOKE("maven_undefined_properties", { pom, request })),
 	/**
 	 *  Upgrades `group_id:artifact_id` to the latest published version, editing the POM that
-	 *  declares it (or adding/updating `<dependencyManagement>` for a transitive dependency).
+	 *  declares its version (or adding a `<dependencyManagement>` entry for a transitive dependency).
 	 *  Returns the new version, or `None` when no newer version is available.
 	 */
 	mavenUpdateDependencyVersion: (pom: string, groupId: string, artifactId: string, currentVersion: string, request: RequestId) => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_update_dependency_version", { pom, groupId, artifactId, currentVersion, request })),

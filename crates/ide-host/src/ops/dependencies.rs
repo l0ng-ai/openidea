@@ -5,8 +5,8 @@ use ide_build::pom_edit::ArtifactKey;
 use ide_command::command;
 use ide_core::{CancellationToken, DocId, FileEdit, IdeError, IdeResult, RequestId, WorkspaceEdit};
 use ide_workspace::dependencies::{
-    DependencyUpdate, DependencyVersionSource, DependencyVersions, ManifestDependency, PythonRequirements,
-    UnsatisfiedRequirement, cargo, go, gradle, maven, npm, pypi, python,
+    DependencyVersionSource, DependencyVersions, ManifestDependency, PythonRequirements, UnsatisfiedRequirement, cargo,
+    go, gradle, maven, npm, pypi, python,
 };
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
