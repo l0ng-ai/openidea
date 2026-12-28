@@ -1,11 +1,12 @@
 /**
  * Command completion at a shell prompt (bash, zsh and fish with shell integration, which marks
  * the prompt's end). The popup opens by itself while a word is typed, as Settings › Tools ›
- * Terminal says, or on Basic Completion. Typing never runs anything: the project's host lists
- * folders. What is typed is read back from the screen, so the shell stays the one that edits it.
+ * Terminal says, or on Basic Completion. Typing runs nothing but fish's own completions: the
+ * project's host lists folders. Past commands only show on Basic Completion, as they may hold
+ * secrets. What is typed is read back from the screen, so the shell stays the one that edits it.
  */
 import type { IDisposable, Terminal } from "@xterm/xterm";
-import type { TerminalSuggestion } from "@/bindings";
+import type { TerminalSuggestion, TerminalSuggestionKind } from "@/bindings";
 import type { CompletionPopupMode } from "@/platform/workflowSettings";
 import {
   completionInput,
@@ -18,9 +19,18 @@ import {
 import type { PromptEnd } from "./smartCommands";
 
 const DELAY_MS = 60;
+const MAX_HISTORY = 10;
+
+export interface CompletionItem {
+  name: string;
+  kind: TerminalSuggestionKind | "history";
+  description: string | null;
+  /** What to type for it. */
+  input: string;
+}
 
 export interface CompletionPopupState {
-  items: { suggestion: TerminalSuggestion; input: string }[];
+  items: CompletionItem[];
   index: number;
   /** The screen cell under which the names continue what is typed. */
   anchor: { x: number; y: number };
@@ -31,7 +41,9 @@ export interface CommandCompletionHost {
   prompt(): PromptEnd | null;
   syntax(): ShellSyntax;
   mode(): CompletionPopupMode;
-  suggest(word: TypedWord): Promise<TerminalSuggestion[]>;
+  suggest(word: TypedWord, line: string): Promise<TerminalSuggestion[]>;
+  /** Past commands that start with `line`, newest first; null when the shell keeps none. */
+  history(line: string): Promise<string[] | null>;
   send(data: string): void;
 }
 
@@ -46,6 +58,8 @@ export class CommandCompletion implements IDisposable {
   /** Keys went to the shell since the popup's names were looked up. */
   private stale = false;
   private line: string | null = null;
+  /** Commands run here, oldest first: bash and zsh write them to their file when they exit. */
+  private readonly ran: string[] = [];
   private request = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -64,9 +78,17 @@ export class CommandCompletion implements IDisposable {
 
   /** Input on its way to the shell. Text and Backspace edit a word; any other key ends completion. */
   input(data: string) {
+    if (data === "\r") this.remember();
     if (data !== "\x7f" && /\p{Cc}/u.test(data)) return this.close();
     this.typing = true;
     this.stale = true;
+  }
+
+  private remember() {
+    const prompt = this.host.prompt();
+    const line = prompt && textBeforeCursor(this.term, prompt)?.trimEnd();
+    // A leading blank keeps a command out of the history.
+    if (line && !/^\s/.test(line)) this.ran.push(line);
   }
 
   /** Basic Completion. False when there is no prompt to complete at. */
@@ -148,19 +170,21 @@ export class CommandCompletion implements IDisposable {
     this.stale = false;
     const syntax = this.host.syntax();
     const word = typedWord(line, syntax);
-    if (!word || !(this.explicit || this.opensFor(word))) return this.show(null);
-    this.host.suggest(word).then(
-      (found) => {
+    if (!this.explicit && !(word && this.opensFor(word))) return this.show(null);
+    Promise.all([word ? this.host.suggest(word, line) : [], this.explicit ? this.pastCommands(line) : []]).then(
+      ([found, past]) => {
         if (request !== this.request) return;
         // A name already typed in full leaves Enter to run the command.
-        if (!this.explicit && found.some((s) => s.name === lastPart(word))) return this.show(null);
-        const items = found.flatMap((suggestion) => {
-          const input = completionInput(word, suggestion, syntax);
-          return input ? [{ suggestion, input }] : [];
+        const typed = word ? lastPart(word) : "";
+        if (!this.explicit && found.some((s) => s.name === typed)) return this.show(null);
+        const names = found.flatMap((suggestion): CompletionItem[] => {
+          const input = word && completionInput(word, suggestion, syntax);
+          return input ? [{ ...suggestion, input }] : [];
         });
+        const items = word?.command ? [...past, ...names] : [...names, ...past];
         if (!items.length) return this.show(null);
         const { cursorX, cursorY } = this.term.buffer.active;
-        this.show({ items, index: 0, anchor: { x: Math.max(0, cursorX - lastPart(word).length), y: cursorY } });
+        this.show({ items, index: 0, anchor: { x: Math.max(0, cursorX - typed.length), y: cursorY } });
       },
       (error: unknown) => {
         console.error("terminal completion failed", error);
@@ -169,9 +193,22 @@ export class CommandCompletion implements IDisposable {
     );
   }
 
-  /** Not before a name is started: Enter after `ls ` or `cd src/` runs the command. */
+  private async pastCommands(line: string): Promise<CompletionItem[]> {
+    const written = await this.host.history(line);
+    if (!written) return [];
+    const ran = this.ran.filter((command) => command.startsWith(line) && command !== line.trimEnd()).reverse();
+    return [...new Set([...ran, ...written])]
+      .slice(0, MAX_HISTORY)
+      .map((name) => ({ name, kind: "history", description: null, input: name.slice(line.length) }));
+  }
+
+  /**
+   * Not before a name is started: Enter after `ls ` or `cd src/` runs the command. Nor for `-` and
+   * short options, which are complete as typed.
+   */
   private opensFor(word: TypedWord): boolean {
     const mode = this.host.mode();
-    return lastPart(word) !== "" && (mode === "always" || (mode === "parameters" && !word.command));
+    if (lastPart(word) === "" || /^-(?!-)/.test(word.value)) return false;
+    return mode === "always" || (mode === "parameters" && !word.command);
   }
 }

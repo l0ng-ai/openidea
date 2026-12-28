@@ -2673,7 +2673,9 @@ export const commands = {
 	 *  Get from VCS windows show clone-source pages, and loose files' windows the editor panels;
 	 *  Restricted Mode still runs no plugin UI.
 	 */
-	pluginWebPage: (pluginId: string, view: string) => typedError<WebPage, IdeError>(__TAURI_INVOKE("plugin_web_page", { pluginId, view })),
+	pluginWebPage: (pluginId: string, view: string, detachedFrame: string | null) => typedError<WebPage, IdeError>(__TAURI_INVOKE("plugin_web_page", { pluginId, view, detachedFrame })),
+	/**  Gives up the loopback URL [`plugin_web_page`] made for `detached_frame`. */
+	pluginWebPageRelease: (detachedFrame: string) => __TAURI_INVOKE<void>("plugin_web_page_release", { detachedFrame }),
 	pluginWebPtySpawn: (pluginId: string, view: string, command: WebPtyCommand, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_web_pty_spawn", { pluginId, view, command, onOutput })),
 	/**
 	 *  Reads the file the user picked in an open dialog for a web view
@@ -3660,10 +3662,16 @@ export const commands = {
 	termAttach: (id: TerminalId, cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalAttach, IdeError>(__TAURI_INVOKE("term_attach", { id, cols, rows, onOutput })),
 	/**  Installed shells for the Terminal's "New Predefined Session" menu. */
 	termAvailableShells: () => __TAURI_INVOKE<string[]>("term_available_shells"),
-	/**  What continues the word being typed at a prompt: programs on the shell's `PATH`, or paths. */
+	/**
+	 *  What continues the word being typed at a prompt: programs on the shell's `PATH` or paths, and
+	 *  in fish what its own completions offer. Those run programs such as `git` in the folder while
+	 *  the user types, so not in Restricted Mode.
+	 */
 	termCompletions: (request: TerminalCompletionRequest) => typedError<TerminalSuggestion[], IdeError>(__TAURI_INVOKE("term_completions", { request })),
 	/**  Shell used when Settings › Terminal › Shell path is empty. */
 	termDefaultShell: () => __TAURI_INVOKE<string>("term_default_shell"),
+	/**  The newest commands of a shell's history that start with `line`; `source` is what its integration reported. */
+	termHistory: (source: string, line: string) => typedError<string[], IdeError>(__TAURI_INVOKE("term_history", { source, line })),
 	/**
 	 *  Whether the session is running a command (closing its tab asks first). A
 	 *  `tcgetpgrp` or one process snapshot: async only to stay off the main thread.
@@ -13476,6 +13484,12 @@ export type FilesChanged = {
 	created: string[],
 	modified: string[],
 	removed: string[],
+};
+
+export type FishLine = {
+	terminal: TerminalId,
+	/**  Everything typed before the cursor. */
+	line: string,
 };
 
 /**  See [`FlutterDeviceList`]. */
@@ -24555,6 +24569,8 @@ export type TerminalCompletionRequest = {
 	command: boolean,
 	/**  Only folders fit (`cd`). */
 	directoriesOnly: boolean,
+	/**  In fish: what to ask it. */
+	fish: FishLine | null,
 };
 
 /**  TerminalExited data exchanged with the IDE. */
@@ -24657,9 +24673,12 @@ export type TerminalSettings = {
 export type TerminalSuggestion = {
 	name: string,
 	kind: TerminalSuggestionKind,
+	description: string | null,
 };
 
-export type TerminalSuggestionKind = "command" | "directory" | "file";
+export type TerminalSuggestionKind = "command" | "directory" | "file" | 
+/**  A subcommand, an option or another value fish knows of. */
+"argument";
 
 export type TerminalView = { kind: "value"; value: JvmValue } | { kind: "void" } | { kind: "threw"; exception: JvmValue };
 

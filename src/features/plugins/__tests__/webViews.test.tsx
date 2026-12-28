@@ -21,7 +21,7 @@ import {
   isBuiltinFileTemplate,
   mergeFileTemplates,
 } from "@/features/templates/files/store";
-import { createMemoryPluginsBackend, setPluginsBackend, webSchemeUrl } from "../backend";
+import { createMemoryPluginsBackend, pluginPageUrl, setPluginsBackend, webSchemeUrl } from "../backend";
 import { defineViewUiPoints } from "../uiPoints";
 import { clearUiContributions, syncUiContributions } from "../projection";
 import { usePlugins } from "../store";
@@ -109,6 +109,12 @@ describe("web view helpers", () => {
       "openidea-plugin://localhost/acme.draw/abc/web/index.html",
     );
     expect(webSchemeUrl("p/r/web/a b.html", true)).toBe("http://openidea-plugin.localhost/p/r/web/a%20b.html");
+  });
+
+  it("keeps the absolute URL a Windows host serves over loopback HTTP", () => {
+    const url = "http://127.0.0.1:51234/0123456789abcdef/acme.draw/abc/web/index.html";
+    expect(pluginPageUrl(url)).toBe(url);
+    expect(pluginPageUrl("p/r/web/index.html")).toBe(webSchemeUrl("p/r/web/index.html"));
   });
 });
 

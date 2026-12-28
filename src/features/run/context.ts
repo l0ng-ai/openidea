@@ -318,6 +318,73 @@ function byCypress(candidates: RunConfig[], relPath: string): RunConfig[] {
 }
 
 /**
+ * The Maven / Gradle test configuration the build model implies for `relPath`, when the
+ * project's detected test configuration is not among the loaded configurations (the user hid
+ * `maven:test` / `gradle:test` from the Run Configurations list): run points and the JUnit
+ * configuration still narrow it to a class or method, as IDEA's gutter Run does without a
+ * saved Maven test configuration. `null` when the build model knows no matching module.
+ */
+function implicitJvmTests(relPath: string, kinds: readonly string[]): RunConfig | null {
+  const { model } = useBuildModel.getState();
+  if (!model) return null;
+  const norm = (dir: string) => dir.replace(/\\/g, "/").replace(/\/+$/, "");
+  const holds = (dir: string) => dir === "" || relPath === dir || relPath.startsWith(`${dir}/`);
+  const candidates: { kind: "maven" | "gradle"; module: string; config: () => RunConfig }[] = [];
+  if (kinds.includes("maven")) {
+    for (const project of model.maven?.projects ?? []) {
+      const module = norm(project.dir);
+      if (!holds(module)) continue;
+      candidates.push({
+        kind: "maven",
+        module,
+        config: () => ({
+          id: module ? `maven:test:${module}` : "maven:test",
+          name: module ? `${module}: mvn test` : "mvn test",
+          kind: "maven",
+          command: /(?:^|[/\\])mvnw(?:\.cmd|\.bat)?$/i.test(project.command) ? project.command : "mvn",
+          args: ["test"],
+          cwd: module || null,
+          env: {},
+          detected: true,
+          isTest: true,
+          debugAdapter: null,
+        }),
+      });
+    }
+  }
+  if (kinds.includes("gradle")) {
+    for (const build of model.gradle ?? []) {
+      const module = build.projects
+        .map((p) => norm(p.dir))
+        .filter(holds)
+        .sort((a, b) => b.length - a.length)[0];
+      if (module === undefined) continue;
+      const dir = norm(build.dir);
+      candidates.push({
+        kind: "gradle",
+        module,
+        config: () => ({
+          id: dir ? `gradle:test:${dir}` : "gradle:test",
+          name: dir ? `${dir}: gradle test` : "gradle test",
+          kind: "gradle",
+          command: build.command || "gradle",
+          args: ["test"],
+          cwd: dir || null,
+          env: {},
+          detected: true,
+          isTest: true,
+          debugAdapter: null,
+        }),
+      });
+    }
+  }
+  const best = candidates.sort(
+    (a, b) => b.module.length - a.module.length || kinds.indexOf(a.kind) - kinds.indexOf(b.kind),
+  )[0];
+  return best ? best.config() : null;
+}
+
+/**
  * Test configurations that can run `relPath` equally well (same, closest working
  * directory: `npm run test` and `npm run test:unit`…); the default one first.
  * `content` (the file's text) tells a Playwright spec from other JS tests.
@@ -335,7 +402,9 @@ export function testBasesFor(relPath: string, configs: RunConfig[], content?: st
     .sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
   const best = allClosest(byCypress(candidates, relPath), relPath);
   if (best.length) return content === undefined ? best : byRunner(best, content);
-  return /\.py$/.test(relPath) ? [implicitPythonTests(relPath, configs, implicitPythonRunner(content ?? ""))] : [];
+  if (/\.py$/.test(relPath)) return [implicitPythonTests(relPath, configs, implicitPythonRunner(content ?? ""))];
+  const implicit = implicitJvmTests(relPath, kinds);
+  return implicit ? [implicit] : [];
 }
 
 /**

@@ -37,6 +37,27 @@ describe("FileNestingDialogHost", () => {
     expect(useFileNesting.getState().config).toEqual({ enabled: true, rules: [] });
   });
 
+  it("lists the child suffixes of a parent in one row, separated by semicolons", () => {
+    const rules = [
+      { parent: ".ts", child: ".js" },
+      { parent: ".ts", child: ".d.ts" },
+      { parent: ".css", child: ".css.map" },
+    ];
+    setFileNestingConfig({ enabled: true, rules });
+    render(<FileNestingDialogHost />);
+    act(() => openFileNestingDialog());
+    const children = screen.getAllByRole<HTMLInputElement>("textbox", { name: "Child file suffix" });
+    expect(children.map((el) => el.value)).toEqual([".js; .d.ts", ".css.map"]);
+
+    fireEvent.change(children[0]!, { target: { value: ".js;.js.map ; " } });
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(useFileNesting.getState().config.rules).toEqual([
+      { parent: ".ts", child: ".js" },
+      { parent: ".ts", child: ".js.map" },
+      { parent: ".css", child: ".css.map" },
+    ]);
+  });
+
   it("keeps the configuration on Cancel and on an unchanged OK", () => {
     setFileNestingConfig({ enabled: false, rules: [{ parent: ".go", child: "_test.go" }] });
     render(<FileNestingDialogHost />);

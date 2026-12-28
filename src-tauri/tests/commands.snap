@@ -863,6 +863,7 @@ plugin_view_badges                           trusted            project_host bin
 plugin_view_event                            outside_restricted project_host bindings async
 plugin_view_render                           trusted            project_host bindings async
 plugin_web_page                              outside_project    desktop      bindings sync
+plugin_web_page_release                      always             desktop      bindings sync
 plugin_web_pty_spawn                         trusted            desktop      bindings async
 plugin_web_read_file                         trusted            desktop      bindings async
 plugin_web_save_file                         trusted            desktop      bindings async
@@ -1102,6 +1103,7 @@ term_attach                                  always             project_host bin
 term_available_shells                        always             project_host bindings async
 term_completions                             always             project_host bindings async
 term_default_shell                           always             project_host bindings sync
+term_history                                 always             project_host bindings async
 term_is_busy                                 always             project_host bindings async
 term_kill                                    always             project_host bindings sync
 term_list                                    always             project_host bindings async
