@@ -94,7 +94,7 @@ struct Scope {
 impl Scope {
     fn new(project: &Project) -> Self {
         let packages = interpreter_site_packages(project);
-        let mut search = super::python::paths(project);
+        let mut search = super::python::recent_paths(project);
         search.extend(packages.iter().cloned());
         // `pytest_plugins = ["pytester"]` names pytest's own optional plugins by their short name.
         search.extend(packages.iter().map(|p| p.join("_pytest")));

@@ -9,6 +9,11 @@ use std::time::{Duration, Instant};
 
 /// The project's import roots, put on `PYTHONPATH` by runs, debug sessions and consoles.
 pub(super) fn paths(project: &Project) -> Vec<PathBuf> {
+    import_roots(&project.root, project.content_roots(), &project.roots().roots)
+}
+
+/// [`paths`] for editor requests, which may answer from the last second's roots.
+pub(super) fn recent_paths(project: &Project) -> Vec<PathBuf> {
     cached_import_roots(project, Instant::now())
 }
 
@@ -28,7 +33,7 @@ fn cached_import_roots(project: &Project, now: Instant) -> Vec<PathBuf> {
     {
         return roots.clone();
     }
-    let roots = import_roots(&project.root, project.content_roots(), &project.roots().roots);
+    let roots = paths(project);
     {
         let mut cache = CACHE.lock();
         let map = cache.get_or_insert_with(HashMap::new);
