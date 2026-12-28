@@ -560,7 +560,9 @@ async function templatesSupported(doc: EditorDocContext, live: () => boolean): P
   const minor = await requiresPythonMinor(doc.path);
   if (!live()) return false;
   if (minor > 0) return minor >= 14;
-  const python = await call(commands.sdkPythonEffective(doc.path)).catch(() => null);
+  const python = await cached(`python-effective:${doc.path}`, async () => {
+    return await call(commands.sdkPythonEffective(doc.path)).catch(() => null);
+  });
   if (!live() || !python) return false;
   const interpreter = await interpreterMinor(python);
   return live() && interpreter !== null && interpreter >= 14;

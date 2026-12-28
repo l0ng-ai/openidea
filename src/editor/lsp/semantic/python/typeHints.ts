@@ -169,15 +169,30 @@ interface Annotation {
   edits: TextEdit[];
 }
 
-async function hoverAnnotation(view: EditorView, { end, value }: Slot): Promise<Annotation | null> {
-  const doc = docOf(view)!;
-  const hover = await lspRequest(() =>
-    commands.lspHover(nextRequestId(), doc.doc, offsetToPos(view.state.doc, end - 1)),
-  );
+/** How long an answer is reused: it can depend on other files, whose edits don't change this text. */
+const HOVER_REUSE_MS = 5_000;
+const hoverAnnotations = new WeakMap<Text, Map<number, { at: number; annotation: Annotation }>>();
+
+async function hoverAnnotation(
+  docId: number,
+  doc: Text,
+  { end, value }: Slot,
+  live: () => boolean,
+): Promise<Annotation | null> {
+  const cached = hoverAnnotations.get(doc)?.get(end);
+  if (cached && Date.now() - cached.at < HOVER_REUSE_MS) return cached.annotation;
+  const hover = await lspRequest(() => commands.lspHover(nextRequestId(), docId, offsetToPos(doc, end - 1)), live);
   const type = hover && builtinHoverType(hover.contents.value);
   if (!type) return null;
-  const at = offsetsToRange(view.state.doc, end, value ?? end);
-  return { label: `: ${type}`, edits: [{ range: at, new_text: value === undefined ? `: ${type}` : `: ${type} = ` }] };
+  const at = offsetsToRange(doc, end, value ?? end);
+  const annotation: Annotation = {
+    label: `: ${type}`,
+    edits: [{ range: at, new_text: value === undefined ? `: ${type}` : `: ${type} = ` }],
+  };
+  const byOffset = hoverAnnotations.get(doc) ?? new Map<number, { at: number; annotation: Annotation }>();
+  byOffset.set(end, { at: Date.now(), annotation });
+  hoverAnnotations.set(doc, byOffset);
+  return annotation;
 }
 
 function apply(view: EditorView, edits: readonly TextEdit[]): void {
@@ -195,14 +210,17 @@ export async function pythonTypeHintIntentions(view: EditorView, signal: AbortSi
   const target = annotationTarget(tree, state.doc, selection.head);
   if (!target) return [];
   await whenSynced(view);
+  const live = () => !signal.aborted && view.state.doc === state.doc;
+  if (!live()) return [];
   const line = state.doc.lineAt(selection.head);
   const span = target.kind === "function" ? target.header : { from: line.from, to: line.to };
-  const hints = await lspRequest(() =>
-    commands.lspInlayHints(doc.doc, offsetsToRange(state.doc, span.from, span.to)),
+  const hints = await lspRequest(
+    () => commands.lspInlayHints(doc.doc, offsetsToRange(state.doc, span.from, span.to)),
+    live,
   ).catch(() => [] as InlayHint[]);
   const evaluated = target.kind === "function" || target.evaluated;
   const minor = evaluated ? await annotationMinor(tree, state.doc, doc.path) : 99;
-  if (signal.aborted || view.state.doc !== state.doc) return [];
+  if (!live()) return [];
   const usable = (a: Annotation | null): Annotation | null => (a && minorNeeded(a.label) <= minor ? a : null);
   const fromHint = (h: InlayHint | undefined): Annotation | null =>
     h ? { label: h.label.trim(), edits: h.textEdits } : null;
@@ -210,9 +228,9 @@ export async function pythonTypeHintIntentions(view: EditorView, signal: AbortSi
   if (target.kind === "variable") {
     const found = usable(
       fromHint(hintAt(state.doc, hints, target.slot.end, ":")) ??
-        (await hoverAnnotation(view, target.slot).catch(() => null)),
+        (await hoverAnnotation(doc.doc, state.doc, target.slot, live).catch(() => null)),
     );
-    if (!found || signal.aborted || view.state.doc !== state.doc) return [];
+    if (!found || !live()) return [];
     const annotation = found.label;
     return [
       {
@@ -226,9 +244,13 @@ export async function pythonTypeHintIntentions(view: EditorView, signal: AbortSi
 
   const returns = target.returns && usable(fromHint(hintAt(state.doc, hints, target.returns.end, "->")));
   const params = (
-    await Promise.all(target.params.map((p) => hoverAnnotation(view, p).then(usable, () => null)))
+    await Promise.all(
+      target.params.map((p) =>
+        live() ? hoverAnnotation(doc.doc, state.doc, p, live).then(usable, () => null) : Promise.resolve(null),
+      ),
+    )
   ).filter((a): a is Annotation => !!a);
-  if (signal.aborted || view.state.doc !== state.doc) return [];
+  if (!live()) return [];
   const out: ContributedIntention[] = [];
   if (returns) {
     const annotation = returns.label;

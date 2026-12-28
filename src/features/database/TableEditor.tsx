@@ -546,8 +546,12 @@ export function TableEditor({ input }: { input: EditorInput }) {
     const row = rows.length === 1 ? rows[0]! : -1;
     if (!page || row < 0 || row >= loaded) return [];
     const model = ref.catalog === undefined ? useDatabase.getState().completion[ref.id] : undefined;
-    const incoming = (model?.foreignKeys ?? []).filter((k) => k.refSchema === ref.schema && k.refTable === ref.table);
-    const keys = [...page.details.foreignKeys, ...incoming.filter((k) => !page.details.foreignKeys.includes(k))];
+    // The page's details already hold the table's own keys, a reference to itself included.
+    const incoming = (model?.foreignKeys ?? []).filter(
+      (k) =>
+        k.refSchema === ref.schema && k.refTable === ref.table && (k.schema !== ref.schema || k.table !== ref.table),
+    );
+    const keys = [...page.details.foreignKeys, ...incoming];
     const found = relatedRows(
       ref.schema,
       ref.table,
