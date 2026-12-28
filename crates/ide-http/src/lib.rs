@@ -21,7 +21,11 @@ mod import_run;
 #[cfg(target_os = "macos")]
 mod pac;
 #[cfg(target_os = "macos")]
+mod pac_proxy;
+#[cfg(target_os = "macos")]
 pub use pac::system_route;
+#[cfg(target_os = "macos")]
+pub use pac_proxy::child_proxy_url;
 pub mod parse;
 mod script;
 pub mod tunnel;

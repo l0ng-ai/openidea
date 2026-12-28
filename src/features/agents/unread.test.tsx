@@ -27,7 +27,9 @@ import {
   HOME,
   connect,
   disconnect,
+  flushComposerDrafts,
   loadEntries,
+  loadSavedComposerDrafts,
   dockTask,
   markVisible,
   openHome,
@@ -230,6 +232,9 @@ it("drops a deleted task's draft that another project's window still holds", () 
     removedElsewhere(JSON.stringify({ keys: ["one"], at: 2 }));
     expect(useAgents.getState().composers.has("one")).toBe(false);
     expect(useAgents.getState().composers.has("edit:one:2")).toBe(false);
+    flushComposerDrafts();
+    expect(loadSavedComposerDrafts().has("one")).toBe(false);
+    expect(loadSavedComposerDrafts().has("two")).toBe(true);
     expect(getContext().unsentAgentImages).toBe(true);
     removedElsewhere(JSON.stringify({ keys: ["two"], at: 3 }));
     expect(getContext().unsentAgentImages).toBe(false);

@@ -15,7 +15,33 @@ use std::path::{Path, PathBuf};
 
 /// Starts a session owned by this window: its events (and those of child sessions) go here only.
 #[command(trust = trusted)]
-pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) -> IdeResult<DebugSessionId> {
+pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> IdeResult<DebugSessionId> {
+    debug_start_with_password(host, window, config, None).await
+}
+
+/// [`debug_start`] with a one-shot sudo password for elevated launches on Remote Dev hosts.
+#[command(trust = trusted)]
+pub async fn debug_start_elevated(
+    host: &Host,
+    window: &str,
+    config: LaunchConfig,
+    elevation_password: String,
+) -> IdeResult<DebugSessionId> {
+    debug_start_with_password(
+        host,
+        window,
+        config,
+        Some(ide_core::elevated::ElevationPassword::new(elevation_password)),
+    )
+    .await
+}
+
+async fn debug_start_with_password(
+    host: &Host,
+    window: &str,
+    mut config: LaunchConfig,
+    elevation_password: Option<ide_core::elevated::ElevationPassword>,
+) -> IdeResult<DebugSessionId> {
     let project = host.project(window)?;
     project.require_trust()?;
     let plugin_run = take_plugin_run(&mut config)?;
@@ -215,9 +241,17 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
     let server_port = debug_server_port(&config);
     if let Some(port) = server_port {
         add_debug_server_preamble(host, window, &mut config, port);
+        if config.request == "launch"
+            && let Ok(project) = host.project(window)
+        {
+            add_launch_env(&mut config, |own| project.lsp.java_debug_auto_proxy(port, own));
+        }
     }
     let exception_classes = server_port.and_then(|port| exception_class_backend(host, window, port));
-    let result = host.debugger.start_with_cancel(config, owner, custom, exception_classes, cancel).await;
+    let result = host
+        .debugger
+        .start_with_cancel_and_password(config, owner, custom, exception_classes, cancel, elevation_password)
+        .await;
     flush_output();
     if let Ok(id) = &result {
         let sink = host.window_sink(label);
@@ -382,6 +416,20 @@ fn add_debug_server_preamble(host: &Host, window: &str, config: &mut LaunchConfi
         config.extra_json.as_deref().and_then(|e| serde_json::from_str(e).ok()).unwrap_or_default();
     extra.insert(ide_dap::DEBUG_SERVER_PREAMBLE.into(), ide_lsp::jdtls::java_debug_auth_preamble(&token).into());
     config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+}
+
+/// Adds what `vars` gives for the names of a launch's variables: its launch JSON's `env`, which
+/// replaces the configuration's.
+fn add_launch_env(config: &mut LaunchConfig, vars: impl FnOnce(&[String]) -> Vec<(String, String)>) {
+    let mut extra: Option<serde_json::Value> = config.extra_json.as_deref().and_then(|e| serde_json::from_str(e).ok());
+    if let Some(env) = extra.as_mut().and_then(|extra| extra.get_mut("env")?.as_object_mut()) {
+        let own: Vec<String> = env.keys().cloned().collect();
+        env.extend(vars(&own).into_iter().map(|(name, value)| (name, value.into())));
+        config.extra_json = extra.map(|extra| extra.to_string());
+    } else {
+        let own: Vec<String> = config.env.keys().cloned().collect();
+        config.env.extend(vars(&own));
+    }
 }
 
 /// Lets the session ask the jdtls that runs it about its JVM. Without a module (no jdtls, or a
@@ -1231,6 +1279,20 @@ pub async fn debug_jvm_memory_referrers(
 mod tests {
     use super::*;
 
+    /// The launch JSON's `env` replaces the configuration's.
+    #[test]
+    fn launch_variables_join_the_ones_the_program_gets() {
+        let add = |own: &[String]| vec![("added".to_owned(), own.join(","))];
+        let mut config = launch("java-debug", "launch", serde_json::json!({"debugServer": 5005}));
+        add_launch_env(&mut config, add);
+        assert_eq!(config.env["added"], "JAVA_TOOL_OPTIONS,JDK_JAVA_OPTIONS");
+        let mut config = launch("java-debug", "launch", serde_json::json!({"env": {"PORT": "1"}}));
+        add_launch_env(&mut config, add);
+        let extra: serde_json::Value = serde_json::from_str(config.extra_json.as_deref().unwrap()).unwrap();
+        assert_eq!(extra["env"], serde_json::json!({"PORT": "1", "added": "PORT"}));
+        assert!(!config.env.contains_key("added"));
+    }
+
     fn launch(adapter: &str, request: &str, extra: serde_json::Value) -> LaunchConfig {
         LaunchConfig {
             name: "DromaraApplication".into(),
@@ -1668,6 +1730,7 @@ ide_command::domain!(
     debug_set_variable,
     debug_stack_trace,
     debug_start,
+    debug_start_elevated,
     debug_step,
     debug_step_in_target,
     debug_step_in_targets,

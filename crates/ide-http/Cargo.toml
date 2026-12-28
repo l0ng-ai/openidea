@@ -51,6 +51,9 @@ rquickjs = { version = "0.15", features = ["bindgen"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFError", "CFNumber", "CFString", "CFURL"] }
 objc2-cf-network = { version = "0.3", default-features = false, features = ["std", "CFProxySupport"] }
+# SOCKS5 for the forwarder of child processes (`pac_proxy.rs`), as reqwest does it.
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "client-proxy", "tokio"] }
+tower-service = "0.3"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net"] }
