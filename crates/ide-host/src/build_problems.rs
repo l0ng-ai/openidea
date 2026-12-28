@@ -161,7 +161,7 @@ mod tests {
         };
         assert_eq!(cleared(&[&a, &b, &c]), [b, c]);
         assert_eq!(cleared(&[&a]), Vec::<PathBuf>::new());
-        assert_eq!(cleared(&[]), [a.clone()]);
+        assert_eq!(cleared(&[]), std::slice::from_ref(&a));
         assert_eq!(cleared(&[]), Vec::<PathBuf>::new());
 
         files.insert(a.clone(), true);
