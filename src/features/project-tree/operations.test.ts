@@ -20,7 +20,7 @@ import { useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { provideEditorService, provideNotificationService, type EditorService } from "@/workbench/contributions";
 import { getAction } from "@/platform/actions";
-import { getContext } from "@/platform/context";
+import { getContext, setContext } from "@/platform/context";
 import { useEditorRegistry } from "@/editor/api";
 import { registerProjectActions } from "./actions";
 import { MemoryFs, setProjectFsForTests } from "./fs";
@@ -35,10 +35,18 @@ vi.mock("@/workbench/messages", async (original) => ({
   confirm: confirmMock,
 }));
 const clipboardText = vi.hoisted(() => vi.fn(async () => ""));
-vi.mock("@/platform/clipboard", async (original) => ({
-  ...(await original<typeof import("@/platform/clipboard")>()),
-  readClipboardPlainText: clipboardText,
-}));
+const written = vi.hoisted(() => [] as string[]);
+vi.mock("@/platform/clipboard", async (original) => {
+  const real = await original<typeof import("@/platform/clipboard")>();
+  return {
+    ...real,
+    readClipboardPlainText: clipboardText,
+    writeClipboardText: (text: string) => {
+      written.push(text);
+      return real.writeClipboardText(text);
+    },
+  };
+});
 const roots = vi.hoisted(() => vi.fn((): unknown[] => []));
 vi.mock("@/platform/projectRoots", async (original) => ({
   ...(await original<typeof import("@/platform/projectRoots")>()),
@@ -738,6 +746,20 @@ describe("Copy dialog buffer copies and Save As", () => {
     expect(notify).toHaveBeenCalledWith(
       expect.objectContaining({ level: "error", title: "Some items could not be copied", body: "disk full" }),
     );
+  });
+
+  it("copies the open file's path outside the Project view, and the selection's in it", async () => {
+    setSelection(new Set(["/p/other.txt"]), "/p/other.txt");
+    const copy = async (focused: boolean) => {
+      setContext("projectViewFocus", focused);
+      setContext("toolWindowFocus", focused);
+      setContext("activeToolWindow", focused ? "project" : null);
+      await getAction("project.copyAbsolutePath")!.run({ ctx: getContext() });
+      return written.at(-1);
+    };
+    expect(await copy(true)).toBe("/p/other.txt");
+    expect(await copy(false)).toBe("/p/source.txt");
+    setContext("projectViewFocus", false);
   });
 
   it("opens the same Copy dialog for Save As and F5 using the active editor's file", async () => {
