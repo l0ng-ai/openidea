@@ -715,8 +715,9 @@ describe("Tree wheel scrolling", () => {
 
   it("keeps the scripted path after macOS content height changes", () => {
     const { tree, wheel, setScrollHeight } = scrollable({ os: "macos" });
+    // Everything fits: the wheel scrolls the page around the tree.
     setScrollHeight(200);
-    expect(wheel(100).defaultPrevented).toBe(true);
+    expect(wheel(100).defaultPrevented).toBe(false);
     expect(tree.scrollTop).toBe(0);
     setScrollHeight(20_000);
     expect(wheel(100).defaultPrevented).toBe(true);
