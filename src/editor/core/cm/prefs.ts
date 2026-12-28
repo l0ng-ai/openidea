@@ -83,6 +83,7 @@ import { splitTag } from "./splitTag";
 import { attributeTag } from "./attributeTag";
 import { cdata } from "./cdata";
 import { injectLanguage } from "./injectLanguage";
+import { imeBrackets } from "./imeBrackets";
 import { rubyInterpolation } from "./rubyInterpolation";
 import { attributeQuotes } from "./attributeQuotes";
 import { pythonSelf } from "./pythonSelf";
@@ -1233,7 +1234,7 @@ export function pairingExtension(o: {
     out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
   if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
   if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
-  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket), imeBrackets);
   return out;
 }
 
