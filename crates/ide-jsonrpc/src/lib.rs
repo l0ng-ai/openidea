@@ -563,7 +563,7 @@ impl Peer {
         handler: Arc<dyn Handler>,
         on_stderr: Box<dyn Fn(String) + Send + Sync>,
     ) -> std::io::Result<Self> {
-        let later = &ide_core::proxy_settings::PROXY_ENV;
+        let later = &[ide_core::process::NO_AUTO_PROXY];
         Self::spawn_process(command, args, cwd, env, handler, on_stderr, Framing::ContentLength, later)
     }
 

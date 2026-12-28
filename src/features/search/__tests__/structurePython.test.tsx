@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { forgetInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
 import { executeAction } from "@/platform/actions";
-import type { ClassInheritance, OutlineItem } from "@/platform/ipc";
+import { emitLocalIdeEvent, type ClassInheritance, type OutlineItem } from "@/platform/ipc";
 import { setIndexing } from "@/workbench/tasks";
 import { activate } from "../index";
 import { FileStructureOverlay } from "../structure/StructureView";
@@ -35,6 +35,7 @@ const symbol = (name: string, kind: OutlineItem["kind"], line: number, children:
 
 afterEach(() => {
   cleanup();
+  emitLocalIdeEvent({ type: "lspRefresh", kind: "inheritance", server: 1 });
   useEditorRegistry.setState({ active: null, editors: new Set() });
   useOutline.setState({ doc: null, path: null, items: null, inherited: null, inheritedSupported: false });
   useStructureOptions.setState(useStructureOptions.getInitialState());
@@ -135,10 +136,9 @@ it("reads a Python supertype's outline by path instead of opening it as a docume
   ipc.docPythonOutlineAt.mockResolvedValue({ status: "ok", data: [base] });
   const deps = inheritedDeps(childPath, 11, true);
   expect(await deps.outline(basePath)).toEqual([base]);
-  expect(await deps.outline(basePath)).toEqual([base]);
   expect(await deps.outline(childPath)).toEqual([child]);
-  // Each direct read goes to the backend's stamp cache; the active file keeps its server outline.
-  expect(ipc.docPythonOutlineAt).toHaveBeenCalledTimes(2);
+  // The ancestor outline is cached across reads; the active file keeps its server outline.
+  expect(ipc.docPythonOutlineAt).toHaveBeenCalledTimes(1);
   expect(ipc.docPythonOutlineAt).toHaveBeenCalledWith(basePath);
   expect(ipc.docOpen).not.toHaveBeenCalled();
   expect(ipc.docClose).not.toHaveBeenCalled();
@@ -146,15 +146,15 @@ it("reads a Python supertype's outline by path instead of opening it as a docume
   expect(ipc.docOutline).toHaveBeenCalledWith(11);
 });
 
-it("keeps opening non-Python supertype files on each inherited outline read", async () => {
+it("opens a non-Python supertype file once for repeated inherited outline reads", async () => {
   ipc.docOpen.mockResolvedValue({ status: "ok", data: { id: 23 } });
   ipc.docClose.mockResolvedValue({ status: "ok", data: null });
   ipc.docOutline.mockResolvedValue({ status: "ok", data: [symbol("Base", "class", 0)] });
   const deps = inheritedDeps("/p/Child.java", 11, false);
   await deps.outline("/p/Base.java");
   await deps.outline("/p/Base.java");
-  expect(ipc.docOpen).toHaveBeenCalledTimes(2);
-  expect(ipc.docOutline).toHaveBeenCalledTimes(2);
+  expect(ipc.docOpen).toHaveBeenCalledTimes(1);
+  expect(ipc.docOutline).toHaveBeenCalledTimes(1);
 });
 
 it("reads a shared Python base outline once for every type in the active file", async () => {

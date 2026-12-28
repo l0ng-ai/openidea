@@ -2012,6 +2012,11 @@ export const commands = {
 	/**  Where the direct dependency `dependency` of the Maven module `pom` is declared. */
 	mavenDependencyDeclaration: (pom: string, dependency: ArtifactKey) => typedError<Location, IdeError>(__TAURI_INVOKE("maven_dependency_declaration", { pom, dependency })),
 	/**
+	 *  Downloads the `sources` or `javadoc` attachment of one Maven dependency into the local
+	 *  repository using the project's Maven launcher and repositories.
+	 */
+	mavenDownloadArtifact: (pom: string, groupId: string, artifactId: string, version: string, classifier: string, request: RequestId) => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_download_artifact", { pom, groupId, artifactId, version, classifier, request })),
+	/**
 	 *  Duplicate `<dependency>` declarations in a Maven POM, scoped per `<dependencies>` block and
 	 *  resolved with inherited parent properties and active profiles. Cancel with `cancel_request(request)`.
 	 */
@@ -2024,6 +2029,11 @@ export const commands = {
 	 *  (saved). Returns the declaration; nothing changes when it already excludes it.
 	 */
 	mavenExcludeDependency: (pom: string, dependency: ArtifactKey, exclusion: ArtifactKey) => typedError<Location, IdeError>(__TAURI_INVOKE("maven_exclude_dependency", { pom, dependency, exclusion })),
+	/**
+	 *  Generates the Maven Wrapper (`mvnw`, `mvnw.cmd`, `.mvn/wrapper/…`) for the Maven
+	 *  project of `pom` by running the `wrapper:wrapper` goal. An empty `pom` targets the first top-level project.
+	 */
+	mavenGenerateWrapper: (pom: string, request: RequestId) => typedError<null, IdeError>(__TAURI_INVOKE("maven_generate_wrapper", { pom, request })),
 	/**
 	 *  The go-to-declaration target at `pos` of a Maven POM: the definition of the
 	 *  `${property}` at the caret, the parent POM, or the dependency / plugin's own POM
@@ -17525,6 +17535,11 @@ export type MavenSettings = {
 	autoDiscover?: boolean,
 	/**  JDK home used to run Maven; empty = Project JDK, else the POM's Java version. */
 	runnerJre?: string,
+	/**
+	 *  JVM options for Maven itself (`MAVEN_OPTS`, or `MVND_OPTS` under the Maven Daemon):
+	 *  heap limits (`-Xmx2g`), `-D…` properties; empty = the environment's own options.
+	 */
+	vmOptions?: string,
 	/**  Project-relative root POMs removed from the Maven project model. */
 	unlinkedProjects?: string[],
 	/**
