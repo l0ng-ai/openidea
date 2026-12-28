@@ -554,6 +554,31 @@ describe("ACP prompt suggestions ghost text", () => {
 });
 
 describe("Prompt Stash", () => {
+  function editWithDraft() {
+    const original = { id: "queued", prompt: { text: "Check the notes", files: [], images: [] } };
+    const stashed = { ...emptyDraft(), text: "Update the checklist", targetProvider: "claude" };
+    useAgents.setState({ queuedEdits: new Map([[ID, { original, stashed }]]) });
+    updateComposer(ID, { text: "Check the notes and links" });
+  }
+
+  it("puts the preserved draft back when stashing an edited queued message", () => {
+    editWithDraft();
+    stashComposerDraft(ID);
+    expect(composerDraft(ID)).toMatchObject({ text: "Update the checklist", targetProvider: "claude" });
+    expect(loadSavedStashes().map((s) => s.text)).toEqual(["Check the notes and links"]);
+    expect(useAgents.getState().queuedEdits.has(ID)).toBe(false);
+  });
+
+  it("keeps the edit and the preserved draft when restoring a different prompt", () => {
+    updateComposer(ID, { text: "Read the setup instructions" });
+    const saved = stashComposerDraft(ID)!;
+    editWithDraft();
+    restoreStashedPrompt(ID, saved.id);
+    expect(composerDraft(ID).text).toBe("Read the setup instructions");
+    expect(loadSavedStashes().map((s) => s.text)).toEqual(["Check the notes and links", "Update the checklist"]);
+    expect(useAgents.getState().queuedEdits.has(ID)).toBe(false);
+  });
+
   it("stashes, swaps on restore without losing current draft or images, persists, and deletes stashes", () => {
     const img = { mimeType: "image/png", data: "AAA", name: "shot.png" };
     updateComposer(ID, { text: "first draft", files: [{ path: "/p/a.ts", rel: "a.ts" }], images: [img] });
