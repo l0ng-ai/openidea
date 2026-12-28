@@ -757,6 +757,32 @@ fn java_siblings(h: &Harness) -> Vec<PathBuf> {
         .collect()
 }
 
+/// java-debug starts programs over its jdtls's environment, which may name the user's proxy.
+#[tokio::test]
+async fn a_java_debug_launch_gets_the_auto_proxy_unless_it_or_its_jdtls_names_one() {
+    thread_local! {
+        static FORWARDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    ide_core::process::set_auto_proxy(|| FORWARDER.get().then(|| "http://127.0.0.1:43210".to_owned()));
+    for (server, launch, forwarded) in
+        [("OTHER", "PORT", true), ("HTTPS_PROXY", "PORT", false), ("OTHER", "https_proxy", false)]
+    {
+        let h = harness_configured("java", "java", &[("jdtls", incremental_caps())], |cfg| {
+            cfg.env = std::iter::once((server.to_owned(), "mine".to_owned())).collect();
+        });
+        h.launcher.state("jdtls").respond("workspace/executeCommand", json!(5005));
+        let file = h.root.join("Main.java");
+        std::fs::write(&file, "class Main {}").unwrap();
+        assert_eq!(h.mgr.java_debug_server(&file).await.unwrap(), 5005);
+        FORWARDER.set(true);
+        let vars = h.mgr.java_debug_auto_proxy(5005, &[launch.to_owned()]);
+        FORWARDER.set(false);
+        let inherited = ide_core::proxy_settings::PROXY_ENV.iter().any(|n| ide_core::process::host_var_os(n).is_some());
+        assert_eq!(!vars.is_empty(), forwarded && !inherited, "{server} {launch}: {vars:?}");
+        h.mgr.shutdown_all().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn java_sharing_is_opt_in_and_keeps_module_requests_on_one_instance() {
     for shared in [false, true] {

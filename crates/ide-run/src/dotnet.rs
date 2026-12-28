@@ -321,7 +321,7 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
         })?
     };
     let executable = profile.is_executable();
-    let inherited_env = executable.then(|| crate::resolved_env(root, &config)).transpose()?;
+    let inherited_env = executable.then(|| crate::process::expansion_env(root, &config)).transpose()?;
     let expand = |value: String| {
         if let Some(inherited_env) = &inherited_env {
             let value = expand_environment_variables(&value, inherited_env);
