@@ -3,7 +3,7 @@ import { activeEditor } from "@/editor/api";
 import { registerActions } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { lazyComponent } from "@/ui";
-import { registerMenuGroup, registerToolWindow, toolWindowService } from "@/workbench/contributions";
+import { editorService, registerMenuGroup, registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import { selectionCode } from "./selection";
 import { clearOutput, execute, executeFile, installConsole, toggleShowVariables, useShowVariables } from "./store";
 
@@ -67,11 +67,13 @@ export function activate(): () => void {
         category: "Tools",
         when: "editorLangId == python",
         keyWhen: "editorTextFocus",
-        run: () => {
+        run: async () => {
           const editor = activeEditor();
           if (!editor || editor.ctx.virtual || editor.ctx.language !== "python") return;
           const path = editor.ctx.path;
           if (!path) return;
+          // The console reads the file from disk.
+          await editorService().saveAll();
           toolWindowService().show(ID, false);
           executeFile(path);
         },

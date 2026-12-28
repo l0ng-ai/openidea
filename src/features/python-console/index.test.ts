@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { useEditorRegistry } from "@/editor/api";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
-import { menuGroupItems, provideToolWindowService } from "@/workbench/contributions";
+import { menuGroupItems, provideEditorService, provideToolWindowService } from "@/workbench/contributions";
 import { activate } from "./index";
 import { executeFile } from "./store";
 
@@ -18,6 +18,8 @@ vi.mock("./store", () => store);
 
 const show = vi.fn();
 provideToolWindowService({ show } as never);
+const saveAll = vi.fn(async () => expect(store.executeFile).not.toHaveBeenCalled());
+provideEditorService({ saveAll } as never);
 
 const editor = (path: string, language = "python", virtual = false) => ({ ctx: { path, language, virtual } }) as never;
 
@@ -54,10 +56,11 @@ describe("Run File in Python Console", () => {
     expect(isActionEnabled(action, { editorLangId: "typescript" })).toBe(false);
   });
 
-  it("shows the console and runs the active Python file", async () => {
+  it("saves, shows the console and runs the active Python file", async () => {
     setContext("editorLangId", "python");
     useEditorRegistry.setState({ active: editor("/p/app.py") });
     await executeAction("python.console.runFile");
+    expect(saveAll).toHaveBeenCalledOnce();
     expect(show).toHaveBeenCalledWith("pythonConsole", false);
     expect(executeFile).toHaveBeenCalledWith("/p/app.py");
   });
