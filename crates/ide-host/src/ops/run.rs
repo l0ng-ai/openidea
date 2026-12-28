@@ -985,7 +985,12 @@ async fn start_inner(
         }
         None => on_output,
     };
-    host.processes.start_tapped(&project.root, &config, &options, client, sink, Box::new(move |c| on_output(c)))
+    // A conda environment's `activate.d` scripts run before the program starts.
+    let processes = host.processes.clone();
+    host.blocking(move || {
+        processes.start_tapped(&project.root, &config, &options, client, sink, Box::new(move |c| on_output(c)))
+    })
+    .await
 }
 
 /// The `-project` / `-workspace` an Xcode configuration builds, relative to its folder.
