@@ -449,6 +449,16 @@ export const PHP_VOID_RETURN_VALUE_INSPECTION = "builtin:php-void-return-value";
 export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_PRODUCER = "php-array-push-single-element";
 export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION = "builtin:php-array-push-single-element";
 
+/** PhpStorm's language-level migration inspections for calls (`editor/lsp/semantic/php/modernCalls.ts`). */
+export const PHP_STR_FUNCTIONS_PRODUCER = "php-str-functions";
+export const PHP_STR_FUNCTIONS_INSPECTION = "builtin:php-str-functions";
+export const PHP_DIRNAME_FILE_PRODUCER = "php-dirname-file";
+export const PHP_DIRNAME_FILE_INSPECTION = "builtin:php-dirname-file";
+export const PHP_ISSET_COALESCE_PRODUCER = "php-isset-coalesce";
+export const PHP_ISSET_COALESCE_INSPECTION = "builtin:php-isset-coalesce";
+export const PHP_IS_NULL_PRODUCER = "php-is-null";
+export const PHP_IS_NULL_INSPECTION = "builtin:php-is-null";
+
 /** PhpStorm's unnecessary else branch inspection (`editor/lsp/semantic/php/unnecessaryElseBranch.ts`). */
 export const PHP_UNNECESSARY_ELSE_BRANCH_PRODUCER = "php-unnecessary-else-branch";
 export const PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION = "builtin:php-unnecessary-else-branch";
@@ -1437,6 +1447,43 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports 'array_push()' calls that add a single element to an array, since '$array[] = $value' does the same without the overhead of calling a function. Only a call that is a whole expression statement with exactly two arguments and no spread or named arguments is reported: the first argument must be a writable variable, property or subscript and the second a single element. Calls whose return value is used, calls with more or fewer elements, calls with a relative namespace name (such as 'Foo\\array_push'), method calls, non-writable targets, calls with comments inside and incomplete code are left alone. Alt+Enter offers 'Replace with array append' to rewrite the call as '$array[] = $value'. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_STR_FUNCTIONS_INSPECTION,
+    producer: PHP_STR_FUNCTIONS_PRODUCER,
+    name: "'strpos()' or 'substr()' can be replaced with 'str_*()'",
+    group: "PHP",
+    description:
+      "Reports 'strpos()' and 'substr()' comparisons that PHP 8.0 spells with 'str_contains()', 'str_starts_with()' or 'str_ends_with()': 'strpos($h, $n) !== false' (and '=== false', negated), 'strpos($h, $n) === 0', 'substr($h, 0, 3) === 'abc'', 'substr($h, 0, strlen($n)) === $n' and 'substr($h, -3) === 'abc''. Alt+Enter offers 'Replace with 'str_contains()'' (or the other function). Only strict comparisons are reported, since 'strpos()' returns 0 at the start of the string; the compared literal's length must match the one passed to 'substr()'. Calls with spread or named arguments, comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 8.0. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_DIRNAME_FILE_INSPECTION,
+    producer: PHP_DIRNAME_FILE_PRODUCER,
+    name: "'dirname(__FILE__)' can be replaced with '__DIR__'",
+    group: "PHP",
+    description:
+      "Reports 'dirname(__FILE__)', which is the same as '__DIR__'. Alt+Enter offers 'Replace with '__DIR__''; 'dirname(__FILE__, 2)' becomes 'dirname(__DIR__)'. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_ISSET_COALESCE_INSPECTION,
+    producer: PHP_ISSET_COALESCE_PRODUCER,
+    name: "'isset' can be replaced with '??'",
+    group: "PHP",
+    description:
+      "Reports ternaries such as 'isset($a) ? $a : $b' and '!isset($a) ? $b : $a' that the null coalescing operator spells as '$a ?? $b'. Alt+Enter offers 'Replace with '??''. The value must be the same expression as the one 'isset()' checks, and 'isset()' must have a single argument. Nothing is reported when the project's PHP language level is below 7.0. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_IS_NULL_INSPECTION,
+    producer: PHP_IS_NULL_PRODUCER,
+    name: "'is_null()' can be replaced with a comparison",
+    group: "PHP",
+    description:
+      "Reports 'is_null($x)' calls, which a comparison spells as '$x === null' ('!is_null($x)' as '$x !== null') without calling a function. Alt+Enter offers 'Replace with '=== null''; parentheses are added where the comparison would otherwise bind differently. It is off by default, since both spellings are common. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
   },
   {
     id: YAML_INCOMPATIBLE_TYPES_INSPECTION,
