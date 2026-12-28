@@ -5,6 +5,13 @@ description: "Join a desktop, connect directly to a server, switch projects and 
 
 OpenIDEA Mobile is a client for your machines. Files, terminals and agents run there, not on your phone. You don't need an OpenIDEA account.
 
+## Install the app
+
+- **iPhone and iPad** (iOS 15 or later): install Apple's **TestFlight** from the App Store, then open the [OpenIDEA Mobile invitation](https://testflight.apple.com/join/AnGmv4mr) on the device and tap **Install**. TestFlight builds expire after 90 days; install the update when TestFlight offers one.
+- **Android:** download the APK from the latest **OpenIDEA Mobile** entry on [GitHub Releases](https://github.com/l0ng-ai/openidea/releases).
+
+There is nothing to sign in to: the app opens on **Connections**, where you [add a connection](#add-a-connection). When iOS asks for **Local Network** access, allow it so the phone can reach computers on the same Wi-Fi directly. You can change this later in iOS **Settings › Privacy & Security › Local Network**.
+
 ## Add a connection
 
 In **Add Connection**, scan a QR code or tap **Enter pairing code manually** to pair over P2P (iroh) with either a desktop or a standalone server — the code identifies the destination automatically. Tap **Where do I find my QR code?** for desktop and server setup steps, or choose **Connect via SSH** to reach `openidea-server` directly over SSH.
