@@ -441,6 +441,10 @@ export const PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION = "builtin:php-unnecessary
 export const PHP_ISSET_NESTED_ACCESS_PRODUCER = "php-isset-nested-access";
 export const PHP_ISSET_NESTED_ACCESS_INSPECTION = "builtin:php-isset-nested-access";
 
+/** A value returned from a PHP `void` function (`editor/lsp/semantic/php/voidReturnValue.ts`). */
+export const PHP_VOID_RETURN_VALUE_PRODUCER = "php-void-return-value";
+export const PHP_VOID_RETURN_VALUE_INSPECTION = "builtin:php-void-return-value";
+
 /** PhpStorm's 'array_push()' with single element inspection (`editor/lsp/semantic/php/arrayPushSingleElement.ts`). */
 export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_PRODUCER = "php-array-push-single-element";
 export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION = "builtin:php-array-push-single-element";
@@ -1412,6 +1416,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports a 'default' label in a 'switch' statement that is followed by another case label. Alt+Enter offers the fix to move the default branch to the end of the switch: the text from the 'default' label to the next label, comments included, is moved to the end of the switch body. Arrow rules always offer the fix. For old-style 'default:' labels the direct statement before the next label must be a 'break' or 'yield' statement, the direct statement before 'default' must also be one when another label precedes it, and the last branch must end with 'break', 'return', 'throw', 'continue' or 'yield', so moving 'default' past it cannot change which branch runs. Switch expressions, guard clauses, incomplete switches and switches with syntax errors are left alone. The inspection reads only the syntax tree.",
     defaultLevel: "warning",
+  },
+  {
+    id: PHP_VOID_RETURN_VALUE_INSPECTION,
+    producer: PHP_VOID_RETURN_VALUE_PRODUCER,
+    name: "Value returned from a 'void' function",
+    group: "PHP",
+    description:
+      "Reports 'return <value>;' in a function, method or closure declared ': void', which PHP rejects with \"A void function must not return a value\". Alt+Enter offers 'Delete return argument', which leaves 'return;', and, when the syntax tells the value's type ('$this' in a class, 'new Foo()', literals, casts, '.' and comparisons), 'Change return type from 'void' to '<type>''. Arrow functions and incomplete code are left alone. The check reads only the syntax tree. It is off by default because Intelephense reports the same error; the quick fixes are offered on Intelephense's error too. Turn it on for the other PHP servers.",
+    defaultLevel: "error",
+    // Intelephense, the default PHP server, reports the same error (P1006).
+    defaultEnabled: false,
   },
   {
     id: PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION,

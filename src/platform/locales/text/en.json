@@ -1,4 +1,11 @@
 {
+  "Reports 'return <value>;' in a function, method or closure declared ': void', which PHP rejects with \"A void function must not return a value\". Alt+Enter offers 'Delete return argument', which leaves 'return;', and, when the syntax tells the value's type ('$this' in a class, 'new Foo()', literals, casts, '.' and comparisons), 'Change return type from 'void' to '<type>''. Arrow functions and incomplete code are left alone. The check reads only the syntax tree. It is off by default because Intelephense reports the same error; the quick fixes are offered on Intelephense's error too. Turn it on for the other PHP servers.": "Reports 'return <value>;' in a function, method or closure declared ': void', which PHP rejects with \"A void function must not return a value\". Alt+Enter offers 'Delete return argument', which leaves 'return;', and, when the syntax tells the value's type ('$this' in a class, 'new Foo()', literals, casts, '.' and comparisons), 'Change return type from 'void' to '<type>''. Arrow functions and incomplete code are left alone. The check reads only the syntax tree. It is off by default because Intelephense reports the same error; the quick fixes are offered on Intelephense's error too. Turn it on for the other PHP servers.",
+  "A void function must not return a value": "A void function must not return a value",
+  "Change return type from 'void' to '{0}'": "Change return type from 'void' to '{0}'",
+  "Delete return argument": "Delete return argument",
+  "Value returned from a 'void' function": "Value returned from a 'void' function",
+  "Add PHPDoc": "Add PHPDoc",
+  "Update PHPDoc": "Update PHPDoc",
   "Resolve using Left": "Resolve using Left",
   "Resolve using Right": "Resolve using Right",
   "Discard changes made in Result and reload the conflict from disk?": "Discard changes made in Result and reload the conflict from disk?",

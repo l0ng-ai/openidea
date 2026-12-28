@@ -55,6 +55,7 @@ import { phpUnnecessaryDoubleQuotesExtension } from "./semantic/php/unnecessaryD
 import { phpUnnecessaryElseBranchExtension } from "./semantic/php/unnecessaryElseBranch";
 import { phpIssetNestedAccessExtension } from "./semantic/php/issetNestedAccess";
 import { arrayPushSingleElementExtension } from "./semantic/php/arrayPushSingleElement";
+import { phpVoidReturnValueExtension } from "./semantic/php/voidReturnValue";
 import { phpUnnecessaryStopStatementExtension } from "./semantic/php/unnecessaryStopStatement";
 import { autoImportExtension } from "./autoImport";
 import { importPopupExtension } from "./importPopup";
@@ -191,6 +192,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
           phpUnnecessaryElseBranchExtension(),
           phpIssetNestedAccessExtension(),
           arrayPushSingleElementExtension(),
+          phpVoidReturnValueExtension(),
         ]
       : []),
     autoImportExtension(),
