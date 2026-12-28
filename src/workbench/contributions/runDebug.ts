@@ -108,6 +108,17 @@ export interface RunConfigTypeField {
   ): Promise<ReadonlyArray<{ value: string; label: string; detail?: string }>>;
   /** Values offered while typing (e.g. the scripts of detected configurations). */
   suggestions?(configs: readonly RunConfig[], params: Readonly<Record<string, string>>): string[];
+  /**
+   * Values offered while typing the current text, loaded asynchronously (e.g. the project's
+   * classes). The form debounces queries and aborts outdated ones; results are merged with
+   * `suggestions`, keeping the first occurrence of each value.
+   */
+  loadSuggestions?(
+    query: string,
+    configs: readonly RunConfig[],
+    params: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
+  ): Promise<readonly string[]>;
   required?: boolean;
   visible?(params: Readonly<Record<string, string>>): boolean;
   /**

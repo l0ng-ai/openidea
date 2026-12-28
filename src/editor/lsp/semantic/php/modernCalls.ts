@@ -12,6 +12,9 @@
  *   `get_class($x)` → `$x::class` (PHP 8.0+).
  * - `intval($x)`, `floatval`, `doubleval`, `strval` and `boolval` → `(int) $x` and the other casts.
  * - `$x = $x + 1` → `$x += 1`, for the arithmetic, bitwise, `.` and `??` (PHP 7.4+) operators.
+ * - Aliases such as `sizeof()` → `count()`, `join()` → `implode()`.
+ * - `$a ? $a : $b` → `$a ?: $b`. PHP 5.3+.
+ * - Redundant casts: `(int) (int) $x` → `(int) $x`, `(int) 5` → `5`.
  *
  * Each is its own inspection with its own quick fix, also offered by Alt+Enter at the caret.
  * Only strict comparisons are rewritten (`strpos(…) == false` is also true at offset 0), only
@@ -27,6 +30,8 @@ import type { Diagnostic } from "@/bindings";
 import { intentionsChanged, isLibrarySource, type ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import {
+  PHP_ALIAS_FUNCTION_INSPECTION,
+  PHP_ALIAS_FUNCTION_PRODUCER,
   PHP_COMBINED_ASSIGNMENT_INSPECTION,
   PHP_COMBINED_ASSIGNMENT_PRODUCER,
   PHP_DIRNAME_FILE_INSPECTION,
@@ -37,6 +42,10 @@ import {
   PHP_ISSET_COALESCE_PRODUCER,
   PHP_IS_NULL_INSPECTION,
   PHP_IS_NULL_PRODUCER,
+  PHP_REDUNDANT_CAST_INSPECTION,
+  PHP_REDUNDANT_CAST_PRODUCER,
+  PHP_SHORT_TERNARY_INSPECTION,
+  PHP_SHORT_TERNARY_PRODUCER,
   PHP_STR_FUNCTIONS_INSPECTION,
   PHP_STR_FUNCTIONS_PRODUCER,
   PHP_TYPE_CAST_INSPECTION,
@@ -53,7 +62,17 @@ import { offsetsToRange } from "../../positions";
 
 const INSPECT_DELAY = 300;
 
-type Rule = "strFunctions" | "dirname" | "issetCoalesce" | "isNull" | "getClass" | "typeCast" | "combinedAssignment";
+type Rule =
+  | "strFunctions"
+  | "dirname"
+  | "issetCoalesce"
+  | "isNull"
+  | "getClass"
+  | "typeCast"
+  | "combinedAssignment"
+  | "aliasFunction"
+  | "shortTernary"
+  | "redundantCast";
 
 const RULES: Record<Rule, { inspection: string; producer: string; intention: string; minLevel: number }> = {
   strFunctions: {
@@ -96,6 +115,24 @@ const RULES: Record<Rule, { inspection: string; producer: string; intention: str
     inspection: PHP_COMBINED_ASSIGNMENT_INSPECTION,
     producer: PHP_COMBINED_ASSIGNMENT_PRODUCER,
     intention: "php.useCombinedAssignment",
+    minLevel: 0,
+  },
+  aliasFunction: {
+    inspection: PHP_ALIAS_FUNCTION_INSPECTION,
+    producer: PHP_ALIAS_FUNCTION_PRODUCER,
+    intention: "php.replaceAliasFunction",
+    minLevel: 0,
+  },
+  shortTernary: {
+    inspection: PHP_SHORT_TERNARY_INSPECTION,
+    producer: PHP_SHORT_TERNARY_PRODUCER,
+    intention: "php.useShortTernary",
+    minLevel: 5.3,
+  },
+  redundantCast: {
+    inspection: PHP_REDUNDANT_CAST_INSPECTION,
+    producer: PHP_REDUNDANT_CAST_PRODUCER,
+    intention: "php.removeRedundantCast",
     minLevel: 0,
   },
 };
@@ -515,14 +552,130 @@ function combinedAssignment(assign: SyntaxNode, doc: Text): ModernCall | null {
   };
 }
 
+const ALIASES = new Map([
+  ["sizeof", "count"],
+  ["join", "implode"],
+  ["chop", "rtrim"],
+  ["is_integer", "is_int"],
+  ["is_long", "is_int"],
+  ["is_double", "is_float"],
+  ["is_writeable", "is_writable"],
+  ["key_exists", "array_key_exists"],
+  ["fputs", "fwrite"],
+  ["strchr", "strstr"],
+  ["pos", "current"],
+  ["ini_alter", "ini_set"],
+  ["show_source", "highlight_file"],
+  ["diskfreespace", "disk_free_space"],
+]);
+
+/** `sizeof($a)` → `count($a)`: only the name changes. */
+function aliasFunction(call: SyntaxNode, doc: Text): ModernCall | null {
+  const alias = calleeOf(call, doc);
+  const fn = alias ? ALIASES.get(alias) : undefined;
+  if (!fn || hasCommentOrError(call.firstChild!)) return null;
+  const callee = call.firstChild!;
+  const name = callee.name === "Name" ? callee : callee.lastChild!;
+  return {
+    rule: "aliasFunction",
+    from: name.from,
+    to: name.to,
+    message: tx`'${alias}()' is an alias of '${fn}()'`,
+    fix: tx`Replace with '${fn}()'`,
+    insert: fn,
+  };
+}
+
+/** `$a ? $a : $b` → `$a ?: $b`, when evaluating `$a` once instead of twice changes nothing. */
+function shortTernary(ternary: SyntaxNode, doc: Text): ModernCall | null {
+  if (hasCommentOrError(ternary)) return null;
+  const parts = childrenOf(ternary);
+  if (parts.length !== 5 || text(doc, parts[1]!) !== "?" || text(doc, parts[3]!) !== ":") return null;
+  const [cond, , whenTrue, , whenFalse] = parts as SyntaxNode[];
+  if (!pure(cond!) || tokens(cond!, doc) !== tokens(whenTrue!, doc)) return null;
+  const right = text(doc, whenFalse!);
+  const insert = `${text(doc, cond!)} ?: ${whenFalse!.name === "ConditionalExpression" ? `(${right})` : right}`;
+  return {
+    rule: "shortTernary",
+    from: ternary.from,
+    to: ternary.to,
+    message: tx("Ternary can be replaced with '?:'"),
+    fix: tx("Replace with '?:'"),
+    insert,
+  };
+}
+
+const CAST_TYPES: Record<string, string> = {
+  int: "int",
+  integer: "int",
+  float: "float",
+  double: "float",
+  string: "string",
+  binary: "string",
+  bool: "bool",
+  boolean: "bool",
+  array: "array",
+};
+
+/** Literals that already have the cast's type. */
+const LITERAL_TYPES: Record<string, string> = {
+  Integer: "int",
+  Float: "float",
+  String: "string",
+  Boolean: "bool",
+  ArrayExpression: "array",
+};
+
+/** The normalized type of `(int) $x`, and its operand. */
+function castOf(node: SyntaxNode, doc: Text): { type: string; operand: SyntaxNode } | null {
+  if (node.name !== "CastExpression") return null;
+  const close = node.getChild(")");
+  const operand = node.lastChild;
+  if (!close || !operand || operand.from < close.to) return null;
+  const name = doc
+    .sliceString(node.from + 1, close.from)
+    .trim()
+    .toLowerCase();
+  const type = Object.hasOwn(CAST_TYPES, name) ? CAST_TYPES[name] : undefined;
+  return type ? { type, operand } : null;
+}
+
+/** `(int) (int) $x` → `(int) $x`, `(int) 5` → `5`. */
+function redundantCast(node: SyntaxNode, doc: Text): ModernCall | null {
+  const cast = castOf(node, doc);
+  if (!cast || hasCommentOrError(node)) return null;
+  let inner = cast.operand;
+  while (inner.name === "ParenthesizedExpression" && inner.firstChild?.nextSibling)
+    inner = inner.firstChild.nextSibling;
+  const already =
+    castOf(inner, doc)?.type ?? (Object.hasOwn(LITERAL_TYPES, inner.name) ? LITERAL_TYPES[inner.name] : null);
+  if (already !== cast.type) return null;
+  return {
+    rule: "redundantCast",
+    from: node.from,
+    to: node.to,
+    message: tx`Redundant '(${cast.type})' cast`,
+    fix: tx("Remove redundant cast"),
+    insert: text(doc, cast.operand),
+  };
+}
+
 function findingAt(node: SyntaxNode, doc: Text): ModernCall | null {
   switch (node.name) {
     case "BinaryExpression":
       return strFunction(node, doc);
     case "ConditionalExpression":
-      return issetCoalesce(node, doc);
+      return issetCoalesce(node, doc) ?? shortTernary(node, doc);
     case "CallExpression":
-      return dirnameFile(node, doc) ?? isNull(node, doc) ?? getClass(node, doc) ?? typeCast(node, doc);
+      return (
+        dirnameFile(node, doc) ??
+        isNull(node, doc) ??
+        getClass(node, doc) ??
+        typeCast(node, doc) ??
+        aliasFunction(node, doc)
+      );
+    case "CastExpression":
+      return redundantCast(node, doc);
     case "AssignmentExpression":
       return combinedAssignment(node, doc);
     default:

@@ -560,22 +560,32 @@ function definitionOf(doc: number, pos: Pos): () => Promise<Location | null> {
 
 /** The documentation `hover` shows for `pos`, with its declaration for Edit Source. */
 function docEntry(view: EditorView, pos: number, hover: Hover): DocEntry {
+  const state = view.state;
   const ctx = docOf(view);
-  const { doc } = view.state;
-  const construct = constructAt(view.state, pos, ctx?.language);
+  const { doc } = state;
+  const construct = constructAt(state, pos, ctx?.language);
   const python = (ctx?.language ?? ctx?.uiMode)?.toLowerCase() === "python";
   const source = ctx && !construct ? definitionOf(ctx.doc, offsetToPos(doc, pos)) : undefined;
   let statement: Promise<string | null> | undefined;
+  let externalUrl: string | undefined;
+  let externalResolved = false;
   return {
     markup: hover.contents,
     language: ctx?.uiMode ?? ctx?.language ?? null,
     file: ctx?.path,
     source,
-    externalUrl:
-      construct?.externalUrl ?? (python ? pythonExternalDocUrl(view.state, pos, externalDocsMappings()) : undefined),
+    // Resolved on demand: a popup only reads the URL when its More Actions menu opens.
+    get externalUrl() {
+      if (!externalResolved) {
+        externalResolved = true;
+        externalUrl =
+          construct?.externalUrl ?? (python ? pythonExternalDocUrl(state, pos, externalDocsMappings()) : undefined);
+      }
+      return externalUrl;
+    },
     importStatement:
       ctx && python && source
-        ? () => (statement ??= pythonImportStatement(ctx.path, doc.toString(), pos, source).catch(() => null))
+        ? () => (statement ??= pythonImportStatement(ctx.path, doc, pos, source).catch(() => null))
         : undefined,
   };
 }
