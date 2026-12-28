@@ -2167,6 +2167,27 @@ pub(crate) fn changed_between(start: &BTreeMap<String, Stamp>, end: &BTreeMap<St
     changed
 }
 
+/// [`changed_between`] for a checkout, without the files that only left Git's status: one that is
+/// on disk as it was at the start and in no commit since is ignored now, not changed.
+fn changed_in_checkout(
+    at: &TurnRepos,
+    start: &TurnStart,
+    end: &BTreeMap<String, Stamp>,
+    committed: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<String> {
+    let mut changed = changed_between(&start.before, end);
+    changed.retain(|rel| {
+        let Some(was @ Some(_)) = start.before.get(rel) else { return true };
+        if end.contains_key(rel) || committed.values().any(|files| files.contains(rel)) {
+            return true;
+        }
+        let path = at.base.join(rel);
+        // Without a commit at the start, a first one since can't be told from ignoring the file.
+        at.owner(&path).is_none_or(|repo| at.head_then(start, repo).is_none()) || stamp(&path) != *was
+    });
+    changed
+}
+
 /// The changes among `changes` that the task made, when it records the files its turns
 /// changed (`None`: every change counts).
 pub(crate) fn made_by_task(changes: Vec<AgentChange>, touched: Option<&BTreeSet<String>>) -> Vec<AgentChange> {
@@ -3113,6 +3134,88 @@ pub(crate) struct TurnStart {
     /// before that named them by file alone.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stamped: bool,
+    /// Only in the task file, see [`saved_turns`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_previous: Option<SincePrevious>,
+}
+
+/// What a turn saved as its difference from the one before it no longer has.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct SincePrevious {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    before: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    saved: BTreeSet<String>,
+}
+
+/// How the task file keeps its turns: each records every file changed or untracked as it began,
+/// which in a checkout with thousands of them is nearly the same list each time. A long list is
+/// written as its difference from the previous turn's.
+pub(crate) mod saved_turns {
+    use super::{SincePrevious, TurnStart};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+    use std::borrow::Cow;
+
+    /// Shorter lists are written whole.
+    pub(super) const LONG: usize = 200;
+
+    pub(crate) fn serialize<S: Serializer>(turns: &[Option<TurnStart>], to: S) -> Result<S::Ok, S::Error> {
+        let mut previous: Option<&TurnStart> = None;
+        let packed = turns.iter().map(|turn| {
+            let turn = turn.as_ref()?;
+            let from = previous.replace(turn);
+            Some(from.and_then(|from| difference(from, turn)).map_or(Cow::Borrowed(turn), Cow::Owned))
+        });
+        packed.collect::<Vec<_>>().serialize(to)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Option<TurnStart>>, D::Error> {
+        let mut turns = Vec::<Option<TurnStart>>::deserialize(from)?;
+        let mut previous: Option<usize> = None;
+        for i in 0..turns.len() {
+            let (earlier, rest) = turns.split_at_mut(i);
+            let Some(turn) = &mut rest[0] else { continue };
+            if let Some(gone) = turn.since_previous.take() {
+                let base = previous
+                    .and_then(|p| earlier[p].as_ref())
+                    .ok_or_else(|| D::Error::custom("a turn is saved without the one it follows"))?;
+                let mut before = base.before.clone();
+                before.retain(|rel, _| !gone.before.contains(rel));
+                before.append(&mut turn.before);
+                turn.before = before;
+                turn.saved.extend(base.saved.difference(&gone.saved).cloned());
+            }
+            previous = Some(i);
+        }
+        Ok(turns)
+    }
+
+    fn difference(from: &TurnStart, turn: &TurnStart) -> Option<TurnStart> {
+        if turn.before.len() < LONG {
+            return None;
+        }
+        let new = || turn.before.iter().filter(|(rel, stamp)| from.before.get(*rel) != Some(*stamp));
+        let gone = || from.before.keys().filter(|rel| !turn.before.contains_key(*rel));
+        if new().count() + gone().count() > turn.before.len() / 2 {
+            return None;
+        }
+        Some(TurnStart {
+            unknown: turn.unknown.clone(),
+            head: turn.head.clone(),
+            heads: turn.heads.clone(),
+            before: new().map(|(rel, stamp)| (rel.clone(), *stamp)).collect(),
+            saved: turn.saved.difference(&from.saved).cloned().collect(),
+            missing: turn.missing.clone(),
+            links: turn.links.clone(),
+            linked: turn.linked.clone(),
+            changed: turn.changed.clone(),
+            stamped: turn.stamped,
+            since_previous: Some(SincePrevious {
+                before: gone().cloned().collect(),
+                saved: from.saved.difference(&turn.saved).cloned().collect(),
+            }),
+        })
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -3221,6 +3324,7 @@ pub(crate) fn save_initial_checkpoint(
                 linked: snap.linked.clone(),
                 changed: None,
                 stamped: true,
+                since_previous: None,
             },
         });
     };
@@ -3248,6 +3352,7 @@ pub(crate) fn save_initial_checkpoint(
             linked: snap.linked.clone(),
             changed: None,
             stamped: true,
+            since_previous: None,
         },
     })
 }
@@ -3288,6 +3393,7 @@ pub(crate) fn start_turn_cancellable(
         linked: BTreeSet::new(),
         changed: None,
         stamped: true,
+        since_previous: None,
     })
 }
 
@@ -3421,8 +3527,6 @@ pub(crate) fn changed_in_turn_full(
         return Ok(FullTurnDelta { end: BTreeMap::new(), committed: BTreeMap::new(), worktree, all });
     };
     let end = snapshot_files(&at, cancel)?.before;
-    let worktree = changed_between(&start.before, &end);
-    let mut all: BTreeSet<String> = worktree.iter().cloned().collect();
     let mut committed = BTreeMap::new();
     for repo in &at.repos {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
@@ -3430,10 +3534,11 @@ pub(crate) fn changed_in_turn_full(
         }
         let files = repo_committed_since(&at, start, repo)?;
         if !files.is_empty() {
-            all.extend(files.iter().cloned());
             committed.insert(root_key(repo.root()), files);
         }
     }
+    let worktree = changed_in_checkout(&at, start, &end, &committed);
+    let all = worktree.iter().chain(committed.values().flatten()).cloned().collect();
     Ok(FullTurnDelta { end, committed, worktree, all })
 }
 
@@ -3572,11 +3677,8 @@ pub(crate) fn changed_in_turn_scoped(
         insert_snapshot_rows(live_end, rows);
     }
 
-    let worktree = changed_between(&start.before, live_end);
-    let mut all: BTreeSet<String> = worktree.iter().cloned().collect();
-    for files in committed.values() {
-        all.extend(files.iter().cloned());
-    }
+    let worktree = changed_in_checkout(&at, start, live_end, committed);
+    let all = worktree.iter().chain(committed.values().flatten()).cloned().collect();
     Ok((worktree, all))
 }
 
@@ -6107,6 +6209,73 @@ mod tests {
             changed_in_turn_cancellable(&repo, &start, Some(&live)).unwrap(),
             changed_in_turn(&repo, &start).unwrap()
         );
+    }
+
+    #[test]
+    fn a_file_ignored_during_a_turn_is_not_changed_by_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = ide_core::canonicalize(tmp.path()).unwrap().join("repo");
+        std::fs::create_dir_all(repo.join("cache")).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        for name in ["cache/kept", "cache/edited", "cache/gone", "added"] {
+            std::fs::write(repo.join(name), "old\n").unwrap();
+        }
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+
+        let start = start_turn(&repo, &repo.parent().unwrap().join("turn")).unwrap();
+        let (mut live_end, mut committed) = (start.before.clone(), BTreeMap::new());
+        std::fs::write(repo.join(".gitignore"), "cache/\n").unwrap();
+        std::fs::write(repo.join("cache/edited"), "longer than before\n").unwrap();
+        std::fs::remove_file(repo.join("cache/gone")).unwrap();
+        // Committed as they were: out of the status and unchanged on disk too, but the turn's work.
+        git(&repo, &["add", "added", "a.txt", ".gitignore"]);
+        git(&repo, &["commit", "-q", "-m", "turn"]);
+
+        let (worktree, all) = changed_in_turn(&repo, &start).unwrap();
+        let expected = ["a.txt", "added", "cache/edited", "cache/gone"];
+        assert_eq!(BTreeSet::from_iter(worktree.iter().map(String::as_str)), BTreeSet::from(expected));
+        assert!(all.contains(".gitignore") && !all.contains("cache/kept"), "{all:?}");
+        let roots = std::slice::from_ref(&repo);
+        let scoped = changed_in_turn_scoped(&repo, &start, &mut live_end, &mut committed, &[], roots, None).unwrap();
+        assert_eq!(BTreeSet::from_iter(scoped.0), BTreeSet::from_iter(worktree));
+        assert_eq!(scoped.1, all);
+    }
+
+    #[test]
+    fn turns_with_long_lists_are_saved_as_differences() {
+        #[derive(Serialize, Deserialize)]
+        struct File {
+            #[serde(with = "saved_turns")]
+            turns: Vec<Option<TurnStart>>,
+        }
+        let name = |i: usize| format!("coverage/{i}.html");
+        let mut turn = TurnStart { stamped: true, ..Default::default() };
+        for i in 0..saved_turns::LONG * 10 {
+            turn.before.insert(name(i), Some((i as u64, 1_800_000_000_000_000_000 + i as u128)));
+            turn.saved.insert(name(i));
+        }
+        let first = turn.clone();
+        turn.before.insert(name(0), None);
+        turn.before.remove(&name(1));
+        turn.saved.remove(&name(1));
+        turn.before.insert("src/new.rs".into(), Some((3, 4)));
+        turn.saved.insert("src/new.rs".into());
+        turn.changed = Some(BTreeSet::from(["src/new.rs".to_owned()]));
+        let short = TurnStart { before: BTreeMap::from([(name(2), Some((1, 1)))]), ..Default::default() };
+        let turns = vec![None, Some(first.clone()), None, Some(turn.clone()), Some(short), Some(turn)];
+
+        let one = serde_json::to_vec(&first).unwrap().len();
+        let bytes = serde_json::to_vec(&File { turns: turns.clone() }).unwrap();
+        assert!(bytes.len() < one * 5 / 2, "{} bytes for turns of {one}", bytes.len());
+        let read: File = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(serde_json::to_value(&read.turns).unwrap(), serde_json::to_value(&turns).unwrap());
+        // A file from before lists were shortened reads the same.
+        let whole = serde_json::to_vec(&serde_json::json!({ "turns": turns })).unwrap();
+        let read: File = serde_json::from_slice(&whole).unwrap();
+        assert_eq!(serde_json::to_value(&read.turns).unwrap(), serde_json::to_value(&turns).unwrap());
     }
 
     #[test]

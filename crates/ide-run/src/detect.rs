@@ -1363,7 +1363,12 @@ pub(crate) fn project_python(root: &Path) -> (String, Vec<String>) {
     PyEnv::detect(root).python()
 }
 
-fn py_config(
+fn py_config(id: String, name: String, kind: &str, python: (String, Vec<String>), extra: &[&str]) -> RunConfig {
+    py_run_config(id, name, kind, python, extra).debug("debugpy")
+}
+
+/// Like [`py_config`] for commands `debugpy` cannot launch (`python -c`), so they run only.
+fn py_run_config(
     id: String,
     name: String,
     kind: &str,
@@ -1373,7 +1378,7 @@ fn py_config(
     args.extend(extra.iter().map(|a| (*a).to_owned()));
     let mut c = config(id, name, kind, &command, &[]);
     c.args = args;
-    c.debug("debugpy")
+    c
 }
 
 /// The variable a module-level `name = Flask(...)` / `name = FastAPI(...)` assigns, if any.
@@ -1436,6 +1441,102 @@ fn uses_unittest(root: &Path) -> bool {
         }
     }
     found
+}
+
+/// A `module:qualname` entry point of a `pyproject.toml` script, both dotted identifiers.
+fn entry_point_target(target: &str) -> Option<(&str, &str)> {
+    let (module, qualname) = target.split_once(':')?;
+    (dotted_identifier(module) && dotted_identifier(qualname)).then_some((module, qualname))
+}
+
+fn dotted_identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text.split('.').all(|part| {
+            let mut chars = part.chars();
+            matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
+                && chars.all(|c| c.is_alphanumeric() || c == '_')
+        })
+}
+
+/// The target of a Poetry script: a string, or a table with a `reference` and a console type.
+/// GUI scripts (`type = "gui"`) open no terminal and are not run configurations.
+fn poetry_script_reference(value: &toml::Value) -> Option<&str> {
+    match value {
+        toml::Value::String(reference) => Some(reference),
+        toml::Value::Table(table) => {
+            let kind = match table.get("type") {
+                None => "console",
+                Some(kind) => kind.as_str()?,
+            };
+            if kind != "console" {
+                return None;
+            }
+            table.get("reference").and_then(toml::Value::as_str)
+        }
+        _ => None,
+    }
+}
+
+fn valid_script_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+fn add_console_script(
+    scripts: &mut BTreeMap<String, String>,
+    targets: &mut HashSet<String>,
+    name: &str,
+    reference: &str,
+) {
+    if !valid_script_name(name) || scripts.contains_key(name) || entry_point_target(reference).is_none() {
+        return;
+    }
+    if !targets.insert(reference.to_owned()) {
+        return;
+    }
+    scripts.insert(name.to_owned(), reference.to_owned());
+}
+
+/// The project's console scripts from `pyproject.toml`: PEP 621 `[project.scripts]` and
+/// `[project.gui-scripts]`, and Poetry `[tool.poetry.scripts]`. Sorted by script name; a name or
+/// target listed twice (in both layouts, for example) is offered once.
+fn console_scripts(manifest: &toml::Table) -> Vec<(String, String)> {
+    let mut scripts = BTreeMap::new();
+    let mut targets = HashSet::new();
+    let project = manifest.get("project").and_then(toml::Value::as_table);
+    for section in ["scripts", "gui-scripts"] {
+        let table = project.and_then(|p| p.get(section)).and_then(toml::Value::as_table);
+        for (name, value) in table.into_iter().flatten() {
+            if let Some(reference) = value.as_str() {
+                add_console_script(&mut scripts, &mut targets, name, reference);
+            }
+        }
+    }
+    let poetry = manifest
+        .get("tool")
+        .and_then(toml::Value::as_table)
+        .and_then(|tool| tool.get("poetry"))
+        .and_then(toml::Value::as_table)
+        .and_then(|poetry| poetry.get("scripts"))
+        .and_then(toml::Value::as_table);
+    for (name, value) in poetry.into_iter().flatten() {
+        if let Some(reference) = poetry_script_reference(value) {
+            add_console_script(&mut scripts, &mut targets, name, reference);
+        }
+    }
+    scripts.into_iter().collect()
+}
+
+/// The `python -c` code importing `module` and calling `qualname` (through `getattr` for a
+/// dotted name), exiting with its return value as the wrapper `pip` installs for a console
+/// script does.
+fn console_script_code(name: &str, module: &str, qualname: &str) -> String {
+    // Its name, not `-c`, is what the script's usage text shows.
+    let mut code = format!("import importlib, sys; sys.argv[0] = '{name}'; fn = importlib.import_module('{module}');");
+    for attr in qualname.split('.') {
+        code.push_str(&format!(" fn = getattr(fn, '{attr}');"));
+    }
+    code.push_str(" sys.exit(fn())");
+    code
 }
 
 /// Python configurations of the project at `root`, a folder of the opened project `top`.
@@ -1510,6 +1611,21 @@ fn detect_python(top: &Path, root: &Path, out: &mut Vec<RunConfig>) {
             env.python(),
             &["-m", &m],
         ));
+    }
+    if let Some(manifest) = read_toml(&root.join("pyproject.toml")) {
+        for (name, target) in console_scripts(&manifest) {
+            let Some((module, qualname)) = entry_point_target(&target) else { continue };
+            let code = console_script_code(&name, module, qualname);
+            // `debugpy` has no launch conversion for `python -c` (`src/features/debugger/launch.ts`),
+            // so project console scripts run only.
+            out.push(py_run_config(
+                format!("python:script:{name}"),
+                format!("python {name}"),
+                "python",
+                env.python(),
+                &["-c", &code],
+            ));
+        }
     }
     // Only an environment of the folder itself makes it a pytest project: one borrowed from a
     // parent would give every folder with a `requirements.txt` its own pytest run. Runner
@@ -2189,5 +2305,104 @@ mod tests {
         write_file(root, "tests/test_x.py", "import unittest\n");
         let ids: Vec<_> = detect(root).into_iter().map(|c| c.id).collect();
         assert_eq!(ids, vec!["unittest".to_owned()]);
+    }
+
+    #[test]
+    fn python_console_scripts_from_pyproject_are_run_only_configurations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_file(
+            root,
+            "pyproject.toml",
+            r#"[project]
+name = "demo"
+
+[project.scripts]
+cli = "myapp.cli:main"
+
+[project.gui-scripts]
+app = "myapp.gui:run"
+
+[tool.poetry.scripts]
+tool = "pkg.mod:run"
+helper = { reference = "pkg.mod:Helper.run", type = "console" }
+cli = "other.mod:main"
+# After `tool` in the table's (sorted) key order, so `tool` is the one offered for this target.
+zdrop = "pkg.mod:run"
+gui = { reference = "pkg.gui:main", type = "gui" }
+bad = "not a target"
+url = "https://example.com"
+empty = ""
+padded = " pkg.mod:run"
+broken = { type = "console" }
+number = 3
+"#,
+        );
+        let configs = detect(root);
+        let listed: Vec<(&str, &str)> = configs.iter().map(|c| (c.id.as_str(), c.name.as_str())).collect();
+        assert_eq!(
+            listed,
+            [
+                ("python:script:app", "python app"),
+                ("python:script:cli", "python cli"),
+                ("python:script:helper", "python helper"),
+                ("python:script:tool", "python tool"),
+            ]
+        );
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        for c in &configs {
+            assert_eq!(c.kind, "python");
+            assert_eq!(c.command, python);
+            assert_eq!(c.args.len(), 2);
+            assert_eq!(c.args[0], "-c");
+            assert!(c.detected && !c.is_test);
+            assert_eq!(c.debug_adapter, None);
+        }
+        assert_eq!(
+            configs[1].args[1],
+            concat!(
+                "import importlib, sys; sys.argv[0] = 'cli'; ",
+                "fn = importlib.import_module('myapp.cli'); fn = getattr(fn, 'main'); sys.exit(fn())"
+            )
+        );
+        assert_eq!(
+            configs[2].args[1],
+            concat!(
+                "import importlib, sys; sys.argv[0] = 'helper'; ",
+                "fn = importlib.import_module('pkg.mod'); fn = getattr(fn, 'Helper'); fn = getattr(fn, 'run'); sys.exit(fn())"
+            )
+        );
+    }
+
+    #[test]
+    fn python_console_scripts_use_the_project_venv() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let bin = if cfg!(windows) { "Scripts" } else { "bin" };
+        let exe = if cfg!(windows) { "python.exe" } else { "python" };
+        let python = format!(".venv/{bin}/{exe}");
+        write_file(root, &python, "");
+        write_file(
+            root,
+            "pyproject.toml",
+            "[project]\nname = \"demo\"\n\n[project.scripts]\ncli = \"myapp.cli:main\"\n",
+        );
+        let configs = detect(root);
+        let cli = configs.iter().find(|c| c.id == "python:script:cli").expect("cli script");
+        assert_eq!(cli.name, "python cli");
+        assert_eq!(cli.kind, "python");
+        assert_eq!(cli.command, python);
+        assert_eq!(
+            cli.args,
+            [
+                "-c".to_owned(),
+                concat!(
+                    "import importlib, sys; sys.argv[0] = 'cli'; ",
+                    "fn = importlib.import_module('myapp.cli'); fn = getattr(fn, 'main'); sys.exit(fn())"
+                )
+                .to_owned(),
+            ]
+        );
+        assert_eq!(cli.debug_adapter, None);
     }
 }

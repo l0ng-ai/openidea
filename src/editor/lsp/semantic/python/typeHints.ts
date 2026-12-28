@@ -16,8 +16,9 @@ import { commands, nextRequestId, type InlayHint, type TextEdit } from "@/platfo
 import { tx } from "@/platform/i18n";
 import { docOf, lspRequest } from "../../lsp";
 import { offsetToPos, offsetsToRange, posToOffset, textEditsToChanges } from "../../positions";
-import { readFileLines } from "../../files";
-import { useProject } from "@/platform/project";
+import { requiresPythonMinor } from "./pyproject";
+
+export { requiredMinor } from "./pyproject";
 
 /** A name to annotate: the end of the name is where its annotation goes. */
 interface Slot {
@@ -106,15 +107,8 @@ export function minorNeeded(type: string): number {
   return /\b(?:list|dict|set|frozenset|tuple|type)\[/.test(type) ? 9 : 0;
 }
 
-/** The lowest Python 3 minor version `requires-python` allows, or 0 when unknown. */
-export function requiredMinor(pyproject: readonly string[]): number {
-  const spec = pyproject.map((l) => /^\s*requires-python\s*=\s*["']([^"']*)["']/.exec(l)?.[1]).find(Boolean);
-  const m = spec && /(?:>=|~=|==)\s*3\.(\d+)/.exec(spec);
-  return m ? Number(m[1]) : 0;
-}
-
 /** The newest syntax the file's evaluated annotations may use (99: anything, under the future import). */
-export async function annotationMinor(tree: Tree, text: Text): Promise<number> {
+export async function annotationMinor(tree: Tree, text: Text, path: string): Promise<number> {
   const top = tree.topNode;
   const imports = [top, ...top.getChildren("StatementGroup")].flatMap((node) => node.getChildren("ImportStatement"));
   for (const statement of imports) {
@@ -133,9 +127,7 @@ export async function annotationMinor(tree: Tree, text: Text): Promise<number> {
     );
     if (annotations) return 99;
   }
-  const root = useProject.getState().project?.root;
-  const lines = root ? await readFileLines(`${root}/pyproject.toml`).catch(() => null) : null;
-  return lines ? requiredMinor(lines) : 0;
+  return requiresPythonMinor(path);
 }
 
 export const BUILTINS = new Set([
@@ -209,7 +201,7 @@ export async function pythonTypeHintIntentions(view: EditorView, signal: AbortSi
     commands.lspInlayHints(doc.doc, offsetsToRange(state.doc, span.from, span.to)),
   ).catch(() => [] as InlayHint[]);
   const evaluated = target.kind === "function" || target.evaluated;
-  const minor = evaluated ? await annotationMinor(tree, state.doc) : 99;
+  const minor = evaluated ? await annotationMinor(tree, state.doc, doc.path) : 99;
   if (signal.aborted || view.state.doc !== state.doc) return [];
   const usable = (a: Annotation | null): Annotation | null => (a && minorNeeded(a.label) <= minor ? a : null);
   const fromHint = (h: InlayHint | undefined): Annotation | null =>

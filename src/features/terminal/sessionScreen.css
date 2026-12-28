@@ -28,7 +28,7 @@
 /* xterm draws scrollback in a sibling of this background layer. */
 .xterm .xterm-viewport {
   overflow-y: hidden;
-  background-color: var(--bg-island, var(--bg-app)) !important;
+  background-color: var(--bg-console) !important;
 }
 .xterm-screen {
   isolation: isolate;
