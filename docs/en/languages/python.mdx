@@ -330,12 +330,13 @@ The check reads only the syntax tree and does not depend on basedpyright or Ruff
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
 
-| Configuration         | When                                                                                                                                                                             |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `python -m <package>` | A package in the project root or `src/` has a `__main__.py`                                                                                                                      |
-| `pytest`              | The project uses pytest: `pytest.ini`, `tox.ini`, `conftest.py`, `[tool:pytest]` in `setup.cfg`, pytest in `pyproject.toml` or a requirements file, or pytest in the environment |
-| `manage.py runserver` | A `manage.py` is present (Django)                                                                                                                                                |
-| `manage.py test`      | A `manage.py` is present (Django tests)                                                                                                                                          |
+| Configuration         | When                                                                                                                                                                                           |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `python -m <package>` | A package in the project root or `src/` has a `__main__.py`                                                                                                                                    |
+| `python <script>`     | A console script in `pyproject.toml`: `[project.scripts]`, `[project.gui-scripts]` or `[tool.poetry.scripts]` (Poetry GUI scripts are skipped). These configurations run without the debugger. |
+| `pytest`              | The project uses pytest: `pytest.ini`, `tox.ini`, `conftest.py`, `[tool:pytest]` in `setup.cfg`, pytest in `pyproject.toml` or a requirements file, or pytest in the environment               |
+| `manage.py runserver` | A `manage.py` is present (Django)                                                                                                                                                              |
+| `manage.py test`      | A `manage.py` is present (Django tests)                                                                                                                                                        |
 
 Tools run through the project's manager: `uv run` when there is a `uv.lock`, `poetry run` with a `poetry.lock`, `pdm run` with a `pdm.lock`, the tools of `.venv` or `venv`, or `pixi run` for a pixi environment. When you select an interpreter in settings, the configurations use it directly.
 
