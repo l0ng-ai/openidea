@@ -163,6 +163,101 @@ describe("is_null()", () => {
   });
 });
 
+describe("get_class()", () => {
+  it.each([
+    ["class A { function f() { return get_class(); } }", "class A { function f() { return self::class; } }"],
+    ["trait T { function f() { return get_class($this); } }", "trait T { function f() { return static::class; } }"],
+    ["enum E { function f() { return \\get_class(); } }", "enum E { function f() { return self::class; } }"],
+    [
+      "class A { function f() { return fn() => get_class($this); } }",
+      "class A { function f() { return fn() => static::class; } }",
+    ],
+    ["$n = get_class($x);", "$n = $x::class;"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("needs a method for 'self' and '$this', and a variable argument", () => {
+    expect(rewrites("$n = get_class();")).toEqual([]);
+    expect(rewrites("$n = get_class($this);")).toEqual([]);
+    expect(rewrites("class A { function f() { function g() { return get_class(); } } }")).toEqual([]);
+    expect(rewrites("$n = get_class($a->b);")).toEqual([]);
+    expect(rewrites("$n = get_class($a, $b);")).toEqual([]);
+  });
+
+  it("needs PHP 5.5, and PHP 8.0 for a variable", () => {
+    const body = "class A { function f() { $a = get_class(); $b = get_class($o); } }";
+    setSettings("7.4");
+    expect(rewrites(body).map(([t]) => t)).toEqual(["get_class()"]);
+    setSettings("5.4");
+    expect(rewrites(body)).toEqual([]);
+  });
+});
+
+describe("type casts", () => {
+  it.each([
+    ["$i = intval($x);", "$i = (int) $x;"],
+    ["$f = floatval($a['k']);", "$f = (float) $a['k'];"],
+    ["$f = \\doubleval($o->p);", "$f = (float) $o->p;"],
+    ["$s = strval(f());", "$s = (string) f();"],
+    ["$b = BoolVal(-$x);", "$b = (bool) -$x;"],
+    ["$i = intval($a + $b);", "$i = (int) ($a + $b);"],
+    ["$i = intval($x) ** 2;", "$i = ((int) $x) ** 2;"],
+    ["$i = 2 ** intval($x);", "$i = 2 ** (int) $x;"],
+    ["$c = strval($x)[0];", "$c = ((string) $x)[0];"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("leaves a base, spread and named arguments alone", () => {
+    expect(rewrites("$i = intval($x, 16);")).toEqual([]);
+    expect(rewrites("$i = intval(...$a);")).toEqual([]);
+    expect(rewrites("$i = intval(value: $x);")).toEqual([]);
+    expect(rewrites("$i = $o->intval($x);")).toEqual([]);
+  });
+});
+
+describe("combined assignment", () => {
+  it.each([
+    ["$x = $x + 1;", "$x += 1;"],
+    ["$x = $x - $a * $b;", "$x -= $a * $b;"],
+    ["$this->n = $this->n * 2;", "$this->n *= 2;"],
+    ["$a['k'] = $a[ 'k' ] | 4;", "$a['k'] |= 4;"],
+    ["self::$c = self::$c % 3;", "self::$c %= 3;"],
+    ["$x = $x ** 2 ** 3;", "$x **= 2 ** 3;"],
+    ["$x = $x << 1;", "$x <<= 1;"],
+    ["$x = $x & $m;", "$x &= $m;"],
+    ["$s = $s . 'a';", "$s .= 'a';"],
+    ["$s = $s . 'a' . $b . 'c';", "$s .= 'a' . $b . 'c';"],
+    ["$x = $x ?? [];", "$x ??= [];"],
+    ["f($x = $x + 1);", "f($x += 1);"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("leaves other shapes alone", () => {
+    for (const body of [
+      "$x = 1 + $x;",
+      "$x = $x - $a - $b;",
+      "$x = $x && $y;",
+      "$x = $x == 1;",
+      "$x = $y + 1;",
+      "$a[$i++] = $a[$i++] + 1;",
+      "$a[f()] = $a[f()] + 1;",
+      "$x = $x /* c */ + 1;",
+      "$x += $x + 1;",
+      "$x = &$x;",
+    ]) {
+      expect(rewrites(body), body).toEqual([]);
+    }
+  });
+
+  it("needs PHP 7.4 for '??='", () => {
+    setSettings("7.3");
+    expect(rewrites("$x = $x ?? 1; $y = $y + 1;").map(([t]) => t)).toEqual(["$y = $y + 1"]);
+  });
+});
+
 describe("Alt+Enter and the inspection", () => {
   it("offers the fix at the caret, also with the inspection off", () => {
     const view = mount("<?php if (is_n¦ull($x)) {}");
