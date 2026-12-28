@@ -6575,8 +6575,8 @@ impl LspManager {
         Ok(found)
     }
 
-    /// Whether the archive behind a cached library class changed since it was read.
-    /// Stats the archive: call from a blocking worker.
+    /// Whether the archive (or class file) behind a cached class changed since it was read.
+    /// Stats it: call from a blocking worker.
     pub fn library_class_changed(&self, uri: &str) -> bool {
         let Some(stamp) = self.virtual_stamps.lock().get(uri).copied() else { return false };
         virtual_doc::archive_modified(uri) != Some(stamp)
@@ -6644,6 +6644,8 @@ impl LspManager {
             cache.remove(uri);
             self.jdt_text_servers.lock().remove(uri);
         }
+        // jdtls keeps the class it decompiled from this path before.
+        let recompiled = virtual_doc::class_file(uri).is_some() && self.virtual_stamps.lock().contains_key(uri);
         let jar_class = scheme == "jar" && library_source::parse(uri).is_some_and(|e| e.entry.ends_with(".class"));
         if scheme == "jar" {
             let found = {
@@ -6677,6 +6679,9 @@ impl LspManager {
                 .await
                 .map(|v| v.and_then(|v| v.get("text").and_then(Value::as_str).map(str::to_owned)))
             } else if class_file && languages.iter().any(|l| l.as_str() == "java") {
+                if recompiled && t.server.name == jdtls::SERVER {
+                    self.clear_decompiled(t).await;
+                }
                 self.call::<_, Option<String>>(t, "java/classFileContents", json!({ "uri": uri }), None, LONG_TIMEOUT)
                     .await
             } else if scheme == "csharp" && t.server.name == "csharp-ls" {

@@ -957,7 +957,6 @@
   "Newer dependency version available": "Доступна более новая версия зависимости",
   "Not found": "Не найдено",
   "Not found on PATH": "Не найдено в PATH",
-  "Reports newer crate versions that Cargo.toml requirements do not already allow.": "Сообщает о более новых версиях крейтов, которые еще не разрешены требованиями в Cargo.toml.",
   "Serializable class without 'serialVersionUID'": "Сериализуемый класс без 'serialVersionUID'",
   "Reports classes that implement Serializable but declare no serialVersionUID field. Alt+Enter on the class name adds a default or a generated ID. The Java language server checks it, and restarts when this is changed.": "Сообщает о классах, которые реализуют Serializable, но не объявляют поле serialVersionUID. Нажатие Alt+Enter на имени класса добавляет идентификатор по умолчанию или сгенерированный идентификатор. Это проверяется языковым сервером Java, который перезапускается при изменении данного параметра.",
   "Run `auggie login` in a terminal.": "Выполните `auggie login` в терминале.",

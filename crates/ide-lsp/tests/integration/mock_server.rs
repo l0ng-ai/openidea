@@ -7135,6 +7135,51 @@ async fn jdt_class_file_contents() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_recompiled_class_file_is_decompiled_again() {
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    h.open("App.java", "class App {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let class = h.root.join("App.class");
+    std::fs::write(&class, b"old").unwrap();
+    let uri = uri_of(&class);
+    // jdtls keeps what it decompiled from a path until its cache is dropped.
+    let kept: Arc<Mutex<Option<String>>> = Arc::default();
+    *s.responder.lock() = Some(Arc::new({
+        let class = class.clone();
+        move |_, method, params| match method {
+            "java/classFileContents" => {
+                let read = || format!("class App {{}} // {}", std::fs::read_to_string(&class).unwrap());
+                Some(json!(kept.lock().get_or_insert_with(read).clone()))
+            }
+            "workspace/executeCommand" if params["command"] == "openidea.java.refreshArchives" => {
+                assert!(params["arguments"][0].is_string(), "without an archive the command keeps the sources");
+                *kept.lock() = None;
+                Some(json!(0))
+            }
+            _ => None,
+        }
+    }));
+    assert_eq!(h.mgr.virtual_document(&uri).await.unwrap().text, "class App {} // old");
+    assert!(!h.mgr.library_class_changed(&uri));
+    let modified = std::fs::metadata(&class).unwrap().modified().unwrap();
+    std::fs::write(&class, b"new").unwrap();
+    let file = std::fs::File::options().write(true).open(&class).unwrap();
+    file.set_modified(modified + Duration::from_secs(5)).unwrap();
+    assert!(h.mgr.library_class_changed(&uri));
+    assert_eq!(h.mgr.virtual_document(&uri).await.unwrap().text, "class App {} // new");
+    let refreshes = || {
+        s.requested("workspace/executeCommand")
+            .iter()
+            .filter(|p| p["command"] == "openidea.java.refreshArchives")
+            .count()
+    };
+    assert_eq!(refreshes(), 1);
+    h.mgr.virtual_document(&uri).await.unwrap();
+    assert_eq!(refreshes(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn jdt_library_sources_reload_with_the_attachment_encoding() {
     let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
     h.open("App.java", "import example.encoding.EncodingSample;\n");

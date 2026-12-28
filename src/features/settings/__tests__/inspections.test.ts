@@ -123,7 +123,7 @@ describe("inspections tree", () => {
     expect(tree.map((g) => g.name)).toEqual([
       "C/C++",
       "C#",
-      "Cargo",
+      "Dependencies",
       "Django",
       "EditorConfig",
       "General",

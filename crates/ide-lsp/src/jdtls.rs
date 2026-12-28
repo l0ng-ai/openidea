@@ -1435,6 +1435,26 @@ impl LspManager {
         result
     }
 
+    /// Drops the sources jdtls decompiled: it keeps them by path, also when the class file is built
+    /// again.
+    pub(crate) async fn clear_decompiled(&self, target: &Target) {
+        // Any archive makes the command drop them.
+        let params = json!({ "command": "openidea.java.refreshArchives", "arguments": ["recompiled.class"] });
+        let cancel = CancellationToken::new();
+        let request = Self::jdtls_instance_request(
+            &target.server,
+            &target.run,
+            "workspace/executeCommand",
+            params,
+            COMMAND_TIMEOUT,
+            &cancel,
+            0,
+        );
+        if let Err(e) = request.await {
+            tracing::debug!("openidea.java.refreshArchives: {e}");
+        }
+    }
+
     /// Pause autobuild before resolving the launch classpath. That query takes the
     /// Java project's workspace scheduling rule, draining the interrupted autobuild.
     /// Keep this guard until Maven outputs have been copied out of JDT's reach.
