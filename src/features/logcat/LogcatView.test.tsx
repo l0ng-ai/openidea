@@ -458,12 +458,27 @@ describe("Logcat selection, copy and filter completion (#14269)", () => {
     filterInput.focus();
     fireEvent.change(filterInput, { target: { value: "ta", selectionStart: 2 } });
 
-    expect(screen.getByRole("option", { name: /tag:/ })).toBeVisible();
+    expect(screen.getByRole("option", { name: /^tag:/ })).toBeVisible();
     fireEvent.keyDown(filterInput, { key: "Tab" });
     expect(useLogcat.getState().query).toBe("tag:");
 
     // Value suggestions for `tag:` appear immediately after accepting the key.
     expect(screen.getByRole("option", { name: /GlideLoader/ })).toBeVisible();
+    // Lines that arrive meanwhile don't reorder the open list.
+    act(() => {
+      stream!.onmessage([
+        {
+          time: "11-04 12:52:40.123",
+          pid: 101,
+          tid: 101,
+          level: "info",
+          tag: "Chatty",
+          message: "again",
+          processName: "com.example.app",
+        },
+      ]);
+    });
+    expect(screen.queryByRole("option", { name: /Chatty/ })).toBeNull();
     fireEvent.keyDown(filterInput, { key: "Enter" });
     expect(useLogcat.getState().query).toBe("tag:GlideLoader ");
   });
