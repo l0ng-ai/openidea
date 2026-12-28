@@ -111,7 +111,7 @@ import {
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
-import { promptInput } from "@/workbench/inputDialogs";
+import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
 import { followLaunchBuild } from "@/workbench/contributions";
 import { UnityTestRunEvents } from "./testing/unity";
 import { unityConsoleLines } from "./unityConsole";
@@ -1323,17 +1323,6 @@ async function runUnityTestsSession(sessionId: string, generation: number, confi
   }
 }
 
-async function remoteElevationPassword(): Promise<string | null> {
-  return promptInput({
-    title: tx("Run with elevated privileges"),
-    label: tx("Enter the password for sudo on the remote host:"),
-    hint: tx("Used once for this launch and not saved."),
-    secret: true,
-    keepWhitespace: true,
-    validate: (value) => (value.length > 0 ? null : tx("Password is required")),
-  });
-}
-
 /** Starts `config`, reusing the tab of a finished (or the given) session (see `reusableTab`). */
 export async function startRun(
   config: RunConfig,
@@ -1705,8 +1694,8 @@ async function startRunIn(
       return getSession(sessionId) ?? null;
     if (agentNote) enqueue(sessionId, { kind: "system", text: agentNote });
     let elevationPassword: string | null = null;
-    if (started.elevated && isRemoteWindow()) {
-      elevationPassword = await remoteElevationPassword();
+    if (started.elevated && needsSudoPassword()) {
+      elevationPassword = await promptSudoPassword();
       if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
         return getSession(sessionId) ?? null;
       if (elevationPassword === null) {

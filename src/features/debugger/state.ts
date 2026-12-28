@@ -3,7 +3,7 @@
  * (threads, frames, locals) after each stop.
  */
 import { tx } from "@/platform/i18n";
-import { promptInput } from "@/workbench/inputDialogs";
+import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
 import { logError } from "@/platform/errorLog";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { executeAction, getAction } from "@/platform/actions";
@@ -1084,17 +1084,6 @@ function attachedAt(cwd: string | null): (() => AttachedModule) | undefined {
   return () => ({ ...(cwd === root ? modulesRunFrom(root, cwd) : { module: cwd }), test: false });
 }
 
-async function remoteElevationPassword(): Promise<string | null> {
-  return promptInput({
-    title: tx("Run with elevated privileges"),
-    label: tx("Enter the password for sudo on the remote host:"),
-    hint: tx("Used once for this launch and not saved."),
-    secret: true,
-    keepWhitespace: true,
-    validate: (value) => (value.length > 0 ? null : tx("Password is required")),
-  });
-}
-
 export async function startSession(
   launch: LaunchConfig,
   options: {
@@ -1121,8 +1110,8 @@ export async function startSession(
   // Attaching to a JVM that may be gone: the finished session stays until the attach succeeds.
   const afterDetach = justDetached(options.process, launch.adapter);
   let elevationPassword: string | null = null;
-  if (launch.elevated && isRemoteWindow() && !options.start) {
-    elevationPassword = await remoteElevationPassword();
+  if (launch.elevated && needsSudoPassword() && !options.start) {
+    elevationPassword = await promptSudoPassword();
     if (elevationPassword === null) return null;
   }
   const previousActive = useDebug.getState().active;
