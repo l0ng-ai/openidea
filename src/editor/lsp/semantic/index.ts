@@ -181,8 +181,8 @@ interface ServerTokenRanges {
 }
 
 /**
- * The marks `semanticRanges` gives `tokens`, with `kindOf` resolving each identifier's kind and `touch`
- * skipping tokens that do not meet the windows being recomputed.
+ * The marks `semanticRanges` gives `tokens`, with `kindOf` resolving each identifier's kind and `windows`
+ * (whole lines) leaving out the tokens of other lines.
  */
 function serverTokenRanges(
   doc: Text,
@@ -191,13 +191,14 @@ function serverTokenRanges(
   semantics: LanguageSemantics | undefined,
   tree: Tree | undefined,
   kindOf: ((from: number, to: number) => string | undefined) | undefined,
-  touch?: (from: number, to: number) => boolean,
+  windows?: ReadonlyArray<{ from: number; to: number }>,
 ): ServerTokenRanges {
   const marks: SemanticRange[] = [];
   const extents: Array<{ from: number; to: number }> = [];
   const { data, tokenTypes, tokenModifiers } = tokens;
   // Servers with a `local` modifier (TypeScript) tell module-level variables apart.
   const marksLocals = tokenModifiers.includes("local");
+  const rows = windows?.map((w) => [doc.lineAt(w.from).number - 1, doc.lineAt(w.to).number - 1] as const);
   for (let i = 0; i + 4 < data.length; i += 5) {
     const line = data[i]!,
       col = data[i + 1]!,
@@ -205,11 +206,11 @@ function serverTokenRanges(
       typeIdx = data[i + 3]!,
       mods = data[i + 4]!;
     if (line >= doc.lines || len <= 0) continue;
+    if (rows && !rows.some(([first, last]) => line >= first && line <= last)) continue;
     const l = doc.line(line + 1);
     const from = l.from + Math.min(col, l.length);
     const to = Math.min(from + len, l.to);
     if (from >= to) continue;
-    if (touch && !touch(from, to)) continue;
     const type = tokenTypes[typeIdx] ?? "";
     const kind = kindOf?.(from, to);
     const names: string[] = [];
@@ -396,6 +397,8 @@ const semanticPlugin = ViewPlugin.fromClass(
     private wholeQueued = false;
     /** Edited ranges (in the current document) since the last whole-file answer, for a windowed server apply. */
     private editRanges: Array<{ from: number; to: number }> | null = null;
+    /** An answer shown in the edited and visible lines whose slices for the rest of the file have not all run. */
+    private unspread: { doc: Text; tokens: SemanticTokens } | null = null;
     /** The tokens of a document the server answers by range, and the lines (0-based, inclusive) asked so far. */
     private ranged: { doc: Text; tokens: SemanticTokens; lines: Array<[number, number]> } | null = null;
     /** The range request in flight: one at a time, so fast scrolling doesn't pile them up. */
@@ -626,10 +629,47 @@ const semanticPlugin = ViewPlugin.fromClass(
           add.push(markFor(r.className, r.source).range(r.from, r.to));
       return deco.update({ filter: () => false, filterFrom: w.from, filterTo: w.to, add, sort: true });
     }
+    /** The marks shown now with `windows` (whole lines) coloured from `tokens` and the parse tree. */
+    private serverWindows(
+      doc: Text,
+      tokens: SemanticTokens,
+      windows: Array<{ from: number; to: number }>,
+      semantics: LanguageSemantics,
+    ): DecorationSet {
+      const state = this.view.state;
+      const tree = syntaxTree(state);
+      const rainbow = this.rainbow;
+      const { syntax, fallback } = semantics.rangesIn!(
+        tree,
+        doc,
+        windows,
+        rainbow ? (name) => `cm-sem-rainbow-${rainbowIndex(name)}` : undefined,
+        editorPrefs().docstringFormat,
+      );
+      let wholeSymbols: Map<string, string> | null = null;
+      const kindOf = semantics.symbolKindAt
+        ? (from: number, to: number) => semantics.symbolKindAt!(tree, doc, from, to)
+        : semantics.symbolKinds
+          ? (from: number, to: number) => {
+              wholeSymbols ??= semantics.symbolKinds!(tree, doc);
+              return wholeSymbols.get(`${from}:${to}`);
+            }
+          : undefined;
+      const server = serverTokenRanges(doc, tokens, rainbow, semantics, tree, kindOf, windows);
+      const covered = rangeCoverage([...syntax]);
+      const serverCovered = rangeCoverage(server.extents);
+      const freshFallback = fallback.filter(
+        (r) => nonEmpty(r) && !covered(r.from, r.to) && !serverCovered(r.from, r.to),
+      );
+      const serverMarks = server.marks.filter((r) => !covered(r.from, r.to));
+      let deco = state.field(semanticField);
+      for (const w of windows) deco = this.applyServerWindowRanges(deco, doc, w, syntax, serverMarks, freshFallback);
+      return deco;
+    }
     /**
-     * Applies a fresh whole-file server answer to the edited and visible lines only, as `refreshWindows`
-     * recomputes the parse tree: the rest of the file keeps its mapped marks. Returns false when the language
-     * has no windowed semantics or the file's windows are past the limits, so the caller decorates all of it.
+     * Applies a fresh whole-file server answer to the edited and visible lines at once, as `refreshWindows`
+     * recomputes the parse tree, and to the rest of the file in slices. Returns false when the language has no
+     * windowed semantics or the file's windows are past the limits, so the caller decorates all of it.
      */
     private applyServerWindows(doc: Text, tokens: SemanticTokens): boolean {
       const state = this.view.state;
@@ -639,56 +679,16 @@ const semanticPlugin = ViewPlugin.fromClass(
       if (!semantics?.rangesIn || !edits) return false;
       const windows = lineWindows(doc, [...edits, this.view.viewport]);
       if (windows.length > MAX_WINDOWS || windows.reduce((n, w) => n + w.to - w.from, 0) > doc.length / 2) return false;
-      const tree = syntaxTree(state);
-      const rainbow = this.rainbow;
-      const { syntax, fallback } = semantics.rangesIn(
-        tree,
-        doc,
-        windows,
-        rainbow ? (name) => `cm-sem-rainbow-${rainbowIndex(name)}` : undefined,
-        editorPrefs().docstringFormat,
-      );
-      const within = (from: number, to: number) => windows.some((w) => from <= w.to && to >= w.from);
-      let wholeSymbols: Map<string, string> | null = null;
-      const kindOf = semantics.symbolKindAt
-        ? (from: number, to: number) => semantics.symbolKindAt!(tree, doc, from, to)
-        : semantics.symbolKinds
-          ? (from: number, to: number) => {
-              if (!wholeSymbols) wholeSymbols = semantics.symbolKinds!(tree, doc);
-              return wholeSymbols.get(`${from}:${to}`);
-            }
-          : undefined;
-      const server = serverTokenRanges(doc, tokens, rainbow, semantics, tree, kindOf, within);
-      const covered = rangeCoverage([...syntax]);
-      const serverCovered = rangeCoverage(server.extents);
-      const freshFallback = fallback.filter(
-        (r) => nonEmpty(r) && !covered(r.from, r.to) && !serverCovered(r.from, r.to),
-      );
-      const serverMarks = server.marks.filter((r) => !covered(r.from, r.to));
-      let deco = state.field(semanticField);
-      for (const w of windows) deco = this.applyServerWindowRanges(deco, doc, w, syntax, serverMarks, freshFallback);
-      this.view.dispatch({ effects: setSemantic.of(deco) });
+      this.view.dispatch({ effects: setSemantic.of(this.serverWindows(doc, tokens, windows, semantics)) });
       this.last = { doc, tokens };
       this.decorated = null;
       this.editRanges = null;
       this.pending = null;
       this.pendingEdit = false;
-      const firstLine = doc.lineAt(windows[0]!.from).number;
-      const lastLine = doc.lineAt(windows.at(-1)!.to).number;
-      let whole =
-        firstLine === 1 && lastLine === doc.lines && windows[0]!.from === 0 && windows.at(-1)!.to === doc.length;
-      for (let i = 1; whole && i < windows.length; i++)
-        whole = doc.lineAt(windows[i]!.from).number === doc.lineAt(windows[i - 1]!.to).number + 1;
-      if (whole) {
-        this.sliceToken++;
-        this.settle.cancel();
-        this.unsettled = false;
-        this.wholeQueued = false;
-        this.edited = null;
-        this.coloured = doc;
-      }
-      // Otherwise the settle pass still under way paints the remaining lines; `applyWindowRanges`
-      // keeps these fresh server marks (not `languageSyntax`) while recomputing the parse tree.
+      // An edit can change tokens anywhere (a renamed class and its uses): the other lines follow in slices.
+      this.unspread = { doc, tokens };
+      this.settle.cancel();
+      this.settlePass(doc);
       return true;
     }
     /**
@@ -700,6 +700,7 @@ const semanticPlugin = ViewPlugin.fromClass(
      * synchronous pass, as do languages without `rangesIn`.
      */
     settlePass(doc: Text) {
+      const tokens = this.unspread?.doc === doc ? this.unspread.tokens : null;
       const semantics = languageSemantics(docOf(this.view)?.language);
       if (!semantics?.rangesIn || highlightingLevelOf(this.view.state) === "none" || doc.length < SETTLE_SLICE_MIN)
         return this.refreshSyntax(doc);
@@ -716,11 +717,16 @@ const semanticPlugin = ViewPlugin.fromClass(
       const step = (index: number) => {
         if (this.destroyed || token !== this.sliceToken || this.view.state.doc !== doc) return;
         const state = this.view.state;
-        const tree = syntaxTree(state);
-        const { syntax, fallback } = semantics.rangesIn!(tree, state.doc, [windows[index]!], rainbow, format);
-        const deco = this.applyWindowRanges(state.field(semanticField), state.doc, windows[index]!, syntax, fallback);
+        const window = windows[index]!;
+        let deco: DecorationSet;
+        if (tokens) deco = this.serverWindows(doc, tokens, [window], semantics);
+        else {
+          const { syntax, fallback } = semantics.rangesIn!(syntaxTree(state), doc, [window], rainbow, format);
+          deco = this.applyWindowRanges(state.field(semanticField), doc, window, syntax, fallback);
+        }
         this.view.dispatch({ effects: setSemantic.of(deco) });
         if (index + 1 >= windows.length) {
+          this.unspread = null;
           this.unsettled = false;
           this.wholeQueued = false;
           this.edited = null;
@@ -755,6 +761,7 @@ const semanticPlugin = ViewPlugin.fromClass(
       if (deco.size !== before.size) this.view.dispatch({ effects: setSemantic.of(deco) });
     }
     refreshSyntax(doc: Text) {
+      if (this.unspread?.doc === doc) return this.decorate(doc, this.unspread.tokens);
       this.sliceToken++;
       this.unsettled = false;
       this.wholeQueued = false;
@@ -803,6 +810,7 @@ const semanticPlugin = ViewPlugin.fromClass(
     }
     decorate(doc: Text, tokens: SemanticTokens | null) {
       this.last = { doc, tokens };
+      this.unspread = null;
       this.editRanges = null;
       this.unsettled = false;
       this.sliceToken++;
@@ -874,8 +882,7 @@ const semanticPlugin = ViewPlugin.fromClass(
           this.editRanges = null;
           return;
         }
-        // After an edit the answer updates the edited and visible lines only; the mapped marks elsewhere
-        // stay until the lines they belong to are edited or scrolled into view.
+        // After an edit the edited and visible lines are updated first, the rest in slices.
         if (
           !wasRanged &&
           tokens?.data.length &&

@@ -110,7 +110,7 @@ function marks(view: EditorView, from = 0, to = view.state.doc.length): Mark[] {
 }
 
 describe("Python server colours after an edit", () => {
-  it("applies the whole-file answer in the edited and visible windows, keeping mapped marks elsewhere", async () => {
+  it("applies the whole-file answer in the edited and visible windows and then everywhere", async () => {
     const source = pythonSource(500);
     const view = await openPython(source, [tokensFor(source)]);
     const doc = () => view.state.doc;
@@ -142,6 +142,25 @@ describe("Python server colours after an edit", () => {
     expect(marks(view, bottom, bottom + 5).map((m) => m[2])).toContain("cm-sem-function");
     // The whole result is what a fresh editor on the final text and answer shows.
     const fresh = await openPython(text, [tokensFor(text)]);
+    expect(marks(view)).toEqual(marks(fresh));
+  });
+
+  it("recolours lines off screen that the edit gave another meaning", async () => {
+    const source = pythonSource(500);
+    const view = await openPython(source, [tokensFor(source)]);
+    const bottom = source.lastIndexOf("fetch");
+    expect(bottom).toBeGreaterThan(view.viewport.to);
+    // The edit turns `fetch` into something else for the server, everywhere.
+    view.dispatch({ changes: { from: 0, to: 5, insert: "class" } });
+    const text = view.state.doc.toString();
+    const answer = tokensFor(text);
+    answer.tokenTypes = ["property", "property", "variable"];
+    server.answers.push(answer);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const shown = marks(view, bottom, bottom + 5).map((m) => m[2]);
+    expect(shown).toContain("cm-sem-property");
+    expect(shown).not.toContain("cm-sem-function");
+    const fresh = await openPython(text, [answer]);
     expect(marks(view)).toEqual(marks(fresh));
   });
 
