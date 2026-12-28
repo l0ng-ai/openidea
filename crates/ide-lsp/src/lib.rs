@@ -4635,6 +4635,18 @@ impl LspManager {
         self.query_code_actions(doc, range, only, None).await.map(|q| q.actions)
     }
 
+    /// Like [`Self::code_actions`], only from servers that are already running and ready: never
+    /// waits for a server that is still starting.
+    pub async fn code_actions_now(&self, doc: DocId, range: Range, only: Vec<String>) -> IdeResult<Vec<CodeAction>> {
+        self.restore_revision(doc);
+        let snap = self.snapshot(doc)?;
+        let targets = self.doc_ready_now_targets(&snap, &snap.servers, |c| c.has("codeActionProvider"));
+        if targets.is_empty() {
+            return Err(unsupported(&snap.servers, "code actions"));
+        }
+        self.code_actions_for_targets(doc, &snap, &targets, range, &only, None).await.map(|q| q.actions)
+    }
+
     /// Like [`Self::code_actions`], cancellable, with the servers' advertised kinds.
     pub async fn code_action_query(
         &self,
@@ -4658,6 +4670,18 @@ impl LspManager {
         cancel: Option<&CancellationToken>,
     ) -> IdeResult<CodeActionQuery> {
         let (snap, targets) = self.doc_targets(doc, "code actions", |c| c.has("codeActionProvider")).await?;
+        self.code_actions_for_targets(doc, &snap, &targets, range, &only, cancel).await
+    }
+
+    async fn code_actions_for_targets(
+        &self,
+        doc: DocId,
+        snap: &DocSnap,
+        targets: &[Target],
+        range: Range,
+        only: &[String],
+        cancel: Option<&CancellationToken>,
+    ) -> IdeResult<CodeActionQuery> {
         let advertised_kinds = targets.iter().try_fold(Vec::<String>::new(), |mut acc, t| {
             for k in t.caps().code_action_kinds()? {
                 if !acc.contains(&k) {
@@ -4666,7 +4690,7 @@ impl LspManager {
             }
             Some(acc)
         });
-        let with_diagnostics = !source_actions_only(&only);
+        let with_diagnostics = !source_actions_only(only);
         let requests = targets.iter().map(|t| {
             let lsp_range = snap.range(t, range);
             let diagnostics: Vec<lsp::Diagnostic> = if with_diagnostics {
