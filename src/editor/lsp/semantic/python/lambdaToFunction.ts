@@ -10,6 +10,7 @@ import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { continuesLine, operandText } from "./conditional";
+import { wordUsed } from "./forToComprehension";
 import { hasSyntaxError } from "./invertIf";
 
 /** Statements whose parts run repeatedly, conditionally or after others have bound names. */
@@ -87,9 +88,8 @@ function canMoveAbove(state: EditorState, lambda: SyntaxNode, params: SyntaxNode
 }
 
 function unusedName(state: EditorState): string {
-  const words = new Set(state.doc.toString().match(/[\p{L}\p{N}_]+/gu));
   let name = "function";
-  for (let n = 1; words.has(name); n++) name = `function${n}`;
+  for (let n = 1; wordUsed(state, name); n++) name = `function${n}`;
   return name;
 }
 
