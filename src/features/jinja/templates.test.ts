@@ -1,6 +1,8 @@
 import { CompletionContext } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flaskTemplateRoots } from "@/editor/templateResolution";
+import { useProject } from "@/platform/project";
 
 const findFiles = vi.hoisted(() => vi.fn());
 const fsReadTexts = vi.hoisted(() => vi.fn());
@@ -283,6 +285,20 @@ describe("Flask template folders", () => {
         '# app = Flask(__name__, template_folder="comment")\ntext = "Flask(__name__, template_folder=\\"string\\")"',
       ),
     ).toEqual([]);
+  });
+
+  it("does not list a folder outside the project", async () => {
+    project({
+      "/p/app.py":
+        'app = Flask(__name__, template_folder="/home/me")\napi = Blueprint("a", __name__, template_folder="web")\n',
+    });
+    const before = useProject.getState().project;
+    useProject.setState({ project: { root: "/p" } as never });
+    try {
+      expect(await flaskTemplateRoots()).toEqual(["/p/web"]);
+    } finally {
+      useProject.setState({ project: before });
+    }
   });
 
   it("completes and navigates templates of a custom template_folder", async () => {

@@ -367,7 +367,12 @@ async function discoverFlaskRoots(): Promise<string[]> {
     if (text === undefined) continue;
     roots.push(...flaskTemplateFolders(path, text));
   }
-  return [...new Set(roots)].sort();
+  const found = [...new Set(roots)].sort();
+  const { project } = useProject.getState();
+  if (!project) return found;
+  // A declared path may lead anywhere on the computer: only the project's folders are listed.
+  const projects = (project.workspace?.projects ?? [project.root]).map(normalizePath);
+  return found.filter((root) => projects.some((p) => root === p || root.startsWith(`${p}/`)));
 }
 
 /** The Flask and Blueprint `template_folder=` folders of the project, absolute and normalized. */
@@ -376,8 +381,6 @@ export function flaskTemplateRoots(): Promise<string[]> {
   void read.then((found) => {
     if (rootsCache !== read) return;
     rememberRoots(found);
-    // Nothing found (the index may still be building): ask again next time.
-    if (!found.length) rootsCache = null;
   });
   return read;
 }
