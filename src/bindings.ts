@@ -2031,8 +2031,7 @@ export const commands = {
 	mavenExcludeDependency: (pom: string, dependency: ArtifactKey, exclusion: ArtifactKey) => typedError<Location, IdeError>(__TAURI_INVOKE("maven_exclude_dependency", { pom, dependency, exclusion })),
 	/**
 	 *  Generates the Maven Wrapper (`mvnw`, `mvnw.cmd`, `.mvn/wrapper/…`) for the Maven
-	 *  project of `pom` by running the `wrapper:wrapper` goal — IDEA's "Generate Maven
-	 *  Wrapper". An empty `pom` targets the first top-level project.
+	 *  project of `pom` by running the `wrapper:wrapper` goal. An empty `pom` targets the first top-level project.
 	 */
 	mavenGenerateWrapper: (pom: string, request: RequestId) => typedError<null, IdeError>(__TAURI_INVOKE("maven_generate_wrapper", { pom, request })),
 	/**

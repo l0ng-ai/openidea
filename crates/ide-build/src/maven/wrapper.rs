@@ -1,5 +1,5 @@
 //! Generate Maven Wrapper: writes `mvnw`, `mvnw.cmd` and `.mvn/wrapper/…` into a project
-//! by running the `wrapper:wrapper` goal — what IDEA's "Generate Maven Wrapper" does.
+//! by running the `wrapper:wrapper` goal.
 
 use super::MavenProject;
 use crate::process;

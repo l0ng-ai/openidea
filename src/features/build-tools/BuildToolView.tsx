@@ -543,7 +543,7 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
               kind: "action" as const,
               action: "maven.downloadArtifact",
               arg: { pom: node.pom, groupId: d.groupId, artifactId: d.artifactId, version: d.version, classifier },
-              label: classifier === "sources" ? tx("Download Sources") : tx("Download Javadoc"),
+              label: classifier === "sources" ? tx("Download Sources") : tx("Download Documentation"),
             }
           : null;
       items.push(

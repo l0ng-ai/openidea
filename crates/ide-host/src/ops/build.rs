@@ -1941,8 +1941,20 @@ pub(crate) async fn effective_pom_virtual_document(
     .await
 }
 
+/// The project of the POM at `path`, however its folder is spelled.
+fn maven_project_at<'a>(
+    projects: &'a [ide_build::MavenProject],
+    root: &Path,
+    path: &Path,
+) -> Option<&'a ide_build::MavenProject> {
+    let real = |path: PathBuf| ide_core::canonicalize(&path).unwrap_or(path);
+    let wanted = real(path.to_path_buf());
+    projects.iter().find(|p| real(root.join(&p.pom)) == wanted)
+}
+
 /// Downloads the `sources` or `javadoc` attachment of one Maven dependency into the local
 /// repository using the project's Maven launcher and repositories.
+#[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn maven_download_artifact(
     host: &Host,
@@ -1966,20 +1978,13 @@ pub async fn maven_download_artifact(
         let scope = workspace::pom_scope(&project, &path);
         let model = load(&scope);
         let maven = model.maven.ok_or_else(|| IdeError::unavailable("no Maven project"))?;
-        let canonical = ide_core::canonicalize(&path).unwrap_or(path.clone());
         let owns = |p: &&ide_build::maven::MavenProject| {
             p.dependencies.iter().any(|d| d.group_id == group_id && d.artifact_id == artifact_id)
         };
-        let mut owner = maven
-            .projects
-            .iter()
-            .find(|p| {
-                ide_core::canonicalize(&project.root.join(&p.pom)).unwrap_or_else(|_| project.root.join(&p.pom))
-                    == canonical
-            })
+        let mut owner = maven_project_at(&maven.projects, &project.root, &path)
+            .or_else(|| maven.projects.iter().find(owns))
+            .or_else(|| maven.projects.first())
             .cloned()
-            .or_else(|| maven.projects.iter().find(owns).cloned())
-            .or_else(|| maven.projects.first().cloned())
             .ok_or_else(|| IdeError::unavailable("no Maven project"))?;
         let profiles = settings.languages.java.maven.profiles(&ide_build::maven_profiles(&project.build_cache_dir()));
         if !profiles.is_empty() {
@@ -2003,8 +2008,7 @@ pub async fn maven_download_artifact(
 }
 
 /// Generates the Maven Wrapper (`mvnw`, `mvnw.cmd`, `.mvn/wrapper/…`) for the Maven
-/// project of `pom` by running the `wrapper:wrapper` goal — IDEA's "Generate Maven
-/// Wrapper". An empty `pom` targets the first top-level project.
+/// project of `pom` by running the `wrapper:wrapper` goal. An empty `pom` targets the first top-level project.
 #[command(trust = trusted)]
 pub async fn maven_generate_wrapper(host: &Host, window: &str, pom: String, request: RequestId) -> IdeResult<()> {
     let project = host.project(window)?;
@@ -2025,17 +2029,7 @@ pub async fn maven_generate_wrapper(host: &Host, window: &str, pom: String, requ
         let owner = if pom.is_empty() {
             maven.projects.iter().find(|p| !p.aggregated).or_else(|| maven.projects.first()).cloned()
         } else {
-            let given = Path::new(&pom);
-            let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
-            let canonical = ide_core::canonicalize(&path).unwrap_or(path.clone());
-            maven
-                .projects
-                .iter()
-                .find(|p| {
-                    ide_core::canonicalize(&project.root.join(&p.pom)).unwrap_or_else(|_| project.root.join(&p.pom))
-                        == canonical
-                })
-                .cloned()
+            maven_project_at(&maven.projects, &project.root, &path).cloned()
         }
         .ok_or_else(|| IdeError::not_found("Maven project not found"))?;
         ide_build::maven::wrapper::generate_wrapper(&project.root, &owner, repository.as_deref(), &cancel)

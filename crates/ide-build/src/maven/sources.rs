@@ -92,6 +92,7 @@ pub fn download(
 
 /// Downloads a `sources` or `javadoc` attachment of an artifact into the local repository,
 /// returning its path or `None` when the repository has no such attachment.
+#[allow(clippy::too_many_arguments)]
 pub fn download_attachment(
     root: &Path,
     project: &MavenProject,

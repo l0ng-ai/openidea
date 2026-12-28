@@ -556,7 +556,7 @@ export function activate(): () => void {
       },
       {
         id: "maven.downloadArtifact",
-        title: "Download Sources / Javadoc",
+        title: "Download Sources / Documentation",
         category: "Maven",
         hidden: true,
         when: MAVEN_WHEN,
