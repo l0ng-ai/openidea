@@ -553,11 +553,11 @@ fn spawn_elevated_process(
     let mut launcher = launch_helper(exe, port, secret.path(), password)?;
     let (tx, rx) = std::sync::mpsc::channel::<io::Result<TcpStream>>();
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
-    // The helper runs in the launcher's foreground, so it is gone too, whatever the status.
     let mut stream = loop {
         if let Some(child) = launcher.as_mut() {
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    // The helper runs in the launcher's foreground, so it is gone too, whatever the status.
                     let mut detail = String::new();
                     if let Some(mut stderr) = child.stderr.take() {
                         let _ = stderr.read_to_string(&mut detail);
