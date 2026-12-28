@@ -5,7 +5,8 @@
 //! request, starts the target process and relays stdin/stdout/stderr and the exit
 //! status over the same connection. On Windows the helper is started through
 //! `ShellExecuteExW` with the `runas` verb (UAC); on macOS through
-//! `osascript ... with administrator privileges`.
+//! `osascript ... with administrator privileges`; on Linux through `pkexec`, using
+//! the user systemd manager when available so polkit reaches the graphical session.
 
 use crate::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -174,7 +175,7 @@ fn auth_proof(secret: &[u8; 32], label: &[u8], parent_challenge: &[u8; 32], help
     hmac_sha256(secret, &data)
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 fn authenticate_as_parent(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Result<()> {
     let parent_challenge = random_bytes();
     stream.write_all(&parent_challenge)?;
@@ -192,7 +193,7 @@ fn authenticate_as_parent(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Resu
     stream.flush()
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 fn authenticate_accepted_stream(mut stream: TcpStream, secret: &[u8; 32]) -> io::Result<TcpStream> {
     // On Windows an accepted socket inherits the listener's non-blocking mode; make it
     // blocking before the challenge-response exchange.
@@ -222,14 +223,14 @@ fn authenticate_as_helper(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Resu
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 struct SecretFile {
     _dir: tempfile::TempDir,
     path: std::path::PathBuf,
     secret: [u8; 32],
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 impl SecretFile {
     fn create() -> IdeResult<Self> {
         let dir = tempfile::Builder::new().prefix("openidea-elevated-").tempdir()?;
@@ -402,12 +403,12 @@ pub struct ElevatedProcess {
 impl ElevatedProcess {
     /// Launches the helper elevated. `exe` is the application/server executable itself.
     pub fn spawn(exe: &Path, request: LaunchRequest) -> IdeResult<Self> {
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = (exe, request);
             Err(IdeError::unavailable("elevated launches are not supported on this platform"))
         }
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             spawn_elevated_process(exe, request)
         }
@@ -499,7 +500,7 @@ impl Drop for ElevatedProcess {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<ElevatedProcess> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
@@ -509,6 +510,8 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
     let (tx, rx) = std::sync::mpsc::channel::<io::Result<TcpStream>>();
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     let mut stream = loop {
+        #[cfg(target_os = "linux")]
+        let mut launcher_done = false;
         if let Some(child) = launcher.as_mut() {
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -516,12 +519,24 @@ fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<Eleva
                     if let Some(mut stderr) = child.stderr.take() {
                         let _ = stderr.read_to_string(&mut detail);
                     }
-                    // The helper runs in the launcher's foreground, so it is gone too, whatever the status.
+                    #[cfg(target_os = "linux")]
+                    {
+                        if !status.success() {
+                            return Err(launcher_error(status, detail.trim()));
+                        }
+                        launcher_done = true;
+                    }
+                    // On macOS the helper runs in the launcher's foreground, so it is gone too, whatever the status.
+                    #[cfg(not(target_os = "linux"))]
                     return Err(launcher_error(status, detail.trim()));
                 }
                 Ok(None) => {}
                 Err(e) => return Err(IdeError::unavailable(format!("cannot monitor elevation launcher: {e}"))),
             }
+        }
+        #[cfg(target_os = "linux")]
+        if launcher_done {
+            launcher = None;
         }
         match listener.accept() {
             Ok((stream, _)) => {
@@ -679,10 +694,14 @@ fn quote_windows_arg(value: &str) -> String {
     out
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn launcher_error(status: std::process::ExitStatus, stderr: &str) -> IdeError {
     let lower = stderr.to_ascii_lowercase();
-    let cancelled = lower.contains("cancel") || lower.contains("-128");
+    let cancelled = matches!(status.code(), Some(126 | 127))
+        || lower.contains("not authorized")
+        || lower.contains("dismissed")
+        || lower.contains("cancel")
+        || lower.contains("-128");
     if cancelled {
         return IdeError::new(crate::error::ErrorKind::PermissionDenied, "elevation was cancelled");
     }
@@ -693,7 +712,7 @@ fn launcher_error(status: std::process::ExitStatus, stderr: &str) -> IdeError {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn launch_helper(exe: &Path, port: u16, secret_path: &Path) -> IdeResult<Option<std::process::Child>> {
     #[cfg(windows)]
     {
@@ -732,6 +751,38 @@ fn launch_helper(exe: &Path, port: u16, secret_path: &Path) -> IdeResult<Option<
             unsafe { CloseHandle(info.hProcess) };
         }
         Ok(None)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let systemd_user = Command::new("systemd-run")
+            .args(["--user", "--version"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        let mut command = if systemd_user {
+            // Launch through the user systemd manager so polkit can reach the
+            // graphical session's authentication agent.
+            let mut command = Command::new("systemd-run");
+            command.args(["--user", "--wait", "--pipe", "--collect", "--quiet", "pkexec"]);
+            command
+        } else {
+            Command::new("pkexec")
+        };
+        let port = port.to_string();
+        command
+            .arg("--disable-internal-agent")
+            .arg(exe)
+            .arg(HELPER_FLAG)
+            .arg(&port)
+            .arg(secret_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let child =
+            command.spawn().map_err(|e| IdeError::unavailable(format!("could not start pkexec for elevation: {e}")))?;
+        Ok(Some(child))
     }
     #[cfg(target_os = "macos")]
     {
