@@ -781,7 +781,7 @@ pub async fn nav_python_stubs(host: &Host, window: &str, doc: DocId) -> IdeResul
         }
         let path = PathBuf::from(snap.path.clone());
         // Modules are found in the project's Python roots and its virtualenv's site-packages.
-        let mut search = super::python::paths(&project);
+        let mut search = super::python::recent_paths(&project);
         let settings = project.settings.effective();
         if let Some(venv) =
             ide_sdk::apply::python_interpreter(&project.root, &settings).and_then(|p| ide_sdk::venv_of(&p))
@@ -839,7 +839,7 @@ pub async fn nav_pytest_fixtures(host: &Host, window: &str, doc: DocId, pos: Pos
         if snap.large || snap.language.as_str() != "python" {
             return Ok(Default::default());
         }
-        Ok(fixture_at(&project, &syntax, &snap.path, &snap.text, pos))
+        Ok(fixture_at(&project, &syntax, doc, snap.version, &snap.path, &snap.text, pos))
     })
     .await
 }

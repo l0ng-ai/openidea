@@ -615,6 +615,19 @@ pub async fn sdk_python_package_index(
     result
 }
 
+/// Python type checkers; they read installed packages when they start.
+const PYTHON_CHECKERS: [&str; 4] = ["basedpyright", "pyright", "ty", "pyrefly"];
+
+/// Restarts the project's running Python type checkers after its packages changed, so they
+/// pick up the installed packages they read when they start.
+async fn restart_python_checkers(project: &crate::Project) {
+    for server in project.lsp.servers().into_iter().filter(|s| PYTHON_CHECKERS.contains(&s.name.as_str())) {
+        if let Err(e) = project.lsp.restart(server.id).await {
+            tracing::debug!("{}: restart after installing a package: {e}", server.name);
+        }
+    }
+}
+
 /// Installs (`uninstall = false`, in editable mode with `editable`) or removes a package; output
 /// streams through `on_output`.
 #[allow(clippy::too_many_arguments)]
@@ -634,6 +647,7 @@ pub async fn sdk_python_pip(
     let project = host.project(window).ok();
     let project_root = project.as_ref().map(|p| p.root.clone());
     let stubs_context = project
+        .as_ref()
         .filter(|_| !uninstall && !upgrade && !editable && requirement == "django-types")
         .map(|p| (p.root.clone(), p.settings.effective()));
     let local_data_dir = host.local_data_dir.clone();
@@ -662,7 +676,11 @@ pub async fn sdk_python_pip(
     })
     .await;
     host.end_request(request);
-    result
+    result?;
+    if let Some(project) = project {
+        restart_python_checkers(&project).await;
+    }
+    Ok(())
 }
 
 /// Installs package `name`, which an unresolved import in the file `path` names, for the interpreter
@@ -695,12 +713,7 @@ pub async fn sdk_python_add_package(
     .await;
     host.end_request(request);
     result?;
-    let checkers = ["basedpyright", "pyright", "ty", "pyrefly"];
-    for server in project.lsp.servers().into_iter().filter(|s| checkers.contains(&s.name.as_str())) {
-        if let Err(e) = project.lsp.restart(server.id).await {
-            tracing::debug!("{}: restart after installing a package: {e}", server.name);
-        }
-    }
+    restart_python_checkers(&project).await;
     Ok(())
 }
 
@@ -715,6 +728,7 @@ pub async fn sdk_python_install_requirements(
     on_output: Channel<String>,
 ) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
+    let project = host.project(window).ok();
     let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
         ide_sdk::python::install_requirements(&python, &lines, &cancel, &|line| {
@@ -723,7 +737,11 @@ pub async fn sdk_python_install_requirements(
     })
     .await;
     host.end_request(request);
-    result
+    result?;
+    if let Some(project) = project {
+        restart_python_checkers(&project).await;
+    }
+    Ok(())
 }
 
 /// The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. SDKs

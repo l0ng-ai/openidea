@@ -1,5 +1,48 @@
-import { describe, expect, it } from "vitest";
-import { missingModule, packageFor } from "./missingImport";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  addPackage: vi.fn(),
+  notify: vi.fn(),
+  reloadLibraries: vi.fn(),
+}));
+vi.mock("@tauri-apps/api/core", async (orig) => ({
+  ...(await orig<object>()),
+  Channel: class {
+    onmessage = (_: string) => {};
+  },
+}));
+vi.mock("@/platform/ipc", async (orig) => {
+  const actual = await orig<typeof import("@/platform/ipc")>();
+  return {
+    ...actual,
+    commands: { ...actual.commands, sdkPythonAddPackage: mocks.addPackage },
+  };
+});
+vi.mock("@/workbench/tasks", () => ({
+  queueTask: (_queue: string, _task: unknown, work: () => Promise<unknown>) => work(),
+  upsertTask: () => {},
+}));
+vi.mock("@/workbench/contributions", async (orig) => ({
+  ...(await orig<typeof import("@/workbench/contributions")>()),
+  notifications: () => ({ notify: mocks.notify }),
+}));
+
+const { registerAction } = await import("@/platform/actions");
+const { installMissingPackage, missingModule, packageFor } = await import("./missingImport");
+
+let unregisterLibraries: () => void;
+beforeEach(() => {
+  mocks.addPackage.mockResolvedValue({ status: "ok", data: null });
+  unregisterLibraries = registerAction({
+    id: "libraries.reload",
+    title: "Reload External Libraries",
+    run: mocks.reloadLibraries,
+  });
+});
+afterEach(() => {
+  unregisterLibraries();
+  vi.clearAllMocks();
+});
 
 describe("missingModule", () => {
   it("reads the module of each type checker's unresolved-import diagnostic", () => {
@@ -87,5 +130,24 @@ describe("packageFor", () => {
   it("offers nothing for the standard library", () => {
     for (const module of ["os", "asyncio", "tomllib", "distutils", "_thread", "xml.missing"])
       expect(packageFor(module)).toBeNull();
+  });
+});
+
+describe("installMissingPackage", () => {
+  it("reloads external libraries after installing the package", async () => {
+    await installMissingPackage("/p/app.py", "six");
+    expect(mocks.addPackage).toHaveBeenCalledWith("/p/app.py", "six", expect.any(Number), expect.anything());
+    expect(mocks.reloadLibraries).toHaveBeenCalledTimes(1);
+    expect(mocks.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reload external libraries when the install fails or is cancelled", async () => {
+    mocks.addPackage.mockResolvedValueOnce({ status: "error", error: { kind: "io", message: "no network" } });
+    await installMissingPackage("/p/app.py", "six");
+    expect(mocks.notify.mock.calls[0]![0]).toMatchObject({ level: "error" });
+    mocks.addPackage.mockResolvedValueOnce({ status: "error", error: { kind: "cancelled", message: "cancelled" } });
+    await installMissingPackage("/p/app.py", "seven");
+    expect(mocks.notify).toHaveBeenCalledTimes(1);
+    expect(mocks.reloadLibraries).not.toHaveBeenCalled();
   });
 });
