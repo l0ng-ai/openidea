@@ -817,13 +817,108 @@ fn flask_and_fastapi_apps() {
     assert_eq!(cmdline(api), "uv run python -m uvicorn app.main:api --reload");
     assert_eq!(api.kind, "fastapi");
 
-    // An app made inside a factory, or a module that only imports Flask, is left to the user.
+    // An app made inside a factory is detected through `module:factory()`, or a module that only imports Flask.
     let dir = project(&[
         ("requirements.txt", ""),
         ("app.py", "from flask import Flask\n\ndef create_app():\n    app = Flask(__name__)\n    return app\n"),
         ("main.py", "import flask\nFlaskApp = 1\n"),
     ]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["flask:app:create_app()"]);
+    let flask = find(&c, "flask:app:create_app()");
+    assert_eq!(cmdline(flask), format!("{python} -m flask run"));
+    assert_eq!(flask.env.get("FLASK_APP").map(String::as_str), Some("app:create_app()"));
+    assert_eq!(flask.env.get("FLASK_DEBUG").map(String::as_str), Some("1"));
+    assert_eq!(flask.kind, "flask");
+    assert_eq!(flask.debug_adapter.as_deref(), Some("debugpy"));
+}
+
+#[test]
+fn flask_and_fastapi_factories() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+
+    // Flask factories: `create_app` in app.py and `make_app` returning `application` under src/.
+    let dir = project(&[
+        ("requirements.txt", "flask\n"),
+        (
+            "src/main.py",
+            concat!(
+                "from flask import Flask\n\n\n",
+                "def make_app():\n",
+                "    application = Flask(__name__)\n",
+                "    return application\n",
+            ),
+        ),
+    ]);
+    let c = detect(dir.path());
+    let flask = find(&c, "flask:src/main.py:make_app()");
+    assert_eq!(cmdline(flask), format!("{python} -m flask run"));
+    assert_eq!(flask.env.get("FLASK_APP").map(String::as_str), Some("src/main.py:make_app()"));
+    assert_eq!(flask.env.get("FLASK_DEBUG").map(String::as_str), Some("1"));
+
+    // FastAPI factory returning the instance directly: uvicorn needs `--factory`.
+    let dir = project(&[
+        ("pyproject.toml", "[project]\nname = 'api'\n"),
+        ("uv.lock", ""),
+        ("main.py", "from fastapi import FastAPI\n\n\ndef create_app():\n    return FastAPI()\n"),
+    ]);
+    let c = detect(dir.path());
+    let api = find(&c, "fastapi:main:create_app");
+    assert_eq!(cmdline(api), "uv run python -m uvicorn main:create_app --factory --reload");
+    assert_eq!(api.name, "uvicorn main:create_app");
+    assert_eq!(api.kind, "fastapi");
+    assert_eq!(api.debug_adapter.as_deref(), Some("debugpy"));
+
+    let dir = project(&[
+        ("requirements.txt", ""),
+        ("src/app/main.py", "import fastapi\n\n\ndef create_app():\n    app = fastapi.FastAPI()\n    return app\n"),
+    ]);
+    let c = detect(dir.path());
+    let api = find(&c, "fastapi:src/app.main:create_app");
+    assert_eq!(cmdline(api), format!("{python} -m uvicorn app.main:create_app --factory --reload --app-dir src"));
+
+    // A factory that also returns something else is not detected.
+    let dir = project(&[
+        ("requirements.txt", ""),
+        (
+            "app.py",
+            concat!(
+                "from flask import Flask\n\n\n",
+                "def create_app(debug=False):\n",
+                "    app = Flask(__name__)\n",
+                "    if debug:\n",
+                "        return None\n",
+                "    return app\n",
+            ),
+        ),
+    ]);
     assert!(detect(dir.path()).iter().all(|c| c.kind != "flask"));
+
+    // An explicit module-level assignment wins over a factory in the same or an earlier file.
+    let dir = project(&[
+        ("requirements.txt", ""),
+        ("app.py", "from flask import Flask\n\n\ndef create_app():\n    app = Flask(__name__)\n    return app\n"),
+        ("main.py", "from flask import Flask\n\napp = Flask(__name__)\n"),
+    ]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["flask:main"]);
+    assert_eq!(find(&c, "flask:main").env.get("FLASK_APP").map(String::as_str), Some("main"));
+
+    let dir = project(&[
+        ("requirements.txt", ""),
+        (
+            "app.py",
+            concat!(
+                "from flask import Flask\n\n",
+                "app = Flask(__name__)\n\n\n",
+                "def create_app():\n",
+                "    app = Flask(__name__)\n",
+                "    return app\n",
+            ),
+        ),
+    ]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["flask:app"]);
 }
 
 #[test]

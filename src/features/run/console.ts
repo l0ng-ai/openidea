@@ -7,7 +7,7 @@ import type { OutputChunk } from "@/platform/ipc";
 import { AnsiStream, sameStyle, type Span } from "@/ui/ansi";
 import type { LogLevel } from "@/ui/logColors";
 
-export { paletteColor, type Span, type SpanStyle } from "@/ui/ansi";
+export { paletteColor, type Span } from "@/ui/ansi";
 
 export type ChunkKind = OutputChunk["kind"];
 

@@ -33,6 +33,7 @@ import { pythonConditionalIntentions } from "./conditional";
 import { pythonSplitIfIntentions } from "./splitIf";
 import { pythonLambdaIntentions } from "./lambdaToFunction";
 import { pythonComprehensionIntentions } from "./comprehension";
+import { pythonForToComprehensionIntentions } from "./forToComprehension";
 import { pythonLibraryImports } from "./libraryImports";
 import { pythonImportStyleIntentions } from "./relativeImport";
 import { pythonYieldFromIntentions } from "./yieldFrom";
@@ -104,6 +105,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonYieldFromIntentions(view),
       ...pythonMethodToPropertyIntentions(view),
       ...pythonComprehensionIntentions(view),
+      ...pythonForToComprehensionIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,

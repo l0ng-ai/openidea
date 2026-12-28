@@ -276,6 +276,8 @@ export interface LanguagesValid {
     };
     maven: {
       runnerJre: string;
+      /** JVM options for Maven itself (`MAVEN_OPTS`, or `MVND_OPTS` with the Maven Daemon); empty = the environment's. */
+      vmOptions: string;
       home: string;
       userSettings: string;
       toolchains: string;
@@ -429,6 +431,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     gradle: { linkedProjects: null, jvm: "", distribution: "wrapper", home: "", userHome: "", runUsing: "gradle" },
     maven: {
       runnerJre: "",
+      vmOptions: "",
       home: "",
       userSettings: "",
       toolchains: "",
@@ -701,6 +704,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       },
       maven: {
         runnerJre: text(maven.runnerJre, d.java.maven.runnerJre),
+        vmOptions: text(maven.vmOptions, d.java.maven.vmOptions),
         home: text(maven.home, d.java.maven.home),
         userSettings: text(maven.userSettings, d.java.maven.userSettings),
         toolchains: text(maven.toolchains, d.java.maven.toolchains),
