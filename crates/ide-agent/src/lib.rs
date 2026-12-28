@@ -9507,14 +9507,9 @@ impl Task {
                     return;
                 }
             }
-            let explicit_stop = self.explicit_stop.swap(false, Ordering::AcqRel);
-            if explicit_stop && result.is_err() {
-                result = Ok("cancelled".into());
-            }
-            let cancelled = self.cancel_pending.swap(false, Ordering::AcqRel);
             if let Err(ref failure) = result
                 && failure.network
-                && !explicit_stop
+                && !self.explicit_stop.load(Ordering::Acquire)
             {
                 let window_mins = self.effective_recovery_window_mins();
                 if window_mins == 0 {
@@ -9553,11 +9548,18 @@ impl Task {
                     }
                 }
             }
-            let send_now = self.send_now.swap(false, Ordering::AcqRel);
-            // A Stop before the turn began is known only from its cancel.
-            let mut stopped = explicit_stop || cancelled && !send_now;
             let (changed, next, archived, turn_at_end, ctx_epoch_at_end, had_background) = {
                 let mut s = self.state.lock();
+                // An agent can return end_turn when Stop cancels a permission request.
+                // Take the stop under the same lock as the decision to send the next message.
+                let explicit_stop = self.explicit_stop.swap(false, Ordering::AcqRel);
+                if explicit_stop {
+                    result = Ok("cancelled".into());
+                }
+                let cancelled = self.cancel_pending.swap(false, Ordering::AcqRel);
+                let send_now = self.send_now.swap(false, Ordering::AcqRel);
+                // A Stop before the turn began is known only from its cancel.
+                let mut stopped = explicit_stop || cancelled && !send_now;
                 while s.has_child_sessions() && (stopped || self.explicit_stop.swap(false, Ordering::AcqRel)) {
                     drop(s);
                     stopped = false;
@@ -13114,6 +13116,7 @@ impl Task {
             if s.busy {
                 // Under the lock: the turn's end takes it there before it releases the task.
                 self.explicit_stop.store(true, Ordering::Release);
+                self.send_now.store(false, Ordering::Release);
             }
             s.busy
         };
