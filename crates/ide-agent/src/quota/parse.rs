@@ -156,9 +156,9 @@ pub(super) fn api(api: Api, data: &Value) -> Option<Value> {
                 r.add("monthly", ratio(used, &c["monthlyLimit"]["val"], &Value::Null), None);
             }
         }
-        Api::OpenRouter => {
+        Api::OpenRouter | Api::TrustedRouter => {
             let d = &data["data"];
-            plan = Some("OpenRouter");
+            plan = Some(if api == Api::TrustedRouter { "TrustedRouter" } else { "OpenRouter" });
             r.add(
                 "key_limit",
                 ratio(&Value::Null, &d["limit"], &d["limit_remaining"])

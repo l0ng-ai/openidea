@@ -16,6 +16,7 @@ pub(crate) enum Api {
     Zai,
     Zhipu,
     OpenRouter,
+    TrustedRouter,
     Gemini,
     Grok,
     Synthetic,
@@ -42,6 +43,7 @@ impl Api {
             "api.synthetic.new" => Self::Synthetic,
             "api.code.umans.ai" => Self::Umans,
             "openrouter.ai" => Self::OpenRouter,
+            "api.trustedrouter.com" => Self::TrustedRouter,
             _ => return None,
         })
     }
@@ -62,6 +64,7 @@ impl Api {
             Self::Zai => client.get("https://api.z.ai/api/monitor/usage/quota/limit"),
             Self::Zhipu => client.get("https://open.bigmodel.cn/api/monitor/usage/quota/limit"),
             Self::OpenRouter => client.get("https://openrouter.ai/api/v1/key"),
+            Self::TrustedRouter => client.get("https://api.trustedrouter.com/v1/key"),
             Self::Grok => client
                 .get("https://cli-chat-proxy.grok.com/v1/billing?format=credits")
                 .header("X-XAI-Token-Auth", "xai-grok-cli"),
@@ -291,6 +294,7 @@ pub(super) async fn opencode(env: &Environment<'_>, model: Option<&str>) -> Opti
         "zai" | "zai-coding-plan" => (Api::Zai, "ZAI_API_KEY"),
         "zhipuai-coding-plan" => (Api::Zhipu, "ZHIPU_API_KEY"),
         "openrouter" => (Api::OpenRouter, "OPENROUTER_API_KEY"),
+        "trustedrouter" => (Api::TrustedRouter, "TRUSTEDROUTER_API_KEY"),
         "synthetic" => (Api::Synthetic, "SYNTHETIC_API_KEY"),
         "openai" | "anthropic" => {
             let auth = opencode_auth(env, provider).await?;

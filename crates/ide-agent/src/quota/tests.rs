@@ -27,11 +27,14 @@ fn restricts_lookup_to_the_serving_agent_and_exact_origins() {
         "https://api.kimi.com/v1",
         "https://opencode.ai/zen/v1",
         "https://api.x.ai/v1",
+        "https://trustedrouter.com/v1",
+        "https://api.trustedrouter.com.example.org/v1",
     ] {
         assert_eq!(Api::service(url), None);
     }
     assert_eq!(Api::service("https://api.kimi.com/coding/v1"), Some(Api::Kimi));
     assert_eq!(Api::service("https://open.bigmodel.cn/api/coding/paas/v4"), Some(Api::Zhipu));
+    assert_eq!(Api::service("https://api.trustedrouter.com/v1"), Some(Api::TrustedRouter));
 }
 
 #[test]
@@ -70,6 +73,10 @@ fn uses_only_real_caps_and_never_sends_raw_data_to_the_ui() {
     let key = json!({"data":{"usage":140,"limit":100,"limit_remaining":35,"label":"private"}});
     assert_eq!(limits(parse::api(Api::OpenRouter, &key))[0].used_percent, 65.);
     assert!(parse::api(Api::OpenRouter, &json!({"data":{"usage":10,"limit":null}})).is_none());
+    let report = parse::api(Api::TrustedRouter, &key);
+    assert_eq!(report.as_ref().unwrap()["plan"], "TrustedRouter");
+    assert_eq!(limits(report)[0].used_percent, 65.);
+    assert!(parse::api(Api::TrustedRouter, &json!({"data":{"usage":10,"limit":null}})).is_none());
     let rows = limits(parse::api(
         Api::MiniMaxCn,
         &json!({"model_remains":[{"model_name":"M2","current_interval_remaining_percent":20,"current_weekly_usage_count":5,"current_weekly_total_count":50}]}),

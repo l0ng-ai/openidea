@@ -93,6 +93,18 @@ it("accepts plain HTTP for loopback and LAN hosts and rejects public or malforme
   }
 });
 
+it("starts TrustedRouter at its OpenAI-compatible address without a key", () => {
+  const service = newService("trustedRouter", "TrustedRouter");
+  expect(service).toMatchObject({
+    preset: "trustedRouter",
+    protocol: "chatCompletions",
+    baseUrl: "https://api.trustedrouter.com/v1",
+    models: [],
+    apiKey: null,
+  });
+  expect(validEndpoint(service.baseUrl)).toBe(true);
+});
+
 it("starts local model services without a key", () => {
   for (const preset of ["ollama", "lmStudio", "vllm"]) {
     const service = newService(preset, "Local");

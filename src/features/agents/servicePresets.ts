@@ -8,6 +8,7 @@ export const presets: Record<string, Preset> = {
   gemini: { brand: "Google Gemini", protocol: "gemini", url: "https://generativelanguage.googleapis.com" },
   deepseek: { brand: "DeepSeek", protocol: "chatCompletions", url: "https://api.deepseek.com/v1" },
   openRouter: { brand: "OpenRouter", protocol: "chatCompletions", url: "https://openrouter.ai/api/v1" },
+  trustedRouter: { brand: "TrustedRouter", protocol: "chatCompletions", url: "https://api.trustedrouter.com/v1" },
   ollama: { brand: "Ollama", protocol: "chatCompletions", url: "http://localhost:11434/v1" },
   lmStudio: { brand: "LM Studio", protocol: "chatCompletions", url: "http://localhost:1234/v1" },
   vllm: { brand: "vLLM", protocol: "chatCompletions", url: "http://localhost:8000/v1" },

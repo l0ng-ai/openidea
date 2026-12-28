@@ -25,6 +25,10 @@ impl AiService {
                 _ => request.bearer_auth(key),
             };
         }
+        // TrustedRouter reports usage by app name. No other provider gets the header.
+        if reqwest::Url::parse(&self.base_url).is_ok_and(|url| url.host_str() == Some("api.trustedrouter.com")) {
+            request = request.header("x-title", "OpenIDEA");
+        }
         request
     }
 
@@ -259,4 +263,38 @@ fn without_reasoning(text: &str) -> &str {
 /// The array of models in a list response; anything else is not a model list.
 fn model_list<'a>(value: &'a Value, field: &str) -> IdeResult<&'a Vec<Value>> {
     value[field].as_array().ok_or_else(|| IdeError::unavailable("Invalid model list"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_trustedrouter_is_told_the_app_name() {
+        let client = ide_http::client::shared_without_redirects().unwrap();
+        for (base_url, title) in [
+            ("https://api.trustedrouter.com/v1", Some("OpenIDEA")),
+            ("https://openrouter.ai/api/v1", None),
+            ("https://api.trustedrouter.com.example.org/v1", None),
+            ("http://localhost:8000/v1", None),
+        ] {
+            let service = AiService {
+                id: "s1".into(),
+                name: "Provider".into(),
+                preset: "custom".into(),
+                base_url: base_url.into(),
+                protocol: ChatCompletions,
+                models: Vec::new(),
+                openai_path: String::new(),
+                anthropic_path: String::new(),
+                gemini_path: String::new(),
+                timeout_seconds: 12,
+                api_key: Some("test-key".into()),
+                has_key: true,
+            };
+            let request = service.auth(ChatCompletions, client.get(base_url)).build().unwrap();
+            let sent = request.headers().get("x-title").map(|value| value.to_str().unwrap());
+            assert_eq!(sent, title, "{base_url}");
+        }
+    }
 }
