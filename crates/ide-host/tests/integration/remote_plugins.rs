@@ -293,6 +293,34 @@ async fn remote_line_marker_refresh_reaches_the_editor_without_an_edit() {
     peer.exited().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_remote_host_samples_run_metrics() {
+    use ide_core::RunId;
+    use ide_core::process::{Ownership, OwnershipState};
+    use ide_plugin::{Invocation, RunMetricsEvent};
+
+    let _providers = common::editor_providers_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("server");
+    let host = Arc::new(Host::new(common::host_config(&base)));
+    let peer_slot = Arc::new(OnceLock::<Peer>::new());
+    let plugins = RemotePlugins::start(&base.join("data"), &host, peer_slot).unwrap();
+    let plugins = plugins.host();
+    plugins.install_from_dir(&fixture("run-metrics"), &Consent::all()).unwrap();
+    let command = |id| {
+        let inv = Invocation { client: Some("main".into()), ..Default::default() };
+        tokio::task::block_in_place(|| plugins.run_command("test.run-metrics", id, None, inv)).unwrap()
+    };
+    command("subscribe");
+    plugins.track_run_metrics("main", RunId(7), || OwnershipState::Live(Ownership::Root { root: std::process::id() }));
+    until("a remote run metrics sample", 5, || {
+        let json = command("drain").unwrap();
+        let events: Vec<RunMetricsEvent> = serde_json::from_str(&json).unwrap();
+        events.iter().any(|event| matches!(event, RunMetricsEvent::Sample { id, .. } if id == "run-7"))
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
     let _providers = common::editor_providers_guard();

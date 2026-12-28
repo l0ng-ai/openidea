@@ -7,8 +7,8 @@
 //! - `cold_activation`: an idle-reclaimed plugin's next command: activation
 //!   from the precompiled component plus the call.
 //! - `syntax_highlights_2k_lines`: an edit-path call (Solidity highlighting).
-//! - `run_metrics_tick_8x1`: sample eight runs with one process each.
-//! - `run_metrics_tick_8x8`: sample eight runs with seven children each.
+//! - `run_metrics_tick_8x1` and `run_metrics_tick_8x8`: one pass of the run-metrics thread
+//!   over eight runs with one or eight processes each.
 
 use criterion::{
     BatchSize, BenchmarkGroup, Criterion, black_box, criterion_group, criterion_main, measurement::WallTime,
@@ -180,6 +180,7 @@ fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
             assert!(host.wait_events(Duration::from_secs(5)));
             invoke("drain").unwrap()
         };
+        host.sample_run_metrics_at(now);
         host.flush_events_at(now);
         let events: Vec<RunMetricsEvent> = serde_json::from_str(&drain()).unwrap();
         let samples = events.iter().filter_map(|e| match e {

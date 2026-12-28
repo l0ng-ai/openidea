@@ -67,7 +67,7 @@ pub struct PluginHostConfig {
 impl PluginHostConfig {
     /// Test shorthand: the shared defaults.
     #[cfg(test)]
-    fn with_defaults(plugins_dir: PathBuf, sink: Arc<dyn PluginEventSink>) -> Self {
+    pub(super) fn with_defaults(plugins_dir: PathBuf, sink: Arc<dyn PluginEventSink>) -> Self {
         Self {
             plugins_dir,
             sink,
@@ -168,6 +168,7 @@ pub fn construct(config: PluginHostConfig) -> IdeResult<Arc<PluginHost>> {
             }
         }
     })?;
+    super::run_metrics::spawn_run_metrics_worker(&host)?;
     Ok(host)
 }
 

@@ -1,8 +1,9 @@
-//! Read each tracked run and debug session once per pass. Only subscribed series share
-//! the snapshot and get samples. Each plugin gets its own start and end.
+//! The run-metrics thread reads every tracked run and debug session once per pass.
+//! Only subscribed series share the snapshot and get samples. Each plugin gets its
+//! own start and end.
 
 use super::execution::{plugin_debug_id, plugin_run_id};
-use super::{EventKind, PluginHost, WorkbenchEvent};
+use super::{EventKind, EventWake, PluginHost, WorkbenchEvent};
 use ide_core::process::{Ownership, OwnershipState};
 use ide_core::{DebugSessionId, RunId};
 use ide_plugin::{ProcessSample, RunMetricsEvent};
@@ -12,11 +13,14 @@ use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const MAX_SERIES: usize = 32;
 const MAX_ROWS_PER_SAMPLE: usize = 64;
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+const IDLE_WAIT: Duration = Duration::from_secs(60);
 
 fn process_name(exe: Option<PathBuf>, listing: Option<&str>) -> Option<String> {
     let file = exe.as_ref().and_then(|path| path.file_name()).and_then(|name| name.to_str());
@@ -57,6 +61,33 @@ impl ProcessProbe for SystemProbe {
 pub(super) struct RunMetricsHub {
     series: Mutex<HashMap<String, Series>>,
     last_tick: Mutex<Option<Instant>>,
+    wake: Arc<EventWake>,
+    stopped: AtomicBool,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+pub(super) fn spawn_run_metrics_worker(host: &Arc<PluginHost>) -> std::io::Result<()> {
+    let wake = host.shared.run_metrics.wake.clone();
+    let weak = Arc::downgrade(host);
+    let worker = std::thread::Builder::new().name("run-metrics".into()).spawn(move || {
+        loop {
+            let Some(host) = weak.upgrade() else { return };
+            let hub = &host.shared.run_metrics;
+            if hub.stopped.load(Ordering::Acquire) {
+                return;
+            }
+            let wait = if hub.series.lock().is_empty() {
+                IDLE_WAIT
+            } else {
+                host.sample_run_metrics_at(Instant::now());
+                hub.last_tick.lock().map_or(SAMPLE_INTERVAL, |last| SAMPLE_INTERVAL.saturating_sub(last.elapsed()))
+            };
+            drop(host);
+            wake.wait(wait);
+        }
+    })?;
+    *host.shared.run_metrics.worker.lock() = Some(worker);
+    Ok(())
 }
 
 struct Series {
@@ -126,6 +157,12 @@ impl RunMetricsHub {
                 cpu: CpuSampler::default(),
             },
         );
+        self.wake.notify();
+    }
+
+    pub(super) fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.wake.notify();
     }
 
     pub(super) fn forget_plugin(&self, plugin: &str) {
@@ -293,7 +330,7 @@ mod tests {
     use ide_workspace::memory::ProcEntry;
     use std::cell::{Cell, RefCell};
     use std::path::Path;
-    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicUsize};
 
     #[derive(Default)]
     struct Probe {
@@ -975,6 +1012,87 @@ mod tests {
         assert!(h.tick(&["a"]).is_empty());
     }
 
+    #[test]
+    fn a_blocked_metrics_read_does_not_hold_back_the_flush() {
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let host =
+            PluginHost::new(dir.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), Default::default()).unwrap();
+        let (entered, reading) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        host.track_run_metrics("main", RunId(1), move || {
+            entered.send(()).unwrap();
+            let _ = wait.lock().recv();
+            Pending
+        });
+        let (done, flushed) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let _release_on_drop = release;
+            scope.spawn(|| {
+                host.flush_events_at(Instant::now());
+                let _ = done.send(());
+            });
+            if flushed.recv_timeout(Duration::from_secs(2)).is_err() {
+                reading.try_recv().expect("flush stalled before the metrics read");
+                panic!("flush waited on a metrics read");
+            }
+        });
+    }
+
+    fn desktop_host(dir: &Path) -> Arc<PluginHost> {
+        use super::super::{PluginHostConfig, PluginHostTiming, construct};
+
+        let host = construct(PluginHostConfig {
+            timing: PluginHostTiming {
+                startup_delay: Duration::ZERO,
+                event_flush: Duration::from_secs(60),
+                ..Default::default()
+            },
+            ..PluginHostConfig::with_defaults(dir.join("plugins"), Arc::new(|_: Option<&str>, _| {}))
+        })
+        .unwrap();
+        assert!(host.wait_initial_load(Duration::from_secs(5)));
+        host
+    }
+
+    #[test]
+    fn the_worker_samples_without_a_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = desktop_host(dir.path());
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/run-metrics");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        host.run_command("test.run-metrics", "subscribe", None, Default::default()).unwrap();
+        host.track_run_metrics("main", RunId(7), || Live(Ownership::Root { root: std::process::id() }));
+        let key = ("test.run-metrics".into(), Some("main".into()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !host.queues.lock().get(&key).is_some_and(|queue| {
+            queue
+                .events
+                .iter()
+                .any(|e| matches!(e, WorkbenchEvent::RunMetrics(RunMetricsEvent::Sample { id, .. }) if id == "run-7"))
+        }) {
+            assert!(Instant::now() < deadline, "no sample queued without a flush");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn shutdown_ends_the_metrics_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = desktop_host(dir.path());
+        host.track_run_metrics("main", RunId(7), || Live(Ownership::Root { root: std::process::id() }));
+        host.shutdown();
+        let worker = host.shared.run_metrics.worker.lock();
+        let worker = worker.as_ref().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !worker.is_finished() {
+            assert!(Instant::now() < deadline, "metrics worker did not stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn host_with_run(dir: &Path) -> PluginHost {
         let host =
             PluginHost::new(dir.join("plugins"), Arc::new(|_: Option<&str>, _| {}), ide_plugin::Limits::default())
@@ -1058,6 +1176,7 @@ mod tests {
         command("subscribe");
         let (actor, _) = host.ensure_active(&plugin, None).unwrap();
         let check = |now| {
+            host.sample_run_metrics_at(now);
             host.flush_events_at(now);
             assert!(host.wait_events(Duration::from_secs(5)));
             let json = command("drain").unwrap();
@@ -1074,6 +1193,7 @@ mod tests {
             let result = actor.call(None, move |_| Err::<(), _>(CallError::Trap(error)));
             assert!(matches!(result, Err(ActorError::Call(CallError::Trap(_)))));
             assert!(!actor.is_alive());
+            host.sample_run_metrics_at(next);
             host.flush_events_at(next);
         };
         match end {

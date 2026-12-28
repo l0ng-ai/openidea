@@ -3326,7 +3326,6 @@ impl PluginHost {
         self.reload_changed_links();
         self.queue_watched_changes(now);
         self.queue_due_timers(now);
-        self.sample_run_metrics_at(now);
         let running: BTreeSet<String> = self
             .plugins
             .read()
@@ -3865,6 +3864,7 @@ impl PluginHost {
 
     /// Deactivates every plugin (also done on drop).
     pub fn shutdown(&self) {
+        self.shared.run_metrics.stop();
         self.linked_watches.clear();
         let (ids, actors): (Vec<String>, Vec<_>) = {
             let plugins = self.plugins.read();

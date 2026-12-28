@@ -83,6 +83,7 @@ impl Project {
 
     fn tick(&self, plugins: &PluginHost, now: &mut Instant) -> Vec<RunMetricsEvent> {
         *now = (*now).max(Instant::now()) + Duration::from_secs(1);
+        plugins.sample_run_metrics_at(*now);
         plugins.flush_events_at(*now);
         assert!(plugins.wait_events(Duration::from_secs(5)));
         let json = self.command(plugins, "drain").unwrap().unwrap();
