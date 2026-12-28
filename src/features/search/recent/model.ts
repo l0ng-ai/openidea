@@ -4,7 +4,7 @@ import { formatTimestamp } from "@/platform/dateFormat";
 import type { CodeToken } from "@/editor/lsp/markdown";
 import { basename, relDir, symbolDisplayName } from "../common/open";
 import type { RecentLocation } from "../common/locations";
-import { matchText } from "../common/rank";
+import { byScore, matchText } from "../common/rank";
 import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 import { toolWindowTitle } from "@/workbench/toolwindows/title";
@@ -41,7 +41,8 @@ export function filterRecentFiles(
     editedOnly?: boolean;
   },
 ): RecentFileItem[] {
-  const out: RecentFileItem[] = [];
+  const named: Array<{ item: RecentFileItem; score: number }> = [];
+  const byPath: RecentFileItem[] = [];
   const seen = new Set<string>();
   for (const path of paths) {
     if (seen.has(path)) continue;
@@ -49,21 +50,30 @@ export function filterRecentFiles(
     if (opts.editedOnly && !opts.edited?.has(path)) continue;
     const rel = displayPath(path, opts.root, opts.labelled);
     const name = basename(rel);
-    let indices: number[] = [];
-    if (query.trim()) {
-      const hit = matchText(name, query);
-      if (hit) indices = hit.indices;
-      else if (!matchText(rel, query)) continue;
-    }
-    out.push({
+    const item: RecentFileItem = {
       path,
       rel,
       name,
       dir: isVirtualUri(path) ? virtualContainer(path) : (materializedLibraryContainer(path) ?? relDir(rel)),
-      indices,
-    });
+      indices: [],
+    };
+    if (query.trim()) {
+      const nameHit = matchText(name, query);
+      if (nameHit) {
+        item.indices = nameHit.indices;
+        named.push({ item, score: nameHit.score });
+        continue;
+      }
+      // A path-only match must be tight (contiguous or word-aligned): scattered letters in
+      // folder names otherwise match almost every file in a deep project.
+      if (!matchText(rel, query, { wordAligned: true })) continue;
+      byPath.push(item);
+      continue;
+    }
+    named.push({ item, score: 0 });
   }
-  return out;
+  // Name matches rank by score (recency breaks ties); path-only matches stay after them in recency order.
+  return [...byScore(named).map(({ item }) => item), ...byPath];
 }
 
 /**

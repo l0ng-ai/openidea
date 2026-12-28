@@ -157,6 +157,29 @@ describe("recent files switcher", () => {
     expect(initialFileIndex(items, "/p/src/Main.kt", "m")).toBe(0);
   });
 
+  it("prefers exact name matches over recency and rejects scattered folder matches", () => {
+    const nested = [
+      "/p/scenes/game/scripts/action.gd",
+      "/p/scenes/game/scripts/actions/produce_unit_action.gd",
+      "/p/scenes/game/game.gd",
+      "/p/scenes/map/map.gd",
+    ];
+    expect(filterRecentFiles(nested, "game.gd", { root: "/p" }).map((f) => f.name)).toEqual(["game.gd"]);
+    expect(filterRecentFiles(nested, "map.gd", { root: "/p" }).map((f) => f.name)).toEqual(["map.gd"]);
+
+    const names = filterRecentFiles(["/p/src/game.ts.bak", "/p/src/game.ts", "/p/src/README.md"], "game.ts", {
+      root: "/p",
+    });
+    expect(names.map((f) => f.name)).toEqual(["game.ts", "game.ts.bak"]);
+    expect(initialFileIndex(names, "/p/src/README.md", "game.ts")).toBe(0);
+
+    // A contiguous, word-aligned folder match is still offered, after name matches.
+    const mixed = filterRecentFiles(["/p/docs/game.ts", "/p/src/game.ts", "/p/src/main.ts"], "src/game", {
+      root: "/p",
+    });
+    expect(mixed.map((f) => f.name)).toEqual(["game.ts"]);
+  });
+
   it("lists only open files in the switcher, most recent first", () => {
     expect(switcherPaths(["/c", "/x", "/a", "/c"], ["/a", "/b", "/c"])).toEqual(["/c", "/a", "/b"]);
   });
