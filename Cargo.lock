@@ -4919,9 +4919,8 @@ name = "ide-docker"
 version = "0.1.63"
 dependencies = [
  "ide-core",
+ "ide-http",
  "reqwest",
- "rustls",
- "rustls-platform-verifier",
  "serde",
  "serde_json",
  "specta",

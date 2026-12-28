@@ -8,6 +8,7 @@
 
 use crate::{DockerEndpoint, RegistryAuth, login_cancellable, login_in};
 use ide_core::error::ErrorKind;
+use ide_core::proxy_settings::{self, ProxyMode, ProxySettings};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -15,8 +16,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RESPONSE: usize = 1024 * 1024;
 
@@ -105,7 +105,7 @@ fn sign_in_required(host: &str) -> IdeError {
 
 async fn probe_anonymous(target: &Target, cancel: &CancellationToken) -> IdeResult<()> {
     let deadline = Deadline::new();
-    let client = build_client(target, deadline)?;
+    let client = http_client(target)?;
     let first = get_v2(&client, target, None, cancel, deadline).await?;
     match first.status {
         200 => {
@@ -454,8 +454,9 @@ impl Deadline {
             Ok(remaining)
         }
     }
-    fn tokio_at(&self) -> tokio::time::Instant {
-        tokio::time::Instant::from_std(self.at)
+    /// When the next request has to be done.
+    fn request_end(&self) -> tokio::time::Instant {
+        tokio::time::Instant::from_std(self.at.min(Instant::now() + REQUEST_TIMEOUT))
     }
 }
 
@@ -474,6 +475,7 @@ impl HttpTarget {
 
 struct Target {
     canonical: String,
+    loopback: bool,
     http: HttpTarget,
 }
 
@@ -512,7 +514,8 @@ impl Target {
         if host.is_empty() || host.starts_with('-') || !valid_host(&host, is_v6) {
             return Err(IdeError::invalid("Invalid registry address: it is not a valid host name"));
         }
-        let scheme = explicit_scheme.unwrap_or(if is_loopback(&host) { Scheme::Http } else { Scheme::Https });
+        let loopback = is_loopback(&host);
+        let scheme = explicit_scheme.unwrap_or(if loopback { Scheme::Http } else { Scheme::Https });
         let port = port_option.unwrap_or_else(|| scheme.default_port());
         if port == 0 {
             return Err(IdeError::invalid("Invalid registry address: the port must be between 1 and 65535"));
@@ -533,7 +536,7 @@ impl Target {
             (canonical, display)
         };
         let host_header = if port == scheme.default_port() { display_host } else { format!("{display_host}:{port}") };
-        Ok(Self { canonical, http: HttpTarget { scheme, host_header } })
+        Ok(Self { canonical, loopback, http: HttpTarget { scheme, host_header } })
     }
 }
 
@@ -640,29 +643,12 @@ fn percent_encode(value: &str) -> String {
     out
 }
 
-fn tls_config() -> Result<rustls::ClientConfig, String> {
-    use rustls_platform_verifier::BuilderVerifierExt;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .with_platform_verifier()
-        .map_err(|e| e.to_string())
-        .map(|builder| builder.with_no_client_auth())
-}
-
-fn build_client(target: &Target, deadline: Deadline) -> IdeResult<reqwest::Client> {
-    let tls = tls_config().map_err(|e| tls_error(&target.canonical, e))?;
-    let remaining = deadline.remaining()?;
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .tls_backend_preconfigured(tls)
-        .connect_timeout(CONNECT_TIMEOUT.min(remaining))
-        .read_timeout(IO_TIMEOUT)
-        .user_agent(format!("OpenIDEA/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| IdeError::internal(format!("HTTP client: {e}")))
+/// A client with the IDE's proxy and certificate settings, for this test's own runtime. A
+/// registry on this machine is reached directly.
+fn http_client(target: &Target) -> IdeResult<reqwest::Client> {
+    let direct = ProxySettings { mode: ProxyMode::None, ..Default::default() };
+    let proxy = if target.loopback { Arc::new(direct) } else { proxy_settings::proxy() };
+    ide_http::client::build_with_redirect(&proxy, reqwest::redirect::Policy::none())
 }
 
 struct Response {
@@ -694,7 +680,7 @@ async fn http_get(
         let response = request.send().await.map_err(|error| classify_request_error(target.scheme, label, error))?;
         read_response(response, label).await
     };
-    match tokio::time::timeout_at(deadline.tokio_at(), future).await {
+    match tokio::time::timeout_at(deadline.request_end(), future).await {
         Ok(result) => result,
         Err(_) => Err(timed_out(label)),
     }
