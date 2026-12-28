@@ -552,6 +552,9 @@ fn run_probe(
     if compile_first && targets.iter().any(|target| has_reactor_test_jar(root, model, &target.module)) {
         add_test_jar_extension(&mut step)?;
     }
+    if compile_first && model.maven.as_ref().is_some_and(|m| has_shaded_module(root, m, top)) {
+        add_shaded_jars(&mut step)?;
+    }
     let out =
         process::run_bounded(&step.program, &step.args, &step.cwd, &step.env, cancel, |_, _| {}).map_err(|e| {
             if e.kind == ide_core::error::ErrorKind::Cancelled {

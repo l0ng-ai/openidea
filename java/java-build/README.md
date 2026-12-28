@@ -57,6 +57,9 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   It also fails when the IDE would leave the build to Maven anyway (`BuildModel.leavesToMaven`):
   `-Dopenidea.build.target=<kind>:<folder>` (`main`, `test`, `module` or `project`) says what is
   built, and `-Dopenidea.build.ignored=<goals>` which compile goals the user lets the IDE skip.
+  `-Dopenidea.build.shadedJars=true` is for the builds Maven does itself. A module without sources
+  whose jar holds relocated dependencies (`maven-shade-plugin`) has nothing in its output folder
+  for the others, so it also runs `jar:jar` and `shade:shade`; nothing else runs `package`.
 
 OpenIDEA runs `mvn process-resources org.apache.maven.plugins:maven-resources-plugin:testResources`
 with the extension when the POMs, settings or generator inputs change, then compiles the launch's

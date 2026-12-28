@@ -229,6 +229,12 @@ test("Directory Mappings keeps the controls and headers visible while scrolling 
     exact: true,
   });
   await name.click();
+  const toolbarHeight = (await toolbar.boundingBox())!.height;
+  await page.keyboard.type("adapter-32");
+  await expect(toolbar).toContainText("adapter-32");
+  expect((await toolbar.boundingBox())!.height).toBe(toolbarHeight);
+  await page.keyboard.press("Escape");
+  await expect(toolbar).not.toContainText("adapter-32");
   const remove = toolbar.getByRole("button", { name: "Remove", exact: true });
   await expect(remove).toBeEnabled();
   await remove.click();
