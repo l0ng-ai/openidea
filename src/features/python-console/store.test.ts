@@ -64,6 +64,7 @@ const {
   bufferedOutputUnits,
   clearOutput,
   execute,
+  executeFile,
   historyKey,
   installConsole,
   loadHistory,
@@ -74,8 +75,9 @@ const {
   tail,
   useConsole,
 } = await import("./store");
-const { request } = await import("./protocol");
-const settle = () => new Promise((r) => setTimeout(r, 0));
+const { request, fileRequest } = await import("./protocol");
+// Long enough for the first start to load the driver.
+const settle = () => new Promise((r) => setTimeout(r, 20));
 const text = () =>
   useConsole
     .getState()
@@ -103,6 +105,19 @@ it("runs code sent while starting once the driver is ready, even before the star
   await settle();
   expect(ipc.stdin).toHaveBeenCalledWith(7, request("x = 1"));
   expect(useConsole.getState().status).toBe("busy");
+});
+
+it("starts the console for a file when stopped and sends its file request once ready", async () => {
+  executeFile("/p/script.py");
+  await settle();
+  expect(ipc.started).not.toBeNull();
+  ipc.started!.channel.onmessage!({ kind: "stdout", text: '\x1e{"ready":{"version":"3.12.1","ipython":null}}\n' });
+  expect(ipc.stdin).not.toHaveBeenCalled();
+  ipc.started!.resolve(7);
+  await settle();
+  expect(ipc.stdin).toHaveBeenCalledWith(7, fileRequest("/p/script.py"));
+  expect(useConsole.getState().status).toBe("busy");
+  expect(useConsole.getState().history).toEqual([]);
 });
 
 it("reports an interpreter that exits before the start call returns", async () => {
@@ -181,6 +196,34 @@ async function reachIdle() {
   clearOutput();
   return channel;
 }
+
+it("runs a file at once when idle, echoing it without adding to command history", async () => {
+  await reachIdle();
+  ipc.stdin.mockClear();
+  useConsole.setState({ history: [] });
+  localStorage.clear();
+  executeFile("/p/app.py");
+  expect(ipc.stdin).toHaveBeenCalledWith(7, fileRequest("/p/app.py"));
+  expect(useConsole.getState().status).toBe("busy");
+  expect(useConsole.getState().history).toEqual([]);
+  expect(localStorage.length).toBe(0);
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  expect(text()).toBe(">>> runfile('/p/app.py')\n");
+});
+
+it("queues a file after the code in progress when busy", async () => {
+  const channel = await reachIdle();
+  ipc.stdin.mockClear();
+  execute("x = 1");
+  executeFile("/p/second.py");
+  expect(ipc.stdin).toHaveBeenCalledTimes(1);
+  expect(ipc.stdin).toHaveBeenLastCalledWith(7, request("x = 1"));
+  channel.onmessage!({ kind: "stdout", text: '\x1e{"done":{"variables":[]}}\n' });
+  await settle();
+  expect(ipc.stdin).toHaveBeenCalledTimes(2);
+  expect(ipc.stdin).toHaveBeenLastCalledWith(7, fileRequest("/p/second.py"));
+  expect(useConsole.getState().status).toBe("busy");
+});
 
 function holdFrames() {
   const frames: FrameRequestCallback[] = [];
