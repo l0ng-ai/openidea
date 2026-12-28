@@ -1,4 +1,4 @@
-/** Status bar widget listing language servers, with a popup to stop, restart or configure them. */
+/** Status bar widget listing language servers, with a popup to restart or configure them. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { getAction, executeAction } from "@/platform/actions";
@@ -7,16 +7,7 @@ import { useEditorRegistry } from "@/editor/api";
 import { call, commands, isTauri, type ServerId } from "@/platform/ipc";
 import { downloadJdkActions } from "@/platform/jdk";
 import { basename, relativePath, useProject } from "@/platform/project";
-import {
-  STATUS_LABEL,
-  canStop,
-  restartServer,
-  servedByOther,
-  serverLabel,
-  serversSummary,
-  stopServer,
-  useServers,
-} from "./servers";
+import { STATUS_LABEL, restartServer, servedByOther, serverLabel, serversSummary, useServers } from "./servers";
 import styles from "./ServerStatus.module.css";
 import { tx } from "@/platform/i18n";
 import { useToolInstalls, useToolUpdates } from "@/workbench/contributions";
@@ -157,14 +148,6 @@ export function ServerStatus() {
                             >
                               <T>Install</T>
                             </Button>
-                          )}
-                          {canStop(s.status) && (
-                            <IconButton
-                              icon="stop"
-                              size="small"
-                              title={tx`Stop ${serverLabel(s)}`}
-                              onClick={() => void stopServer(s.id)}
-                            />
                           )}
                           {/* A missing server may have been installed outside the IDE since; restarting looks for it again. */}
                           <IconButton
