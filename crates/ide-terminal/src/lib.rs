@@ -614,14 +614,15 @@ impl TerminalManager {
         Ok(())
     }
 
-    /// Whether the shell is running a command, so closing its tab should ask first
-    /// (as IDEA does). On Unix: the PTY's foreground process
-    /// group isn't the shell's, i.e. a job is in the foreground (background helpers
-    /// such as prompt daemons don't count). On Windows: the shell has child processes.
+    /// The fish a terminal was started with; none when its shell is another one.
     pub fn fish_program(&self, id: TerminalId) -> Option<String> {
         self.session(id).ok()?.fish.clone()
     }
 
+    /// Whether the shell is running a command, so closing its tab should ask first
+    /// (as IDEA does). On Unix: the PTY's foreground process
+    /// group isn't the shell's, i.e. a job is in the foreground (background helpers
+    /// such as prompt daemons don't count). On Windows: the shell has child processes.
     pub fn is_busy(&self, id: TerminalId) -> IdeResult<bool> {
         let session = self.session(id)?;
         if session.exited.load(Ordering::Acquire) {
