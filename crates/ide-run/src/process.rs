@@ -1490,11 +1490,11 @@ fn run_followup(
     if config.extras.elevated || de_elevated {
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
         let proc = Arc::new(
-            if de_elevated {
+            (if de_elevated {
                 spawn_de_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref())
             } else {
                 spawn_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref(), elevation_password)
-            }
+            })
             .map_err(std::io::Error::other)?,
         );
         let mut pid = entry.pid.lock();

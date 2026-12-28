@@ -1067,7 +1067,7 @@ fn launch_helper_with_credentials(
 }
 
 /// Whether ordinary launches on this Windows server must use a filtered token: the server was
-/// started elevated (for example by an administrator SSH login) and has a UAC linked token.
+/// started elevated (for example by an administrator SSH login).
 pub fn should_de_elevate_children() -> bool {
     #[cfg(windows)]
     {
@@ -1087,28 +1087,60 @@ pub fn should_de_elevate_children() -> bool {
     }
 }
 
+/// Builds a medium-integrity filtered token equivalent to the one UAC gives a standard user:
+/// the Administrators group is deny-only, administrator privileges are removed, and the
+/// integrity level and default DACL match a filtered administrator token. A high-integrity
+/// admin session started by OpenSSH has no `TokenLinkedToken`, so the token is derived here.
 #[cfg(windows)]
 fn current_filtered_token() -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::ffi::c_void;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Foundation::{GENERIC_ALL, HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::{
-        GetTokenInformation, TOKEN_ELEVATION, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TokenElevation, TokenLinkedToken,
+        ACL, ACL_REVISION, AddAccessAllowedAceEx, CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx,
+        GetLengthSid, GetTokenInformation, InitializeAcl, LUA_TOKEN, SID_AND_ATTRIBUTES, SecurityImpersonation,
+        SetTokenInformation, TOKEN_ALL_ACCESS, TOKEN_DEFAULT_DACL, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_USER,
+        TokenDefaultDacl, TokenElevation, TokenIntegrityLevel, TokenPrimary, TokenUser,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+    const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
+
+    struct LocalSid(*mut c_void);
+    impl Drop for LocalSid {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { LocalFree(self.0) };
+            }
+        }
+    }
+    fn sid_from_string(text: &str) -> io::Result<LocalSid> {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut sid: *mut c_void = std::ptr::null_mut();
+        if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if sid.is_null() {
+            return Err(io::Error::other("cannot create a Windows SID"));
+        }
+        Ok(LocalSid(sid))
+    }
+
     let mut raw: HANDLE = std::ptr::null_mut();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut raw) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let token = unsafe { OwnedHandle::from_raw_handle(raw as _) };
     let raw = token.as_raw_handle() as HANDLE;
+
     let mut elevation: TOKEN_ELEVATION = unsafe { std::mem::zeroed() };
     let mut len = 0u32;
     if unsafe {
         GetTokenInformation(
             raw,
             TokenElevation,
-            &mut elevation as *mut _ as *mut _,
+            &mut elevation as *mut _ as *mut c_void,
             std::mem::size_of::<TOKEN_ELEVATION>() as u32,
             &mut len,
         )
@@ -1119,46 +1151,118 @@ fn current_filtered_token() -> io::Result<std::os::windows::io::OwnedHandle> {
     if elevation.TokenIsElevated == 0 {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the process is not elevated"));
     }
-    let mut linked: TOKEN_LINKED_TOKEN = unsafe { std::mem::zeroed() };
-    let mut len = 0u32;
+
+    let mut user_len = 0u32;
+    unsafe { GetTokenInformation(raw, TokenUser, std::ptr::null_mut(), 0, &mut user_len) };
+    if user_len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut user_buf = vec![0usize; (user_len as usize).div_ceil(std::mem::size_of::<usize>())];
     if unsafe {
-        GetTokenInformation(
+        GetTokenInformation(raw, TokenUser, user_buf.as_mut_ptr() as *mut c_void, user_len, &mut user_len)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let user_sid = unsafe { (*(user_buf.as_ptr() as *const TOKEN_USER)).User.Sid };
+    if user_sid.is_null() {
+        return Err(io::Error::other("the process token has no user SID"));
+    }
+
+    let mut dup_raw: HANDLE = std::ptr::null_mut();
+    if unsafe {
+        DuplicateTokenEx(
             raw,
-            TokenLinkedToken,
-            &mut linked as *mut _ as *mut _,
-            std::mem::size_of::<TOKEN_LINKED_TOKEN>() as u32,
-            &mut len,
+            TOKEN_ALL_ACCESS,
+            std::ptr::null(),
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut dup_raw,
         )
     } == 0
     {
         return Err(io::Error::last_os_error());
     }
-    if linked.LinkedToken.is_null() {
-        return Err(io::Error::other("no filtered token is associated with the administrator token"));
-    }
-    let linked = unsafe { OwnedHandle::from_raw_handle(linked.LinkedToken as _) };
-    // The handle returned by TokenLinkedToken is suitable for querying; duplicate it as a
-    // primary token with the access rights CreateProcessWithTokenW requires.
-    use windows_sys::Win32::Security::{
-        DuplicateTokenEx, SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TokenPrimary,
-    };
-    let mut primary: HANDLE = std::ptr::null_mut();
-    let required = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY;
+    let duplicated = unsafe { OwnedHandle::from_raw_handle(dup_raw as _) };
+
+    let admin_sid = sid_from_string("S-1-5-32-544")?;
+    let disable = SID_AND_ATTRIBUTES { Sid: admin_sid.0, Attributes: 0 };
+    let mut restricted_raw: HANDLE = std::ptr::null_mut();
     if unsafe {
-        DuplicateTokenEx(
-            linked.as_raw_handle() as HANDLE,
-            required,
+        CreateRestrictedToken(
+            duplicated.as_raw_handle() as HANDLE,
+            DISABLE_MAX_PRIVILEGE | LUA_TOKEN,
+            1,
+            &disable,
+            0,
             std::ptr::null(),
-            SecurityImpersonation,
-            TokenPrimary,
-            &mut primary,
+            0,
+            std::ptr::null(),
+            &mut restricted_raw,
         )
-    } != 0
-        && !primary.is_null()
+    } == 0
     {
-        return Ok(unsafe { OwnedHandle::from_raw_handle(primary as _) });
+        return Err(io::Error::last_os_error());
     }
-    Ok(linked)
+    let restricted = unsafe { OwnedHandle::from_raw_handle(restricted_raw as _) };
+    let restricted_raw = restricted.as_raw_handle() as HANDLE;
+
+    let medium_sid = sid_from_string("S-1-16-8192")?;
+    let sid_len = unsafe { GetLengthSid(medium_sid.0) } as usize;
+    let label_len = std::mem::size_of::<TOKEN_MANDATORY_LABEL>() + sid_len;
+    let mut label_buf = vec![0usize; label_len.div_ceil(std::mem::size_of::<usize>())];
+    let label = label_buf.as_mut_ptr() as *mut TOKEN_MANDATORY_LABEL;
+    unsafe {
+        *label = TOKEN_MANDATORY_LABEL {
+            Label: SID_AND_ATTRIBUTES { Sid: medium_sid.0, Attributes: SE_GROUP_INTEGRITY },
+        };
+        std::ptr::copy_nonoverlapping(
+            medium_sid.0 as *const u8,
+            (label as *mut u8).add(std::mem::size_of::<TOKEN_MANDATORY_LABEL>()),
+            sid_len,
+        );
+    }
+    if unsafe {
+        SetTokenInformation(
+            restricted_raw,
+            TokenIntegrityLevel,
+            label as *const c_void,
+            label_len as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+
+    // The original admin token's default DACL names Administrators rather than the user.
+    // Once that group is deny-only, child processes started with the token fail DLL
+    // initialization; give the token the usual user/SYSTEM/Administrators default DACL.
+    let acl_size = 256usize;
+    let mut acl_buf = vec![0usize; acl_size.div_ceil(std::mem::size_of::<usize>())];
+    let acl = acl_buf.as_mut_ptr() as *mut ACL;
+    if unsafe { InitializeAcl(acl, acl_size as u32, ACL_REVISION) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let system_sid = sid_from_string("S-1-5-18")?;
+    for sid in [system_sid.0, admin_sid.0, user_sid] {
+        if unsafe { AddAccessAllowedAceEx(acl, ACL_REVISION, 0, GENERIC_ALL, sid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let dacl = TOKEN_DEFAULT_DACL { DefaultDacl: acl };
+    if unsafe {
+        SetTokenInformation(
+            restricted_raw,
+            TokenDefaultDacl,
+            &dacl as *const TOKEN_DEFAULT_DACL as *const c_void,
+            std::mem::size_of::<TOKEN_DEFAULT_DACL>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+
+    Ok(restricted)
 }
 
 #[cfg(windows)]
