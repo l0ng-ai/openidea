@@ -212,7 +212,8 @@ export function LogcatView() {
       cursor: result.cursor,
       activeIndex: 0,
     });
-    requestAnimationFrame(() => {
+    // After React has put the text in the box, before the next key: a frame later a fast typist is already ahead.
+    queueMicrotask(() => {
       const input = filterInputRef.current;
       if (!input) return;
       input.focus();
