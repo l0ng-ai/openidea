@@ -839,7 +839,7 @@ pub async fn nav_pytest_fixtures(host: &Host, window: &str, doc: DocId, pos: Pos
         if snap.large || snap.language.as_str() != "python" {
             return Ok(Default::default());
         }
-        Ok(fixture_at(&project, &syntax, &snap.path, &snap.text, pos))
+        Ok(fixture_at(&project, &syntax, doc, snap.version, &snap.path, &snap.text, pos))
     })
     .await
 }
