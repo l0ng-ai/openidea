@@ -97,12 +97,20 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Explicit variables take precedence over the host environment. Call after setting
 /// `current_dir` and any explicit `PATH`, and before `env_clear`.
 pub fn prepare(cmd: &mut Command) -> &mut Command {
+    prepare_with(cmd, NO_NAMES)
+}
+
+const NO_NAMES: [&str; 0] = [];
+
+/// [`prepare`] for a child that gets the variables `later` names after it (a user's own, from
+/// a run configuration): see [`host_env_with`].
+pub fn prepare_with<K: AsRef<OsStr>>(cmd: &mut Command, later: impl IntoIterator<Item = K>) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    host_env(cmd);
+    host_env_with(cmd, later);
     #[cfg(windows)]
     prepare_windows_path(cmd, true);
     cmd
@@ -167,6 +175,8 @@ fn parse_node_command(command: &str) -> Option<(std::path::PathBuf, Vec<String>)
 mod mise;
 #[cfg(any(windows, test))]
 pub use mise::{MiseProgram, resolve_mise_program, resolve_mise_shim};
+mod auto_proxy;
+pub use auto_proxy::{is_container_cli, set_auto_proxy};
 
 /// Like [`prepare`] for an unpinned tool on a blocking thread. Windows may need
 /// to rebuild the command, so set cwd, args and environment first, and stdio,
@@ -1098,20 +1108,33 @@ mod windows_job {
 /// inherits them loads the image's (older) libraries and plugins next to its own, e.g.
 /// `curl: symbol lookup error ... nghttp2_...`. The IDE process keeps its environment
 /// (WebKit and GTK still need it). Then applies the [`set_env_overlay`] variables and
-/// those of a manual HTTP proxy ([`crate::proxy_settings::ProxySettings::child_env`]),
+/// those of a manual HTTP proxy ([`crate::proxy_settings::ProxySettings::child_env`]) or, when
+/// nothing names a proxy, of the Auto mode's forwarder ([`set_auto_proxy`]),
 /// and the login shell's variables this process lacks ([`shell_env`]: an app started from
 /// Finder/Dock doesn't have what rc files export, such as `GOPATH`, `JAVA_HOME` or
 /// `MAVEN_OPTS`). A child whose `current_dir` is inside a project also gets the project's
 /// environment ([`crate::project_env`]), so set it first. Variables the call site has
 /// already set are kept.
 pub fn host_env(cmd: &mut Command) -> &mut Command {
+    host_env_with(cmd, NO_NAMES)
+}
+
+/// [`host_env`] for a child that gets the variables `later` names after it: when one is a
+/// proxy's, the Auto mode's forwarder stays out. A child whose environment is read back and
+/// kept passes [`PROXY_ENV`](crate::proxy_settings::PROXY_ENV): the forwarder ends with the IDE.
+pub fn host_env_with<K: AsRef<OsStr>>(cmd: &mut Command, later: impl IntoIterator<Item = K>) -> &mut Command {
     let dir = cmd.get_current_dir().map(Path::to_path_buf);
-    let fixes = child_env_changes(dir.as_deref());
+    let explicit: Vec<OsString> = cmd.get_envs().map(|(k, _)| k.to_owned()).collect();
+    // Before the changes are decided: a login shell read that ends in between may name a proxy.
     let shell: Vec<_> = shell_env_for(dir.as_deref()).collect();
+    let fixes = if is_container_cli(cmd.get_program()) {
+        configured_changes(dir.as_deref())
+    } else {
+        launch_changes(dir.as_deref(), explicit.iter().cloned().chain(owned(later)).collect())
+    };
     if fixes.is_empty() && shell.is_empty() {
         return cmd;
     }
-    let explicit: Vec<OsString> = cmd.get_envs().map(|(k, _)| k.to_owned()).collect();
     let inherited = |key: &OsStr| !explicit.iter().any(|k| same_key(k, key));
     for (key, value) in fixes.into_iter().filter(|(k, _)| inherited(k)) {
         match value {
@@ -1129,23 +1152,45 @@ pub fn host_env(cmd: &mut Command) -> &mut Command {
 /// that are not a `std::process::Command` (a PTY `CommandBuilder`). Apply before the call
 /// site's own variables. Empty outside an AppImage without an overlay.
 pub fn host_env_fixes() -> Vec<(OsString, Option<OsString>)> {
-    child_env_changes(None)
+    configured_changes(None)
 }
 
 /// [`host_env_fixes`] for a child started in `dir`, the environment of the project holding it included.
 pub fn host_env_fixes_in(dir: &Path) -> Vec<(OsString, Option<OsString>)> {
-    child_env_changes(Some(dir))
+    configured_changes(Some(dir))
 }
 
 /// This process's environment as a child should inherit it (see [`host_env`]), for call
-/// sites that build a child's environment from the IDE's own instead of inheriting it.
+/// sites that build a child's environment from the IDE's own instead of inheriting it, or
+/// read it. Without the Auto mode's forwarder, which only a launch gets ([`launch_vars_in`]).
 pub fn host_vars() -> impl Iterator<Item = (OsString, OsString)> {
-    apply_changes(std::env::vars_os().collect(), &child_env_changes(None)).into_iter()
+    apply_changes(std::env::vars_os().collect(), &configured_changes(None)).into_iter()
 }
 
 /// [`host_vars`] for a child started in `dir`.
 pub fn host_vars_in(dir: &Path) -> impl Iterator<Item = (OsString, OsString)> {
-    apply_changes(std::env::vars_os().collect(), &child_env_changes(Some(dir))).into_iter()
+    apply_changes(std::env::vars_os().collect(), &configured_changes(Some(dir))).into_iter()
+}
+
+/// [`host_vars_in`] for starting a child that gets the variables `later` names after them, as
+/// [`host_env_with`]. A caller that adds [`shell_env_in`] reads that first, for the same reason.
+pub fn launch_vars_in<K: AsRef<OsStr>>(
+    dir: &Path,
+    later: impl IntoIterator<Item = K>,
+) -> impl Iterator<Item = (OsString, OsString)> {
+    apply_changes(std::env::vars_os().collect(), &launch_changes(Some(dir), owned(later).collect())).into_iter()
+}
+
+/// Only what [`launch_vars_in`] adds for the Auto mode's forwarder, for a program that another
+/// process, started without it, launches.
+pub fn auto_proxy_vars_in<K: AsRef<OsStr>>(dir: &Path, later: impl IntoIterator<Item = K>) -> Vec<(String, String)> {
+    let own: Vec<_> = owned(later).collect();
+    let added = auto_proxy::changes(&configured_changes(Some(dir)), &own).into_iter();
+    added.filter_map(|(k, v)| Some((k.into_string().ok()?, v?.into_string().ok()?))).collect()
+}
+
+fn owned<K: AsRef<OsStr>>(names: impl IntoIterator<Item = K>) -> impl Iterator<Item = OsString> {
+    names.into_iter().map(|name| name.as_ref().to_owned())
 }
 
 /// Whether `(key, value)` can go into a Windows environment block (`KEY=VALUE\0`
@@ -1167,13 +1212,17 @@ pub fn spawnable_host_vars() -> impl Iterator<Item = (OsString, OsString)> {
     host_vars().filter(|(k, v)| is_spawnable_env_pair(k, v))
 }
 
-/// [`host_vars_in`] without pairs that a Windows PTY spawn would reject.
-pub fn spawnable_host_vars_in(dir: &Path) -> impl Iterator<Item = (OsString, OsString)> {
-    host_vars_in(dir).filter(|(k, v)| is_spawnable_env_pair(k, v))
+/// [`launch_vars_in`] without pairs that a Windows PTY spawn would reject.
+pub fn spawnable_launch_vars_in<K: AsRef<OsStr>>(
+    dir: &Path,
+    later: impl IntoIterator<Item = K>,
+) -> impl Iterator<Item = (OsString, OsString)> {
+    launch_vars_in(dir, later).filter(|(k, v)| is_spawnable_env_pair(k, v))
 }
 
 /// [`std::env::var_os`] as a child should see it (see [`host_env`]), the login shell's value
-/// included when this process lacks the variable.
+/// included when this process lacks the variable. Never the Auto mode's forwarder, as
+/// [`host_vars`].
 pub fn host_var_os(key: impl AsRef<OsStr>) -> Option<OsString> {
     host_var_os_for(None, key.as_ref())
 }
@@ -1184,8 +1233,13 @@ pub fn host_var_os_in(dir: &Path, key: impl AsRef<OsStr>) -> Option<OsString> {
 }
 
 fn host_var_os_for(dir: Option<&Path>, key: &OsStr) -> Option<OsString> {
-    match child_env_changes(dir).into_iter().find(|(k, _)| same_key(k, key)) {
-        Some((_, fixed)) => fixed,
+    child_var_in(&configured_changes(dir), key)
+}
+
+/// `key` in this process's environment with `changes`, else in the login shell's.
+fn child_var_in(changes: &[Change], key: &OsStr) -> Option<OsString> {
+    match changes.iter().find(|(k, _)| same_key(k, key)) {
+        Some((_, fixed)) => fixed.clone(),
         // Not in the overlay or the project's environment either: both are in the changes.
         None => std::env::var_os(key)
             .or_else(|| login_env()?.iter().find(|(k, _)| k == key).map(|(_, value)| value.clone())),
@@ -1211,9 +1265,22 @@ fn apply_changes(
     vars
 }
 
+/// [`configured_changes`] and, unless they or the child's `own` variables name a proxy, the
+/// Auto mode's forwarder.
+fn launch_changes(dir: Option<&Path>, own: Vec<OsString>) -> Vec<Change> {
+    let mut changes = configured_changes(dir);
+    let proxy = auto_proxy::changes(&changes, &own);
+    changes.retain(|(k, _)| !proxy.iter().any(|(p, _)| same_key(p, k)));
+    changes.extend(proxy);
+    changes
+}
+
+/// A variable's new value, `None` meaning "remove".
+type Change = (OsString, Option<OsString>);
+
 /// The registry's changes (Windows), the AppImage fixes, the overlay, the manual proxy's,
 /// then those of the project holding `dir` (a later one wins); one entry per name.
-fn child_env_changes(dir: Option<&Path>) -> Vec<(OsString, Option<OsString>)> {
+fn configured_changes(dir: Option<&Path>) -> Vec<Change> {
     let mut changes = registry_env_changes();
     changes.extend(appimage_fixes());
     let overlay = env_overlay();

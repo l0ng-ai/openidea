@@ -413,7 +413,7 @@ impl TerminalManager {
         // block and CreateProcessW fails with os error 87 (#6806). Build the
         // child's environment from sanitized host vars instead.
         cmd.env_clear();
-        for (k, v) in ide_core::process::spawnable_host_vars_in(&cwd) {
+        for (k, v) in ide_core::process::spawnable_launch_vars_in(&cwd, env.keys()) {
             cmd.env(k, v);
         }
         for (k, v) in env {
@@ -1778,6 +1778,28 @@ mod tests {
         assert_eq!(wait_exit(&h, info.id), Some(0));
         let out: String = rx.try_iter().collect();
         assert!(out.contains("xterm-256color|OpenIDEA|42"), "{out:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_profiles_proxy_replaces_the_forwarder() {
+        thread_local! {
+            static FORWARDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if ide_core::proxy_settings::PROXY_ENV.iter().any(|name| std::env::var_os(name).is_some()) {
+            return; // The forwarder is never used here.
+        }
+        ide_core::process::set_auto_proxy(|| FORWARDER.get().then(|| "http://127.0.0.1:1".to_owned()));
+        FORWARDER.set(true);
+        for (own, expected) in [("OPENIDEA_X", "<http://127.0.0.1:1|http://127.0.0.1:1>"), ("HTTPS_PROXY", "<mine|>")] {
+            let h = harness();
+            let mut opts = sh("printf '<%s|%s>' \"$HTTPS_PROXY\" \"$https_proxy\"");
+            opts.env.insert(own.into(), "mine".into());
+            let (info, rx) = spawn_collect(&h, opts);
+            assert_eq!(wait_exit(&h, info.id), Some(0));
+            let out: String = rx.try_iter().collect();
+            assert!(out.contains(expected), "{out:?}");
+        }
     }
 
     #[cfg(unix)]
