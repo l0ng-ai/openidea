@@ -1196,7 +1196,8 @@ export async function openCodeLocation(
   selection?: { line: number; col: number; endLine?: number; endCol?: number },
   options: { focus?: boolean; scroll?: "center" | "visible" } = {},
 ): Promise<void> {
-  const activePath = maybeEditorService()?.activePath() ?? null;
+  const service = maybeEditorService();
+  const activePath = service && typeof service.activePath === "function" ? service.activePath() : null;
   codeNavigationTarget = activePath && activePath !== path ? path : null;
   if (!isVirtualUri(path) && outsideProject(path)) {
     if (originsRoot !== currentRoot()) {
