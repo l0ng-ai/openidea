@@ -45,7 +45,7 @@ vi.mock("./pyscan", async (importOriginal) => {
 });
 
 import type { EditorDocContext } from "@/editor/api";
-import { forgetTemplates, templateNavigation } from "@/editor/templateResolution";
+import { forgetTemplates, templateFiles, templateNavigation } from "@/editor/templateResolution";
 import {
   blockLineMark,
   blockTargetsFor,
@@ -96,10 +96,12 @@ beforeEach(() => {
   state.files = {};
   state.editorsFor.mockReset().mockReturnValue([]);
   state.openEditorPaths.mockReset().mockReturnValue([]);
-  state.findFiles.mockReset().mockImplementation(async () =>
+  state.findFiles.mockReset().mockImplementation(async (query: string) =>
     ok(
       Object.keys(state.files)
-        .filter((path) => path.includes("/templates/"))
+        .filter((path) =>
+          query === "templates/" ? path.includes("/templates/") : path.startsWith(query) || path.includes(`/${query}`),
+        )
         .map((path) => ({ path })),
     ),
   );
@@ -503,17 +505,20 @@ def blog_products(request):
       expect.objectContaining({ pattern: "shop/product_list.html", include: ["*.py"], scope: { kind: "project" } }),
       expect.any(Function),
     );
-    expect((state.search.mock.calls[0]![1] as { maxMatches: number }).maxMatches).toBeGreaterThan(200);
+    const viewQuery = state.search.mock.calls
+      .map((call) => call[1] as { pattern: string; maxMatches: number })
+      .find((query) => query.pattern === "shop/product_list.html");
+    expect(viewQuery?.maxMatches ?? 0).toBeGreaterThan(200);
   });
 
   it("caches answers and drops them when template data is forgotten", async () => {
     await templateViewTargets(TEMPLATE);
     await templateViewTargets(TEMPLATE);
-    expect(state.search).toHaveBeenCalledTimes(1);
+    expect(state.search).toHaveBeenCalledTimes(2);
     forgetTemplateData();
     expect(state.invalidate).toHaveBeenCalledTimes(1);
     await templateViewTargets(TEMPLATE);
-    expect(state.search).toHaveBeenCalledTimes(2);
+    expect(state.search).toHaveBeenCalledTimes(3);
   });
 
   it("also looks in open editors not returned by the search", async () => {
@@ -532,21 +537,45 @@ def blog_products(request):
     { label: "cancelled", limitHit: false, cancelled: true },
   ])("does not cache views when the search was $label", async ({ limitHit, cancelled }) => {
     const run = state.search.getMockImplementation()!;
-    state.search.mockImplementationOnce(
+    state.search.mockImplementation(
       async (
         request: number,
         query: { pattern: string; include?: string[] },
         onFile: (file: { path: string }) => void,
       ) => {
         await run(request, query, onFile);
-        return summary(limitHit, cancelled);
+        return query.pattern === "template_folder" ? summary() : summary(limitHit, cancelled);
       },
     );
     await templateViewTargets(TEMPLATE);
-    expect(state.search).toHaveBeenCalledTimes(1);
+    expect(state.search).toHaveBeenCalledTimes(2);
     await Promise.resolve();
     await templateViewTargets(TEMPLATE);
-    expect(state.search).toHaveBeenCalledTimes(2);
+    expect(state.search).toHaveBeenCalledTimes(3);
+  });
+
+  it("finds views for templates in a Flask template_folder, with project templates first", async () => {
+    state.root = "/p";
+    const app = "/p/app.py";
+    const custom = "/p/web/pages/page.html";
+    const project = "/p/templates/page.html";
+    const views = `from django.shortcuts import render
+
+def page(request):
+    return render(request, "page.html")
+`;
+    state.files = {
+      [app]: 'from flask import Flask\napp = Flask(__name__, template_folder="web/pages")\n',
+      [custom]: "{% block content %}{% endblock %}",
+      "/p/views.py": views,
+    };
+    expect(resolveDjangoTemplate("page.html", app, await templateFiles(), "/p")).toEqual([custom]);
+    const targets = await templateViewTargets(custom);
+    expect(targets.map((target) => [target.path, target.name])).toEqual([["/p/views.py", "page"]]);
+    state.files[project] = "{% block content %}{% endblock %}";
+    forgetTemplateData();
+    forgetTemplates();
+    expect(resolveDjangoTemplate("page.html", app, await templateFiles(), "/p")).toEqual([project]);
   });
 
   it("invalidates only after view or override data was read", () => {

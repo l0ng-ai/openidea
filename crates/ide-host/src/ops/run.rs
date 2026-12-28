@@ -479,7 +479,33 @@ pub async fn run_start(
     on_output: Channel<OutputChunk>,
     request: Option<ide_core::RequestId>,
 ) -> IdeResult<RunInfo> {
+    run_start_with_password(host, window, config, on_output, request, None).await
+}
+
+/// [`run_start`] with a one-shot sudo password for elevated launches on Remote Dev hosts.
+#[command(trust = trusted)]
+pub async fn run_start_elevated(
+    host: &Host,
+    window: &str,
+    config: RunConfig,
+    on_output: Channel<OutputChunk>,
+    request: Option<ide_core::RequestId>,
+    elevation_password: String,
+) -> IdeResult<RunInfo> {
+    run_start_with_password(host, window, config, on_output, request, Some(elevation_password)).await
+}
+
+async fn run_start_with_password(
+    host: &Host,
+    window: &str,
+    config: RunConfig,
+    on_output: Channel<OutputChunk>,
+    request: Option<ide_core::RequestId>,
+    elevation_password: Option<String>,
+) -> IdeResult<RunInfo> {
     super::term::apply_output_rate(host, window);
+    let elevation_password =
+        if config.extras.elevated { elevation_password.map(ide_core::elevated::ElevationPassword::new) } else { None };
     let operation = config.extras.params.get("plugin.operation").cloned();
     let plugin_debug =
         config.extras.params.contains_key("__pluginJavaDebug") || config.extras.params.contains_key("__pluginDebug");
@@ -529,7 +555,8 @@ pub async fn run_start(
         }
         None => on_output,
     };
-    let result = start_inner(host, window, config, client, on_output, agent.as_ref(), &cancel).await;
+    let result =
+        start_inner(host, window, config, client, on_output, agent.as_ref(), &cancel, elevation_password).await;
     if let Some(agent) = &agent {
         agent.started(&result);
     }
@@ -552,6 +579,7 @@ pub async fn run_start(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start_inner(
     host: &Host,
     window: &str,
@@ -560,6 +588,7 @@ async fn start_inner(
     on_output: Emit<OutputChunk>,
     agent: Option<&crate::mcp::run::agent::Launch>,
     cancel: &ide_core::CancellationToken,
+    elevation_password: Option<ide_core::elevated::ElevationPassword>,
 ) -> IdeResult<RunInfo> {
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
@@ -637,6 +666,7 @@ async fn start_inner(
                     conda: None,
                     direct_stop: None,
                     plugin_authorized: true,
+                    elevation_password: elevation_password.clone(),
                 },
                 client,
                 sink,
@@ -671,6 +701,7 @@ async fn start_inner(
                 conda: None,
                 direct_stop: None,
                 plugin_authorized,
+                elevation_password: elevation_password.clone(),
             };
             project.require_trust()?;
             return host.processes.start_tapped(
@@ -917,6 +948,7 @@ async fn start_inner(
         conda,
         direct_stop,
         plugin_authorized,
+        elevation_password,
     };
     project.require_trust()?;
     if config.kind == "r"
@@ -1837,6 +1869,7 @@ ide_command::domain!(
     run_resize,
     run_save_configs,
     run_start,
+    run_start_elevated,
     run_stdin,
     run_stop,
     run_without_derived,

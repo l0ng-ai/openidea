@@ -35,6 +35,7 @@ import {
   type MenuItem,
   type SelectOption,
 } from "@/ui";
+import { needsSudoPassword } from "@/workbench/elevation";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import { ComposePortWarning } from "./ComposePortWarning";
 import { BeforeLaunchTasks } from "./BeforeLaunchTasks";
@@ -447,7 +448,8 @@ export function ConfigForm({
 
   const terminal = terminalApplies(config, type);
   const watchApplies = config.isTest && frameworkFor(config) === "js";
-  const elevatedSupported = usePlatform((s) => s.os === "windows" || s.os === "macos");
+  const localElevation = usePlatform((s) => s.os === "windows" || s.os === "macos");
+  const elevatedSupported = isRemoteWindow() ? needsSudoPassword() : localElevation;
   // A terminal has no separate input file: the two options exclude each other.
   const blocked = (id: OptionId) =>
     (id === "emulateTerminal" && (isShown("stdinFile") || !!config.elevated)) ||
@@ -898,6 +900,22 @@ export function ConfigForm({
   );
 }
 
+const MAX_FIELD_SUGGESTIONS = 50;
+const SUGGESTION_DEBOUNCE_MS = 150;
+
+/** Sync and async suggestions: empty values dropped, duplicates and extras removed. */
+function mergeSuggestions(first: readonly string[], second: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of [...first, ...second]) {
+    if (!item.trim() || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+    if (out.length >= MAX_FIELD_SUGGESTIONS) break;
+  }
+  return out;
+}
+
 function TypeField({
   field,
   value,
@@ -919,9 +937,42 @@ function TypeField({
   const listId = `run-field-${field.key}`;
   const [loaded, setLoaded] = useState<ReadonlyArray<{ value: string; label: string; detail?: string }> | null>(null);
   const [probed, setProbed] = useState<ReadonlyArray<{ value: string; label: string; detail?: string }>>([]);
+  const [asyncSuggestions, setAsyncSuggestions] = useState<{
+    key: string;
+    query: string;
+    values: readonly string[];
+  }>({ key: "", query: "", values: [] });
+  const latest = useRef({ all, params });
+  useEffect(() => {
+    latest.current = { all, params };
+  }, [all, params]);
   // A select that stands for other params shows the value worked out from them.
   const shown = field.control === "select" && field.value ? field.value(params) : value;
   const probes = !!field.probeOptions;
+  const suggestionQuery = !field.control || field.control === "text" ? value.trim() : "";
+  const loadSuggestions = field.loadSuggestions;
+  const fieldKey = field.key;
+  useEffect(() => {
+    if (!loadSuggestions || !suggestionQuery) return;
+    let live = true;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void loadSuggestions(suggestionQuery, latest.current.all, latest.current.params, controller.signal)
+        .then((values) => {
+          if (live && !controller.signal.aborted)
+            setAsyncSuggestions({ key: fieldKey, query: suggestionQuery, values: [...values] });
+        })
+        .catch(() => {
+          if (live && !controller.signal.aborted)
+            setAsyncSuggestions({ key: fieldKey, query: suggestionQuery, values: [] });
+        });
+    }, SUGGESTION_DEBOUNCE_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadSuggestions, fieldKey, suggestionQuery, root]);
   useEffect(() => {
     if (!field.loadOptions || probes) return;
     let live = true;
@@ -989,7 +1040,10 @@ function TypeField({
         onChange={onChange}
       />
     );
-  const suggestions = field.suggestions?.(all, params) ?? [];
+  const syncSuggestions = field.suggestions?.(all, params) ?? [];
+  const loadedSuggestions =
+    asyncSuggestions.key === field.key && asyncSuggestions.query === suggestionQuery ? asyncSuggestions.values : [];
+  const suggestions = mergeSuggestions(syncSuggestions, loadedSuggestions);
   const input = (
     <Input
       mono={field.mono}

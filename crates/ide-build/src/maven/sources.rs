@@ -33,12 +33,16 @@ fn modified_file(path: &Path) -> Option<SystemTime> {
 
 impl Artifact {
     fn stale_binary(&self) -> Option<SystemTime> {
-        if !self.version.ends_with("-SNAPSHOT") {
-            return None;
-        }
-        let binary = modified_file(&self.binary)?;
-        (modified_file(&self.sources)? < binary).then_some(binary)
+        stale_binary(&self.binary, &self.sources)
     }
+}
+
+fn stale_binary(binary: &Path, attachment: &Path) -> Option<SystemTime> {
+    if !binary.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("-SNAPSHOT.jar")) {
+        return None;
+    }
+    let binary = modified_file(binary)?;
+    (modified_file(attachment)? < binary).then_some(binary)
 }
 
 /// Resolve only jars inside the selected local repository, including custom repositories.
@@ -86,6 +90,49 @@ pub fn download(
     resolve(root, project, artifact, repository, &[], artifact.stale_binary(), cancel)
 }
 
+/// Downloads a `sources` or `javadoc` attachment of an artifact into the local repository,
+/// returning its path or `None` when the repository has no such attachment.
+#[allow(clippy::too_many_arguments)]
+pub fn download_attachment(
+    root: &Path,
+    project: &MavenProject,
+    group: &str,
+    name: &str,
+    version: &str,
+    classifier: &str,
+    repository: &Path,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<PathBuf>> {
+    if !matches!(classifier, "sources" | "javadoc")
+        || !valid_part(group)
+        || !group.split('.').all(valid_part)
+        || !valid_part(name)
+        || !valid_part(version)
+    {
+        return Err(IdeError::invalid("invalid Maven artifact coordinates"));
+    }
+    let mut dir = repository.to_path_buf();
+    for part in group.split('.') {
+        dir.push(part);
+    }
+    let dir = dir.join(name).join(version);
+    let binary = dir.join(format!("{name}-{version}.jar"));
+    let attachment = dir.join(format!("{name}-{version}-{classifier}.jar"));
+    resolve_attachment(
+        root,
+        project,
+        group,
+        name,
+        version,
+        classifier,
+        &attachment,
+        repository,
+        &[],
+        stale_binary(&binary, &attachment),
+        cancel,
+    )
+}
+
 fn resolve(
     root: &Path,
     project: &MavenProject,
@@ -95,17 +142,46 @@ fn resolve(
     stale: Option<SystemTime>,
     cancel: &CancellationToken,
 ) -> IdeResult<Option<PathBuf>> {
+    resolve_attachment(
+        root,
+        project,
+        &artifact.group,
+        &artifact.name,
+        &artifact.version,
+        "sources",
+        &artifact.sources,
+        repository,
+        profile_args,
+        stale,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_attachment(
+    root: &Path,
+    project: &MavenProject,
+    group: &str,
+    name: &str,
+    version: &str,
+    classifier: &str,
+    attachment: &Path,
+    repository: &Path,
+    profile_args: &[String],
+    stale: Option<SystemTime>,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<PathBuf>> {
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    if stale.is_none() && artifact.sources.is_file() {
-        return Ok(Some(artifact.sources.clone()));
+    if stale.is_none() && attachment.is_file() {
+        return Ok(Some(attachment.to_path_buf()));
     }
     let mut args = vec!["-B".into(), "-N".into(), "-Dstyle.color=never".into()];
     args.extend(project.options.iter().cloned());
     args.extend(profile_args.iter().cloned());
     args.push(format!("-Dmaven.repo.local={}", repository.display()));
-    let coordinate = format!("-Dartifact={}:{}:{}:jar:sources", artifact.group, artifact.name, artifact.version);
+    let coordinate = format!("-Dartifact={group}:{name}:{version}:jar:{classifier}");
     // The newest `maven-dependency-plugin` the project's Maven can load (#8114).
     let plugin = format!(
         "org.apache.maven.plugins:maven-dependency-plugin:{}",
@@ -114,8 +190,9 @@ fn resolve(
     let stage = if let Some(binary) = stale {
         // Keep the existing attachment readable while Maven resolves the timestamped snapshot.
         // Disable Resolver's in-place copy to the base -SNAPSHOT filename.
-        let stage =
-            tempfile::Builder::new().prefix(".openidea-sources-").tempdir_in(artifact.sources.parent().unwrap())?;
+        let stage = tempfile::Builder::new()
+            .prefix(&format!(".openidea-{classifier}-"))
+            .tempdir_in(attachment.parent().unwrap())?;
         args.extend([
             "-U".into(),
             "-Daether.artifactResolver.snapshotNormalization=false".into(),
@@ -134,14 +211,15 @@ fn resolve(
         return Err(IdeError::cancelled());
     }
     if let Some((stage, binary)) = stage {
-        let resolved = stage.path().join(artifact.sources.file_name().unwrap());
+        let resolved = stage.path().join(attachment.file_name().unwrap());
         if output.success && resolved.is_file() {
-            return replace_stale_sources(artifact, &resolved, binary, cancel);
+            let current = binary_of_attachment(attachment, classifier).and_then(|p| stale_binary(&p, attachment));
+            return replace_stale_attachment(attachment, &resolved, binary, current, cancel);
         }
-    } else if artifact.sources.is_file() {
-        return Ok(Some(artifact.sources.clone()));
+    } else if attachment.is_file() {
+        return Ok(Some(attachment.to_path_buf()));
     }
-    let coordinate = format!("{}:{}:jar:sources:{}", artifact.group, artifact.name, artifact.version);
+    let coordinate = format!("{group}:{name}:jar:{classifier}:{version}");
     if output.success
         || output.text.lines().any(|line| {
             line.contains(&coordinate) && (line.contains("Could not find artifact") || line.contains("was not found"))
@@ -154,28 +232,35 @@ fn resolve(
     ))
 }
 
-fn replace_stale_sources(
-    artifact: &Artifact,
+fn binary_of_attachment(attachment: &Path, classifier: &str) -> Option<PathBuf> {
+    let suffix = format!("-{classifier}.jar");
+    let base = attachment.file_name()?.to_str()?.strip_suffix(&suffix)?;
+    Some(attachment.parent()?.join(format!("{base}.jar")))
+}
+
+fn replace_stale_attachment(
+    attachment: &Path,
     resolved: &Path,
     binary: SystemTime,
+    current: Option<SystemTime>,
     cancel: &CancellationToken,
 ) -> IdeResult<Option<PathBuf>> {
     // Maven can fall back to a locally installed snapshot. Keep its timestamp if it returned
-    // the same bytes so a later reload can retry when newer sources are available.
+    // the same bytes so a later reload can retry when newer attachments are available.
     let hash = |path| -> std::io::Result<_> { Ok(blake3::Hasher::new().update_reader(File::open(path)?)?.finalize()) };
-    if hash(resolved)? == hash(&artifact.sources)? {
+    if hash(resolved)? == hash(attachment)? {
         return Ok(None);
     }
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    match artifact.stale_binary() {
-        Some(current) if current == binary => {
+    match current {
+        Some(now) if now == binary => {
             File::options().write(true).open(resolved)?.set_modified(SystemTime::now().max(binary))?;
-            fs::rename(resolved, &artifact.sources)?;
-            Ok(Some(artifact.sources.clone()))
+            fs::rename(resolved, attachment)?;
+            Ok(Some(attachment.to_path_buf()))
         }
-        None if artifact.sources.is_file() => Ok(Some(artifact.sources.clone())),
+        None if attachment.is_file() => Ok(Some(attachment.to_path_buf())),
         _ => Ok(None),
     }
 }
@@ -409,6 +494,30 @@ mod tests {
         assert_eq!(
             download(dir.path(), &MavenProject::default(), &artifact, &repository, &CancellationToken::new()).unwrap(),
             Some(path)
+        );
+    }
+
+    #[test]
+    fn download_attachment_uses_classifier_layout_and_rejects_invalid_coordinates() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = dir.path().join("repository");
+        let attachment = repository.join("org/example/demo/1.2.3/demo-1.2.3-javadoc.jar");
+        fs::create_dir_all(attachment.parent().unwrap()).unwrap();
+        fs::write(&attachment, b"javadoc").unwrap();
+        let cancel = CancellationToken::new();
+        let project = MavenProject::default();
+        assert_eq!(
+            download_attachment(dir.path(), &project, "org.example", "demo", "1.2.3", "javadoc", &repository, &cancel)
+                .unwrap(),
+            Some(attachment.clone())
+        );
+        assert!(
+            download_attachment(dir.path(), &project, "org.example", "demo", "1.2.3", "../evil", &repository, &cancel)
+                .is_err()
+        );
+        assert!(
+            download_attachment(dir.path(), &project, "org..example", "demo", "1.2.3", "javadoc", &repository, &cancel)
+                .is_err()
         );
     }
 }

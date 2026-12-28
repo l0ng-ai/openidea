@@ -7,7 +7,7 @@ import { create } from "zustand";
 import type { Diagnostic, Severity } from "@/bindings";
 import { isLibraryPath } from "@/editor/api";
 import { onIdeEvent } from "@/platform/ipc";
-import { onLocalDiagnostics } from "@/platform/localDiagnostics";
+import { onLocalDiagnosticsBatch, type LocalDiagnosticPublication } from "@/platform/localDiagnostics";
 import {
   applyProfile,
   inspectionProfile,
@@ -256,17 +256,29 @@ function applyTo(snapshot: ProblemsSnapshot, path: string, source: string, items
   return new ProblemsSnapshot(snapshot.data);
 }
 
-export function applyDiagnosticsEvent(path: string, source: string, items: readonly Diagnostic[]) {
+function applyEvent(s: ProblemsState, path: string, source: string, items: readonly Diagnostic[]): ProblemsState {
   // Library sources (an SDK interface, a dependency's code) are not the project's problems.
   if (isLibraryPath(path)) items = [];
+  // The file's sources map is replaced, not changed, so this is the list before the event.
+  const before = mergedSources(s.map.get(path));
+  const raw = applyTo(s.raw, path, source, items);
+  if (!raw) return s;
+  const map = applyTo(s.map, path, source, applyProfile(inspectionProfile(), source, items));
+  if (!map) return { raw, map: s.map, counts: s.counts };
+  return { raw, map, counts: recount(s.counts, before, mergedSources(map.get(path))) };
+}
+
+export function applyDiagnosticsEvent(path: string, source: string, items: readonly Diagnostic[]) {
+  useProblems.setState((s) => applyEvent(s, path, source, items));
+}
+
+/** Applies one editor pass's publications for `path` in a single store update. */
+export function applyDiagnosticsEvents(path: string, publications: readonly LocalDiagnosticPublication[]) {
+  if (!publications.length) return;
   useProblems.setState((s) => {
-    // The file's sources map is replaced, not changed, so this is the list before the event.
-    const before = mergedSources(s.map.get(path));
-    const raw = applyTo(s.raw, path, source, items);
-    if (!raw) return s;
-    const map = applyTo(s.map, path, source, applyProfile(inspectionProfile(), source, items));
-    if (!map) return { raw };
-    return { raw, map, counts: recount(s.counts, before, mergedSources(map.get(path))) };
+    let next = s;
+    for (const { producer, items } of publications) next = applyEvent(next, path, producer, items);
+    return next;
   });
 }
 
@@ -277,7 +289,7 @@ export function clearProblems() {
 export function installProblemsEvents(): () => void {
   const off = onIdeEvent("diagnostics", (e) => applyDiagnosticsEvent(e.path, e.source, e.items));
   // Typo, file references, SQL: inspections the editor runs itself.
-  const offLocal = onLocalDiagnostics(applyDiagnosticsEvent);
+  const offLocal = onLocalDiagnosticsBatch(applyDiagnosticsEvents);
   const offProfile = subscribeInspectionProfile(() =>
     useProblems.setState((s) => {
       const map = new ProblemsSnapshot(profiledProblems(s.raw, inspectionProfile()));

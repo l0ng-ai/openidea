@@ -48,6 +48,130 @@ fn cached_import_roots(project: &Project, now: Instant) -> Vec<PathBuf> {
     roots
 }
 
+/// A project's Python interpreter and the `site-packages` folders it sees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PythonEnvironment {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) interpreter: PathBuf,
+    pub(super) site_packages: Vec<PathBuf>,
+}
+
+/// What a cached [`PythonEnvironment`] was resolved for: the project root, the file (`near`)
+/// whose workspace member applies, the config folder its settings come from, and the configured
+/// interpreter setting (a changed setting misses the cache at once).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PythonEnvironmentKey {
+    root: PathBuf,
+    near: Option<PathBuf>,
+    config_dir: Option<PathBuf>,
+    setting: String,
+}
+
+/// Resolved Python environments per key, with the instant they were computed.
+type PythonEnvironmentCache = HashMap<PythonEnvironmentKey, (Instant, PythonEnvironment)>;
+
+/// How long a resolved interpreter and its `site-packages` are reused.
+const PYTHON_ENVIRONMENT_TTL: Duration = Duration::from_secs(1);
+
+/// Most entries kept before expired ones are swept on the next insert.
+const PYTHON_ENVIRONMENT_CAP: usize = 256;
+
+static PYTHON_ENVIRONMENTS: Mutex<Option<PythonEnvironmentCache>> = Mutex::new(None);
+
+/// The project's Python interpreter and the `site-packages` folders it sees, reused for a
+/// second: the stub gutter and pytest fixture requests repeat the lookup on hot paths (every
+/// document change, every keystroke in a test signature), and resolving it walks the settings,
+/// virtualenv folders and pinned tool configs before reading `site-packages`. Keyed by project
+/// root (and `near`, for library lookups), so projects stay separate; a changed interpreter
+/// setting misses at once, and a lookup that finds no interpreter is not cached.
+pub(super) fn recent_python(project: &Project) -> Option<PythonEnvironment> {
+    cached_project_python(&PYTHON_ENVIRONMENTS, project, Instant::now())
+}
+
+/// [`recent_python`] for the interpreter of the workspace member holding `near`.
+pub(super) fn recent_effective_python(config_dir: &Path, project: &Project, near: &Path) -> Option<PythonEnvironment> {
+    cached_effective_python(&PYTHON_ENVIRONMENTS, config_dir, project, near, Instant::now())
+}
+
+fn cached_project_python(
+    cache: &Mutex<Option<PythonEnvironmentCache>>,
+    project: &Project,
+    now: Instant,
+) -> Option<PythonEnvironment> {
+    let key = PythonEnvironmentKey {
+        root: project.root.clone(),
+        near: None,
+        config_dir: None,
+        setting: configured_interpreter(project),
+    };
+    cached_python_environment(cache, now, key, || {
+        let python = ide_sdk::apply::python_interpreter(&project.root, &project.settings.effective())?;
+        Some(resolved_python(python))
+    })
+}
+
+fn cached_effective_python(
+    cache: &Mutex<Option<PythonEnvironmentCache>>,
+    config_dir: &Path,
+    project: &Project,
+    near: &Path,
+    now: Instant,
+) -> Option<PythonEnvironment> {
+    let key = PythonEnvironmentKey {
+        root: project.root.clone(),
+        near: Some(near.to_path_buf()),
+        config_dir: Some(config_dir.to_path_buf()),
+        setting: configured_interpreter(project),
+    };
+    cached_python_environment(cache, now, key, || {
+        let python = super::sdk::effective_python(config_dir, project, Some(near))?;
+        Some(resolved_python(python))
+    })
+}
+
+/// `languages.python.interpreter` as currently set; part of the cache key so a changed setting is
+/// picked up without waiting for the TTL.
+fn configured_interpreter(project: &Project) -> String {
+    project.settings.read_effective(|settings| settings.languages.python.interpreter.clone())
+}
+
+fn resolved_python(interpreter: PathBuf) -> PythonEnvironment {
+    let site_packages = super::python_stubs::interpreter_site_packages(&interpreter);
+    PythonEnvironment { interpreter, site_packages }
+}
+
+fn cached_python_environment(
+    cache: &Mutex<Option<PythonEnvironmentCache>>,
+    now: Instant,
+    key: PythonEnvironmentKey,
+    resolve: impl FnOnce() -> Option<PythonEnvironment>,
+) -> Option<PythonEnvironment> {
+    if let Some((at, environment)) = cache.lock().as_ref().and_then(|map| map.get(&key))
+        && now.saturating_duration_since(*at) < PYTHON_ENVIRONMENT_TTL
+    {
+        return Some(environment.clone());
+    }
+    let Some(environment) = resolve() else {
+        // Do not cache a failed lookup: a virtualenv created while the project is open is seen
+        // by the next request.
+        let mut guard = cache.lock();
+        if let Some(map) = guard.as_mut() {
+            map.remove(&key);
+        }
+        return None;
+    };
+    let mut guard = cache.lock();
+    let map = guard.get_or_insert_with(HashMap::new);
+    if map.len() >= PYTHON_ENVIRONMENT_CAP {
+        map.retain(|_, (at, _)| now.saturating_duration_since(*at) < PYTHON_ENVIRONMENT_TTL);
+        if map.len() >= PYTHON_ENVIRONMENT_CAP {
+            map.clear();
+        }
+    }
+    map.insert(key, (now, environment.clone()));
+    Some(environment)
+}
+
 /// `root`, the content roots, then the Source and Test roots. A detected root that is itself a
 /// package (it holds `__init__.py`, like an Odoo addon or its `tests` folder) is left out:
 /// importing from it would give its modules a second top-level name, and a project with
@@ -246,6 +370,303 @@ mod tests {
             "an expired entry is recomputed"
         );
         host.close_project("main");
+    }
+
+    /// A fake virtualenv with its interpreter and one `site-packages` folder.
+    fn fake_python_env(root: &Path, name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let env = root.join(name);
+        let (bin, exe) = if cfg!(windows) { ("Scripts", "python.exe") } else { ("bin", "python") };
+        let python = env.join(bin).join(exe);
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(env.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        std::fs::write(&python, "").unwrap();
+        let site = if cfg!(windows) {
+            env.join("Lib").join("site-packages")
+        } else {
+            env.join("lib").join("python3.12").join("site-packages")
+        };
+        std::fs::create_dir_all(&site).unwrap();
+        (env, python, site)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn python_environment_is_cached_until_the_ttl_expires() {
+        use crate::{Host, HostConfig};
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let (env, python, site) = fake_python_env(&root, ".venv");
+        let host = Host::new(HostConfig::for_test(&base));
+        host.trust.decide(&root, true, false).unwrap();
+        let project = host.open_project("main", &root).unwrap();
+        let cache: Mutex<Option<PythonEnvironmentCache>> = Mutex::new(None);
+        let now = Instant::now();
+
+        let first = cached_project_python(&cache, &project, now).expect("the project virtualenv is found");
+        assert_eq!(first.interpreter, python);
+        assert_eq!(first.site_packages, std::slice::from_ref(&site));
+
+        // A new site-packages folder appears; the cached entry answers inside the TTL.
+        let added = env.join("lib").join("python3.13").join("site-packages");
+        std::fs::create_dir_all(&added).unwrap();
+        let cached = cached_project_python(&cache, &project, now + Duration::from_millis(999)).unwrap();
+        assert_eq!(cached, first, "an entry is reused inside the TTL");
+        assert!(!cached.site_packages.contains(&added));
+
+        // After the TTL the interpreter is resolved again and reads the new folder.
+        let expired = cached_project_python(&cache, &project, now + Duration::from_secs(1)).unwrap();
+        assert_eq!(expired.interpreter, python);
+        assert!(expired.site_packages.contains(&site));
+        assert!(expired.site_packages.contains(&added));
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn python_environment_recomputes_when_the_interpreter_setting_changes() {
+        use crate::{Host, HostConfig};
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let (_, first_python, first_site) = fake_python_env(&root, "env-one");
+        let (_, second_python, second_site) = fake_python_env(&root, "env-two");
+        let host = Host::new(HostConfig::for_test(&base));
+        host.trust.decide(&root, true, false).unwrap();
+        let project = host.open_project("main", &root).unwrap();
+        let set_interpreter = |python: &Path| {
+            project
+                .settings
+                .set(
+                    ide_workspace::SettingsScope::Project,
+                    "languages.python.interpreter",
+                    serde_json::json!(python.to_string_lossy().into_owned()),
+                )
+                .unwrap();
+        };
+        set_interpreter(&first_python);
+        let cache: Mutex<Option<PythonEnvironmentCache>> = Mutex::new(None);
+        let now = Instant::now();
+
+        let first = cached_project_python(&cache, &project, now).unwrap();
+        assert_eq!(first.interpreter, first_python);
+        assert_eq!(first.site_packages, [first_site]);
+
+        // A changed setting misses the cache at once, before the TTL passes.
+        set_interpreter(&second_python);
+        let second = cached_project_python(&cache, &project, now).unwrap();
+        assert_eq!(second.interpreter, second_python);
+        assert_eq!(second.site_packages, [second_site]);
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn python_environments_are_cached_per_project_root() {
+        use crate::{Host, HostConfig};
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let left_root = base.join("left");
+        let right_root = base.join("right");
+        std::fs::create_dir_all(&left_root).unwrap();
+        std::fs::create_dir_all(&right_root).unwrap();
+        let (_, left_python, left_site) = fake_python_env(&left_root, ".venv");
+        let (_, right_python, right_site) = fake_python_env(&right_root, ".venv");
+        let host = Host::new(HostConfig::for_test(&base));
+        host.trust.decide(&left_root, true, false).unwrap();
+        host.trust.decide(&right_root, true, false).unwrap();
+        let left = host.open_project("left", &left_root).unwrap();
+        let right = host.open_project("right", &right_root).unwrap();
+        let cache: Mutex<Option<PythonEnvironmentCache>> = Mutex::new(None);
+        let now = Instant::now();
+
+        let left_env = cached_project_python(&cache, &left, now).unwrap();
+        let right_env = cached_project_python(&cache, &right, now).unwrap();
+        assert_eq!((left_env.interpreter, left_env.site_packages), (left_python, vec![left_site]));
+        assert_eq!((right_env.interpreter, right_env.site_packages), (right_python, vec![right_site]));
+        host.close_project("left");
+        host.close_project("right");
+    }
+
+    #[test]
+    fn python_environment_failures_are_not_cached() {
+        use std::cell::Cell;
+        let cache: Mutex<Option<PythonEnvironmentCache>> = Mutex::new(None);
+        let key = PythonEnvironmentKey {
+            root: PathBuf::from("project"),
+            near: None,
+            config_dir: None,
+            setting: String::new(),
+        };
+        let now = Instant::now();
+        let calls = Cell::new(0);
+        let lookup = || {
+            cached_python_environment(&cache, now, key.clone(), || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    None
+                } else {
+                    Some(PythonEnvironment {
+                        interpreter: PathBuf::from("project/.venv/bin/python"),
+                        site_packages: vec![PathBuf::from("project/.venv/lib/python3.12/site-packages")],
+                    })
+                }
+            })
+        };
+
+        assert!(lookup().is_none());
+        assert_eq!(calls.get(), 1);
+        let found = lookup().expect("the failed lookup was not cached");
+        assert_eq!(found.interpreter, Path::new("project/.venv/bin/python"));
+        assert_eq!(found.site_packages, [PathBuf::from("project/.venv/lib/python3.12/site-packages")]);
+        assert_eq!(calls.get(), 2, "the second call resolved again");
+        assert_eq!(lookup(), Some(found));
+        assert_eq!(calls.get(), 2, "a resolved environment is reused inside the TTL");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn python_environment_for_a_member_is_cached_until_the_ttl_expires() {
+        use super::*;
+        use crate::{Host, HostConfig};
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("app");
+        let member = base.join("member");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(member.join("src")).unwrap();
+        let (_, root_python, root_site) = fake_python_env(&root, ".venv");
+        let (_, member_python, member_site) = fake_python_env(&member, ".venv");
+        ide_workspace::workspace::Workspace::attach(&root, "ws", vec![root.clone(), member.clone()]).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let project = host.project("main").unwrap();
+        let cache: Mutex<Option<PythonEnvironmentCache>> = Mutex::new(None);
+        let near = member.join("src/app.py");
+        let start = Instant::now();
+
+        let member_env = cached_effective_python(&cache, &host.config_dir, &project, &near, start).unwrap();
+        assert_eq!(member_env.interpreter, member_python);
+        assert_eq!(member_env.site_packages, [member_site]);
+
+        // Dropping the member from the workspace on disk would resolve to the primary project's
+        // interpreter; within the TTL the cached member answer stays.
+        ide_workspace::workspace::Workspace::save(&root, "ws", vec![root.clone()], false).unwrap();
+        assert_eq!(
+            crate::ops::sdk::effective_python(&host.config_dir, &project, Some(&near)),
+            Some(root_python.clone())
+        );
+        let cached =
+            cached_effective_python(&cache, &host.config_dir, &project, &near, start + Duration::from_millis(500))
+                .unwrap();
+        assert_eq!(cached.interpreter, member_python);
+
+        // After the TTL the workspace is read again and the change is seen.
+        let expired =
+            cached_effective_python(&cache, &host.config_dir, &project, &near, start + Duration::from_secs(2)).unwrap();
+        assert_eq!(expired.interpreter, root_python);
+        assert_eq!(expired.site_packages, [root_site]);
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn python_environment_rereads_member_settings_after_the_ttl() {
+        use super::*;
+        use crate::{Host, HostConfig};
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("app");
+        let member = base.join("member");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&member).unwrap();
+        let first = base.join("python-first");
+        let second = base.join("python-second");
+        for python in [&first, &second] {
+            std::fs::write(python, "#!/bin/sh\necho 3.12.1\n").unwrap();
+        }
+        ide_workspace::workspace::Workspace::attach(&root, "ws", vec![root.clone(), member.clone()]).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let project = host.project("main").unwrap();
+        let set_member_python = |python: &Path| {
+            ide_workspace::SettingsStore::load(&host.config_dir, Some(&member))
+                .set(
+                    ide_workspace::SettingsScope::Project,
+                    "languages.python.interpreter",
+                    serde_json::Value::String(python.to_string_lossy().into_owned()),
+                )
+                .unwrap();
+        };
+        set_member_python(&first);
+        let cache: Mutex<Option<PythonEnvironmentCache>> = Mutex::new(None);
+        let near = member.join("src/app.py");
+        let start = Instant::now();
+
+        let first_env = cached_effective_python(&cache, &host.config_dir, &project, &near, start).unwrap();
+        assert_eq!(first_env.interpreter, first);
+
+        // Rewriting the member's settings.toml would resolve to the second interpreter; within
+        // the TTL the cached answer stays, and the uncached path sees the change.
+        set_member_python(&second);
+        assert_eq!(crate::ops::sdk::effective_python(&host.config_dir, &project, Some(&near)), Some(second.clone()));
+        let cached =
+            cached_effective_python(&cache, &host.config_dir, &project, &near, start + Duration::from_millis(500))
+                .unwrap();
+        assert_eq!(cached.interpreter, first);
+
+        // After the TTL the settings file is read again and the change is seen.
+        let expired =
+            cached_effective_python(&cache, &host.config_dir, &project, &near, start + Duration::from_secs(2)).unwrap();
+        assert_eq!(expired.interpreter, second);
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn python_environments_are_cached_per_member_path_and_project_root() {
+        use super::*;
+        use crate::{Host, HostConfig};
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (root, left, right, other) = (base.join("app"), base.join("left"), base.join("right"), base.join("other"));
+        for dir in [&root, &left, &right, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let (_, root_python, _) = fake_python_env(&root, ".venv");
+        let (_, left_python, _) = fake_python_env(&left, ".venv");
+        let (_, right_python, _) = fake_python_env(&right, ".venv");
+        let (_, other_python, _) = fake_python_env(&other, ".venv");
+        ide_workspace::workspace::Workspace::attach(&root, "ws", vec![root.clone(), left.clone(), right.clone()])
+            .unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.trust.decide(&other, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        host.open_project("second", &other).unwrap();
+        let project = host.project("main").unwrap();
+        let other_project = host.project("second").unwrap();
+        let cache: Mutex<Option<PythonEnvironmentCache>> = Mutex::new(None);
+        let now = Instant::now();
+        let near = |member: &Path| member.join("src/app.py");
+        let interpreter = |environment: Option<PythonEnvironment>| environment.map(|env| env.interpreter);
+
+        // Same project root, different near paths: one entry per member.
+        assert_eq!(
+            interpreter(cached_effective_python(&cache, &host.config_dir, &project, &near(&left), now)),
+            Some(left_python)
+        );
+        assert_eq!(
+            interpreter(cached_effective_python(&cache, &host.config_dir, &project, &near(&right), now)),
+            Some(right_python)
+        );
+        assert_eq!(
+            interpreter(cached_effective_python(&cache, &host.config_dir, &project, &near(&root), now)),
+            Some(root_python.clone())
+        );
+        // The project-wide lookup keeps its own entry, and another project root is separate too.
+        assert_eq!(interpreter(cached_project_python(&cache, &project, now)), Some(root_python));
+        assert_eq!(interpreter(cached_project_python(&cache, &other_project, now)), Some(other_python));
+        host.close_project("main");
+        host.close_project("second");
     }
 
     #[test]
