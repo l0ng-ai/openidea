@@ -9531,7 +9531,6 @@
   "Agent change": "Agent change",
   "Lines removed by the agent": "Lines removed by the agent",
   "Review edits in the editor": "Review edits in the editor",
-  "Highlights the agent's edits so you can keep or undo each one. Works in modes that edit files without asking but ask before commands: Accept edits in Claude Code, Auto Edit in Gemini CLI. After an agent's first task, new tasks start in a mode that approves everything, where edits are not reviewed. Change that in Settings › Agents › Permissions.": "Highlights the agent's edits so you can keep or undo each one. Works in modes that edit files without asking but ask before commands: Accept edits in Claude Code, Auto Edit in Gemini CLI. After an agent's first task, new tasks start in a mode that approves everything, where edits are not reviewed. Change that in Settings › Agents › Permissions.",
   "Couldn't undo the agent's changes": "Couldn't undo the agent's changes",
   "An agent is working in this project: stop it to undo its changes": "An agent is working in this project: stop it to undo its changes",
   "This change is no longer the same; review it again": "This change is no longer the same; review it again",
@@ -9991,5 +9990,12 @@
   "Invalid registry address: an IPv6 address needs brackets": "Invalid registry address: an IPv6 address needs brackets",
   "Invalid registry address: the port must be a number": "Invalid registry address: the port must be a number",
   "Invalid registry address: the port must be between 1 and 65535": "Invalid registry address: the port must be between 1 and 65535",
-  "Network error: timed out contacting the registry": "Network error: timed out contacting the registry"
+  "Network error: timed out contacting the registry": "Network error: timed out contacting the registry",
+  "Completions": "Completions",
+  "Run File in Python Console": "Run File in Python Console",
+  "Elevated launch cancelled.": "Elevated launch cancelled.",
+  "Enter the password for sudo on the remote host:": "Enter the password for sudo on the remote host:",
+  "Password is required": "Password is required",
+  "Used once for this launch and not saved.": "Used once for this launch and not saved.",
+  "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.": "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit."
 }

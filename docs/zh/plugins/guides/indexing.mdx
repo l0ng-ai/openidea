@@ -10,7 +10,8 @@ description: "发布跨文件关联，供 IDE 用于导航、行号槽标记、�
   宿主据此处理跳转到声明、行号槽标记，以及（API 1.3 起）查找用法和重命名，无需再次调用插件。
 - **端点提供者**（`endpoints.wit`，API 1.3）：项目的 HTTP 路由，用于随处搜索和 HTTP 客户端。
 
-如果只是在宿主现有的符号索引中快速查找，用 `Project::symbols(query, limit)`（API 1.3）就够了，
+如果只是在宿主现有的符号索引中快速查找，用 `Project::symbols(query, limit)`（API 1.3）就够了；
+`Project::read_files(paths)`（API 1.27）可在一次调用中读取多个文件（最多 512 个路径、16 MiB 文本），
 见 [文件操作](/zh/plugins/guides/file-actions)。
 
 ## 声明文档索引器
