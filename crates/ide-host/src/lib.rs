@@ -44,6 +44,7 @@ pub(crate) mod singleflight;
 pub mod svn;
 pub mod swarm_machines;
 mod swiftlint;
+mod sync_output;
 pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
