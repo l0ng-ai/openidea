@@ -513,6 +513,11 @@ pub fn user_configs_path(root: &Path) -> PathBuf {
     config::config_path(root)
 }
 
+/// The project's local run configurations, which Git ignores (`run.local.toml`).
+pub fn local_configs_path(root: &Path) -> PathBuf {
+    config::local_path(root)
+}
+
 #[cfg(test)]
 mod linkage_tests {
     #[test]

@@ -995,6 +995,7 @@ impl Host {
             let agents_weak = agents_weak.clone();
             let host = self.this.clone();
             let settings_file = settings.file(ide_workspace::settings::SettingsScope::Project).map(Path::to_path_buf);
+            let local_run_configs = ide_run::local_configs_path(&root);
             let (backends, vcs_providers, backend_scan, unresolved_markers) =
                 (backends.clone(), vcs_providers.clone(), backend_scan.clone(), unresolved_markers.clone());
             let repos_retried = repos_retried.clone();
@@ -1074,6 +1075,11 @@ impl Host {
                         && let Some(host) = host.upgrade()
                     {
                         crate::ops::project::project_settings_file_changed(&host, &root);
+                    }
+                    // The local run configurations, which Git ignores: `FsChanged` leaves them out.
+                    if batch.ignored.contains(&local_run_configs) {
+                        run_configs_flight.invalidate();
+                        sink.emit(IdeEvent::SettingsChanged { key: LOCAL_RUN_CONFIGS_CHANGED.into() });
                     }
                     if trusted.load(Ordering::Acquire) {
                         // An ignored folder that appears is reported as created too.
@@ -3467,6 +3473,9 @@ const HISTORY_BATCH_LIMIT: usize = 500;
 fn reported(batch: &ide_vfs::FsBatch, paths: &[PathBuf], more: &[PathBuf]) -> Vec<PathBuf> {
     paths.iter().chain(more).filter(|path| batch.with_folder.binary_search(path).is_err()).cloned().collect()
 }
+
+/// The `SettingsChanged` key for an edit of `run.local.toml`: windows read the run configurations again.
+const LOCAL_RUN_CONFIGS_CHANGED: &str = "run.local";
 
 /// Local History for changes made outside the IDE (other tools, VCS, deletions).
 /// Contents equal to the last snapshot (e.g. the IDE's own saves) are skipped.

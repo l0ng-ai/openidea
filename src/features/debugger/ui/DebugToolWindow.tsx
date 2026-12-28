@@ -355,7 +355,7 @@ function DebugView({ consolePane, sideDocked = false }: { consolePane?: ReactNod
     <div className={styles.root}>
       <div className={styles.toolbar}>
         <Toolbar className={styles.actions} aria-label="Debugger actions">
-          <ToolButton action="debug.rerun" icon="rerun" />
+          <ToolButton action="debug.rerun" icon="restart-debug" />
           <ToolButton action="debug.stop" icon="stop" tone="danger" />
           <span className={styles.sep} aria-hidden />
           <ToolButton action="debug.resume" icon="resume" />

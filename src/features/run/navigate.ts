@@ -1,6 +1,6 @@
 /** Opens file locations printed in run output (resolving relative and bare names). */
 import { executeAction, getAction } from "@/platform/actions";
-import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
+import { call, commands, isTauri, nextRequestId, type WorkspaceSymbol } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { dirname, useProject } from "@/platform/project";
 import { isAbsolutePath, isSameOrInside } from "@/platform/paths";
@@ -9,6 +9,7 @@ import { editorService, notifications } from "@/workbench/contributions";
 import { streamSearch } from "@/platform/textSearch";
 import { useBuildModel } from "@/platform/buildModel";
 import { findJvmLoggerLinks, joinPath, type FileTarget, type OutputLink } from "./links";
+import { logCallLines } from "./logCalls";
 import { scopeToRunModule } from "./moduleScope";
 import { findRubyTest } from "./rubyTests";
 import { tx } from "@/platform/i18n";
@@ -87,6 +88,13 @@ export async function nameCandidates(target: FileTarget, module?: string | null)
   }
 }
 
+/** Whether `pkg` can be `declared` as a logger shortens it: each segment is a prefix. */
+function shortens(pkg: string, declared: string | null | undefined): boolean {
+  const segments = pkg.split(".");
+  const full = declared?.split(".");
+  return full?.length === segments.length && segments.every((segment, i) => full[i]!.startsWith(segment));
+}
+
 /**
  * The project files a logger's class can be in. Logback and Log4j shorten packages (`c.a.OrderService`),
  * so each segment is a prefix; a package written in full is only itself.
@@ -94,7 +102,6 @@ export async function nameCandidates(target: FileTarget, module?: string | null)
 export async function jvmClassCandidates(target: FileTarget, module?: string | null): Promise<string[]> {
   const outer = target.className?.split("$")[0] ?? "";
   const pkg = packageOf(outer);
-  const segments = pkg.split(".");
   const name = outer.slice(pkg.length + 1);
   try {
     const found = await Promise.all(
@@ -102,21 +109,48 @@ export async function jvmClassCandidates(target: FileTarget, module?: string | n
     );
     const files = await Promise.all(found.flat().map(async (path) => ({ path, pkg: await declaredPackage(path) })));
     const exact = files.filter((f) => f.pkg === pkg);
-    const shortened = files.filter((f) => {
-      const declared = f.pkg?.split(".");
-      return declared?.length === segments.length && segments.every((segment, i) => declared[i]!.startsWith(segment));
-    });
+    const shortened = files.filter((f) => shortens(pkg, f.pkg));
     return (exact.length ? exact : shortened).map((f) => f.path);
   } catch {
     return [];
   }
 }
 
-/** The logger classes in `text` that are in the project. */
+const LIBRARY_CLASS_TTL_MS = 60_000;
+/** A log names the same few classes on every line; hovering must not ask the language server each time. */
+const libraryClasses = new Map<string, { asked: number; found: Promise<WorkspaceSymbol[]> }>();
+
+/** The library classes a logger's class can be, by the same rule as `jvmClassCandidates`. */
+function libraryClassCandidates(target: FileTarget): Promise<WorkspaceSymbol[]> {
+  const outer = target.className?.split("$")[0] ?? "";
+  const key = `${useProject.getState().project?.root ?? ""}\0${outer}`;
+  const now = Date.now();
+  const cached = libraryClasses.get(key);
+  if (cached && now - cached.asked < LIBRARY_CLASS_TTL_MS) return cached.found;
+  for (const [old, { asked }] of libraryClasses) if (now - asked >= LIBRARY_CLASS_TTL_MS) libraryClasses.delete(old);
+  const pkg = packageOf(outer);
+  const simple = outer.slice(pkg.length + 1);
+  const found = call(commands.lspWorkspaceSymbols(nextRequestId(), simple))
+    .then((symbols) => {
+      const classes = symbols.filter((s) => s.name === simple && TYPE_KINDS.has(s.kind));
+      const exact = classes.filter((s) => (s.container ?? "") === pkg);
+      return exact.length ? exact : classes.filter((s) => shortens(pkg, s.container));
+    })
+    .catch(() => []);
+  libraryClasses.set(key, { asked: now, found });
+  return found;
+}
+
+/** The logger classes in `text` that are in the project or its libraries. */
 export async function resolveJvmLoggerLinks(text: string, module?: string | null): Promise<OutputLink[]> {
   const links = findJvmLoggerLinks(text);
   const known = await Promise.all(
-    links.map(async (link) => link.kind === "file" && (await jvmClassCandidates(link.target, module)).length > 0),
+    links.map(
+      async (link) =>
+        link.kind === "file" &&
+        ((await jvmClassCandidates(link.target, module)).length > 0 ||
+          (await libraryClassCandidates(link.target)).length > 0),
+    ),
   );
   return links.filter((_, i) => known[i]);
 }
@@ -136,12 +170,31 @@ async function classLine(path: string, className: string): Promise<number> {
   return 0;
 }
 
-async function openJvmClass(target: FileTarget, focus: boolean, module?: string | null): Promise<void> {
+/** Where a logger's class leads in `path`: the printed line, else the statements that can have logged the line, else the class. */
+async function loggerPlaces(path: string, target: FileTarget) {
   const className = target.className!;
+  const name = className.slice(className.lastIndexOf(".") + 1);
+  if (target.line) return { logged: false, places: [{ path, line: target.line - 1, name }] };
+  const text = target.logged ? await call(commands.fsReadText(path)).catch(() => "") : "";
+  const calls = logCallLines(text, target.logged ?? "");
+  if (!calls.length) return { logged: false, places: [{ path, line: await classLine(path, className), name }] };
+  const lines = text.split("\n");
+  return { logged: true, places: calls.map((line) => ({ path, line, name: lines[line]!.trim() })) };
+}
+
+async function openJvmClass(target: FileTarget, focus: boolean, module?: string | null): Promise<void> {
   const paths = await jvmClassCandidates(target, module);
-  const places = await Promise.all(
-    paths.map(async (path) => ({ path, line: target.line ? target.line - 1 : await classLine(path, className) })),
-  );
+  const found = await Promise.all(paths.map((path) => loggerPlaces(path, target)));
+  // Of several classes a shortened name can mean, one that logs this line is the one.
+  const logging = found.filter((f) => f.logged);
+  const places = (logging.length ? logging : found).flatMap((f) => f.places);
+  if (!places.length)
+    for (const { name, location } of await libraryClassCandidates(target))
+      places.push({
+        path: location.uri ?? location.path,
+        line: target.line ? target.line - 1 : location.range.start.line,
+        name,
+      });
   const [first] = places;
   if (!first) return;
   if (places.length === 1) {
@@ -150,10 +203,10 @@ async function openJvmClass(target: FileTarget, focus: boolean, module?: string 
   }
   await executeAction(
     "navigate.chooseTargetFile",
-    places.map(({ path, line }) => ({
+    places.map(({ path, line, name }) => ({
       path,
       range: { start: { line, col: 0 }, end: { line, col: 0 } },
-      name: className.slice(className.lastIndexOf(".") + 1),
+      name,
       kind: "class",
       container: dirname(path),
     })),

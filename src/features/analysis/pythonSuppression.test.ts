@@ -35,6 +35,7 @@ const FACTS: PythonFacts = {
       selection: range(1, 6, 1, 11),
       definitionLine: 0,
       bases: [],
+      attributes: [],
       methods: [
         {
           name: "area",

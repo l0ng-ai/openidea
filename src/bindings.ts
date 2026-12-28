@@ -1134,6 +1134,17 @@ export const commands = {
 	/**  Python class facts for the inheritance inspections: tree-sitter, no language server. */
 	docPythonFacts: (doc: DocId) => typedError<PythonFacts, IdeError>(__TAURI_INVOKE("doc_python_facts", { doc })),
 	/**
+	 *  Python class facts of the file at `path`: the live document's facts when an editor has it
+	 *  open, otherwise the file on disk parsed once per length and modification time.
+	 */
+	docPythonFactsAt: (path: string) => typedError<PythonFacts, IdeError>(__TAURI_INVOKE("doc_python_facts_at", { path })),
+	/**
+	 *  Python outline of the file at `path`: the live document's tree-sitter outline when an editor
+	 *  has it open, otherwise the file on disk parsed once per length and modification time. Unlike
+	 *  `doc_outline` it never asks a language server, so reading another file's outline is cheap.
+	 */
+	docPythonOutlineAt: (path: string) => typedError<OutlineItem[], IdeError>(__TAURI_INVOKE("doc_python_outline_at", { path })),
+	/**
 	 *  Rearrange Code: the edits that put the document's class members in arrangement order (Python,
 	 *  TypeScript and JavaScript); none when they already are or the language has no arrangement.
 	 */
@@ -2668,7 +2679,9 @@ export const commands = {
 	 *  Get from VCS windows show clone-source pages, and loose files' windows the editor panels;
 	 *  Restricted Mode still runs no plugin UI.
 	 */
-	pluginWebPage: (pluginId: string, view: string) => typedError<WebPage, IdeError>(__TAURI_INVOKE("plugin_web_page", { pluginId, view })),
+	pluginWebPage: (pluginId: string, view: string, detachedFrame: string | null) => typedError<WebPage, IdeError>(__TAURI_INVOKE("plugin_web_page", { pluginId, view, detachedFrame })),
+	/**  Gives up the loopback URL [`plugin_web_page`] made for `detached_frame`. */
+	pluginWebPageRelease: (detachedFrame: string) => __TAURI_INVOKE<void>("plugin_web_page_release", { detachedFrame }),
 	pluginWebPtySpawn: (pluginId: string, view: string, command: WebPtyCommand, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_web_pty_spawn", { pluginId, view, command, onOutput })),
 	/**
 	 *  Reads the file the user picked in an open dialog for a web view
@@ -3657,7 +3670,8 @@ export const commands = {
 	termAvailableShells: () => __TAURI_INVOKE<string[]>("term_available_shells"),
 	/**
 	 *  What continues the word being typed at a prompt: programs on the shell's `PATH` or paths, and
-	 *  in fish what its own completions offer.
+	 *  in fish what its own completions offer. Those run programs such as `git` in the folder while
+	 *  the user types, so not in Restricted Mode.
 	 */
 	termCompletions: (request: TerminalCompletionRequest) => typedError<TerminalSuggestion[], IdeError>(__TAURI_INVOKE("term_completions", { request })),
 	/**  Shell used when Settings › Terminal › Shell path is empty. */
@@ -20848,6 +20862,8 @@ export type PythonClassFacts = {
 	/**  Base names as written, a qualified name reduced to its last segment. */
 	bases: string[],
 	methods: PythonMethodFacts[],
+	/**  Names its methods assign on their receiver (`self.size = 0`), which the outline lacks. */
+	attributes: string[],
 };
 
 /**  Python Debugger (debugpy launch options). */
