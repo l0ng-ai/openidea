@@ -58,7 +58,13 @@ import { openideaHighlightStyle } from "./highlight";
 import { syntaxHighlightField } from "./syntaxHighlight";
 import { deleteHumpBackward, deleteHumpForward, deleteWordBackward, moveByWord } from "./editing";
 import { enterAfterDocLineComment, enterInLineComment, lineCommentStyle, type LineCommentStyle } from "./comments";
-import { closeJavadocTag, enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
+import {
+  closeJavadocTag,
+  enterInBlockComment,
+  enterInDocComment,
+  enterInDocstring,
+  spaceInPhpDocComment,
+} from "./docComment";
 import { renderDocComments } from "./renderedDocs";
 import {
   cursorLineEnd,
@@ -1357,6 +1363,7 @@ export function prefsExtension(o: PrefsOptions): Extension[] {
       { mac: "Mod-ArrowRight", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
     );
   if (!o.readOnly && k.insertDocStub) keys.push({ key: "Enter", run: enterInDocComment(o.language) });
+  if (!o.readOnly && k.insertDocStub && o.language === "php") keys.push({ key: "Space", run: spaceInPhpDocComment });
   if (!o.readOnly && k.insertDocStub && o.language === "python")
     keys.push({ key: "Enter", run: enterInDocstring(() => editorPrefs().docstringFormat) });
   if (!o.readOnly)
