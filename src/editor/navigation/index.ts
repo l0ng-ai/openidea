@@ -26,7 +26,7 @@ import { componentFileItems } from "./componentFiles";
 import { createPythonTest } from "./pythonCreateTest";
 import { headerSourceItems, switchHeaderSource } from "./headerSource";
 import { stubRelatedItems } from "./pythonStubs";
-import { projectPythonHierarchy, pythonSuperDeps } from "./pythonHierarchy";
+import { isPythonPath, projectPythonHierarchy, pythonSuperDeps } from "./pythonHierarchy";
 import {
   baseName,
   memberAt,
@@ -94,7 +94,10 @@ async function superFallback(ctx: EditorDocContext, pos: Pos): Promise<Location[
 
 /** Super Method deps: Python answers them from the IDE's inheritance graph (its servers have no type hierarchy). */
 async function superDeps(ctx: EditorDocContext): Promise<SuperDeps> {
-  const outline = (path: string) => withDoc(path, outlineOf);
+  const outline = (path: string) =>
+    ctx.language === "python" && path !== ctx.path && isPythonPath(path) && !editorsFor(path).length
+      ? lspRequest(() => commands.docPythonOutlineAt(path))
+      : withDoc(path, outlineOf);
   if (ctx.language === "python") {
     const hierarchy = await projectPythonHierarchy().catch(() => null);
     if (hierarchy) return pythonSuperDeps(hierarchy, outline);

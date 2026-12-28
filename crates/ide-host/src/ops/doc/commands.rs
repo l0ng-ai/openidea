@@ -783,4 +783,29 @@ mod tests {
         assert_eq!(doc_python_outline_at(&host, "main", path.clone()).await.unwrap()[0].name, "Saved");
         crate::ops::project::close_project(&host, "main");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_python_outline_includes_attributes_assigned_on_self() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let path = project.root.join("model.py");
+        std::fs::write(&path, "class Model:\n    def __init__(self):\n        self.size = 0\n").unwrap();
+
+        let outline = doc_python_outline_at(&host, "main", path.clone()).await.unwrap();
+        let field = outline[0].children.iter().find(|child| child.name == "size").unwrap();
+        assert_eq!(field.kind, ide_core::SymbolKind::Field);
+        assert_eq!(field.range.start, ide_core::Pos::new(2, 8));
+        assert_eq!(field.selection_range.start, ide_core::Pos::new(2, 13));
+        assert_eq!(field.selection_range.end, ide_core::Pos::new(2, 17));
+
+        // An open editor answers from its live text: edits add and move attributes.
+        let info = project.documents.open(&path).unwrap();
+        let edit = ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "# live\n".into() }] };
+        project.documents.edit(info.id, info.version, edit).unwrap();
+        let outline = doc_python_outline_at(&host, "main", path.clone()).await.unwrap();
+        let field = outline[0].children.iter().find(|child| child.name == "size").unwrap();
+        assert_eq!(field.selection_range.start, ide_core::Pos::new(3, 13));
+        crate::ops::project::close_project(&host, "main");
+    }
 }

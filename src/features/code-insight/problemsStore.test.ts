@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Diagnostic } from "@/bindings";
 import { setLibraryRoots } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import {
   applyDiagnosticsEvent,
+  applyDiagnosticsEvents,
   clearProblems,
   countSeverities,
   currentProblemsPath,
@@ -62,6 +63,34 @@ describe("counts", () => {
     expect(countSeverities(fileDiagnostics(map, "/b"))).toEqual({ error: 0, warning: 1, info: 0, hint: 1 });
     expect(worstSeverity(fileDiagnostics(map, "/b"))).toBe("warning");
     expect(worstSeverity([])).toBeNull();
+  });
+});
+
+describe("batched local diagnostics", () => {
+  beforeEach(() => {
+    clearProblems();
+    useProject.setState({ project: null, settings: null });
+  });
+
+  it("applies one editor pass in a single store update", () => {
+    const listener = vi.fn();
+    const off = useProblems.subscribe(listener);
+    try {
+      applyDiagnosticsEvents("/p/batch.py", [
+        { producer: "first", items: [d(1)] },
+        { producer: "second", items: [d(2, "warning")] },
+      ]);
+    } finally {
+      off();
+    }
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(useProblems.getState().counts).toMatchObject({ error: 1, warning: 1 });
+    expect(
+      fileDiagnostics(useProblems.getState().raw, "/p/batch.py").map((x) => [x.range.start.line, x.source]),
+    ).toEqual([
+      [1, "first"],
+      [2, "second"],
+    ]);
   });
 });
 

@@ -1278,6 +1278,7 @@ pub(super) struct Shared {
     /// looks up and records "always allow" hosts right where a request runs.
     pub ledger: Arc<Mutex<Ledger>>,
     pub project_pins: ProjectPins,
+    pub(super) focused_contexts: Mutex<super::editor_context::FocusedContexts>,
     pub event_editors: RwLock<HashMap<String, ide_plugin::EditorContext>>,
     providers: Arc<super::providers::Providers>,
     /// Validated UI declarations (settings schemas, declared views).
@@ -1368,6 +1369,7 @@ impl Shared {
             ledger,
             project_pins: Arc::default(),
             event_editors: RwLock::default(),
+            focused_contexts: Mutex::default(),
             data_dir,
             tasks: Mutex::default(),
             next_task: AtomicU64::new(1),
@@ -1577,6 +1579,7 @@ impl Shared {
         self.content_tabs.lock().retain(|(_, window, _), _| window != client);
         self.content_requests.lock().retain(|(_, window, _), _| window != client);
         self.event_editors.write().remove(client);
+        self.focused_contexts.lock().clear(client);
         self.setting_snapshots.lock().retain(|(window, _), _| window.as_deref() != Some(client));
         let mine: Vec<_> = {
             let mut processes = self.processes.lock();
@@ -5122,7 +5125,7 @@ impl HostApi for PluginApi {
         stages.approve = stages.lap();
         let cwd = self.spawn_dir(cwd);
         let mut command = StdCommand::new(&binary);
-        ide_core::process::prepare(&mut command);
+        ide_core::process::prepare_with(&mut command, cmd.env.iter().map(|(name, _)| name));
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
         stages.prepare = stages.lap();
@@ -5309,7 +5312,7 @@ impl HostApi for PluginApi {
             }
         }
         let mut command = StdCommand::new(&binary);
-        ide_core::process::prepare(&mut command);
+        ide_core::process::prepare_with(&mut command, cmd.env.iter().map(|(name, _)| name));
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
         let mut child = command

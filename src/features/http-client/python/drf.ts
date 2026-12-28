@@ -283,14 +283,14 @@ function trailingSlashOf(file: PythonFile, name: string): boolean {
 /**
  * The DRF routers, ViewSets and registrations of a project, read lazily. `routesFor` returns
  * the routes `router.urls` contributes under a URLconf prefix, or null when the receiver is
- * not a DRF router.
+ * not a DRF router. With `only`, only routes attributed to that file are returned.
  */
-export function createDrf(files: readonly PythonFile[], valueOf: StringOf, valuesOf: ValuesOf) {
+export function createDrf(files: readonly PythonFile[], valueOf: StringOf, valuesOf: ValuesOf, only?: string) {
   const finder = moduleFinder(files);
   const classesByFile = new Map<PythonFile, Map<string, ClassInfo>>();
   const actionCache = new Map<string, CollectedActions>();
   const lineCache = new Map<PythonFile, number[]>();
-  let routers: Map<PythonFile, Map<string, RouterDecl>> | null = null;
+  const routersByFile = new Map<PythonFile, Map<string, RouterDecl>>();
   let registrations: Map<string, Registration[]> | null = null;
 
   const classesOf = (file: PythonFile): Map<string, ClassInfo> => {
@@ -330,24 +330,23 @@ export function createDrf(files: readonly PythonFile[], valueOf: StringOf, value
     return ROUTERS.has(expanded.name as RouterKind) ? (expanded.name as RouterKind) : null;
   };
 
-  const ensureRouters = (): Map<PythonFile, Map<string, RouterDecl>> => {
-    if (routers) return routers;
-    routers = new Map();
-    for (const file of files) {
-      const decls = new Map<string, RouterDecl>();
+  const declsOf = (file: PythonFile): Map<string, RouterDecl> => {
+    let decls = routersByFile.get(file);
+    if (!decls) {
+      decls = new Map();
       for (const name of file.instances.keys()) {
         const expression = file.instances.get(name)!;
         const kind = resolveRouterKind(file, expression);
         if (!kind) continue;
         decls.set(name, { file, name, kind, trailingSlash: trailingSlashOf(file, name) });
       }
-      if (decls.size) routers.set(file, decls);
+      routersByFile.set(file, decls);
     }
-    return routers;
+    return decls;
   };
 
   const declOf = (file: PythonFile | undefined, name: string): RouterDecl | undefined =>
-    file ? ensureRouters().get(file)?.get(name) : undefined;
+    file ? declsOf(file).get(name) : undefined;
 
   const resolveRouter = (file: PythonFile, dotted: string): RouterDecl | undefined => {
     if (/^\w+$/.test(dotted)) {
@@ -450,11 +449,24 @@ export function createDrf(files: readonly PythonFile[], valueOf: StringOf, value
     return result;
   };
 
+  const onlyFile = only === undefined ? undefined : files.find((f) => f.source.path === only);
+  let onlyMethods: boolean | undefined;
+  /** Whether the filtered file defines class methods that viewsets registered elsewhere may inherit. */
+  const onlyHasMethods = (): boolean => {
+    if (onlyMethods === undefined) {
+      onlyMethods = onlyFile ? [...classesOf(onlyFile).values()].some((info) => info.methods.size > 0) : false;
+    }
+    return onlyMethods;
+  };
+
   const ensureRegistrations = (): Map<string, Registration[]> => {
     if (registrations) return registrations;
     registrations = new Map();
     const register = /([\w.]+)\.register[ \t]*\(/g;
-    for (const file of files) {
+    // With `only`, a registration elsewhere can contribute a route of that file only through a
+    // method its classes define; otherwise only its own registrations can.
+    const scanned = only === undefined || onlyHasMethods() ? files : onlyFile ? [onlyFile] : [];
+    for (const file of scanned) {
       for (const m of file.code.matchAll(register)) {
         const router = resolveRouter(file, m[1]!);
         if (!router) continue;
@@ -492,6 +504,7 @@ export function createDrf(files: readonly PythonFile[], valueOf: StringOf, value
     const routes: PythonRoute[] = [];
     const trailing = router.trailingSlash ? "/" : "";
     for (const registration of registered) {
+      if (only !== undefined && registration.file.source.path !== only && !onlyHasMethods()) continue;
       const collected = collect(registration.viewset);
       if (!collected.isViewSet) continue;
       const lookup = collected.lookupUrlKwarg ?? collected.lookupField;
@@ -507,6 +520,7 @@ export function createDrf(files: readonly PythonFile[], valueOf: StringOf, value
         }
         const url = normalizePath(`/${prefix}${part}`);
         const where = action.def ?? { file: registration.file, offset: registration.offset };
+        if (only !== undefined && where.file.source.path !== only) continue;
         const at = position(linesOf(where.file), where.offset);
         for (const method of action.methods) {
           routes.push({
