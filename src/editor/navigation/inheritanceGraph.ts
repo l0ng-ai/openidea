@@ -140,6 +140,21 @@ export function pythonInheritanceGraph(): Promise<ClassInheritance[]> {
   return cache.promise;
 }
 
+/**
+ * Paths of the Python files the loaded inheritance graph knows classes in, or null when no
+ * graph is loaded (never fetched, forgotten, or its request failed). A change to one of these
+ * files can change another open document's inheritance checks; callers refresh everything
+ * when this is null because they cannot tell which documents the change affects.
+ */
+export function inheritanceGraphPaths(): Promise<ReadonlySet<string> | null> | null {
+  const loaded = cache;
+  if (!loaded) return null;
+  return loaded.promise.then(
+    (graph) => (cache === loaded ? new Set(graph.map((cls) => cls.path)) : null),
+    () => null,
+  );
+}
+
 /** Where a name written in a file comes from: the module of a `from` import and the name it is declared under there. */
 export interface ImportBinding {
   module: string;

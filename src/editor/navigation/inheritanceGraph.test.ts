@@ -42,6 +42,7 @@ vi.mock("@/platform/project", () => ({ useProject: { getState: () => ({ project:
 const {
   declarationKey,
   forgetInheritanceGraph,
+  inheritanceGraphPaths,
   inheritanceIndex,
   invalidatePythonImports,
   projectPythonIndex,
@@ -62,6 +63,27 @@ beforeEach(() => {
   disk = [cls("/p/base.py", "Base"), cls("/p/a.py", "Old", ["Base"])];
   live = [];
   forgetInheritanceGraph();
+});
+
+describe("inheritanceGraphPaths", () => {
+  it("is null until a graph is loaded, then lists the files the graph knows", async () => {
+    expect(inheritanceGraphPaths()).toBeNull();
+    await pythonInheritanceGraph();
+    const paths = await inheritanceGraphPaths();
+    expect(paths ? [...paths].sort() : []).toEqual(["/p/a.py", "/p/base.py"]);
+  });
+
+  it("follows a patched graph and becomes null again when forgotten", async () => {
+    openPaths.push("/p/a.py");
+    await pythonInheritanceGraph();
+    live = [cls("/p/a.py", "New", ["Base"])];
+    updateInheritanceGraphForChanged(["/p/a.py"]);
+    const paths = await inheritanceGraphPaths();
+    expect(paths?.has("/p/a.py")).toBe(true);
+    expect(paths?.has("/p/base.py")).toBe(true);
+    forgetInheritanceGraph();
+    expect(inheritanceGraphPaths()).toBeNull();
+  });
 });
 
 describe("updateInheritanceGraphForChanged", () => {
