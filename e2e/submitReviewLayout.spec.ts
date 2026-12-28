@@ -2,6 +2,16 @@ import type { Page } from "@playwright/test";
 import { expect, fieldText, ipcCalls, stubDesktop, test } from "./fixtures";
 
 async function seedReview(page: Page) {
+  // The GitHub runtime loads at idle. If it starts after stubDesktop, it checks the unstubbed gh and disconnects.
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const actions = "/src/platform/actions.ts";
+        const { getAction } = await import(/* @vite-ignore */ actions);
+        return getAction("github.pullRequest.reviewMode.showDiff") !== undefined;
+      }),
+    )
+    .toBe(true);
   await stubDesktop(page);
   await page.evaluate(async () => {
     const project = "/src/platform/project.ts";

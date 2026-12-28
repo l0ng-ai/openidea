@@ -1664,6 +1664,12 @@ pub fn configure_server_with_trust(
             if let Some(venv) = venv_of(&python) {
                 cfg.env.insert("VIRTUAL_ENV".into(), venv.to_string_lossy().into_owned());
                 path_dirs.push(venv.join(bin_dir()));
+            } else if let Some(prefix) = conda_env_prefix(&python) {
+                // Conda and Pixi environments have no `pyvenv.cfg`: give the server what
+                // `conda activate` sets for Run/Debug, with the environment's folders first on PATH.
+                cfg.env.insert("CONDA_PREFIX".into(), prefix.to_string_lossy().into_owned());
+                cfg.env.insert("CONDA_DEFAULT_ENV".into(), ide_run::python_path::conda_env_name(&prefix));
+                path_dirs.splice(0..0, ide_run::python_path::conda_dirs(&prefix, cfg!(windows)));
             }
         }
     }
