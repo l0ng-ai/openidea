@@ -458,7 +458,7 @@ describe("Logcat selection, copy and filter completion (#14269)", () => {
     filterInput.focus();
     fireEvent.change(filterInput, { target: { value: "ta", selectionStart: 2 } });
 
-    expect(screen.getByRole("option", { name: /tag:/ })).toBeVisible();
+    expect(screen.getByRole("option", { name: /^tag:/ })).toBeVisible();
     fireEvent.keyDown(filterInput, { key: "Tab" });
     expect(useLogcat.getState().query).toBe("tag:");
 
@@ -466,5 +466,33 @@ describe("Logcat selection, copy and filter completion (#14269)", () => {
     expect(screen.getByRole("option", { name: /GlideLoader/ })).toBeVisible();
     fireEvent.keyDown(filterInput, { key: "Enter" });
     expect(useLogcat.getState().query).toBe("tag:GlideLoader ");
+  });
+
+  it("keeps the popup list stable while logs stream and highlights the matched text", async () => {
+    await act(async () => void render(<LogcatView />));
+    const line = (tag: string) => ({
+      time: "11-04 12:52:39.123",
+      pid: 101,
+      tid: 101,
+      level: "info" as const,
+      tag,
+      message: "ok",
+      processName: "com.example.app",
+    });
+    act(() => stream!.onmessage([line("GlideLoader")]));
+
+    const filterInput = screen.getByRole("textbox", { name: "Filter log lines" }) as HTMLInputElement;
+    filterInput.focus();
+    fireEvent.change(filterInput, { target: { value: "tag:", selectionStart: 4 } });
+    expect(screen.getByRole("option", { name: /GlideLoader/ })).toBeVisible();
+
+    // Lines arriving while the popup is open do not move the list.
+    act(() => stream!.onmessage([line("NewTag")]));
+    expect(screen.queryByRole("option", { name: /NewTag/ })).toBeNull();
+    expect(screen.getByRole("option", { name: /GlideLoader/ })).toBeVisible();
+
+    fireEvent.change(filterInput, { target: { value: "tag:Gl", selectionStart: 6 } });
+    const option = screen.getByRole("option", { name: /GlideLoader/ });
+    expect(option.querySelector(`.${styles.completionMatch}`)?.textContent).toBe("Gl");
   });
 });

@@ -16,25 +16,36 @@ export interface LogcatCompletion {
   kind: "key" | "value";
   replaceFrom: number;
   replaceTo: number;
+  /** The part of `label` matching what was typed, for the popup to highlight. */
+  highlight?: { start: number; length: number };
 }
 
 interface KeySpec {
   key: string;
   detail: string;
+  /** The field accepts `key~:value` (regular expression): offer that spelling too. */
+  regex?: boolean;
 }
 
 const FILTER_KEYS: readonly KeySpec[] = [
-  { key: "tag:", detail: "Log tag" },
-  { key: "package:", detail: "App package or mine" },
-  { key: "line:", detail: "Whole log line" },
-  { key: "message:", detail: "Log message" },
+  { key: "tag:", detail: "Log tag", regex: true },
+  { key: "package:", detail: "App package or mine", regex: true },
+  { key: "line:", detail: "Whole log line", regex: true },
+  { key: "message:", detail: "Log message", regex: true },
   { key: "level:", detail: "Minimum or exact level" },
-  { key: "process:", detail: "Process name" },
-  { key: "subsystem:", detail: "iOS subsystem" },
+  { key: "process:", detail: "Process name", regex: true },
+  { key: "subsystem:", detail: "iOS subsystem", regex: true },
   { key: "pid:", detail: "Process or thread id" },
   { key: "age:", detail: "Recent window (e.g. 5m)" },
   { key: "is:", detail: "crash or stacktrace" },
 ];
+
+/** The part of `label` matching `typed`, case-insensitively, or `undefined` when empty/absent. */
+function highlightMatch(label: string, typed: string): { start: number; length: number } | undefined {
+  if (!typed) return undefined;
+  const start = label.toLowerCase().indexOf(typed.toLowerCase());
+  return start >= 0 ? { start, length: typed.length } : undefined;
+}
 
 const LEVEL_VALUES: readonly string[] = ["verbose", "debug", "info", "warn", "error", "fatal"];
 const IS_VALUES: readonly string[] = ["crash", "stacktrace"];
@@ -102,7 +113,6 @@ function activeTokenAt(query: string, cursor: number): ActiveToken | null {
   }
   // Inside a standalone quoted phrase (not `key:"..."`), do not offer filter completions.
   if (quote && !tokenHasColon) return null;
-  if (query[tokenStart] === "-") tokenStart++;
   return { start: tokenStart, end: clamped, text: query.slice(tokenStart, clamped) };
 }
 
@@ -120,6 +130,7 @@ export function logcatCompletions(
   const colonIndex = token.text.indexOf(":");
   if (colonIndex >= 0) {
     let field = token.text.slice(0, colonIndex).toLowerCase();
+    if (field.startsWith("-")) field = field.slice(1);
     if (field.endsWith("~")) field = field.slice(0, -1);
     const rawValue = token.text.slice(colonIndex + 1);
     const unquoted = rawValue.startsWith('"') || rawValue.startsWith("'") ? rawValue.slice(1) : rawValue;
@@ -148,6 +159,7 @@ export function logcatCompletions(
           kind: "value" as const,
           replaceFrom,
           replaceTo,
+          highlight: highlightMatch(entry.value, prefix),
         }));
       // Do not block Enter when the typed value already matches a suggestion verbatim.
       if (!explicit && matched.some((item) => item.insert.toLowerCase() === rawValue.toLowerCase())) {
@@ -167,6 +179,7 @@ export function logcatCompletions(
         kind: "value" as const,
         replaceFrom: segmentFrom,
         replaceTo,
+        highlight: highlightMatch(value, segmentPrefix),
       }));
       if (!explicit && matched.some((item) => item.insert === segmentPrefix)) return [];
       return matched;
@@ -203,14 +216,30 @@ export function logcatCompletions(
 
   const prefix = token.text.toLowerCase();
   if (!prefix && !explicit) return [];
-  return FILTER_KEYS.filter((spec) => spec.key.startsWith(prefix)).map((spec) => ({
-    label: spec.key,
-    detail: spec.detail,
-    insert: spec.key,
-    kind: "key",
-    replaceFrom: token.start,
-    replaceTo: token.end,
-  }));
+  const withoutSign = prefix.replace(/^-/, "");
+  const typedNegative = prefix.startsWith("-");
+  const candidates = FILTER_KEYS.flatMap((spec) => {
+    const forms = spec.regex ? [spec.key, spec.key.replace(/:$/, "~:")] : [spec.key];
+    return [false, true].flatMap((negated) =>
+      forms.map((key) => ({
+        key: negated ? `-${key}` : key,
+        negated,
+        detail: spec.detail,
+      })),
+    );
+  });
+  return candidates
+    .filter(({ key }) => key.toLowerCase().replace(/^-/, "").replace(/:$/, "").startsWith(withoutSign))
+    .sort((left, right) => Number(left.negated !== typedNegative) - Number(right.negated !== typedNegative))
+    .map(({ key, detail }) => ({
+      label: key,
+      detail,
+      insert: key,
+      kind: "key" as const,
+      replaceFrom: token.start,
+      replaceTo: token.end,
+      highlight: highlightMatch(key, prefix) ?? highlightMatch(key, withoutSign),
+    }));
 }
 
 /** Applies a chosen completion and returns the updated query string and caret offset. */

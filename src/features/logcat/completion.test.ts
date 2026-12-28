@@ -26,9 +26,54 @@ describe("logcatCompletions", () => {
     expect(logcatCompletions("", 0, sampleLines, [], true).map((c) => c.label)).toEqual(
       expect.arrayContaining(["tag:", "package:", "line:", "message:", "level:", "is:"]),
     );
-    expect(logcatCompletions("ta", 2, sampleLines, []).map((c) => c.label)).toEqual(["tag:"]);
-    expect(logcatCompletions("-li", 3, sampleLines, []).map((c) => c.label)).toEqual(["line:"]);
-    expect(logcatCompletions("level:error pa", 14, sampleLines, []).map((c) => c.label)).toEqual(["package:"]);
+    expect(logcatCompletions("ta", 2, sampleLines, []).map((c) => c.label)).toEqual([
+      "tag:",
+      "tag~:",
+      "-tag:",
+      "-tag~:",
+    ]);
+    expect(logcatCompletions("-li", 3, sampleLines, []).map((c) => c.label)).toEqual([
+      "-line:",
+      "-line~:",
+      "line:",
+      "line~:",
+    ]);
+    expect(logcatCompletions("level:error pa", 14, sampleLines, []).map((c) => c.label)).toEqual([
+      "package:",
+      "package~:",
+      "-package:",
+      "-package~:",
+    ]);
+  });
+
+  it("offers negated and regex key forms with the typed part highlighted", () => {
+    const positive = logcatCompletions("package", 7, sampleLines, []);
+    expect(positive.map((c) => c.label)).toEqual(["package:", "package~:", "-package:", "-package~:"]);
+    expect(positive.map((c) => c.highlight)).toEqual([
+      { start: 0, length: 7 },
+      { start: 0, length: 7 },
+      { start: 1, length: 7 },
+      { start: 1, length: 7 },
+    ]);
+    const negative = logcatCompletions("-package", 8, sampleLines, []);
+    expect(negative.map((c) => c.label)).toEqual(["-package:", "-package~:", "package:", "package~:"]);
+    expect(negative.map((c) => c.highlight)).toEqual([
+      { start: 0, length: 8 },
+      { start: 0, length: 8 },
+      { start: 0, length: 7 },
+      { start: 0, length: 7 },
+    ]);
+    expect(logcatCompletions("package~", 8, sampleLines, []).map((c) => c.label)).toEqual(["package~:", "-package~:"]);
+  });
+
+  it("highlights the matched part of value completions and keeps a negated field", () => {
+    const tags = logcatCompletions("tag:li", 6, sampleLines, []);
+    expect(tags.map((c) => [c.label, c.highlight])).toEqual([["Glide", { start: 1, length: 2 }]]);
+    const packages = logcatCompletions("package:ex", 10, sampleLines, []);
+    expect(packages.map((c) => [c.label, c.highlight])).toEqual([["com.example.app", { start: 4, length: 2 }]]);
+    const negated = logcatCompletions("-tag:Gli", 8, sampleLines, []);
+    expect(negated.map((c) => [c.label, c.highlight])).toEqual([["Glide", { start: 0, length: 3 }]]);
+    expect(applyLogcatCompletion("-tag:Gli", negated[0]!)).toEqual({ query: "-tag:Glide ", cursor: 11 });
   });
 
   it("suggests recent tags and quotes tags that contain spaces", () => {

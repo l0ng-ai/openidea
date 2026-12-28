@@ -230,6 +230,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.completionMatch {
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+}
 .completionDetail {
   flex: none;
   font-family: var(--font-ui);

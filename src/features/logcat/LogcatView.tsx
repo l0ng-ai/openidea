@@ -113,6 +113,12 @@ export function LogcatView() {
     cursor: number;
     activeIndex: number;
   }>({ open: false, explicit: false, cursor: 0, activeIndex: 0 });
+  /** The buffer and typing the popup was computed from: streaming lines must not move its list. */
+  const completionSnapshot = useRef({ key: "", lines });
+  const completionKey = `${completionState.open}:${completionState.explicit}:${completionState.cursor}:${query}`;
+  if (completionSnapshot.current.key !== completionKey) {
+    completionSnapshot.current = { key: completionKey, lines };
+  }
 
   /** ↑ walks back in time, ↓ returns to what was typed (−1 is that draft). */
   const recall = (step: 1 | -1) => {
@@ -189,9 +195,15 @@ export function LogcatView() {
   const suggestions = useMemo(
     () =>
       completionState.open
-        ? logcatCompletions(query, completionState.cursor, lines, mine, completionState.explicit)
+        ? logcatCompletions(
+            query,
+            completionState.cursor,
+            completionSnapshot.current.lines,
+            mine,
+            completionState.explicit,
+          )
         : [],
-    [completionState.open, completionState.cursor, completionState.explicit, query, lines, mine],
+    [completionState.open, completionState.cursor, completionState.explicit, query, mine],
   );
   const completionVisible = completionState.open && suggestions.length > 0;
   const activeCompletionIndex = suggestions.length ? completionState.activeIndex % suggestions.length : 0;
@@ -338,7 +350,7 @@ export function LogcatView() {
           aria-expanded={completionVisible}
           aria-autocomplete="list"
           title={
-            "tag: · package: · package:mine · process: · message: · pid: · level: · age:5m · is:crash · is:stacktrace · -term · a|b · (a|b) -c · message~:regex · ↑ for history"
+            "tag: · tag~:regex · package: · package~:regex · line~:regex · -tag: · package:mine · process: · message: · pid: · level: · age:5m · is:crash · is:stacktrace · -term · a|b · (a|b) -c · ↑ for history"
           }
           invalid={filterError !== null}
           value={query}
@@ -421,7 +433,19 @@ export function LogcatView() {
               }}
               onMouseEnter={() => setCompletionState((state) => ({ ...state, activeIndex: index }))}
             >
-              <span className={styles.completionLabel}>{item.label}</span>
+              <span className={styles.completionLabel}>
+                {item.highlight ? (
+                  <>
+                    {item.label.slice(0, item.highlight.start)}
+                    <span className={styles.completionMatch}>
+                      {item.label.slice(item.highlight.start, item.highlight.start + item.highlight.length)}
+                    </span>
+                    {item.label.slice(item.highlight.start + item.highlight.length)}
+                  </>
+                ) : (
+                  item.label
+                )}
+              </span>
               {item.detail && (
                 <span className={styles.completionDetail}>{item.kind === "key" ? tx(item.detail) : item.detail}</span>
               )}
