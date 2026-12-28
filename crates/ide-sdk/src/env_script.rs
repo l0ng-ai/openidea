@@ -76,7 +76,8 @@ fn run(script: &Path) -> IdeResult<(bool, Vec<u8>, Vec<u8>)> {
     let dump = format!("env -0 && printf '%s\\0' {marker} && . \"$1\" 1>&2 && env -0", marker = msvc::MARKER);
     let mut cmd = Command::new("/bin/sh");
     cmd.args(["-c", &dump, "sh"]).arg(script);
-    let output = ide_core::process::prepare(&mut cmd)
+    // The changes are kept: the Auto mode's proxy, which ends with the IDE, must not be in them.
+    let output = ide_core::process::prepare_with(&mut cmd, ide_core::proxy_settings::PROXY_ENV)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -128,6 +129,23 @@ mod tests {
 
     fn toolchain(file: &Path) -> Toolchain {
         Toolchain { environment_file: file.to_string_lossy().into_owned(), ..Default::default() }
+    }
+
+    /// The changes are cached for as long as the file stays the same.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_script_does_not_see_the_auto_modes_proxy() {
+        thread_local! {
+            static FORWARDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        ide_core::process::set_auto_proxy(|| FORWARDER.get().then(|| "http://127.0.0.1:43210".to_owned()));
+        FORWARDER.set(true);
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("env.sh");
+        std::fs::write(&script, "export OPENIDEA_ENV_FILE_PROXY=\"${https_proxy:-none}\"\n").unwrap();
+        let mut env = BTreeMap::new();
+        apply_toolchain(&mut env, &toolchain(&script)).unwrap();
+        assert_ne!(env["OPENIDEA_ENV_FILE_PROXY"], "http://127.0.0.1:43210");
     }
 
     #[test]

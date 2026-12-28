@@ -552,6 +552,21 @@ impl Peer {
         Self::spawn_framed(command, args, cwd, env, handler, on_stderr, Framing::ContentLength)
     }
 
+    /// [`spawn`](Self::spawn) without the Auto mode's proxy
+    /// ([`ide_core::process::set_auto_proxy`]), for a server that hands its own environment to
+    /// programs launched with a user's variables.
+    pub fn spawn_without_auto_proxy(
+        command: &str,
+        args: &[String],
+        cwd: &std::path::Path,
+        env: &[(String, String)],
+        handler: Arc<dyn Handler>,
+        on_stderr: Box<dyn Fn(String) + Send + Sync>,
+    ) -> std::io::Result<Self> {
+        let later = &ide_core::proxy_settings::PROXY_ENV;
+        Self::spawn_process(command, args, cwd, env, handler, on_stderr, Framing::ContentLength, later)
+    }
+
     /// [`spawn`](Self::spawn) with the given wire framing.
     pub fn spawn_framed(
         command: &str,
@@ -562,6 +577,20 @@ impl Peer {
         on_stderr: Box<dyn Fn(String) + Send + Sync>,
         framing: Framing,
     ) -> std::io::Result<Self> {
+        Self::spawn_process(command, args, cwd, env, handler, on_stderr, framing, &[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_process(
+        command: &str,
+        args: &[String],
+        cwd: &std::path::Path,
+        env: &[(String, String)],
+        handler: Arc<dyn Handler>,
+        on_stderr: Box<dyn Fn(String) + Send + Sync>,
+        framing: Framing,
+        later: &[&str],
+    ) -> std::io::Result<Self> {
         use std::process::Stdio;
         // Windows resolves a bare name only as `.exe`; find the file a child
         // would (`PATH` × `PATHEXT`, e.g. `codex` → `codex.cmd`) first.
@@ -571,7 +600,7 @@ impl Peer {
         cmd.current_dir(cwd)
             .envs(ide_core::process::shell_env_in(cwd))
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        ide_core::process::prepare(cmd.as_std_mut());
+        ide_core::process::prepare_with(cmd.as_std_mut(), later);
         // Wrappers (`npx`, `codex.cmd`, launcher scripts) start the real server as a child:
         // stopping the connection stops the whole tree.
         ide_core::process::own_group(cmd.as_std_mut());
