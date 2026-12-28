@@ -98,7 +98,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf bison ninja-build python3-venv
+      - name: Prepare AppImage keyboard library
+        if: runner.os == 'Linux'
+        id: appimage-xkb
+        run: bash .github/scripts/prepare-appimage-xkbcommon.sh
       - run: pnpm install --frozen-lockfile
       # tauri-action takes the first tauri.conf.json it finds in the checkout, and mobile/ sorts
       # before src-tauri/: without this it looks for the mobile app's bundles.
@@ -138,7 +142,7 @@ jobs:
           tauriScript: bash .github/scripts/bundle-built-app.sh
           releaseId: ${{ inputs.release_id }}
           tagName: ${{ env.TAG }}
-          args: --target ${{ matrix.target }}
+          args: --target ${{ matrix.target }} ${{ steps.appimage-xkb.outputs.args }}
           # The parallel builds would race on one latest.json; `updater-manifest` writes it once.
           uploadUpdaterJson: false
       - name: Build (unsigned)
@@ -149,7 +153,7 @@ jobs:
         with:
           releaseId: ${{ inputs.release_id }}
           tagName: ${{ env.TAG }}
-          args: --target ${{ matrix.target }}
+          args: --target ${{ matrix.target }} ${{ steps.appimage-xkb.outputs.args }}
           uploadUpdaterJson: false
       # tauri-action notarizes the .app but not the DMG around it; notarize and
       # staple the DMG too, then replace the uploaded asset.
