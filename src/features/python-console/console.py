@@ -1,12 +1,13 @@
-# The Python Console's driver. Reads one JSON request per stdin line ({"code": ...}),
-# runs it in IPython when installed, else in a plain namespace, and after each run writes
-# a record-separator line (\x1e + JSON) with the console's variables.
+# The Python Console's driver. Reads one JSON request per stdin line ({"code": ...} or
+# {"file": ...}), runs it in IPython when installed, else in a plain namespace, and after each
+# run writes a record-separator line (\x1e + JSON) with the console's variables.
 import json
 import os
 import reprlib
 import signal
 import sys
 import textwrap
+import tokenize
 import types
 
 RS = "\x1e"
@@ -87,6 +88,25 @@ except ImportError:
             _console.showtraceback()
 
 
+def run_file(path):
+    """Runs `path` as a script in the console's namespace, like `python path`."""
+    previous_argv = sys.argv
+    previous_path = sys.path[:]
+    try:
+        with tokenize.open(path) as file:  # honours PEP 263 coding cookies and BOMs
+            source = file.read()
+        code = compile(source, path, "exec")
+        # As `python path`: the script is __main__, with __file__ and its folder first on sys.path.
+        sys.argv = [path]
+        sys.path.insert(0, os.path.dirname(os.path.abspath(path)))
+        namespace["__name__"] = "__main__"
+        namespace["__file__"] = path  # kept with the script's globals, which stay in the console
+        exec(code, namespace)
+    finally:
+        sys.argv = previous_argv
+        sys.path[:] = previous_path
+
+
 ready = {"version": sys.version.split()[0], "ipython": flavour}
 # Names `manage.py shell` imports, hidden from the variables while they keep their value.
 _auto = {}
@@ -123,10 +143,14 @@ while True:
         request = json.loads(line)
     except ValueError:
         request = None
-    if not isinstance(request, dict) or not isinstance(request.get("code"), str):
+    if not isinstance(request, dict) or not (
+        isinstance(request.get("code"), str) or isinstance(request.get("file"), str)
+    ):
         continue  # input typed while code ran that nothing read
     try:
-        if run(textwrap.dedent(request["code"])):
+        if isinstance(request.get("file"), str):
+            run_file(request["file"])
+        elif run(textwrap.dedent(request["code"])):
             break
     except SystemExit:
         raise  # the console ends with the code's exit status

@@ -41,3 +41,6 @@ export function stdoutParser() {
 
 /** The stdin line that asks the driver to run `code`. */
 export const request = (code: string) => `${JSON.stringify({ code })}\n`;
+
+/** The stdin line that asks the driver to run the script at `path`. */
+export const fileRequest = (path: string) => `${JSON.stringify({ file: path })}\n`;
