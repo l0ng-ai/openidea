@@ -3200,7 +3200,6 @@
   "New Docker Registry": "새 Docker 레지스트리",
   "Unchanged": "변경되지 않음",
   "Password or access token": "비밀번호 또는 액세스 토큰",
-  "Images from this registry are pulled with these credentials.": "이 레지스트리의 이미지는 이 자격 증명으로 가져옵니다.",
   "not running": "실행 중이 아님",
   "Remove Docker Connection": "Docker 연결 제거",
   "Remove Docker Registry": "Docker 레지스트리 제거",

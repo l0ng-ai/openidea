@@ -1805,6 +1805,16 @@ impl LspManager {
         self.debug_servers.lock().get(&port).map(|(module, _)| module.clone())
     }
 
+    /// The Auto mode's proxy for a program that the debug server on `port` launches with the
+    /// variables `own` names: java-debug adds them to the environment of its jdtls, which runs
+    /// without that proxy but may have the user's.
+    pub fn java_debug_auto_proxy(&self, port: u16, own: &[String]) -> Vec<(String, String)> {
+        let Some(module) = self.java_debug_server_module(port) else { return Vec::new() };
+        let Some(server) = self.jdtls_server(&module) else { return Vec::new() };
+        let names = server.instance_config().env.into_keys().chain(own.iter().cloned());
+        ide_core::process::auto_proxy_vars_in(&server.root, names)
+    }
+
     /// The token a connection to the debug server on `port` presents first (java-debug 0.60.1+).
     pub fn java_debug_server_token(&self, port: u16) -> Option<String> {
         self.debug_servers.lock().get(&port).and_then(|(_, token)| token.clone())
