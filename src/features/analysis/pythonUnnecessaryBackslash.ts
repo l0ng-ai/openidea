@@ -16,7 +16,6 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { holdFileDiagnostics, inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
-import { lspRequest } from "@/editor/lsp/lsp";
 import { tx } from "@/platform/i18n";
 import {
   applyProfile,
@@ -27,7 +26,8 @@ import {
   subscribeInspectionProfile,
   type ProfileOverrides,
 } from "@/platform/inspections";
-import { commands, isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
+import { isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
+import { pythonFactsOf } from "./pythonFacts";
 import { isSuppressed, suppressControls, type FactsOf } from "./pythonSuppression";
 
 /** Larger documents are not scanned after each edit. */
@@ -164,7 +164,7 @@ export function pythonUnnecessaryBackslashExtension(ctx: EditorDocContext): Exte
         return;
       }
       try {
-        const facts = await lspRequest(() => commands.docPythonFacts(ctx.doc));
+        const facts = await pythonFactsOf(ctx.doc, doc);
         if (destroyed || current !== generation || view.state.doc !== doc) return;
         const now = inspectionProfile();
         if (!isOn(now)) {

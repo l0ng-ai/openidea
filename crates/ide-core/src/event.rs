@@ -349,6 +349,11 @@ pub enum IdeEvent {
         status: ServerStatus,
         message: Option<String>,
     },
+    /// The desktop can inspect the current grant and offer a review if the file changed.
+    PluginServerLaunchFailed {
+        plugin_id: String,
+        program: String,
+    },
     /// A running server lacks a capability; the UI offers the managed tool as a replacement.
     LanguageServerWarning {
         name: String,
@@ -805,6 +810,21 @@ pub enum DebugEvent {
     ProgramInput,
     BreakpointsChanged {
         path: crate::IpcPath,
+    },
+    /// The debugger set (or lost) a method breakpoint, e.g. java-debug when its class loads.
+    /// `index` is its place in the list last sent.
+    FunctionBreakpointChanged {
+        index: u32,
+        name: String,
+        verified: bool,
+        message: Option<String>,
+    },
+    /// The same for a field watchpoint.
+    DataBreakpointChanged {
+        index: u32,
+        data_id: String,
+        verified: bool,
+        message: Option<String>,
     },
     Terminated,
     Exited {

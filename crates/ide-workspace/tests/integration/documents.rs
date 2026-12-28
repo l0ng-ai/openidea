@@ -1,5 +1,7 @@
 use ide_core::error::ErrorKind;
-use ide_core::{ChangeSet, DocId, IdeEvent, LanguageId, Pos, Range, SharedSink, TextChange, TextEdit};
+use ide_core::{
+    ChangeSet, DocId, FileEdit, IdeEvent, LanguageId, Pos, Range, SharedSink, TextChange, TextEdit, WorkspaceEdit,
+};
 use ide_text::{AppliedChange, LineEnding};
 use ide_workspace::documents::DocumentObserver;
 use ide_workspace::{DocumentInfo, Documents, SaveIoBlock};
@@ -2897,4 +2899,43 @@ fn edit_completes_while_another_document_save_notifies_observers() {
     save.join().unwrap().unwrap();
     edit.join().unwrap();
     edited.expect("edit of another document waited for a save's observers").unwrap();
+}
+
+#[test]
+fn reading_keeps_a_buffer_left_by_a_disconnected_client() {
+    let f = fixture();
+    let path = f.root.join("a.txt");
+    fs::write(&path, "saved\n").unwrap();
+    let doc = f.docs.open(&path).unwrap();
+    f.docs.replace_all(doc.id, "unsaved work\n").unwrap();
+    // The client is gone: its dirty buffer stays, referenced by nobody.
+    f.docs.release_client_refs();
+    let unsaved = |case: &str| assert_eq!(f.docs.text_of(&path).as_deref(), Some("unsaved work\n"), "{case}");
+
+    assert_eq!(f.docs.bytes_as_saved(&path, "one\n").unwrap(), b"one\n");
+    unsaved("bytes as saved");
+    assert_eq!(f.docs.current_text(&path).unwrap(), "unsaved work\n");
+    unsaved("current text");
+    let at = Pos { line: 0, col: 0 };
+    let edit = WorkspaceEdit {
+        files: vec![FileEdit::Edit {
+            path: path.clone().into(),
+            version: None,
+            edits: vec![TextEdit { range: Range { start: at, end: at }, new_text: "also ".into() }],
+        }],
+        ..Default::default()
+    };
+    f.docs.apply_workspace_edit(&edit).unwrap();
+    assert_eq!(f.docs.text_of(&path).as_deref(), Some("also unsaved work\n"));
+}
+
+#[test]
+fn reading_a_closed_file_opens_no_document() {
+    let f = fixture();
+    let path = f.root.join("a.txt");
+    fs::write(&path, "one\r\ntwo\r\n").unwrap();
+    assert_eq!(f.docs.bytes_as_saved(&path, "one\n").unwrap(), b"one\r\n");
+    assert_eq!(f.docs.current_text(&path).unwrap(), "one\ntwo\n");
+    assert!(f.rec.log.lock().is_empty(), "{:?}", f.rec.log.lock());
+    assert!(f.docs.open_documents().is_empty());
 }

@@ -9,7 +9,15 @@ import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { forEachDiagnostic } from "@codemirror/lint";
 import { indentUnit } from "@codemirror/language";
 import { diff } from "@codemirror/merge";
-import { commands, isCancelled, type CodeAction, type Diagnostic } from "@/platform/ipc";
+import {
+  commands,
+  IpcError,
+  isCancelled,
+  nextRequestId,
+  type CodeAction,
+  type Diagnostic,
+  type Range,
+} from "@/platform/ipc";
 import {
   asyncIntentionProviders,
   contributedIntentions,
@@ -126,11 +134,39 @@ export function actionsForDiagnostic(actions: readonly CodeAction[], problem: Di
   );
 }
 
+function cancelled(): IpcError {
+  return new IpcError({ kind: "cancelled", message: "cancelled" });
+}
+
+/** Code actions through the cancellable host command; `signal` cancels the request there. */
+async function queryCodeActions(
+  doc: number,
+  range: Range,
+  only: string[],
+  signal?: AbortSignal,
+): Promise<CodeAction[]> {
+  if (signal?.aborted) throw cancelled();
+  const request = nextRequestId();
+  const cancel = () => void commands.cancelRequest(request).catch(() => {});
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const result = await lspRequest(
+      () => commands.lspCodeActionQuery(request, doc, range, only),
+      () => !signal?.aborted,
+    );
+    if (signal?.aborted) throw cancelled();
+    return result.actions;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
 async function fetchActions(
   view: EditorView,
   only: string[],
   whole = false,
   rangeOf?: LanguageSemantics["generateRange"],
+  signal?: AbortSignal,
 ): Promise<CodeAction[]> {
   const doc = docOf(view);
   if (!doc) return [];
@@ -140,7 +176,8 @@ async function fetchActions(
   const range = whole
     ? offsetsToRange(view.state.doc, 0, view.state.doc.length)
     : offsetsToRange(view.state.doc, sel.from, sel.to);
-  const actions = await lspRequest(() => commands.lspCodeActions(doc.doc, range, only));
+  const actions = await queryCodeActions(doc.doc, range, only, signal);
+  if (signal?.aborted) throw cancelled();
   return target?.prepare ? target.prepare(view, actions) : actions;
 }
 
@@ -172,7 +209,7 @@ export function lineErrorsAwayFromCaret(
  * separate query the server answers independently, so waiting for the caret's
  * answer first would double the latency of every ⌥↵ on a broken line.
  */
-async function fetchIntentions(view: EditorView): Promise<CodeAction[]> {
+async function fetchIntentions(view: EditorView, signal?: AbortSignal): Promise<CodeAction[]> {
   const state = view.state;
   const doc = docOf(view);
   const sel = state.selection.main;
@@ -183,18 +220,25 @@ async function fetchIntentions(view: EditorView): Promise<CodeAction[]> {
 
   const lineFixes = async (): Promise<CodeAction[]> => {
     for (const p of errors) {
+      if (signal?.aborted) return [];
       // oxlint-disable-next-line no-await-in-loop -- returns the first line's fixes; a stale document stops the search entirely
-      const more = await lspRequest(() =>
-        commands.lspCodeActions(doc!.doc, offsetsToRange(state.doc, p.from, p.to), ["quickfix"]),
+      const more = await queryCodeActions(
+        doc!.doc,
+        offsetsToRange(state.doc, p.from, p.to),
+        ["quickfix"],
+        signal,
       ).catch(() => null);
-      if (more === null || view.state.doc !== state.doc) return [];
+      if (more === null || signal?.aborted || view.state.doc !== state.doc) return [];
       // Disabled ones and duplicates of the caret's actions are dropped below.
       if (more.some((a) => isQuickFix(a) && !a.disabledReason)) return more;
     }
     return [];
   };
 
-  const [main, more] = await Promise.all([fetchActions(view, []), errors.length ? lineFixes() : Promise.resolve([])]);
+  const [main, more] = await Promise.all([
+    fetchActions(view, [], false, undefined, signal),
+    errors.length ? lineFixes() : Promise.resolve([]),
+  ]);
   const actions = main.filter((a) => !a.disabledReason);
   if (view.state.doc !== state.doc) return actions;
   const titles = new Set(actions.map((a) => a.title));
@@ -801,16 +845,22 @@ const bulbPlugin = ViewPlugin.fromClass(
         u.selectionSet ||
         (u.focusChanged && u.view.hasFocus) ||
         u.transactions.some((tr) => tr.effects.some((e) => e.is(intentionsChanged)))
-      )
+      ) {
+        this.abortLookup();
         this.lookup();
-      else if (u.focusChanged) {
+      } else if (u.focusChanged) {
         this.lookup.cancel();
+        this.abortLookup();
         // A blur dispatched from inside the update is not allowed.
         queueMicrotask(() => {
           if (!this.view.hasFocus && this.view.state.field(bulbField, false))
             this.view.dispatch({ effects: setBulb.of(null) });
         });
       }
+    }
+    private abortLookup() {
+      this.asked?.abort();
+      this.asked = null;
     }
     async run() {
       const doc = docOf(this.view);
@@ -827,13 +877,18 @@ const bulbPlugin = ViewPlugin.fromClass(
       let actions: CodeAction[] = [];
       if (!backoff) {
         try {
-          actions = await fetchIntentions(this.view);
+          actions = await fetchIntentions(this.view, asked.signal);
         } catch (e) {
-          if (isUnavailable(e)) codeActionBackoff.mark(doc.doc);
+          if (!asked.signal.aborted && isUnavailable(e)) codeActionBackoff.mark(doc.doc);
         }
       }
       const local = typoFix || ownFix || contributedIntentions(this.view).length > 0 || (await found).length > 0;
-      if (this.view.state.doc !== state.doc || !this.view.state.selection.eq(state.selection) || !this.view.hasFocus)
+      if (
+        asked.signal.aborted ||
+        this.view.state.doc !== state.doc ||
+        !this.view.state.selection.eq(state.selection) ||
+        !this.view.hasFocus
+      )
         return;
       const line = state.doc.lineAt(state.selection.main.head).number;
       const any = actions.some(lightsBulb) || local;
@@ -851,7 +906,7 @@ const bulbPlugin = ViewPlugin.fromClass(
     }
     destroy() {
       this.lookup.cancel();
-      this.asked?.abort();
+      this.abortLookup();
     }
   },
 );

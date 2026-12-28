@@ -81,6 +81,23 @@ describe("imports on paste dialog", () => {
     dispose();
   });
 
+  it("shows names as written when the catalog has a translation for one", () => {
+    const { texts } = useI18n.getState();
+    useI18n.setState({ texts: { ...texts, Path: "路徑" } });
+    try {
+      openPopup({
+        kind: "importsOnPaste",
+        imports: [{ title: "Path", choice: null }],
+        onApply: vi.fn(),
+        onClose: vi.fn(),
+      });
+      render(<LspPopups />);
+      expect(screen.getByRole("checkbox", { name: "Path" })).toBeChecked();
+    } finally {
+      useI18n.setState({ texts });
+    }
+  });
+
   it("leaves the candidates of an ambiguous name to the user, one at a time", () => {
     const dispose = registerImportsOnPasteActions();
     const onApply = vi.fn();

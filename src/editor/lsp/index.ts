@@ -42,6 +42,8 @@ import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { unnecessaryBlockStatementExtension } from "./semantic/java/unnecessaryBlockStatement";
 import { multipleVariablesInDeclarationExtension } from "./semantic/java/multipleVariablesInDeclaration";
 import { defaultNotLastCaseInSwitchExtension } from "./semantic/java/defaultNotLastCaseInSwitch";
+import { missortedModifiersExtension } from "./semantic/java/missortedModifiers";
+import { textLabelInSwitchStatementExtension } from "./semantic/java/textLabelInSwitchStatement";
 import { unnecessaryLabelOnBreakStatementExtension } from "./semantic/java/unnecessaryLabelOnBreakStatement";
 import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctionBraces";
 import { forLoopReplaceableByWhileExtension } from "./semantic/java/forLoopReplaceableByWhile";
@@ -50,6 +52,7 @@ import { shorthandPropertyExtension } from "./semantic/javascript/shorthandPrope
 import { stringConcatenationExtension } from "./semantic/javascript/stringConcatenation";
 import { traditionalArrayLiteralExtension } from "./semantic/php/traditionalArrayLiteral";
 import { phpUnnecessaryDoubleQuotesExtension } from "./semantic/php/unnecessaryDoubleQuotes";
+import { phpUnnecessaryElseBranchExtension } from "./semantic/php/unnecessaryElseBranch";
 import { phpIssetNestedAccessExtension } from "./semantic/php/issetNestedAccess";
 import { arrayPushSingleElementExtension } from "./semantic/php/arrayPushSingleElement";
 import { phpUnnecessaryStopStatementExtension } from "./semantic/php/unnecessaryStopStatement";
@@ -69,9 +72,8 @@ import { inspectionWidgetExtension } from "./inspectionWidget";
 import { unresolvedReferences } from "./fileReferences";
 import { syntaxErrorsExtension } from "./syntaxErrors";
 import { spellingExtension } from "./spelling";
-import { DocumentationWindow, LspPopups, UsagesStatus } from "./Popups";
-import { lazyWhen } from "@/ui";
-import { MemberChooserDialog } from "./MemberChooserDialog";
+import { UsagesStatus } from "./UsagesStatus";
+import { lazyComponent, lazyWhen } from "@/ui";
 import { useTypeFromJson } from "./semantic/go/generateFromJson";
 import { DOCUMENTATION_WINDOW } from "./docs";
 import { prefetchMarkdown } from "./markdown";
@@ -86,22 +88,59 @@ import {
   lambdaGutter,
   phpInheritDoc,
   springBeanGutter,
-  PythonCreateTestDialog,
   PYTHON_CREATE_TEST_DIALOG_ID,
 } from "@/editor/navigation";
 import {
-  ChangeSignatureDialog,
-  ExtractInterfaceDialog,
-  HierarchyDialog,
-  PythonMoveDialog,
-  JAVA_REFACTORING_COMMAND,
-  runJavaRefactoringCommand,
-} from "@/editor/refactor";
+  useExtractInterfaceDialog,
+  useHierarchyDialog,
+  usePythonMoveDialog,
+  useSignatureDialog,
+} from "@/editor/refactor/dialogStores";
+import { usePythonCreateTestDialog } from "@/editor/navigation/pythonTestDialogStore";
+import { lazyFunction } from "@/platform/lazyFunction";
+import { useMemberChooser } from "./memberChooser";
+import { useLspPopup } from "./popupStore";
+
+const LspPopups = lazyWhen(
+  () => useLspPopup((s) => s.popup !== null),
+  () => import("./Popups").then((m) => m.LspPopups),
+  { prefetch: true },
+);
+const DocumentationWindow = lazyComponent(() => import("./Popups").then((m) => m.DocumentationWindow));
 
 /** Languages clangd serves: their prototypes without a definition are greyed out. */
 const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
 /** Languages the JavaScript grammar reads: their built-in JavaScript inspections run. */
 const JS_FAMILY = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact", "svelte"]);
+
+/** `java.action.applyRefactoringCommand`: the refactorings JDT LS offers as code actions. */
+const JAVA_REFACTORING_COMMAND = "java.action.applyRefactoringCommand";
+const runJavaRefactoringCommand = lazyFunction(() => import("@/editor/refactor"), "runJavaRefactoringCommand");
+
+const HierarchyDialog = lazyWhen(
+  () => useHierarchyDialog((s) => s.request !== null),
+  () => import("@/editor/refactor").then((m) => m.HierarchyDialog),
+);
+const ChangeSignatureDialog = lazyWhen(
+  () => useSignatureDialog((s) => s.request !== null),
+  () => import("@/editor/refactor").then((m) => m.ChangeSignatureDialog),
+);
+const ExtractInterfaceDialog = lazyWhen(
+  () => useExtractInterfaceDialog((s) => s.request !== null),
+  () => import("@/editor/refactor").then((m) => m.ExtractInterfaceDialog),
+);
+const PythonMoveDialog = lazyWhen(
+  () => usePythonMoveDialog((s) => s.request !== null),
+  () => import("@/editor/refactor").then((m) => m.PythonMoveDialog),
+);
+const MemberChooserDialog = lazyWhen(
+  () => useMemberChooser((s) => s.request !== null),
+  () => import("./MemberChooserDialog").then((m) => m.MemberChooserDialog),
+);
+const PythonCreateTestDialog = lazyWhen(
+  () => usePythonCreateTestDialog((s) => s.request !== null),
+  () => import("@/editor/navigation/PythonCreateTestDialog").then((m) => m.PythonCreateTestDialog),
+);
 
 const useTypeFromJsonOpen = () => useTypeFromJson((s) => s.request !== null);
 
@@ -140,6 +179,8 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
           unnecessaryBlockStatementExtension(),
           multipleVariablesInDeclarationExtension(),
           defaultNotLastCaseInSwitchExtension(),
+          missortedModifiersExtension(),
+          textLabelInSwitchStatementExtension(),
         ]
       : []),
     ...(ctx.language === "php"
@@ -147,6 +188,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
           phpUnnecessaryStopStatementExtension(),
           traditionalArrayLiteralExtension(),
           phpUnnecessaryDoubleQuotesExtension(),
+          phpUnnecessaryElseBranchExtension(),
           phpIssetNestedAccessExtension(),
           arrayPushSingleElementExtension(),
         ]

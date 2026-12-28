@@ -19,6 +19,8 @@ Python 文件（`.py`、`.pyi`、`.pyw`、`SConstruct`、`SConscript`，以及 s
 
 basedpyright 以 `standard` 类型检查模式启动，而不是它自带的更严格的默认模式。项目里的 `pyproject.toml` 中的 `[tool.basedpyright]` 或 `pyrightconfig.json` 仍然优先。
 
+basedpyright 和 Pyright 运行在 Node.js 上；类型检查器达到 Node.js 的堆上限时会停止并重新启动，如何为它提供更多内存参见[故障排查](/zh/reference/troubleshooting#python-语言服务器占用大量内存)。
+
 Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`，或包含 `[tool.ruff]` 表的 `pyproject.toml`。basedpyright 本身不提供格式化，格式化由 Ruff 负责。
 
 移动或重命名模块、包时（项目视图中，勾选 **搜索引用**），引用它的 `import` 和 `from … import` 语句（包括相对导入）会一起更新，和移动操作显示在同一个预览里。basedpyright 不支持文件移动，所以这些导入由 IDE 根据语法树自己查找。如果重命名改变了导入绑定的名字，导入会用别名保留原名：`from pkg import models` 变成 `from pkg import domain as models`。字符串里的模块名（`importlib.import_module("pkg.models")`、`mock.patch("pkg.models.Task")`）不会更新。

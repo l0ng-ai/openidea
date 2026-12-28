@@ -190,11 +190,14 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
     Ok(Some(Repo {
         execution_allowed: std::sync::atomic::AtomicBool::new(false),
         git_executable: std::sync::RwLock::new(crate::opening_git_executable()),
+        #[cfg(unix)]
+        device: device(&root),
         root,
         git_dir,
         inner: std::sync::Mutex::new(cache),
         ignored: Default::default(),
         cli_status: Default::default(),
+        untracked_folders: Default::default(),
         stale: std::sync::atomic::AtomicBool::new(false),
         automatic_shelf: Default::default(),
         log_index: Default::default(),
@@ -208,6 +211,15 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
         mailmap_dirty: std::sync::atomic::AtomicBool::new(true),
         line_endings: Default::default(),
     }))
+}
+
+fn is_gone(path: &Path) -> bool {
+    matches!(path.try_exists(), Ok(false))
+}
+
+#[cfg(unix)]
+fn device(path: &Path) -> Option<u64> {
+    std::fs::metadata(path).ok().map(|m| std::os::unix::fs::MetadataExt::dev(&m))
 }
 
 pub(crate) fn absolute(p: &Path) -> IdeResult<PathBuf> {
@@ -257,20 +269,48 @@ impl Repo {
     /// opens. One that is only unreachable (its drive away, a folder that can't be read, the main
     /// repository gone with it) is not.
     pub fn is_unregistered_worktree(&self) -> bool {
-        let gone = |path: &Path| matches!(path.try_exists(), Ok(false));
-        if !gone(&self.root) {
+        is_gone(&self.git_dir) && self.is_deleted_worktree(false)
+    }
+
+    /// [`Self::is_unregistered_worktree`], or with `or_prunable` also one whose folder is gone while
+    /// Git still registers it, as when it was deleted without Git. Not one that is locked, or may be
+    /// on a drive that is away.
+    pub fn is_deleted_worktree(&self, or_prunable: bool) -> bool {
+        if !is_gone(&self.root) {
             return false;
         }
         let [git_dir, common_dir] = self.inner.lock().unwrap_or_else(|p| p.into_inner()).dirs.clone();
-        if git_dir == common_dir || git_dir.parent() != Some(common_dir.join("worktrees").as_path()) || !gone(&git_dir)
-        {
+        if git_dir == common_dir || git_dir.parent() != Some(common_dir.join("worktrees").as_path()) {
             return false;
         }
-        // As in Restricted Mode, ignore repository configuration. A different registration
-        // can now own this path (git worktree move), even while its drive is disconnected.
+        // As in Restricted Mode, ignore repository configuration.
         let options = gix::open::Options::default().filter_config_section(|_| false);
         let Ok(main) = gix::open_opts(&common_dir, options) else { return false };
-        main.worktrees().is_ok_and(|trees| trees.iter().all(|tree| tree.base().is_ok_and(|base| base != self.root)))
+        let Ok(trees) = main.worktrees() else { return false };
+        for tree in &trees {
+            // Without the `..` of a relative registration (`worktree.useRelativePaths`).
+            let Some(at) = tree.base().ok().and_then(|base| absolute(&base).ok()) else { return false };
+            // A different registration can now own this path (git worktree move), even while its
+            // drive is disconnected.
+            if at == self.root {
+                return or_prunable && !tree.is_locked() && self.is_drive_present();
+            }
+        }
+        is_gone(&git_dir)
+    }
+
+    /// Whether the file system the missing worktree was on is there: Git calls a worktree on an
+    /// ejected drive prunable too.
+    #[cfg(unix)]
+    fn is_drive_present(&self) -> bool {
+        let left = self.root.ancestors().skip(1).find(|dir| dir.is_dir()).and_then(device);
+        left.is_some() && left == self.device
+    }
+
+    /// Nothing here identifies the drive.
+    #[cfg(not(unix))]
+    fn is_drive_present(&self) -> bool {
+        false
     }
 
     /// A thread-local gitoxide handle; reopened when configuration or packed refs change.
@@ -588,7 +628,7 @@ pub(crate) fn mode_at(repo: &gix::Repository, rel: &str, rev: &str) -> IdeResult
 }
 
 /// Prefer the spelling in the revision to a later case-only rename in the index.
-fn revision_entry(
+pub(crate) fn revision_entry(
     repo: &gix::Repository,
     given: &str,
     indexed: &str,
@@ -806,6 +846,52 @@ mod tests {
 
     fn run(cmd: &mut Command) {
         assert!(cmd.status().unwrap().success(), "{cmd:?}");
+    }
+
+    /// Only a folder that is certainly gone from a drive that is still there counts as deleted.
+    #[cfg(unix)]
+    #[test]
+    fn unreachable_worktrees_are_not_deleted() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let (main, parent) = (base.join("main"), base.join("worktrees"));
+        let linked = parent.join("linked");
+        run(Command::new("git").args(["init", "-q", "-b", "main"]).arg(&main));
+        let git = |args: &[&str]| run(Command::new("git").current_dir(&main).args(args));
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&["worktree", "add", "-q", "--detach", linked.to_str().unwrap()]);
+        let mut repo = Repo::discover(&linked).unwrap().unwrap();
+        assert!(!repo.is_deleted_worktree(true));
+
+        // No permission to look.
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let deleted = repo.is_deleted_worktree(true);
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!deleted);
+
+        std::fs::rename(&linked, base.join("away")).unwrap();
+        assert!(repo.is_deleted_worktree(true) && !repo.is_deleted_worktree(false));
+        let gitfile = main.join(".git/worktrees/linked/gitdir");
+        std::fs::write(&gitfile, "../../../../worktrees/linked/.git\n").unwrap();
+        assert!(repo.is_deleted_worktree(true), "registered with a relative path");
+        git(&["worktree", "lock", linked.to_str().unwrap()]);
+        assert!(!repo.is_deleted_worktree(true), "locked");
+        git(&["worktree", "unlock", linked.to_str().unwrap()]);
+        // It was on another drive, which is not mounted.
+        let device = repo.device;
+        repo.device = device.map(|device| device + 1);
+        assert!(!repo.is_deleted_worktree(true));
+        repo.device = device;
+
+        std::fs::rename(base.join("away"), &linked).unwrap();
+        git(&["worktree", "move", linked.to_str().unwrap(), base.join("moved").to_str().unwrap()]);
+        assert!(!repo.is_deleted_worktree(true), "moved with Git");
+
+        // Not a linked worktree.
+        let repo = Repo::discover(&main).unwrap().unwrap();
+        std::fs::rename(&main, base.join("main-moved")).unwrap();
+        assert!(!repo.is_deleted_worktree(true));
     }
 
     /// The Git Log filters a short name that is both a tag and a local branch by git's own

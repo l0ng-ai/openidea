@@ -43,9 +43,12 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   `groupId:artifactId:version`, that POM, its classes and test classes folders, tab-separated),
   those projects resolve from that POM and their output folders instead of the local repository,
   so Maven mediates the classpath as it would in one reactor. The last column is empty when the
-  IDE doesn't build the project's tests (their tests jar stays installed). The reader is Maven's
-  `ide` workspace reader (`LinkedWorkspace`), so Maven's own resolution (plugins that resolve
-  dependencies, imported BOMs) sees the linked projects too.
+  IDE doesn't build the project's tests (their tests jar stays installed). A line without folders
+  is a parent POM that Maven doesn't look for in the project, used only when Maven's local
+  repository doesn't have it; its last column names the parent whose parent it is. A run that
+  uses such a line leaves `<file>.used`. The reader is Maven's `ide` workspace reader (`LinkedWorkspace`), so
+  Maven's own resolution (plugins that resolve dependencies, imported BOMs) sees the linked projects
+  too.
   The reactor's own projects that aren't installed resolve to their output folders as well, for a
   goal that makes Maven resolve dependencies before the compile phase (the Apache parent POM's
   `maven-remote-resources-plugin:process`). The prepare run compiles nothing, so those folders are
@@ -54,6 +57,9 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   It also fails when the IDE would leave the build to Maven anyway (`BuildModel.leavesToMaven`):
   `-Dopenidea.build.target=<kind>:<folder>` (`main`, `test`, `module` or `project`) says what is
   built, and `-Dopenidea.build.ignored=<goals>` which compile goals the user lets the IDE skip.
+  `-Dopenidea.build.shadedJars=true` is for the builds Maven does itself. A module without sources
+  whose jar holds relocated dependencies (`maven-shade-plugin`) has nothing in its output folder
+  for the others, so it also runs `jar:jar` and `shade:shade`; nothing else runs `package`.
 
 OpenIDEA runs `mvn process-resources org.apache.maven.plugins:maven-resources-plugin:testResources`
 with the extension when the POMs, settings or generator inputs change, then compiles the launch's

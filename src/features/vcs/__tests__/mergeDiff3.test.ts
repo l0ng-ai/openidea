@@ -218,3 +218,13 @@ describe("tryResolve (word level)", () => {
     }
   });
 });
+
+it("compares lines under the merge whitespace policy without rewriting the chosen text", () => {
+  const base = "  a b\nunchanged\nvalue\n";
+  const left = "a b  \nunchanged\n  one two\n";
+  const right = "a  b\nunchanged\none  two\n";
+  expect(mergeChanges(left, base, right, "trim")?.map((c) => c.kind)).toEqual(["right", "conflict"]);
+  expect(mergeChanges(left, base, right, "whitespace")).toMatchObject([
+    { kind: "both", left: "  one two\n", right: "one  two\n", baseFrom: base.indexOf("value") },
+  ]);
+});

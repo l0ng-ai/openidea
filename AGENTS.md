@@ -45,6 +45,9 @@ and metrics; `DESIGN.md` and `PRODUCT.md` describe the design system and who the
 - Frontend features never import each other; communicate via actions, contributions
   and services. All user-invocable behaviour is an action with a stable id; default
   shortcuts live in `src/platform/keymaps/`.
+- A feature's `index.ts` registers; views, dialogs, parsers and what actions do load on first use
+  (`lazyComponent`, `lazyWhen`, `lazyFunction`, `activateForLanguages`). `pnpm check:bundle` budgets
+  what each window loads at start (`docs/en/contribute/architecture/frontend.mdx`).
 - Styling: CSS Modules + tokens only (no hex literals in components). Inline SVG
   icons from `src/ui/icons.tsx`, never emoji. Real `<button>`/`<input>`; `aria-label` on icon buttons.
   `gap` uses the `--space-*` scale (`src/styles/tokens.css`, 4px grid) where a value is on it.
@@ -84,6 +87,13 @@ A change to what users see or how they interact must look and behave like the re
 Follow `CONTRIBUTING.md` and `.github/pull_request_template.md`: one problem per PR
 (`Closes #<n>` when it resolves an issue), reproduce first, keep the diff focused, short plain
 description. Unclear product decisions → `needs-decision` and stop.
+
+When opening an issue, include version information: the **About OpenIDEA → Copy Info** block
+(OpenIDEA version, build, platform) and the operating system. If the user is reporting from
+their installed app, ask them to paste that block. If you built the app from a source checkout,
+report the version in `package.json` and the full commit SHA you built (`git rev-parse HEAD`).
+For bugs, check whether the problem also happens on the latest release, or say that you only
+tested a local build.
 
 Every PR carries evidence a reviewer can accept without re-running everything, in
 **How it was verified**. It must come from the final version of the branch:
@@ -153,7 +163,7 @@ Run what CI runs for the parts you touched:
   `cargo nextest run --workspace`. After changing IPC types, run `pnpm gen:bindings` and
   commit `src/bindings.ts`; CI fails if it differs.
 - Frontend: `pnpm typecheck` (vitest does not type-check), `pnpm lint`, `pnpm format:check`,
-  `pnpm knip`, `pnpm test`, `pnpm build`, and every `e2e/` spec of the feature you touched.
+  `pnpm knip`, `pnpm test`, `pnpm build`, `pnpm check:bundle`, and every `e2e/` spec of the feature you touched.
 - New text keys: `src/platform/locales/textCatalog.test.ts` and `src/platform/i18n.test.ts`.
   New or renamed tokens: `pnpm gen:theme-docs`.
 - Changed a `pub fn` signature in a crate: run that crate's whole `cargo test`, not one test.

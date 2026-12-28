@@ -490,6 +490,7 @@
   "menu.build.rebuildProject": "Rebuild Project",
   "menu.build.buildArtifacts": "Build Artifacts",
   "menu.build.flutter": "Flutter",
+  "menu.build.android": "Android",
   "menu.build.xcode": "Xcode",
   "menu.build.cmake": "CMake",
   "menu.toolwindow.build": "Build",

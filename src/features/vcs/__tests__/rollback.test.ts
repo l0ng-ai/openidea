@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { FileStatus } from "@/bindings";
-import { rollbackCandidates } from "../changeOps";
+import { rollbackCandidates } from "../changeTargets";
 import { GITLINK_MODE, loadDiffEntries } from "../gitDiffEntries";
 import { inspectSubmoduleRollback } from "../submoduleRollback";
 

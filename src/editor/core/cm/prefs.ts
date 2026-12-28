@@ -1001,12 +1001,12 @@ const CARET_MOVE_PROPERTIES = new Set(["left", "top", "width", "height"]);
 
 /**
  * Use smooth caret movement. The cursor layer reuses its caret elements, so a
- * CSS transition on their position animates a move (VS Code's
- * `cursorSmoothCaretAnimation: "explicit"`). Only moves of the selection
- * alone glide; typing, edits, a changed number of carets, layout changes,
- * scrolling and pointer drags put the caret in place at once (a drag moves the
- * selection end on every mousemove, so a transition would leave it trailing).
- * Clicks, double-clicks and Shift+clicks still glide.
+ * CSS transition on their position animates a move (matching VS Code's
+ * `cursorSmoothCaretAnimation: "on"`). Navigation, clicks, typing and edits
+ * glide smoothly while the caret stays on screen; a changed number of carets,
+ * scrolling, off-screen jumps, layout-only shifts and pointer drags put the
+ * caret in place at once (a drag moves the selection end on every mousemove,
+ * so a transition would leave it trailing).
  */
 const caretGlide = ViewPlugin.fromClass(
   class {
@@ -1051,12 +1051,13 @@ const caretGlide = ViewPlugin.fromClass(
       this.win.removeEventListener("blur", this.onMouseUp);
     }
     update(u: ViewUpdate) {
-      if (u.docChanged || u.geometryChanged) {
-        this.measureId++;
-        this.set(false);
+      if (!u.selectionSet) {
+        if (u.docChanged || u.geometryChanged) {
+          this.measureId++;
+          this.set(false);
+        }
         return;
       }
-      if (!u.selectionSet) return;
       const from = u.startState.selection;
       const to = u.state.selection;
       const dragging =
@@ -1068,13 +1069,23 @@ const caretGlide = ViewPlugin.fromClass(
         this.set(false);
         return;
       }
+      // Enable glide synchronously before requestMeasure so drawSelection's LayerView.draw can
+      // never move the caret ahead of us if its measureReq was already queued earlier in the frame.
+      this.set(true);
       const measureId = ++this.measureId;
-      // Measured before the editor scrolls the new caret into view.
+      const fromPos = u.changes.mapPos(from.main.head, -1);
+      const scrollTop = u.view.scrollDOM.scrollTop;
+      const scrollLeft = u.view.scrollDOM.scrollLeft;
+      // Cancel the glide if the editor scrolled or either endpoint is off screen.
       u.view.requestMeasure({
         key: this,
-        read: (view) => caretOnScreen(view, from.main.head) && caretOnScreen(view, to.main.head),
+        read: (view) =>
+          view.scrollDOM.scrollTop === scrollTop &&
+          view.scrollDOM.scrollLeft === scrollLeft &&
+          caretOnScreen(view, fromPos) &&
+          caretOnScreen(view, to.main.head),
         write: (on) => {
-          if (measureId === this.measureId) this.set(on);
+          if (measureId === this.measureId && !on) this.set(false);
         },
       });
     }
@@ -1101,8 +1112,7 @@ const caretGlide = ViewPlugin.fromClass(
       layer.classList.toggle("cm-openidea-caretGlide", on);
       if (on) {
         // Commit the transition rule at each caret's current position before drawSelection writes
-        // the new coordinates in the same measure pass, so engines like WebKit animate the first
-        // click or jump after typing, scrolling, or dragging.
+        // the new coordinates, so engines like WebKit animate the first move after a drag or scroll.
         for (const caret of layer.querySelectorAll(".cm-cursor")) {
           const style = this.win.getComputedStyle(caret);
           void style.left;
@@ -1188,7 +1198,46 @@ function languageQuotes(language: string | undefined): { quotes: string[]; prefi
   return { quotes: [...quotes, ...extra], prefixes };
 }
 
-export function prefsExtension(o: PrefsOptions): Extension {
+/**
+ * The pairing of `prefsExtension` (Smart Keys brackets and quotes with their input handlers),
+ * shared with notebook code cells, which do not get the full prefs extension.
+ */
+export function pairingExtension(o: {
+  prefs: EditorExtras;
+  language: string | undefined;
+  readOnly: boolean;
+}): Extension[] {
+  const k = o.prefs.smartKeys;
+  const out: Extension[] = [];
+  // Pairing: closeBrackets() reads the brackets list from language data; ours comes first.
+  const quotes = k.pairQuotes ? languageQuotes(o.language) : null;
+  const brackets = [...(k.pairBrackets ? ["(", "[", "{"] : []), ...(quotes?.quotes ?? [])];
+  const pairing = { brackets, ...(quotes?.prefixes ? { stringPrefixes: quotes.prefixes } : {}) };
+  out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
+  // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
+  if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
+  // Before the pairing of `${`, which would keep the quotes.
+  if (k.templateStringOnBrace && !o.readOnly)
+    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
+  if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
+  // Ahead of the handlers that wrap or replace the selection.
+  if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
+    out.push(Prec.highest(replaceQuotes({ quote: k.pairQuotes, text: k.surroundSelection })));
+  if (!k.surroundSelection) out.push(Prec.highest(noSurround));
+  else if (!o.readOnly) out.push(surroundWithAngles);
+  // Before the closing quote handler, which would step over the pair's second quote.
+  if (k.pairQuotes && !o.readOnly) out.push(attributeQuotes(o.language));
+  if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
+  if (k.pairQuotes && !o.readOnly && o.language)
+    out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
+  if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
+  if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
+  return out;
+}
+
+export function prefsExtension(o: PrefsOptions): Extension[] {
   const { prefs } = o;
   const g = prefs.general;
   const k = prefs.smartKeys;
@@ -1239,31 +1288,8 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly && (k.reformatOnPaste === "indentBlock" || k.reformatOnPaste === "indentEachLine"))
     out.push(pasteReindentFilter(k.reformatOnPaste, o.language));
 
-  // Pairing: closeBrackets() reads the brackets list from language data; ours comes first.
-  const quotes = k.pairQuotes ? languageQuotes(o.language) : null;
-  const brackets = [...(k.pairBrackets ? ["(", "[", "{"] : []), ...(quotes?.quotes ?? [])];
-  const pairing = { brackets, ...(quotes?.prefixes ? { stringPrefixes: quotes.prefixes } : {}) };
-  out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
-  // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
-  if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
-  // Before the pairing of `${`, which would keep the quotes.
-  if (k.templateStringOnBrace && !o.readOnly)
-    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
-  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
-  if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
-  // Ahead of the handlers that wrap or replace the selection.
-  if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
-    out.push(Prec.highest(replaceQuotes({ quote: k.pairQuotes, text: k.surroundSelection })));
-  if (!k.surroundSelection) out.push(Prec.highest(noSurround));
-  else if (!o.readOnly) out.push(surroundWithAngles);
-  // Before the closing quote handler, which would step over the pair's second quote.
-  if (k.pairQuotes && !o.readOnly) out.push(attributeQuotes(o.language));
-  if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
-  if (k.pairQuotes && !o.readOnly && o.language)
-    out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
-  if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
-  if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
-  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
+  // Pairing and quote handling, also shared with notebook code cells.
+  out.push(...pairingExtension({ prefs, language: o.language, readOnly: o.readOnly }));
   if (k.tabOutOfPair) out.push(tabOut);
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));
   // After the input handlers that only watch typing: a macro being recorded must see the `>`.

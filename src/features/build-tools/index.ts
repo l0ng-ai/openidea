@@ -23,17 +23,19 @@ import {
   toolWindowService,
 } from "@/workbench/contributions";
 import { lazyComponent } from "@/ui";
-import { GradleView, MavenView } from "./BuildToolView";
 import { SbtView, sbtExpandableKeys, useSbtTree } from "./SbtView";
 import { EditStartersHost, springPom } from "./EditStarters";
 import { ExecutePopupHost } from "./ExecutePopup";
 import { pomCompletionExtension } from "./pomCompletion";
 import { pomDuplicateDependenciesExtension } from "./pomDuplicateDependencies";
+import { pomModelInspectionsExtension } from "./pomModelInspections";
+import { pomUndefinedPropertiesExtension } from "./pomUndefinedProperties";
 import { pomNavigationExtension } from "./pomNavigation";
 import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
 import { unresolvedCatalogReferences } from "./unresolvedCatalogReferences";
 import { versionCatalogExtension } from "./versionCatalog";
 import { registerBuildReloadBanner } from "./reloadBanner";
+import { registerUnlinkedBuilds } from "./unlinkedBuild";
 import { registerUnlinkedPom } from "./unlinkedPom";
 import { openMavenSettingsXml } from "./settingsXml";
 import {
@@ -80,6 +82,9 @@ import {
   toggleSkipTests,
   useBuild,
 } from "./store";
+
+const GradleView = lazyComponent(() => import("./BuildToolView").then((m) => m.GradleView));
+const MavenView = lazyComponent(() => import("./BuildToolView").then((m) => m.MavenView));
 
 export const MAVEN_WHEN = "projectOpen && build.maven";
 export const GRADLE_WHEN = "projectOpen && build.gradle";
@@ -333,9 +338,18 @@ export function activate(): () => void {
       id: "build-tools.pomDuplicateDependencies",
       extensions: pomDuplicateDependenciesExtension,
     }),
+    registerEditorContribution({
+      id: "build-tools.pomUndefinedProperties",
+      extensions: pomUndefinedPropertiesExtension,
+    }),
+    registerEditorContribution({
+      id: "build-tools.pomModelInspections",
+      extensions: pomModelInspectionsExtension,
+    }),
     registerRunAnythingProvider(buildToolsRunAnything),
     registerBuildToolLaunch(beforeLaunchBuildConfig),
     registerUnlinkedPom(),
+    registerUnlinkedBuilds(),
     registerBuildReloadBanner(),
     registerEditorKind({
       kind: ANALYZER_KIND,

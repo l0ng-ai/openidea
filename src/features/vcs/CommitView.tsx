@@ -21,6 +21,7 @@ import {
 import { tx, txPart, txTemplate } from "@/platform/i18n";
 import clsx from "clsx";
 import { useFormFactor } from "@/platform/formFactor";
+import { deleteBracketPair } from "@codemirror/autocomplete";
 import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
 import { useCommitMessageCompletion } from "./CommitMessageCompletion";
@@ -66,7 +67,6 @@ import {
   useFileIconRevision,
   type DragData,
   type MenuItem,
-  type TabItem,
   type TreeHandle,
   T,
 } from "@/ui";
@@ -152,7 +152,8 @@ import {
 } from "./commitStore";
 import { pushAfterCommit } from "./commitUi";
 import { rebaseAfterFixup } from "./rebase";
-import { stashTabOf, stashTabs, type ContentTab } from "./gitTabs";
+import { DiffEditor } from "./DiffEditor";
+import { stashTabOf, stashTabs } from "./gitTabs";
 import {
   DIFF_KIND,
   changeNodeDiff,
@@ -165,7 +166,6 @@ import {
   targetsDiffData,
   type DiffData,
 } from "./diffInput";
-import { DiffEditor } from "./DiffEditor";
 import {
   type PreviewTree,
   previewDiffData,
@@ -179,7 +179,8 @@ import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 import { refreshChanges, runOp } from "./ops";
-import { ShelfPanel, syncShelves, useShelf } from "./shelf";
+import { ShelfPanel } from "./shelf";
+import { tabItems, useStashTabCounts } from "./contentTabs";
 import {
   annotateLabel,
   existsOnDisk,
@@ -206,40 +207,6 @@ const EMPTY_ATTACHED: AttachedProject[] = [];
 function nodeText(n: ChangeNode): string {
   if (n.group === "amend" && n.historicalFileCount !== undefined) return n.label;
   return n.type === "group" && (!n.changelist || n.label === DEFAULT_LIST_NAME) ? tx(n.label) : n.label;
-}
-
-/** Content tabs as `Tabs` items, with their counts. */
-export function tabItems(tabs: readonly ContentTab[]): TabItem[] {
-  return tabs.map((t) => ({
-    id: t.id,
-    label: t.label,
-    // `Tabs` treats a missing flag as closable once it has `onClose`.
-    closable: !!t.closable,
-    trailing: t.count ? <span className={styles.count}>{t.count}</span> : undefined,
-  }));
-}
-
-/** Shelf and stash counts for the tabs (loads the shelves once VCS is available). */
-export function useStashTabCounts(available: boolean) {
-  const roots = useVcs((s) => s.roots);
-  const version = useVcs((s) => s.version);
-  const [stashCount, setStashCount] = useState(0);
-  useEffect(() => {
-    let live = true;
-    if (available)
-      void Promise.all(roots.map((r) => call(commands.vcsStashes(r))))
-        .then((lists) => live && setStashCount(lists.reduce((n, list) => n + list.length, 0)))
-        .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [available, roots, version]);
-  const shelfCount = useShelf((s) => s.shelves.length);
-  // An update or checkout can shelve the local changes: the Shelf tab shows up with them.
-  useEffect(() => {
-    if (available) void syncShelves().catch(() => undefined);
-  }, [available, version]);
-  return { stashCount: available ? stashCount : 0, shelfCount };
 }
 
 /** "Commit" / "Shelf" / "Stash" content tabs; they stand in for the tool window title. */
@@ -2032,7 +1999,21 @@ export function CommitMessageField({
         }}
         onSelectionChange={completion.onSelectionChange}
         onKeyDownFirst={completion.onKeyDownFirst}
-        onKeyDown={(e) => {
+        onKeyDown={(e, view) => {
+          if (
+            e.key === "Backspace" &&
+            !e.altKey &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.shiftKey &&
+            !e.isComposing &&
+            !view.composing &&
+            editor?.smartKeys?.pairBrackets !== false
+          ) {
+            // Limit CodeMirror's pair deletion to brackets, leaving quotes in prose alone.
+            const { head } = view.state.selection.main;
+            return head > 0 && "([{".includes(view.state.sliceDoc(head - 1, head)) && deleteBracketPair(view);
+          }
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             if (e.altKey ? runner.canPush : runner.canCommit) void runner.run(e.altKey);

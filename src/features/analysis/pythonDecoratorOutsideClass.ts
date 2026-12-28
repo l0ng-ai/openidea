@@ -17,7 +17,6 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { holdFileDiagnostics, inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
-import { lspRequest } from "@/editor/lsp/lsp";
 import { tx } from "@/platform/i18n";
 import {
   applyProfile,
@@ -28,7 +27,8 @@ import {
   subscribeInspectionProfile,
   type ProfileOverrides,
 } from "@/platform/inspections";
-import { commands, isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
+import { isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
+import { pythonFactsOf } from "./pythonFacts";
 import { decoratedStatement } from "./pythonMethodFirstArgAssignment";
 import { decoratorInfo, removalRange, signatureHasError, type DecoratorInfo } from "./pythonNestedDecorators";
 import { isSuppressed, suppressControls, type FactsOf } from "./pythonSuppression";
@@ -144,7 +144,7 @@ export function pythonDecoratorOutsideClassExtension(ctx: EditorDocContext): Ext
         return;
       }
       try {
-        const facts = await lspRequest(() => commands.docPythonFacts(ctx.doc));
+        const facts = await pythonFactsOf(ctx.doc, doc);
         if (destroyed || current !== generation || view.state.doc !== doc) return;
         const now = inspectionProfile();
         if (!isOn(now)) {

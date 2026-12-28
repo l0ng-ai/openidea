@@ -27,6 +27,7 @@ import {
   slugify,
 } from "./render";
 import { yieldPreviewWork } from "./previewTasks";
+import { syncBalancedTableColumns } from "./tableAutoBalance";
 import { hasPreviewMathMarkup, markTableMath } from "./tableMath";
 
 /** Attributes only the preview reads. */
@@ -243,6 +244,11 @@ export async function markdownPage(text: string, path: string, saveAs: string, b
     }
   }
   adjustLinks(root, file, page);
+  syncBalancedTableColumns(root);
+  // The block around a balanced table scrolls it; the attribute the preview finds that block by is removed below.
+  for (const table of root.querySelectorAll("table[data-col-balanced]")) {
+    table.parentElement!.setAttribute("data-table-scroll", "");
+  }
   const missing = await embedImages(root, file, page);
   for (const name of PREVIEW_ATTRIBUTES) for (const el of root.querySelectorAll(`[${name}]`)) el.removeAttribute(name);
   // The class name of a CSS module ends in a hash; the page has one element with these rules.

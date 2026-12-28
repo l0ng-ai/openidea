@@ -1,7 +1,7 @@
 /**
  * Text editor wrapper of Markdown files: the editor, a live preview, or both,
- * switched from the tab strip or a floating toolbar. The
- * preview follows the editor's scroll position in the split layout; Preview
+ * switched from the tab strip or a floating toolbar. In the
+ * split layout each pane follows the other's scroll position; Preview
  * only, it follows navigation in the hidden editor and reports the line on
  * screen (Structure's Autoscroll from Source).
  */
@@ -69,6 +69,7 @@ import {
   forwardDraftFocus,
   installMarkdownSourceScroll,
   previewClickNavigation,
+  scrollMarkdownSource,
   publishPreviewSelection,
   publishPreviewTop,
   type LiveMarkdown,
@@ -94,6 +95,7 @@ import {
   isRenderedFence,
   previewLineAtOffset,
   previewOffsetForLine,
+  previewPositionAtOffset,
   remoteImageUrl,
   resolveLink,
   slugify,
@@ -120,6 +122,7 @@ import { createPreviewCache } from "./previewCache";
 import { ASYNC_PREVIEW_LENGTH, largePreview, previewMarkupWeight } from "./previewLayout";
 import { createPreviewWorker } from "./previewWorker";
 import { markTableMath, hasPreviewMathMarkup as hasMathMarkup } from "./tableMath";
+import { syncBalancedTableColumns } from "./tableAutoBalance";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
 
 const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
@@ -673,6 +676,17 @@ function MdxPreviewPane({
   );
 }
 
+/** The source editor behind the preview in tab `tabId`. */
+function sourceViewOf(path: string, tabId: string, draftView: EditorView | undefined): EditorView | null {
+  return (
+    draftView ??
+    editorController().slotFor(tabId)?.live ??
+    editorsFor(path).find((ed) => ed.tabId === tabId)?.view ??
+    editorsFor(path)[0]?.view ??
+    null
+  );
+}
+
 function MarkdownPreview({
   path,
   filePath,
@@ -920,6 +934,7 @@ function MarkdownPreview({
       const open = toggled.current.get(i);
       if (open !== undefined) d.open = open;
     });
+    syncBalancedTableColumns(root);
     blocks.current = blocksOf(root, renderedSource);
     invalidatePreviewIndex(root);
     return () => {
@@ -933,6 +948,11 @@ function MarkdownPreview({
       }
     };
   }, [markup, renderedSource, renderedBreaks, rendered.ready, slot, renderSvg, hasMath, path]);
+
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (root) syncBalancedTableColumns(root);
+  }, [fontSize, fontZoom]);
 
   const editingMarkdown = edit !== null;
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits
@@ -1224,15 +1244,22 @@ function MarkdownPreview({
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root || !sync || !shown) return;
-    const follow = followMarkdownSource(path, root, (line) =>
-      line <= 0 ? 0 : previewOffsetForLine(blocks.current, line, root.scrollHeight, sourceOffsets),
+    const follow = followMarkdownSource(
+      path,
+      root,
+      (line) => (line <= 0 ? 0 : previewOffsetForLine(blocks.current, line, root.scrollHeight, sourceOffsets)),
+      (offset) => previewPositionAtOffset(blocks.current, offset, root.scrollHeight, sourceOffsets),
+      (line, atEnd) => {
+        const view = sourceViewOf(path, tabId, draftView);
+        if (view) scrollMarkdownSource(view, line, atEnd);
+      },
     );
     follower.current = follow;
     return () => {
       follow.dispose();
       follower.current = null;
     };
-  }, [path, shown, sync, sourceOffsets]);
+  }, [path, tabId, draftView, shown, sync, sourceOffsets]);
 
   useLayoutEffect(() => {
     follower.current?.align();
@@ -1328,6 +1355,7 @@ function MarkdownPreview({
       settled = width;
       root.removeAttribute("data-constrain-blocks");
       root.style.setProperty("--markdown-block-width", `${width}px`);
+      syncBalancedTableColumns(root, width);
       const follow = follower.current;
       if (initial && follow) follow.align();
       else restorePosition();
@@ -1715,12 +1743,7 @@ function MarkdownPreview({
   };
 
   const recordPreviewLine = (line: number, userEvent: "select.pointer" | "select.reveal", revealEditor: boolean) => {
-    const view =
-      draftView ??
-      slot?.live ??
-      editorsFor(path).find((ed) => ed.tabId === tabId)?.view ??
-      editorsFor(path)[0]?.view ??
-      null;
+    const view = sourceViewOf(path, tabId, draftView);
     if (!view) return false;
     const targetLine = Math.max(0, Math.min(view.state.doc.lines - 1, Math.floor(line)));
     const pos = view.state.doc.line(targetLine + 1).from;

@@ -152,7 +152,7 @@ Copyright 2000-2026 JetBrains s.r.o. and contributors. Apache License 2.0 (below
 
 ## JetBrains IntelliJ Platform diff algorithm
 
-`src/features/vcs/comparison/**` is a TypeScript port of the text comparison of
+`src/editor/comparison/**` is a TypeScript port of the text comparison of
 [intellij-community](https://github.com/JetBrains/intellij-community) (Apache-2.0):
 `platform/util/diff` (`com.intellij.util.diff`: Diff, Reindexer, MyersLCS,
 PatienceIntLCS, UniqueLCS; `com.intellij.diff.comparison`: ByLineRt, ByWordRt,

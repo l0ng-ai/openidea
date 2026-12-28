@@ -59,9 +59,18 @@ pub(crate) fn exact_text(path: &Path) -> String {
 
 /// External ignore/config inputs, including candidates that do not exist yet.
 /// These are outside the directory manifest (`.git` is skipped), so the full
-/// path set must match at warm start.
-pub(crate) fn external_ignore_candidates(root: &Path) -> Vec<std::path::PathBuf> {
-    let mut out = std::collections::BTreeSet::new();
+/// path set must match at warm start. `repositories` are those in the project that count.
+pub(crate) fn external_ignore_candidates(
+    root: &Path,
+    repositories: impl Iterator<Item = std::path::PathBuf>,
+) -> Vec<std::path::PathBuf> {
+    // Only an independent repository is shown whatever the rules above say, so one that becomes a
+    // linked worktree, or the other way round, has to differ here.
+    let mut out: std::collections::BTreeSet<_> = repositories
+        .filter(|dir| !ide_core::project_roots::is_linked_worktree(dir))
+        .filter_map(|dir| ide_core::project_roots::repository_git_dir(&dir))
+        .map(|git| git.join("info/exclude"))
+        .collect();
     if let Some(git) = git_dir(root) {
         insert_git_inputs(&mut out, &git);
     }
@@ -798,12 +807,16 @@ impl Store {
             snap.dir_ends.push(fit(snap.dirs.len())?);
             snap.dir_counts.push(count);
         }
-        let external: std::collections::BTreeSet<std::path::PathBuf> =
-            external_ignore_candidates(root).into_iter().collect();
         let mut candidates: std::collections::BTreeSet<std::path::PathBuf> =
             per_dir_ignore_candidates(root, &dir_list).into_iter().collect();
-        candidates.extend(external.iter().cloned());
         candidates.extend(indexed_ignores.iter().cloned());
+        let below_rules = filter.has_rules_above();
+        let repositories = candidates.iter().filter(|path| below_rules && path.ends_with(".git"));
+        let external: std::collections::BTreeSet<std::path::PathBuf> =
+            external_ignore_candidates(root, repositories.filter_map(|git| Some(git.parent()?.to_owned())))
+                .into_iter()
+                .collect();
+        candidates.extend(external.iter().cloned());
         for path in candidates {
             let meta = std::fs::metadata(&path).ok();
             let marker = path.file_name().is_some_and(|name| REPO_MARKERS.iter().any(|marker| name == *marker));

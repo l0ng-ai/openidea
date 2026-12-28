@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { Consent, InstallPreview, MarketPlugin, PluginInfo, ProjectInfo } from "@/bindings";
+import { emitLocalIdeEvent } from "@/platform/ipc";
 import * as remote from "@/platform/remote";
 import { _setActiveEditor } from "@/editor/api";
 import { executeAction, executeActionFrom, getAction, registerAction } from "@/platform/actions";
@@ -27,6 +28,7 @@ import {
   searchEndpoints,
   useContributions,
   type NotificationService,
+  SettingsPageFocusContext,
 } from "@/workbench/contributions";
 import { applyThemeAttributes, previewTheme, useThemeOverride } from "@/workbench/theme";
 import { createMemoryPluginsBackend, sampleCatalog, setPluginsBackend, type PluginsBackend } from "../backend";
@@ -48,13 +50,13 @@ import { IconThemesDetails } from "../corePoints";
 import { SecretGroupDetails, SecretsDetails } from "../secrets";
 import { handleRuntimeEvent, startRuntimeUi, statusMenuItems, usePluginStatusItems } from "../runtimeUi";
 import { clearContext, evaluateWhen, getContext, setContext } from "@/platform/context";
-import { SettingsPageFocusContext } from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { defineBuiltinUiPoints } from "../points";
 import { installDownloadedPluginUpdates } from "../autoUpdate";
 import { clearUiContributions, defineUiPoint, syncUiContributions } from "../projection";
 import { catalogState, filterCatalog, filterPlugins, NO_REPOSITORY, PluginsPage } from "../PluginsPage";
-import { ConsentDialogHost, capabilityDescription, provideConsentDialog } from "../consent";
+import { ConsentDialogHost, capabilityDescription } from "../consent";
+import { provideConsentDialog } from "../consentQueue";
 import { setLocale, useI18n } from "@/platform/i18n";
 import {
   adoptIconTheme,
@@ -71,6 +73,17 @@ import {
   usePlugins,
   type ConsentRequest,
 } from "../store";
+
+const replacement = {
+  capability: "process:lint",
+  project: false,
+  path: "/tools/lint",
+  previousSize: 300,
+  previousModifiedMs: 1670000000000,
+  approvedMs: 1680000000000,
+  size: 400,
+  modifiedMs: 1690000000000,
+};
 
 type Note = Parameters<NotificationService["notify"]>[0];
 let notes: Note[];
@@ -96,6 +109,7 @@ function plugin(partial: Partial<PluginInfo> & Pick<PluginInfo, "id">): PluginIn
     capabilities: [],
     netHosts: [],
     netSettings: [],
+    fsReadSettings: [],
     contributions: [],
     activation: [],
     warnings: [],
@@ -1113,6 +1127,69 @@ describe("plugin prompts", () => {
     });
     await user.click(await screen.findByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("2", null));
+  });
+
+  it("defaults to denial and requires an explicit decision on a replacement", async () => {
+    const user = userEvent.setup();
+    const answerPrompt = vi.fn().mockResolvedValue(undefined);
+    setPluginsBackend({ ...createMemoryPluginsBackend(), answerPrompt });
+    usePlugins.setState({ plugins: [plugin({ id: "p", name: "Lint" })] });
+    render(<MessagesHost />);
+    const request = (promptId: string) =>
+      act(() => {
+        handlePluginEvent({
+          type: "promptRequested",
+          pluginId: "p",
+          promptId,
+          prompt: { kind: "programChanged", change: { ...replacement, project: true } },
+        });
+      });
+    request("1");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("Lint · process:lint (Project)");
+    expect(dialog.textContent).toContain("/tools/lint");
+    expect(dialog.textContent).toContain("300 bytes");
+    expect(dialog.textContent).toContain("400 bytes");
+    expect(dialog.textContent).toContain("arbitrary code on this machine");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Deny" })));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("1", null));
+    request("2");
+    await user.click(screen.getByRole("button", { name: "Allow new version" }));
+    await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("2", ["allow"]));
+  });
+
+  it("offers one review per changed server revision and never approves from the notification", async () => {
+    const user = userEvent.setup();
+    const reapproveProgram = vi.fn().mockResolvedValue(undefined);
+    let revision = "v2";
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      reapproveProgram,
+      program: async () => ({ kind: "changed", path: replacement.path, revision, change: replacement }),
+    });
+    const stop = startRuntimeUi();
+    try {
+      render(<MessagesHost />);
+      const failed = () => emitLocalIdeEvent({ type: "pluginServerLaunchFailed", pluginId: "p", program: "lint" });
+      failed();
+      failed();
+      await waitFor(() => expect(notes).toHaveLength(1));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      const action = notes[0]!.actions![0]!;
+      expect(action.label).toBe("Review");
+      act(() => {
+        void action.run();
+      });
+      expect(reapproveProgram).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Allow new version" }));
+      await waitFor(() => expect(reapproveProgram).toHaveBeenCalledWith("p", "lint", "global", "v2"));
+      revision = "v3";
+      failed();
+      await waitFor(() => expect(notes).toHaveLength(2));
+    } finally {
+      stop();
+    }
   });
 
   it("confirms the exact host executable and never approves on dismissal", async () => {
@@ -2455,6 +2532,52 @@ describe("marketplace", () => {
     await waitFor(() => expect(forgetNetSetting).toHaveBeenCalledWith("p", "server", false));
   });
 
+  it("lists the folder of a fs.read:setting grant with approve and remove", async () => {
+    const user = userEvent.setup();
+    const base = createMemoryPluginsBackend([
+      plugin({
+        id: "p",
+        name: "HTTP Client",
+        fsReadSettings: [
+          { setting: "uploadDir", path: null, pending: "/Users/me/uploads" },
+          { setting: "fixturesDir", path: "/Users/me/fixtures", pending: null },
+        ],
+        capabilities: [
+          {
+            id: "fs.read:setting:uploadDir",
+            risk: "high",
+            description: "Read files under the folder set in the `uploadDir` setting, outside the project",
+            optional: true,
+            granted: true,
+          },
+          {
+            id: "fs.read:setting:fixturesDir",
+            risk: "high",
+            description: "Read files under the folder set in the `fixturesDir` setting, outside the project",
+            optional: true,
+            granted: true,
+          },
+        ],
+      }),
+    ]);
+    const approveFsReadSetting = vi.fn((id: string, setting: string, path: string) =>
+      base.approveFsReadSetting(id, setting, path),
+    );
+    const forgetFsReadSetting = vi.fn((id: string, setting: string) => base.forgetFsReadSetting(id, setting));
+    setPluginsBackend({ ...base, approveFsReadSetting, forgetFsReadSetting });
+    render(<PluginsPage initialTab="installed" />);
+
+    await screen.findAllByText("fs.read:setting:uploadDir");
+    expect(screen.getByText(/The “uploadDir” setting now holds \/Users\/me\/uploads\./)).toBeInTheDocument();
+    expect(
+      screen.getByText(/The folder set in the “fixturesDir” setting \(\/Users\/me\/fixtures\)\./),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(approveFsReadSetting).toHaveBeenCalledWith("p", "uploadDir", "/Users/me/uploads"));
+    await user.click((await screen.findAllByRole("button", { name: "Remove" }))[0]!);
+    await waitFor(() => expect(forgetFsReadSetting).toHaveBeenCalledWith("p", "fixturesDir"));
+  });
+
   it("shows the Java agent next to the java.agent permission", async () => {
     setPluginsBackend(
       createMemoryPluginsBackend([
@@ -2535,7 +2658,8 @@ describe("marketplace", () => {
     const chooseProgram = vi.fn(base.chooseProgram);
     setPluginsBackend({
       ...base,
-      program: async () => (changed ? { kind: "changed", path, revision: "v2" } : { kind: "ready", path }),
+      program: async () =>
+        changed ? { kind: "changed", path, revision: "v2", change: { ...replacement, path } } : { kind: "ready", path },
       reapproveProgram,
       chooseProgram,
     });

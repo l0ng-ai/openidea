@@ -3514,10 +3514,14 @@ fn open_popup_in_browser<R: tauri::Runtime>(
     url: tauri::Url,
     _features: tauri::webview::NewWindowFeatures,
 ) -> tauri::webview::NewWindowResponse<R> {
-    if matches!(url.scheme(), "http" | "https")
-        && let Err(e) = tauri_plugin_opener::open_url(url.as_str(), None::<&str>)
-    {
-        tracing::warn!("cannot open {url}: {e}");
+    if matches!(url.scheme(), "http" | "https") {
+        #[cfg(target_os = "linux")]
+        let result = ide_web::open(url.as_str(), None);
+        #[cfg(not(target_os = "linux"))]
+        let result = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
+        if let Err(e) = result {
+            tracing::warn!("cannot open {url}: {e}");
+        }
     }
     tauri::webview::NewWindowResponse::Deny
 }

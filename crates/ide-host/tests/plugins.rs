@@ -172,6 +172,9 @@ impl PluginWorkspace for TestWorkspace {
                 release.recv_timeout(Duration::from_secs(10)).expect("release blocked event read");
             }
         }
+        if path.ends_with("stalled.txt") {
+            std::thread::sleep(Duration::from_millis(900));
+        }
         self.documents.text_of(path)
     }
     fn buffer_dirty(&self, path: &Path) -> bool {
@@ -1931,6 +1934,16 @@ fn wall_clock_timeout_traps() {
     assert_eq!(f.host.info_of("misbehave").unwrap().stats.crashes, 1);
 }
 
+/// The host being slow to answer a lookup is not the plugin's fault: it keeps its instance.
+#[test]
+fn a_stalled_host_lookup_does_not_time_the_plugin_out() {
+    let f = fixture(Limits { timeout: Duration::from_millis(500), ..Limits::default() });
+    f.install(&misbehave_pkg());
+    std::fs::write(f.project.join("stalled.txt"), "text").unwrap();
+    assert_eq!(f.run("misbehave", "read", Some("stalled.txt")).unwrap().as_deref(), Some("text"));
+    assert_eq!(f.host.info_of("misbehave").unwrap().stats.crashes, 0);
+}
+
 #[test]
 fn memory_limit_traps() {
     let f = fixture(Limits { memory_bytes: 32 << 20, ..Limits::default() });
@@ -2573,8 +2586,8 @@ fn replaced_binaries_are_refused() {
 /// every project; its server starts only while `process:` is granted, from
 /// the approved file.
 #[cfg(unix)]
-#[test]
-fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
+#[tokio::test]
+async fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
     use ide_core::LanguageId;
     use ide_language::LanguageRegistry;
     use std::os::unix::fs::PermissionsExt;
@@ -2589,7 +2602,7 @@ fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
 
     let registry = LanguageRegistry::load(None).unwrap();
     registry.attach_plugins(f.host.language_store().clone());
-    let project = registry.fork();
+    let project = Arc::new(registry.fork());
     let toy = LanguageId::new("toy");
     assert_eq!(project.detect(Path::new("/p/a.toy"), None), LanguageId::plain_text());
 
@@ -2608,11 +2621,42 @@ fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
     // Granted: the server is pinned to the approved file.
     f.host.set_capability("language-toy", "process:toylsp", true).unwrap();
     let server = project.get(&toy).unwrap().language_servers[0].clone();
-    let pin = server.pinned.expect("pinned");
+    let pin = server.pinned.expect("pinned").binary;
     assert_eq!(pin.verify().unwrap(), ide_core::canonicalize(bin.join("toylsp")).unwrap());
     // Replaced afterwards: refused when it would start.
     std::fs::write(bin.join("toylsp"), "#!/bin/sh\necho replaced\n").unwrap();
     assert!(pin.verify().unwrap_err().contains("changed since it was approved"));
+
+    // A blocked server offers a review without starting the replacement.
+    // Reconfiguration after approval must use the new pin on the existing route.
+    let marker = tmp.path().join("started");
+    std::fs::write(bin.join("toylsp"), "#!/bin/sh\necho ready > started\n").unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let sink = Arc::new(move |event| {
+        if let ide_core::IdeEvent::PluginServerLaunchFailed { plugin_id, program } = event {
+            let _ = tx.send((plugin_id, program));
+        }
+    });
+    let lsp = ide_lsp::LspManager::new(tmp.path().into(), project.clone(), sink);
+    lsp.did_open(ide_core::DocId::next(), &tmp.path().join("a.toy"), &toy, 1, "text");
+    let notice = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(notice, ("language-toy".into(), "toylsp".into()));
+    assert!(!marker.exists());
+    let Some(ide_host::plugins::PluginProgram::Changed { revision, .. }) =
+        f.host.inspect_program("language-toy", "toylsp", None).unwrap()
+    else {
+        panic!("expected replacement")
+    };
+    f.host.reapprove_program("language-toy", "toylsp", None, &revision).unwrap();
+    lsp.reconfigure().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    lsp.shutdown_all().await;
 
     // Revoked, then disabled.
     f.host.set_capability("language-toy", "process:toylsp", false).unwrap();
@@ -3529,7 +3573,48 @@ fn checkstyle_approves_a_late_install_in_the_running_command() {
     assert_eq!(ledger.check_binary(&subject, &ide_extension::Capability::Process("checkstyle".into())).unwrap(), path);
     assert_eq!(run().unwrap().as_deref(), Some("0 problems"));
     std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+    // A save has a window but is not a user command. It cannot ask for a new pin.
+    f.take_events();
+    let java = f.project.join("src/A.java");
+    f.host.post_events(Some("main"), vec![WorkbenchEvent::FileSaved(to_ipc(&java))]);
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(3));
+    assert!(f.host.wait_events(Duration::from_secs(10)));
+    assert!(!f.take_events().iter().any(|(_, event)| matches!(event, PluginEvent::PromptRequested { .. })));
+
+    let review = |allow: bool, replace: bool| {
+        std::thread::scope(|scope| {
+            let command = scope.spawn(run);
+            let (id, prompt) = prompt_in_window(&f, "main");
+            if replace {
+                std::fs::write(&exe, "#!/bin/sh\n# latest\necho '<checkstyle/>'\n").unwrap();
+            }
+            assert!(f.host.answer_prompt(&id, allow.then(|| vec!["allow".into()])));
+            let ide_plugin::Prompt::ProgramChanged { change } = prompt else { panic!("wrong prompt") };
+            assert_eq!(change.path, path.to_str().unwrap());
+            assert_eq!(change.capability, "process:checkstyle");
+            assert!(!change.project);
+            assert!(change.approved_ms.is_some() && change.previous_size.is_some());
+            command.join().unwrap()
+        })
+    };
+    assert!(review(false, false).unwrap_err().contains("changed since it was approved"));
     assert!(run().unwrap_err().contains("changed since it was approved"));
+    std::fs::write(&exe, "#!/bin/sh\n# another version\nexit 0\n").unwrap();
+    assert!(review(true, true).unwrap_err().contains("changed since it was approved"));
+    assert!(f.host.program_for("test.checkstyle", "checkstyle").is_err());
+    // The project closing while the question is open ends the command.
+    std::thread::scope(|scope| {
+        let command = scope.spawn(run);
+        let (id, _) = prompt_in_window(&f, "main");
+        f.host.project_closed(&f.project, "main");
+        f.host.answer_prompt(&id, Some(vec!["allow".into()]));
+        assert!(command.join().unwrap().unwrap_err().contains("cancel"));
+    });
+    assert!(f.host.program_for("test.checkstyle", "checkstyle").is_err());
+    assert_eq!(review(true, false).unwrap().as_deref(), Some("0 problems"));
+    assert_eq!(run().unwrap().as_deref(), Some("0 problems"));
+    let saved = ide_extension::ledger::Ledger::load(&f.plugins_dir);
+    assert_eq!(saved.check_binary(&subject, &ide_extension::Capability::Process("checkstyle".into())).unwrap(), path);
 }
 
 /// Checkstyle: a save runs the approved `checkstyle` and publishes
@@ -8052,6 +8137,123 @@ fn a_setting_grant_needs_a_string_setting_in_the_own_schema() {
     assert!(err.message.contains("net:setting:server") && err.message.contains("string"), "{err:?}");
 }
 
+/// `fs.read:setting:<key>` grants: require a `string` setting in the plugin's own schema,
+/// materialize into `fs.read:<path>` only while the setting holds the approved folder,
+/// and invalidate on change, revoke, or clear (#13621).
+#[test]
+fn fs_read_setting_grants_approve_replace_and_clear_with_the_setting() {
+    use ide_extension::ledger::{Ledger, Subject};
+    let f = fixture(Limits::default());
+    let dir = tempfile::tempdir().unwrap();
+    let allowed_dir = dir.path().join("uploads");
+    let other_dir = dir.path().join("other");
+    std::fs::create_dir_all(&allowed_dir).unwrap();
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let allowed_file = allowed_dir.join("sample.txt");
+    let other_file = other_dir.join("secret.txt");
+    std::fs::write(&allowed_file, "hello").unwrap();
+    std::fs::write(&other_file, "secret").unwrap();
+
+    // 1. Manifest must name a `string` setting in the plugin's own schema.
+    let bad_pkg = dir.path().join("fs-setting-bad");
+    copy_dir(&sample("net-setting"), &bad_pkg);
+    let bad_manifest = bad_pkg.join("plugin.toml");
+    let bad_text = std::fs::read_to_string(&bad_manifest)
+        .unwrap()
+        .replace("engines.openidea = \"^1.18\"", "engines.openidea = \"^1.27\"")
+        .replace(
+            "optional = [\"net:setting:server\", \"net.http:setting:server\"]",
+            "optional = [\"fs.read:setting:missing\"]",
+        );
+    std::fs::write(&bad_manifest, bad_text).unwrap();
+    let err = f.host.install_from_dir(&bad_pkg, &Consent::all()).unwrap_err();
+    assert!(err.message.contains("`fs.read:setting:missing`") && err.message.contains("string"), "{err:?}");
+
+    // 2. Valid package declaring `fs.read:setting:server` backed by its `string` setting `server`.
+    let pkg = dir.path().join("fs-setting-ok");
+    copy_dir(&sample("net-setting"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("engines.openidea = \"^1.18\"", "engines.openidea = \"^1.27\"")
+        .replace(
+            "optional = [\"net:setting:server\", \"net.http:setting:server\"]",
+            "optional = [\"fs.read:setting:server\"]",
+        );
+    std::fs::write(&manifest, text).unwrap();
+    f.install(&pkg);
+    let subject = Subject::Installed("netsetting".into());
+    let allowed_str = allowed_dir.to_string_lossy().into_owned();
+    let other_str = other_dir.to_string_lossy().into_owned();
+
+    // Validation accepts absolute folder paths and refuses roots / relative / `..`.
+    assert_eq!(f.host.fs_read_setting_path("netsetting", "server", &allowed_str).unwrap(), allowed_str);
+    assert!(f.host.fs_read_setting_path("netsetting", "server", "/").is_err());
+    assert!(f.host.fs_read_setting_path("netsetting", "server", "relative/dir").is_err());
+
+    let approved_caps = |host: &ide_host::plugins::PluginHost| -> Vec<ide_extension::Capability> {
+        host.info_of("netsetting")
+            .unwrap()
+            .fs_read_settings
+            .into_iter()
+            .filter_map(|entry| entry.path.map(ide_extension::Capability::FsRead))
+            .collect()
+    };
+
+    // Unset: no folder is materialized, so reading a file outside the project is denied.
+    assert!(ide_plugin::resolve_granted(&approved_caps(&f.host), &allowed_file.to_string_lossy()).is_err());
+
+    // Setting written without approval stays pending and denied.
+    set_setting(&f, "netsetting", &allowed_str);
+    let entry = f.host.info_of("netsetting").unwrap().fs_read_settings.into_iter().next().unwrap();
+    assert_eq!(entry.setting, "server");
+    assert_eq!(entry.path, None);
+    assert_eq!(entry.pending.as_deref(), Some(allowed_str.as_str()));
+    assert!(ide_plugin::resolve_granted(&approved_caps(&f.host), &allowed_file.to_string_lossy()).is_err());
+
+    // Approving a mismatched expected value is refused (guards against plugin self-widening).
+    let err = f.host.approve_fs_read_setting("netsetting", "server", &other_str).unwrap_err();
+    assert!(err.message.contains("now holds"), "{err:?}");
+
+    // Approving the current value grants sandbox access to that folder only.
+    f.host.approve_fs_read_setting("netsetting", "server", &allowed_str).unwrap();
+    let entry = f.host.info_of("netsetting").unwrap().fs_read_settings.into_iter().next().unwrap();
+    assert_eq!(entry.path.as_deref(), Some(allowed_str.as_str()));
+    assert_eq!(entry.pending, None);
+    assert_eq!(
+        Ledger::load(&f.plugins_dir)
+            .get(&subject)
+            .unwrap()
+            .setting_fs_paths
+            .get("fs.read:setting:server")
+            .map(String::as_str),
+        Some(allowed_str.as_str())
+    );
+    assert!(ide_plugin::resolve_granted(&approved_caps(&f.host), &allowed_file.to_string_lossy()).is_ok());
+    assert!(ide_plugin::resolve_granted(&approved_caps(&f.host), &other_file.to_string_lossy()).is_err());
+
+    // Changing the setting immediately invalidates the old approval and requires re-approval.
+    set_setting(&f, "netsetting", &other_str);
+    let entry = f.host.info_of("netsetting").unwrap().fs_read_settings.into_iter().next().unwrap();
+    assert_eq!(entry.path, None);
+    assert_eq!(entry.pending.as_deref(), Some(other_str.as_str()));
+    assert!(ide_plugin::resolve_granted(&approved_caps(&f.host), &allowed_file.to_string_lossy()).is_err());
+    assert!(ide_plugin::resolve_granted(&approved_caps(&f.host), &other_file.to_string_lossy()).is_err());
+
+    // Revoking the capability clears the ledger record; forgetting clears on empty value.
+    f.host.approve_fs_read_setting("netsetting", "server", &other_str).unwrap();
+    f.host.set_capability("netsetting", "fs.read:setting:server", false).unwrap();
+    assert!(Ledger::load(&f.plugins_dir).get(&subject).unwrap().setting_fs_paths.is_empty());
+    f.host.set_capability("netsetting", "fs.read:setting:server", true).unwrap();
+    f.host.approve_fs_read_setting("netsetting", "server", &other_str).unwrap();
+    set_setting(&f, "netsetting", "");
+    f.host.forget_fs_read_setting("netsetting", "server").unwrap();
+    assert!(Ledger::load(&f.plugins_dir).get(&subject).unwrap().setting_fs_paths.is_empty());
+    let entry = f.host.info_of("netsetting").unwrap().fs_read_settings.into_iter().next().unwrap();
+    assert_eq!(entry.path, None);
+    assert_eq!(entry.pending, None);
+}
+
 /// Runs api14's `fetch` in its window; once the `net:ask` question arrives,
 /// answers it (`None`: dismisses). Returns the command's result and the prompt.
 fn net_ask_run_and_answer(
@@ -8371,7 +8573,7 @@ fn settings_reapproves_only_the_reviewed_file_in_its_original_scope() {
         std::fs::write(file, "#!/bin/sh\nexit 1\n").unwrap();
     }
     let changed = |scope, file: &Path| {
-        let Some(PluginProgram::Changed { path, revision }) = f.host.inspect_program(id, program, scope).unwrap()
+        let Some(PluginProgram::Changed { path, revision, .. }) = f.host.inspect_program(id, program, scope).unwrap()
         else {
             panic!("expected a changed executable")
         };

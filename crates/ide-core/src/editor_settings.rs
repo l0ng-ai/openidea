@@ -176,6 +176,8 @@ pub struct CompletionSettings {
     pub documentation_delay: u32,
     pub parameter_info: bool,
     pub parameter_info_delay: u32,
+    /// Parameter Info › Show full method signatures: the method name and return type along with the parameters.
+    pub show_full_method_signatures: bool,
 }
 
 impl Default for CompletionSettings {
@@ -192,6 +194,7 @@ impl Default for CompletionSettings {
             documentation_delay: 500,
             parameter_info: true,
             parameter_info_delay: 1000,
+            show_full_method_signatures: false,
         }
     }
 }
@@ -744,6 +747,22 @@ impl Default for EncodingSettings {
             utf8_bom: "never".into(),
             mappings: BTreeMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod completion_settings_tests {
+    use super::CompletionSettings;
+
+    #[test]
+    fn show_full_method_signatures_is_kept_from_settings() {
+        let settings: CompletionSettings =
+            serde_json::from_str(r#"{"parameterInfo":true,"showFullMethodSignatures":true}"#).unwrap();
+        assert!(settings.parameter_info);
+        assert!(settings.show_full_method_signatures);
+
+        let without: CompletionSettings = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(!without.show_full_method_signatures);
     }
 }
 

@@ -546,6 +546,9 @@ const batchLanguageDescription = LanguageDescription.of({
 
 const BUILTIN_MODES: readonly LanguageDescription[] = [...languageData, batchLanguageDescription];
 
+/** The modes `@codemirror/language-data` lacks or that replace its own (Svelte, Astro, Batch, …). */
+export const ownModes: readonly LanguageDescription[] = [...OWN_MODES, batchLanguageDescription];
+
 export function findLanguageDescription(uiMode: string | null, path: string): LanguageDescription | null {
   if (uiMode) {
     const custom = customFileTypeMode(uiMode);

@@ -3,7 +3,7 @@
  * "Empty element content" inspection: `<a></a>` becomes `<a/>`, and `<a b=1></a>`
  * becomes `<a b=1 />` so the slash does not become part of the unquoted value.
  */
-import type { EditorState } from "@codemirror/state";
+import type { EditorState, Text } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 
 export const XML_LANGUAGES = new Set(["xml", "axaml", "uxml"]);
@@ -22,12 +22,12 @@ export interface EmptyTagCollapse {
 }
 
 /** The text of a complete tag's name, null for a fragment or a tag without its `>`. */
-export function tagName(state: EditorState, tag: SyntaxNode): string | null {
+export function tagName(doc: Text, tag: SyntaxNode): string | null {
   const last = tag.lastChild;
   if (!last || !/EndTag$/.test(last.name)) return null;
   const name = tag.firstChild?.nextSibling;
   if (!name || (name.from === last.from && name.to === last.to)) return null;
-  return state.sliceDoc(name.from, name.to);
+  return doc.sliceString(name.from, name.to);
 }
 
 const LAST_UNQUOTED = /=\s*(?:"[^"]*"|'[^']*'|([^\s"'=<>`]+))$/;
@@ -72,8 +72,8 @@ export function collapseEmptyTag(
   const open = element?.firstChild;
   const close = element?.lastChild;
   if (!open || !close || !/^(JSX)?OpenTag$/.test(open.name) || !/^(JSX)?CloseTag$/.test(close.name)) return null;
-  const name = tagName(state, open);
-  if (name === null || name !== tagName(state, close)) return null;
+  const name = tagName(state.doc, open);
+  if (name === null || name !== tagName(state.doc, close)) return null;
   // A comment in the closing tag would be lost.
   if (close.firstChild?.nextSibling?.nextSibling?.name !== close.lastChild?.name) return null;
   const xml = XML_LANGUAGES.has(language);

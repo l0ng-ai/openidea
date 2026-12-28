@@ -12,7 +12,7 @@ import { languageListChanged } from "@/platform/languageList";
 import { lazyComponent, lazyWhen } from "@/ui";
 import { registerOverlay, registerSettingsPage } from "@/workbench/contributions";
 import { pluginsBackend } from "./backend";
-import { ConsentDialogHost, provideConsentDialog } from "./consent";
+import { provideConsentDialog, usePending } from "./consentQueue";
 import { defineCoreUiPoints, pluginActionId } from "./corePoints";
 import { trackIconTheme } from "./iconThemes";
 import { useIntellijThemesDialog } from "./intellijThemesDialogStore";
@@ -22,6 +22,11 @@ import { projectSettings, type SettingsDecl } from "./settings";
 import { refreshPlugins, setActivePluginTheme, SETTINGS_PAGE_ID } from "./store";
 import { defineTemplateUiPoints } from "./templatePoints";
 import { providePluginThemePreviews, syncPluginProjection, trackPluginTheme } from "./themeRuntime";
+
+const ConsentDialogHost = lazyWhen(
+  () => usePending((s) => s.queue.length > 0),
+  () => import("./consent").then((m) => m.ConsentDialogHost),
+);
 
 export function registerPluginsPage(): () => void {
   // Plugins are installed and managed on the desktop a phone is paired with.

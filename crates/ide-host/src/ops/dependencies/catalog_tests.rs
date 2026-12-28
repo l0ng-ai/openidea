@@ -3,7 +3,10 @@
 use super::*;
 use crate::HostConfig;
 use crate::ops::build::maven_dependency_completion;
+use crate::rpc::Dispatcher;
 use ide_workspace::workspace::Workspace;
+use serde_json::json;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const CATALOG: &str =
@@ -71,6 +74,7 @@ impl Fixture {
                 "<project/>",
             );
             write(repo.join(format!("com/ext/only-{major}/1/only-{major}-1.pom")), "<project/>");
+            write(home.join("caches/modules-2/files-2.1/com.ext/catalog/1/0/catalog-1.toml"), CATALOG);
             write(
                 dir.join(".openidea/settings.toml"),
                 &format!(
@@ -194,6 +198,33 @@ async fn versions_come_from_the_repositories_of_the_declaring_build() {
         ] {
             let versions = f.versions(&file).await;
             assert_eq!(versions.first().map(String::as_str), Some(remote), "{file:?} {versions:?}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_published_catalog_comes_from_the_gradle_home_of_its_build() {
+    let dispatcher = Dispatcher::standard();
+    for inside in [true, false] {
+        let Fixture { _temp, window, first, second, host, .. } = Fixture::new(inside, false);
+        for project in [&window, &first, &second] {
+            host.set_project_trust(project, true, false).await.unwrap();
+        }
+        let host = Arc::new(host);
+        let logic = first.join("logic");
+        std::fs::create_dir_all(&logic).unwrap();
+        // A client before `buildDir` sends none.
+        for (dir, home) in [(None, 9), (Some(&window), 9), (Some(&first), 1), (Some(&logic), 1), (Some(&second), 2)] {
+            let mut args = json!({ "coordinates": "com.ext:catalog:1" });
+            if let Some(dir) = dir {
+                args["buildDir"] = json!(slashes(dir));
+            }
+            let found = dispatcher
+                .invoke(host.clone(), "main".into(), "gradle_published_catalog", args, Arc::new(|_| {}))
+                .await
+                .unwrap();
+            let found = found.as_str().unwrap();
+            assert!(found.contains(&format!("/home-{home}/")), "{dir:?} {found}");
         }
     }
 }

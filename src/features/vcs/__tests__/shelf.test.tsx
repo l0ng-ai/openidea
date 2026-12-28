@@ -1,6 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, afterEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
-import { afterEach } from "vitest";
 import type { ShelvedChangeList } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
@@ -38,13 +37,12 @@ import {
   ShelfPanel,
   copyShelfPatch,
   shelfDiffs,
-  shelfTarget,
   shelveSilently,
   showShelfDiff,
   unshelve,
   unshelveSilently,
-  useShelf,
 } from "../shelf";
+import { shelfTarget, useShelf } from "../shelfState";
 import { useCommit } from "../commitStore";
 import { useVcs } from "../store";
 import { useChangelists } from "../changelists";

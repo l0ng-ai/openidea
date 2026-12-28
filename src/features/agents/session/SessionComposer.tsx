@@ -33,7 +33,7 @@ import {
 } from "@/ui";
 import { editorService, notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { PhoneSession, isOpenRequest } from "../phoneTasks";
 import { Composer } from "../Composer";
 import { ComposerConfigPickers } from "../ConfigPickers";
@@ -104,6 +104,7 @@ import {
   useAgents,
 } from "../store";
 import { acceptTaskFile, openChangeDiff, openRecordedChangeDiff, rollbackTaskFile } from "./ChangesTab";
+import { BackgroundOutput } from "./BackgroundOutput";
 import { ContextMeter } from "./ContextMeter";
 import { PermissionLine } from "./QuestionForm";
 import { Elapsed } from "./WorkingRow";
@@ -331,6 +332,8 @@ function ActivityBar({
     !phone && entries?.find((e): e is PermissionEntry => e.type === "permission" && !e.chosen && !asksInCard(e));
   const plan = entries?.findLast((e): e is Extract<AgentEntry, { type: "plan" }> => e.type === "plan");
   const [drawer, setDrawer] = useState<"plan" | "edits" | "recorded" | null>(null);
+  /** The background task whose output is open; it stays listed when it ends, until it is closed. */
+  const [openOutput, setOpenOutput] = useState<{ task: string; background: AgentBackgroundTask } | null>(null);
   const done = plan?.items.filter((i) => i.status === "completed").length ?? 0;
   const planShown = !!plan && plan.items.length > 0 && done < plan.items.length;
   const activeStep = plan?.items.find((i) => i.status === "in_progress")?.content ?? null;
@@ -368,7 +371,9 @@ function ActivityBar({
   const workingSubagents = (entries ?? []).some(
     (e) => e.type === "subagent" && (e.status === "running" || e.status === "needsInput"),
   );
-  const background = (task.background ?? []).filter((b) => b.kind !== "local_agent");
+  const running = (task.background ?? []).filter((b) => b.kind !== "local_agent");
+  const open = openOutput?.task === task.id ? openOutput.background : null;
+  const background = open && !running.some((b) => b.id === open.id) ? [open, ...running] : running;
   const hasSummaryRow = planShown || hasEdits;
   const hasAnything =
     !!pending ||
@@ -645,7 +650,15 @@ function ActivityBar({
         </div>
       )}
       <WorkingSubagents taskId={task.id} entries={entries} onOpen={onOpenSubagent} />
-      {background.length > 0 && <BackgroundTasks key={task.id} task={task} running={background} />}
+      {background.length > 0 && (
+        <BackgroundTasks
+          key={task.id}
+          task={task}
+          listed={background}
+          open={open}
+          setOpen={(next) => setOpenOutput(next && { task: task.id, background: next })}
+        />
+      )}
       {schedules.length > 0 && <SessionScheduleStrip schedules={schedules} />}
       {(task.queue.length > 0 || !!task.steering?.length) && <Queue task={task} sendKey={sendQueuedKey} />}
     </div>
@@ -1317,10 +1330,22 @@ const BACKGROUND_ICON: Record<string, IconName> = {
 };
 
 /** What the agent runs in the background; its subagents show as chips of their own. */
-function BackgroundTasks({ task, running }: { task: AgentTask; running: AgentBackgroundTask[] }) {
+function BackgroundTasks({
+  task,
+  listed,
+  open,
+  setOpen,
+}: {
+  task: AgentTask;
+  /** The running ones, and the one whose output is open when it ended. */
+  listed: AgentBackgroundTask[];
+  open: AgentBackgroundTask | null;
+  setOpen: (background: AgentBackgroundTask | null) => void;
+}) {
   const tx = useTx();
   const [expanded, setExpanded] = useState(false);
-  const grouped = running.length > 1;
+  const isRunning = (id: string) => (task.background ?? []).some((background) => background.id === id);
+  const grouped = listed.length > 1;
   const fail = (e: unknown) =>
     notifications().notify({
       level: "error",
@@ -1329,23 +1354,55 @@ function BackgroundTasks({ task, running }: { task: AgentTask; running: AgentBac
     });
   const rows =
     (!grouped || expanded) &&
-    running.map((background) => (
-      <div key={background.id} className={styles.backgroundTask}>
-        <Icon name={BACKGROUND_ICON[background.kind] ?? "clock"} size={12} className={styles.muted} />
-        <span className={styles.backgroundText} title={background.description}>
-          {background.description || background.kind}
-        </span>
-        {background.startedMs != null && <Elapsed since={background.startedMs} />}
-        {task.capabilities?.backgroundTasks && (
-          <IconButton
-            icon="stop"
-            title="Stop"
-            size="small"
-            onClick={() => void stopBackgroundTask(task.id, background.id).catch(fail)}
-          />
-        )}
-      </div>
-    ));
+    listed.map((background) => {
+      const ended = !isRunning(background.id);
+      const opened = open?.id === background.id;
+      const text = (
+        <>
+          <Icon name={BACKGROUND_ICON[background.kind] ?? "clock"} size={12} className={styles.muted} />
+          <span className={styles.backgroundText} title={background.description}>
+            {background.description || background.kind}
+          </span>
+        </>
+      );
+      return (
+        <Fragment key={background.id}>
+          <div className={styles.backgroundTask}>
+            {background.hasOutput ? (
+              <button
+                type="button"
+                className={styles.backgroundToggle}
+                aria-expanded={opened}
+                onClick={() => {
+                  setOpen(opened ? null : background);
+                  // Another task that starts would otherwise fold the list over the output.
+                  setExpanded(true);
+                }}
+              >
+                <Icon
+                  name="chevron-right"
+                  size={11}
+                  className={clsx(styles.activityChevron, opened && styles.activityChevronOpen)}
+                />
+                {text}
+              </button>
+            ) : (
+              text
+            )}
+            {ended ? <T>Finished</T> : background.startedMs != null && <Elapsed since={background.startedMs} />}
+            {!ended && task.capabilities?.backgroundTasks && (
+              <IconButton
+                icon="stop"
+                title="Stop"
+                size="small"
+                onClick={() => void stopBackgroundTask(task.id, background.id).catch(fail)}
+              />
+            )}
+          </div>
+          {opened && <BackgroundOutput key={background.id} task={task.id} id={background.id} running={!ended} />}
+        </Fragment>
+      );
+    });
   if (!grouped)
     return (
       <div className={styles.backgroundList} aria-label={tx("Running in the background")}>
@@ -1353,7 +1410,10 @@ function BackgroundTasks({ task, running }: { task: AgentTask; running: AgentBac
       </div>
     );
 
-  const label = tx("Background tasks · {count} running").replace("{count}", String(running.length));
+  const label = tx("Background tasks · {count} running").replace(
+    "{count}",
+    String(listed.filter((b) => isRunning(b.id)).length),
+  );
   return (
     <div className={styles.background}>
       <div className={styles.activityStrip}>

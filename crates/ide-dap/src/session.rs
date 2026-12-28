@@ -98,6 +98,11 @@ pub(crate) struct Session {
     pub pending_restore: Mutex<PendingRestore>,
     /// Adapter breakpoint id → (file, index in the stored list).
     pub breakpoint_ids: Mutex<HashMap<i64, (PathBuf, usize)>>,
+    /// Adapter breakpoint id, index in the stored list and name of each method breakpoint.
+    /// java-debug gives overloads (the same name) one id.
+    function_ids: Mutex<Vec<(i64, usize, String)>>,
+    /// The same for field watchpoints, with their data id.
+    data_ids: Mutex<Vec<(i64, usize, String)>>,
     /// Resolved path → the path as the IDE knows it, for adapters given resolved paths.
     resolved_paths: Mutex<HashMap<PathBuf, PathBuf>>,
     progress: Mutex<HashMap<String, TaskId>>,
@@ -385,6 +390,8 @@ impl Session {
             stop_tree: Mutex::new(None),
             pending_restore: Mutex::default(),
             breakpoint_ids: Mutex::new(HashMap::new()),
+            function_ids: Mutex::default(),
+            data_ids: Mutex::default(),
             resolved_paths: Mutex::new(HashMap::new()),
             progress: Mutex::new(HashMap::new()),
             jdwp_link: parking_lot::Mutex::new(None),
@@ -604,6 +611,7 @@ impl Session {
             .conn
             .request_timeout("setFunctionBreakpoints", json!({ "breakpoints": sent }), Duration::from_secs(10))
             .await?;
+        *self.function_ids.lock() = returned_ids(&body, enabled.iter().map(|&i| (i, &list[i].name)));
         Ok(align_states(list.iter().map(|b| b.enabled), &enabled, &body))
     }
 
@@ -626,6 +634,7 @@ impl Session {
             .conn
             .request_timeout("setDataBreakpoints", json!({ "breakpoints": sent }), Duration::from_secs(10))
             .await?;
+        *self.data_ids.lock() = returned_ids(&body, enabled.iter().map(|&i| (i, &list[i].data_id)));
         Ok(align_states(list.iter().map(|b| b.enabled), &enabled, &body))
     }
 
@@ -760,9 +769,10 @@ pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
     }
     #[cfg(windows)]
     {
-        // Console programs have no external graceful signal; the adapter gets its chance
-        // first. The job ends the program and everything it started, members included
-        // that the captured tree never saw.
+        // The graceful path (`windows_console::interrupt`) has already asked the program
+        // itself to exit; a forced stop has no external signal left, so the job ends the
+        // program and everything it started, members included that the captured tree
+        // never saw.
         if force {
             s.stop_exit_code.store(1, Ordering::Release);
             if let Some(job) = s.job.lock().as_ref() {
@@ -857,6 +867,25 @@ pub(crate) async fn wait_for_debuggee(s: &Arc<Session>, terminate: bool) {
     {
         use std::time::Instant;
         remember_debuggee(s).await;
+        // A console program can run its signal handlers if asked nicely first: send
+        // Ctrl+C the way Run does (`windows_console::interrupt`), and the loop below
+        // forces the job only when the program ignores it or the wait runs out. A program
+        // suspended at a breakpoint cannot handle the interrupt, so it keeps the old
+        // behaviour: the force below ends it.
+        if !s.suspended.get()
+            && let Ok(pid) = u32::try_from(pid)
+            && pid > 0
+        {
+            // `interrupt` spawns a helper process and waits for it: run that wait off the
+            // async threads, taking the job lock inside the blocking task.
+            let session = s.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(job) = session.job.lock().as_ref() {
+                    let _ = ide_run::interrupt(job, pid);
+                }
+            })
+            .await;
+        }
         let deadline = Instant::now() + DEBUGGEE_EXIT_WAIT;
         let mut killed: Option<Instant> = None;
         // The captured tree is the oracle when it was captured; otherwise the job (every
@@ -903,6 +932,12 @@ fn with_conditions(v: &mut Value, condition: Option<&str>, hit_condition: Option
     if let Some(c) = hit_condition.filter(|c| !c.trim().is_empty()) {
         v["hitCondition"] = c.into();
     }
+}
+
+/// The ids of the breakpoints in a `set…Breakpoints` response, each with the index and name it was sent for.
+fn returned_ids<'a>(body: &Value, sent: impl Iterator<Item = (usize, &'a String)>) -> Vec<(i64, usize, String)> {
+    let returned = body.get("breakpoints").and_then(Value::as_array).into_iter().flatten();
+    returned.zip(sent).filter_map(|(r, (i, name))| Some((r.get("id")?.as_i64()?, i, name.clone()))).collect()
 }
 
 /// States for a list whose enabled entries (`sent`, by index) went out in order.
@@ -1051,9 +1086,30 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
         "breakpoint" => {
             let Some(bp) = body.get("breakpoint") else { return };
             let Some(id) = bp.get("id").and_then(Value::as_i64) else { return };
-            let Some((path, index)) = s.breakpoint_ids.lock().get(&id).cloned() else { return };
-            if mgr.update_breakpoint_state(&path, index, bp) {
-                s.emit(DebugEvent::BreakpointsChanged { path: path.into() });
+            let line = s.breakpoint_ids.lock().get(&id).cloned();
+            if let Some((path, index)) = line {
+                if mgr.update_breakpoint_state(&path, index, bp) {
+                    s.emit(DebugEvent::BreakpointsChanged { path: path.into() });
+                }
+                return;
+            }
+            // GDB describes a deleted breakpoint as it was before.
+            if body.get("reason").and_then(Value::as_str) == Some("removed") {
+                return;
+            }
+            let BreakpointState { verified, message, .. } = state_from(bp, 0);
+            let of_id = |ids: &Mutex<Vec<(i64, usize, String)>>| -> Vec<(u32, String)> {
+                ids.lock()
+                    .iter()
+                    .filter(|(i, ..)| *i == id)
+                    .map(|(_, index, name)| (*index as u32, name.clone()))
+                    .collect()
+            };
+            for (index, name) in of_id(&s.function_ids) {
+                s.emit(DebugEvent::FunctionBreakpointChanged { index, name, verified, message: message.clone() });
+            }
+            for (index, data_id) in of_id(&s.data_ids) {
+                s.emit(DebugEvent::DataBreakpointChanged { index, data_id, verified, message: message.clone() });
             }
         }
         // Godot repeats `exited` / `terminated` when the client disconnects afterwards.

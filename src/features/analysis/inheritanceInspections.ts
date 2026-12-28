@@ -62,6 +62,7 @@ import {
   type PythonMethodFacts,
   type Range,
 } from "@/platform/ipc";
+import { pythonFactsOf } from "./pythonFacts";
 import { isSuppressed, suppressControls, type FactsOf } from "./pythonSuppression";
 import { makeMethodStatic, makeStaticChanges } from "./makeStatic";
 
@@ -579,10 +580,7 @@ export function pythonInheritanceExtension(ctx: EditorDocContext): Extension {
           setFileDiagnostics(ctx.path, SOURCE, []);
           return;
         }
-        const [facts, project] = await Promise.all([
-          lspRequest(() => commands.docPythonFacts(ctx.doc)),
-          projectPythonIndex(),
-        ]);
+        const [facts, project] = await Promise.all([pythonFactsOf(ctx.doc, text), projectPythonIndex()]);
         const found = await inheritanceDiagnostics({
           path: ctx.path,
           outline,

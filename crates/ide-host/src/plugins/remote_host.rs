@@ -426,6 +426,7 @@ impl RemotePlugins {
         let mut host = PluginHost::new(data_dir.join(PLUGINS_DIR), Arc::new(sink), Limits::default())?;
         host.owns_secrets = false;
         let host = Arc::new(host);
+        host.connect_plugins();
         host.set_net_hosts_session_only();
         projects.set_plugin_host(&host);
         host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(projects)))));
@@ -457,6 +458,7 @@ impl RemotePlugins {
     ) -> PackageSyncReport {
         let _guard = self.sync.lock();
         let mut report = PackageSyncReport::default();
+        let mut callers: Vec<(RemotePackage, Consent)> = Vec::new();
         let wanted: BTreeSet<&str> = packages.iter().map(|p| p.id.as_str()).collect();
         let installed: Vec<String> = self
             .host
@@ -494,6 +496,9 @@ impl RemotePlugins {
             }
             // The desktop asked the user, change of signer included.
             let consent = Consent { optional: pkg.granted.clone(), signer_change: true };
+            if pkg.granted.iter().any(|cap| cap.starts_with("plugin:")) {
+                callers.push((pkg.clone(), consent.clone()));
+            }
             if self.current_digest(&pkg.id).as_deref() == Some(pkg.digest.as_str()) {
                 if let Err(e) = self.follow_grants(&pkg, &consent) {
                     report.failed.push(format!("{}: {e}", pkg.id));
@@ -506,6 +511,14 @@ impl RemotePlugins {
                     Ok(()) => report.installed.push(pkg.id),
                     Err(e) => report.failed.push(format!("{}: {}", pkg.id, e.message)),
                 },
+            }
+        }
+        // The grant of an API holds once the plugin exposing it is there, which may have come after.
+        for (pkg, consent) in callers {
+            if self.current_digest(&pkg.id).as_deref() == Some(pkg.digest.as_str())
+                && let Err(e) = self.follow_grants(&pkg, &consent)
+            {
+                report.failed.push(format!("{}: {e}", pkg.id));
             }
         }
         report

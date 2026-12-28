@@ -5,10 +5,14 @@
 //! that walk that no pom declares is not.
 
 use super::blocking;
-use super::build::{pom_navigation_options, workspace::pom_scope};
+use super::build::{
+    pom_navigation_options,
+    workspace::{maven_dir, pom_scope},
+};
 use crate::Host;
 use ide_build::maven;
 use ide_core::{DocId, Location, Pos};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// The definition location of the placeholder under `pos` in `doc`, when `doc` is a
@@ -23,7 +27,13 @@ pub(crate) async fn definition(host: &Host, window: &str, doc: DocId, pos: Pos) 
         let path = project.documents.identity(doc)?.0;
         let Some((name, _token_at)) = placeholder_at(&snap.text, pos) else { return Ok(None) };
         let scope = pom_scope(&project, &path);
-        Ok(pom_defining(&project.root_of(&path), &path, &name, &pom_navigation_options(&scope)))
+        // The POMs above the file can be of several Maven projects.
+        let mut by_dir = HashMap::new();
+        let options = |pom: &Path| {
+            let dir = maven_dir(&project, &scope, pom);
+            by_dir.entry(dir).or_insert_with_key(|dir| pom_navigation_options(&scope, dir)).clone()
+        };
+        Ok(pom_defining(&project.root_of(&path), &path, &name, options))
     })
     .await
     .ok()
@@ -57,13 +67,19 @@ fn placeholder_at(text: &str, pos: Pos) -> Option<(String, ide_core::Range)> {
     None
 }
 
-/// The nearest `pom.xml` above `from` (up to and including `root`) defining `name`.
-fn pom_defining(root: &Path, from: &Path, name: &str, options: &maven::PomNavigationOptions) -> Option<Location> {
+/// The nearest `pom.xml` above `from` (up to and including `root`) defining `name`, each one read
+/// with its `options`.
+fn pom_defining(
+    root: &Path,
+    from: &Path,
+    name: &str,
+    mut options: impl FnMut(&Path) -> maven::PomNavigationOptions,
+) -> Option<Location> {
     let mut dir = from.parent()?.to_path_buf();
     loop {
         let pom = dir.join("pom.xml");
         if pom.is_file()
-            && let Some(found) = maven::property_declaration(&pom, name, options)
+            && let Some(found) = maven::property_declaration(&pom, name, &options(&pom))
         {
             return Some(Location::file(found.path, found.range));
         }
@@ -139,19 +155,19 @@ mod tests {
         )
         .unwrap();
         let from = deep.join("application.yml");
-        let options = maven::PomNavigationOptions::default();
+        let options = |_: &Path| maven::PomNavigationOptions::default();
         // The module pom defines `name` first: its file wins, pointing at its `<name>` entry.
-        let found = pom_defining(&root, &from, "name", &options).unwrap();
+        let found = pom_defining(&root, &from, "name", options).unwrap();
         assert_eq!(found.path, root.join("core/pom.xml"));
         assert_eq!(found.range.start.line, 2);
         // A property only the parent defines resolves there; unknown ones resolve nowhere.
-        let parent = pom_defining(&root, &from, "parentName", &options).unwrap();
+        let parent = pom_defining(&root, &from, "parentName", options).unwrap();
         assert_eq!(parent.path, root.join("pom.xml"));
         assert_eq!(parent.range.start.line, 2);
-        assert!(pom_defining(&root, &from, "missing", &options).is_none());
+        assert!(pom_defining(&root, &from, "missing", options).is_none());
         // A file outside the project root has no pom walk.
         let outside = tmp.path().join("elsewhere/application.yml");
         std::fs::create_dir_all(tmp.path().join("elsewhere")).unwrap();
-        assert!(pom_defining(&root, &outside, "name", &options).is_none());
+        assert!(pom_defining(&root, &outside, "name", options).is_none());
     }
 }

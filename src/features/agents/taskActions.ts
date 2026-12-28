@@ -25,6 +25,7 @@ import {
   moveTasksToGroup,
   newTaskGroup,
   pinTasks,
+  refreshSession,
   renameComparison,
   renameTaskGroup,
   resumeAllInterrupted,
@@ -54,7 +55,6 @@ import { focusedTaskListSelection, lastFocusedTaskListSelection, onTaskListSelec
 import { clearContext, setContext } from "@/platform/context";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { collectBatchTasks, comparisonBatchIdFromKey } from "./compareModel";
-import { exportTaskAsMarkdown } from "./exportMarkdown";
 import {
   defaultAutomationsBackend,
   openAutomationDialog,
@@ -483,6 +483,18 @@ export const taskActions: Action[] = [
     run: () => undockTask(),
   },
   {
+    id: "agents.refreshSession",
+    title: "Refresh Imported Session",
+    category: "Agents",
+    icon: "refresh",
+    enabled: ({ ctx, arg }) => canRefreshSession(resolveSingleTask(arg, ctx)),
+    run: async ({ ctx, arg }) => {
+      const task = resolveSingleTask(arg, ctx);
+      if (!canRefreshSession(task)) return;
+      await refreshSession(task.id);
+    },
+  },
+  {
     id: "agents.exportMarkdown",
     title: "Export Conversation as Markdown…",
     description: "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.",
@@ -490,10 +502,10 @@ export const taskActions: Action[] = [
     icon: "export",
     when: "formFactor != 'phone'",
     keywords: ["export", "markdown", "save", "transcript", "chat", "md"],
-    enabled: ({ ctx, arg }) => resolveExportTask(arg, ctx) !== null,
+    enabled: ({ ctx, arg }) => resolveSingleTask(arg, ctx) !== null,
     run: async ({ ctx, arg }) => {
-      const task = resolveExportTask(arg, ctx);
-      if (task) await exportTaskAsMarkdown(task);
+      const task = resolveSingleTask(arg, ctx);
+      if (task) await (await import("./exportMarkdown")).exportTaskAsMarkdown(task);
     },
   },
   {
@@ -723,8 +735,17 @@ export const taskActions: Action[] = [
   },
 ];
 
-/** Resolves the single task to export, from an explicit argument, the focused task list, or the active session. */
-function resolveExportTask(arg: unknown, ctx?: Record<string, unknown>): AgentTask | null {
+function canRefreshSession(task: AgentTask | null): task is AgentTask {
+  if (!task?.imported || task.status !== "ready") return false;
+  // The local prompt can reach the transcript before the task update.
+  return !useAgents
+    .getState()
+    .entries.get(task.id)
+    ?.some((e) => e.type === "user" && e.sentMs != null);
+}
+
+/** Resolves the single task, from an explicit argument, the focused task list, or the active session. */
+function resolveSingleTask(arg: unknown, ctx?: Record<string, unknown>): AgentTask | null {
   const tasks = useAgents.getState().tasks;
   if (typeof arg === "string") return tasks.get(arg) ?? null;
   if (Array.isArray(arg)) {
@@ -895,6 +916,9 @@ export function taskMenu(
             { kind: "action", action: "agents.copySessionId", label: "Copy Session ID", icon: "copy", arg: task.id },
           ] satisfies MenuItem[])
         : []),
+    ...(!multiple && canRefreshSession(task)
+      ? ([{ kind: "action", action: "agents.refreshSession", icon: "refresh", arg: task.id }] satisfies MenuItem[])
+      : []),
     ...unreadMenu(ids),
     { kind: "separator" },
     ...(!multiple && task.capabilities?.fork && task.status !== "archived"

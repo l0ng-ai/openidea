@@ -99,9 +99,26 @@ pub fn split(text: &str, driver: DbDriver) -> Vec<SqlStatement> {
     split_until(text, driver, None).expect("an uncancellable split")
 }
 
+/// [`split`] that also reads DuckDB's `$$ … $$` bodies and `E'…'` escape strings as literals, as the
+/// console's lexer does. A DuckDB data source is a `DbDriver::Jdbc` source whose vendor is `duckdb`
+/// (`DbDriver` has no variant of its own), so its scripts must ask for this explicitly.
+pub fn split_for(text: &str, driver: DbDriver, duckdb: bool) -> Vec<SqlStatement> {
+    split_until_for(text, driver, duckdb, None).expect("an uncancellable split")
+}
+
 /// [`split`], stopping when `cancel` is set.
 pub fn split_until(text: &str, driver: DbDriver, cancel: Option<&CancellationToken>) -> IdeResult<Vec<SqlStatement>> {
-    Ok(split_with(text, driver, ";".into(), cancel)?.0)
+    split_until_for(text, driver, false, cancel)
+}
+
+/// [`split_until`], with [`split_for`]'s DuckDB literals.
+pub fn split_until_for(
+    text: &str,
+    driver: DbDriver,
+    duckdb: bool,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Vec<SqlStatement>> {
+    Ok(split_with(text, driver, duckdb, ";".into(), cancel)?.0)
 }
 
 /// [`split`] with the mysql client's `delimiter` in effect at the start; also returns the one in
@@ -159,6 +176,7 @@ fn utf16_to(text: &str, mut from: usize, mut u16: u32, to: usize) -> u32 {
 fn split_with(
     text: &str,
     driver: DbDriver,
+    duckdb: bool,
     mut delimiter: String,
     cancel: Option<&CancellationToken>,
 ) -> IdeResult<(Vec<SqlStatement>, String)> {
@@ -352,8 +370,8 @@ fn split_with(
                     has_code = true;
                     tracker.on_word(word, text, next_at(text, i), true, driver);
                 }
-                // PostgreSQL `E'…'` escape string.
-                'E' | 'e' if postgres && next == Some('\'') => {
+                // PostgreSQL `E'…'` escape string; DuckDB reads it alike.
+                'E' | 'e' if (postgres || duckdb) && next == Some('\'') => {
                     (state, escape_string) = (State::Single, true);
                     has_code = true;
                     tracker.on_value(parens == 0);
@@ -433,7 +451,7 @@ fn split_with(
                     state = State::LineComment;
                     i = next_at(text, i);
                 }
-                '$' if postgres || snowflake => {
+                '$' if postgres || snowflake || duckdb => {
                     // `$tag$ … $tag$` (tag may be empty); `$1` parameters are not quotes.
                     let rest = &text[i..];
                     let tag_len = rest[1..].find('$').filter(|&n| {
@@ -3150,7 +3168,18 @@ pub fn statement_at_until(
     driver: DbDriver,
     cancel: Option<&CancellationToken>,
 ) -> IdeResult<Option<SqlStatement>> {
-    let all = split_until(text, driver, cancel)?;
+    statement_at_until_for(text, offset, driver, false, cancel)
+}
+
+/// [`statement_at_until`], with [`split_for`]'s DuckDB literals.
+pub fn statement_at_until_for(
+    text: &str,
+    offset: u32,
+    driver: DbDriver,
+    duckdb: bool,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Option<SqlStatement>> {
+    let all = split_until_for(text, driver, duckdb, cancel)?;
     if let Some(s) = all.iter().find(|s| s.from <= offset && offset <= s.to) {
         return Ok(Some(s.clone()));
     }
@@ -3182,14 +3211,26 @@ pub fn statements_in_until(
     driver: DbDriver,
     cancel: Option<&CancellationToken>,
 ) -> IdeResult<Vec<SqlStatement>> {
+    statements_in_until_for(text, from, to, driver, false, cancel)
+}
+
+/// [`statements_in_until`], with [`split_for`]'s DuckDB literals.
+pub fn statements_in_until_for(
+    text: &str,
+    from: u32,
+    to: u32,
+    driver: DbDriver,
+    duckdb: bool,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Vec<SqlStatement>> {
     let selected = utf16_slice(text, from, to, cancel)?;
     // A DELIMITER above the selection still holds in it.
     let delimiter = if driver == DbDriver::Mysql {
-        split_with(utf16_slice(text, 0, from, cancel)?, driver, ";".into(), cancel)?.1
+        split_with(utf16_slice(text, 0, from, cancel)?, driver, duckdb, ";".into(), cancel)?.1
     } else {
         ";".into()
     };
-    Ok(split_with(selected, driver, delimiter, cancel)?
+    Ok(split_with(selected, driver, duckdb, delimiter, cancel)?
         .0
         .into_iter()
         .map(|s| SqlStatement { from: s.from + from, to: s.to + from, ..s })
@@ -3308,6 +3349,10 @@ mod tests {
         split(sql, d).into_iter().map(|s| s.text).collect()
     }
 
+    fn texts_for(sql: &str, d: DbDriver, duckdb: bool) -> Vec<String> {
+        split_for(sql, d, duckdb).into_iter().map(|s| s.text).collect()
+    }
+
     #[test]
     fn splits_on_semicolons_outside_literals_and_comments() {
         let sql = "select 'a;b' as x; -- c;d\nselect \"x;y\" from t /* ; */;\n\n-- only a comment;\n";
@@ -3340,6 +3385,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn duckdb_dollar_bodies_and_escape_strings_over_jdbc() {
+        // A DuckDB console is a Jdbc source whose vendor is `duckdb`: its `$$ … $$` bodies and
+        // `E'…'` escape strings are literals, and a `;` inside them ends no statement.
+        let sql = "create or replace macro m(x) as $$ if x > 0 then x; else 0 end $$; select m(1);";
+        assert_eq!(
+            texts_for(sql, DbDriver::Jdbc, true),
+            vec!["create or replace macro m(x) as $$ if x > 0 then x; else 0 end $$", "select m(1)",]
+        );
+        assert_eq!(
+            texts_for("select $$;delete from t$$ as x;", DbDriver::Jdbc, true),
+            vec!["select $$;delete from t$$ as x"],
+        );
+        assert_eq!(
+            texts_for("select $b$;select 2$b$ as x; select 3", DbDriver::Jdbc, true),
+            vec!["select $b$;select 2$b$ as x", "select 3"],
+        );
+        assert_eq!(
+            texts_for("select E'it\\'s a ; test' as x;", DbDriver::Jdbc, true),
+            vec!["select E'it\\'s a ; test' as x"],
+        );
+        // `$1` parameters and an unterminated $name open no dollar quote.
+        assert_eq!(
+            texts_for("select $1, $name from t; select 2", DbDriver::Jdbc, true),
+            vec!["select $1, $name from t", "select 2"],
+        );
+        // Plain `split` keeps its behavior, and postgres reads the same text alike either way.
+        assert_eq!(texts_for("select $$;$$ as x;", DbDriver::Jdbc, false).len(), 2);
+        assert_eq!(texts_for("select $$;$$ as x;", DbDriver::Postgres, true).len(), 1);
+        assert_eq!(texts_for("select $$;$$ as x;", DbDriver::Postgres, false).len(), 1);
+    }
     #[test]
     fn postgres_and_sql_server_nest_block_comments() {
         let sql = "/* outer /* inner */ ; DELETE FROM b; */ SELECT 1";

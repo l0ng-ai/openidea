@@ -12,14 +12,15 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 pub struct SshManager {
     files: SshFiles,
     saved: Arc<SecretFile>,
     startup_migration: std::sync::Once,
     /// Secrets entered this session (not saved, or not yet), by configuration id, and identity
-    /// files' passphrases by [`key_passphrase_id`].
-    entered: Mutex<HashMap<String, String>>,
+    /// files' passphrases by [`key_passphrase_id`]. Wiped from memory when removed or replaced.
+    entered: Mutex<HashMap<String, Zeroizing<String>>>,
     /// Asks for credentials while connecting (the desktop app's dialog).
     prompt: RwLock<Option<AuthPrompt>>,
     configs: RwLock<Vec<SshConfiguration>>,
@@ -212,7 +213,7 @@ impl SshManager {
     pub fn set_secret(&self, id: &str, secret: Option<String>, save: bool) -> IdeResult<()> {
         match &secret {
             Some(s) => {
-                self.entered.lock().insert(id.to_owned(), s.clone());
+                self.entered.lock().insert(id.to_owned(), Zeroizing::new(s.clone()));
             }
             None => {
                 self.entered.lock().remove(id);
@@ -238,7 +239,7 @@ impl SshManager {
 
     /// A password entered this session or saved under `key` (not an SSH configuration's).
     pub fn password(&self, key: &str) -> Option<String> {
-        self.entered.lock().get(key).cloned().or_else(|| self.saved.get(key))
+        self.entered.lock().get(key).map(|s| s.to_string()).or_else(|| self.saved.get(key))
     }
 
     /// Whether a password is saved under `key` (not one only entered this session).
@@ -249,14 +250,14 @@ impl SshManager {
     /// The known password / passphrase of configuration `id`.
     pub fn secret(&self, config: &SshConfiguration) -> Option<String> {
         if let Some(s) = self.entered.lock().get(&config.id) {
-            return Some(s.clone());
+            return Some(s.to_string());
         }
         config.save_secret.then(|| self.saved.get(&config.id)).flatten()
     }
 
     async fn secret_async(&self, config: &SshConfiguration) -> Option<String> {
         if let Some(s) = self.entered.lock().get(&config.id) {
-            return Some(s.clone());
+            return Some(s.to_string());
         }
         if !config.save_secret {
             return None;
@@ -357,7 +358,7 @@ impl SshManager {
         let Some(prompt) = self.prompt.read().clone() else { return Ok(None) };
         let answer = prompt(format!("Password for proxy {}:", proxy.label()), true).await;
         let (password, save) = answer.ok_or_else(IdeError::cancelled)?;
-        self.entered.lock().insert(id.to_owned(), password.clone());
+        self.entered.lock().insert(id.to_owned(), Zeroizing::new(password.clone()));
         if save {
             let (saved, id, password) = (self.saved.clone(), id.to_owned(), password.clone());
             let result = tokio::task::spawn_blocking(move || saved.set(&id, &password)).await;
@@ -371,7 +372,7 @@ impl SshManager {
     /// The password entered this session, else the saved one.
     async fn proxy_password(&self, id: &str) -> Option<String> {
         if let Some(s) = self.entered.lock().get(id) {
-            return Some(s.clone());
+            return Some(s.to_string());
         }
         // Off the async threads: the OS store may wait for the user.
         let (saved, id) = (self.saved.clone(), id.to_owned());
@@ -465,7 +466,7 @@ fn key_passphrase_id(key: &Path) -> String {
 impl KeyPassphrases for SshManager {
     fn known(&self, key: &Path) -> Vec<String> {
         let id = key_passphrase_id(key);
-        let entered = self.entered.lock().get(&id).cloned();
+        let entered = self.entered.lock().get(&id).map(|s| s.to_string());
         entered.into_iter().chain(self.saved.get(&id)).collect()
     }
 
@@ -488,7 +489,7 @@ impl KeyPassphrases for SshManager {
 
     fn unlocked(&self, key: &Path, passphrase: &str, save: bool) {
         let id = key_passphrase_id(key);
-        self.entered.lock().insert(id.clone(), passphrase.to_owned());
+        self.entered.lock().insert(id.clone(), Zeroizing::new(passphrase.to_owned()));
         if save && let Err(e) = self.saved.set(&id, passphrase) {
             tracing::warn!("SSH key passphrase kept for this session only: {}", e.message);
         }
@@ -740,5 +741,17 @@ mod tests {
         let restarted = SshManager::new(dir.path().join("ssh-passwords.json"));
         assert_eq!(restarted.known(&other), ["saved"]);
         assert!(restarted.known(&key).is_empty(), "a passphrase not remembered lasts for the session");
+    }
+
+    #[test]
+    fn removing_a_session_secret_stops_returning_it() {
+        crate::secrets::testing::use_memory_store();
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SshManager::new(dir.path().join("ssh-passwords.json"));
+        manager.set_secret("ssh-1", Some("pw".to_owned()), false).unwrap();
+        assert_eq!(manager.password("ssh-1"), Some("pw".to_owned()));
+
+        manager.set_secret("ssh-1", None, false).unwrap();
+        assert_eq!(manager.password("ssh-1"), None, "a removed session secret must not survive");
     }
 }

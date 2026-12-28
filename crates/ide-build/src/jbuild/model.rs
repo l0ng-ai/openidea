@@ -3,7 +3,6 @@
 use super::*;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::Component;
 
 /// `model.json` of the prepare run (see `BuildModel.java`).
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -163,13 +162,7 @@ impl ProjectModel {
 /// `cache`, also for a project linked from outside the root, whose `top_dir` is absolute.
 pub(super) fn reactor_dir(cache: &Path, top_dir: &str) -> PathBuf {
     let base = cache.join("java-build");
-    if top_dir.is_empty() {
-        base.join("_root")
-    } else if Path::new(top_dir).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
-        base.join(top_dir)
-    } else {
-        base.join("_linked").join(crate::gradle::dir_key(top_dir))
-    }
+    if top_dir.is_empty() { base.join("_root") } else { crate::gradle::state_path(&base, top_dir) }
 }
 
 /// The outputs of the projects that don't compile into the build tool's own folders,

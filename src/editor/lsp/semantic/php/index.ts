@@ -4,6 +4,7 @@ import type { LanguageSemantics, SemanticRange } from "../languages";
 import { registerLanguageSemantics } from "../languages";
 import { phpArrayPushSingleElementFixes, phpArrayPushSingleElementIntentions } from "./arrayPushSingleElement";
 import { phpArrowFunctionIntentions } from "./arrowFunction";
+import { phpConcatInterpolationIntentions } from "./concatInterpolation";
 import { phpConstructAt, phpConstructDocumentation } from "./constructs";
 import { phpGenerateEntries } from "./generate";
 import { phpHighlight } from "./highlighting";
@@ -16,6 +17,7 @@ import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 import { phpShortArrayIntentions } from "./shortArray";
 import { phpTraditionalArrayLiteralFixes, phpTraditionalArrayLiteralIntentions } from "./traditionalArrayLiteral";
 import { phpUnnecessaryDoubleQuotesFixes } from "./unnecessaryDoubleQuotes";
+import { phpUnnecessaryElseBranchFixes, phpUnnecessaryElseBranchIntentions } from "./unnecessaryElseBranch";
 import { phpShortListIntentions } from "./shortList";
 import { phpUnnecessaryStopStatementFixes, phpUnnecessaryStopStatementIntentions } from "./unnecessaryStopStatement";
 
@@ -100,6 +102,7 @@ const phpSemantics: LanguageSemantics = {
   },
   intentions: (view) => [
     ...phpReplaceQuotesIntentions(view),
+    ...phpConcatInterpolationIntentions(view),
     ...phpShortArrayIntentions(view),
     ...phpTraditionalArrayLiteralIntentions(view),
     ...phpShortListIntentions(view),
@@ -108,6 +111,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpPropertyIntentions(view),
     ...phpInvertIfIntentions(view),
     ...phpUnnecessaryStopStatementIntentions(view),
+    ...phpUnnecessaryElseBranchIntentions(view),
     ...phpIssetNestedAccessIntentions(view),
     ...phpArrayPushSingleElementIntentions(view),
   ],
@@ -116,6 +120,7 @@ const phpSemantics: LanguageSemantics = {
   // duplicating it. The quick fixes serve hover, Alt+Shift+Enter and the Problems view.
   quickFixes: (view, from, to) => [
     ...phpUnnecessaryStopStatementFixes(view, from, to),
+    ...phpUnnecessaryElseBranchFixes(view, from, to),
     ...phpIssetNestedAccessFixes(view, from, to),
     ...phpTraditionalArrayLiteralFixes(view, from, to),
     ...phpUnnecessaryDoubleQuotesFixes(view, from, to),

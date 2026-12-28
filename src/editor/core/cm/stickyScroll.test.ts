@@ -11,6 +11,7 @@ import { BracketScanner, DEFAULT_RAINBOW_OPTIONS } from "./rainbowBrackets";
 import { previewHighlights, renderLineContent } from "./renderLineContent";
 import {
   enclosingHeaders,
+  rowsAround,
   selectedSpans,
   stickyMaxLines,
   stickyScroll,
@@ -180,6 +181,33 @@ describe("sticky rows and scrolling the caret into view", () => {
     const outside = view(doc.indexOf("last"));
     expect(stickyTopMargin(outside)).toBe(0);
     outside.destroy();
+  });
+});
+
+describe("rows in place around the scroll position", () => {
+  // Two functions of ten 20px lines each, the first starting at the top of the file.
+  const functions = [
+    { header: 1, top: 0, bottom: 200 },
+    { header: 11, top: 200, bottom: 400 },
+  ];
+  const scopesAt = (offset: number) => functions.filter((f) => offset >= f.top && offset + 20 < f.bottom);
+  const headers = (top: number, ahead = 0) => rowsAround(scopesAt, top, 20, ahead).map(({ row }) => row.header);
+
+  it("has only the rows that stick while the view rests", () => {
+    expect(headers(100)).toEqual([1]);
+    expect(headers(200)).toEqual([11]);
+  });
+
+  it("keeps a row until its scope's end has pushed it out", () => {
+    expect(headers(190)).toEqual([1]);
+    expect(headers(199)).toEqual([1]);
+  });
+
+  it("has the next row ready before it sticks, in either direction", () => {
+    expect(headers(150, 40)).toEqual([1]);
+    expect(headers(150, 60)).toEqual([1, 11]);
+    expect(headers(230, -30)).toEqual([11]);
+    expect(headers(230, -60)).toEqual([1, 11]);
   });
 });
 

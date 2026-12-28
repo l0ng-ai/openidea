@@ -83,7 +83,7 @@ const jreField: RunConfigTypeField = {
  * JetBrains Runtime's `-XX:+AllowEnhancedClassRedefinition` for Debug, so Reload Changed Classes can add or
  * remove methods and fields. The host adds it only on JetBrains Runtime (other JVMs refuse to start with it).
  */
-const enhancedRedefinitionField: RunConfigTypeField = {
+export const enhancedRedefinitionField: RunConfigTypeField = {
   key: "enhancedClassRedefinition",
   label: "Enhanced class redefinition",
   control: "checkbox",

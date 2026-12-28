@@ -303,9 +303,22 @@ impl ProviderSpec {
     /// Resolves the executable, arguments, and environment to run this agent's interactive
     /// sign-in flow directly in an IDE PTY without shell quoting.
     pub(crate) fn login_launch(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> IdeResult<LoginLaunch> {
-        let mut launch = self.resolve_login(cwd, terminal_auth_args, true).ok_or_else(|| {
-            IdeError::unavailable(format!("{} cannot be signed in directly from OpenIDEA", self.name))
-        })?;
+        self.login_launch_with_host(cwd, terminal_auth_args, None)
+    }
+
+    /// Like `login_launch`, with an optional GitHub Enterprise host for `copilot login --host`.
+    pub(crate) fn login_launch_with_host(
+        &self,
+        cwd: &Path,
+        terminal_auth_args: Option<&[String]>,
+        enterprise_host: Option<&str>,
+    ) -> IdeResult<LoginLaunch> {
+        let enterprise_host =
+            enterprise_host.map(str::trim).filter(|host| !host.is_empty()).map(enterprise_host_url).transpose()?;
+        let mut launch =
+            self.resolve_login(cwd, terminal_auth_args, true, enterprise_host.as_deref()).ok_or_else(|| {
+                IdeError::unavailable(format!("{} cannot be signed in directly from OpenIDEA", self.name))
+            })?;
         let mut env = launch.env.into_iter().collect();
         crate::node_runtime::prepare(&self.name, &mut launch.program, &mut launch.args, &mut env, cwd)?;
         launch.env = env.into_iter().collect();
@@ -317,6 +330,7 @@ impl ProviderSpec {
         cwd: &Path,
         terminal_auth_args: Option<&[String]>,
         pick_newest: bool,
+        enterprise_host: Option<&str>,
     ) -> Option<LoginLaunch> {
         let search = ide_core::tool_path::search_path();
         let resolve_exe = |cmd: &str, env: &[(String, String)]| -> Option<PathBuf> {
@@ -346,7 +360,7 @@ impl ProviderSpec {
         if let Some(builtin) = builtin_spec(self.base_id())
             && !(matches!(self.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(self))
         {
-            let args = terminal_auth_args
+            let mut args = terminal_auth_args
                 .filter(|_| matches!(self.source, AgentSource::Registry { .. }))
                 .map(<[String]>::to_vec)
                 .or_else(|| builtin_login_args(&builtin))?;
@@ -354,6 +368,12 @@ impl ProviderSpec {
             let program = resolve_exe(&resolved.command, &resolved.env)?;
             let mut env: BTreeMap<String, String> = resolved.env.into_iter().collect();
             if is_copilot_provider(self.base_id()) {
+                if let Some(host) = enterprise_host
+                    && args.first().is_some_and(|arg| arg == "login")
+                {
+                    args.push("--host".into());
+                    args.push(host.to_owned());
+                }
                 for key in AMBIENT_COPILOT_AUTH_VARS {
                     env.insert(key.to_owned(), String::new());
                 }
@@ -374,7 +394,7 @@ impl ProviderSpec {
         if self.base_id() != "claude" || self.service.is_some() {
             return None;
         }
-        let mut launch = self.resolve_login(cwd, None, true)?;
+        let mut launch = self.resolve_login(cwd, None, true, None)?;
         launch.args = vec!["auth".into(), "status".into()];
         let mut env = launch.env.into_iter().collect();
         crate::node_runtime::prepare(&self.name, &mut launch.program, &mut launch.args, &mut env, cwd).ok()?;
@@ -391,7 +411,7 @@ impl ProviderSpec {
     }
 
     pub(crate) fn can_sign_in(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> bool {
-        self.resolve_login(cwd, terminal_auth_args, false).is_some()
+        self.resolve_login(cwd, terminal_auth_args, false, None).is_some()
     }
 
     /// The installs Executable offers (`managed`: the copy OpenIDEA installed, whether or not
@@ -403,7 +423,7 @@ impl ProviderSpec {
         terminal_auth_args: Option<&[String]>,
     ) -> AgentExecutables {
         let login_program = self
-            .resolve_login(cwd, terminal_auth_args, true)
+            .resolve_login(cwd, terminal_auth_args, true, None)
             .map(|launch| launch.program.to_string_lossy().into_owned());
         let Some(builtin) = builtin_spec(self.base_id()) else {
             return AgentExecutables { installs: vec![], login_program };
@@ -479,6 +499,31 @@ fn builtin_login_args(builtin: &ProviderSpec) -> Option<Vec<String>> {
 
 const AMBIENT_COPILOT_AUTH_VARS: [&str; 3] = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
 static PREFER_STORED_COPILOT_AUTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Normalizes a GitHub Enterprise Cloud with data residency host (`*.ghe.com`)
+/// to the `https://host` form `copilot login --host` expects.
+fn enterprise_host_url(raw: &str) -> IdeResult<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
+    let host = if let Some(host) = lower.strip_prefix("https://") {
+        host
+    } else if lower.starts_with("http://") {
+        return Err(IdeError::invalid("GitHub Enterprise host must use https://"));
+    } else {
+        lower.as_str()
+    };
+    let valid_host = host.len() > ".ghe.com".len()
+        && host.ends_with(".ghe.com")
+        && !host.starts_with('.')
+        && !host.contains("..")
+        && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.');
+    if !valid_host {
+        return Err(IdeError::invalid(
+            "Enter a GitHub Enterprise host such as https://example.ghe.com (a *.ghe.com host)",
+        ));
+    }
+    Ok(format!("https://{host}"))
+}
 
 pub(crate) fn is_copilot_provider(id: &str) -> bool {
     id == "copilot" || id.starts_with("copilot-")
@@ -2595,6 +2640,12 @@ github.com
         assert_eq!(launch.env.get("GITHUB_TOKEN").map(String::as_str), Some(""));
         assert_eq!(launch.env.get("GH_TOKEN").map(String::as_str), Some(""));
         assert_eq!(launch.env.get("COPILOT_GITHUB_TOKEN").map(String::as_str), Some(""));
+
+        let enterprise = spec.login_launch_with_host(dir.path(), None, Some(" Example.GHE.COM/ ")).unwrap();
+        assert_eq!(enterprise.args, ["login", "--host", "https://example.ghe.com"]);
+        assert_eq!(enterprise.env.get("GITHUB_TOKEN").map(String::as_str), Some(""));
+        assert!(spec.login_launch_with_host(dir.path(), None, Some("https://github.com")).is_err());
+        assert!(spec.login_launch_with_host(dir.path(), None, Some("http://example.ghe.com")).is_err());
     }
 
     #[cfg(unix)]

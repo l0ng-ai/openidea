@@ -204,13 +204,32 @@ export const useEditorRegistry = create<EditorRegistry>(() => ({
  * register at any time.
  */
 export function registerEditorContribution(c: EditorContribution): () => void {
-  useEditorRegistry.setState((s) => ({ contributions: new Map(s.contributions).set(c.id, c) }));
-  return () =>
-    useEditorRegistry.setState((s) => {
-      const contributions = new Map(s.contributions);
-      contributions.delete(c.id);
-      return { contributions };
-    });
+  updateContributions((contributions) => contributions.set(c.id, c));
+  return () => updateContributions((contributions) => contributions.delete(c.id));
+}
+
+type ContributionsUpdate = (contributions: Map<string, EditorContribution>) => void;
+let batch: ContributionsUpdate[] | null = null;
+
+function updateContributions(update: ContributionsUpdate) {
+  if (batch) return void batch.push(update);
+  useEditorRegistry.setState((s) => {
+    const contributions = new Map(s.contributions);
+    update(contributions);
+    return { contributions };
+  });
+}
+
+/** Contributions `run` registers and removes reconfigure the open editors once, after it. */
+export function batchEditorContributions<T>(run: () => T): T {
+  if (batch) return run();
+  const updates: ContributionsUpdate[] = (batch = []);
+  try {
+    return run();
+  } finally {
+    batch = null;
+    if (updates.length) updateContributions((contributions) => updates.forEach((update) => update(contributions)));
+  }
 }
 
 export function editorContributions(): EditorContribution[] {
@@ -1333,6 +1352,18 @@ export function fieldLanguageExtensions(path: string): Promise<Extension> {
   return fieldLanguageProvider ? fieldLanguageProvider(path) : Promise.resolve([]);
 }
 
+let fieldIndentProvider: ((path: string | null) => Extension) | null = null;
+
+/** Tab and ⇧Tab that indent as in `path`'s editor (`TextField`'s `indents`). Empty before editor/core starts. */
+export function fieldIndentExtension(path: string | null): Extension {
+  return fieldIndentProvider ? fieldIndentProvider(path) : [];
+}
+
+/** @internal editor/core only. */
+export function _provideFieldIndent(provider: typeof fieldIndentProvider) {
+  fieldIndentProvider = provider;
+}
+
 /** @internal editor/core only. */
 export function _provideFieldLanguage(provider: typeof fieldLanguageProvider) {
   fieldLanguageProvider = provider;
@@ -1427,3 +1458,6 @@ export const workspaceEditFollowUps = Facet.define<(state: EditorState, id: numb
 
 /** Asks an editor to finish an interactive edit (an in-place rename) before refactoring `id` is undone. */
 export const settleWorkspaceEdit = StateEffect.define<number>();
+
+/** On a gutter element whose marker is dragged itself: a press there selects no lines. */
+export const GUTTER_DRAGGABLE = "cm-openidea-gutterDraggable";

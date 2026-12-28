@@ -71,12 +71,14 @@ import {
   effectiveSsh,
   idleTargets,
   newSourceId,
+  passesObjectFilter,
   sourceIcon,
   supportsExplain,
   splitTarget,
   targetOf,
 } from "./model";
 import { nodeTarget, objectOf, tableFolder, type DbNode } from "./nodes";
+import { partitionAncestors } from "./partitions";
 import { MANAGED_CONSOLE_PATH, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, type TableRef } from "./tableInput";
 import type { DiagramData } from "./erDiagram";
@@ -1555,18 +1557,22 @@ export async function revealInTree(
   const match =
     tables?.status === "ok" ? tables.value.find((t) => (duck ? eq(t.name, table) : t.name === table)) : undefined;
   if (match) table = match.name;
-  // A partition sits in the `partitions` group of its parent, which may be a partition itself.
-  const ancestors: string[] = [];
-  if (tables?.status === "ok")
-    for (let at = match; at?.parent && ancestors.length < tables.value.length;) {
-      const parent = tables.value.find((t) => t.kind === "table" && `${schema}.${t.name}` === at!.parent);
-      if (parent) ancestors.unshift(parent.name);
-      at = parent;
+  kind ??= match?.kind ?? "table";
+  // A partition sits in the `partitions` group of its shown parent, which may be a partition itself.
+  const objectFilter = source?.introspection?.objectFilter;
+  const shownTables =
+    tables?.status === "ok" ? tables.value.filter((entry) => passesObjectFilter(entry.name, objectFilter)) : [];
+  const ancestors = kind === "table" ? partitionAncestors(schema, table, shownTables, duck ? eq : undefined) : [];
+  for (const ancestorName of ancestors) {
+    if (!loaded(useDatabase.getState().details[detailsKey(id, schema, ancestorName, catalog)])) {
+      // oxlint-disable-next-line no-await-in-loop -- each parent is loaded in order and checks staleness before proceeding
+      await loadDetails(id, schema, ancestorName, catalog);
+      if (!current()) return;
     }
+  }
   if (column && !loaded(useDatabase.getState().details[detailsKey(id, schema, table, catalog)]))
     await loadDetails(id, schema, table, catalog);
   if (!current()) return;
-  kind ??= match?.kind ?? "table";
   const schemaNode = schemaNodeKey(id, schema, catalog);
   const folder = `${schemaNode}/${tableFolder(kind)}`;
   const parents: string[] = [];
@@ -1577,8 +1583,18 @@ export async function revealInTree(
     parents.push(parentKey, within);
   }
   const tableKey = `${within}/${treeIdentifier(table, catalog)}`;
+  const sourceFolder = useDatabase.getState().folders.find((entry) => entry.sources.includes(sourceId));
+  const rootParents = sourceFolder ? [`source-folder:${sourceFolder.id}`] : [];
   selectInTree(
-    [sourceId, ...databaseNode, schemaNode, folder, ...parents, ...(column ? [tableKey, `${tableKey}/columns`] : [])],
+    [
+      ...rootParents,
+      sourceId,
+      ...databaseNode,
+      schemaNode,
+      folder,
+      ...parents,
+      ...(column ? [tableKey, `${tableKey}/columns`] : []),
+    ],
     column ? `${tableKey}/columns/${treeIdentifier(column, catalog)}` : tableKey,
   );
 }

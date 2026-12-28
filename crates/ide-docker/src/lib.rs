@@ -122,6 +122,17 @@ fn failure(args: &[&str], stderr: &str, stdout: &str) -> IdeError {
     }
 }
 
+/// Runs `docker` with `args` (a `ps` command) and lists its containers. Docker before 20.10
+/// rejects a template naming `State`, so it is asked again without it.
+fn list_containers(ep: &DockerEndpoint, args: &[&str]) -> IdeResult<Vec<DockerContainer>> {
+    let list = |format: &str| run(ep, &[args, &["--format", format]].concat(), QUICK);
+    let out = match list(PS_FORMAT) {
+        Err(e) if model::rejects_state_field(&e.message) => list(&model::ps_format_without_state()),
+        out => out,
+    }?;
+    Ok(parse_containers(&out))
+}
+
 /// Whether docker can be used right now.
 pub fn availability(ep: &DockerEndpoint) -> DockerAvailability {
     if docker_executable().is_none()
@@ -162,15 +173,19 @@ pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
     }
     const FMT: &str = "{{json .}}";
     let (containers, images, volumes, networks) = std::thread::scope(|s| {
-        let c = s.spawn(|| run(ep, &["ps", "--all", "--no-trunc", "--format", PS_FORMAT], QUICK));
+        let c = s.spawn(|| list_containers(ep, &["ps", "--all", "--no-trunc"]));
         let i = s.spawn(|| run(ep, &["image", "ls", "--no-trunc", "--format", FMT], QUICK));
         let v = s.spawn(|| run(ep, &["volume", "ls", "--format", FMT], QUICK));
         let n = s.spawn(|| run(ep, &["network", "ls", "--no-trunc", "--format", FMT], QUICK));
-        let join = |h: std::thread::ScopedJoinHandle<'_, IdeResult<String>>| {
+        fn join<T>(h: std::thread::ScopedJoinHandle<'_, IdeResult<T>>) -> IdeResult<T> {
             h.join().unwrap_or_else(|_| Err(IdeError::internal("docker listing panicked")))
-        };
+        }
         (join(c), join(i), join(v), join(n))
     });
+    match containers {
+        Ok(containers) => snap.containers = containers,
+        Err(e) => snap.errors.push(format!("Containers: {}", e.message)),
+    }
     let mut take = |r: IdeResult<String>, what: &str| match r {
         Ok(text) => Some(text),
         Err(e) => {
@@ -178,9 +193,6 @@ pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
             None
         }
     };
-    if let Some(t) = take(containers, "Containers") {
-        snap.containers = parse_containers(&t);
-    }
     if let Some(t) = take(images, "Images") {
         snap.images = parse_images(&t);
     }
@@ -208,8 +220,7 @@ pub fn containers(ep: &DockerEndpoint, labels: &[String]) -> IdeResult<Vec<Docke
     let filters: Vec<String> = labels.iter().flat_map(|l| ["--filter".to_owned(), format!("label={l}")]).collect();
     let mut args: Vec<&str> = vec!["ps", "--all", "--no-trunc"];
     args.extend(filters.iter().map(String::as_str));
-    args.extend(["--format", PS_FORMAT]);
-    run(ep, &args, QUICK).map(|text| parse_containers(&text))
+    list_containers(ep, &args)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -441,8 +452,7 @@ pub fn find_devcontainer(
     {
         list?
     } else {
-        let out = run(ep, &["ps", "--all", "--no-trunc", "--format", PS_FORMAT], QUICK)?;
-        parse_containers(&out)
+        list_containers(ep, &["ps", "--all", "--no-trunc"])?
     };
     Ok(find_devcontainer_in(&containers, folder, config_path))
 }

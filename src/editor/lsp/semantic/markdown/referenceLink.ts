@@ -8,7 +8,7 @@ import type { ChangeSpec, EditorState, TransactionSpec } from "@codemirror/state
 import type { EditorView } from "@codemirror/view";
 import { IterMode, type SyntaxNode, type Tree } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
-import { frontMatterEnd } from "@/editor/core/cm/markdownStyle";
+import { frontMatterEnd } from "@/editor/core/cm/markdownFrontMatter";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { PARSE_MS } from "./listNumbering";

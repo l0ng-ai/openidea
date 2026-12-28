@@ -11,7 +11,14 @@ import { activateFeaturesInStages } from "./index";
 
 // The terminal's key handler needs a session under the key: one lives in the `.xterm` element.
 const terminal = vi.hoisted(() => ({
-  session: { hasSelection: false, tracksMouse: false, hasRecognisedCommand: false, send: vi.fn(), clear: vi.fn() },
+  session: {
+    hasSelection: false,
+    tracksMouse: false,
+    hasRecognisedCommand: false,
+    completion: { key: () => false, open: () => false },
+    send: vi.fn(),
+    clear: vi.fn(),
+  },
 }));
 vi.mock("./terminal/loader", async (original) => ({
   ...(await original<typeof import("./terminal/loader")>()),

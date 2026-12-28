@@ -7,7 +7,8 @@ import { closeDialogWindow, useDialogWindow } from "@/workbench/dialogWindow";
 import { OverlayHost } from "@/workbench/OverlayHost";
 import { useApplyTheme } from "@/workbench/theme";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
-import { NEW_PROJECT_CREATED, NewProjectDialog } from "./NewProject";
+import { NewProjectDialog } from "./NewProject";
+import { NEW_PROJECT_CREATED } from "./newProjectState";
 
 export function NewProjectWindow() {
   useApplyTheme();

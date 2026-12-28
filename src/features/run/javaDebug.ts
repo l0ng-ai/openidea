@@ -23,11 +23,11 @@ import { parsePluginJavaDebug } from "@/workbench/contributions";
 import { startRun, useRun, type RunSession } from "./store";
 import { isJunitRunner } from "./application";
 import { DELEGATED_ATTACH_LISTENER, DELEGATED_DEBUG, DELEGATED_MAIN } from "./gradleRun";
-import { isGradleTestTask } from "@/platform/buildModel";
+import { isGradleTestTask, useBuildModel } from "@/platform/buildModel";
+import { useProject } from "@/platform/project";
+import { attachedModule, isMavenLaunch, isMavenTestGoal } from "./buildTarget";
 import { isWindows } from "./jvmTypes";
 
-const isMavenTestGoal = (a: string) =>
-  /^(test|verify|integration-test|surefire:test|failsafe:integration-test)$/.test(a);
 const isGradleJvmTask = (a: string) => isGradleTestTask(a) || /(^|:)(bootRun|run|check)$/.test(a);
 /** A plugin goal that runs the application in Maven's own JVM (`tomcat7:run`, `jetty:run-war`, `exec:java`). */
 const isMavenInProcessGoal = (a: string) => /^[\w.-]+(:[\w.-]+)*:(run|run-war|run-exploded|java)$/.test(a);
@@ -81,7 +81,7 @@ export function jdwpLaunch(config: RunConfig, jdwpPort?: number): RunConfig | nu
     return args.length
       ? { ...config, args: [...agentOptions(config, args.join(" ")), ...args] }
       : { ...config, env: withOption(config.env, "JDK_JAVA_OPTIONS", agentText(config, config.env.JDK_JAVA_OPTIONS)) };
-  if (config.kind === "maven" || /(^|\/)mvnw?(\.cmd)?$/.test(config.command)) {
+  if (isMavenLaunch(config)) {
     if (args.some((a) => a === "spring-boot:run" || /:spring-boot-maven-plugin:[^:]*:run$/.test(a))) {
       const options = agentText(config, propertyValue(args, "spring-boot.run.jvmArguments"));
       return { ...config, args: withProperty(args, "spring-boot.run.jvmArguments", options) };
@@ -174,7 +174,7 @@ export const isTestForkBanner = (line: string) => /^(?:\[INFO\])?\s*T E S T S$/.
 
 /** A Maven test launch: its Surefire / Failsafe fork holds the "Listening" line, so pin its JDWP port. */
 function needsPinnedPort(config: RunConfig): boolean {
-  if (config.kind !== "maven" && !/(^|\/)mvnw?(\.cmd)?$/.test(config.command)) return false;
+  if (!isMavenLaunch(config)) return false;
   return config.isTest || config.args.some(isMavenTestGoal);
 }
 
@@ -219,8 +219,10 @@ export async function debugWithAgent(config: RunConfig, show?: boolean): Promise
     const runId = acceptingAttach(session);
     if (runId == null) return;
     attached.add(port);
+    const root = useProject.getState().project?.root;
     void executeAction("debug.attach", {
       name: config.name,
+      attached: root ? () => attachedModule(config, root, useBuildModel.getState().model?.gradle ?? []) : undefined,
       // The application's module (a delegated run's working directory is the Gradle build).
       module: config.module ?? config.cwd ?? "",
       hostName: "127.0.0.1",

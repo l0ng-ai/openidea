@@ -23,6 +23,7 @@ agent_automation_runs                        always             project_host bin
 agent_automation_save                        trusted            project_host bindings async
 agent_automation_set_enabled                 trusted            project_host bindings async
 agent_automation_snapshot                    always             project_host bindings async
+agent_background_output                      always             project_host bindings async
 agent_base_text                              trusted            project_host bindings async
 agent_before_text                            trusted            project_host bindings async
 agent_cancel                                 always             project_host bindings sync
@@ -95,6 +96,7 @@ agent_providers                              trusted            project_host bin
 agent_reconcile_interrupted                  trusted            project_host bindings async
 agent_recorded_changes                       trusted            project_host bindings async
 agent_refresh_models                         trusted            project_host bindings async
+agent_refresh_session                        trusted            project_host bindings async
 agent_refresh_usage_limits                   trusted            project_host bindings async
 agent_registry_install                       always             project_host bindings async
 agent_registry_list                          always             project_host bindings async
@@ -104,6 +106,10 @@ agent_rename_batch                           trusted            project_host bin
 agent_respond                                trusted            project_host bindings sync
 agent_resume_all_interrupted                 trusted            project_host bindings async
 agent_resume_task                            trusted            project_host bindings async
+agent_review_files                           trusted            project_host bindings async
+agent_review_hunks                           trusted            project_host bindings async
+agent_review_keep                            trusted            project_host bindings async
+agent_review_undo_files                      trusted            project_host bindings async
 agent_rollback                               trusted            project_host bindings async
 agent_rollback_changes                       trusted            project_host bindings async
 agent_send_queued_now                        trusted            project_host bindings async
@@ -666,7 +672,9 @@ maven_exclude_dependency                     trusted            project_host bin
 maven_goto_declaration                       trusted            project_host bindings async
 maven_local_repository                       always             project_host bindings async
 maven_managed_declarations                   trusted            project_host bindings async
+maven_pom_model_problems                     trusted            project_host bindings async
 maven_spring_starters                        trusted            project_host bindings async
+maven_undefined_properties                   trusted            project_host bindings async
 maven_user_settings_file                     always             project_host bindings async
 mcp_agent_run_closed                         trusted            project_host bindings sync
 mcp_background_projects                      always             project_host bindings sync
@@ -744,6 +752,7 @@ plugin_answer_command                        trusted            project_host bin
 plugin_answer_commit                         trusted            project_host bindings sync
 plugin_answer_prompt                         trusted            project_host bindings sync
 plugin_answer_run_target                     trusted            project_host bindings async
+plugin_approve_fs_read_setting               outside_restricted desktop      bindings async
 plugin_approve_net_setting                   outside_restricted desktop      bindings async
 plugin_assets                                always             desktop      bindings async
 plugin_cancel_task                           trusted            project_host bindings sync
@@ -768,8 +777,10 @@ plugin_editor_tab_title                      trusted            project_host bin
 plugin_endpoints                             trusted            project_host bindings async
 plugin_event_kinds                           trusted            project_host bindings async
 plugin_finish_operation                      trusted            project_host bindings sync
+plugin_forget_fs_read_setting                outside_restricted desktop      bindings async
 plugin_forget_net_setting                    outside_restricted desktop      bindings async
 plugin_formatters                            trusted            project_host bindings sync
+plugin_fs_read_setting_path                  always             desktop      bindings async
 plugin_grant                                 outside_restricted desktop      bindings async
 plugin_gutter_actions                        trusted_file       project_host bindings async
 plugin_install_dir                           outside_restricted desktop      bindings async
@@ -943,6 +954,7 @@ run_gradle_jvm_args_script                   always             project_host bin
 run_import_configs                           trusted            project_host bindings async
 run_import_sources                           trusted            project_host bindings async
 run_jvm_thread_dump                          trusted            project_host bindings async
+run_linkable_configs                         trusted            project_host bindings async
 run_list                                     always             project_host bindings sync
 run_resize                                   trusted            project_host bindings sync
 run_save_configs                             trusted            project_host bindings async
@@ -1086,6 +1098,7 @@ system_probe_hotkeys                         always             desktop      bin
 term_agents                                  always             project_host bindings async
 term_attach                                  always             project_host bindings async
 term_available_shells                        always             project_host bindings async
+term_completions                             always             project_host bindings async
 term_default_shell                           always             project_host bindings sync
 term_is_busy                                 always             project_host bindings async
 term_kill                                    always             project_host bindings sync
@@ -1302,6 +1315,7 @@ window_group_current                         always             desktop      bin
 window_group_detach                          always             desktop      bindings async
 window_group_hibernate                       always             desktop      bindings sync
 window_group_join                            always             desktop      bindings async
+window_group_keep_until_close                always             desktop      bindings sync
 window_group_merge                           always             desktop      bindings async
 window_group_reorder                         always             desktop      bindings async
 window_group_restore                         always             desktop      bindings async
@@ -1327,6 +1341,7 @@ window_ready_to_close                        always             desktop      bin
 window_request_attention                     always             desktop      bindings sync
 window_set_smooth_scrolling                  always             desktop      bindings sync
 window_set_titlebar_height                   always             desktop      bindings sync
+window_set_waiting_agent_tasks               always             desktop      bindings sync
 window_start_dictation                       always             desktop      bindings sync
 window_start_drag                            always             desktop      bindings sync
 window_take_launch                           always             desktop      bindings sync

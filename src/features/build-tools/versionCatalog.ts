@@ -360,7 +360,9 @@ async function buildCatalogs({ dir, settings }: GradleBuild): Promise<BuildCatal
   const catalogs = await Promise.all(
     declared.map(async (d) => {
       const path =
-        "file" in d ? join(dir, d.file) : await call(commands.gradlePublishedCatalog(d.artifact)).catch(() => null);
+        "file" in d
+          ? join(dir, d.file)
+          : await call(commands.gradlePublishedCatalog(d.artifact, dir)).catch(() => null);
       if (!path || onOtherShare(path, dir)) return null;
       sources.add(path);
       const text = await readText(path);
@@ -423,6 +425,11 @@ function watch(): void {
   };
   onIdeEvent("fsChanged", (e) => {
     if ([...e.created, ...e.modified, ...e.removed].some(isSource)) refresh();
+  });
+  // A published catalog is looked up with the settings of the project holding the build.
+  onIdeEvent("projectRootsChanged", refresh);
+  onIdeEvent("settingsChanged", (e) => {
+    if (e.key === "languages" || e.key.startsWith("languages.java.")) refresh();
   });
   onEditorEvent((e) => {
     if (e.type !== "docChanged" && e.type !== "docClosed") return;

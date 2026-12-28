@@ -78,3 +78,27 @@ describe("prefetchLazyComponents", () => {
     expect(load).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("preloadLazy", () => {
+  it("loads a view before it is shown, once, and ignores a component that is not lazy", async () => {
+    const { lazyComponent, preloadLazy } = await setup();
+    const load = vi.fn(async () => view("log"));
+    const Log = lazyComponent(load);
+    preloadLazy(view("plain"));
+    preloadLazy(undefined);
+    expect(load).not.toHaveBeenCalled();
+    await act(async () => preloadLazy(Log));
+    render(<Log />);
+    expect(screen.getByText("log")).toBeInTheDocument();
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("tries a failed load again when the view renders", async () => {
+    const { lazyComponent, preloadLazy } = await setup();
+    const load = vi.fn(async () => view("log")).mockRejectedValueOnce(new Error("offline"));
+    const Log = lazyComponent(load);
+    await act(async () => preloadLazy(Log));
+    render(<Log />);
+    expect(await screen.findByText("log")).toBeInTheDocument();
+  });
+});

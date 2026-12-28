@@ -17,6 +17,7 @@ import type {
   PluginInfo,
   PluginProgram,
   PluginNetSetting,
+  PluginFsReadSetting,
   PluginStatus,
 } from "@/bindings";
 import {
@@ -41,7 +42,7 @@ import { useAccountAvailable } from "@/workbench/account";
 import { Reviews } from "./Reviews";
 import { Screenshots } from "./Screenshots";
 import { RatingLabel } from "./Stars";
-import { CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
+import { CapabilityApiText, CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
 import { formatDownloads, groupMarket, type MarketSort, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
@@ -64,6 +65,8 @@ import {
   revokePluginNetHost,
   approvePluginNetSetting,
   forgetPluginNetSetting,
+  approvePluginFsReadSetting,
+  forgetPluginFsReadSetting,
   setPluginEnabled,
   setPluginProjectEnabled,
   uninstallPlugin,
@@ -569,6 +572,7 @@ function CapabilityRow({ cap, children, program }: { cap: CapabilityInfo; childr
         <RiskBadge risk={cap.risk} />
       </div>
       <p className={styles.capabilityDescription}>{capabilityDescription(cap)}</p>
+      <CapabilityApiText cap={cap} />
       <CapabilityReason cap={cap} />
       {program}
     </li>
@@ -709,7 +713,60 @@ function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean })
           disabled={busy || !confirmed}
         />
       ))}
+      {(plugin.fsReadSettings ?? []).map((entry) => (
+        <FsReadSettingRow key={entry.setting} plugin={plugin} entry={entry} disabled={busy || !confirmed} />
+      ))}
     </ul>
+  );
+}
+
+/** A folder a `fs.read:setting:<key>` grant approved in Settings, or the pending one to approve. */
+function FsReadSettingRow({
+  plugin,
+  entry,
+  disabled,
+}: {
+  plugin: PluginInfo;
+  entry: PluginFsReadSetting;
+  disabled: boolean;
+}) {
+  const label = `fs.read:setting:${entry.setting}`;
+  const pending = entry.pending;
+  return (
+    <li className={styles.capabilityItem}>
+      <div className={styles.capabilityHeader}>
+        <span className={styles.mono}>{label}</span>
+        <RiskBadge risk="high" />
+      </div>
+      {pending ? (
+        <>
+          <p className={styles.capabilityDescription}>
+            {tx`The “${entry.setting}” setting now holds ${pending}. Approve it to let the plugin read files under this folder.`}
+          </p>
+          <div className={styles.programPermission}>
+            <Button
+              disabled={disabled}
+              onClick={() => void approvePluginFsReadSetting(plugin.id, entry.setting, pending)}
+            >
+              {tx("Approve")}
+            </Button>
+          </div>
+        </>
+      ) : (
+        entry.path && (
+          <>
+            <p className={styles.capabilityDescription}>
+              {tx`The folder set in the “${entry.setting}” setting (${entry.path}). Remove it to leave it unapproved.`}
+            </p>
+            <div className={styles.programPermission}>
+              <Button disabled={disabled} onClick={() => void forgetPluginFsReadSetting(plugin.id, entry.setting)}>
+                {tx("Remove")}
+              </Button>
+            </div>
+          </>
+        )
+      )}
+    </li>
   );
 }
 

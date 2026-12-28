@@ -876,6 +876,33 @@ async fn files_of_a_project_attached_outside_go_by_their_absolute_path_everywher
     assert_eq!(status["repositories"][0]["repositoryPathRelativeToProject"], shown("").trim_end_matches('/'));
 }
 
+/// Two content roots can be one folder under two names: `paths` still finds a file in the second.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_in_two_content_roots_is_found_by_its_path_in_the_second() {
+    let h = Harness::new();
+    let base = ide_core::canonicalize(h.tmp.path()).unwrap();
+    let (real, alias) = (base.join("real/pkg"), base.join("alias/pkg"));
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::create_dir_all(base.join("alias")).unwrap();
+    std::fs::write(real.join("x.rs"), "pub fn twice_marker() {}\n").unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    ide_host::ops::project::set_settings(
+        &h.host,
+        "main",
+        ide_workspace::settings::SettingsScope::Project,
+        "projectStructure.contentRoots",
+        &json!([alias, real]).to_string(),
+    )
+    .unwrap();
+    h.trust().await;
+    let path = real.join("x.rs");
+    for tool in ["search_text", "search_regex"] {
+        let text = h.json(tool, json!({"q": "twice_marker", "paths": [path]})).await;
+        assert_eq!(field(&text["items"], "filePath"), [path.to_str().unwrap()], "{tool}: {text}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn mutations_preserve_unsaved_text_and_reject_metadata_and_escapes() {
     let h = Harness::new();
@@ -3898,6 +3925,7 @@ async fn debugger_tools_are_registered_with_their_expected_metadata() {
         "xdebug_get_debugger_status",
         "xdebug_start_debugger_session",
         "xdebug_control_session",
+        "xdebug_get_console_output",
         "xdebug_list_breakpoints",
         "xdebug_set_breakpoint",
         "xdebug_remove_breakpoint",

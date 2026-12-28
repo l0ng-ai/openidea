@@ -39,6 +39,7 @@
 //! Build with `openidea-plugin build` (or `cargo build --release --target
 //! wasm32-wasip2`); see `plugins/README.md`.
 
+pub mod api_provider;
 pub mod commit;
 pub mod details;
 pub mod diagnostics;
@@ -88,6 +89,7 @@ pub mod change_review {
     pub use openidea::plugin::{change_review_types::*, change_review_views::open_diff};
 }
 
+pub use api_provider::ApiProvider;
 pub use host::{Invocation, Project, Task, TextEditor};
 pub use language_features::{HoverAction, HoverActions};
 pub use providers::{CompletionResolveProvider, ResolvableCompletionItem, ResolvableCompletionList};
@@ -251,6 +253,23 @@ pub mod rename_policy_bindings {
         default_bindings_module: "openidea_plugin::rename_policy_bindings",
         with: {
             "openidea:plugin/types@1.27.0": crate::bindings::openidea::plugin::types,
+        },
+    });
+}
+
+/// The optional `api-provider` export (API 1.27).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod api_provider_bindings {
+    wit_bindgen::generate!({
+        world: "api-provider-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_api_provider_world",
+        default_bindings_module: "openidea_plugin::api_provider_bindings",
+        with: {
+            "openidea:plugin/types@1.27.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace@1.27.0": crate::bindings::openidea::plugin::workspace,
         },
     });
 }
@@ -538,6 +557,9 @@ macro_rules! __optional_exports {
         $crate::__completion_resolve_exports!($plugin, $component);
     };
 
+    (api, $plugin:ty, $component:ident) => {
+        $crate::__api_provider_exports!($plugin, $component);
+    };
     (rename_policy, $plugin:ty, $component:ident) => {
         $crate::__rename_policy_exports!($plugin, $component);
     };
@@ -750,6 +772,30 @@ macro_rules! __rename_policy_exports {
         #[allow(dead_code)]
         fn __z_export_rename_policy() {
             $crate::rename_policy_bindings::__export_rename_policy_world!($component with_types_in $crate::rename_policy_bindings);
+        }
+    };
+}
+
+/// Internal glue for `register_plugin!(T, api)` (API 1.27).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __api_provider_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::api_provider_bindings::exports::openidea::plugin::api_provider::Guest for $component {
+            fn call(
+                project: &$crate::bindings::openidea::plugin::workspace::Project,
+                caller: ::std::string::String,
+                api: ::std::string::String,
+                method: ::std::string::String,
+                params: ::core::option::Option<::std::string::String>,
+            ) -> ::core::result::Result<::std::string::String, $crate::bindings::openidea::plugin::types::Error> {
+                $crate::__rt::api_call::<$plugin>(project, &caller, &api, &method, params.as_deref())
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_api_provider() {
+            $crate::api_provider_bindings::__export_api_provider_world!($component with_types_in $crate::api_provider_bindings);
         }
     };
 }
@@ -1855,6 +1901,17 @@ pub mod __rt {
         let ctx = Invocation::__new(ctx);
         let viewport = viewport.map(|v| v::Viewport { first_row: v.first_row, rows: v.rows });
         with::<T, _>(|p| p.render(&view, viewport, &ctx)).map(view_out).map_err(error_out)
+    }
+
+    pub fn api_call<T: Plugin + crate::ApiProvider + Default>(
+        project: &b::workspace::Project,
+        caller: &str,
+        api: &str,
+        method: &str,
+        params: Option<&str>,
+    ) -> Result<String, b::types::Error> {
+        let project = crate::Project::__borrowed(project);
+        with::<T, _>(|p| p.call_api(&project, caller, api, method, params)).map_err(error_out)
     }
 
     pub fn mcp_call<T: Plugin + crate::McpProvider + Default>(

@@ -507,6 +507,87 @@ impl Fixture {
     }
 }
 
+/// Maven 3 looks for the parent in the repositories only, even from the project that lists the module.
+#[test]
+fn modules_find_their_parent_without_a_relative_path_or_an_installed_copy() {
+    // A group of its own, so that no `root` a test or a person installed is found.
+    let detached =
+        |pom: &str| pom.replace("<groupId>t<", "<groupId>t.detached<").replace("</parent>", "<relativePath/></parent>");
+    let root = |from: &str| detached(ROOT_POM).replace("<properties>", &format!("<properties><from>{from}</from>"));
+    let Some(mut f) = Fixture::new(&[
+        ("pom.xml", &root("project")),
+        ("lib/pom.xml", &detached(LIB_POM)),
+        ("app/pom.xml", &detached(APP_POM)),
+        ("lib/src/main/java/l/L.java", "package l;\npublic class L { public static int one() { return 1; } }\n"),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A { int one = l.L.one(); }\n"),
+        ("app/src/main/resources/a.txt", "1 ${from}"),
+    ]) else {
+        return;
+    };
+    let resource = |f: &Fixture| fs::read_to_string(f.out("t.detached.app/classes/a.txt")).unwrap();
+    let steps = f.steps_of_launch();
+    assert!(steps.iter().any(|s| s.starts_with("javac app")), "{steps:?}");
+    assert_eq!(resource(&f), "1 project");
+    // Maven would take an installed one: only Maven knows when there is one.
+    assert_eq!(f.steps_of_launch().len(), 1);
+    f.write("app/src/main/resources/a.txt", "2 ${from}");
+    assert_eq!(f.steps_of_launch().len(), 1);
+    assert_eq!(resource(&f), "2 project");
+    // Left to Maven.
+    let app = f.root.join("app");
+    let built =
+        crate::compile::build_for_launch(&f.root, &f.model, &app, true, BuildKind::Build, &Default::default(), &|_| {});
+    assert_eq!(built.unwrap().failure, None);
+
+    // An installed one wins, in whichever repository Maven has it.
+    let user_repo = dirs::home_dir().unwrap().join(".m2/repository");
+    let tail = f.root.join(".tail");
+    for p in &mut f.model.maven.as_mut().unwrap().projects {
+        p.options.push(format!("-Dmaven.repo.local={}", f.root.join(".repo").display()));
+        p.options.push(format!("-Dmaven.repo.local.tail={},{}", tail.display(), user_repo.display()));
+    }
+    f.write("app/src/main/resources/a.txt", "3 ${from}");
+    f.steps_of_launch();
+    assert_eq!(resource(&f), "3 project");
+    f.write(".tail/t/detached/root/1/root-1.pom", &root("installed"));
+    f.steps_of_launch();
+    assert_eq!(resource(&f), "3 installed");
+}
+
+/// The IDE reads the POM that `relativePath` leads to, which has another version, so it doesn't tell
+/// that the open parent is used, nor that Maven has an installed one in a repository the IDE doesn't know.
+#[test]
+fn a_build_with_an_open_parent_is_not_reused_once_the_parent_is_installed() {
+    let parent = |version: &str, from: &str, modules: &str| {
+        ROOT_POM
+            .replace("<groupId>t<", "<groupId>t.open<")
+            .replace("<version>1<", &format!("<version>{version}<"))
+            .replace("<module>lib</module>", "")
+            .replace("<module>app</module>", modules)
+            .replace("<properties>", &format!("<properties><from>{from}</from>"))
+    };
+    let app = LIB_POM.replace("<groupId>t<", "<groupId>t.open<").replace("<artifactId>lib<", "<artifactId>app<");
+    let Some(mut f) = Fixture::new(&[
+        ("pom.xml", &parent("2", "other", "<module>app</module><module>parent</module>")),
+        ("parent/pom.xml", &parent("1", "open", "")),
+        ("app/pom.xml", &app),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+    ]) else {
+        return;
+    };
+    let user_repo = dirs::home_dir().unwrap().join(".m2/repository");
+    let tail = f.root.join(".tail");
+    for p in &mut f.model.maven.as_mut().unwrap().projects {
+        p.options.push(format!("-Dmaven.repo.local={}", f.root.join(".repo").display()));
+        p.options.push(format!("-Dmaven.repo.local.tail={},{}", tail.display(), user_repo.display()));
+    }
+    f.steps_of_launch();
+    assert_eq!(f.steps_of_launch().len(), 1, "the open parent is in use");
+    f.write(".tail/t/open/root/1/root-1.pom", &parent("1", "installed", ""));
+    f.steps_of_launch();
+    assert!(f.steps_of_launch().is_empty(), "with an installed one it is reused as before");
+}
+
 #[test]
 fn maven_application_launch_compiles_only_the_reactor_test_jar_producer() {
     let parent = ROOT_POM.replace("</modules>", "<module>fixtures</module></modules>");
@@ -947,6 +1028,53 @@ fn a_prepare_run_keeps_the_installed_jar_of_a_reactor_module() {
         p.options.push(format!("-Dmaven.repo.local.tail={},{}", repo.display(), user_repo.display()));
     }
     assert!(resolved(&f).trim().ends_with("lib-1.jar"), "installed in a second repository");
+}
+
+#[test]
+fn a_module_that_only_shades_its_dependencies_is_packaged_for_the_others() {
+    let parent = ROOT_POM.replace("</modules>", "<module>shaded</module></modules>");
+    let shaded = LIB_POM.replace("<artifactId>lib</artifactId>", "<artifactId>shaded</artifactId>").replace(
+        "</project>",
+        "<dependencies><dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId>
+         <version>1.7.36</version></dependency></dependencies>
+         <build><plugins><plugin><groupId>org.apache.maven.plugins</groupId>
+         <artifactId>maven-shade-plugin</artifactId><version>3.6.0</version><executions><execution>
+         <phase>package</phase><goals><goal>shade</goal></goals></execution></executions><configuration>
+         <createDependencyReducedPom>false</createDependencyReducedPom><relocations><relocation>
+         <pattern>org.slf4j</pattern><shadedPattern>t.slf4j</shadedPattern></relocation></relocations>
+         </configuration></plugin></plugins></build></project>",
+    );
+    let app = APP_POM.replace(
+        "</dependencies>",
+        "<dependency><groupId>t</groupId><artifactId>shaded</artifactId><version>1</version></dependency></dependencies>",
+    );
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &parent),
+        ("shaded/pom.xml", &shaded),
+        ("lib/src/main/java/Lib.java", "public class Lib {}"),
+        ("app/pom.xml", &app),
+        ("app/src/main/java/App.java", "class App { Lib lib; t.slf4j.Logger log; }"),
+        ("app/src/test/java/AppTest.java", "class AppTest { App app; }"),
+    ]) else {
+        return;
+    };
+    let module = f.root.join("app");
+    let Ok(Built::Unsupported(reason)) = f.try_build(Target::Module(&module), &[]) else { panic!() };
+    assert!(reason.contains("maven-shade-plugin"), "{reason}");
+    let cancel = CancellationToken::new();
+    for test in [false, true] {
+        let built =
+            crate::compile::build_for_launch(&f.root, &f.model, &module, test, BuildKind::Rebuild, &cancel, &|_| {})
+                .unwrap();
+        assert_eq!(built.failure, None);
+    }
+    assert!(module.join("target/classes/App.class").is_file());
+    // The other modules stop at their classes.
+    assert!(!module.join("target/app-1.jar").exists());
+    assert!(!f.root.join("lib/target/lib-1.jar").exists());
+    let cp =
+        crate::compile::module_classpath(&f.root, &f.model, &module, false, false, None, &f.cache, &cancel).unwrap();
+    assert!(std::env::split_paths(&cp).any(|p| p.ends_with("shaded/target/shaded-1.jar")), "{cp}");
 }
 
 #[test]
