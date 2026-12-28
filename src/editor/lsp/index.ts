@@ -57,6 +57,7 @@ import { phpSwitchMatchExtension } from "./semantic/php/switchMatch";
 import { phpIssetNestedAccessExtension } from "./semantic/php/issetNestedAccess";
 import { arrayPushSingleElementExtension } from "./semantic/php/arrayPushSingleElement";
 import { phpVoidReturnValueExtension } from "./semantic/php/voidReturnValue";
+import { phpModernCallsExtension } from "./semantic/php/modernCalls";
 import { phpUnnecessaryStopStatementExtension } from "./semantic/php/unnecessaryStopStatement";
 import { autoImportExtension } from "./autoImport";
 import { importPopupExtension } from "./importPopup";
@@ -195,6 +196,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
           phpIssetNestedAccessExtension(),
           arrayPushSingleElementExtension(),
           phpVoidReturnValueExtension(),
+          phpModernCallsExtension(),
         ]
       : []),
     autoImportExtension(),

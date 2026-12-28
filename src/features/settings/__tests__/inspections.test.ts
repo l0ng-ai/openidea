@@ -96,6 +96,10 @@ describe("PHPStan inspections", () => {
       "builtin:php-isset-nested-access",
       "builtin:php-void-return-value",
       "builtin:php-array-push-single-element",
+      "builtin:php-str-functions",
+      "builtin:php-dirname-file",
+      "builtin:php-isset-coalesce",
+      "builtin:php-is-null",
       "builtin:php-unnecessary-else-branch",
       "builtin:php-switch-match",
     ]);

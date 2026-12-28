@@ -11,6 +11,7 @@ import { phpHighlight } from "./highlighting";
 import { phpInvertIfIntentions } from "./invertIf";
 import { phpIssetNestedAccessFixes, phpIssetNestedAccessIntentions } from "./issetNestedAccess";
 import { phpMissingKeywords } from "./keywords";
+import { phpModernCallFixes, phpModernCallIntentions } from "./modernCalls";
 import { phpLocalName } from "./locals";
 import { phpDocIntentions } from "./phpDoc";
 import { phpPromotePropertyIntentions } from "./promoteProperty";
@@ -121,6 +122,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpSwitchMatchIntentions(view),
     ...phpIssetNestedAccessIntentions(view),
     ...phpArrayPushSingleElementIntentions(view),
+    ...phpModernCallIntentions(view),
     ...phpVoidReturnValueIntentions(view),
   ],
   // Alt+Enter lists local rows from `intentions`, not `quickFixes`: the caret intention covers
@@ -134,6 +136,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpTraditionalArrayLiteralFixes(view, from, to),
     ...phpUnnecessaryDoubleQuotesFixes(view, from, to),
     ...phpArrayPushSingleElementFixes(view, from, to),
+    ...phpModernCallFixes(view, from, to),
     ...phpVoidReturnValueFixes(view, from, to),
   ],
   generate: phpGenerateEntries,
