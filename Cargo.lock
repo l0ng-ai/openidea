@@ -5485,6 +5485,7 @@ name = "ide-run"
 version = "0.1.64"
 dependencies = [
  "blake3",
+ "criterion",
  "dunce",
  "encoding_rs",
  "ide-build",
