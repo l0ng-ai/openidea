@@ -221,6 +221,45 @@ describe("composerModel markdown & code-block ergonomics", () => {
 });
 
 describe("composer draft persistence", () => {
+  it("keeps another window's saved draft when typing in a different task", () => {
+    const olderWindow = useAgents.getState().composers;
+    updateComposer("one", { text: "Check the migration" });
+    flushComposerDrafts();
+
+    useAgents.setState({ composers: olderWindow });
+    updateComposer("two", { text: "Explain the build failure" });
+    flushComposerDrafts();
+    const saved = loadSavedComposerDrafts();
+    expect(saved.get("one")?.text).toBe("Check the migration");
+    expect(saved.get("two")?.text).toBe("Explain the build failure");
+  });
+
+  it("does not bring back a draft cleared in another window when clearing a different task", () => {
+    updateComposer("one", { text: "Already sent" });
+    updateComposer("two", { text: "Discard this" });
+    flushComposerDrafts();
+    const olderWindow = loadSavedComposerDrafts();
+    updateComposer("one", emptyDraft());
+
+    useAgents.setState({ composers: olderWindow });
+    updateComposer("two", emptyDraft());
+    expect(loadSavedComposerDrafts().size).toBe(0);
+  });
+
+  it("saves a draft that didn't fit once another one makes room", () => {
+    updateComposer("two", { text: "Discard this" });
+    flushComposerDrafts();
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    updateComposer("one", { text: "Check the migration" });
+    flushComposerDrafts();
+    full.mockRestore();
+
+    updateComposer("two", emptyDraft());
+    expect(loadSavedComposerDrafts().get("one")?.text).toBe("Check the migration");
+  });
+
   it("debounces keystroke persistence, flushes on demand/clear, and omits images", () => {
     vi.useFakeTimers();
     const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
@@ -554,6 +593,31 @@ describe("ACP prompt suggestions ghost text", () => {
 });
 
 describe("Prompt Stash", () => {
+  function editWithDraft() {
+    const original = { id: "queued", prompt: { text: "Check the notes", files: [], images: [] } };
+    const stashed = { ...emptyDraft(), text: "Update the checklist", targetProvider: "claude" };
+    useAgents.setState({ queuedEdits: new Map([[ID, { original, stashed }]]) });
+    updateComposer(ID, { text: "Check the notes and links" });
+  }
+
+  it("puts the preserved draft back when stashing an edited queued message", () => {
+    editWithDraft();
+    stashComposerDraft(ID);
+    expect(composerDraft(ID)).toMatchObject({ text: "Update the checklist", targetProvider: "claude" });
+    expect(loadSavedStashes().map((s) => s.text)).toEqual(["Check the notes and links"]);
+    expect(useAgents.getState().queuedEdits.has(ID)).toBe(false);
+  });
+
+  it("keeps the edit and the preserved draft when restoring a different prompt", () => {
+    updateComposer(ID, { text: "Read the setup instructions" });
+    const saved = stashComposerDraft(ID)!;
+    editWithDraft();
+    restoreStashedPrompt(ID, saved.id);
+    expect(composerDraft(ID).text).toBe("Read the setup instructions");
+    expect(loadSavedStashes().map((s) => s.text)).toEqual(["Check the notes and links", "Update the checklist"]);
+    expect(useAgents.getState().queuedEdits.has(ID)).toBe(false);
+  });
+
   it("stashes, swaps on restore without losing current draft or images, persists, and deletes stashes", () => {
     const img = { mimeType: "image/png", data: "AAA", name: "shot.png" };
     updateComposer(ID, { text: "first draft", files: [{ path: "/p/a.ts", rel: "a.ts" }], images: [img] });

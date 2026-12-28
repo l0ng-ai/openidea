@@ -95,6 +95,7 @@
   min-width: 0;
   min-height: 0;
   padding: 6px 0 0 8px;
+  background: var(--bg-console);
   overflow: hidden;
   outline: none;
   position: relative;
