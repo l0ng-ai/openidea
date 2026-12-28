@@ -20,7 +20,6 @@ import {
 } from "@/editor/api";
 import { onServerSettled } from "@/editor/lsp/availability";
 import { inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
-import { withDocument } from "@/editor/lsp/files";
 import { lspRequest } from "@/editor/lsp/lsp";
 import {
   ancestryResolution,
@@ -587,9 +586,8 @@ export function pythonInheritanceExtension(ctx: EditorDocContext): Extension {
           facts,
           index: project.index,
           enabled,
-          factsOf: (path) =>
-            withDocument(path, (doc) => lspRequest(() => commands.docPythonFacts(doc))).catch(() => null),
-          outlineOf: (path) => withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc))).catch(() => []),
+          factsOf: (path) => lspRequest(() => commands.docPythonFactsAt(path)).catch(() => null),
+          outlineOf: (path) => lspRequest(() => commands.docPythonOutlineAt(path)).catch(() => []),
           subclasses: project.subclasses,
         });
         if (disposed || mine !== sequence || view.state.doc !== text) return;

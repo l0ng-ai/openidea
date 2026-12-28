@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { editorsFor, onEditorEvent, useEditorRegistry } from "@/editor/api";
 import { onLspRefresh } from "@/editor/lsp/availability";
+import { lspRequest } from "@/editor/lsp/lsp";
 import { projectPythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
 import { call, commands, IpcError, nextRequestId, onIdeEvent, type OutlineItem, type Pos } from "@/platform/ipc";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -95,7 +96,12 @@ export const inheritedDeps = (path: string, doc: number, python = false): Inheri
   supertypes: python
     ? (p, pos) => pythonSupertypesOf(p, pos)
     : (p, pos) => (p === path ? supertypesOf(doc, pos) : withDoc(p, (d) => supertypesOf(d, pos))),
-  outline: (p) => (p === path ? call(commands.docOutline(doc)) : withDoc(p, (d) => call(commands.docOutline(d)))),
+  outline: (p) =>
+    p === path
+      ? call(commands.docOutline(doc))
+      : python
+        ? lspRequest(() => commands.docPythonOutlineAt(p))
+        : withDoc(p, (d) => call(commands.docOutline(d))),
 });
 
 /** Whether a type hierarchy request for the first type reaches a server (none supporting it answers `unavailable`). */

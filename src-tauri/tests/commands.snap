@@ -405,6 +405,8 @@ doc_open_untitled                            always             project_host bin
 doc_open_virtual                             always             project_host bindings async
 doc_outline                                  always             project_host bindings async
 doc_python_facts                             always             project_host bindings async
+doc_python_facts_at                          always             project_host bindings async
+doc_python_outline_at                        always             project_host bindings async
 doc_rearrange                                always             project_host bindings async
 doc_reload_from_disk                         always             project_host bindings async
 doc_remember_encoding                        always             project_host bindings async
