@@ -624,6 +624,7 @@ const TREE_EXIT_WAIT: Duration = Duration::from_secs(5);
 /// The result of one ownership read for a run or debug session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OwnershipState {
+    /// The run or debuggee owns these processes at the time of this read.
     Live(Ownership),
     /// Skip this sample. The session has no known local debuggee yet (or is remote),
     /// or its Windows job lock is busy. A busy job must never fall back to root only.

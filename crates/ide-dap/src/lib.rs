@@ -3047,6 +3047,7 @@ impl DebugManager {
     }
 
     /// The local debuggee's subtree, excluding the adapter and its other children.
+    /// Returns `Pending` for an unknown or remote debuggee or a busy Windows job lock, `Ended` if the session is gone.
     pub fn local_debuggee_state(&self, s: DebugSessionId) -> OwnershipState {
         let (_session, root) = match self.local_debuggee(s) {
             Ok(Some(local)) => local,

@@ -1380,6 +1380,7 @@ impl ProcessManager {
     }
 
     /// Processes owned by the current run, including after a build hands off to its program.
+    /// Returns `Ended` if the run has exited, is unknown, or has no PID.
     pub fn ownership_state(&self, id: RunId) -> OwnershipState {
         let Ok(entry) = self.entry(id) else { return OwnershipState::Ended };
         if entry.exited.load(Ordering::Acquire) {
