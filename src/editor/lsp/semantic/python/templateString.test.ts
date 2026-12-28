@@ -414,6 +414,31 @@ describe("Python f-string and t-string conversion", () => {
     expect(ipc.sdkPythonInterpreter).toHaveBeenCalledWith("/opt/python3.14");
   });
 
+  it("reads requires-python from the file's workspace member and caches it per member", async () => {
+    useProject.setState({
+      project: {
+        root: "/ws",
+        workspace: { version: 1, name: "ws", projects: ["/ws", "/ws/py314", "/ws/py312"] },
+      },
+    } as never);
+    files.readFileLines.mockImplementation(async (path: string) => {
+      if (path === "/ws/pyproject.toml") return ['requires-python = ">=3.12"'];
+      if (path === "/ws/py314/pyproject.toml") return ['requires-python = ">=3.14"'];
+      if (path === "/ws/py312/pyproject.toml") return ['requires-python = ">=3.12"'];
+      return null;
+    });
+    // The workspace root allows only 3.12; the member allows 3.14, so t-strings are offered.
+    expect(await converted(`x = f"a"¦\n`, { path: "/ws/py314/a.py" })).toBe(`x = t"a"\n`);
+    expect(await converted(`x = f"b"¦\n`, { path: "/ws/py314/b.py" })).toBe(`x = t"b"\n`);
+    expect(files.readFileLines.mock.calls.filter(([p]) => p === "/ws/py314/pyproject.toml")).toHaveLength(1);
+    expect(files.readFileLines).not.toHaveBeenCalledWith("/ws/pyproject.toml");
+    // A member that allows only 3.12 refuses the conversion without asking the interpreter.
+    expect(await converted(`x = f"a"¦\n`, { path: "/ws/py312/a.py" })).toBeNull();
+    expect(await converted(`x = t"a"¦\n`, { path: "/ws/py312/b.py" })).toBeNull();
+    expect(files.readFileLines.mock.calls.filter(([p]) => p === "/ws/py312/pyproject.toml")).toHaveLength(1);
+    expect(ipc.sdkPythonEffective).not.toHaveBeenCalled();
+  });
+
   it("returns nothing once the request is aborted", async () => {
     files.readFileLines.mockClear();
     expect(await actionOf(mount(`x = f"a"¦\n`), AbortSignal.abort())).toBeUndefined();

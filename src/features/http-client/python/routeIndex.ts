@@ -94,9 +94,7 @@ export async function pythonEndpointsOf(root: string, path: string, text: string
   const source = sourceAt(root, ipcPath(path), text);
   if (!source) return [];
   files.set(source.path, parsePython(source));
-  return routesOf([...files.values()])
-    .filter((r) => r.path === source.path)
-    .map((r) => entry({ ...r, path }));
+  return routesOf([...files.values()], source.path).map((r) => entry({ ...r, path }));
 }
 
 function current(root: string): Index {
