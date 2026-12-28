@@ -2,9 +2,15 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { EditorDocContext } from "@/editor/api";
-import { diagnosticsFor, setFileDiagnostics } from "@/editor/lsp/diagnostics";
+import { diagnosticsFor, setFileDiagnostics, subscribeDiagnostics } from "@/editor/lsp/diagnostics";
 import { PYTHON_OVERRIDE_INSPECTION } from "@/platform/inspections";
-import type { ClassInheritance, OutlineItem, PythonFacts, Range } from "@/platform/ipc";
+import {
+  emitLocalIdeEvent,
+  type ClassInheritance,
+  type OutlineItem,
+  type PythonFacts,
+  type Range,
+} from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 
@@ -15,6 +21,9 @@ const mocks = vi.hoisted(() => ({
   docPythonOutlineAt: vi.fn<(path: string) => Promise<unknown>>(),
   docOpen: vi.fn<(path: string) => Promise<unknown>>(),
   docClose: vi.fn<(doc: number) => Promise<unknown>>(),
+  graphLoaded: true,
+  graphPaths: new Set<string>(),
+  settleListeners: [] as (() => void)[],
   graph: [
     { path: "/p/a.py", line: 0, col: 6, name: "Child", bases: ["Base"] },
     { path: "/p/base.py", line: 0, col: 6, name: "Base", bases: [] },
@@ -40,6 +49,13 @@ vi.mock("@tauri-apps/api/core", () => ({ Channel: class {} }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ listen: async () => () => {} }),
 }));
+vi.mock("@/editor/lsp/availability", async (orig) => ({
+  ...(await orig<object>()),
+  onServerSettled: (fn: () => void) => {
+    mocks.settleListeners.push(fn);
+    return () => {};
+  },
+}));
 vi.mock("@/editor/lsp/lsp", async () => {
   const { Facet } = await import("@codemirror/state");
   return {
@@ -52,7 +68,11 @@ vi.mock("@/editor/navigation/inheritanceGraph", async (orig) => {
   const real = await orig<typeof import("@/editor/navigation/inheritanceGraph")>();
   const index = real.inheritanceIndex(mocks.graph, { readFiles: async () => new Map() });
   const project = { classes: mocks.graph, index, subclasses: index.subclasses };
-  return { ...real, projectPythonIndex: async () => project };
+  return {
+    ...real,
+    projectPythonIndex: async () => project,
+    inheritanceGraphPaths: () => (mocks.graphLoaded ? Promise.resolve(new Set(mocks.graphPaths)) : null),
+  };
 });
 
 const PATH = "/p/a.py";
@@ -157,6 +177,30 @@ const BASE_OUTLINE: OutlineItem[] = [
   },
 ];
 
+const BASE_FACTS_IMPLEMENTING_RUN: PythonFacts = {
+  ...BASE_FACTS,
+  classes: [
+    {
+      ...BASE_FACTS.classes[0]!,
+      methods: [
+        ...BASE_FACTS.classes[0]!.methods,
+        {
+          name: "run",
+          selection: range(1, 8, 1, 11),
+          definitionLine: 1,
+          params: ["self"],
+          abstractMethod: false,
+          overrideDecorated: false,
+          body: { kind: "other" },
+          unusedReceiver: null,
+        },
+      ],
+    },
+  ],
+};
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const views: EditorView[] = [];
 
 function mount(doc: string) {
@@ -176,6 +220,8 @@ beforeEach(() => {
     mocks.docClose,
   ])
     fn.mockReset();
+  mocks.graphLoaded = true;
+  mocks.graphPaths = new Set(mocks.graph.map((cls) => cls.path));
   useProject.setState({ settings: null });
 });
 
@@ -205,4 +251,128 @@ it("reads another Python file's facts and outline by path, without opening it as
   expect(mocks.docPythonOutlineAt).toHaveBeenCalledWith(BASE_PATH);
   expect(mocks.docOpen).not.toHaveBeenCalled();
   expect(mocks.docClose).not.toHaveBeenCalled();
+});
+
+async function runInitial() {
+  mocks.docOutline.mockResolvedValue(CHILD_OUTLINE);
+  mocks.docPythonFacts.mockResolvedValue(CHILD_FACTS);
+  mocks.docPythonFactsAt.mockResolvedValue(BASE_FACTS);
+  mocks.docPythonOutlineAt.mockResolvedValue(BASE_OUTLINE);
+  mount(SRC);
+  await vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(1), { timeout: 3000 });
+}
+
+it("reuses the active outline and related-file reads for an unchanged-text refresh", async () => {
+  await runInitial();
+  expect(mocks.docOutline).toHaveBeenCalledTimes(1);
+  expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(1);
+  expect(mocks.docPythonOutlineAt).toHaveBeenCalledTimes(1);
+  let publications = 0;
+  const off = subscribeDiagnostics(PATH, () => {
+    publications++;
+  });
+  try {
+    useProject.setState({
+      settings: {
+        inspections: {
+          profile: "default",
+          default: { [PYTHON_OVERRIDE_INSPECTION]: { severity: "error" } },
+          project: {},
+          ideProfiles: {},
+          projectProfiles: {},
+        },
+      } as never,
+    });
+    await vi.waitFor(() => expect(publications).toBe(1), { timeout: 3000 });
+    expect(diagnosticsFor(PATH)[0]).toMatchObject({ severity: "error" });
+    expect(mocks.docOutline).toHaveBeenCalledTimes(1);
+    expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(1);
+    expect(mocks.docPythonOutlineAt).toHaveBeenCalledTimes(1);
+  } finally {
+    off();
+  }
+});
+
+it("refreshes when a base file changes and re-reads it, reusing the active outline", async () => {
+  await runInitial();
+  mocks.docPythonFactsAt.mockResolvedValue(BASE_FACTS_IMPLEMENTING_RUN);
+  emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [BASE_PATH], removed: [] });
+  await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]), { timeout: 3000 });
+  expect(mocks.docOutline).toHaveBeenCalledTimes(1);
+  expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(2);
+  expect(mocks.docPythonOutlineAt).toHaveBeenCalledTimes(2);
+});
+
+it("refreshes a document when one of its related paths changes even if the graph does not know it", async () => {
+  await runInitial();
+  mocks.graphPaths = new Set([PATH]);
+  mocks.docPythonFactsAt.mockResolvedValue(BASE_FACTS_IMPLEMENTING_RUN);
+  emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [BASE_PATH], removed: [] });
+  await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]), { timeout: 3000 });
+  expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(2);
+  expect(mocks.docPythonOutlineAt).toHaveBeenCalledTimes(2);
+});
+
+it("does not re-read outlines or facts when an unrelated Python file changes", async () => {
+  await runInitial();
+  let publications = 0;
+  const off = subscribeDiagnostics(PATH, () => {
+    publications++;
+  });
+  try {
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/p/other.py"], removed: [] });
+    await wait(700);
+    expect(publications).toBe(0);
+    expect(mocks.docOutline).toHaveBeenCalledTimes(1);
+    expect(mocks.docPythonFacts).toHaveBeenCalledTimes(1);
+    expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(1);
+    expect(mocks.docPythonOutlineAt).toHaveBeenCalledTimes(1);
+  } finally {
+    off();
+  }
+});
+
+it("refreshes a document when its own file changes even if the graph knows no paths", async () => {
+  await runInitial();
+  mocks.graphPaths = new Set();
+  let publications = 0;
+  const off = subscribeDiagnostics(PATH, () => {
+    publications++;
+  });
+  try {
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [PATH], removed: [] });
+    await vi.waitFor(() => expect(publications).toBe(1), { timeout: 3000 });
+    expect(mocks.docOutline).toHaveBeenCalledTimes(1);
+    expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(1);
+  } finally {
+    off();
+  }
+});
+
+it("refreshes open documents when the inheritance graph is unknown", async () => {
+  await runInitial();
+  mocks.graphLoaded = false;
+  let publications = 0;
+  const off = subscribeDiagnostics(PATH, () => {
+    publications++;
+  });
+  try {
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/p/other.py"], removed: [] });
+    await vi.waitFor(() => expect(publications).toBe(1), { timeout: 3000 });
+    expect(mocks.docOutline).toHaveBeenCalledTimes(1);
+    expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(1);
+  } finally {
+    off();
+  }
+});
+
+it("refreshes every open document and re-reads outlines and related files when the server settles", async () => {
+  await runInitial();
+  expect(mocks.settleListeners.length).toBeGreaterThan(0);
+  mocks.docPythonFactsAt.mockResolvedValue(BASE_FACTS_IMPLEMENTING_RUN);
+  for (const settle of mocks.settleListeners) settle();
+  await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]), { timeout: 3000 });
+  expect(mocks.docOutline).toHaveBeenCalledTimes(2);
+  expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(2);
+  expect(mocks.docPythonOutlineAt).toHaveBeenCalledTimes(2);
 });

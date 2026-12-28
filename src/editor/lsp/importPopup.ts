@@ -262,9 +262,9 @@ const importPopupPlugin = ViewPlugin.fromClass(
       const state = view.state;
       if (!context || !this.ready(context, state)) return;
       const head = state.selection.main.head;
-      if (!importPopupAllowedAt(state, head)) return;
       const diagnostic = unresolvedNameAt(diagnosticsFor(context.path), state.doc, head);
       if (!diagnostic) return;
+      if (!importPopupAllowedAt(state, head)) return;
       const key = importPopupDiagnosticKey(diagnostic);
       if (this.shown.has(key) || this.pendingKey === key) return;
 

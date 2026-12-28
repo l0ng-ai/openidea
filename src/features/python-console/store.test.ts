@@ -60,11 +60,15 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 });
 
 const {
+  MAX_HISTORY,
   bufferedOutputUnits,
   clearOutput,
   execute,
+  historyKey,
   installConsole,
+  loadHistory,
   restartConsole,
+  saveHistory,
   settingsModule,
   stopConsole,
   tail,
@@ -82,6 +86,8 @@ installConsole();
 beforeEach(() => {
   stopConsole();
   clearOutput();
+  localStorage.clear();
+  useConsole.setState({ history: [] });
   ipc.started = null;
   ipc.stdin.mockClear();
   ipc.python = "/venv/bin/python";
@@ -303,5 +309,87 @@ describe("batched output", () => {
     runFrames(frames);
     expect(useConsole.getState()).toMatchObject({ status: "stopped", output: [], variables: [], header: null });
     expect(text()).not.toContain("secret");
+  });
+});
+
+describe("command history", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useConsole.setState({ status: "idle", history: [] });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it("keys history by a normalised project root", () => {
+    expect(historyKey("C:\\p")).toBe("openidea.pythonConsole.history.v1:C:/p");
+    expect(historyKey("C:/p/")).toBe("openidea.pythonConsole.history.v1:C:/p");
+    expect(historyKey("C:\\p\\")).toBe("openidea.pythonConsole.history.v1:C:/p");
+    expect(historyKey(null)).toBeNull();
+    expect(historyKey(undefined)).toBeNull();
+    expect(historyKey("/")).toBe("openidea.pythonConsole.history.v1:/");
+  });
+
+  it("persists executed commands under the project root", () => {
+    execute("x = 1");
+    execute("x = 2");
+    expect(useConsole.getState().history).toEqual(["x = 1", "x = 2"]);
+    expect(JSON.parse(localStorage.getItem("openidea.pythonConsole.history.v1:/p") ?? "[]")).toEqual([
+      "x = 1",
+      "x = 2",
+    ]);
+  });
+
+  it("caps persisted history at 200 and skips consecutive duplicates", () => {
+    execute("x = 1");
+    execute("x = 1");
+    expect(loadHistory("/p")).toEqual(["x = 1"]);
+    for (let i = 0; i < MAX_HISTORY + 5; i++) execute(`v${i}`);
+    const history = useConsole.getState().history;
+    expect(history).toHaveLength(MAX_HISTORY);
+    expect(history[0]).toBe("v5");
+    expect(history[history.length - 1]).toBe("v204");
+    expect(loadHistory("/p")).toEqual(history);
+  });
+
+  it("restores saved history for the same project and ignores other projects", () => {
+    saveHistory("/p", ["a", "b"]);
+    expect(loadHistory("/p")).toEqual(["a", "b"]);
+    expect(loadHistory("/other")).toEqual([]);
+    expect(loadHistory(null)).toEqual([]);
+  });
+
+  it("shares history across separator and trailing-slash spellings", () => {
+    saveHistory("C:\\p\\", ["a"]);
+    expect(loadHistory("C:/p")).toEqual(["a"]);
+  });
+
+  it("saves the old project's history and loads the new project's history on a project switch", () => {
+    saveHistory("/other", ["from other"]);
+    useConsole.setState({ history: ["from p"] });
+    project.listener!({ project: { root: "/other" } }, { project: { root: "/p" } });
+    expect(loadHistory("/p")).toEqual(["from p"]);
+    expect(useConsole.getState().history).toEqual(["from other"]);
+  });
+
+  it("keeps executing when storage throws", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    expect(loadHistory("/p")).toEqual([]);
+    expect(() => saveHistory("/p", ["x"])).not.toThrow();
+    expect(() => execute("x = 1")).not.toThrow();
+    expect(useConsole.getState().history).toEqual(["x = 1"]);
+  });
+
+  it("loads saved history when the store module initialises for the open project", async () => {
+    localStorage.setItem("openidea.pythonConsole.history.v1:/p", JSON.stringify(["saved"]));
+    vi.resetModules();
+    const fresh = await import("./store");
+    expect(fresh.useConsole.getState().history).toEqual(["saved"]);
   });
 });

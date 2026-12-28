@@ -57,7 +57,8 @@ describe("development worktrees", () => {
 
   it("allows exactly one launcher during concurrent starts and releases the lock", async () => {
     const port = await freePort();
-    const session = { worktree: "/repo/idea", identifier: worktreeId("/repo/idea"), pid: process.pid };
+    const root = `/repo/idea-${process.pid}`;
+    const session = { worktree: root, identifier: worktreeId(root), pid: process.pid };
     const claims = await Promise.all(Array.from({ length: 8 }, () => claimSession(session, port)));
     const owners = claims.filter((claim) => "server" in claim);
     for (const owner of owners) servers.push(owner.server);
@@ -72,17 +73,23 @@ describe("development worktrees", () => {
 
   it("keeps different worktrees independent even when their control ports collide", async () => {
     const port = await freePort();
-    for (const root of ["/repo/a", "/repo/b"]) {
+    const [first, second] = [`/repo/a-${process.pid}`, `/repo/b-${process.pid}`];
+    for (const root of [first, second]) {
       // oxlint-disable-next-line no-await-in-loop -- both claims share one control port and are asserted in order
       const claim = await claimSession({ worktree: root, identifier: worktreeId(root), pid: process.pid }, port);
       expect("server" in claim).toBe(true);
       if ("server" in claim) servers.push(claim.server);
     }
-    const repeated = await claimSession(
-      { worktree: "/repo/b", identifier: worktreeId("/repo/b"), pid: process.pid },
-      port,
-    );
-    expect("existing" in repeated && repeated.existing.worktree).toBe("/repo/b");
+    const repeated = await claimSession({ worktree: second, identifier: worktreeId(second), pid: process.pid }, port);
+    expect("existing" in repeated && repeated.existing.worktree).toBe(second);
+  });
+
+  it.runIf(process.platform === "win32")("claims a named pipe on Windows, which can reserve any port", async () => {
+    const root = `/repo/idea-pipe-${process.pid}`;
+    const claim = await claimSession({ worktree: root, identifier: worktreeId(root), pid: process.pid });
+    if (!("server" in claim)) throw new Error("Expected a new session");
+    servers.push(claim.server);
+    expect(claim.server.address()).toBe(`\\\\.\\pipe\\${worktreeId(root)}-0`);
   });
 
   it("keeps runtime arguments intact and applies the actual Vite URL last", () => {

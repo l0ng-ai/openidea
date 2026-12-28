@@ -1023,6 +1023,14 @@ impl Host {
                         vcs_status_flight.invalidate();
                         libraries_flight.invalidate();
                     }
+                    if !batch.created.is_empty()
+                        || !batch.removed.is_empty()
+                        || !batch.ignore_rules.is_empty()
+                        || !batch.excluded_dirs.is_empty()
+                        || batch.modified.iter().any(|p| ide_build::maven::is_load_input_path(p))
+                    {
+                        ide_build::maven::invalidate_loads(&root);
+                    }
                     let (ignored, ignored_gone) = ignored_changes(batch);
                     index.ignore_rules_changed(&batch.ignore_rules);
                     index.update(&reported(batch, &changed, &ignored), &reported(batch, &batch.removed, &ignored_gone));
@@ -2264,6 +2272,7 @@ impl Project {
         self.run_configs_flight.invalidate();
         self.vcs_status_flight.invalidate();
         self.libraries_flight.invalidate();
+        ide_build::maven::invalidate_loads(&self.root);
         *self.observability_catalog.lock() = None;
         *self.observability_index.lock() = None;
     }

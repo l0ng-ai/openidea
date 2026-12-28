@@ -101,6 +101,8 @@ When it has a package's details from PyPI, the pane also lists the project's lin
 
 The **+** button in its toolbar installs a package from elsewhere: **Install from Version Control…** takes a repository URL (`git+https://…`; a plain `https://`, `ssh://` or `git@host:path` URL is installed with Git), **Install from Disk…** a project directory or a wheel or source archive; a relative path is relative to the project, and a name alone is a folder, never a PyPI package. With **Install as editable (-e)**, a project directory is installed in editable mode, so changes to its sources apply without reinstalling. Only a local directory can be editable: to edit a repository's code, clone it and install the clone from disk.
 
+Requirements files (`requirements.txt`, `requirements-dev.txt`, and other `.txt` files in a `requirements` folder, except constraints files) are highlighted as pip requirements. At the start of a requirement line, package-name completion suggests the packages installed in the project's Python interpreter, with their installed versions, without looking anything up on PyPI.
+
 Other options on the page:
 
 - **Activate virtualenv** (section **Terminal**): new terminal sessions run the virtualenv's activate script.
@@ -367,6 +369,33 @@ matplotlib figures from runs, debug sessions and the Python Console go to the **
 - A run that sets `MPLBACKEND` itself keeps its backend, including one inherited from the login shell or the project's `.envrc`. A `backend:` line in `matplotlibrc` is overridden.
 - The IDE's backend is found through `PYTHONPATH`. A child process that drops `PYTHONPATH` but keeps `MPLBACKEND` (`python -I`, or `subprocess` with a replaced `env`) cannot import it; unset `MPLBACKEND` for that process.
 - Turn it off with **Show plots in tool window** on **Settings › Languages & Frameworks › Python Interpreter**.
+
+## Python Console
+
+The **Python Console** tool window (bottom) runs an interactive interpreter of the project interpreter — the one the status bar shows, in a workspace the one of the active file's member — in the project root, with the project's source roots and the interpreter's added paths on `PYTHONPATH`. Open it from **View › Tool Windows › Python Console** or with **Python Console** in Find Action; until you first open it, it sits under the tool window stripe's **…** menu. A Docker or Compose interpreter runs the console in its container. Without an interpreter the window shows **No Python interpreter**, with **Interpreter Settings…** and **Retry**.
+
+The toolbar has **Restart Console** (starts a new interpreter and clears the output; the variables are lost), **Stop Console** (ends the process; disabled while stopped — the next command starts a new one, keeping the output), **Clear** (clears the output; the interpreter and its variables stay; also **Clear Console** in Find Action) and **Show Variables** (toggles the variables pane to the right of the output; shown by default, the choice is remembered; also in Find Action). The text beside the buttons shows the interpreter, such as `Python 3.12.1 (IPython 8.20.0)`, and adds the Django version when Django is set up.
+
+Type code in the box below the output and press `Enter` to run it; `Shift+Enter` adds a line. `↑` and `↓` recall earlier commands from the first and last line of the box while no code runs; the last 200 commands are kept, and a command repeated right after itself is stored once. Each command is echoed with `>>>` and `...` prompts, output keeps its ANSI colours, error output is red, and the exit code is shown when the process ends. While code runs, the box answers its `input()` prompts: press `Enter` to send the line. Commands sent with **Execute Selection in Python Console** while another runs wait in a queue.
+
+The driver runs code in IPython when the interpreter's environment has IPython, so magics such as `%timeit` work; without it, it uses a plain interpreter with its own `__main__`, where a trailing expression prints its value as at the `>>>` prompt. `exit()` and `quit()` end the console process. matplotlib figures opened in the console go to the **Plots** tool window, as under [Plots](#plots).
+
+**Show Variables** lists the console's variables after each command, sorted by name, showing the name, type and a shortened `repr()` (strings to 200 characters). Names starting with `_`, modules, IPython's own names and names imported for Django whose value is unchanged are hidden; a failing `__repr__` is shown as an error.
+
+### Django console
+
+In a project with a `manage.py` (the deepest one whose folder contains the active file, else the project's shallowest), the console is set up as a Django console. It puts `manage.py`'s folder first on the import path, sets `DJANGO_SETTINGS_MODULE` from the module `manage.py` names (`os.environ.setdefault(…)` or `os.environ[…] = …`) unless the environment already sets it, runs `django.setup()`, and imports the names `manage.py shell` provides (on Django 5.2+, the models; on 6.0+ also `settings`, `timezone`, functions and the rest). Those imports stay out of the variables pane until you assign over a name. When `manage.py` names no settings module, Django is set up only if the environment sets `DJANGO_SETTINGS_MODULE`. If setup fails, its traceback is printed and the console continues without Django.
+
+### Execute Selection in Python Console
+
+**Execute Selection in Python Console** in the editor's context menu, in Find Action, or `⌥⇧E` / `Alt+Shift+E` in Python files opens the console without taking focus and runs the selection. With no selection it runs the caret's line. The code is dedented; a selection that starts after a line's indentation gets that indentation back first, so its lines dedent together. A selection of only whitespace does nothing. Commands are queued, and a stopped console is started first.
+
+### Console limitations
+
+- The input box is a plain text box: there is no completion or syntax highlighting.
+- A running command cannot be interrupted: **Stop Console** and **Restart Console** end the process (and its variables).
+- The command history is saved per project and is there again after a restart; the output and the variables are not. Changing the project stops the console and clears them.
+- Only the last 1,000,000 characters of output are kept.
 
 ## Debugging
 

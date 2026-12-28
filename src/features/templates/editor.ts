@@ -779,6 +779,9 @@ export function expandPostfixAtCaret(view: EditorView): boolean {
 // ---------------------------------------------------------------------------
 // Completion
 
+/** Keys that can't name a member where they are keywords, so what is typed after the dot means the template. */
+const STATEMENT_KEYS = new Set(["else", "for", "if", "return", "switch", "try", "while"]);
+
 export const templateCompletionSource: CompletionSource = (ctx: CompletionContext): CompletionResult | null => {
   const { state, pos } = ctx;
   if (state.field(templateLookup, false)) return templateLookupSource(ctx) as CompletionResult | null;
@@ -791,12 +794,15 @@ export const templateCompletionSource: CompletionSource = (ctx: CompletionContex
     const found = postfixAt(state, pos);
     if (!found || !found.templates.length) return null;
     const { target } = found;
+    const typed = state.sliceDoc(target.dot + 1, pos);
     const options: Completion[] = found.templates.map((t) => ({
       label: t.key,
       detail: t.description,
       type: "snippet",
-      boost: -10,
-      section: { name: "Postfix", rank: 99 },
+      // `cond.if` is the template: above the members that only contain the letters.
+      ...(t.key === typed && STATEMENT_KEYS.has(typed)
+        ? { preferExact: true }
+        : { boost: -10, section: { name: "Postfix", rank: 99 } }),
       apply: (view: EditorView) => {
         const now = findPostfixTarget(
           view.state,
@@ -806,7 +812,9 @@ export const templateCompletionSource: CompletionSource = (ctx: CompletionContex
         applyPostfix(view, t, now ? { ...now, end: view.state.selection.main.head } : target);
       },
     }));
-    return { from: target.dot + 1, options, validFor: /^\w*$/ };
+    const validFor = (text: string) =>
+      text === typed || (/^\w*$/.test(text) && !STATEMENT_KEYS.has(typed) && !STATEMENT_KEYS.has(text));
+    return { from: target.dot + 1, options, validFor };
   }
   if (!word || !useLiveTemplateOptions.getState().showInCompletion) return null;
   return liveTemplateOptions(state, pos, word);
