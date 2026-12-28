@@ -725,7 +725,8 @@ struct Inherited {
     version: Option<String>,
     properties: HashMap<String, String>,
     deps: Vec<RawDep>,
-    managed: Vec<RawDep>,
+    /// Copy-on-write so modules that add no `<dependencyManagement>` share their parent's table.
+    managed: std::rc::Rc<Vec<RawDep>>,
     plugins: Vec<RawPlugin>,
     managed_plugins: Vec<RawPlugin>,
     /// A module usually inherits its compiler level from the parent's (managed) plugin
@@ -746,6 +747,9 @@ struct Inherited {
 }
 
 fn merge_by<T: Clone>(base: &mut Vec<T>, own: &[T], key: impl Fn(&T) -> String) {
+    if own.is_empty() {
+        return;
+    }
     let mut index: HashMap<String, usize> = base.iter().enumerate().map(|(i, b)| (key(b), i)).collect();
     for item in own {
         match index.get(&key(item)) {
@@ -778,6 +782,17 @@ fn merge_plugins(base: &mut Vec<RawPlugin>, own: &[RawPlugin]) {
 
 const MAX_PARENT_DEPTH: usize = 10;
 
+/// What scopes a cached [`Inherited`] context beyond its POM path and module packaging.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ContextScope {
+    /// No `-P`/`-D` options from `.mvn/maven.config` and no file-activated profiles.
+    Default,
+    /// Shared across every module reading this `.mvn/maven.config`.
+    Config(PathBuf),
+    /// Depends on a specific project folder ([`Inherited::per_project`]).
+    Project(PathBuf),
+}
+
 struct Resolver {
     local_repo: Option<PathBuf>,
     activation: ProfileActivation,
@@ -786,7 +801,9 @@ struct Resolver {
     poms: HashMap<PathBuf, Option<RawPom>>,
     /// A parent's active profiles can differ by module packaging even with the same
     /// `maven.config` (or project folder when [`Inherited::per_project`]).
-    contexts: HashMap<(PathBuf, PathBuf, String), Inherited>,
+    contexts: HashMap<(PathBuf, ContextScope, String), Inherited>,
+    /// Managed dependencies of an imported BOM, already interpolated with the BOM's own properties.
+    resolved_boms: HashMap<PathBuf, std::rc::Rc<Vec<RawDep>>>,
     /// By POM, the parent Maven reads through `relativePath` ([`Resolver::maven_parent`]).
     maven_parents: HashMap<PathBuf, Option<PathBuf>>,
     /// Maven may import a BOM the resolver couldn't read or identify.
@@ -798,7 +815,7 @@ struct Resolver {
     /// The projects of the reactor, by coordinates: Maven imports a BOM from them before it looks
     /// in the repositories. Empty until they are known ([`read_reactor`]).
     own: HashMap<(String, String, String), PathBuf>,
-    /// The BOMs of `own` being read.
+    /// The BOMs being read, to break workspace and repository import cycles.
     importing: Vec<PathBuf>,
     /// The open POMs that stand in for a parent Maven looks for in the repositories only, by
     /// coordinates; none for those of several POMs.
@@ -1049,6 +1066,7 @@ impl Resolver {
             configs: HashMap::new(),
             poms: HashMap::new(),
             contexts: HashMap::new(),
+            resolved_boms: HashMap::new(),
             maven_parents: HashMap::new(),
             untracked_import: false,
             imported: HashSet::new(),
@@ -1303,8 +1321,16 @@ impl Resolver {
     /// project in `project_dir` is built.
     fn context(&mut self, path: &Path, project_dir: &Path, packaging: &str, depth: usize) -> Inherited {
         let (config, options) = self.config(project_dir);
-        for scope in [config.as_path(), project_dir] {
-            if let Some(c) = self.contexts.get(&(path.to_path_buf(), scope.to_path_buf(), packaging.to_owned())) {
+        // Modules with no `-P`/`-D` options in `.mvn/maven.config` (including reactors without a
+        // `.mvn` directory) share one scope instead of keying on each module's own nonexistent path.
+        let shared = if options.profiles.is_empty() && options.properties.is_empty() {
+            ContextScope::Default
+        } else {
+            ContextScope::Config(config)
+        };
+        let per_project = ContextScope::Project(project_dir.to_path_buf());
+        for scope in [&shared, &per_project] {
+            if let Some(c) = self.contexts.get(&(path.to_path_buf(), scope.clone(), packaging.to_owned())) {
                 return c.clone();
             }
         }
@@ -1366,17 +1392,15 @@ impl Resolver {
                 let (g, a) = (interpolate(&m.group_id, &props), interpolate(&m.artifact_id, &props));
                 let v = interpolate(m.version.as_deref().unwrap_or_default(), &props);
                 let id = (g, a, v);
-                if let Some(bom) = self.own.get(&id).cloned() {
+                if let Some(bom) = self.own.get(&id).cloned().or_else(|| self.repo_pom(&id.0, &id.1, &id.2)) {
                     if self.importing.contains(&bom) {
                         // Maven rejects a BOM that imports itself.
                         self.incomplete = true;
                     } else {
                         self.importing.push(bom.clone());
-                        imported.extend(self.resolved_managed(&bom, depth + 1));
+                        imported.extend(self.resolved_managed(&bom, depth + 1).iter().cloned());
                         self.importing.pop();
                     }
-                } else if let Some(bom) = self.repo_pom(&id.0, &id.1, &id.2) {
-                    imported.extend(self.resolved_managed(&bom, depth + 1));
                 } else {
                     self.untracked_import = true;
                 }
@@ -1389,25 +1413,41 @@ impl Resolver {
             }
         }
         let own: Vec<RawDep> = local_managed.iter().filter(|m| m.scope.as_deref() != Some("import")).cloned().collect();
-        merge_by(&mut ctx.managed, &own, RawDep::key);
-        let mut known: HashSet<String> = ctx.managed.iter().map(|d| d.resolved_key(&props)).collect();
-        for d in imported {
-            if known.insert(d.key()) {
-                ctx.managed.push(d);
+        if !own.is_empty() {
+            merge_by(std::rc::Rc::make_mut(&mut ctx.managed), &own, RawDep::key);
+        }
+        if !imported.is_empty() {
+            let managed = std::rc::Rc::make_mut(&mut ctx.managed);
+            let mut known: HashSet<String> = managed.iter().map(|d| d.resolved_key(&props)).collect();
+            for d in imported {
+                if known.insert(d.key()) {
+                    managed.push(d);
+                }
             }
         }
-        let scope = if ctx.per_project { project_dir.to_path_buf() } else { config };
-        self.contexts.insert((path.to_path_buf(), scope, packaging.to_owned()), ctx.clone());
+        // Only parent or `pom`-packaging contexts can be inherited; skip caching leaf modules so
+        // large reactors do not retain a full managed-dependency table per module.
+        if depth > 0 || pom.packaging() == "pom" {
+            let scope = if ctx.per_project { per_project } else { shared };
+            self.contexts.insert((path.to_path_buf(), scope, packaging.to_owned()), ctx.clone());
+        }
         ctx
     }
 
     /// Managed dependencies of a BOM, interpolated with the BOM's own properties.
-    fn resolved_managed(&mut self, bom: &Path, depth: usize) -> Vec<RawDep> {
+    fn resolved_managed(&mut self, bom: &Path, depth: usize) -> std::rc::Rc<Vec<RawDep>> {
+        if let Some(cached) = self.resolved_boms.get(bom) {
+            return cached.clone();
+        }
         let dir = bom.parent().unwrap_or(Path::new("")).to_path_buf();
-        let Some(pom) = self.pom(bom) else { return Vec::new() };
+        let Some(pom) = self.pom(bom) else { return std::rc::Rc::new(Vec::new()) };
+        let prev_incomplete = std::mem::replace(&mut self.incomplete, false);
         let ctx = self.context(bom, &dir, pom.packaging(), depth);
+        let bom_incomplete = self.incomplete;
+        self.incomplete |= prev_incomplete;
         let props = self.properties_for(&pom, &ctx, &dir);
-        ctx.managed
+        let managed: Vec<RawDep> = ctx
+            .managed
             .iter()
             .map(|d| RawDep {
                 group_id: interpolate(&d.group_id, &props),
@@ -1418,7 +1458,12 @@ impl Resolver {
                 scope: d.scope.as_deref().map(|v| interpolate(v, &props)),
                 ..d.clone()
             })
-            .collect()
+            .collect();
+        let managed = std::rc::Rc::new(managed);
+        if !bom_incomplete {
+            self.resolved_boms.insert(bom.to_path_buf(), managed.clone());
+        }
+        managed
     }
 
     /// Inherited groupId, version and `<properties>` (including active profiles and
@@ -2483,7 +2528,11 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
         }
 
         let packaging = i(pom.packaging());
-        let managed: HashMap<String, &RawDep> = ctx.managed.iter().map(|m| (m.resolved_key(&props), m)).collect();
+        let managed: HashMap<String, &RawDep> = if ctx.deps.is_empty() {
+            HashMap::new()
+        } else {
+            ctx.managed.iter().map(|m| (m.resolved_key(&props), m)).collect()
+        };
         let management = |d: &RawDep| managed.get(&d.resolved_key(&props));
         let scope = |d: &RawDep| {
             d.scope
@@ -6457,6 +6506,189 @@ mod tests {
         let deps = &model.projects[0].dependencies;
         assert_eq!(deps[0].scope, "runtime");
         assert_eq!(deps[1].scope, "provided");
+    }
+
+    #[test]
+    fn multi_module_reactor_without_dot_mvn_shares_parent_and_bom_contexts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("reactor");
+        let repo = tmp.path().join("repo");
+        write(
+            &repo,
+            "g/bom/1/bom-1.pom",
+            r#"<project><groupId>g</groupId><artifactId>bom</artifactId><version>1</version><packaging>pom</packaging>
+              <properties><lib.ver>2.5</lib.ver></properties>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>lib</artifactId><version>${lib.ver}</version></dependency>
+              </dependencies></dependencyManagement>
+            </project>"#,
+        );
+        let module_count = 20usize;
+        let modules: String = (0..module_count).map(|i| format!("<module>mod-{i}</module>")).collect();
+        write(
+            &root,
+            "pom.xml",
+            &format!(
+                r#"<project><groupId>g</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+                  <dependencyManagement><dependencies>
+                    <dependency><groupId>g</groupId><artifactId>bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+                  </dependencies></dependencyManagement>
+                  <modules>{modules}</modules>
+                </project>"#
+            ),
+        );
+        for i in 0..module_count {
+            write(
+                &root,
+                &format!("mod-{i}/pom.xml"),
+                &format!(
+                    r#"<project>
+                      <parent><groupId>g</groupId><artifactId>root</artifactId><version>1</version></parent>
+                      <artifactId>mod-{i}</artifactId>
+                      <dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId></dependency></dependencies>
+                    </project>"#
+                ),
+            );
+        }
+        let mut resolver = Resolver::new(Some(repo), ProfileActivation::default());
+        let model = load_resolving(&mut resolver, &root, &[], vec![root.join("pom.xml")]);
+        assert_eq!(model.projects.len(), module_count + 1);
+        for project in &model.projects[1..] {
+            assert_eq!(project.dependencies[0].version.as_deref(), Some("2.5"));
+        }
+        // Only root (for `pom` and `jar`) and the imported BOM (`pom`) are cached; leaf `jar`
+        // modules are skipped, and every cached entry shares `ContextScope::Default`.
+        assert_eq!(resolver.contexts.len(), 3);
+        assert!(resolver.contexts.keys().all(|(_, scope, _)| *scope == ContextScope::Default));
+        assert_eq!(resolver.resolved_boms.len(), 1);
+    }
+
+    #[test]
+    fn module_maven_config_and_per_project_profiles_stay_isolated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("reactor");
+        write(
+            &root,
+            "pom.xml",
+            r#"<project><groupId>g</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+              <properties><from.config>base</from.config></properties>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>cfg</artifactId><version>${from.config}</version></dependency>
+              </dependencies></dependencyManagement>
+              <modules><module>a</module><module>b</module><module>c</module></modules>
+            </project>"#,
+        );
+        for name in ["a", "b", "c"] {
+            write(
+                &root,
+                &format!("{name}/pom.xml"),
+                &format!(
+                    r#"<project>
+                      <parent><groupId>g</groupId><artifactId>root</artifactId><version>1</version></parent>
+                      <artifactId>{name}</artifactId>
+                      <dependencies><dependency><groupId>g</groupId><artifactId>cfg</artifactId></dependency></dependencies>
+                    </project>"#
+                ),
+            );
+        }
+        write(&root, "a/.mvn/maven.config", "-Dfrom.config=custom\n");
+
+        let mut resolver = Resolver::new(None, ProfileActivation::default());
+        let model = load_resolving(&mut resolver, &root, &[], vec![root.join("pom.xml")]);
+        let version = |name: &str| {
+            model.projects.iter().find(|p| p.artifact_id == name).unwrap().dependencies[0].version.as_deref()
+        };
+        assert_eq!(version("a"), Some("custom"));
+        assert_eq!(version("b"), Some("base"));
+        assert_eq!(version("c"), Some("base"));
+        // `root` is cached once for `pom` (Default), once for `jar` (Default, shared by `b` and `c`),
+        // and once for `jar` (`Config(a/.mvn/maven.config)`).
+        assert_eq!(resolver.contexts.len(), 3);
+
+        // Now add a file-activated profile on the root parent: each module gets its own `Project` scope.
+        write(
+            &root,
+            "pom.xml",
+            r#"<project><groupId>g</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+              <properties><from.config>base</from.config><from.file>off</from.file></properties>
+              <profiles>
+                <profile>
+                  <id>flag</id>
+                  <activation><file><exists>flag.txt</exists></file></activation>
+                  <properties><from.file>on</from.file></properties>
+                </profile>
+              </profiles>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>cfg</artifactId><version>${from.config}</version></dependency>
+                <dependency><groupId>g</groupId><artifactId>file</artifactId><version>${from.file}</version></dependency>
+              </dependencies></dependencyManagement>
+              <modules><module>a</module><module>b</module><module>c</module></modules>
+            </project>"#,
+        );
+        for name in ["a", "b", "c"] {
+            write(
+                &root,
+                &format!("{name}/pom.xml"),
+                &format!(
+                    r#"<project>
+                      <parent><groupId>g</groupId><artifactId>root</artifactId><version>1</version></parent>
+                      <artifactId>{name}</artifactId>
+                      <dependencies>
+                        <dependency><groupId>g</groupId><artifactId>cfg</artifactId></dependency>
+                        <dependency><groupId>g</groupId><artifactId>file</artifactId></dependency>
+                      </dependencies>
+                    </project>"#
+                ),
+            );
+        }
+        write(&root, "b/flag.txt", "");
+
+        let model = load_with_repo(&root, None);
+        let versions = |name: &str| {
+            let project = model.projects.iter().find(|p| p.artifact_id == name).unwrap();
+            (project.dependencies[0].version.as_deref(), project.dependencies[1].version.as_deref())
+        };
+        assert_eq!(versions("a"), (Some("custom"), Some("off")));
+        assert_eq!(versions("b"), (Some("base"), Some("on")));
+        assert_eq!(versions("c"), (Some("base"), Some("off")));
+    }
+
+    #[test]
+    fn cyclic_repository_bom_import_marks_resolver_incomplete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let repo = tmp.path().join("repo");
+        write(
+            &repo,
+            "g/bom-a/1/bom-a-1.pom",
+            r#"<project><groupId>g</groupId><artifactId>bom-a</artifactId><version>1</version><packaging>pom</packaging>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>bom-b</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+              </dependencies></dependencyManagement>
+            </project>"#,
+        );
+        write(
+            &repo,
+            "g/bom-b/1/bom-b-1.pom",
+            r#"<project><groupId>g</groupId><artifactId>bom-b</artifactId><version>1</version><packaging>pom</packaging>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>bom-a</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+              </dependencies></dependencyManagement>
+            </project>"#,
+        );
+        write(
+            &root,
+            "pom.xml",
+            r#"<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>bom-a</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+              </dependencies></dependencyManagement>
+            </project>"#,
+        );
+        let mut resolver = Resolver::new(Some(repo), ProfileActivation::default());
+        load_resolving(&mut resolver, &root, &[], vec![root.join("pom.xml")]);
+        assert!(resolver.incomplete);
+        assert!(resolver.resolved_boms.is_empty());
     }
 
     #[test]
