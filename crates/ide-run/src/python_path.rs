@@ -40,14 +40,7 @@ pub fn activate_conda(
     user_set: impl Fn(&str) -> bool,
 ) -> IdeResult<()> {
     let text = prefix.to_string_lossy().into_owned();
-    // As conda names it: `base`, the name of an env in an `envs/` folder, else its full path.
-    let name = if prefix.join("condabin").is_dir() {
-        "base".to_owned()
-    } else if prefix.parent().is_some_and(|p| p.file_name().is_some_and(|n| n == "envs")) {
-        prefix.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-    } else {
-        text.clone()
-    };
+    let name = conda_env_name(prefix);
     for (key, value) in [("CONDA_PREFIX", text), ("CONDA_DEFAULT_ENV", name)] {
         if !user_set(key) {
             env.insert(key.into(), value);
@@ -73,8 +66,20 @@ pub fn activate_conda(
     Ok(())
 }
 
+/// The name conda gives the environment at `prefix`: `base` for the installation itself (it
+/// holds `condabin/`), the name of an environment in an `envs/` folder, else its full path.
+pub fn conda_env_name(prefix: &Path) -> String {
+    if prefix.join("condabin").is_dir() {
+        "base".to_owned()
+    } else if prefix.parent().is_some_and(|p| p.file_name().is_some_and(|n| n == "envs")) {
+        prefix.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    } else {
+        prefix.to_string_lossy().into_owned()
+    }
+}
+
 /// The folders `conda activate` puts on PATH for the environment at `prefix`.
-fn conda_dirs(prefix: &Path, windows: bool) -> Vec<PathBuf> {
+pub fn conda_dirs(prefix: &Path, windows: bool) -> Vec<PathBuf> {
     if !windows {
         return vec![prefix.join("bin")];
     }
