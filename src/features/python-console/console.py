@@ -146,13 +146,24 @@ def _flask_app(spec):
     """The Flask application named by `spec` (`module:attribute` or `module:factory()`)."""
     import importlib
 
-    module_name, _, target = spec.partition(":")
+    # FLASK_APP may name a file as well: `app.py`, `src/app.py:create_app()`.
+    module_name, _, target = spec.strip().partition(":")
+    if module_name.endswith(".py"):
+        module_name = os.path.normpath(module_name[:-3])
+        if os.path.isabs(module_name):
+            module_name = os.path.relpath(module_name)
+        module_name = module_name.replace(os.sep, ".")
+        if module_name.endswith(".__init__"):
+            module_name = module_name[: -len(".__init__")]
     factory = target.endswith("()")
     if factory:
         target = target[:-2]
-    if not target:
-        target = "app"
     app = importlib.import_module(module_name)
+    if not target:  # as `flask` looks for it: an app under a usual name, else a factory
+        target = next((n for n in ("app", "application") if hasattr(app, n)), None)
+        if target is None:
+            target = next((n for n in ("create_app", "make_app") if hasattr(app, n)), "app")
+            factory = target != "app"
     for name in target.split("."):
         app = getattr(app, name)
     if factory:

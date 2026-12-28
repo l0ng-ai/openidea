@@ -257,6 +257,17 @@ it.skipIf(!PYTHON)("uses FLASK_APP over the detected app and ignores an inherite
   expect(alone.text).toBe("False\n");
 });
 
+it.skipIf(!PYTHON).each([
+  ["app.py", "'demo'"],
+  ["app", "'demo'"],
+  ["./factory.py", "'made'"],
+  ["factory.py:create_app()", "'made'"],
+])("reads FLASK_APP=%s as the flask command does", (value, name) => {
+  const { text, stderr } = runFlask({ OPENIDEA_FLASK_APP: "app:app", FLASK_APP: value }, ["app.name"]);
+  expect(stderr).toBe("");
+  expect(text).toBe(`${name}\n`);
+});
+
 it.skipIf(!PYTHON)("prints setup errors and continues when Flask setup fails", () => {
   const missing = runFlask({ OPENIDEA_FLASK_APP: "app:missing" }, ["1 + 1"]);
   expect(missing.stderr).toContain("AttributeError");
