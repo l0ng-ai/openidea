@@ -43,7 +43,7 @@ import { getContext } from "@/platform/context";
 import { structure, type StructuralRanges } from "@/editor/structure";
 import { showHint } from "@/editor/lsp/hint";
 import { lazyFunction } from "@/platform/lazyFunction";
-import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor/serverIntroduce";
+import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor/postfixIntroduce";
 import {
   bodyFromText,
   calledFunctions,
