@@ -22,6 +22,7 @@ import { phpTraditionalArrayLiteralFixes, phpTraditionalArrayLiteralIntentions }
 import { phpUnnecessaryDoubleQuotesFixes } from "./unnecessaryDoubleQuotes";
 import { phpUnnecessaryElseBranchFixes, phpUnnecessaryElseBranchIntentions } from "./unnecessaryElseBranch";
 import { phpShortListIntentions } from "./shortList";
+import { phpSwitchMatchFixes, phpSwitchMatchIntentions } from "./switchMatch";
 import { phpVoidReturnValueFixes, phpVoidReturnValueIntentions } from "./voidReturnValue";
 import { phpUnnecessaryStopStatementFixes, phpUnnecessaryStopStatementIntentions } from "./unnecessaryStopStatement";
 
@@ -118,6 +119,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpDocIntentions(view),
     ...phpUnnecessaryStopStatementIntentions(view),
     ...phpUnnecessaryElseBranchIntentions(view),
+    ...phpSwitchMatchIntentions(view),
     ...phpIssetNestedAccessIntentions(view),
     ...phpArrayPushSingleElementIntentions(view),
     ...phpModernCallIntentions(view),
@@ -129,6 +131,7 @@ const phpSemantics: LanguageSemantics = {
   quickFixes: (view, from, to) => [
     ...phpUnnecessaryStopStatementFixes(view, from, to),
     ...phpUnnecessaryElseBranchFixes(view, from, to),
+    ...phpSwitchMatchFixes(view, from, to),
     ...phpIssetNestedAccessFixes(view, from, to),
     ...phpTraditionalArrayLiteralFixes(view, from, to),
     ...phpUnnecessaryDoubleQuotesFixes(view, from, to),

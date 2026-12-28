@@ -101,6 +101,7 @@ describe("PHPStan inspections", () => {
       "builtin:php-isset-coalesce",
       "builtin:php-is-null",
       "builtin:php-unnecessary-else-branch",
+      "builtin:php-switch-match",
     ]);
     const phpstan = find(tree, "PHP/builtin:phpstan")!;
     expect(phpstan.children.map((n) => [n.id, n.name])).toEqual([
