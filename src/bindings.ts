@@ -1136,6 +1136,17 @@ export const commands = {
 	/**  Python class facts for the inheritance inspections: tree-sitter, no language server. */
 	docPythonFacts: (doc: DocId) => typedError<PythonFacts, IdeError>(__TAURI_INVOKE("doc_python_facts", { doc })),
 	/**
+	 *  Python class facts of the file at `path`: the live document's facts when an editor has it
+	 *  open, otherwise the file on disk parsed once per length and modification time.
+	 */
+	docPythonFactsAt: (path: string) => typedError<PythonFacts, IdeError>(__TAURI_INVOKE("doc_python_facts_at", { path })),
+	/**
+	 *  Python outline of the file at `path`: the live document's tree-sitter outline when an editor
+	 *  has it open, otherwise the file on disk parsed once per length and modification time. Unlike
+	 *  `doc_outline` it never asks a language server, so reading another file's outline is cheap.
+	 */
+	docPythonOutlineAt: (path: string) => typedError<OutlineItem[], IdeError>(__TAURI_INVOKE("doc_python_outline_at", { path })),
+	/**
 	 *  Rearrange Code: the edits that put the document's class members in arrangement order (Python,
 	 *  TypeScript and JavaScript); none when they already are or the language has no arrangement.
 	 */
@@ -1211,8 +1222,13 @@ export const commands = {
 	 *  in first when a saved registry with a password serves `target`.
 	 */
 	dockerPush: (request: RequestId, endpoint: DockerEndpoint, source: string, target: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_push", { request, endpoint, source, target, onOutput })),
-	/**  Test login to `registry` (`password`, else the saved one) through `endpoint`'s daemon. */
-	dockerRegistryLogin: (endpoint: DockerEndpoint, registry: DockerRegistry, password: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("docker_registry_login", { endpoint, registry, password })),
+	/**
+	 *  Tests `registry`: with a username, logs in with `password` (else the saved one) through
+	 *  `endpoint`'s daemon; with an empty username, checks anonymous `/v2/` access and otherwise
+	 *  runs `docker login <registry>` with the Docker CLI's own configuration through the selected
+	 *  connection. Cancellable via `request`.
+	 */
+	dockerRegistryLogin: (request: RequestId, endpoint: DockerEndpoint, registry: DockerRegistry, password: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("docker_registry_login", { request, endpoint, registry, password })),
 	dockerRemove: (endpoint: DockerEndpoint, object: DockerObject, ids: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("docker_remove", { endpoint, object, ids, force })),
 	/**
 	 *  Environment for a Docker run configuration's command line: selects `endpoint`'s
@@ -1260,6 +1276,8 @@ export const commands = {
 	fileTrustStatus: (path: string) => __TAURI_INVOKE<boolean>("file_trust_status", { path }),
 	/**  Folders holding indexed files, for `@` references. */
 	findDirs: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_dirs", { query, limit })),
+	/**  The file a pasted absolute or `~/` path names, in the project or not; `None` when there is none. */
+	findFileAt: (path: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("find_file_at", { path })),
 	findFiles: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_files", { query, limit })),
 	findFilesNamed: (name: string) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("find_files_named", { name })),
 	/**
@@ -2051,6 +2069,12 @@ export const commands = {
 	 */
 	mavenUndefinedProperties: (pom: string, request: RequestId) => typedError<PomUndefinedProperty[], IdeError>(__TAURI_INVOKE("maven_undefined_properties", { pom, request })),
 	/**
+	 *  Upgrades `group_id:artifact_id` to the latest published version, editing the POM that
+	 *  declares its version (or adding a `<dependencyManagement>` entry for a transitive dependency).
+	 *  Returns the new version, or `None` when no newer version is available.
+	 */
+	mavenUpdateDependencyVersion: (pom: string, groupId: string, artifactId: string, currentVersion: string, request: RequestId) => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_update_dependency_version", { pom, groupId, artifactId, currentVersion, request })),
+	/**
 	 *  Open settings.xml: the user `settings.xml` this project's Maven runs read — Settings › Maven ›
 	 *  User settings file, else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.
 	 *  The file may not exist yet.
@@ -2664,7 +2688,9 @@ export const commands = {
 	 *  Get from VCS windows show clone-source pages, and loose files' windows the editor panels;
 	 *  Restricted Mode still runs no plugin UI.
 	 */
-	pluginWebPage: (pluginId: string, view: string) => typedError<WebPage, IdeError>(__TAURI_INVOKE("plugin_web_page", { pluginId, view })),
+	pluginWebPage: (pluginId: string, view: string, detachedFrame: string | null) => typedError<WebPage, IdeError>(__TAURI_INVOKE("plugin_web_page", { pluginId, view, detachedFrame })),
+	/**  Gives up the loopback URL [`plugin_web_page`] made for `detached_frame`. */
+	pluginWebPageRelease: (detachedFrame: string) => __TAURI_INVOKE<void>("plugin_web_page_release", { detachedFrame }),
 	pluginWebPtySpawn: (pluginId: string, view: string, command: WebPtyCommand, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_web_pty_spawn", { pluginId, view, command, onOutput })),
 	/**
 	 *  Reads the file the user picked in an open dialog for a web view
@@ -3653,10 +3679,16 @@ export const commands = {
 	termAttach: (id: TerminalId, cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalAttach, IdeError>(__TAURI_INVOKE("term_attach", { id, cols, rows, onOutput })),
 	/**  Installed shells for the Terminal's "New Predefined Session" menu. */
 	termAvailableShells: () => __TAURI_INVOKE<string[]>("term_available_shells"),
-	/**  What continues the word being typed at a prompt: programs on the shell's `PATH`, or paths. */
+	/**
+	 *  What continues the word being typed at a prompt: programs on the shell's `PATH` or paths, and
+	 *  in fish what its own completions offer. Those run programs such as `git` in the folder while
+	 *  the user types, so not in Restricted Mode.
+	 */
 	termCompletions: (request: TerminalCompletionRequest) => typedError<TerminalSuggestion[], IdeError>(__TAURI_INVOKE("term_completions", { request })),
 	/**  Shell used when Settings › Terminal › Shell path is empty. */
 	termDefaultShell: () => __TAURI_INVOKE<string>("term_default_shell"),
+	/**  The newest commands of a shell's history that start with `line`; `source` is what its integration reported. */
+	termHistory: (source: string, line: string) => typedError<string[], IdeError>(__TAURI_INVOKE("term_history", { source, line })),
 	/**
 	 *  Whether the session is running a command (closing its tab asks first). A
 	 *  `tcgetpgrp` or one process snapshot: async only to stay off the main thread.
@@ -13471,6 +13503,12 @@ export type FilesChanged = {
 	removed: string[],
 };
 
+export type FishLine = {
+	terminal: TerminalId,
+	/**  Everything typed before the cursor. */
+	line: string,
+};
+
 /**  See [`FlutterDeviceList`]. */
 export type FlutterDaemonStatus = { kind: "stopped" } | 
 /**  Started; the first device discovery has not finished. */
@@ -20835,6 +20873,8 @@ export type PythonClassFacts = {
 	/**  Base names as written, a qualified name reduced to its last segment. */
 	bases: string[],
 	methods: PythonMethodFacts[],
+	/**  Names its methods assign on their receiver (`self.size = 0`), which the outline lacks. */
+	attributes: string[],
 };
 
 /**  Python Debugger (debugpy launch options). */
@@ -24548,6 +24588,8 @@ export type TerminalCompletionRequest = {
 	command: boolean,
 	/**  Only folders fit (`cd`). */
 	directoriesOnly: boolean,
+	/**  In fish: what to ask it. */
+	fish: FishLine | null,
 };
 
 /**  TerminalExited data exchanged with the IDE. */
@@ -24650,9 +24692,12 @@ export type TerminalSettings = {
 export type TerminalSuggestion = {
 	name: string,
 	kind: TerminalSuggestionKind,
+	description: string | null,
 };
 
-export type TerminalSuggestionKind = "command" | "directory" | "file";
+export type TerminalSuggestionKind = "command" | "directory" | "file" | 
+/**  A subcommand, an option or another value fish knows of. */
+"argument";
 
 export type TerminalView = { kind: "value"; value: JvmValue } | { kind: "void" } | { kind: "threw"; exception: JvmValue };
 

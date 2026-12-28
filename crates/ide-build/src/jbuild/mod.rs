@@ -258,6 +258,7 @@ impl JavaBuildService {
             .any(|g| !previous.generated_origins.contains_key(g) && !merges_previous_output(g))
             || previous.unowned.iter().any(|path| !merges_previous_output(path));
         let from_scratch = from_scratch || (unattributed && has_changes);
+        let changed_sources = changed.len();
 
         let mut state = SetState {
             stamp,
@@ -584,6 +585,11 @@ impl JavaBuildService {
                 set = set.set_name,
                 files = compiled.len(),
                 rounds,
+                changed_sources,
+                from_scratch,
+                had_state,
+                stamp_changed,
+                unattributed,
                 upstream = set.upstream_states.len(),
                 libraries = set.libraries.len(),
                 javac_ms = javac_time.as_millis(),
@@ -1499,6 +1505,11 @@ impl JavaBuild<'_> {
                     self.clean(top, &dir, project, *test)?;
                 }
             }
+            // `maven.test.skip` leaves the tests out of ordinary builds, as in Maven, but not out
+            // of running one or recompiling it.
+            if !matches!(target, Target::Launch { test: true, .. } | Target::File(_)) {
+                projects.retain(|(project, test)| !(*test && project.skips_tests()));
+            }
             if let Some(mut failure) = self.resources(top, &dir, &projects, cancel, &nested)? {
                 failure.class_paths = class_path;
                 failure.failure = joined_failure(upstream_failure, failure.failure);
@@ -1853,8 +1864,7 @@ impl JavaBuild<'_> {
                     .map(|reason| format!("the IDE doesn't build it ({reason})")),
             };
             // Its tests jar stays installed when the IDE builds its main classes only.
-            let skipped = p.test.compiler.as_ref().and_then(|c| c.skip) == Some(true);
-            let test = (reason(true).is_none() && !skipped).then(|| p.test.output.clone());
+            let test = (reason(true).is_none() && !p.skips_tests()).then(|| p.test.output.clone());
             let main_skipped = p.main.compiler.as_ref().and_then(|c| c.skip) == Some(true);
             let reason = reason(false)
                 .or_else(|| main_skipped.then(|| "its main compile is skipped".to_owned()))
@@ -2065,7 +2075,13 @@ impl JavaBuild<'_> {
             for test in [false, true] {
                 let stamp = resource_stamp(project.set(test), cancel)?;
                 self.prune_resources(dir, project, test, cancel)?;
-                model::write_json(&state_path(dir, project, test, "resources"), &stamp)?;
+                let state = state_path(dir, project, test, "resources");
+                if test && project.skips_tests() {
+                    // Maven skipped the test resources: a test launch processes them.
+                    let _ = std::fs::remove_file(state);
+                } else {
+                    model::write_json(&state, &stamp)?;
+                }
             }
         }
         Ok(Ok((reactor_model, true)))
@@ -2113,6 +2129,9 @@ impl JavaBuild<'_> {
                 extra.push(MAVEN_RESOURCES.into());
                 if changed.iter().any(|(_, test, _)| *test) {
                     extra.push(MAVEN_TEST_RESOURCES.into());
+                }
+                if changed.iter().any(|(project, test, _)| *test && project.skips_tests()) {
+                    extra.push("-Dmaven.test.skip=false".into());
                 }
                 let mut step = model::maven_step(self.root, top, self.jar, &out, None, &extra);
                 if let Some(m) = &self.model.maven {
@@ -2382,7 +2401,7 @@ impl JavaBuild<'_> {
     ) -> IdeResult<bool> {
         let SetBuild { top, dir, project, test, outputs, force } = *build;
         let set = project.set(test);
-        if set.compiler.as_ref().is_some_and(|c| c.skip == Some(true)) || set.compiler.is_none() {
+        if set.compiler.as_ref().is_none_or(|c| !test && c.skip == Some(true)) {
             return Ok(false);
         }
         let sources = java_sources(set, cancel)?;

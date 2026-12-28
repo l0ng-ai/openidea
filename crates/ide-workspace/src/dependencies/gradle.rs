@@ -325,6 +325,7 @@ pub fn update(requirement: &str, versions: &[String]) -> Option<DependencyUpdate
         .iter()
         .filter(|v| !v.is_empty() && v.len() <= 100)
         .filter(|v| allow_preview || !is_preview(v.as_str()))
+        .filter(|v| is_date(current) || !is_date(v))
         .filter(|v| match guava_suffix {
             Some(suffix) => v.ends_with(suffix),
             None => !v.ends_with("-jre") && !v.ends_with("-android"),
@@ -332,6 +333,15 @@ pub fn update(requirement: &str, versions: &[String]) -> Option<DependencyUpdate
         .filter(|v| compare_versions(v.as_str(), current) == Ordering::Greater)
         .max_by(|a, b| compare_versions(a.as_str(), b.as_str()))?;
     Some(DependencyUpdate { latest: latest.to_owned(), replacement: latest.to_owned() })
+}
+
+/// An early release numbered by its date (`commons-io:20030203.000550`), which sorts after the
+/// numbered releases that followed it.
+fn is_date(version: &str) -> bool {
+    let first = version.split(['.', '-']).next().unwrap_or("");
+    first.len() == 8
+        && first.bytes().all(|b| b.is_ascii_digit())
+        && (first.starts_with("19") || first.starts_with("20"))
 }
 
 fn is_preview(version: &str) -> bool {
@@ -863,6 +873,7 @@ dependencyResolutionManagement {
         assert!(update("2.0.0", &preview).is_none());
         assert!(update("1.0.0", &["1.1.0-alpha01".into()]).is_none());
         assert!(update("1.0.0", &["1.0.1-M1".into()]).is_none());
+        assert!(update("2.18.0", &["20030203.000550".into()]).is_none());
         let guava = vec!["33.4.0-jre".into(), "33.4.0-android".into()];
         assert_eq!(update("33.3.1-jre", &guava).unwrap().latest, "33.4.0-jre");
         assert!(update("[1.0, 2.0[", &["3.0".into()]).is_none());

@@ -5,7 +5,7 @@
  */
 import { useMemo } from "react";
 import type { DockerConnection, DockerRegistry } from "@/platform/ipc";
-import { tx, useTxTemplate } from "@/platform/i18n";
+import { tx, txTemplate, useTxTemplate } from "@/platform/i18n";
 import { lazyComponent, IconButton, Spinner } from "@/ui";
 import type { MenuItem } from "@/ui";
 import {
@@ -145,13 +145,18 @@ export const selectedTarget = () => resolveTarget(useServicesTree.getState().sel
 export async function testLogin(r: DockerRegistry) {
   try {
     const answer = await testRegistryLogin(r, null);
-    notifications().notify({ group: "run", level: "info", title: `${r.name}: ${answer}`, key: "docker-login" });
+    notifications().notify({
+      group: "run",
+      level: "info",
+      title: `${r.name}: ${txTemplate(answer)}`,
+      key: "docker-login",
+    });
   } catch (e) {
     notifications().notify({
       group: "run",
       level: "error",
       title: `Cannot log in to ${r.name}`,
-      body: errorMessage(e),
+      body: txTemplate(errorMessage(e)),
       key: "docker-login",
     });
   }

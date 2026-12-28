@@ -5,7 +5,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { useMarkupHtml } from "@/editor/lsp/markdown";
-import { executeAction } from "@/platform/actions";
+import { executeAction, getAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isCancelled, nextRequestId, type PypiPackage, type PythonPackage } from "@/platform/ipc";
 import { choosePath } from "@/platform/choosePath";
@@ -276,6 +276,10 @@ export function PackagesView() {
     setJobError(null);
     setJob({ op, target: requirement, cancel: () => void commands.cancelRequest(request) });
     call(commands.sdkPythonPip(python, requirement, op === "uninstall", op === "upgrade", editable, request, channel))
+      .then(() => {
+        // Installed packages also change the interpreter's external libraries.
+        if (getAction("libraries.reload")) void executeAction("libraries.reload");
+      })
       .catch((e: unknown) => setJobError(isCancelled(e) ? null : message(e)))
       .finally(() => {
         setJob(null);

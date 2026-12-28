@@ -60,7 +60,7 @@ export function textBeforeCursor(term: Terminal, prompt: PromptEnd): string | nu
 
 /**
  * The word `line` ends in; empty after a blank. Null when only the shell can tell what it is
- * (variables, substitutions, wildcards) or nothing here completes it (options, comments).
+ * (variables, substitutions, wildcards) or nothing here completes it (comments, options but in fish).
  */
 export function typedWord(line: string, syntax: ShellSyntax): TypedWord | null {
   let command = true;
@@ -115,7 +115,7 @@ export function typedWord(line: string, syntax: ShellSyntax): TypedWord | null {
 
   const raw = line.slice(start);
   const home = raw.startsWith("~/");
-  if (!known || value.startsWith("-") || (command && ASSIGNMENT.test(value))) return null;
+  if (!known || (value.startsWith("-") && syntax !== "fish") || (command && ASSIGNMENT.test(value))) return null;
   // `~user`, and a quoted `~` that is a file's name.
   if (value.startsWith("~") && !home) return null;
   return { raw, value, command, directoriesOnly: FOLDER_COMMANDS.has(program) && !command };
@@ -134,8 +134,10 @@ export function completionInput(word: TypedWord, suggestion: TerminalSuggestion,
   let text: string;
   try {
     if (path.startsWith("~/")) text = `~/${quoteForShell(path.slice(2), syntax)}`;
-    // A name such as `-rf` would be an option, `~a` another user's folder.
-    else text = quoteForShell(/^[-~]/.test(path) ? `./${path}` : path, syntax);
+    // The quoting takes a leading `-` for a file's name.
+    else if (suggestion.kind === "argument" && /^-[\w=/.,:+-]*$/.test(path)) text = path;
+    // A file's name such as `-rf` would be an option, `~a` another user's folder.
+    else text = quoteForShell(suggestion.kind !== "argument" && /^[-~]/.test(path) ? `./${path}` : path, syntax);
   } catch {
     return null;
   }

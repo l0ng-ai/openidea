@@ -29,3 +29,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.description {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  padding-left: var(--space-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+}

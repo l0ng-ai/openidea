@@ -922,6 +922,22 @@ async function answerClipboard(requestId: string, pluginId: string) {
     .catch(() => {});
 }
 
+/** IDE actions taking a structured argument; plugins pass it as a JSON object string. */
+const JSON_ARG_ACTIONS: Record<string, true> = {
+  "find.inPath": true,
+  "find.replaceInPath": true,
+};
+
+function actionArgument(id: string, arg: unknown): unknown {
+  if (typeof arg !== "string" || !JSON_ARG_ACTIONS[id]) return arg;
+  try {
+    const parsed: unknown = JSON.parse(arg);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : arg;
+  } catch {
+    return arg;
+  }
+}
+
 async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>) {
   let answer: CommandAnswer;
   try {
@@ -940,7 +956,7 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
       );
       answer = { kind: "value", value };
     } else if (getAction(e.id)) {
-      await executeActionOrThrow(e.id, e.arg);
+      await executeActionOrThrow(e.id, actionArgument(e.id, e.arg));
       answer = { kind: "value", value: null };
     } else answer = { kind: "notFound" };
   } catch (error) {
@@ -1017,7 +1033,8 @@ function anchoredPick(
         detail: item.description ?? undefined,
         run: () => finish([item.key]),
       })),
-      onClose: () => finish(null),
+      // A chosen row closes the popup before it runs, so let `run` answer first.
+      onClose: () => queueMicrotask(() => finish(null)),
     });
   });
 }

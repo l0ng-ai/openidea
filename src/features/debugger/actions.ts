@@ -1101,7 +1101,7 @@ export function registerDebugActions(): () => void {
       id: "debug.rerun",
       title: "Rerun",
       category: "Debug",
-      icon: "rerun",
+      icon: "restart-debug",
       when: "debugCanRerun",
       // ⌘R / Ctrl+F5 rerun only in the Debug tool window (⌘R is Replace in the editor).
       keyWhen: "activeToolWindow == 'debug'",

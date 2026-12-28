@@ -1491,6 +1491,7 @@ impl DebugManager {
             install_hint: None,
             cwd: PathBuf::new(),
             env: Vec::new(),
+            launch_env: Vec::new(),
             server_host: None,
             server_preamble: None,
             connect: None,
@@ -1586,6 +1587,8 @@ impl DebugManager {
             && adapter_name == "lldb-dap"
             && request == "attach"
             && arguments.get(RUN_LINK).is_some();
+        // A child session keeps its parent's: the parent's program started it.
+        spec.launch_env.extend(session::launch_env_names(&arguments));
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }

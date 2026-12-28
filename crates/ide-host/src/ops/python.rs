@@ -2,12 +2,50 @@ use crate::project::Project;
 use ide_core::IdeResult;
 use ide_dap::LaunchConfig;
 use ide_workspace::roots::{RootKind, SourceFolder};
-use std::collections::{BTreeMap, HashSet};
+use parking_lot::Mutex;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The project's import roots, put on `PYTHONPATH` by runs, debug sessions and consoles.
 pub(super) fn paths(project: &Project) -> Vec<PathBuf> {
     import_roots(&project.root, project.content_roots(), &project.roots().roots)
+}
+
+/// [`paths`] for editor requests, which may answer from the last second's roots.
+pub(super) fn recent_paths(project: &Project) -> Vec<PathBuf> {
+    cached_import_roots(project, Instant::now())
+}
+
+/// Import roots per project root, with the instant they were computed.
+type ImportRootsCache = HashMap<PathBuf, (Instant, Vec<PathBuf>)>;
+
+/// [`paths`] memoized per project root for a second: navigation and fixture requests repeat it
+/// on hot paths (every document change, every keystroke in a test signature), and recomputing
+/// reads the workspace file and runs build-system root discovery. The short TTL keeps settings,
+/// workspace and `__init__.py` edits near-immediate.
+fn cached_import_roots(project: &Project, now: Instant) -> Vec<PathBuf> {
+    static CACHE: Mutex<Option<ImportRootsCache>> = Mutex::new(None);
+    const TTL: Duration = Duration::from_secs(1);
+    const CAP: usize = 256;
+    if let Some((at, roots)) = CACHE.lock().as_ref().and_then(|m| m.get(&project.root))
+        && now.saturating_duration_since(*at) < TTL
+    {
+        return roots.clone();
+    }
+    let roots = paths(project);
+    {
+        let mut cache = CACHE.lock();
+        let map = cache.get_or_insert_with(HashMap::new);
+        if map.len() >= CAP {
+            map.retain(|_, (at, _)| now.saturating_duration_since(*at) < TTL);
+            if map.len() >= CAP {
+                map.clear();
+            }
+        }
+        map.insert(project.root.clone(), (now, roots.clone()));
+    }
+    roots
 }
 
 /// `root`, the content roots, then the Source and Test roots. A detected root that is itself a
@@ -179,6 +217,36 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn import_roots_are_cached_until_the_ttl_expires() {
+        use crate::{Host, HostConfig};
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"demo\"\n").unwrap();
+        let host = Host::new(HostConfig::for_test(&base));
+        let project = host.open_project("main", &root).unwrap();
+
+        let now = Instant::now();
+        assert_eq!(cached_import_roots(&project, now), [root.clone(), root.join("src")]);
+
+        // A newly created __init__.py makes src a detected package, which is left out of the
+        // import roots; the cache serves the previous result until its TTL passes.
+        std::fs::write(root.join("src/__init__.py"), "").unwrap();
+        assert_eq!(
+            cached_import_roots(&project, now + Duration::from_millis(999)),
+            [root.clone(), root.join("src")],
+            "a cached entry is served inside the TTL"
+        );
+        assert_eq!(
+            cached_import_roots(&project, now + Duration::from_secs(1)),
+            [root],
+            "an expired entry is recomputed"
+        );
+        host.close_project("main");
+    }
 
     #[test]
     fn debug_activates_the_interpreters_conda_environment() {
