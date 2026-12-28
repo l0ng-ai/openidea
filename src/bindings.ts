@@ -1266,9 +1266,8 @@ export const commands = {
 	 */
 	envReload: () => typedError<EnvReloaded, IdeError>(__TAURI_INVOKE("env_reload")),
 	/**
-	 *  True when the plugin's dialogs can't be shown here: Linux with no portal service on the session
-	 *  bus (running or activatable) and no `zenity`. Every window picks files (the welcome
-	 *  window opens projects with it), so no trust check.
+	 *  Whether to use the built-in GTK chooser when the desktop picker is unavailable.
+	 *  The welcome window opens projects with this picker, so no trust check.
 	 */
 	fileDialogNeedsGtk: () => __TAURI_INVOKE<boolean>("file_dialog_needs_gtk"),
 	/**  Trusts file `path` (with `folder`, its whole folder) or takes that trust back. */

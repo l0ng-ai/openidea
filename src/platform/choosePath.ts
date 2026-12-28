@@ -53,7 +53,6 @@ export const commandsRunElsewhere = () => otherMachine;
 export async function choosePath(opts: SinglePathOptions, signal?: AbortSignal): Promise<string | null> {
   if (!isTauri() || signal?.aborted) return null;
   if (opts.allowDirectory || shouldUseHostChooser()) return (await hostChooser?.({ ...opts, signal }))?.[0] ?? null;
-  // Lazy on purpose: loading platform/dialog starts its GTK capability probe at module load.
   const { open } = await import("@/platform/dialog");
   if (signal?.aborted) return null;
   const picked = await open({ ...opts, multiple: false, defaultPath: opts.defaultPath || undefined });

@@ -1,9 +1,8 @@
 //! GTK file chooser for Linux sessions where the dialog plugin has nothing to show.
 //!
 //! The dialog plugin is built with rfd's `xdg-portal` backend so KDE and GNOME show their own
-//! chooser. Without a portal service and without `zenity`, rfd returns nothing and the UI reads
-//! that as a cancelled dialog. The frontend asks `file_dialog_needs_gtk` once, and routes the
-//! pickers through `gtk_pick_paths` when it answers true. GTK3 is already linked by the webview.
+//! chooser. A failed dialog looks like a cancellation to the UI, so check the file chooser
+//! before opening it. GTK3 is already linked by the webview.
 
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, IpcPath};
@@ -32,18 +31,15 @@ pub struct GtkPickOptions {
     pub filters: Vec<GtkFilter>,
 }
 
-/// True when the plugin's dialogs can't be shown here: Linux with no portal service on the session
-/// bus (running or activatable) and no `zenity`. Every window picks files (the welcome
-/// window opens projects with it), so no trust check.
+/// Whether to use the built-in GTK chooser when the desktop picker is unavailable.
+/// The welcome window opens projects with this picker, so no trust check.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn file_dialog_needs_gtk() -> bool {
     #[cfg(target_os = "linux")]
     {
-        tauri::async_runtime::spawn_blocking(|| !linux::portal_reachable() && !linux::zenity_installed())
-            .await
-            .unwrap_or(false)
+        tauri::async_runtime::spawn_blocking(linux::needs_gtk).await.unwrap_or(true)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -58,22 +54,11 @@ pub async fn file_dialog_needs_gtk() -> bool {
 pub async fn gtk_pick_paths(window: tauri::Window, options: GtkPickOptions) -> IdeResult<Option<Vec<IpcPath>>> {
     #[cfg(target_os = "linux")]
     {
-        let (tx, rx) = std::sync::mpsc::channel();
-        window
-            .run_on_main_thread({
-                let window = window.clone();
-                move || {
-                    let _ = tx.send(linux::pick(
-                        window.gtk_window().ok().map(gtk::prelude::Cast::upcast::<gtk::Window>).as_ref(),
-                        &options,
-                    ));
-                }
-            })
-            .map_err(|e| IdeError::internal(e.to_string()))?;
-        let picked = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        let picked = gtk::glib::MainContext::default()
+            .spawn_from_within(move || async move { linux::pick(window.gtk_window().ok().as_ref(), &options).await })
             .await
             .map_err(|e| IdeError::internal(e.to_string()))?;
-        Ok(picked.map_err(|e| IdeError::internal(e.to_string()))?.map(|paths| paths.into_iter().map(IpcPath).collect()))
+        Ok(picked.map(|paths| paths.into_iter().map(IpcPath).collect()))
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -85,52 +70,34 @@ pub async fn gtk_pick_paths(window: tauri::Window, options: GtkPickOptions) -> I
 #[cfg(target_os = "linux")]
 mod linux {
     use super::GtkPickOptions;
-    use gtk::gio::{self, prelude::*};
+    use gtk::gio;
     use gtk::prelude::*;
     use std::path::PathBuf;
 
-    const PORTAL: &str = "org.freedesktop.portal.Desktop";
-
-    fn bus_call(
-        connection: &gio::DBusConnection,
-        method: &str,
-        parameters: Option<&gtk::glib::Variant>,
-    ) -> Option<gtk::glib::Variant> {
-        connection
-            .call_sync(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                "org.freedesktop.DBus",
-                method,
-                parameters,
+    pub fn needs_gtk() -> bool {
+        if let Ok(connection) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+            // A registered portal may lack FileChooser if its desktop backend failed to start.
+            match connection.call_sync(
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                Some(&("org.freedesktop.portal.FileChooser", "version").to_variant()),
                 None,
                 gio::DBusCallFlags::NONE,
-                2000,
+                250,
                 gio::Cancellable::NONE,
-            )
-            .ok()
+            ) {
+                Ok(_) => return false,
+                Err(err) if err.matches(gio::DBusError::ServiceUnknown) => {}
+                Err(_) => return true,
+            }
+        }
+        // rfd can reach zenity promptly when the portal is absent, but waits on a broken portal.
+        gtk::glib::find_program_in_path("zenity").is_none()
     }
 
-    /// Whether `org.freedesktop.portal.Desktop` is running or can be started on demand.
-    pub fn portal_reachable() -> bool {
-        let Ok(connection) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
-            return false;
-        };
-        let running = bus_call(&connection, "NameHasOwner", Some(&(PORTAL,).to_variant()))
-            .and_then(|v| v.child_value(0).get::<bool>())
-            .unwrap_or(false);
-        running
-            || bus_call(&connection, "ListActivatableNames", None)
-                .and_then(|v| v.child_value(0).get::<Vec<String>>())
-                .is_some_and(|names| names.iter().any(|n| n == PORTAL))
-    }
-
-    pub fn zenity_installed() -> bool {
-        std::env::var_os("PATH")
-            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("zenity").is_file()))
-    }
-
-    pub fn pick(parent: Option<&gtk::Window>, options: &GtkPickOptions) -> Option<Vec<PathBuf>> {
+    pub async fn pick(parent: Option<&gtk::ApplicationWindow>, options: &GtkPickOptions) -> Option<Vec<PathBuf>> {
         let action = match (options.save, options.directory) {
             (true, _) => gtk::FileChooserAction::Save,
             (false, true) => gtk::FileChooserAction::SelectFolder,
@@ -143,6 +110,8 @@ mod linux {
             action,
             &[("_Cancel", gtk::ResponseType::Cancel), (accept, gtk::ResponseType::Accept)],
         );
+        dialog.set_modal(true);
+        dialog.set_destroy_with_parent(true);
         dialog.set_select_multiple(options.multiple && !options.save);
         dialog.set_do_overwrite_confirmation(options.save);
         if let Some(default) = &options.default_path {
@@ -160,6 +129,9 @@ mod linux {
                     let _ = dialog.set_filename(default);
                 }
             }
+        } else if options.directory {
+            // GTK's Recent view can leave Open disabled for a folder typed with Ctrl+L.
+            let _ = dialog.set_current_folder(gtk::glib::home_dir());
         }
         for filter in options.filters.iter().filter(|f| !f.extensions.is_empty()) {
             let gtk_filter = gtk::FileFilter::new();
@@ -184,10 +156,9 @@ mod linux {
             }
             dialog.add_filter(gtk_filter);
         }
-        let response = dialog.run();
+        let response = dialog.run_future().await;
         let paths = (response == gtk::ResponseType::Accept).then(|| dialog.filenames());
-        // SAFETY: the dialog is ours, and not used after this.
-        unsafe { dialog.destroy() };
+        dialog.close();
         paths.filter(|p| !p.is_empty())
     }
 }
@@ -195,35 +166,68 @@ mod linux {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use gtk::gio;
     use gtk::prelude::*;
+
+    #[test]
+    #[ignore = "TestDBus changes the process environment, run this test alone"]
+    fn registered_portal_without_a_file_chooser_needs_gtk() {
+        let bus = gio::TestDBus::new(gio::TestDBusFlags::NONE);
+        bus.up();
+        // Own the portal's name without exporting the FileChooser interface.
+        let connection = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
+        let reply = connection
+            .call_sync(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "RequestName",
+                Some(&("org.freedesktop.portal.Desktop", 0u32).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                1000,
+                gio::Cancellable::NONE,
+            )
+            .unwrap();
+        assert_eq!(reply.get::<(u32,)>(), Some((1,)));
+        assert!(linux::needs_gtk());
+        drop(connection);
+        bus.down();
+    }
 
     /// Needs a display and no portal service, e.g. `xvfb-run` with no session bus.
     #[test]
     #[ignore = "needs a display"]
     fn gtk_chooser_opens_without_a_portal_or_zenity() {
         gtk::init().expect("a display");
-        assert!(!linux::portal_reachable(), "run without a session bus");
-        let dir = std::env::temp_dir();
-        let options = GtkPickOptions {
+        assert!(linux::needs_gtk(), "run without a session bus or zenity");
+        let mut options = GtkPickOptions {
             title: Some("Open Folder".into()),
-            default_path: Some(dir.clone()),
+            default_path: None,
             directory: true,
             multiple: false,
             save: false,
             filters: vec![],
         };
         // Accept the chooser once it is on screen, and note its title.
-        gtk::glib::timeout_add_local(std::time::Duration::from_millis(500), || {
+        let accept = || {
             let chooser =
                 gtk::Window::list_toplevels().into_iter().find_map(|w| w.downcast::<gtk::FileChooserDialog>().ok());
             let chooser = chooser.expect("the chooser is shown");
             assert_eq!(chooser.title().as_deref(), Some("Open Folder"));
             assert!(chooser.is_visible());
+            assert!(chooser.is_modal());
             chooser.response(gtk::ResponseType::Accept);
             gtk::glib::ControlFlow::Break
-        });
-        let picked = linux::pick(None, &options).expect("the chooser returned the accepted folder");
-        assert_eq!(picked, vec![dir]);
+        };
+        for default in [None, Some(std::env::temp_dir())] {
+            options.default_path = default.clone();
+            gtk::glib::timeout_add_local(std::time::Duration::from_millis(500), accept);
+            let picked = gtk::glib::MainContext::default()
+                .block_on(linux::pick(None, &options))
+                .expect("the chooser returned the accepted folder");
+            assert_eq!(picked, vec![default.unwrap_or_else(gtk::glib::home_dir)]);
+        }
     }
 }
 
