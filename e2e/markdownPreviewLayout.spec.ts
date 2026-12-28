@@ -1085,3 +1085,79 @@ test("restores the reading position when a block above it grows after reopening"
   });
   await expect.poll(async () => Math.abs((await offset()) - 80)).toBeLessThan(2);
 });
+
+for (const mode of ["Preview Only", "Editor and Preview"] as const) {
+  test(`Find in Preview keeps the scrolled position across tab switches (${mode})`, async ({ workbench: page }) => {
+    const source = [
+      "# Top",
+      "First needle appearance here.",
+      ...Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1} filler text to make the preview scrollable.`),
+      "Second needle appearance in the middle.",
+      ...Array.from({ length: 60 }, (_, i) => `Tail paragraph ${i + 1} far away from any search match.`),
+    ].join("\n\n");
+    const firstPath = "/dev/acme-api/find-scroll.md";
+    const otherPath = "/dev/acme-api/other-tab.md";
+    await page.evaluate(
+      async ({ firstPath, otherPath, source }) => {
+        const backend = "/src/editor/core/backend.ts",
+          service = "/src/workbench/contributions.ts";
+        const { docBackend } = await import(/* @vite-ignore */ backend);
+        const { editorService } = await import(/* @vite-ignore */ service);
+        docBackend().files.set(firstPath, source);
+        docBackend().files.set(otherPath, "# Other tab\n\nNothing to see here.");
+        await editorService().openFile(firstPath);
+      },
+      { firstPath, otherPath, source },
+    );
+
+    await page.getByRole("button", { name: mode, exact: true }).click();
+    const preview = page.getByRole("document", { name: "Markdown preview" }).first();
+    await expect(preview).toBeVisible();
+    await preview.getByText("First needle appearance here.", { exact: true }).click();
+    await page.keyboard.press("Meta+F");
+    const find = page.getByRole("search", { name: "Find in Preview" });
+    const field = find.getByRole("textbox", { name: "Find in Preview" });
+    const count = find.locator("[aria-live]");
+    await field.fill("needle");
+    await expect(count).toHaveText("1/2");
+    await field.press("Enter");
+    await expect(count).toHaveText("2/2");
+
+    const scrolledTop = await preview.evaluate((el) => {
+      const target = el.scrollHeight - el.clientHeight - 40;
+      el.dispatchEvent(new Event("wheel", { bubbles: true }));
+      el.scrollTop = target;
+      el.dispatchEvent(new Event("scroll"));
+      return el.scrollTop;
+    });
+    expect(scrolledTop).toBeGreaterThan(1000);
+
+    await page.evaluate(async (path) => {
+      const service = "/src/workbench/contributions.ts";
+      const { editorService } = await import(/* @vite-ignore */ service);
+      await editorService().openFile(path);
+    }, otherPath);
+    await expect(page.getByRole("tab", { name: "other-tab.md", exact: true })).toHaveAttribute("aria-selected", "true");
+
+    await page.getByRole("tab", { name: "find-scroll.md", exact: true }).click();
+    await expect(find).toBeVisible();
+    await expect(count).toHaveText("2/2");
+    await expect
+      .poll(() =>
+        page.evaluate(() => ({
+          current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map((r) => (r as Range).toString()),
+          other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map((r) => (r as Range).toString()),
+        })),
+      )
+      .toEqual({ current: ["needle"], other: ["needle"] });
+    // Let any post-return animation frames settle before confirming scrollTop stayed put.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const returnedTop = await preview.evaluate((el) => el.scrollTop);
+    expect(Math.abs(returnedTop - scrolledTop)).toBeLessThanOrEqual(2);
+
+    // Explicit Next still navigates to the next match (wrapping back to 1/2 at the top).
+    await find.getByRole("button", { name: "Next Occurrence" }).click();
+    await expect(count).toHaveText("1/2");
+    await expect(preview.getByText("First needle appearance here.", { exact: true })).toBeInViewport();
+  });
+}
