@@ -23,7 +23,7 @@ impl Scope {
 /// window's.
 pub(crate) fn open_parents(root: &Path, cache: &Path, mut settings: ProjectSettingsReader) -> Arc<OpenParents> {
     let (window_root, cache) = (root.to_owned(), cache.to_owned());
-    Arc::new(OpenParents::new(move || {
+    Arc::new(OpenParents::for_scope(window_root.clone(), cache.clone(), move || {
         let Ok(Some(workspace)) = ide_workspace::workspace::Workspace::load(&window_root) else { return Vec::new() };
         let mut parents = |root: &Path| {
             let settings = settings.effective_if_readable(root)?;

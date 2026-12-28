@@ -15,7 +15,8 @@ use specta::Type;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 mod activation;
 pub mod completion;
@@ -2402,31 +2403,50 @@ pub fn parent_candidates(
 /// A project open in the window and its [`parent_candidates`].
 pub type OpenProject = (PathBuf, Vec<(String, PathBuf)>);
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum OpenParentsKey {
+    Empty,
+    Scope { root: PathBuf, cache: PathBuf },
+    Unique(u64),
+}
+
+static NEXT_OPEN_PARENTS_ID: AtomicU64 = AtomicU64::new(1);
+
 /// The projects open in a window, read once a project looks for a parent that neither it nor the
 /// local repository has. The loads of one operation share it.
 #[derive(Debug)]
-pub struct OpenParents(std::sync::LazyLock<Vec<OpenProject>, Box<dyn FnOnce() -> Vec<OpenProject> + Send>>);
+pub struct OpenParents {
+    key: OpenParentsKey,
+    projects: std::sync::LazyLock<Vec<OpenProject>, Box<dyn FnOnce() -> Vec<OpenProject> + Send>>,
+}
 
 impl Default for OpenParents {
     fn default() -> Self {
-        Self::new(Vec::new)
+        Self { key: OpenParentsKey::Empty, projects: std::sync::LazyLock::new(Box::new(Vec::new)) }
     }
 }
 
 impl OpenParents {
     pub fn new(read: impl FnOnce() -> Vec<OpenProject> + Send + 'static) -> Self {
-        Self(std::sync::LazyLock::new(Box::new(read)))
+        let id = NEXT_OPEN_PARENTS_ID.fetch_add(1, Ordering::Relaxed);
+        Self { key: OpenParentsKey::Unique(id), projects: std::sync::LazyLock::new(Box::new(read)) }
+    }
+
+    /// [`Self::new`] tagged with the window scope (`root`, `cache`) so concurrent loads in the
+    /// same window can coalesce without forcing the lazy lookup.
+    pub fn for_scope(root: PathBuf, cache: PathBuf, read: impl FnOnce() -> Vec<OpenProject> + Send + 'static) -> Self {
+        Self { key: OpenParentsKey::Scope { root, cache }, projects: std::sync::LazyLock::new(Box::new(read)) }
     }
 
     /// The innermost open project `pom` is in.
     fn owner(&self, pom: &Path) -> Option<&OpenProject> {
-        self.0.iter().filter(|(dir, _)| pom.starts_with(dir)).max_by_key(|(dir, _)| dir.components().count())
+        self.projects.iter().filter(|(dir, _)| pom.starts_with(dir)).max_by_key(|(dir, _)| dir.components().count())
     }
 
     /// The only POM with these coordinates in the projects other than `root`.
     fn find(&self, root: &Path, coordinates: &str) -> Option<PathBuf> {
         let mut found = BTreeSet::new();
-        for (dir, parents) in self.0.iter().filter(|(dir, _)| dir != root) {
+        for (dir, parents) in self.projects.iter().filter(|(dir, _)| dir != root) {
             let same = parents.iter().filter(|(c, _)| c == coordinates).map(|(_, pom)| pom);
             found.extend(same.filter(|pom| self.owner(pom).is_none_or(|(owner, _)| owner == dir)));
         }
@@ -2443,7 +2463,192 @@ impl OpenParents {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct LoadKey {
+    root: PathBuf,
+    local_repo: Option<PathBuf>,
+    activation: ProfileActivation,
+    linked_projects: Vec<String>,
+    unlinked_projects: Vec<String>,
+    tops: Vec<PathBuf>,
+    others: OpenParentsKey,
+}
+
+impl LoadKey {
+    fn matches_root(&self, path: &Path) -> bool {
+        paths_overlap(&self.root, path)
+            || matches!(&self.others, OpenParentsKey::Scope { root, .. } if paths_overlap(root, path))
+    }
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+struct LoadFlight {
+    invalidated: AtomicBool,
+    state: Mutex<FlightState>,
+    done: Condvar,
+}
+
+enum FlightOutcome {
+    Running,
+    Done(Box<MavenModel>),
+    Aborted,
+}
+
+struct FlightState {
+    outcome: FlightOutcome,
+    #[cfg(test)]
+    waiters: usize,
+}
+
+static LOAD_FLIGHTS: OnceLock<Mutex<HashMap<LoadKey, Arc<LoadFlight>>>> = OnceLock::new();
+
+fn load_flights() -> &'static Mutex<HashMap<LoadKey, Arc<LoadFlight>>> {
+    LOAD_FLIGHTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remove_flight(key: &LoadKey, flight: &Arc<LoadFlight>) {
+    let mut flights = load_flights().lock().unwrap_or_else(|e| e.into_inner());
+    if flights.get(key).is_some_and(|current| Arc::ptr_eq(current, flight)) {
+        flights.remove(key);
+    }
+}
+
+struct LoadLeaderGuard {
+    key: LoadKey,
+    flight: Arc<LoadFlight>,
+    finished: bool,
+}
+
+impl LoadLeaderGuard {
+    fn finish(mut self, model: MavenModel) -> MavenModel {
+        self.finished = true;
+        remove_flight(&self.key, &self.flight);
+        if Arc::strong_count(&self.flight) > 1 {
+            {
+                let mut state = self.flight.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.outcome = FlightOutcome::Done(Box::new(model.clone()));
+            }
+            self.flight.done.notify_all();
+        }
+        model
+    }
+}
+
+impl Drop for LoadLeaderGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        remove_flight(&self.key, &self.flight);
+        {
+            let mut state = self.flight.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.outcome = FlightOutcome::Aborted;
+        }
+        self.flight.done.notify_all();
+    }
+}
+
+/// Marks active [`load_from_poms`] flights covering `root` so callers arriving after this point
+/// will not join an in-flight read started before a file, settings, or workspace change.
+pub fn invalidate_loads(root: &Path) {
+    let flights = load_flights().lock().unwrap_or_else(|e| e.into_inner());
+    for (key, flight) in flights.iter() {
+        if key.matches_root(root) {
+            flight.invalidated.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Whether modifying `path` can affect a Maven model loaded by [`load_from_poms`].
+pub fn is_load_input_path(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    name.eq_ignore_ascii_case("pom.xml")
+        || name.eq_ignore_ascii_case("maven.config")
+        || name.eq_ignore_ascii_case("settings.xml")
+        || name.eq_ignore_ascii_case(".mvn")
+        || ext.eq_ignore_ascii_case("pom")
+        || ext.eq_ignore_ascii_case("xml")
+}
+
+fn coalesce_load(key: LoadKey, run: impl FnOnce() -> MavenModel) -> MavenModel {
+    enum Action {
+        Join { flight: Arc<LoadFlight>, joinable: bool },
+        Lead(Arc<LoadFlight>),
+    }
+
+    let mut run = Some(run);
+    loop {
+        let action = {
+            let mut flights = load_flights().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(flight) = flights.get(&key) {
+                let joinable = !flight.invalidated.load(Ordering::Acquire);
+                Action::Join { flight: flight.clone(), joinable }
+            } else {
+                let flight = Arc::new(LoadFlight {
+                    invalidated: AtomicBool::new(false),
+                    state: Mutex::new(FlightState {
+                        outcome: FlightOutcome::Running,
+                        #[cfg(test)]
+                        waiters: 0,
+                    }),
+                    done: Condvar::new(),
+                });
+                flights.insert(key.clone(), flight.clone());
+                Action::Lead(flight)
+            }
+        };
+        match action {
+            Action::Lead(flight) => {
+                let guard = LoadLeaderGuard { key, flight, finished: false };
+                let model = run.take().expect("leader runs at most once")();
+                return guard.finish(model);
+            }
+            Action::Join { flight, joinable } => {
+                let mut state = flight.state.lock().unwrap_or_else(|e| e.into_inner());
+                #[cfg(test)]
+                {
+                    state.waiters += 1;
+                }
+                while matches!(state.outcome, FlightOutcome::Running) {
+                    state = flight.done.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+                #[cfg(test)]
+                {
+                    state.waiters -= 1;
+                }
+                if joinable && let FlightOutcome::Done(model) = &state.outcome {
+                    return model.as_ref().clone();
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn load_from_poms(
+    root: &Path,
+    local_repo: Option<PathBuf>,
+    activation: &ProfileActivation,
+    settings: &ide_core::settings::MavenSettings,
+    tops: Vec<PathBuf>,
+    others: &OpenParents,
+) -> MavenModel {
+    let key = LoadKey {
+        root: root.to_path_buf(),
+        local_repo: local_repo.clone(),
+        activation: activation.clone(),
+        linked_projects: settings.linked_projects.clone(),
+        unlinked_projects: settings.unlinked_projects.clone(),
+        tops: tops.clone(),
+        others: others.key.clone(),
+    };
+    coalesce_load(key, || load_from_poms_uncached(root, local_repo, activation, settings, tops, others))
+}
+
+fn load_from_poms_uncached(
     root: &Path,
     local_repo: Option<PathBuf>,
     activation: &ProfileActivation,
@@ -9861,5 +10066,262 @@ mod duplicate_dependency_tests {
         let found = pom_model_problems(pom, Path::new("pom.xml"), None);
         assert_eq!(found.len(), 2);
         assert!(found.iter().all(|p| p.insert_at.is_none()));
+    }
+}
+
+#[cfg(test)]
+mod load_coalescing_tests {
+    use super::*;
+
+    fn test_load_key(root: &Path, others: OpenParentsKey) -> LoadKey {
+        LoadKey {
+            root: root.to_path_buf(),
+            local_repo: None,
+            activation: ProfileActivation::default(),
+            linked_projects: Vec::new(),
+            unlinked_projects: Vec::new(),
+            tops: vec![root.join("pom.xml")],
+            others,
+        }
+    }
+
+    fn test_model_version(version: &str) -> MavenModel {
+        MavenModel {
+            projects: vec![MavenProject { version: version.to_owned(), ..Default::default() }],
+            ..Default::default()
+        }
+    }
+
+    fn wait_for_flight_waiters(key: &LoadKey, expected: usize) {
+        loop {
+            let flight = load_flights().lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned();
+            let waiters = flight.map_or(0, |f| f.state.lock().unwrap_or_else(|e| e.into_inner()).waiters);
+            if waiters >= expected {
+                return;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn concurrent_load_from_poms_with_same_key_runs_once_and_shares_result() {
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicUsize;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let key = test_load_key(tmp.path(), OpenParentsKey::Empty);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        let leader = {
+            let (key, runs, entered, release) = (key.clone(), runs.clone(), entered.clone(), release.clone());
+            std::thread::spawn(move || {
+                coalesce_load(key, || {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    entered.wait();
+                    release.wait();
+                    test_model_version("1.0")
+                })
+            })
+        };
+
+        entered.wait();
+        let followers: Vec<_> = (0..3)
+            .map(|_| {
+                let (key, runs) = (key.clone(), runs.clone());
+                std::thread::spawn(move || {
+                    coalesce_load(key, || {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        test_model_version("unexpected")
+                    })
+                })
+            })
+            .collect();
+
+        wait_for_flight_waiters(&key, 3);
+        release.wait();
+
+        let expected = test_model_version("1.0");
+        assert_eq!(leader.join().unwrap(), expected);
+        for follower in followers {
+            assert_eq!(follower.join().unwrap(), expected);
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn concurrent_load_from_poms_with_different_keys_run_in_parallel() {
+        use std::sync::Barrier;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let key_a = test_load_key(&tmp.path().join("a"), OpenParentsKey::Empty);
+        let key_b = test_load_key(&tmp.path().join("b"), OpenParentsKey::Empty);
+        let both_inside = Arc::new(Barrier::new(2));
+
+        let ta = {
+            let b = both_inside.clone();
+            std::thread::spawn(move || {
+                coalesce_load(key_a, || {
+                    b.wait();
+                    test_model_version("a")
+                })
+            })
+        };
+        let tb = std::thread::spawn(move || {
+            coalesce_load(key_b, || {
+                both_inside.wait();
+                test_model_version("b")
+            })
+        });
+
+        assert_eq!(ta.join().unwrap(), test_model_version("a"));
+        assert_eq!(tb.join().unwrap(), test_model_version("b"));
+
+        // Distinct `OpenParents::new` closures on the same root never coalesce with each other.
+        let p1 = OpenParents::new(Vec::new);
+        let p2 = OpenParents::new(Vec::new);
+        let key_1 = test_load_key(tmp.path(), p1.key.clone());
+        let key_2 = test_load_key(tmp.path(), p2.key.clone());
+        let both_custom = Arc::new(Barrier::new(2));
+        let t1 = {
+            let b = both_custom.clone();
+            std::thread::spawn(move || {
+                coalesce_load(key_1, || {
+                    b.wait();
+                    test_model_version("p1")
+                })
+            })
+        };
+        let t2 = std::thread::spawn(move || {
+            coalesce_load(key_2, || {
+                both_custom.wait();
+                test_model_version("p2")
+            })
+        });
+        assert_eq!(t1.join().unwrap(), test_model_version("p1"));
+        assert_eq!(t2.join().unwrap(), test_model_version("p2"));
+    }
+
+    #[test]
+    fn invalidated_load_does_not_share_stale_result_with_new_callers() {
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicUsize;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let scope = OpenParentsKey::Scope { root: root.clone(), cache: root.join("cache") };
+        let key = test_load_key(&root, scope);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        let leader = {
+            let (key, runs, entered, release) = (key.clone(), runs.clone(), entered.clone(), release.clone());
+            std::thread::spawn(move || {
+                coalesce_load(key, || {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    entered.wait();
+                    release.wait();
+                    test_model_version("v1")
+                })
+            })
+        };
+
+        entered.wait();
+        let before = {
+            let (key, runs) = (key.clone(), runs.clone());
+            std::thread::spawn(move || {
+                coalesce_load(key, || {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    test_model_version("unexpected")
+                })
+            })
+        };
+        wait_for_flight_waiters(&key, 1);
+
+        invalidate_loads(&root);
+
+        let after = {
+            let (key, runs) = (key.clone(), runs.clone());
+            std::thread::spawn(move || {
+                coalesce_load(key, || {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    test_model_version("v2")
+                })
+            })
+        };
+        wait_for_flight_waiters(&key, 2);
+        release.wait();
+
+        assert_eq!(leader.join().unwrap(), test_model_version("v1"));
+        assert_eq!(before.join().unwrap(), test_model_version("v1"));
+        assert_eq!(after.join().unwrap(), test_model_version("v2"));
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn panicking_load_leader_wakes_waiters_and_recovers() {
+        use std::sync::Barrier;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let key = test_load_key(tmp.path(), OpenParentsKey::Empty);
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        let leader = {
+            let (key, entered, release) = (key.clone(), entered.clone(), release.clone());
+            std::thread::spawn(move || {
+                coalesce_load(key, || {
+                    entered.wait();
+                    release.wait();
+                    panic!("simulated leader panic");
+                })
+            })
+        };
+
+        entered.wait();
+        let waiter = {
+            let key = key.clone();
+            std::thread::spawn(move || coalesce_load(key, || test_model_version("recovered")))
+        };
+        wait_for_flight_waiters(&key, 1);
+        release.wait();
+
+        assert!(leader.join().is_err());
+        assert_eq!(waiter.join().unwrap(), test_model_version("recovered"));
+    }
+
+    #[test]
+    fn load_from_poms_for_scope_key_and_sequential_reloads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cache = root.join("cache");
+        let a = OpenParents::for_scope(root.to_path_buf(), cache.clone(), Vec::new);
+        let b = OpenParents::for_scope(root.to_path_buf(), cache.clone(), Vec::new);
+        let other = OpenParents::for_scope(root.join("other"), cache, Vec::new);
+        assert_eq!(a.key, b.key);
+        assert_ne!(a.key, other.key);
+        assert_ne!(a.key, OpenParents::default().key);
+        assert_ne!(a.key, OpenParents::new(Vec::new).key);
+
+        assert!(is_load_input_path(Path::new("pom.xml")));
+        assert!(is_load_input_path(Path::new(".mvn/maven.config")));
+        assert!(is_load_input_path(Path::new("settings.xml")));
+        assert!(is_load_input_path(Path::new("custom.pom")));
+        assert!(!is_load_input_path(Path::new("src/Main.java")));
+        assert!(!is_load_input_path(Path::new("app.log")));
+
+        let pom = |v: &str| {
+            format!("<project><groupId>g</groupId><artifactId>a</artifactId><version>{v}</version></project>")
+        };
+        std::fs::write(root.join("pom.xml"), pom("1.0.0")).unwrap();
+        let tops = vec![root.join("pom.xml")];
+        let m1 = load_from_poms(root, None, &ProfileActivation::default(), &Default::default(), tops.clone(), &a);
+        assert_eq!(m1.projects[0].version, "1.0.0");
+
+        std::fs::write(root.join("pom.xml"), pom("2.0.0")).unwrap();
+        let m2 = load_from_poms(root, None, &ProfileActivation::default(), &Default::default(), tops, &b);
+        assert_eq!(m2.projects[0].version, "2.0.0");
     }
 }
