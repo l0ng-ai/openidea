@@ -200,6 +200,7 @@ function wantsInherited(language: OutlineState["language"], options = useStructu
   return (consumers.docked > 0 && options[inheritedOption(language)]) || (consumers.popup > 0 && options.showInherited);
 }
 
+/** A reload for indexing or options can find the same members: the map is kept then. */
 const sameInherited = (
   current: ReadonlyMap<string, readonly InheritedMember[]> | null,
   next: ReadonlyMap<string, readonly InheritedMember[]>,
@@ -211,8 +212,6 @@ const sameInherited = (
   }
   return true;
 };
-
-// A reload for indexing/options can produce the same members: keep the map reference then.
 
 async function loadInherited(doc: number, path: string, items: readonly OutlineItem[], my: number, language: string) {
   const types = typesIn(items);
