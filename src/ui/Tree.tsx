@@ -542,6 +542,11 @@ export function Tree<T>(props: TreeProps<T>) {
       const dx =
         event.deltaX *
         (mode === WheelEvent.DOM_DELTA_PAGE ? tree.clientWidth : mode === WheelEvent.DOM_DELTA_LINE ? rowHeight : 1);
+      // macOS WebKit scrolls wheel input on a compositor thread. Mixing that with scripted offsets leaves paint and
+      // hit-testing on different scroll positions, so cancel handled wheels from the first event, even at the edges.
+      if (isMacHost() && (dy || (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1))) {
+        event.preventDefault();
+      }
       if (smooth.scroll(event, dy)) return event.preventDefault();
       const { scrollTop, scrollLeft } = tree;
       if (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1) {
