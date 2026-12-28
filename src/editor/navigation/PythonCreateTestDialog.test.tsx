@@ -3,23 +3,31 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { EditorView } from "@codemirror/view";
 import { PythonCreateTestDialog } from "./PythonCreateTestDialog";
 import { choosePythonTest, usePythonCreateTestDialog, type PythonTestDialogResult } from "./pythonTestDialogStore";
+import type { PythonTestSettings } from "./pythonTests";
 
 const view = { focus: vi.fn() } as unknown as EditorView;
-const defaults = {
+const defaults: PythonTestSettings = {
   directory: "/p/tests/tasks",
   fileName: "test_models.py",
   className: "TestModels",
-  framework: "pytest" as const,
+  framework: "pytest",
 };
 const members = [
   { id: "TaskList.add", label: "add()", icon: "symbol-method", group: "TaskList", groupIcon: "class", checked: true },
   { id: "parse", label: "parse()", icon: "symbol-function", group: "models.py", groupIcon: "file" },
 ];
 
-function open() {
+function open(overrides: Partial<PythonTestSettings> = {}) {
   render(<PythonCreateTestDialog />);
   let chosen!: Promise<PythonTestDialogResult | null>;
-  act(() => void (chosen = choosePythonTest(view, { title: "Create Test for models.py", defaults, members })));
+  act(
+    () =>
+      void (chosen = choosePythonTest(view, {
+        title: "Create Test for models.py",
+        defaults: { ...defaults, ...overrides },
+        members,
+      })),
+  );
   return { chosen };
 }
 
@@ -48,6 +56,13 @@ describe("PythonCreateTestDialog", () => {
     await expect(chosen).resolves.toBeNull();
     expect(usePythonCreateTestDialog.getState().request).toBeNull();
     expect(view.focus).toHaveBeenCalled();
+  });
+
+  it("starts with the framework and class name the defaults give", () => {
+    open({ framework: "unittest", className: "TestCustom" });
+    expect(button("Test framework:").textContent).toContain("unittest");
+    expect(field("Test class name").value).toBe("TestCustom");
+    expect(field("Test class name")).not.toBeDisabled();
   });
 
   it("resolves with the chosen directory, file, framework, class name and members", async () => {
