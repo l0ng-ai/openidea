@@ -78,7 +78,7 @@ import { ClaudeStatusline } from "../statusline/ClaudeStatusline";
 import {
   agentIcon,
   cancelQueuedEdit,
-  clearQueuedEdit,
+  clearConsumedDraft,
   dismissInterruptedTask,
   stopTask,
   editQueued,
@@ -942,8 +942,7 @@ export function SessionComposer({
       composer.images.length === 0 && !providerOwnsSlash ? parseScheduleSlashCommand(composer.text) : null;
     if (parsedSchedule) {
       if (parsedSchedule.kind === "automate") {
-        clearQueuedEdit(task.id);
-        updateComposer(task.id, emptyDraft());
+        clearConsumedDraft(task.id, composer);
         openAutomationDialog({ prefillPrompt: parsedSchedule.prompt, prefillSettings: task });
         return;
       }
@@ -959,8 +958,7 @@ export function SessionComposer({
           kind,
         })
         .then(async () => {
-          clearQueuedEdit(task.id);
-          updateComposer(task.id, emptyDraft());
+          clearConsumedDraft(task.id, composer);
           await refreshAutomations();
         })
         .catch((e: unknown) =>
