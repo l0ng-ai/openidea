@@ -373,6 +373,7 @@ pub fn run() {
                 // Any window can be the one a plugin is asking, an auxiliary one included:
                 // without this its prompt survives the window and the plugin waits forever.
                 state.plugins.forget_client(window.label());
+                plugin_web::forget_window(window.label());
                 state.new_project_hosts.lock().remove(window.label());
             }
             window_zoom::forget(window.label());
