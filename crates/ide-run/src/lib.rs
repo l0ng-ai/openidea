@@ -316,7 +316,10 @@ pub const PYTHON_ENV: [(&str, &str); 2] = [("PYTHONUNBUFFERED", "1"), ("PYCHARM_
 /// Kinds whose command is a Python interpreter (or a runner of one): they get the project
 /// interpreter, `PYTHON_ENV` and the interpreter paths on `PYTHONPATH`.
 pub fn is_python_kind(kind: &str) -> bool {
-    matches!(kind, "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery")
+    matches!(
+        kind,
+        "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery" | "sphinx"
+    )
 }
 
 /// Whether the project at `root` lists no detected configuration of `kind` (see `detect`).

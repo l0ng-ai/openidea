@@ -486,6 +486,10 @@ The **Celery** configuration type (**Run › Edit Configurations…**) runs a wo
 - On Windows the default prefork pool doesn't work: add `-P solo` to **Parameters**. Celery also refuses `-B` there, so run Beat as its own process (`celery -A proj beat`) instead of **Run Beat scheduler**.
 - Each pool process the debugger attaches to shows up as its own debug session. With `-P solo` tasks run in the worker process itself, so there is only one.
 
+### Sphinx
+
+The **Sphinx task** configuration type (**Run › Edit Configurations…**) builds documentation with `python -m sphinx -b <builder> <input> <output>`, the module form of `sphinx-build`, using the interpreter choice of Python configurations; it can be debugged. **Input directory** is the directory with `conf.py` (default `docs`), **Output directory** is where the output is written (default `docs/_build`), **Builder** is the Sphinx builder (`html`, `dirhtml`, `latexpdf`, `doctest`; default `html`), and **Additional options** go to `sphinx-build` after the directories (`-W --keep-going -n`). Sphinx has to be installed in the project interpreter.
+
 ## Limitations
 
 - Only one type checker runs at a time. Ruff runs only in projects with a Ruff configuration.

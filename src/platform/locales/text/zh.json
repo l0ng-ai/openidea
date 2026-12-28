@@ -16726,5 +16726,17 @@
   "Enter the password for sudo on the remote host:": "输入远程主机上 sudo 的密码：",
   "Password is required": "请输入密码",
   "Used once for this launch and not saved.": "仅用于本次启动，不会保存。",
-  "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.": "高亮代理所做的更改，以便逐处保留或撤销；代理不会等待你的决定。适用于自动批准所有操作的模式，以及 Claude Code 的 Accept edits 和 Gemini CLI 的 Auto Edit。每次写入前都会询问的模式不在此列：你已经批准过更改。"
+  "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.": "高亮代理所做的更改，以便逐处保留或撤销；代理不会等待你的决定。适用于自动批准所有操作的模式，以及 Claude Code 的 Accept edits 和 Gemini CLI 的 Auto Edit。每次写入前都会询问的模式不在此列：你已经批准过更改。",
+  "Sphinx task": "Sphinx 任务",
+  "Build documentation with Sphinx": "使用 Sphinx 构建文档",
+  "Input directory": "输入目录",
+  "Directory with conf.py (default: docs)": "包含 conf.py 的目录（默认：docs）",
+  "Where the HTML is written (default: docs/_build)": "HTML 输出写入的目录（默认：docs/_build）",
+  "Builder": "构建器",
+  "Sphinx builder, e.g. html, dirhtml, latexpdf, doctest (default: html)": "Sphinx 构建器，例如 html、dirhtml、latexpdf、doctest（默认：html）",
+  "e.g. -W --keep-going -n": "例如 -W --keep-going -n",
+  "Passed to sphinx-build after the directories": "在目录参数之后传给 sphinx-build",
+  "docs": "docs",
+  "docs/_build": "docs/_build",
+  "html": "html"
 }

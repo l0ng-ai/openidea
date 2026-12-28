@@ -486,6 +486,10 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 - Windows 上默认的 prefork 进程池不能用，请在 **参数** 里加上 `-P solo`。Celery 在 Windows 上也不接受 `-B`，所以不要勾选 **运行 Beat 调度器**，改为单独运行 Beat（`celery -A proj beat`）。
 - 调试器附加到的每个进程池子进程都会显示为一个单独的调试会话。用 `-P solo` 时任务直接在 worker 进程里运行，只有一个会话。
 
+### Sphinx
+
+**Sphinx task** 配置类型（**运行 › 编辑配置…**）用 `python -m sphinx -b <builder> <input> <output>` 构建文档，即 `sphinx-build` 的模块形式，并使用 Python 配置的解释器选择，可以调试。**Input directory** 是包含 `conf.py` 的目录（默认 `docs`），**Output directory** 是输出写入的目录（默认 `docs/_build`），**Builder** 是 Sphinx 构建器（`html`、`dirhtml`、`latexpdf`、`doctest`，默认 `html`），**Additional options** 在目录参数之后传给 `sphinx-build`（如 `-W --keep-going -n`）。项目解释器中需要安装 Sphinx。
+
 ## 限制
 
 - 同一时间只运行一个类型检查器。Ruff 只在有 Ruff 配置的项目中运行。
