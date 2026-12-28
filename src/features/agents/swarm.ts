@@ -221,6 +221,7 @@ export function swarmListTasks(tasks: ReadonlyMap<string, AgentTask>, swarms: Re
     if (!task || task.status === "archived" || isInterrupted(task) || isUrgentTask(task)) continue;
     const workers = swarm.members.filter((m) => m.name !== "coordinator" && !m.removed);
     const states = workers.map((m) => stateOfMember(m, tasks));
+    const active = states.some((s) => s === "working" || s === "starting" || s === "queued");
     let status: TaskListState["swarmStatus"];
     if (swarm.state === "stopped") status = "stopped";
     else if (states.includes("needsInput")) status = "needsInput";
@@ -229,7 +230,7 @@ export function swarmListTasks(tasks: ReadonlyMap<string, AgentTask>, swarms: Re
       if (states.includes("working")) status = "running";
     } else if (states.includes("failed")) status = "failed";
     else if (states.includes("limited")) status = "limited";
-    else if (swarm.members.length > 1) status = "running";
+    else if (active) status = "running";
     if (status) {
       list ??= new Map(tasks);
       list.set(task.id, { ...task, swarmStatus: status });
