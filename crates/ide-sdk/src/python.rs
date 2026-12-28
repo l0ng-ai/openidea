@@ -545,10 +545,97 @@ pub(crate) enum Installer {
     Uv(PathBuf),
 }
 
+/// Bounded cache of the interpreters that have pip, keyed by path.
+const PIP_CACHE_LIMIT: usize = 16;
+
+struct CachedPip {
+    fingerprint: crate::discover::Fingerprint,
+    /// Modification times of the folders packages are installed into (`site-packages`).
+    site: Vec<(PathBuf, Option<SystemTime>)>,
+}
+
+type PipCache = HashMap<PathBuf, CachedPip>;
+
+static PIP_CACHE: LazyLock<Mutex<PipCache>> = LazyLock::new(Default::default);
+
 pub(crate) fn has_pip(python: &Path) -> bool {
-    let dir = neutral_dir();
-    query_in(python, &["-m", "pip", "--version"], dir.as_ref().map(|d| d.path()), &[], Duration::from_secs(10))
-        .is_some()
+    cached_has_pip(python, || {
+        let dir = neutral_dir();
+        query_in(python, &["-m", "pip", "--version"], dir.as_ref().map(|d| d.path()), &[], Duration::from_secs(10))
+            .is_some()
+    })
+}
+
+/// Returns the cached answer while the interpreter's fingerprint and its site-packages folders
+/// are unchanged; `python -m ensurepip` or a pip install/uninstall changes the latter. Shims and
+/// interpreters whose metadata cannot be read are asked every time, and so is one without pip: it
+/// can be installed where these folders don't show it (the user's site-packages).
+fn cached_has_pip(python: &Path, run: impl FnOnce() -> bool) -> bool {
+    cached_has_pip_in(&PIP_CACHE, python, run)
+}
+
+fn cached_has_pip_in(cache: &Mutex<PipCache>, python: &Path, run: impl FnOnce() -> bool) -> bool {
+    let Some(fingerprint) = crate::discover::fingerprint(python).filter(|_| !crate::discover::is_shim(python)) else {
+        return run();
+    };
+    let site = site_packages_stamp(python);
+    {
+        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.get(python)
+            && cached.fingerprint == fingerprint
+            && cached.site == site
+        {
+            return true;
+        }
+    }
+    if !run() {
+        return false;
+    }
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= PIP_CACHE_LIMIT && !cache.contains_key(python) {
+        cache.clear();
+    }
+    cache.insert(python.to_path_buf(), CachedPip { fingerprint, site });
+    true
+}
+
+/// The `site-packages` folders of `python` (a virtualenv's own, else its installation's), with
+/// their modification times. Found from the folder layout rather than by asking Python, so a
+/// cache lookup costs only a few metadata reads. The interpreter fingerprint watches the base
+/// installation's `Lib` / `lib`, but not these folders below them, which `ensurepip` and package
+/// installs change; a package rewritten inside an existing folder without adding or removing an
+/// entry is not noticed, as with any folder modification time.
+fn site_packages_stamp(python: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
+    let Some(root) = venv_of(python).or_else(|| installation_root(python)) else { return Vec::new() };
+    let mut dirs = vec![root.join("Lib").join("site-packages")];
+    for lib in ["lib", "lib64"] {
+        let Ok(entries) = std::fs::read_dir(root.join(lib)) else { continue };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("python") {
+                let python_dir = entry.path();
+                dirs.push(python_dir.join("site-packages"));
+                dirs.push(python_dir.join("dist-packages"));
+            }
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    dirs.into_iter()
+        .map(|dir| {
+            let modified = dir_modified(&dir);
+            (dir, modified)
+        })
+        .collect()
+}
+
+/// The folder holding an installation's `Lib` / `lib` folders: the interpreter's own folder,
+/// or the prefix above `bin` / `Scripts`.
+fn installation_root(python: &Path) -> Option<PathBuf> {
+    let real = ide_core::canonicalize(python).ok()?;
+    let parent = real.parent()?;
+    let bin = parent.file_name().is_some_and(|name| name == "bin" || name == "Scripts");
+    let root = if bin { parent.parent().unwrap_or(parent) } else { parent };
+    Some(root.to_path_buf())
 }
 
 fn installer(python: &Path) -> IdeResult<Installer> {
@@ -938,11 +1025,81 @@ fn dist_key(name: &str) -> String {
     name.to_lowercase().replace(['-', '.'], "_")
 }
 
+/// Bounded cache of conda's package ownership maps, keyed by conda prefix.
+const CONDA_OWNED_CACHE_LIMIT: usize = 16;
+
+/// What a cached ownership map depends on: the `conda-meta` folder's modification time and its
+/// record names. Reading the names is cheap; reading and parsing every record is not.
+struct CondaMetaStamp {
+    modified: Option<SystemTime>,
+    records: Vec<OsString>,
+}
+
+struct CachedCondaOwned {
+    stamp: CondaMetaStamp,
+    owned: HashMap<String, String>,
+}
+
+type CondaOwnedCache = HashMap<PathBuf, CachedCondaOwned>;
+
+static CONDA_OWNED_CACHE: LazyLock<Mutex<CondaOwnedCache>> = LazyLock::new(Default::default);
+
 /// The Python distributions conda installed into the environment at `prefix`, each with the conda
 /// package that brought it: conda keeps a `conda-meta/*.json` record per package listing its
 /// files, including the distribution's `.dist-info` folder. pip-installed ones have no record.
 /// The names can differ (`torch` comes from `pytorch`, `msgpack` from `msgpack-python`).
+/// Reused while the `conda-meta` folder's modification time and record names are unchanged.
 pub(crate) fn conda_owned(prefix: &Path) -> HashMap<String, String> {
+    cached_conda_owned(prefix, || conda_meta_stamp(prefix), || read_conda_owned(prefix))
+}
+
+fn cached_conda_owned(
+    prefix: &Path,
+    stamp: impl FnOnce() -> Option<CondaMetaStamp>,
+    parse: impl FnOnce() -> HashMap<String, String>,
+) -> HashMap<String, String> {
+    cached_conda_owned_in(&CONDA_OWNED_CACHE, prefix, stamp, parse)
+}
+
+fn cached_conda_owned_in(
+    cache: &Mutex<CondaOwnedCache>,
+    prefix: &Path,
+    stamp: impl FnOnce() -> Option<CondaMetaStamp>,
+    parse: impl FnOnce() -> HashMap<String, String>,
+) -> HashMap<String, String> {
+    let Some(stamp) = stamp() else { return parse() };
+    {
+        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.get(prefix)
+            && cached.stamp.modified == stamp.modified
+            && cached.stamp.records == stamp.records
+        {
+            return cached.owned.clone();
+        }
+    }
+    let owned = parse();
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= CONDA_OWNED_CACHE_LIMIT && !cache.contains_key(prefix) {
+        cache.clear();
+    }
+    cache.insert(prefix.to_path_buf(), CachedCondaOwned { stamp, owned: owned.clone() });
+    owned
+}
+
+/// The `conda-meta` stamp, `None` when the folder cannot be read (the answer is not cached then).
+fn conda_meta_stamp(prefix: &Path) -> Option<CondaMetaStamp> {
+    let dir = prefix.join("conda-meta");
+    let entries = std::fs::read_dir(&dir).ok()?;
+    let mut records: Vec<OsString> = entries
+        .flatten()
+        .map(|e| e.file_name())
+        .filter(|name| Path::new(name).extension().is_some_and(|x| x == "json"))
+        .collect();
+    records.sort();
+    Some(CondaMetaStamp { modified: dir_modified(&dir), records })
+}
+
+fn read_conda_owned(prefix: &Path) -> HashMap<String, String> {
     #[derive(Deserialize)]
     struct Record {
         name: String,
@@ -1513,5 +1670,231 @@ mod environment_tests {
         let cancelled = cached_environment(&python, &cancel, || probe("9.9.9"));
         assert_eq!(cancelled.err().map(|e| e.kind), Some(ide_core::error::ErrorKind::Cancelled));
         assert_eq!(runs.get(), 1);
+    }
+}
+
+#[cfg(test)]
+mod installer_cache_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// A fake virtualenv at `<tmp>/venv` with an interpreter, `pyvenv.cfg` and `site-packages`.
+    fn fake_venv(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let home = tmp.join("venv");
+        let python = home.join(bin_dir()).join(exe("python"));
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "").unwrap();
+        std::fs::write(home.join("pyvenv.cfg"), format!("home = {}\n", tmp.join("base").display())).unwrap();
+        let site = home.join("Lib").join("site-packages");
+        std::fs::create_dir_all(&site).unwrap();
+        (home, python, site)
+    }
+
+    /// A conda record of `package` in the environment at `prefix`, holding the `.dist-info` of `dist`.
+    fn conda_record(prefix: &Path, package: &str, dist: &str) {
+        std::fs::create_dir_all(prefix.join("conda-meta")).unwrap();
+        let files = [format!("lib/python3.12/site-packages/{dist}-1.0.dist-info/METADATA"), format!("bin/{package}")];
+        let record = serde_json::json!({ "name": package, "version": "1.0", "files": files });
+        std::fs::write(prefix.join(format!("conda-meta/{package}-1.0-py_0.json")), record.to_string()).unwrap();
+    }
+
+    /// Counts a pip probe and returns `answer`.
+    fn probe(runs: &Cell<usize>, answer: bool) -> bool {
+        runs.set(runs.get() + 1);
+        answer
+    }
+
+    /// Counts a conda-meta parse and returns the parsed ownership map.
+    fn parse(prefix: &Path, parses: &Cell<usize>) -> HashMap<String, String> {
+        parses.set(parses.get() + 1);
+        read_conda_owned(prefix)
+    }
+
+    #[test]
+    fn pip_check_is_reused_until_the_virtualenv_or_site_packages_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, python, site) = fake_venv(tmp.path());
+        let runs = Cell::new(0);
+
+        assert!(cached_has_pip(&python, || probe(&runs, true)));
+        assert_eq!(runs.get(), 1);
+        // Same interpreter, virtualenv and site-packages: the cached answer, the probe does not run.
+        assert!(cached_has_pip(&python, || probe(&runs, false)));
+        assert_eq!(runs.get(), 1);
+
+        // `python -m ensurepip` or a package install changes the site-packages folder's mtime.
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::create_dir(site.join("pip-24.0.dist-info")).unwrap();
+        assert!(!cached_has_pip(&python, || probe(&runs, false)));
+        assert_eq!(runs.get(), 2);
+        // No pip is asked again: it can be installed for the user, outside these folders.
+        assert!(cached_has_pip(&python, || probe(&runs, true)));
+        assert_eq!(runs.get(), 3);
+
+        // Rewriting `pyvenv.cfg` with longer content changes the interpreter's fingerprint.
+        let cfg = format!("home = {}\nversion_info = 3.12.1.final.0\n", tmp.path().join("base").display());
+        std::fs::write(home.join("pyvenv.cfg"), cfg).unwrap();
+        assert!(cached_has_pip(&python, || probe(&runs, true)));
+        assert_eq!(runs.get(), 4);
+    }
+
+    #[test]
+    fn pip_check_watches_the_unix_site_packages_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, python, _) = fake_venv(tmp.path());
+        let site = home.join("lib").join("python3.12").join("site-packages");
+        std::fs::create_dir_all(&site).unwrap();
+        assert!(site_packages_stamp(&python).iter().any(|(dir, modified)| dir == &site && modified.is_some()));
+
+        let runs = Cell::new(0);
+        assert!(cached_has_pip(&python, || probe(&runs, true)));
+        assert!(cached_has_pip(&python, || probe(&runs, false)));
+        assert_eq!(runs.get(), 1);
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::create_dir(site.join("requests-2.32.dist-info")).unwrap();
+        assert!(!cached_has_pip(&python, || probe(&runs, false)));
+        assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn a_shim_or_an_interpreter_without_a_fingerprint_is_asked_every_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runs = Cell::new(0);
+
+        // No metadata: the interpreter is gone.
+        let gone = tmp.path().join("gone").join(exe("python"));
+        assert!(cached_has_pip(&gone, || probe(&runs, true)));
+        assert!(!cached_has_pip(&gone, || probe(&runs, false)));
+        assert_eq!(runs.get(), 2);
+
+        // A version manager's shim runs whichever interpreter is currently selected.
+        let shim = tmp.path().join("shims").join(exe("python"));
+        std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        std::fs::write(&shim, "shim").unwrap();
+        assert!(crate::discover::is_shim(&shim));
+        assert!(cached_has_pip(&shim, || probe(&runs, true)));
+        assert!(!cached_has_pip(&shim, || probe(&runs, false)));
+        assert_eq!(runs.get(), 4);
+    }
+
+    #[test]
+    fn the_pip_cache_is_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Mutex::new(PipCache::new());
+        let runs = Cell::new(0);
+        let pythons: Vec<PathBuf> = (0..=PIP_CACHE_LIMIT)
+            .map(|i| {
+                let dir = tmp.path().join(format!("venv{i}"));
+                let (_, python, _) = fake_venv(&dir);
+                python
+            })
+            .collect();
+        for python in &pythons {
+            assert!(cached_has_pip_in(&cache, python, || probe(&runs, true)));
+        }
+        assert_eq!(runs.get(), PIP_CACHE_LIMIT + 1);
+        // The cache was cleared when full: the first interpreter is probed again.
+        assert!(cached_has_pip_in(&cache, &pythons[0], || probe(&runs, true)));
+        assert_eq!(runs.get(), PIP_CACHE_LIMIT + 2);
+        // The last one is still cached.
+        assert!(cached_has_pip_in(&cache, pythons.last().unwrap(), || probe(&runs, true)));
+        assert_eq!(runs.get(), PIP_CACHE_LIMIT + 2);
+    }
+
+    #[test]
+    fn conda_ownership_is_parsed_once_until_conda_meta_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path().join("env");
+        std::fs::create_dir_all(prefix.join("conda-meta")).unwrap();
+        conda_record(&prefix, "pytorch", "torch");
+        let parses = Cell::new(0);
+
+        let first = cached_conda_owned(&prefix, || conda_meta_stamp(&prefix), || parse(&prefix, &parses));
+        assert_eq!(first.get("torch").map(String::as_str), Some("pytorch"));
+        assert_eq!(parses.get(), 1);
+        // Same conda-meta: the cached map is returned, as a copy callers may mutate.
+        let mut reused = cached_conda_owned(&prefix, || conda_meta_stamp(&prefix), || parse(&prefix, &parses));
+        assert_eq!(parses.get(), 1);
+        assert_eq!(reused.remove("torch").as_deref(), Some("pytorch"));
+        assert_eq!(parses.get(), 1);
+
+        // A record added changes the folder's entries and modification time.
+        conda_record(&prefix, "numpy", "numpy");
+        let added = cached_conda_owned(&prefix, || conda_meta_stamp(&prefix), || parse(&prefix, &parses));
+        assert_eq!(parses.get(), 2);
+        assert_eq!(added.get("torch").map(String::as_str), Some("pytorch"));
+        assert_eq!(added.get("numpy").map(String::as_str), Some("numpy"));
+
+        // A record removed.
+        std::fs::remove_file(prefix.join("conda-meta/numpy-1.0-py_0.json")).unwrap();
+        let removed = cached_conda_owned(&prefix, || conda_meta_stamp(&prefix), || parse(&prefix, &parses));
+        assert_eq!(parses.get(), 3);
+        assert_eq!(removed.get("torch").map(String::as_str), Some("pytorch"));
+        assert!(!removed.contains_key("numpy"));
+
+        // The public function returns a fresh copy from the cache.
+        let mut direct = conda_owned(&prefix);
+        assert_eq!(direct.remove("torch").as_deref(), Some("pytorch"));
+        assert_eq!(conda_owned(&prefix).get("torch").map(String::as_str), Some("pytorch"));
+    }
+
+    #[test]
+    fn a_rewritten_conda_record_is_read_again_when_the_stamp_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path().join("env");
+        conda_record(&prefix, "six", "six");
+        let cache = Mutex::new(CondaOwnedCache::new());
+        let parses = Cell::new(0);
+        let stamp = |second: u64| CondaMetaStamp {
+            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(second)),
+            records: vec![OsString::from("six-1.0-py_0.json")],
+        };
+
+        let first = cached_conda_owned_in(&cache, &prefix, || Some(stamp(1)), || parse(&prefix, &parses));
+        assert_eq!(first.get("six").map(String::as_str), Some("six"));
+        assert_eq!(parses.get(), 1);
+
+        // The record is rewritten on disk; with the stamp unchanged the cached map is reused.
+        let rewritten = serde_json::json!({
+            "name": "six-other",
+            "version": "2.0",
+            "files": ["lib/python3.12/site-packages/six-2.0.dist-info/METADATA"],
+        });
+        std::fs::write(prefix.join("conda-meta/six-1.0-py_0.json"), rewritten.to_string()).unwrap();
+        let same = cached_conda_owned_in(&cache, &prefix, || Some(stamp(1)), || parse(&prefix, &parses));
+        assert_eq!(parses.get(), 1);
+        assert_eq!(same.get("six").map(String::as_str), Some("six"));
+
+        // A changed stamp (the folder's modification time) reads the rewritten record.
+        let changed = cached_conda_owned_in(&cache, &prefix, || Some(stamp(2)), || parse(&prefix, &parses));
+        assert_eq!(parses.get(), 2);
+        assert_eq!(changed.get("six").map(String::as_str), Some("six-other"));
+    }
+
+    #[test]
+    fn the_conda_cache_stays_correct_when_it_evicts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Mutex::new(CondaOwnedCache::new());
+        let parses = Cell::new(0);
+        let prefixes: Vec<PathBuf> = (0..=CONDA_OWNED_CACHE_LIMIT)
+            .map(|i| {
+                let prefix = tmp.path().join(format!("env{i}"));
+                conda_record(&prefix, "six", "six");
+                prefix
+            })
+            .collect();
+        let cached = |prefix: &Path| {
+            cached_conda_owned_in(&cache, prefix, || conda_meta_stamp(prefix), || parse(prefix, &parses))
+        };
+        for prefix in &prefixes {
+            assert_eq!(cached(prefix).get("six").map(String::as_str), Some("six"));
+        }
+        assert_eq!(parses.get(), CONDA_OWNED_CACHE_LIMIT + 1);
+        // The cache was cleared when full: the first prefix is read again.
+        assert_eq!(cached(&prefixes[0]).get("six").map(String::as_str), Some("six"));
+        assert_eq!(parses.get(), CONDA_OWNED_CACHE_LIMIT + 2);
+        // The last prefix is still cached.
+        assert_eq!(cached(prefixes.last().unwrap()).get("six").map(String::as_str), Some("six"));
+        assert_eq!(parses.get(), CONDA_OWNED_CACHE_LIMIT + 2);
     }
 }
