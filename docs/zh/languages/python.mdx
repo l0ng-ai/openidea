@@ -101,7 +101,7 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 工具栏中的 **+** 按钮可以从其他来源安装软件包：**从版本控制安装…** 接受仓库 URL（`git+https://…`；普通的 `https://`、`ssh://` 或 `git@host:path` URL 会按 Git 安装），**从磁盘安装…** 接受项目目录或 wheel、源码归档文件；相对路径相对于项目，只写一个名称时也按文件夹处理，不会当作 PyPI 软件包。勾选 **以可编辑模式安装 (-e)** 后，项目目录以可编辑模式安装，修改源码后无需重新安装即可生效。只有本地目录可以以可编辑模式安装：要修改仓库中的代码，请先克隆仓库，再从磁盘安装克隆的目录。
 
-`requirements.txt`、`requirements-dev.txt` 以及 `requirements` 文件夹中除约束文件外的其他 `.txt` 文件会按 pip requirements 语法高亮。在需求行开头输入包名时，包名补全会提示项目 Python 解释器中已安装的软件包及其已安装版本，不会查询 PyPI。
+`requirements.txt`、`requirements-dev.txt` 以及 `requirements` 文件夹中除约束文件外的其他 `.txt` 文件会按 pip requirements 语法高亮。在需求行开头输入包名时，包名补全会提示项目 Python 解释器中已安装的软件包及其已安装版本，不会查询 PyPI。在 requirements 文件和 `pyproject.toml` 的 `[project].dependencies` 中，版本补全会列出 PyPI 上发布的版本，**有更新的依赖版本可用** 检查会提供快速修复来更新版本要求。
 
 页面上的其他选项：
 

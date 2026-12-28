@@ -5,6 +5,7 @@ import { act, renderHook } from "@testing-library/react";
 import type { PythonRequirements } from "@/bindings";
 
 const pythonRequirements = vi.fn();
+const dependencyVersions = vi.fn();
 const sdkPythonInstallRequirements = vi.fn();
 const cancelRequest = vi.fn(async () => {});
 const notify = vi.fn();
@@ -20,7 +21,13 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...actual,
     isTauri: () => true,
-    commands: { ...actual.commands, pythonRequirements, sdkPythonInstallRequirements, cancelRequest },
+    commands: {
+      ...actual.commands,
+      pythonRequirements,
+      dependencyVersions,
+      sdkPythonInstallRequirements,
+      cancelRequest,
+    },
   };
 });
 vi.mock("@/workbench/contributions", async (orig) => ({
@@ -62,6 +69,7 @@ const views: EditorView[] = [];
 beforeEach(() => {
   vi.useFakeTimers();
   pythonRequirements.mockResolvedValue({ status: "ok", data: result });
+  dependencyVersions.mockResolvedValue({ status: "ok", data: [] });
   sdkPythonInstallRequirements.mockResolvedValue({ status: "ok", data: null });
   useProject.setState({ project: { root: "/p" } as never, settings: {} as never });
   deactivate = activate();
