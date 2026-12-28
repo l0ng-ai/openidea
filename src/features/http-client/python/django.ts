@@ -21,6 +21,21 @@ import {
 } from "./routes";
 
 const PATTERNS = "urlpatterns";
+const ROUTE_CALL = /\b(?:path|re_path|url)\s*\(/;
+const REGISTER_CALL = /\.register[ \t]*\(/;
+const CLASS_HEADER = /^class[ \t]+\w+/m;
+const CLASS_METHOD = /^[ \t]+(?:async[ \t]+)?def[ \t]+\w+[ \t]*\(/m;
+
+/** Whether `file` might hold a Django or DRF route attributed to it. */
+function mayOwnDjangoRoute(file: PythonFile): boolean {
+  const { code, imports } = file;
+  if (ROUTE_CALL.test(code) || REGISTER_CALL.test(code)) return true;
+  if (CLASS_HEADER.test(code) && CLASS_METHOD.test(code)) return true;
+  for (const bound of imports.values()) {
+    if (bound.name === "path" || bound.name === "re_path" || bound.name === "url") return true;
+  }
+  return false;
+}
 
 /** The paths a URLconf gives by name (`path(API_PREFIX, …)`): the scan may not return the module that has it. */
 export function djangoPaths(file: PythonFile): Span[] {
@@ -35,7 +50,10 @@ export function djangoPaths(file: PythonFile): Span[] {
 type Reading = ReadonlyMap<string, number>;
 const keyOf = (file: PythonFile, name: string) => `${file.source.path}\0${name}`;
 
-/** Every Django route of the parsed `files`; `valueOf` is the string a span evaluates to, null when unknown. */
+/**
+ * Every Django route of the parsed `files`; `valueOf` is the string a span evaluates to, null when
+ * unknown. With `only`, only routes attributed to that file are extracted.
+ */
 export function djangoRoutes(
   files: readonly PythonFile[],
   valueOf: (file: PythonFile, span: Span) => string | null,
@@ -43,7 +61,10 @@ export function djangoRoutes(
     const value = valueOf(file, span);
     return value === null ? null : [value];
   },
+  only?: string,
 ): PythonRoute[] {
+  const onlyFile = only === undefined ? undefined : files.find((f) => f.source.path === only);
+  if (only !== undefined && (!onlyFile || !mayOwnDjangoRoute(onlyFile))) return [];
   const urlconfs = files.filter((f) => f.code.includes(PATTERNS));
   if (!urlconfs.length) return [];
   const lines = new Map<PythonFile, number[]>();
@@ -58,7 +79,8 @@ export function djangoRoutes(
 
   const modules = moduleFinder(files);
   const fileOf = (module: string, user: PythonFile) => modules(module, user).files.at(0);
-  const drf = createDrf(files, valueOf, valuesOf);
+  let drf: ReturnType<typeof createDrf> | undefined;
+  const drfRoutes = () => (drf ??= createDrf(files, valueOf, valuesOf, only));
 
   /** What `name` is called where it is defined: `from django.urls import path as p`. */
   const original = (file: PythonFile, dotted: string) =>
@@ -126,7 +148,7 @@ export function djangoRoutes(
     const text = code.slice(at, end);
     const router = /^([\w.]+)\.urls$/.exec(text);
     if (router) {
-      const found = drf.routesFor(file, router[1]!, prefix);
+      const found = drfRoutes().routesFor(file, router[1]!, prefix);
       if (found) {
         routes.push(...found);
         return;
@@ -203,6 +225,7 @@ export function djangoRoutes(
     }
     // `admin.site.urls` and `([…], "app", "namespace")` are more patterns, not a view.
     if (url === null || /^[[(]|\.urls$/.test(target)) return;
+    if (only !== undefined && source.path !== only) return;
     if (!lines.has(file)) lines.set(file, lineStarts(source.text));
     routes.push({
       framework: "Django",
