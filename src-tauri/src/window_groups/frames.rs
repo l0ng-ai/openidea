@@ -72,6 +72,7 @@ fn outer_frame(window: &WebviewWindow) -> IdeResult<OuterFrame> {
     })
 }
 
+#[cfg(not(windows))]
 fn frame_host(from: &WebviewWindow) -> IdeResult<FrameHost> {
     #[cfg(target_os = "linux")]
     if crate::linux_window_state::is_wayland() {
@@ -113,15 +114,37 @@ pub(super) fn align_hidden_fullscreen(from: &WebviewWindow, to: &WebviewWindow) 
 
 /// Gives `to` the source window's outer frame before `to` is shown.
 fn copy_frame(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
-    let host = frame_host(from)?;
-    if host == FrameHost::Wayland {
-        return Ok(());
-    }
-    match frame_write(host, outer_frame(from)?, outer_frame(to)?) {
+    match read_frame_write(from, to)? {
         FrameWrite::Leave => Ok(()),
         FrameWrite::TransferFullscreen => transfer_native_fullscreen(from, to),
         FrameWrite::Assign(_) => assign_outer_frame(from, to),
     }
+}
+
+// Each Tauri getter from the async select command waits for the event loop. Read both
+// frames in one turn so a busy UI thread only has to pick up one request before show.
+#[cfg(windows)]
+fn read_frame_write(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<FrameWrite> {
+    let source = from.clone();
+    let target = to.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    from.run_on_main_thread(move || {
+        let _ = tx.send(outer_frame(&source).and_then(|a| {
+            let host = if a.fullscreen { FrameHost::NativeFullscreen } else { FrameHost::Desktop };
+            Ok(frame_write(host, a, outer_frame(&target)?))
+        }));
+    })
+    .map_err(|error| IdeError::internal(error.to_string()))?;
+    rx.recv().map_err(|error| IdeError::internal(error.to_string()))?
+}
+
+#[cfg(not(windows))]
+fn read_frame_write(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<FrameWrite> {
+    let host = frame_host(from)?;
+    if host == FrameHost::Wayland {
+        return Ok(FrameWrite::Leave);
+    }
+    Ok(frame_write(host, outer_frame(from)?, outer_frame(to)?))
 }
 
 fn transfer_native_fullscreen(from: &WebviewWindow, to: &WebviewWindow) -> IdeResult<()> {
