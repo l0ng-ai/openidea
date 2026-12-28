@@ -1545,6 +1545,22 @@ fn properties_conversion_uses_displayed_utf16_and_survives_reload() {
 }
 
 #[test]
+fn an_edit_of_a_properties_file_keeps_escaped_delimiters_elsewhere() {
+    let f = fixture();
+    let path = f.root.join("app.properties");
+    let others = "separator=\\u0020\nfolder=C:\\u005Cnew\na\\u003Db=1\n\\u0023c=2\ngreeting=\\u4F60\n";
+    fs::write(&path, format!("version=1\n{others}")).unwrap();
+    let mut defaults = (*f.docs.file_defaults()).clone();
+    defaults.native_to_ascii = true;
+    f.docs.set_file_defaults(defaults);
+    let doc = f.docs.open(&path).unwrap();
+    assert!(doc.text.ends_with("greeting=你\n"));
+    f.docs.edit(doc.id, doc.version, change(8, 9, "2")).unwrap();
+    f.docs.save(doc.id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), format!("version=2\n{others}"));
+}
+
+#[test]
 fn properties_pasted_escapes_survive_save_and_decode_on_reload() {
     let pasted = "test.key1=Hello\ntest.key2=\\u4F60\\u597D\ntest.key3=\\u4f60\\u597d\n";
     let displayed = "test.key1=Hello\ntest.key2=你好\ntest.key3=你好\n";

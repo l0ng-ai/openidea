@@ -574,6 +574,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 cwd={cwd}
                 module={session.config.module}
                 container={container}
+                goPackages={!rt.pluginTests && frameworkFor(session.config) === "go"}
                 running={testsRunning}
                 name={session.config.name}
                 selected={selectedTest}

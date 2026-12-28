@@ -18,7 +18,16 @@ import { setOtherVcsRoots } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
 import { setFileDecorations } from "@/workbench/contributions";
 import { renamedFromPath } from "./changes";
-import { baseName, effectiveKind, repoLabel, rootOf, setIndexless, statusDecorations, stripSlash } from "./model";
+import {
+  baseName,
+  effectiveKind,
+  KIND_COLOR,
+  repoLabel,
+  rootOf,
+  setIndexless,
+  statusDecorations,
+  stripSlash,
+} from "./model";
 
 /** Keep consumers of the ref list idle while fresh IPC results describe the same branches. */
 export function sameBranches(previous: Branch[] | undefined, branches: Branch[]): boolean {
@@ -974,6 +983,29 @@ function outsideUnlessRenamed(
   return pairs ? null : outside;
 }
 
+// Only the editor knows about changes to unregistered symlink targets. Keep them out of
+// Commit and let a real repository status take precedence over this decoration.
+const changedLinks = new Set<string>();
+
+function decorateLinks() {
+  const propagate = workflowSettings().vcs.showDirtyDirectories;
+  const decoration = { color: KIND_COLOR.modified, propagate };
+  setFileDecorations("vcs-linked", new Map(Array.from(changedLinks, (path) => [path, decoration])));
+}
+
+export function setLinkedFileChanged(path: string, changed: boolean) {
+  if (changedLinks.has(path) === changed) return;
+  if (changed) changedLinks.add(path);
+  else changedLinks.delete(path);
+  decorateLinks();
+}
+
+function clearChangedLinks() {
+  if (!changedLinks.size) return;
+  changedLinks.clear();
+  decorateLinks();
+}
+
 export function applyStatus(
   status: FileStatus[],
   branch: BranchInfo | null,
@@ -1242,6 +1274,7 @@ export function installVcsStore(): () => void {
     const root = project?.root ?? null;
     if (useVcs.getState().root === root && useVcs.getState().available === available) return;
     projectGeneration++;
+    clearChangedLinks();
     pendingRefs = false;
     pendingFull = false;
     clearTimeout(timer);
@@ -1273,12 +1306,15 @@ export function installVcsStore(): () => void {
     scheduleFilesRefresh([...e.created, ...e.modified, ...e.removed], !!e.ignoreRules?.length, 250),
   );
   const saves = new AbortController();
-  const offSaved = onEditorEvent((e) => {
+  const offEditor = onEditorEvent((e) => {
     if (e.type === "docSaved") void refreshSaved(e.path, saves.signal);
+    if (e.type === "docClosed") setLinkedFileChanged(e.path, false);
   });
+  const offLinks = onWorkflowSettingsChange((s) => [s.vcs.git.enabled, s.vcs.mappings], clearChangedLinks);
   const offSettings = onWorkflowSettingsChange(
     (s) => s.vcs.showDirtyDirectories,
     (show) => {
+      if (changedLinks.size) decorateLinks();
       if (useVcs.getState().available) setFileDecorations("vcs", statusDecorations(useVcs.getState().status, show));
     },
   );
@@ -1296,7 +1332,9 @@ export function installVcsStore(): () => void {
     unsubProject();
     offVcs();
     offFs();
-    offSaved();
+    offEditor();
+    offLinks();
+    clearChangedLinks();
     saves.abort();
     setContext("vcsAvailable", false);
     setContext("vcsFetchDisabled", false);
