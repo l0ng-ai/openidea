@@ -938,6 +938,67 @@ mod tests {
         assert!(edits("backend/native/_ext.pyi", "backend/native/_ext2.pyi").is_empty());
     }
 
+    #[test]
+    fn python_module_strings_in_calls_follow_a_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |p: &str, text: &str| {
+            let path = root.join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("backend/pyproject.toml", "[project]\nname = \"b\"\n");
+        write("backend/pkg/__init__.py", "");
+        write("backend/pkg/models.py", "class Task:\n    pass\n");
+        write(
+            "backend/tests/test_models.py",
+            r#"import importlib
+from unittest import mock
+
+@mock.patch("pkg.models.Task")
+def test_task(task):
+    return importlib.import_module("pkg.models.sub")
+
+NAME = "pkg.models.Task"
+"#,
+        );
+        let roots = ProjectRoots::compute(ide_workspace::roots::detect(root), &Default::default());
+        let documents = Documents::new(
+            std::sync::Arc::new(|_| {}),
+            Box::new(|_: &Path, _: Option<&str>| ide_core::LanguageId::new("python")),
+        );
+        let moves = vec![FileMove {
+            from: root.join("backend/pkg/models.py").into(),
+            to: root.join("backend/pkg/domain.py").into(),
+        }];
+        let edit = python_import_edits(root, &roots, &[], &documents, &Syntax::new(), &moves, &|| false);
+        let files: Vec<_> = edit
+            .files
+            .into_iter()
+            .filter_map(|f| match f {
+                FileEdit::Edit { path, edits, .. } => Some((rel_path(root, &path).unwrap(), edits)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "backend/tests/test_models.py");
+        let original = std::fs::read_to_string(root.join("backend/tests/test_models.py")).unwrap();
+        let mut updated = ide_text::Document::new(&original);
+        updated.apply_edits(&files[0].1).unwrap();
+        assert_eq!(
+            updated.text(),
+            r#"import importlib
+from unittest import mock
+
+@mock.patch("pkg.domain.Task")
+def test_task(task):
+    return importlib.import_module("pkg.domain.sub")
+
+NAME = "pkg.models.Task"
+"#
+        );
+    }
+
     /// A notebook whose code cells are `cells` (`id`, `source`).
     fn notebook(dir: &Path, cells: &[(&str, &str)]) -> PathBuf {
         let path = dir.join("nb.ipynb");

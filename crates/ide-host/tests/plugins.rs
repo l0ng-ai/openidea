@@ -585,6 +585,39 @@ fn read_file_is_confined_to_the_project() {
     assert_eq!(f.status("misbehave"), PluginStatus::Active);
 }
 
+/// `project.read-files` reads each path as `read-file`, in order, and refuses oversized batches.
+#[test]
+fn read_files_reads_like_read_file_in_order_and_bounds_batches() {
+    let f = fixture(Limits::default());
+    f.install(&misbehave_pkg());
+    std::fs::write(f.project.join("src/other.txt"), "other\n").unwrap();
+    std::fs::write(f.project.join("src/bad.bin"), [0xff, 0xfe]).unwrap();
+    let abs = f.project.join("src/other.txt");
+    f.workspace.open("src/notes.txt", &[]);
+    f.workspace.type_text("src/notes.txt", "typed ");
+    let paths = ["src/notes.txt", abs.to_str().unwrap(), "src/missing.txt", "../secret.txt", "src/bad.bin"];
+    let out = f.run("misbehave", "read-files", Some(&paths.join("\n"))).unwrap().unwrap();
+    assert_eq!(out, r#"[Some("typed one two three\nfour five\n"), Some("other\n"), None, None, None]"#);
+    // Without a project there is nothing to read.
+    let inv = Invocation::default();
+    let err = f.host.run_command("misbehave", "read-files", Some("src/notes.txt"), inv).unwrap_err().message;
+    assert!(err.contains("no project is open"), "{err}");
+    // A single file over 16 MiB is `None`; more than 16 MiB of text total is invalid.
+    std::fs::write(f.project.join("src/big.txt"), vec![b'a'; (16 << 20) + 1]).unwrap();
+    let out = f.run("misbehave", "read-files", Some("src/big.txt")).unwrap().unwrap();
+    assert_eq!(out, "[None]");
+    std::fs::write(f.project.join("src/a9.txt"), vec![b'a'; 9 << 20]).unwrap();
+    std::fs::write(f.project.join("src/b9.txt"), vec![b'b'; 9 << 20]).unwrap();
+    let two = "src/a9.txt\nsrc/b9.txt";
+    let err = f.run("misbehave", "read-files", Some(two)).unwrap_err();
+    assert!(err.contains("split"), "{err}");
+    // More than 512 paths is invalid before reading.
+    let many = vec!["src/notes.txt"; 513].join("\n");
+    let err = f.run("misbehave", "read-files", Some(&many)).unwrap_err();
+    assert!(err.contains("512") && err.contains("split"), "{err}");
+    assert_eq!(f.status("misbehave"), PluginStatus::Active);
+}
+
 /// `project.read-bytes` returns the exact bytes on disk, where `read-file`
 /// wants UTF-8, and follows `read-file`'s confinement rules.
 #[test]
@@ -2149,7 +2182,7 @@ fn idle_instances_are_reclaimed_and_schedules_reactivate() {
     assert_eq!(f.host.instances(), 0);
     let info = f.host.info_of("misbehave").unwrap();
     assert_eq!((info.status, info.stats.reclaims), (PluginStatus::Inactive, 1));
-    assert_eq!(f.command_titles("misbehave").len(), 28, "contributions stay");
+    assert_eq!(f.command_titles("misbehave").len(), 29, "contributions stay");
     assert_eq!(f.run("misbehave", "echo", Some("y")).unwrap().as_deref(), Some("y"));
     assert_eq!(f.host.info_of("misbehave").unwrap().stats.activations, 2);
 

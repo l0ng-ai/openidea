@@ -1031,6 +1031,8 @@ export const commands = {
 	debugStackTrace: (session: DebugSessionId, threadId: number) => typedError<StackFrame_Serialize[], IdeError>(__TAURI_INVOKE("debug_stack_trace", { session, threadId })),
 	/**  Starts a session owned by this window: its events (and those of child sessions) go here only. */
 	debugStart: (config: LaunchConfig_Deserialize) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start", { config })),
+	/**  [`debug_start`] with a one-shot sudo password for elevated launches on Remote Dev hosts. */
+	debugStartElevated: (config: LaunchConfig_Deserialize, elevationPassword: string) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start_elevated", { config, elevationPassword })),
 	debugStep: (session: DebugSessionId, threadId: number, kind: StepKind) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step", { session, threadId, kind })),
 	debugStepInTarget: (session: DebugSessionId, threadId: number, targetId: number) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step_in_target", { session, threadId, targetId })),
 	/**  Smart Step Into: the calls on the current line of `frame_id`. */
@@ -3088,6 +3090,8 @@ export const commands = {
 	runSaveConfigs: (configs: RunConfig_Deserialize[], removedDetectedIds: string[] | null) => typedError<null, IdeError>(__TAURI_INVOKE("run_save_configs", { configs, removedDetectedIds })),
 	runSaveTemplates: (templates: RunConfig_Deserialize[]) => typedError<null, IdeError>(__TAURI_INVOKE("run_save_templates", { templates })),
 	runStart: (config: RunConfig_Deserialize, onOutput: Channel<OutputChunk>, request: number | null) => typedError<RunInfo, IdeError>(__TAURI_INVOKE("run_start", { config, onOutput, request })),
+	/**  [`run_start`] with a one-shot sudo password for elevated launches on Remote Dev hosts. */
+	runStartElevated: (config: RunConfig_Deserialize, onOutput: Channel<OutputChunk>, request: number | null, elevationPassword: string) => typedError<RunInfo, IdeError>(__TAURI_INVOKE("run_start_elevated", { config, onOutput, request, elevationPassword })),
 	runStdin: (id: RunId, data: string) => typedError<null, IdeError>(__TAURI_INVOKE("run_stdin", { id, data })),
 	runStop: (id: RunId) => typedError<null, IdeError>(__TAURI_INVOKE("run_stop", { id })),
 	/**  The environment runs inherit when "Include system environment variables" is on. */
@@ -12782,6 +12786,21 @@ export type EditorSettings_Serialize = {
 	encodings: EncodingSettings_Serialize,
 };
 
+/**  Coarse syntax class at the focused editor’s primary insertion point. */
+export type EditorSyntaxContext = "code" | "comment" | "string" | 
+/**  No reliable syntax information for the insertion point yet. */
+"unknown";
+
+/**  A semantic transition, not a keystroke or document delta. */
+export type EditorSyntaxSnapshot = {
+	/**  Absolute in desktop IPC; canonical project-relative path at the guest boundary. */
+	path: string,
+	context: EditorSyntaxContext,
+	language: string,
+	/**  Revision of the visible editor model, meaningful only within this document lifetime. */
+	documentVersion: number,
+};
+
 /**  Optional text for an editor tab; neither field changes the document identity. */
 export type EditorTabPresentation = {
 	title: string | null,
@@ -12913,7 +12932,9 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
  *  The OS keyboard layout or IME open state changed (API 1.25):
  *  JSON `{language, hkl, imeOpen}` (`Event::Other`, requires `events.input`).
  */
-"input-method-changed" | "run-started" | "run-output" | "run-exited" | "terminal-exited" | "content-tab-action" | "diff-review-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
+"input-method-changed" | "run-started" | "run-output" | "run-exited" | "terminal-exited" | "content-tab-action" | "diff-review-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | 
+/**  The focused editor entered a different syntax context or language (requires `events`). */
+"editor-context-changed" | "action-performed" | "vcs-changed" | 
 /**  Problems of the window's files changed (a language server or a report). */
 "problems-changed" | 
 /**
@@ -26202,7 +26223,9 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
 /**  Ids of extension points the receiving plugin declares whose contributions changed. */
 { kind: "extensionsChanged"; value: string[] } | { kind: "inputModeChanged"; value: InputMode } | 
 /**  The OS keyboard layout or IME open state changed (API 1.25). */
-{ kind: "inputMethodChanged"; value: InputMethodChangedEvent } | { kind: "fileOpened"; value: string } | { kind: "fileSaved"; value: string } | { kind: "filesChanged"; value: FilesChanged } | { kind: "editorFocused"; value: string | null } | { kind: "caretMoved"; value: CaretMoved } | { kind: "actionPerformed"; value: ActionPerformed } | { kind: "vcsChanged"; value: string } | 
+{ kind: "inputMethodChanged"; value: InputMethodChangedEvent } | { kind: "fileOpened"; value: string } | { kind: "fileSaved"; value: string } | { kind: "filesChanged"; value: FilesChanged } | { kind: "editorFocused"; value: string | null } | { kind: "caretMoved"; value: CaretMoved } | 
+/**  None invalidates the current view; it is internal and is never sent to guests. */
+{ kind: "editorContextChanged"; value: EditorSyntaxSnapshot | null } | { kind: "actionPerformed"; value: ActionPerformed } | { kind: "vcsChanged"; value: string } | 
 /**  Problems of the window's files changed; plugins re-read `problems`. */
 { kind: "problemsChanged" } | 
 /**
