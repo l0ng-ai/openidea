@@ -1098,6 +1098,7 @@ system_probe_hotkeys                         always             desktop      bin
 term_agents                                  always             project_host bindings async
 term_attach                                  always             project_host bindings async
 term_available_shells                        always             project_host bindings async
+term_completions                             always             project_host bindings async
 term_default_shell                           always             project_host bindings sync
 term_is_busy                                 always             project_host bindings async
 term_kill                                    always             project_host bindings sync

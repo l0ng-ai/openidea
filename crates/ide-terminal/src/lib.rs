@@ -1,6 +1,7 @@
 //! Integrated terminal sessions over a native PTY, or over a [`TerminalChannel`]
 //! such as an SSH shell. Rendering is xterm.js.
 
+mod completion;
 mod integration;
 mod scrollback;
 
@@ -18,6 +19,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
+
+pub use completion::{TerminalCompletionRequest, TerminalSuggestion, TerminalSuggestionKind, complete};
 
 /// Output is flushed to the UI at most this long after the first unsent byte (Max FPS
 /// Unlimited; a lower setting batches longer, see `ide_core::output_rate`).

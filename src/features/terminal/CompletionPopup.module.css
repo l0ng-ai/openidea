@@ -1,0 +1,31 @@
+/* Command completion at the prompt: menu metrics, scrolling past 12 rows. */
+.popup {
+  padding: 6px 0;
+  min-width: 200px;
+  max-width: 520px;
+}
+.list {
+  max-height: calc(12 * var(--h-list-row));
+  overflow-y: auto;
+}
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: var(--h-list-row);
+  margin: 0 6px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--radius-selection, 5px);
+  color: var(--fg-strong);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  cursor: default;
+}
+.active {
+  background: var(--bg-tree-selected);
+}
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
