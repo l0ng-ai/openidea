@@ -469,7 +469,7 @@ fn python(config: &RunConfig, dir: &Path, out: &Path, py: wrap::PythonCommand) -
             Some((install, dir)),
         );
     }
-    // `coverage lcov` arrived in coverage.py 7.2; older ones would only fail after the tests ran.
+    // `coverage lcov` arrived in coverage.py 6.3; older ones would only fail after the tests ran.
     if !wrap::probe(&with(&["-m", "coverage", "lcov", "--help"]), dir, &config) {
         let install = match py.manager.as_deref() {
             Some("uv") => vec![s("uv"), s("add"), s("--upgrade"), s("--dev"), s("coverage")],
@@ -477,7 +477,7 @@ fn python(config: &RunConfig, dir: &Path, out: &Path, py: wrap::PythonCommand) -
         };
         return missing(
             "coverage",
-            "Python coverage needs coverage.py 7.2 or newer for the lcov report. Upgrade coverage.py to enable it.",
+            "Python coverage needs coverage.py 6.3 or newer for the lcov report. Upgrade coverage.py to enable it.",
             Some((install, dir)),
         );
     }
@@ -910,7 +910,7 @@ mod tests {
         match prepare(root, &config, &out) {
             CoveragePrepared::MissingTool { tool, message, install: Some(i) } => {
                 assert_eq!(tool, "coverage");
-                assert!(message.contains("coverage.py 7.2 or newer for the lcov report"), "{message}");
+                assert!(message.contains("coverage.py 6.3 or newer for the lcov report"), "{message}");
                 assert!(message.contains("Upgrade coverage.py to enable it"), "{message}");
                 assert_eq!(i.command, python);
                 assert_eq!(i.args, ["-m", "pip", "install", "--upgrade", "coverage"]);
