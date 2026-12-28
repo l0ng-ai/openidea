@@ -103,7 +103,7 @@ impl AppState {
         let tray_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let global_sink = with_tray_sync(
             app.clone(),
-            coalescing_sink(Arc::new(TauriSink { app: app.clone(), window: None }), runtime.clone()),
+            coalescing_sink(Arc::new(TauriSink::new(app.clone(), None)), runtime.clone()),
             tray_refresh.clone(),
         );
         let languages = Arc::new(LanguageRegistry::load(Some(&config_dir.join("languages")))?);
@@ -124,7 +124,7 @@ impl AppState {
                 with_tray_sync(
                     sink_app.clone(),
                     coalescing_sink(
-                        Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
+                        Arc::new(TauriSink::new(sink_app.clone(), Some(window.to_owned()))),
                         sink_runtime.clone(),
                     ),
                     tray_refresh.clone(),
@@ -317,7 +317,7 @@ fn start_askpass(app: &AppHandle) -> Option<ide_ssh::askpass::AskpassServer> {
     let handle = app.clone();
     let on_prompt = Arc::new(move |p: ide_ssh::askpass::AskpassPrompt| {
         let window = crate::windows::target_window(&handle).map(|w| askpass_window(w.label()));
-        TauriSink { app: handle.clone(), window }.emit(IdeEvent::Askpass {
+        TauriSink::new(handle.clone(), window).emit(IdeEvent::Askpass {
             id: p.id,
             prompt: p.prompt,
             kind: p.kind,

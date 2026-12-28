@@ -35,6 +35,53 @@ impl SyncProgress {
     }
 }
 
+/// Lines one batched progress event carries, and the characters cap: a ~8 KiB payload rides
+/// Tauri's fetch-based channel path instead of an eval'd script per message (#14379).
+const LINE_BATCH_LINES: usize = 64;
+const LINE_BATCH_CHARS: usize = 8 * 1024;
+
+/// Output lines buffered before one progress event carries them: every event is one WebView
+/// message, and a chatty build (`dependency:tree -Dverbose` on a big reactor) can print tens
+/// of thousands of lines. The frontend splits a `line` back into rows (the sync log), so
+/// joining with `\n` loses nothing. Flushing before a `step` keeps the log's order.
+struct LineBatcher<'a> {
+    progress: &'a dyn Fn(SyncProgress),
+    lines: Vec<String>,
+    chars: usize,
+}
+
+impl<'a> LineBatcher<'a> {
+    fn new(progress: &'a dyn Fn(SyncProgress)) -> Self {
+        Self { progress, lines: Vec::new(), chars: 0 }
+    }
+
+    fn push(&mut self, line: impl Into<String>) {
+        let line = line.into();
+        self.chars += line.len();
+        self.lines.push(line);
+        if self.lines.len() >= LINE_BATCH_LINES || self.chars >= LINE_BATCH_CHARS {
+            self.flush();
+        }
+    }
+
+    /// Emits the buffered lines as one `\n`-joined event; does nothing when empty.
+    fn flush(&mut self) {
+        if self.lines.is_empty() {
+            return;
+        }
+        let joined = std::mem::take(&mut self.lines).join("\n");
+        self.chars = 0;
+        (self.progress)(SyncProgress::line(joined));
+    }
+}
+
+impl Drop for LineBatcher<'_> {
+    /// An early return (a failed run) must not lose the buffered tail of the log.
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
 /// `program arg arg`, the first line of a sync's output.
 fn command_line(program: &str, args: &[String]) -> String {
     std::iter::once(program).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ")
@@ -643,17 +690,24 @@ pub fn sync_maven_skipping(
         args.extend(maven_sync_goals(&effective, options.offline, repo.as_deref(), maven::maven_version(command)));
         progress(SyncProgress::step(format!("Reading {}", top.display_name), None));
         progress(SyncProgress::line(command_line(command, &args)));
+        let mut lines = LineBatcher::new(progress);
         let out = run(command, &args, &root.join(&top.dir), &options.env, cancel, |line| {
-            progress(SyncProgress::line(line));
             if let Some((name, i, total)) = maven_building(line) {
+                lines.flush();
+                progress(SyncProgress::line(line));
                 let fraction = (i.saturating_sub(1) as f32 / total.max(1) as f32).min(1.0);
                 progress(SyncProgress::step(format!("Building model of {name}"), Some(fraction)));
             } else if let Some(url) =
                 line.strip_prefix("Downloading from ").and_then(|l| l.split_once(": ")).map(|(_, u)| u)
             {
+                lines.flush();
+                progress(SyncProgress::line(line));
                 progress(SyncProgress::step(format!("Downloading {}", url.rsplit('/').next().unwrap_or(url)), None));
+            } else {
+                lines.push(line);
             }
         })?;
+        lines.flush();
         let effective_projects = std::fs::read_to_string(&effective)
             .map(|t| maven::parse_effective_pom_in(&t, repo.as_deref()))
             .unwrap_or_default();
@@ -753,10 +807,11 @@ fn sync_gradle_model_locked(
         }
         let command = options.gradle_command.as_deref().unwrap_or(&model.command);
         progress(SyncProgress::line(command_line(command, &args)));
+        let mut lines = LineBatcher::new(progress);
         match run(command, &args, &build_dir, &options.env, cancel, |line| {
             // The model the init script reports is data for the parser, not something to read.
             if !line.starts_with(gradle::MODEL_LINE) {
-                progress(SyncProgress::line(line));
+                lines.push(line);
             }
         }) {
             Ok(mut out) => {
@@ -766,7 +821,7 @@ fn sync_gradle_model_locked(
             Err(_) if cancel.is_cancelled() => Err(IdeError::cancelled()),
             Err(error) if error.kind == ide_core::error::ErrorKind::Unavailable => {
                 unavailable.set(true);
-                progress(SyncProgress::line(&error.message));
+                lines.push(&error.message);
                 Ok(Output { success: false, text: error.message, truncated: false })
             }
             Err(error) => Err(error),
@@ -879,9 +934,10 @@ pub fn sync_sbt(
     let scope = if build.dir.is_empty() { String::new() } else { format!(" in {}", build.dir) };
     progress(SyncProgress::step(format!("Reading sbt projects{scope}"), None));
     progress(SyncProgress::line(command_line(&build.command, &args)));
+    let mut lines = LineBatcher::new(progress);
     let out = match run(&build.command, &args, &build_root, &options.env, cancel, |line| {
         if !crate::sbt::is_report_line(line) {
-            progress(SyncProgress::line(line));
+            lines.push(line);
         }
     }) {
         Ok(out) => out,
@@ -970,6 +1026,62 @@ FAILURE: Build failed with an exception.\n* What went wrong:\n> Could not resolv
         let line = SyncProgress::line("[INFO] Scanning");
         assert_eq!((line.line.as_deref(), line.message.as_str(), line.fraction), (Some("[INFO] Scanning"), "", None));
         assert_eq!(SyncProgress::step("Loading", Some(0.5)).line, None);
+    }
+
+    #[test]
+    fn output_lines_are_batched_into_fewer_progress_events() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let record = |p: SyncProgress| events.borrow_mut().push(p);
+        {
+            let mut batcher = LineBatcher::new(&record);
+            for index in 0..LINE_BATCH_LINES + 10 {
+                batcher.push(format!("line {index}"));
+            }
+            batcher.flush();
+        }
+        let events = events.into_inner();
+        assert_eq!(events.len(), 2, "one full batch plus the flushed tail");
+        let expected: Vec<String> = (0..LINE_BATCH_LINES + 10).map(|index| format!("line {index}")).collect();
+        let joined = events.iter().filter_map(|p| p.line.as_deref()).collect::<Vec<_>>().join("\n");
+        assert_eq!(joined.split('\n').collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn a_line_burst_over_the_character_cap_flushes_early() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let record = |p: SyncProgress| events.borrow_mut().push(p);
+        {
+            let mut batcher = LineBatcher::new(&record);
+            batcher.push("x".repeat(LINE_BATCH_CHARS - 1));
+            assert!(events.borrow().is_empty(), "just under the cap stays buffered");
+            batcher.push("y");
+            assert_eq!(events.borrow().len(), 1, "crossing the cap flushes");
+        }
+        let events = events.into_inner();
+        let joined = events.iter().filter_map(|p| p.line.as_deref()).collect::<Vec<_>>().join("\n");
+        assert_eq!(joined.split('\n').collect::<Vec<_>>(), ["x".repeat(LINE_BATCH_CHARS - 1), "y".to_owned()]);
+    }
+
+    #[test]
+    fn dropping_a_batcher_flushes_its_tail() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let record = |p: SyncProgress| events.borrow_mut().push(p);
+        {
+            let mut batcher = LineBatcher::new(&record);
+            batcher.push("tail");
+            assert!(events.borrow().is_empty());
+        }
+        let events = events.into_inner();
+        assert_eq!(events.iter().filter_map(|p| p.line.as_deref()).collect::<Vec<_>>(), ["tail"]);
+    }
+
+    #[test]
+    fn flushing_an_empty_batcher_is_silent() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let record = |p: SyncProgress| events.borrow_mut().push(p);
+        let mut batcher = LineBatcher::new(&record);
+        batcher.flush();
+        assert!(events.borrow().is_empty());
     }
 
     #[cfg(unix)]

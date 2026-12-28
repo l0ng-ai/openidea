@@ -87,7 +87,7 @@ impl FileApiHandler for DesktopFileApiHandler {
             let (tx, rx) = oneshot::channel();
             pending.lock().insert(id, tx);
             crate::windows::focus_window(&app, &label);
-            TauriSink { app: app.clone(), window: Some(label) }.emit(IdeEvent::FileApiConfirm {
+            TauriSink::new(app.clone(), Some(label)).emit(IdeEvent::FileApiConfirm {
                 id,
                 source,
                 path: ide_core::IpcPath::from(file),

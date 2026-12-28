@@ -295,7 +295,7 @@ fn settings_set_now(
     if applied.project_scope {
         let owner = AppState::owner_window(window);
         for label in [owner.to_owned(), crate::windows::settings_label(owner)] {
-            let sink = crate::events::TauriSink { app: state.app.clone(), window: Some(label) };
+            let sink = crate::events::TauriSink::new(state.app.clone(), Some(label));
             sink.emit(event.clone());
             if let Some(root) = &applied.roots_changed {
                 sink.emit(ide_core::IdeEvent::ProjectRootsChanged { root: root.clone() });

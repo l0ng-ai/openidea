@@ -693,9 +693,9 @@ impl ClientHandler {
                         sink.emit(m.event.clone());
                     }
                 }
-                TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event);
+                TauriSink::new(self.app.clone(), Some(self.window.clone())).emit(m.event);
             }
-            _ => TauriSink { app: self.app.clone(), window: Some(self.window.clone()) }.emit(m.event),
+            _ => TauriSink::new(self.app.clone(), Some(self.window.clone())).emit(m.event),
         }
     }
 
@@ -1406,14 +1406,12 @@ pub async fn remote_connect(
                                 oom_killed = oom.is_some(),
                                 "remote backend disconnected"
                             );
-                            TauriSink { app, window: Some(auth_window) }.emit(
-                                ide_core::IdeEvent::RemoteConnectionLost {
-                                    host: connection.host.clone(),
-                                    taken_over,
-                                    oom_message: oom.as_ref().map(|o| o.message.clone()),
-                                    oom_config_path: oom.and_then(|o| o.config_path),
-                                },
-                            );
+                            TauriSink::new(app, Some(auth_window)).emit(ide_core::IdeEvent::RemoteConnectionLost {
+                                host: connection.host.clone(),
+                                taken_over,
+                                oom_message: oom.as_ref().map(|o| o.message.clone()),
+                                oom_config_path: oom.and_then(|o| o.config_path),
+                            });
                         }
                     });
                 })
