@@ -147,7 +147,7 @@ pub(crate) struct Shared {
     /// Coalesced post-update snapshot refresh.
     snapshot_due: Mutex<Option<Instant>>,
     /// Set when the warm start rejected the snapshot, or listed folders of it again, and had
-    /// nothing to write: the guard of that walk, which the next snapshot write keeps.
+    /// nothing to write: the guard of that start, which the next snapshot write keeps.
     stale_snapshot: Mutex<Option<SystemTime>>,
     /// When the snapshot was last refreshed, and how long the next one waits after it
     /// (see [`snapshot_gap`]).
@@ -658,7 +658,8 @@ impl Shared {
         // Start-up does not wait for a snapshot write: it follows on the usual schedule.
         let saved = (Instant::now(), SNAPSHOT_EVERY);
         *self.snapshot_saved.lock() = Some(saved);
-        self.reconcile(folders);
+        // With the start's guard: the listing may write the snapshot itself.
+        self.reconcile(folders, guard);
         // Replaced even if nothing indexed changed, or every start would list these again.
         if *self.snapshot_saved.lock() == Some(saved) && !self.is_cancelled() {
             *self.stale_snapshot.lock() = Some(guard);
@@ -1304,11 +1305,9 @@ impl Shared {
     }
 
     fn write_snapshot(&self, store: &Store, filter: &PathFilter, guard: SystemTime) {
-        // A snapshot still on disk means nothing indexed changed since the rejected start: this
-        // write only replaces it and keeps the fallback walk's guard, so a change since the walk
-        // that no watcher event reported is not blessed into it.
-        let replacing = self.stale_snapshot.lock().take().filter(|_| store.snapshot_exists());
-        let guard = replacing.map_or(guard, |walk| walk.min(guard));
+        // The first write after such a start keeps its guard, also when an index write has dropped
+        // the snapshot since: a change no watcher event reported is not blessed into the new one.
+        let guard = self.stale_snapshot.lock().take().map_or(guard, |start| start.min(guard));
         let d = self.data.read();
         let started = Instant::now();
         let outcome = store.save_snapshot(&d, filter, guard);
@@ -1328,9 +1327,10 @@ impl Shared {
     /// subfolder that appeared (walked whole) or is gone (its files dropped). Walking it whole
     /// would re-read the entire project after every change to a file at its root. A folder without
     /// known subfolders is walked whole, unless listing its few files gives the same.
-    fn reconcile(&self, dirs: &[PathBuf]) {
-        // Before any folder is listed: one changing after that is not recorded as seen.
-        let guard = SystemTime::now();
+    ///
+    /// `guard` is taken before any folder is listed: one changing after it is not recorded as
+    /// seen by a snapshot write made here.
+    fn reconcile(&self, dirs: &[PathBuf], guard: SystemTime) {
         let filter = self.filter();
         // For each reported folder: its subfolders with indexed files, and how many indexed files
         // are directly in it.
@@ -1397,7 +1397,7 @@ impl Shared {
             // Reconcile the directories touched since the last scan before
             // recording their mtimes; otherwise a missed watcher event could be
             // blessed into the manifest.
-            self.reconcile(&dirs);
+            self.reconcile(&dirs, SystemTime::now());
             return;
         }
         if let Some(store) = &self.store {
@@ -2894,6 +2894,47 @@ mod metric_tests {
         let current = |folder: &str| mtime_of(&std::fs::metadata(root.join(folder)).unwrap());
         assert_eq!(recorded_mtime(store, "src"), current("src"), "not written");
         assert_ne!(recorded_mtime(store, "b"), current("b"), "saved b/ as seen");
+    }
+
+    /// An index write drops the snapshot before the write a start left pending: that write still
+    /// uses the start's time.
+    #[test]
+    fn a_kept_guard_outlives_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs", "b/lib.rs"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        let index = open();
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        // As a warm start leaves it when its write waits for the gap between writes.
+        *index.stale_snapshot.lock() = Some(SystemTime::now());
+        std::thread::sleep(Duration::from_millis(20));
+        // No watcher event reports this one.
+        std::fs::write(root.join("b/new.rs"), "fn new() {}\n").unwrap();
+        std::fs::write(root.join("src/extra.rs"), "fn extra() {}\n").unwrap();
+        index.process(vec![Job::Changed(vec![root.join("src/extra.rs")])]);
+        assert!(!index.store.as_ref().unwrap().snapshot_exists());
+        index.save_snapshot_now();
+        drop(index);
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        assert!(index.data.read().get(&root.join("b/new.rs")).is_some(), "b/new.rs is never indexed");
+    }
+
+    /// A warm start's own listing may write the snapshot, when it outlasts the gap between writes.
+    #[test]
+    fn a_change_before_a_folder_is_listed_again_is_not_saved_as_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs", "b/lib.rs"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        let index = open();
+        index.scan(None, &[], None, SystemTime::now()).unwrap();
+        let guard = SystemTime::now();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("b/new.rs"), "fn new() {}\n").unwrap();
+        std::fs::write(root.join("src/extra.rs"), "fn extra() {}\n").unwrap();
+        index.relist(&[root.join("src")], &[], guard);
+        let current = mtime_of(&std::fs::metadata(root.join("b")).unwrap());
+        assert_ne!(recorded_mtime(index.store.as_ref().unwrap(), "b"), current, "saved b/ as seen");
     }
 
     /// The write that follows a refused start uses a time from start-up, as the worker hands it
