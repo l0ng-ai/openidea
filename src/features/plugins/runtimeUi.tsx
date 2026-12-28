@@ -75,6 +75,7 @@ import { ask, confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
 import { pluginsBackend } from "./backend";
+import { trackSemanticContext } from "./semanticContext";
 import { askPluginPermission, confirmProgramChange } from "./permissionPrompt";
 import { confirmRemoteClipboardRead, confirmRemoteCopy, confirmRemoteOpen } from "./remoteAsk";
 import { usePluginT } from "./pluginText";
@@ -461,6 +462,7 @@ const INPUT_METHOD_POLL_MS = 250;
 const MAX_PROBLEMS_PATHS = 256;
 
 let wanted = new Set<EventKind>();
+let semantic: ReturnType<typeof trackSemanticContext> | null = null;
 let queue: WorkbenchEvent[] = [];
 let postTimer: ReturnType<typeof setTimeout> | null = null;
 let postDue = 0;
@@ -511,6 +513,7 @@ export function refreshEventKinds() {
     .eventKinds()
     .then((kinds) => {
       wanted = new Set(kinds);
+      semantic?.wanted(wanted.has("editor-context-changed"));
       if (wanted.has("settings-changed")) post({ kind: "settingsChanged", value: [] });
       // A plugin that just subscribed learns the folders already open.
       postProjectTreeExpanded(projectViewExpanded());
@@ -629,12 +632,17 @@ function syncInputMethodWatch(announce = false) {
 
 /** Reports the events plugins subscribed to: files opened and saved, actions run, repositories changed. */
 function trackWorkbenchEvents(): () => void {
+  const context = trackSemanticContext((events) => pluginsBackend().postEvents(events));
+  semantic = context;
   refreshEventKinds();
+  const onWindowBlur = () => context.windowFocus(false);
   const onWindowFocus = () => {
+    context.windowFocus(true);
     if (inputMethodTimer) void pollInputMethod();
     postWindowFocused();
   };
   window.addEventListener("focus", onWindowFocus);
+  window.addEventListener("blur", onWindowBlur);
   // Returning to a window whose focus is inside a plugin's frame sends the page no `focus` event.
   const offNativeFocus = isTauri()
     ? getCurrentWindow().onFocusChanged(({ payload }) => payload && postWindowFocused())
@@ -644,6 +652,7 @@ function trackWorkbenchEvents(): () => void {
   });
   const offProject = useProject.subscribe((s, prev) => {
     if (s.project !== prev.project) invalidateCaret();
+    if (s.project?.root !== prev.project?.root) context.reset();
   });
   const offEditor = onEditorEvent((e) => {
     if (e.type === "docClosed" && e.doc === pendingCaret?.doc) invalidateCaret();
@@ -721,6 +730,8 @@ function trackWorkbenchEvents(): () => void {
     post({ kind: "httpEnvironmentChanged", value: { path, environment } });
   });
   return () => {
+    if (semantic === context) semantic = null;
+    context.dispose();
     offEditor();
     offActive();
     offProject();
@@ -731,6 +742,7 @@ function trackWorkbenchEvents(): () => void {
     offLocalProblems();
     offHttpEnv();
     window.removeEventListener("focus", onWindowFocus);
+    window.removeEventListener("blur", onWindowBlur);
     void offNativeFocus?.then((off) => off());
     stopInputMethodWatch();
     if (postTimer) clearTimeout(postTimer);

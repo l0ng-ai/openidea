@@ -53,25 +53,6 @@ export function introducesName(id: RefactoringId | null): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Postfix `.var` origin
-
-/**
- * Editors whose next refactoring is a postfix `.var`: after naming the introduced
- * variable the caret goes to the statement end, as IDEA does. One-shot, consumed
- * at the entry of `runRefactoring` and threaded down to the in-place rename.
- */
-const postfixIntroduce = new WeakSet<EditorView>();
-
-/** Marks the introduce about to start in `view` as a postfix `.var`. */
-export function markPostfixIntroduce(view: EditorView): void {
-  postfixIntroduce.add(view);
-}
-
-export function consumePostfixIntroduce(view: EditorView): boolean {
-  return postfixIntroduce.delete(view);
-}
-
-// ---------------------------------------------------------------------------
 // Expression chooser
 
 /**
