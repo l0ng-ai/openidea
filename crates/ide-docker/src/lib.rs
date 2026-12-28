@@ -8,9 +8,11 @@ mod connection;
 mod engine;
 mod model;
 mod process;
+mod registry;
 
 pub use connection::*;
 pub use model::*;
+pub use registry::*;
 
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use process::Stream;
@@ -31,21 +33,21 @@ const LIFECYCLE: Duration = Duration::from_secs(90);
 /// the login/reloaded `PATH` and usual install locations are probed after the lookup.
 /// Only a found path is cached, so installing Docker while the backend runs is picked up.
 pub fn docker_executable() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("OPENIDEA_DOCKER").map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(explicit) = ide_core::process::host_var_os("OPENIDEA_DOCKER").map(PathBuf::from).filter(|p| p.is_file())
+    {
         return Some(explicit);
     }
     static DOCKER: OnceLock<PathBuf> = OnceLock::new();
     if let Some(cached) = DOCKER.get().filter(|p| p.is_file()) {
         return Some(cached.clone());
     }
-    let found = which::which("docker")
-        .ok()
+    let found = ide_core::process::host_var_os("PATH")
+        .and_then(|path| which::which_in("docker", Some(path), ".").ok())
+        .or_else(|| which::which("docker").ok())
         .or_else(|| {
-            let path = ide_core::process::host_var_os("PATH")?;
-            which::which_in("docker", Some(path), ".").ok()
-        })
-        .or_else(|| {
-            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+            let home = ide_core::process::host_var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .filter(|h| !h.is_empty())
+                .map(PathBuf::from);
             let mut candidates: Vec<PathBuf> = if cfg!(windows) {
                 vec![PathBuf::from(r"C:\Program Files\Docker\Docker\resources\bin\docker.exe")]
             } else {
@@ -678,6 +680,12 @@ pub fn login(ep: &DockerEndpoint, auth: &RegistryAuth) -> IdeResult<String> {
     login_in(ep, &config.dir, auth, None)
 }
 
+/// [`login`] with a cancellation signal (stops the docker CLI child when cancelled).
+pub fn login_cancellable(ep: &DockerEndpoint, auth: &RegistryAuth, cancel: &CancellationToken) -> IdeResult<String> {
+    let config = TempConfig::new()?;
+    login_in(ep, &config.dir, auth, Some(cancel))
+}
+
 fn login_in(
     ep: &DockerEndpoint,
     config: &Path,
@@ -833,10 +841,18 @@ fn compose_scale_args(s: &ComposeService, replicas: u32) -> IdeResult<Vec<String
     Ok(args)
 }
 
-/// Whether `ep` is a daemon on this machine, where a bind mount of the project
-/// is this machine's folder. The CLI's default daemon and a context are looked
-/// up (`DOCKER_CONTEXT`, then `DOCKER_HOST`, else the current context).
-pub fn endpoint_is_local(ep: &DockerEndpoint) -> IdeResult<bool> {
+/// The daemon URL `ep` selects, as the CLI would use it (`None` for SSH, whose daemon is remote).
+pub(crate) fn endpoint_daemon_url(ep: &DockerEndpoint) -> IdeResult<Option<String>> {
+    endpoint_daemon_url_with(ep, QUICK, None)
+}
+
+/// [`endpoint_daemon_url`] sharing a caller's timeout and cancellation (registry probes must
+/// count context inspection in their total deadline and stop it when cancelled).
+pub(crate) fn endpoint_daemon_url_with(
+    ep: &DockerEndpoint,
+    timeout: Duration,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Option<String>> {
     let url = match ep {
         DockerEndpoint::Socket { path } => path.trim().to_owned(),
         DockerEndpoint::Tcp { host, .. } => {
@@ -846,12 +862,31 @@ pub fn endpoint_is_local(ep: &DockerEndpoint) -> IdeResult<bool> {
         DockerEndpoint::Default => default_daemon_url(
             ide_core::process::host_var_os("DOCKER_CONTEXT").as_deref().and_then(|v| v.to_str()),
             ide_core::process::host_var_os("DOCKER_HOST").as_deref().and_then(|v| v.to_str()),
-            |name| context_host(&DockerEndpoint::Default, name),
+            |name| context_host_with(&DockerEndpoint::Default, name, timeout, cancel),
         )?,
-        DockerEndpoint::Context { name } => context_host(&DockerEndpoint::Default, Some(name.trim()))?,
-        DockerEndpoint::Ssh { .. } => return Ok(false),
+        DockerEndpoint::Context { name } => {
+            context_host_with(&DockerEndpoint::Default, Some(name.trim()), timeout, cancel)?
+        }
+        DockerEndpoint::Ssh { .. } => return Ok(None),
     };
-    Ok(daemon_url_is_local(&url))
+    Ok(Some(normalize_daemon_url(&url)))
+}
+
+/// A bare `host:port` in `DOCKER_HOST` is normalized as TCP rather than mistaken for a
+/// local socket path; exact socket paths keep their form.
+fn normalize_daemon_url(url: &str) -> String {
+    let url = url.trim();
+    if url.is_empty() || url.contains("://") || url.starts_with('/') || url.starts_with("\\") {
+        return url.to_owned();
+    }
+    if url.contains(':') { format!("tcp://{url}") } else { url.to_owned() }
+}
+
+/// Whether `ep` is a daemon on this machine, where a bind mount of the project
+/// is this machine's folder. The CLI's default daemon and a context are looked
+/// up (`DOCKER_CONTEXT`, then `DOCKER_HOST`, else the current context).
+pub fn endpoint_is_local(ep: &DockerEndpoint) -> IdeResult<bool> {
+    Ok(endpoint_daemon_url(ep)?.is_some_and(|url| daemon_url_is_local(&url)))
 }
 
 fn default_daemon_url(
@@ -871,27 +906,159 @@ fn default_daemon_url(
 
 /// The daemon URL of context `name` (the current one with `None`).
 fn context_host(ep: &DockerEndpoint, name: Option<&str>) -> IdeResult<String> {
-    let mut args = vec!["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
-    args.extend(name);
-    Ok(run(ep, &args, QUICK)?.trim().to_owned())
+    context_host_with(ep, name, QUICK, None)
 }
 
-/// `unix://`, `npipe://`, a bare socket path and TCP on the loopback address are
-/// this machine; `ssh://` and other hosts are not.
+fn context_host_with(
+    ep: &DockerEndpoint,
+    name: Option<&str>,
+    timeout: Duration,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<String> {
+    let mut args = vec!["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
+    args.extend(name);
+    let out = process::run(command(ep, &args)?, timeout, cancel)?;
+    if out.success { Ok(out.stdout.trim().to_owned()) } else { Err(failure(&args, &out.stderr, &out.stdout)) }
+}
+
+/// `unix://`, `npipe://`, an exact socket path and TCP on the loopback address are
+/// this machine; `ssh://`, other hosts and a bare `host:port` are not.
+///
+/// A socket or pipe is local only when it explicitly names this machine: an absolute
+/// Unix socket path (`/var/run/docker.sock`, `unix:///var/run/docker.sock`) or a
+/// local-machine Windows named pipe (`\\.\pipe\docker_engine`,
+/// `npipe:////./pipe/docker_engine`). Remote named pipes, UNC/authority forms and empty
+/// or ambiguous endpoints are not local. This is syntax only; the path is not checked on disk.
 pub fn daemon_url_is_local(url: &str) -> bool {
+    matches!(daemon_url_class(url), DaemonUrlClass::LocalSocket | DaemonUrlClass::LocalTcp)
+}
+
+/// How a daemon URL can be used for a registry probe from this process. Local sockets and
+/// pipes are syntax-validated here before any probe; loopback TCP is checked for reachability
+/// separately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DaemonUrlClass {
+    LocalSocket,
+    LocalTcp,
+    Remote,
+    Invalid,
+}
+
+/// Classifies `url` as a local Unix socket or Windows named pipe, a loopback TCP daemon,
+/// a remote endpoint, or a malformed local endpoint. A socket path must have a real final
+/// segment; a pipe name must have a real segment and not only separators. Existence on disk
+/// is never checked, and ambiguous mixed/UNC prefixes are invalid.
+pub(crate) fn daemon_url_class(url: &str) -> DaemonUrlClass {
     let url = url.trim();
-    let Some((scheme, rest)) = url.split_once("://") else { return true };
+    if url.is_empty() {
+        return DaemonUrlClass::Invalid;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        if local_unix_socket_path(url) || local_windows_pipe_path(url) {
+            return DaemonUrlClass::LocalSocket;
+        }
+        return classify_non_local_path(url);
+    };
     match scheme {
-        "unix" | "npipe" => true,
+        "unix" => {
+            if local_unix_socket_path(rest) {
+                DaemonUrlClass::LocalSocket
+            } else {
+                DaemonUrlClass::Invalid
+            }
+        }
+        "npipe" => classify_npipe_url(rest),
         "tcp" | "http" | "https" => {
             let host = rest.split('/').next().unwrap_or_default();
             let host = match host.strip_prefix('[') {
                 Some(v6) => v6.split(']').next().unwrap_or_default(),
                 None => host.rsplit_once(':').map_or(host, |(h, _)| h),
             };
-            matches!(host, "localhost" | "127.0.0.1" | "::1")
+            if matches!(host, "localhost" | "127.0.0.1" | "::1") {
+                DaemonUrlClass::LocalTcp
+            } else {
+                DaemonUrlClass::Remote
+            }
         }
-        _ => false,
+        _ => DaemonUrlClass::Remote,
+    }
+}
+
+/// A path without a scheme that is not a valid local socket or pipe: local-looking malformed
+/// paths are invalid, while UNC paths with a remote host are remote endpoints.
+fn classify_non_local_path(path: &str) -> DaemonUrlClass {
+    if path.starts_with('/') || path.starts_with('\\') {
+        if ["\\\\.\\pipe\\", "//./pipe/"].iter().any(|prefix| path.starts_with(prefix))
+            || path.starts_with("//./")
+            || path.starts_with("\\\\.\\")
+        {
+            return DaemonUrlClass::Invalid;
+        }
+        if let Some(rest) = path.strip_prefix("//").or_else(|| path.strip_prefix("\\\\")) {
+            return if rest.chars().all(|c| c == '/' || c == '\\') {
+                DaemonUrlClass::Invalid
+            } else {
+                DaemonUrlClass::Remote
+            };
+        }
+        return DaemonUrlClass::Invalid;
+    }
+    DaemonUrlClass::Remote
+}
+
+/// A real path segment: not empty and not `.` or `..`.
+fn valid_path_segment(segment: &str) -> bool {
+    !segment.is_empty() && segment != "." && segment != ".."
+}
+
+/// An absolute Unix socket path: one leading slash, no backslashes (mixed separators), and
+/// a real final segment (not empty, `.` or `..`).
+fn local_unix_socket_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains('\\')
+        && path.rsplit('/').next().is_some_and(valid_path_segment)
+}
+
+/// A named pipe name after the local-machine prefix: every separator-delimited segment must
+/// be real, so separator-only, trailing-separator, `.` and `..` names are invalid.
+fn valid_pipe_name(name: &str) -> bool {
+    !name.is_empty() && name.split(['/', '\\']).all(valid_path_segment)
+}
+
+/// A local-machine Windows named pipe path, e.g. `\\.\pipe\docker_engine` or
+/// `//./pipe/docker_engine`; remote UNC pipes and separator-only names are not local.
+fn local_windows_pipe_path(path: &str) -> bool {
+    for prefix in ["\\\\.\\pipe\\", "//./pipe/"] {
+        if let Some(name) = path.strip_prefix(prefix)
+            && valid_pipe_name(name)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// An `npipe://` URL: this machine (`.`) with a valid pipe name is a local socket; another
+/// server is remote; an empty or malformed local form is invalid.
+fn classify_npipe_url(rest: &str) -> DaemonUrlClass {
+    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    let Some((host, path)) = rest.split_once(['/', '\\']) else {
+        return DaemonUrlClass::Invalid;
+    };
+    if host.is_empty() {
+        return DaemonUrlClass::Invalid;
+    }
+    if host != "." {
+        return DaemonUrlClass::Remote;
+    }
+    let Some((component, name)) = path.split_once(['/', '\\']) else {
+        return DaemonUrlClass::Invalid;
+    };
+    if component.eq_ignore_ascii_case("pipe") && valid_pipe_name(name) {
+        DaemonUrlClass::LocalSocket
+    } else {
+        DaemonUrlClass::Invalid
     }
 }
 
@@ -1064,20 +1231,90 @@ mod local_tests {
     fn local_daemon_urls() {
         for url in [
             "unix:///var/run/docker.sock",
+            "unix:///mock.sock",
             "/var/run/docker.sock",
             "npipe:////./pipe/docker_engine",
+            "npipe://./pipe/docker_engine",
+            "\\\\.\\pipe\\docker_engine",
+            "//./pipe/docker_engine",
             "tcp://localhost:2375",
             "tcp://127.0.0.1:2376",
             "tcp://[::1]:2375",
-            "",
         ] {
             assert!(daemon_url_is_local(url), "{url}");
         }
-        for url in ["ssh://me@build", "tcp://build:2376", "tcp://10.0.0.5:2375", "https://docker.example.com"] {
+        for url in [
+            "ssh://me@build",
+            "tcp://build:2376",
+            "tcp://10.0.0.5:2375",
+            "https://docker.example.com",
+            "remote.invalid:2375",
+            "127.0.0.1:2375",
+            "",
+            "unix://",
+            "unix://remote.invalid:2375",
+            "unix:////remote.invalid/pipe/docker_engine",
+            "npipe://",
+            "npipe:////remote.invalid/pipe/docker_engine",
+            "npipe://remote.invalid/pipe/docker_engine",
+            "npipe:////./pipe/",
+            "npipe://localhost/pipe/docker_engine",
+            "//remote.invalid/pipe/docker_engine",
+            "\\\\remote.invalid\\pipe\\docker_engine",
+            "\\\\.\\pipe\\",
+            "./sock",
+            "/",
+            "//",
+            "///",
+            "\\",
+            "\\\\",
+            "/var/run/",
+            "/var/run/.",
+            "/var/run/..",
+            "unix:///",
+            "unix:///var/run/",
+            "unix:///var/run/.",
+            "unix:///var/run/..",
+            "npipe:////./pipe//",
+            "npipe://./pipe//",
+            "npipe:////./pipe/.",
+            "//./pipe//",
+            "//./pipe/\\",
+            "\\\\.\\pipe\\\\",
+            "/\\remote.invalid/pipe/docker_engine",
+        ] {
             assert!(!daemon_url_is_local(url), "{url}");
         }
         assert!(endpoint_is_local(&DockerEndpoint::Socket { path: "/run/user/1000/docker.sock".into() }).unwrap());
+        assert!(
+            endpoint_is_local(&DockerEndpoint::Socket { path: "unix:///var/run/docker.sock".into() }).unwrap(),
+            "explicit local Unix socket URL"
+        );
+        assert!(
+            endpoint_is_local(&DockerEndpoint::Socket { path: "npipe:////./pipe/docker_engine".into() }).unwrap(),
+            "explicit local Windows named pipe"
+        );
         assert!(!endpoint_is_local(&DockerEndpoint::Tcp { host: "build:2376".into(), tls_cert_dir: None }).unwrap());
+        for remote_or_invalid in [
+            "unix://remote.invalid:2375",
+            "unix://",
+            "npipe://",
+            "npipe:////remote.invalid/pipe/docker_engine",
+            "//remote.invalid/pipe/docker_engine",
+            "\\\\remote.invalid\\pipe\\docker_engine",
+            "./sock",
+            "/",
+            "/var/run/",
+            "unix:///var/run/",
+            "npipe:////./pipe//",
+            "//./pipe//",
+            "/\\remote.invalid/pipe/docker_engine",
+        ] {
+            assert!(
+                !endpoint_is_local(&DockerEndpoint::Socket { path: remote_or_invalid.into() }).unwrap(),
+                "explicit Socket {remote_or_invalid:?} must not be local"
+            );
+        }
     }
 
     #[test]

@@ -1209,8 +1209,14 @@ export const commands = {
 	 *  in first when a saved registry with a password serves `target`.
 	 */
 	dockerPush: (request: RequestId, endpoint: DockerEndpoint, source: string, target: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_push", { request, endpoint, source, target, onOutput })),
-	/**  Test login to `registry` (`password`, else the saved one) through `endpoint`'s daemon. */
-	dockerRegistryLogin: (endpoint: DockerEndpoint, registry: DockerRegistry, password: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("docker_registry_login", { endpoint, registry, password })),
+	/**
+	 *  Tests `registry`: with a username, logs in with `password` (else the saved one) through
+	 *  `endpoint`'s daemon; with an empty username, probes `/v2/` anonymously and then with the
+	 *  Docker CLI's credentials already configured for that registry. The blank-username probe
+	 *  respects the selected endpoint and reports a limitation for remote daemons rather than
+	 *  substituting a local probe. Cancellable via `request`.
+	 */
+	dockerRegistryLogin: (request: RequestId, endpoint: DockerEndpoint, registry: DockerRegistry, password: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("docker_registry_login", { request, endpoint, registry, password })),
 	dockerRemove: (endpoint: DockerEndpoint, object: DockerObject, ids: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("docker_remove", { endpoint, object, ids, force })),
 	/**
 	 *  Environment for a Docker run configuration's command line: selects `endpoint`'s

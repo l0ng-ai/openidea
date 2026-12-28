@@ -6,10 +6,15 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64.workspace = true
 ide-core.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 which = "8"
 

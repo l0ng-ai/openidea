@@ -257,11 +257,11 @@ fn write_file(path: &Path, bytes: &[u8], private: bool) -> IdeResult<()> {
     Ok(())
 }
 
-/// Canonical registry host: no scheme or path; Docker Hub's aliases become `docker.io`.
+/// Canonical registry host: no scheme, path, query or fragment; Docker Hub's aliases become `docker.io`.
 pub fn registry_host(address: &str) -> String {
     let a = address.trim();
     let a = a.split_once("://").map_or(a, |(_, rest)| rest);
-    let host = a.split('/').next().unwrap_or_default().to_ascii_lowercase();
+    let host = a.split(['/', '?', '#']).next().unwrap_or_default().to_ascii_lowercase();
     match host.as_str() {
         "index.docker.io" | "registry-1.docker.io" | "registry.hub.docker.com" | "hub.docker.com" => "docker.io".into(),
         _ => host,
@@ -319,11 +319,15 @@ impl Drop for TempConfig {
     }
 }
 
-fn user_config_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("DOCKER_CONFIG") {
+/// The Docker CLI's config folder as its own process would see it: the effective environment
+/// (including an IDE environment reload / remote `remoteEnv` overlay), with an empty
+/// `DOCKER_CONFIG` treated as unset.
+pub(crate) fn user_config_dir() -> Option<PathBuf> {
+    if let Some(dir) = ide_core::process::host_var_os("DOCKER_CONFIG").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+    let home =
+        ide_core::process::host_var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|d| !d.is_empty())?;
     Some(PathBuf::from(home).join(".docker"))
 }
 

@@ -8,7 +8,7 @@ use ide_core::{CancellationToken, IdeError, IdeResult, RequestId};
 use ide_docker::{
     ComposeOp, ComposeService, ContainerOp, DockerContainer, DockerContainerStats, DockerContainerStatsSample,
     DockerEndpoint, DockerEvent, DockerImageLayer, DockerLogLine, DockerObject, DockerProcessList, DockerRegistry,
-    DockerSettings, DockerSnapshot, PruneTarget, RegistryAuth,
+    DockerSettings, DockerSnapshot, PruneTarget,
 };
 use ide_ssh::Tunnel;
 use std::collections::{BTreeMap, HashMap};
@@ -432,22 +432,38 @@ pub async fn docker_set_registry_password(host: &Host, id: String, password: Opt
     host.blocking(move || ide_docker::set_registry_password(&data_dir, &id, password.as_deref())).await
 }
 
-/// Test login to `registry` (`password`, else the saved one) through `endpoint`'s daemon.
+/// Tests `registry`: with a username, logs in with `password` (else the saved one) through
+/// `endpoint`'s daemon; with an empty username, probes `/v2/` anonymously and then with the
+/// Docker CLI's credentials already configured for that registry. The blank-username probe
+/// respects the selected endpoint and reports a limitation for remote daemons rather than
+/// substituting a local probe. Cancellable via `request`.
 #[command(trust = trusted)]
 pub async fn docker_registry_login(
     host: &Host,
+    request: RequestId,
     endpoint: DockerEndpoint,
     registry: DockerRegistry,
     password: Option<String>,
 ) -> IdeResult<String> {
+    if registry.username.trim().is_empty() {
+        return cancellable(host, request, move |cancel| {
+            ide_docker::test_registry_connection_cancellable(&endpoint, &registry.address, "", None, cancel)
+        })
+        .await;
+    }
     let endpoint = resolve(host, endpoint).await?;
     let data_dir = host.data_dir.clone();
-    host.blocking(move || {
+    cancellable(host, request, move |cancel| {
         let password = password
             .or_else(|| ide_docker::registry_password(&data_dir, &registry.id))
             .ok_or_else(|| IdeError::invalid("enter the registry password"))?;
-        let auth = RegistryAuth { address: registry.address, username: registry.username, password };
-        ide_docker::login(&endpoint, &auth)
+        ide_docker::test_registry_connection_cancellable(
+            &endpoint,
+            &registry.address,
+            &registry.username,
+            Some(&password),
+            cancel,
+        )
     })
     .await
 }
