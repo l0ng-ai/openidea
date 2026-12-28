@@ -63,7 +63,9 @@ const {
   MAX_HISTORY,
   bufferedOutputUnits,
   clearOutput,
+  complete,
   execute,
+  executeFile,
   historyKey,
   installConsole,
   loadHistory,
@@ -74,8 +76,9 @@ const {
   tail,
   useConsole,
 } = await import("./store");
-const { request } = await import("./protocol");
-const settle = () => new Promise((r) => setTimeout(r, 0));
+const { completeRequest, fileRequest, request } = await import("./protocol");
+// Long enough for the first start to load the driver.
+const settle = () => new Promise((r) => setTimeout(r, 20));
 const text = () =>
   useConsole
     .getState()
@@ -103,6 +106,19 @@ it("runs code sent while starting once the driver is ready, even before the star
   await settle();
   expect(ipc.stdin).toHaveBeenCalledWith(7, request("x = 1"));
   expect(useConsole.getState().status).toBe("busy");
+});
+
+it("starts the console for a file when stopped and sends its file request once ready", async () => {
+  executeFile("/p/script.py");
+  await settle();
+  expect(ipc.started).not.toBeNull();
+  ipc.started!.channel.onmessage!({ kind: "stdout", text: '\x1e{"ready":{"version":"3.12.1","ipython":null}}\n' });
+  expect(ipc.stdin).not.toHaveBeenCalled();
+  ipc.started!.resolve(7);
+  await settle();
+  expect(ipc.stdin).toHaveBeenCalledWith(7, fileRequest("/p/script.py"));
+  expect(useConsole.getState().status).toBe("busy");
+  expect(useConsole.getState().history).toEqual([]);
 });
 
 it("reports an interpreter that exits before the start call returns", async () => {
@@ -181,6 +197,118 @@ async function reachIdle() {
   clearOutput();
   return channel;
 }
+
+const completionsMessage = (id: number, start: number, items: string[]) =>
+  `\x1e${JSON.stringify({ completions: { id, start, items } })}\n`;
+
+function completionRequest(callIndex = 0) {
+  const line = ipc.stdin.mock.calls[callIndex]?.[1];
+  if (typeof line !== "string") throw new Error(`no stdin write at ${callIndex}`);
+  return (JSON.parse(line) as { complete: { id: number; code: string; cursor: number } }).complete;
+}
+
+describe("completion", () => {
+  it("asks the driver without adding history or output and resolves with its answer", async () => {
+    const channel = await reachIdle();
+    ipc.stdin.mockClear();
+    const history = [...useConsole.getState().history];
+    const answer = complete("os.pa", 5);
+    expect(ipc.stdin).toHaveBeenCalledTimes(1);
+    expect(ipc.stdin.mock.calls[0]![0]).toBe(7);
+    const sent = completionRequest();
+    expect(sent).toMatchObject({ code: "os.pa", cursor: 5 });
+    expect(ipc.stdin.mock.calls[0]![1]).toBe(completeRequest(sent.id, "os.pa", 5));
+    channel.onmessage!({ kind: "stdout", text: completionsMessage(sent.id, 3, ["path", "pathsep"]) });
+    await expect(answer).resolves.toEqual({ start: 3, items: ["path", "pathsep"] });
+    expect(useConsole.getState().status).toBe("idle");
+    expect(useConsole.getState().history).toEqual(history);
+    expect(text()).toBe("");
+  });
+
+  it("matches answers to their request id and ignores answers to other requests", async () => {
+    const channel = await reachIdle();
+    ipc.stdin.mockClear();
+    const first = complete("pri", 3);
+    const second = complete("pat", 3);
+    expect(ipc.stdin).toHaveBeenCalledTimes(2);
+    const a = completionRequest(0);
+    const b = completionRequest(1);
+    let settled = false;
+    void first.then(() => (settled = true));
+    // The later request answers first; the earlier one waits for its own answer.
+    channel.onmessage!({ kind: "stdout", text: completionsMessage(b.id, 0, ["path"]) });
+    await expect(second).resolves.toEqual({ start: 0, items: ["path"] });
+    await settle();
+    expect(settled).toBe(false);
+    channel.onmessage!({ kind: "stdout", text: completionsMessage(a.id + 1000, 0, ["wrong"]) });
+    await settle();
+    expect(settled).toBe(false);
+    channel.onmessage!({ kind: "stdout", text: completionsMessage(a.id, 0, ["print"]) });
+    await expect(first).resolves.toEqual({ start: 0, items: ["print"] });
+  });
+
+  it("clears pending completions when the console stops or restarts", async () => {
+    await reachIdle();
+    ipc.stdin.mockClear();
+    const stopped = complete("pri", 3);
+    stopConsole();
+    await expect(stopped).resolves.toEqual({ start: 3, items: [] });
+    // A stopped console writes nothing and answers at once.
+    await expect(complete("pri", 3)).resolves.toEqual({ start: 3, items: [] });
+    expect(ipc.stdin).toHaveBeenCalledTimes(1);
+
+    const channel = await reachIdle();
+    ipc.stdin.mockClear();
+    const restarted = complete("pri", 3);
+    const sent = completionRequest();
+    restartConsole();
+    await expect(restarted).resolves.toEqual({ start: 3, items: [] });
+    // The replaced console's answer is ignored.
+    channel.onmessage!({ kind: "stdout", text: completionsMessage(sent.id, 0, ["late"]) });
+    await settle();
+    expect(text()).toBe("");
+  });
+
+  it("does not ask the driver while busy or stopped", async () => {
+    await expect(complete("x", 1)).resolves.toEqual({ start: 1, items: [] });
+    const channel = await startedChannel();
+    channel.onmessage!({ kind: "stdout", text: '\x1e{"ready":{"version":"3.12.1","ipython":null}}\n' });
+    ipc.started!.resolve(7);
+    await settle();
+    ipc.stdin.mockClear();
+    expect(useConsole.getState().status).toBe("busy");
+    await expect(complete("os.pa", 5)).resolves.toEqual({ start: 5, items: [] });
+    expect(ipc.stdin).not.toHaveBeenCalled();
+  });
+});
+
+it("runs a file at once when idle, echoing it without adding to command history", async () => {
+  await reachIdle();
+  ipc.stdin.mockClear();
+  useConsole.setState({ history: [] });
+  localStorage.clear();
+  executeFile("/p/app.py");
+  expect(ipc.stdin).toHaveBeenCalledWith(7, fileRequest("/p/app.py"));
+  expect(useConsole.getState().status).toBe("busy");
+  expect(useConsole.getState().history).toEqual([]);
+  expect(localStorage.length).toBe(0);
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  expect(text()).toBe(">>> runfile('/p/app.py')\n");
+});
+
+it("queues a file after the code in progress when busy", async () => {
+  const channel = await reachIdle();
+  ipc.stdin.mockClear();
+  execute("x = 1");
+  executeFile("/p/second.py");
+  expect(ipc.stdin).toHaveBeenCalledTimes(1);
+  expect(ipc.stdin).toHaveBeenLastCalledWith(7, request("x = 1"));
+  channel.onmessage!({ kind: "stdout", text: '\x1e{"done":{"variables":[]}}\n' });
+  await settle();
+  expect(ipc.stdin).toHaveBeenCalledTimes(2);
+  expect(ipc.stdin).toHaveBeenLastCalledWith(7, fileRequest("/p/second.py"));
+  expect(useConsole.getState().status).toBe("busy");
+});
 
 function holdFrames() {
   const frames: FrameRequestCallback[] = [];

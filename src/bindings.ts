@@ -6605,8 +6605,8 @@ export type AgentSettings_Deserialize = {
 	 */
 	newTaskApprovals?: NewTaskApprovals,
 	/**
-	 *  Highlight an agent's edits in the editor, to undo them piece by piece, in the modes
-	 *  that edit files without asking but ask before commands. User settings only.
+	 *  Highlight an agent's edits in the editor, to undo them piece by piece, in the modes that
+	 *  approve everything or edit files without asking but ask before commands. User settings only.
 	 */
 	reviewEdits?: boolean,
 	/**
@@ -6724,8 +6724,8 @@ export type AgentSettings_Serialize = {
 	 */
 	newTaskApprovals: NewTaskApprovals,
 	/**
-	 *  Highlight an agent's edits in the editor, to undo them piece by piece, in the modes
-	 *  that edit files without asking but ask before commands. User settings only.
+	 *  Highlight an agent's edits in the editor, to undo them piece by piece, in the modes that
+	 *  approve everything or edit files without asking but ask before commands. User settings only.
 	 */
 	reviewEdits: boolean,
 	/**
