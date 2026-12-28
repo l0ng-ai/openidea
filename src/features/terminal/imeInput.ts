@@ -24,6 +24,8 @@
  *   either way — and still sent exactly once;
  * - macOS Korean 2-Set updates one syllable with `insertReplacementText` and no composition
  *   events: each replacement erases what the previous update sent and writes the new syllable.
+ *   The IME finds the syllable by its range in the textarea, so Hangul stays there (xterm
+ *   empties the textarea on Enter).
  *
  * Everything else stays xterm's: real compositions (`compositionstart` … `compositionend`),
  * input events for keys xterm already sent, and input with no IME keydown behind it.
@@ -43,6 +45,9 @@ const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
 
 /** Commit-shaped input events that xterm's own input path ignores entirely. */
 const COMPOSITION_COMMITS = new Set(["insertFromComposition", "insertCompositionText"]);
+
+/** Hangul letters and syllables. */
+const HANGUL = /^[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3]+$/;
 
 export interface TerminalInputOptions {
   /** The xterm host; capturing here keeps xterm's textarea listeners out of our commits. */
@@ -72,7 +77,9 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
   /** Since the last keyup: a modifier went down, and any other key went down. */
   let modifierDown = false;
   let keyDown = false;
-  /** The text last delivered for the current token, which an inline replacement replaces. */
+  /** xterm got a keypress whose input event is still to come. */
+  let pressed = false;
+  /** The text the last event delivered, which an inline replacement replaces. */
   let replaceable = "";
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -104,6 +111,7 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
     // text from `charCode`, which holds only `ô`, so the input event must deliver this one.
     if (!composing && e.key.length > 1 && e.key !== "Enter") imeKey = imeDown = true;
     if (imeKey) e.stopPropagation();
+    else pressed = true;
   };
 
   const onKeyUp = () => {
@@ -116,22 +124,22 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
   const onInput = (e: InputEvent) => {
     if (composing || !e.data) return;
     if (e.inputType === "insertReplacementText") {
-      // macOS Korean 2-Set replaces the syllable shown so far without composition events
-      // (ㅇ → 아 → 안). Erase what the previous update sent before writing the new syllable.
-      if (replaceable !== e.data) {
-        const prefix = replaceable ? "\x7f".repeat([...replaceable].length) : "";
-        send(prefix + e.data);
-      }
-      replaceable = e.data;
+      // One character only: a longer replacement (autocorrect) covers text sent earlier too.
+      if ([...e.data].length !== 1 || [...replaceable].length !== 1) return;
       e.stopPropagation();
-      textarea.value = "";
+      if (replaceable !== e.data) send(`\x7f${e.data}`);
+      replaceable = e.data;
       return;
     }
     if (e.inputType === "insertText") {
+      const typed = pressed;
+      pressed = false;
       // Without an IME keydown behind it this is xterm's: it drops the event for a key it
       // already sent (Option/AltGr, plain typing) and delivers the rest (dictation, emoji).
       // With only a modifier down, no key of xterm's is behind it: xterm would drop it too.
-      if (!imeDown && !(modifierDown && !keyDown)) {
+      // The first letter of a macOS Korean syllable comes before its keydown: xterm would drop
+      // it while the previous key is still held.
+      if (!imeDown && !(modifierDown && !keyDown) && (typed || !HANGUL.test(e.data))) {
         replaceable = e.data;
         return;
       }
@@ -141,7 +149,7 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
     e.stopPropagation();
     send(e.data);
     replaceable = e.data;
-    textarea.value = "";
+    if (!HANGUL.test(e.data)) textarea.value = "";
   };
 
   const onCompositionStart = () => {
