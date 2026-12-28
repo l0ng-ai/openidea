@@ -1372,6 +1372,24 @@ fn appimage_fixes() -> Vec<(OsString, Option<OsString>)> {
     appimage_env_fixes(&std::env::vars_os().collect::<Vec<_>>())
 }
 
+/// The directory this process was started in, which relative paths on its command line refer to.
+/// An AppImage's `AppRun` moves to `$APPDIR/usr` first (its WebKit finds its own files from there).
+pub fn launch_dir() -> std::io::Result<std::path::PathBuf> {
+    let cwd = std::env::current_dir()?;
+    let appdir = std::env::var_os("APPDIR").filter(|_| cfg!(target_os = "linux"));
+    let Some(appdir) = appdir.and_then(|dir| std::fs::canonicalize(dir).ok()) else { return Ok(cwd) };
+    Ok(started_in(cwd, &appdir, std::env::var_os("PWD").map(std::path::PathBuf::from)))
+}
+
+/// `pwd` is what the shell running `AppRun` left there. The runtime's `OWD` isn't used: with
+/// `--appimage-extract-and-run` it is missing, or the one of the AppImage this was started from.
+fn started_in(cwd: std::path::PathBuf, appdir: &Path, pwd: Option<std::path::PathBuf>) -> std::path::PathBuf {
+    match pwd {
+        Some(pwd) if cwd.starts_with(appdir) && pwd.is_absolute() => pwd,
+        _ => cwd,
+    }
+}
+
 /// Variables the AppImage runtime sets to describe the IDE's own launch.
 const APPIMAGE_LAUNCH_VARS: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
 
@@ -2274,6 +2292,19 @@ mod tests {
 
     fn fix(name: &str, value: Option<&str>) -> (String, Option<String>) {
         (name.to_owned(), value.map(str::to_owned))
+    }
+
+    #[test]
+    fn an_appimage_was_started_where_its_shell_was() {
+        let started = |cwd: &str, pwd: Option<&str>| {
+            started_in(cwd.into(), Path::new("/tmp/.mount_OpenIDabc"), pwd.map(Into::into))
+        };
+        assert_eq!(started("/tmp/.mount_OpenIDabc/usr", Some("/home/me/app")), Path::new("/home/me/app"));
+        // Another application's AppImage started this one: its APPDIR says nothing about this process.
+        assert_eq!(started("/home/me/app", Some("/home/me")), Path::new("/home/me/app"));
+        for pwd in [None, Some(""), Some("app")] {
+            assert_eq!(started("/tmp/.mount_OpenIDabc/usr", pwd), Path::new("/tmp/.mount_OpenIDabc/usr"));
+        }
     }
 
     #[test]
