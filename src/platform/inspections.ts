@@ -458,6 +458,12 @@ export const PHP_ISSET_COALESCE_PRODUCER = "php-isset-coalesce";
 export const PHP_ISSET_COALESCE_INSPECTION = "builtin:php-isset-coalesce";
 export const PHP_IS_NULL_PRODUCER = "php-is-null";
 export const PHP_IS_NULL_INSPECTION = "builtin:php-is-null";
+export const PHP_GET_CLASS_PRODUCER = "php-get-class";
+export const PHP_GET_CLASS_INSPECTION = "builtin:php-get-class";
+export const PHP_TYPE_CAST_PRODUCER = "php-type-cast";
+export const PHP_TYPE_CAST_INSPECTION = "builtin:php-type-cast";
+export const PHP_COMBINED_ASSIGNMENT_PRODUCER = "php-combined-assignment";
+export const PHP_COMBINED_ASSIGNMENT_INSPECTION = "builtin:php-combined-assignment";
 
 /** PhpStorm's unnecessary else branch inspection (`editor/lsp/semantic/php/unnecessaryElseBranch.ts`). */
 export const PHP_UNNECESSARY_ELSE_BRANCH_PRODUCER = "php-unnecessary-else-branch";
@@ -1488,6 +1494,33 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports 'is_null($x)' calls, which a comparison spells as '$x === null' ('!is_null($x)' as '$x !== null') without calling a function. Alt+Enter offers 'Replace with '=== null''; parentheses are added where the comparison would otherwise bind differently. It is off by default, since both spellings are common. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
     defaultEnabled: false,
+  },
+  {
+    id: PHP_GET_CLASS_INSPECTION,
+    producer: PHP_GET_CLASS_PRODUCER,
+    name: "'get_class()' can be replaced with '::class'",
+    group: "PHP",
+    description:
+      "Reports 'get_class()' calls that a class name constant spells without calling a function: 'get_class()' in a class, trait or enum method as 'self::class', 'get_class($this)' as 'static::class' and, from PHP 8.0, 'get_class($x)' as '$x::class'. Alt+Enter offers 'Replace with 'self::class'' (or the other constant). Calls outside a method, with an argument other than a variable, and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 5.5. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_TYPE_CAST_INSPECTION,
+    producer: PHP_TYPE_CAST_PRODUCER,
+    name: "Function call can be replaced with a type cast",
+    group: "PHP",
+    description:
+      "Reports 'intval($x)', 'floatval($x)', 'doubleval($x)', 'strval($x)' and 'boolval($x)' calls, which a type cast spells as '(int) $x', '(float) $x', '(string) $x' and '(bool) $x' without calling a function. Alt+Enter offers 'Replace with '(int)' cast'; parentheses are added where the cast would otherwise bind differently. 'intval()' with a base, calls with spread or named arguments and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_COMBINED_ASSIGNMENT_INSPECTION,
+    producer: PHP_COMBINED_ASSIGNMENT_PRODUCER,
+    name: "Assignment can be replaced with a combined assignment",
+    group: "PHP",
+    description:
+      "Reports assignments such as '$x = $x + 1' that a combined assignment operator spells as '$x += 1', for the arithmetic, bitwise, '.' and, from PHP 7.4, '??' operators; '$s = $s . 'a' . 'b'' becomes '$s .= 'a' . 'b''. Alt+Enter offers 'Replace with '+='' (or the other operator). The assigned variable, property or array element must be the left operand, and it must not contain calls, 'new', '++'/'--' or assignments, which would run twice. Comments inside and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
   },
   {
     id: YAML_INCOMPATIBLE_TYPES_INSPECTION,
