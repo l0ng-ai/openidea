@@ -821,10 +821,19 @@ pub async fn refactor_python_notebook_rename(
 /// cell imports the name, or the result would no longer parse as a notebook.
 fn notebook_rename(syntax: &Syntax, path: &Path, old: &str, new: &str) -> Option<FileEdit> {
     let text = std::fs::read_to_string(path).ok()?;
+    // Most notebooks never mention the name. Only ASCII names can be pre-filtered on the raw JSON:
+    // Python's `json.dump(..., ensure_ascii=True)` escapes non-ASCII characters as `\uXXXX`, so a
+    // non-ASCII `old` would miss its escaped occurrences. The cell check below is on decoded text.
+    if old.is_ascii() && !text.contains(old) {
+        return None;
+    }
     let mut notebook = ide_notebook::NotebookDocument::from_text(path.to_owned(), text.clone()).ok()?;
     let snapshot = notebook.snapshot();
     let mut touched = false;
     for cell in snapshot.cells.iter().filter(|c| c.cell_type == "code") {
+        if !cell.source.contains(old) {
+            continue;
+        }
         let ranges = syntax.python_symbol_uses(&cell.source, old);
         if ranges.is_empty() {
             continue;
@@ -976,5 +985,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = notebook(dir.path(), &[("a", "print('unrelated')")]);
         assert!(notebook_rename(&Syntax::new(), &path, "db_url", "langchain_db_url").is_none());
+    }
+
+    #[test]
+    fn a_cell_without_the_name_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path =
+            notebook(dir.path(), &[("a", "print('unrelated')"), ("b", "from my_model import db_url\nprint(db_url)")]);
+        let edit = notebook_rename(&Syntax::new(), &path, "db_url", "langchain_db_url").unwrap();
+        let sources = renamed_sources(&edit);
+        assert_eq!(sources[0], "print('unrelated')\n", "a cell without the name is left alone");
+        assert_eq!(sources[1], "from my_model import langchain_db_url\nprint(langchain_db_url)\n");
+    }
+
+    #[test]
+    fn an_escaped_non_ascii_name_is_still_renamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nb.ipynb");
+        // `json.dump(..., ensure_ascii=True)` writes non-ASCII names as `\uXXXX`.
+        let text = r#"{
+  "cells": [{
+    "cell_type": "code", "execution_count": 1, "id": "a", "metadata": {}, "outputs": [],
+    "source": ["from my_model import caf\u00e9\n", "print(caf\u00e9)\n"]
+  }],
+  "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+}"#;
+        std::fs::write(&path, text).unwrap();
+        let edit = notebook_rename(&Syntax::new(), &path, "café", "thé").unwrap();
+        assert_eq!(renamed_sources(&edit)[0], "from my_model import thé\nprint(thé)\n");
     }
 }

@@ -287,6 +287,13 @@ describe("muted notifications", () => {
     expect(canSuppress({ level: "info", group: "system", key: "k2", title: "t" })).toBe(true);
   });
 
+  it("does not offer Don't Show Again for the result of the user's own command", () => {
+    const n = { level: "info", group: "vcs", title: "2 files updated in 1 commit" } as const;
+    const offered = (id: number) => canSuppress(useNotifications.getState().items.find((x) => x.id === id)!);
+    expect(offered(notify({ ...n, key: "updated", userInitiated: true }))).toBe(false);
+    expect(offered(notify({ ...n, key: "background" }))).toBe(true);
+  });
+
   it("keeps No popup hiding errors too unless userInitiated", () => {
     setNotifications({ balloons: true, groups: { system: { display: "none", log: true } } });
     const id = notify({ level: "error", title: "Background failure" });

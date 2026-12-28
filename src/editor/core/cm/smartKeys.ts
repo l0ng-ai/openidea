@@ -428,18 +428,20 @@ function countOutsideStrings(text: string, ch: string): number {
  * Typing `)` `]` `}` right before the same bracket steps over it when it already closes a pair
  * (typed or not), as in IDEA; a line still missing a closer of that kind gets the new one.
  */
-export const skipClosingBracket = EditorView.inputHandler.of((view, _from, _to, text) => {
+export function stepsOverCloser(state: EditorState, text: string): boolean {
   const open = OPENER[text];
-  if (!open || view.state.readOnly) return false;
-  const { state } = view;
-  const sel = state.selection;
-  const steps = sel.ranges.every((r) => {
+  if (!open || state.readOnly) return false;
+  return state.selection.ranges.every((r) => {
     if (!r.empty || state.sliceDoc(r.head, r.head + 1) !== text) return false;
     if (!matchBrackets(state, r.head + 1, -1)?.matched) return false;
     const line = state.doc.lineAt(r.head).text;
     return countOutsideStrings(line, open) <= countOutsideStrings(line, text);
   });
-  if (!steps) return false;
+}
+
+export const skipClosingBracket = EditorView.inputHandler.of((view, _from, _to, text) => {
+  if (!stepsOverCloser(view.state, text)) return false;
+  const sel = view.state.selection;
   view.dispatch({
     selection: EditorSelection.create(
       sel.ranges.map((r) => EditorSelection.cursor(r.head + 1)),

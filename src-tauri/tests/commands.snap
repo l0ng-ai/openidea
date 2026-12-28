@@ -405,6 +405,8 @@ doc_open_untitled                            always             project_host bin
 doc_open_virtual                             always             project_host bindings async
 doc_outline                                  always             project_host bindings async
 doc_python_facts                             always             project_host bindings async
+doc_python_facts_at                          always             project_host bindings async
+doc_python_outline_at                        always             project_host bindings async
 doc_rearrange                                always             project_host bindings async
 doc_reload_from_disk                         always             project_host bindings async
 doc_remember_encoding                        always             project_host bindings async
@@ -449,6 +451,7 @@ file_dialog_needs_gtk                        always             desktop      bin
 file_trust_set                               always             project_host bindings async
 file_trust_status                            always             project_host bindings sync
 find_dirs                                    always             project_host bindings async
+find_file_at                                 always             project_host bindings async
 find_files                                   always             project_host bindings async
 find_files_named                             always             project_host bindings async
 find_library_files                           always             project_host bindings async
@@ -675,6 +678,7 @@ maven_managed_declarations                   trusted            project_host bin
 maven_pom_model_problems                     trusted            project_host bindings async
 maven_spring_starters                        trusted            project_host bindings async
 maven_undefined_properties                   trusted            project_host bindings async
+maven_update_dependency_version              trusted            project_host bindings async
 maven_user_settings_file                     always             project_host bindings async
 mcp_agent_run_closed                         trusted            project_host bindings sync
 mcp_background_projects                      always             project_host bindings sync
@@ -861,6 +865,7 @@ plugin_view_badges                           trusted            project_host bin
 plugin_view_event                            outside_restricted project_host bindings async
 plugin_view_render                           trusted            project_host bindings async
 plugin_web_page                              outside_project    desktop      bindings sync
+plugin_web_page_release                      always             desktop      bindings sync
 plugin_web_pty_spawn                         trusted            desktop      bindings async
 plugin_web_read_file                         trusted            desktop      bindings async
 plugin_web_save_file                         trusted            desktop      bindings async
@@ -1100,6 +1105,7 @@ term_attach                                  always             project_host bin
 term_available_shells                        always             project_host bindings async
 term_completions                             always             project_host bindings async
 term_default_shell                           always             project_host bindings sync
+term_history                                 always             project_host bindings async
 term_is_busy                                 always             project_host bindings async
 term_kill                                    always             project_host bindings sync
 term_list                                    always             project_host bindings async

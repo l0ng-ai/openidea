@@ -619,7 +619,6 @@
   "Newer dependency version available": "有更新的相依性版本可用",
   "Not found": "未找到",
   "Not found on PATH": "未在 PATH 中找到",
-  "Reports newer crate versions that Cargo.toml requirements do not already allow.": "報告 Cargo.toml 版本要求尚未允許的較新 crate 版本。",
   "Serializable class without 'serialVersionUID'": "沒有 'serialVersionUID' 的可序列化類別",
   "Reports classes that implement Serializable but declare no serialVersionUID field. Alt+Enter on the class name adds a default or a generated ID. The Java language server checks it, and restarts when this is changed.": "報告實作了 Serializable 但沒有宣告 serialVersionUID 欄位的類別。在類別名稱上按 Alt+Enter 可新增預設 ID 或產生的 ID。此檢查由 Java 語言伺服器執行，更改後語言伺服器會重啟。",
   "Run `auggie login` in a terminal.": "在終端機中執行 `auggie login`。",

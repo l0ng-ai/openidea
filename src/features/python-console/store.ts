@@ -33,7 +33,45 @@ const initial = (): ConsoleState => ({
   history: [],
 });
 
-export const useConsole = create<ConsoleState>(initial);
+const HISTORY_PREFIX = "openidea.pythonConsole.history.v1:";
+export const MAX_HISTORY = 200;
+
+/** localStorage key of a project's console history; separators and trailing slashes normalised. */
+export function historyKey(root: string | null | undefined): string | null {
+  if (!root) return null;
+  const normalized = root.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  return `${HISTORY_PREFIX}${normalized}`;
+}
+
+/** Saved commands of the project at `root`. Commands can contain secrets, as in shell history. */
+export function loadHistory(root: string | null | undefined): string[] {
+  const key = historyKey(root);
+  if (!key) return [];
+  try {
+    const raw: unknown = JSON.parse(globalThis.localStorage?.getItem(key) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string").slice(-MAX_HISTORY) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveHistory(root: string | null | undefined, history: readonly string[]): void {
+  const key = historyKey(root);
+  if (!key) return;
+  try {
+    globalThis.localStorage?.setItem(key, JSON.stringify(history.slice(-MAX_HISTORY)));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+const initialRoot = useProject.getState().project?.root ?? null;
+let historyRoot = initialRoot;
+
+export const useConsole = create<ConsoleState>(() => ({
+  ...initial(),
+  history: loadHistory(initialRoot),
+}));
 
 // ponytail: the oldest output goes past the cap; a virtualised list if consoles need more.
 const MAX_CHARS = 1_000_000;
@@ -204,7 +242,11 @@ export async function startConsole() {
 export function execute(code: string) {
   if (!code.trim()) return;
   const { history } = useConsole.getState();
-  if (history[history.length - 1] !== code) useConsole.setState({ history: [...history, code].slice(-200) });
+  if (history[history.length - 1] !== code) {
+    const updated = [...history, code].slice(-MAX_HISTORY);
+    useConsole.setState({ history: updated });
+    saveHistory(useProject.getState().project?.root, updated);
+  }
   queue.push(code);
   const { status } = useConsole.getState();
   if (status === "stopped") void startConsole();
@@ -268,6 +310,15 @@ function onExit(id: RunId, code: number | null) {
   note(`${tx`\n[Process finished with exit code ${String(code ?? "?")}]`}\n`);
 }
 
+/** Switches the store to another project: saves the old project's history and loads the new one's. */
+function resetForProject(prevRoot: string | null | undefined, nextRoot: string | null | undefined) {
+  stopConsole();
+  saveHistory(prevRoot, useConsole.getState().history);
+  historyRoot = nextRoot ?? null;
+  dropPending();
+  useConsole.setState({ ...initial(), history: loadHistory(nextRoot) });
+}
+
 /** Exit reporting, and a fresh console for each project. */
 export function installConsole(): () => void {
   void commands
@@ -281,11 +332,13 @@ export function installConsole(): () => void {
     if (e.run === runId) onExit(e.run, e.code);
     else if (runId === null && useConsole.getState().status === "starting") earlyExits.set(e.run, e.code);
   });
+  const root = useProject.getState().project?.root ?? null;
+  if (root !== historyRoot) resetForProject(historyRoot, root);
   const offProject = useProject.subscribe((s, prev) => {
-    if (s.project?.root === prev.project?.root) return;
-    stopConsole();
-    dropPending();
-    useConsole.setState(initial());
+    const prevRoot = prev.project?.root ?? null;
+    const nextRoot = s.project?.root ?? null;
+    if (nextRoot === prevRoot) return;
+    resetForProject(prevRoot, nextRoot);
   });
   return () => {
     offExit();

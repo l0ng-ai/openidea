@@ -15,7 +15,7 @@ import { call, commands, isTauri, nextRequestId, type DependencyVersions } from 
 import { backgroundRequestsBlocked, onBackgroundRequestsChange } from "@/platform/backgroundRequests";
 import { DEPENDENCY_INSPECTION, DEPENDENCY_PRODUCER } from "@/platform/inspections";
 import { gatedGradleCatalogExtension, onGradleSettingsChange } from "@/editor/gradleCatalogGate";
-import { isGradleVersionCatalog } from "@/platform/buildFiles";
+import { isGradleVersionCatalog, isMavenPom } from "@/platform/buildFiles";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { registerCargoFeatures } from "./cargoFeatures";
@@ -151,6 +151,8 @@ function versionCompletion(doc: EditorDocContext): Extension {
   return EditorState.languageData.of(() => [{ openideaCompletion: completion }]);
 }
 
+const isPomPath = (path: string) => isMavenPom(path) || /(?:^|[\\/])pom-[^\\/]+\.xml$/i.test(path);
+
 export function activate(): () => void {
   const offPython = registerPythonRequirements();
   const offCargoFeatures = registerCargoFeatures();
@@ -162,8 +164,8 @@ export function activate(): () => void {
         return [extension(doc), intentionProviders.of(cargoSpecificationIntentions)];
       if (/(?:^|\/)(?:go\.mod|package\.json)$/.test(doc.path)) return versionCompletion(doc);
       if (isPythonManifest(doc.path)) return pythonRequirements(doc);
+      if (isPomPath(doc.path)) return extension(doc, makeCheck("Maven"));
       return gradleCatalogExtension(doc);
-      return [];
     },
   });
   return () => {

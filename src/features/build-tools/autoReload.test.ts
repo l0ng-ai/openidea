@@ -70,6 +70,28 @@ it("reloads a build made stale by a change outside the editor, not by an edit in
   expect(useBuild.getState().model?.maven?.stale).toBe(true);
 });
 
+it("reloads the stale Gradle builds after an external change, never one that was not loaded", async () => {
+  const build = (dir: string, stale: boolean, syncedAt: number | null = 1) => ({ dir, projects: [], stale, syncedAt });
+  const gradle = (stale: boolean) =>
+    ({
+      maven: null,
+      gradle: [build("", stale), build("lib", stale), build("fresh", false), build("new", true, null)],
+    }) as unknown as BuildModel;
+  mocks.model.mockResolvedValue(gradle(true));
+  await loadModel();
+  expect(mocks.sync).not.toHaveBeenCalled();
+
+  mocks.sync.mockResolvedValue(gradle(false));
+  noteExternalBuildChange();
+  await loadModel();
+  await vi.waitFor(() => expect(useBuild.getState().model?.gradle?.[0]?.stale).toBe(false));
+  await vi.waitFor(() => expect(useBuild.getState().syncing.gradle).toBeUndefined());
+  expect(mocks.sync.mock.calls.map((args) => [args[0], args[4]])).toEqual([
+    ["gradle", ""],
+    ["gradle", "lib"],
+  ]);
+});
+
 it("does not save open editors on an automatic external reload", async () => {
   const saveAll = vi.fn(async () => {});
   mocks.sbt.mockResolvedValue(model(false));

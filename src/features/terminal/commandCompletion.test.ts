@@ -4,16 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalSuggestion } from "@/bindings";
 import type { CompletionPopupMode } from "@/platform/workflowSettings";
 import { CommandCompletion } from "./commandCompletion";
-import type { TypedWord } from "./commandLine";
+import type { ShellSyntax, TypedWord } from "./commandLine";
 import type { PromptEnd } from "./smartCommands";
 
-const file = (name: string): TerminalSuggestion => ({ name, kind: "file" });
+const file = (name: string): TerminalSuggestion => ({ name, kind: "file", description: null });
 
 let term: Terminal;
 let prompt: PromptEnd | null;
 let mode: CompletionPopupMode;
+let syntax: ShellSyntax;
 let completion: CommandCompletion;
 const send = vi.fn<(data: string) => void>();
+const history = vi.fn<(line: string) => Promise<string[] | null>>();
 const suggest = vi.fn<(word: TypedWord) => Promise<TerminalSuggestion[]>>();
 
 const write = (data: string) => new Promise<void>((resolve) => term.write(data, resolve));
@@ -24,20 +26,23 @@ const type = async (text: string) => {
   await write(text === "\x7f" ? "\b \b" : text);
   await settle();
 };
-const names = () => completion.getState()?.items.map((i) => i.suggestion.name);
+const names = () => completion.getState()?.items.map((i) => i.name);
 
 beforeEach(async () => {
   term = new Terminal({ allowProposedApi: true, cols: 40, rows: 6 });
   mode = "parameters";
+  syntax = "posix";
   await write("$ ");
   prompt = { marker: term.registerMarker(0)!, x: 2 };
   suggest.mockReset().mockResolvedValue([file("main.rs"), file("mod.rs")]);
+  history.mockReset().mockResolvedValue([]);
   send.mockReset();
   completion = new CommandCompletion(term, {
     prompt: () => prompt,
-    syntax: () => "posix",
+    syntax: () => syntax,
     mode: () => mode,
     suggest,
+    history,
     send,
   });
 });
@@ -129,5 +134,65 @@ describe("CommandCompletion", () => {
     expect(completion.open()).toBe(false);
     await type("cat m");
     expect(suggest).not.toHaveBeenCalled();
+  });
+
+  it("shows past commands on the shortcut only, and types the rest of one", async () => {
+    history.mockResolvedValue(["cat main.rs | wc", "cat mod.rs"]);
+    await type("cat m");
+    expect(names()).toEqual(["main.rs", "mod.rs"]);
+    expect(history).not.toHaveBeenCalled();
+    completion.open();
+    await settle();
+    expect(names()).toEqual(["main.rs", "mod.rs", "cat main.rs | wc", "cat mod.rs"]);
+    completion.select(2);
+    completion.key("Enter");
+    expect(send).toHaveBeenCalledExactlyOnceWith("ain.rs | wc");
+  });
+
+  it("lists past commands first where a command starts, and for words only the shell can read", async () => {
+    history.mockResolvedValue(["make all"]);
+    await type("ma");
+    completion.open();
+    await settle();
+    expect(names()).toEqual(["make all", "main.rs", "mod.rs"]);
+    completion.close();
+    history.mockResolvedValue(["ma $HOME/x"]);
+    await type(" $HO");
+    expect(completion.getState()).toBeNull();
+    completion.open();
+    await settle();
+    expect(names()).toEqual(["ma $HOME/x"]);
+  });
+
+  it("knows the commands run here, unless the shell keeps no history", async () => {
+    const run = async (command: string) => {
+      await type(command);
+      completion.input("\r");
+      await write("\r\n$ ");
+      prompt = { marker: term.registerMarker(0)!, x: 2 };
+    };
+    suggest.mockResolvedValue([]);
+    history.mockResolvedValue(["ls -l"]);
+    await run("ls -a");
+    await run("ls -l");
+    await run(" ls secret");
+    await run("ls -a");
+    await type("ls");
+    completion.open();
+    await settle();
+    expect(names()).toEqual(["ls -a", "ls -l"]);
+    history.mockResolvedValue(null);
+    completion.open();
+    await settle();
+    expect(completion.getState()).toBeNull();
+  });
+
+  it("opens for long options in fish, but not for ones that are complete as typed", async () => {
+    syntax = "fish";
+    suggest.mockResolvedValue([{ name: "--all", kind: "argument", description: "Show hidden" }]);
+    await type("ls -la");
+    expect(completion.getState()).toBeNull();
+    await type(" --a");
+    expect(names()).toEqual(["--all"]);
   });
 });

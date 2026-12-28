@@ -307,6 +307,12 @@ async fn initialize_postgres(
     Ok(path.map(|v| format!("SET search_path TO {v}")))
 }
 
+/// The character set statements and results are sent in, and the session's collation.
+fn mysql_names(charset: Option<&str>, collation: Option<&str>) -> String {
+    let names = format!("SET NAMES {}", charset.unwrap_or("utf8mb4"));
+    collation.map_or(names.clone(), |collation| format!("{names} COLLATE {collation}"))
+}
+
 async fn initialize_mysql(
     _: &MySqlConnectOptions,
     conn: &mut MySqlConnection,
@@ -1531,7 +1537,10 @@ impl Pool {
                 if !tz.is_empty() {
                     opts = opts.timezone(Some(tz.to_owned()));
                 }
-                let mut manager = MysqlManager { options: opts, init: init.clone(), timeout };
+                // sqlx sends it in the same SET as the time zone, which OceanBase rejects.
+                let names = mysql_names(setup.charset.as_deref(), setup.collation.as_deref());
+                let init = Arc::new(std::iter::once(names).chain(init.iter().cloned()).collect::<Vec<_>>());
+                let mut manager = MysqlManager { options: opts.set_names(false), init, timeout };
                 // Open once directly so authentication failures retain their database error.
                 let mut first = manager.connect().await;
                 if source.ssl == DbSslMode::Prefer && first.as_ref().is_err_and(tls_failed) {
@@ -3175,6 +3184,80 @@ mod tests {
         let mut out = pg_msg(b'C', b"SET\0");
         out.extend(pg_msg(b'Z', b"I"));
         out
+    }
+
+    /// A MySQL server that accepts any login and answers every query, passing its text on.
+    async fn fake_mysql(mut socket: tokio::net::TcpStream, queries: tokio::sync::mpsc::UnboundedSender<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        fn packet(sequence: u8, body: &[u8]) -> Vec<u8> {
+            let mut out = (body.len() as u32).to_le_bytes()[..3].to_vec();
+            out.push(sequence);
+            out.extend_from_slice(body);
+            out
+        }
+        async fn read(socket: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+            let len = socket.read_u32_le().await? & 0xff_ffff;
+            let mut body = vec![0; len as usize];
+            socket.read_exact(&mut body).await?;
+            Ok(body)
+        }
+        const OK: &[u8] = &[0, 0, 0, 2, 0, 0, 0];
+        const EOF: &[u8] = &[0xfe, 0, 0, 2, 0];
+
+        // PROTOCOL_41, SECURE_CONNECTION and PLUGIN_AUTH.
+        let mut hello = b"\x0a5.7.25-OceanBase-v3.2.4.7\0\x01\0\0\x0012345678\0\x00\x82\x2d\x02\0\x08\0\x15".to_vec();
+        hello.extend([0; 10]);
+        hello.extend(b"123456789012\0mysql_native_password\0");
+        socket.write_all(&packet(0, &hello)).await.unwrap();
+        read(&mut socket).await.unwrap();
+        socket.write_all(&packet(2, OK)).await.unwrap();
+        while let Ok(command) = read(&mut socket).await {
+            let query = String::from_utf8_lossy(&command[1..]).into_owned();
+            let reply = if query == "SELECT DATABASE()" {
+                let column = b"\x03def\0\0\0\x0aDATABASE()\0\x0c\x2d\0\0\x01\0\0\xfd\0\0\0\0\0";
+                let null_row: &[u8] = &[0xfb];
+                [&[1][..], column, EOF, null_row, EOF]
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, body)| packet(i as u8 + 1, body))
+                    .collect()
+            } else {
+                packet(1, OK)
+            };
+            let _ = queries.send(query);
+            if socket.write_all(&reply).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    // OceanBase has no `SET a = b, NAMES c` (#14428).
+    #[tokio::test]
+    async fn mysql_names_are_a_statement_of_their_own() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sender, mut queries) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                tokio::spawn(fake_mysql(socket, sender.clone()));
+            }
+        });
+        let source = DataSource {
+            driver: DbDriver::Mysql,
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            user: "root".into(),
+            ssl: DbSslMode::Disable,
+            ..Default::default()
+        };
+        let _pool = Pool::connect(&source, None, None).await.unwrap();
+        let mut sent = Vec::new();
+        while let Ok(query) = queries.try_recv() {
+            sent.push(query);
+        }
+        assert_eq!(sent, ["SET time_zone='+00:00';", "SET NAMES utf8mb4", "SELECT DATABASE()"]);
+        assert_eq!(mysql_names(Some("latin1"), Some("latin1_bin")), "SET NAMES latin1 COLLATE latin1_bin");
     }
 
     /// Every pool slot is checked out. Cancel must open its own connection (`dedicated_connection`)

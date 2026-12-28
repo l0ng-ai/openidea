@@ -27,6 +27,7 @@ import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import {
   bytecodeOf,
   bytecodePackage,
+  effectivePomOf,
   gitRevisionOf,
   isUntitledUri,
   isVirtualUri,
@@ -34,6 +35,7 @@ import {
   untitledTitle,
   virtualName,
 } from "@/platform/virtualDocs";
+import { isAbsolutePath } from "@/platform/paths";
 import { editorController, useEditorStatus, useGotoLine, useTabs, type EditorStatus } from "../controller";
 import { useBreadcrumbOverrides } from "../breadcrumbs";
 import { setLineSeparators } from "../fileAttributes";
@@ -138,6 +140,10 @@ function pathCrumbs(
       { label: file, icon: fileIconName(file), title: bytecode.classFile },
     ];
   }
+  // A Maven module's effective POM: where its POM is.
+  const effective = effectivePomOf(path);
+  if (effective && project)
+    return pathCrumbs(project, isAbsolutePath(effective.pom) ? effective.pom : `${project.root}/${effective.pom}`);
   const target = dir ? path : dirname(path);
   const segments: Crumb[] = [];
   if (project && target !== project.root && !target.startsWith(project.root + "/")) project = null;

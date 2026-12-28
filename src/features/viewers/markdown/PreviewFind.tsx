@@ -33,14 +33,18 @@ export function PreviewFind({
 }) {
   const available = shown;
   const [open, setOpen] = useState(false);
+  const [focusSeq, setFocusSeq] = useState(0);
   const setPreviewHighlight = usePreviewHighlights(available && open);
   const [search, setSearch] = useState("");
   const [options, setOptions] = useState<FindOptions>(DEFAULT_FIND_OPTIONS);
   const [count, setCount] = useState({ total: 0, current: 0 });
   const bar = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
+  const focusedSeq = useRef(0);
   const ranges = useRef<Range[]>([]);
   const index = useRef(0);
+  const applied = useRef<{ pane: HTMLElement; search: string; options: FindOptions } | null>(null);
+  const needsReveal = useRef(false);
 
   const highlight = useCallback(
     (pane: HTMLElement, reveal: boolean) => {
@@ -64,6 +68,7 @@ export function PreviewFind({
     (pane: HTMLElement | null, delta: number) => {
       const total = ranges.current.length;
       if (!pane || !total) return;
+      needsReveal.current = false;
       index.current = (index.current + delta + total) % total;
       highlight(pane, true);
     },
@@ -76,11 +81,11 @@ export function PreviewFind({
   }, []);
 
   useEffect(() => {
-    if (available && open) {
-      field.current?.focus();
-      field.current?.select();
-    }
-  }, [available, open]);
+    if (!available || !open || focusSeq === focusedSeq.current) return;
+    focusedSeq.current = focusSeq;
+    field.current?.focus();
+    field.current?.select();
+  }, [available, open, focusSeq]);
 
   useEffect(() => {
     const pane = root.current;
@@ -117,9 +122,7 @@ export function PreviewFind({
         const selected = previewSelectionOf(pane)?.text;
         if (selected) setSearch(selected);
         setOpen(true);
-        field.current?.focus();
-        field.current?.select();
-        if (selected) requestAnimationFrame(() => field.current?.select());
+        setFocusSeq((n) => n + 1);
       } else {
         step(pane, action === "next" ? 1 : -1);
       }
@@ -133,14 +136,37 @@ export function PreviewFind({
 
   useEffect(() => {
     const pane = root.current;
-    if (!available || !open || !pane) return;
-    index.current = 0;
-    ranges.current = [];
+    if (!open) {
+      applied.current = null;
+      needsReveal.current = false;
+      ranges.current = [];
+      index.current = 0;
+      return;
+    }
+    if (!available || !pane) return;
+    const prev = applied.current;
+    const queryChanged =
+      prev !== null &&
+      (prev.pane !== pane ||
+        prev.search !== search ||
+        prev.options.caseSensitive !== options.caseSensitive ||
+        prev.options.wholeWord !== options.wholeWord ||
+        prev.options.regex !== options.regex);
+    if (prev === null || queryChanged) {
+      applied.current = { pane, search, options };
+      index.current = 0;
+      ranges.current = [];
+      // Only a query/option change reveals the first match; returning to a hidden tab
+      // or reopening the bar with the previous query preserves the reader's scroll position.
+      needsReveal.current = queryChanged && !!search;
+    }
     let frame = 0;
+    const cancelReveal = () => {
+      needsReveal.current = false;
+    };
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const hadMatches = ranges.current.length > 0;
         ranges.current = search
           ? findMatchesInNode(pane, {
               search,
@@ -150,15 +176,20 @@ export function PreviewFind({
             })
           : [];
         index.current = Math.min(index.current, Math.max(0, ranges.current.length - 1));
-        highlight(pane, !hadMatches);
+        const reveal = needsReveal.current && ranges.current.length > 0;
+        if (reveal) needsReveal.current = false;
+        highlight(pane, reveal);
       });
     };
     update();
     const observer = new MutationObserver(update);
     observer.observe(pane, { subtree: true, childList: true, characterData: true });
+    const scrollGestures = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
+    for (const event of scrollGestures) pane.addEventListener(event, cancelReveal, { capture: true, passive: true });
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
+      for (const event of scrollGestures) pane.removeEventListener(event, cancelReveal, true);
     };
   }, [available, highlight, options, open, root, search]);
 

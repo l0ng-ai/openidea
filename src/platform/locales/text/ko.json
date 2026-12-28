@@ -59,7 +59,6 @@
   "Newer dependency version available": "새 종속성 버전 사용 가능",
   "Not found": "찾을 수 없음",
   "Not found on PATH": "PATH에서 찾을 수 없음",
-  "Reports newer crate versions that Cargo.toml requirements do not already allow.": "Cargo.toml 요구 사항에서 아직 허용하지 않는 새 crate 버전을 보고합니다.",
   "Serializable class without 'serialVersionUID'": "'serialVersionUID'가 없는 serializable 클래스",
   "Reports classes that implement Serializable but declare no serialVersionUID field. Alt+Enter on the class name adds a default or a generated ID. The Java language server checks it, and restarts when this is changed.": "Serializable을 구현하지만 serialVersionUID 필드를 선언하지 않은 클래스를 보고합니다. 클래스 이름에서 Alt+Enter를 누르면 기본 ID 또는 생성된 ID를 추가합니다. Java 언어 서버가 검사하며, 이 설정을 변경하면 언어 서버가 다시 시작됩니다.",
   "Run `auggie login` in a terminal.": "터미널에서 `auggie login`을 실행하세요.",

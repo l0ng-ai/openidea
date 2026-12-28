@@ -1,6 +1,5 @@
 {
   "Newer dependency version available": "Version plus récente de la dépendance disponible",
-  "Reports newer crate versions that Cargo.toml requirements do not already allow.": "Signale les versions de crate plus récentes que les contraintes de Cargo.toml n'autorisent pas encore.",
   "Update to {latest}": "Mettre à jour vers {latest}",
   "A newer version is available: {latest}": "Une version plus récente est disponible : {latest}",
   "Kotlin bridge requires a Maven build root": "Le pont Kotlin nécessite une racine de build Maven",

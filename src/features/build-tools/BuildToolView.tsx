@@ -499,6 +499,7 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
         },
         { kind: "action", action: "maven.executeGoal" },
         { kind: "action", action: "maven.analyzeDependencies", arg: { pom: node.project.pom } },
+        { kind: "action", action: "maven.showEffectivePom", arg: { pom: node.project.pom } },
       );
     }
     if (node.kind === "dependencies")
