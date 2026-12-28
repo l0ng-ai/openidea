@@ -32,6 +32,7 @@ const FACTS: PythonFacts = {
       selection: { start: pos(0, 6), end: pos(0, 7) },
       definitionLine: 0,
       bases: [],
+      attributes: [],
       methods: [
         {
           name: "helper",
