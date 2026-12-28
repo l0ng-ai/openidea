@@ -536,7 +536,8 @@ export const intellijMacos: Record<string, string[]> = {
   "graphql.runQuery": ["Meta+Enter"],
   "http.runAll": [],
   "db.toggleBooleanCell": ["Space"],
-  "db.setCellNull": ["Meta+Backspace"],
+  // DataGrip: ⌥⌘N (Ctrl+Alt+N on Windows); ⌘⌫ deletes the selected rows.
+  "db.setCellNull": ["Meta+Alt+N"],
   "db.setCellDefault": ["Meta+Shift+Backspace"],
   "db.reformatValue": ["Meta+Alt+L"],
   "db.openValueWindow": [],
@@ -564,7 +565,7 @@ export const intellijMacos: Record<string, string[]> = {
   "db.lastPage": [],
   "db.addRow": ["Meta+N"],
   "db.duplicateRows": ["Meta+D"],
-  "db.deleteRows": [],
+  "db.deleteRows": ["Meta+Backspace"],
   "db.restoreRows": [],
   // Revert Selected takes ⌥⌘Z while the selected rows have changes; Revert (everything) otherwise.
   "db.revertSelected": ["Meta+Alt+Z"],
