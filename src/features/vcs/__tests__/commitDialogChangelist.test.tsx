@@ -420,11 +420,13 @@ describe("Rollback in the Commit Changes dialog grouped by staging state", () =>
   });
   afterEach(() => act(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Cancel" }))));
 
+  const shortcut = (target: HTMLElement) => {
+    act(() => target.focus());
+    fireEvent.keyDown(target, { key: "z", code: "KeyZ", metaKey: true, altKey: true });
+  };
   const entries: Record<string, (target: HTMLElement) => void> = {
-    shortcut: () => {
-      act(() => tree().focus());
-      fireEvent.keyDown(tree(), { key: "z", code: "KeyZ", metaKey: true, altKey: true });
-    },
+    shortcut: () => shortcut(tree()),
+    "shortcut in the commit message": () => shortcut(within(dialog()).getByRole("textbox", { name: "Commit message" })),
     toolbar: () => {
       const button = within(dialog()).getByRole("button", { name: /^Rollback/ });
       act(() => button.focus());
@@ -488,12 +490,15 @@ describe("Rollback in the Commit Changes dialog grouped by staging state", () =>
     });
   });
 
-  it("does nothing on the shortcut once the selected row's group is gone", () => {
-    fireEvent.mouseDown(inUnstaged("partial.ts"));
-    act(() => useCommit.setState({ groupByStaging: false }));
-    entries.shortcut!(tree());
-    expect(screen.queryByRole("dialog", { name: /^Rollback/ })).toBeNull();
-  });
+  it.each(["shortcut", "shortcut in the commit message"])(
+    "does nothing on the %s once the selected row's group is gone",
+    async (entry) => {
+      fireEvent.mouseDown(inUnstaged("partial.ts"));
+      act(() => useCommit.setState({ groupByStaging: false }));
+      await act(async () => entries[entry]!(tree()));
+      expect(screen.queryByRole("dialog", { name: /^Rollback/ })).toBeNull();
+    },
+  );
 });
 
 describe("the included-changes legend", () => {
