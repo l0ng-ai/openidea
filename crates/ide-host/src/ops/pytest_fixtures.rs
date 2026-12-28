@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -790,21 +790,39 @@ fn tail_stamp(roots: &[PathBuf]) -> TailStamp {
 struct CachedTail {
     stamp: TailStamp,
     tail: Arc<Vec<PathBuf>>,
+    /// When the folders were last stamped, found unchanged or rebuilt.
+    checked: Instant,
 }
 
 /// Bounds memory for long sessions that touch many projects.
 const MAX_TAIL_CACHE: usize = 32;
 
+/// How long an unchanged stamp answers without re-reading the folders: a venv's site-packages
+/// holds hundreds of entries and `_pytest` dozens of subpackages, so restamping on every
+/// fixture request walks them all while the cached tail is almost always still right.
+const TAIL_STAMP_TTL: Duration = Duration::from_secs(2);
+
 static TAIL_CACHE: LazyLock<Mutex<HashMap<Vec<PathBuf>, CachedTail>>> = LazyLock::new(Default::default);
 
 /// `build_tail(roots)`, reused while the folders it was read from are unchanged. Returns whether
 /// the cache answered.
-fn cached_tail(roots: &[PathBuf]) -> (Arc<Vec<PathBuf>>, bool) {
-    let stamp = tail_stamp(roots);
+///
+/// An entry answers within [`TAIL_STAMP_TTL`] without touching the filesystem; after that the
+/// folders are restamped and the tail rebuilt only when they changed. Newly installed pytest or
+/// plugins (and other `_pytest` changes) can therefore be picked up to `TAIL_STAMP_TTL` later.
+fn cached_tail(roots: &[PathBuf], now: Instant) -> (Arc<Vec<PathBuf>>, bool) {
     if let Ok(cache) = TAIL_CACHE.lock()
         && let Some(cached) = cache.get(roots)
+        && now.saturating_duration_since(cached.checked) < TAIL_STAMP_TTL
+    {
+        return (cached.tail.clone(), true);
+    }
+    let stamp = tail_stamp(roots);
+    if let Ok(mut cache) = TAIL_CACHE.lock()
+        && let Some(cached) = cache.get_mut(roots)
         && cached.stamp == stamp
     {
+        cached.checked = now;
         return (cached.tail.clone(), true);
     }
     let tail = Arc::new(build_tail(roots));
@@ -812,13 +830,13 @@ fn cached_tail(roots: &[PathBuf]) -> (Arc<Vec<PathBuf>>, bool) {
         if cache.len() >= MAX_TAIL_CACHE && !cache.contains_key(roots) {
             cache.clear();
         }
-        cache.insert(roots.to_vec(), CachedTail { stamp, tail: tail.clone() });
+        cache.insert(roots.to_vec(), CachedTail { stamp, tail: tail.clone(), checked: now });
     }
     (tail, false)
 }
 
 fn tail_for(roots: &[PathBuf]) -> Arc<Vec<PathBuf>> {
-    cached_tail(roots).0
+    cached_tail(roots, Instant::now()).0
 }
 
 /// A parsed file and the modification time and length it was read at.
@@ -988,13 +1006,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let site = fake_site_packages(dir.path());
         let roots = [site.clone()];
+        let now = Instant::now();
 
-        let (first, hit) = cached_tail(&roots);
+        let (first, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert_eq!(*first, [site.join("pytest_mock.py"), site.join("_pytest/fixtures.py")]);
 
         // The unchanged folders answer from the cache: same shared tail, no rescan.
-        let (second, hit) = cached_tail(&roots);
+        let (second, hit) = cached_tail(&roots, now);
         assert!(hit);
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(first, second);
@@ -1005,8 +1024,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let site = fake_site_packages(dir.path());
         let roots = [site.clone()];
+        let mut now = Instant::now();
 
-        let (initial, hit) = cached_tail(&roots);
+        let (initial, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert!(initial.contains(&site.join("pytest_mock.py")));
 
@@ -1016,7 +1036,8 @@ mod tests {
             "[pytest11]\nasyncio = pytest_asyncio.plugin\n",
         );
         write_file(&site.join("pytest_asyncio/plugin.py"), "");
-        let (added, hit) = cached_tail(&roots);
+        now += Duration::from_secs(5);
+        let (added, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert!(!Arc::ptr_eq(&initial, &added));
         assert!(added.contains(&site.join("pytest_asyncio/plugin.py")));
@@ -1024,26 +1045,83 @@ mod tests {
 
         // A removed distribution.
         std::fs::remove_dir_all(site.join("pytest_mock-3.0.dist-info")).unwrap();
-        let (removed, hit) = cached_tail(&roots);
+        now += Duration::from_secs(5);
+        let (removed, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert!(!removed.contains(&site.join("pytest_mock.py")));
         assert!(removed.contains(&site.join("pytest_asyncio/plugin.py")));
 
         // A pytest upgrade: a new module in `_pytest`.
         write_file(&site.join("_pytest/new_plugin.py"), "");
-        let (upgraded, hit) = cached_tail(&roots);
+        now += Duration::from_secs(5);
+        let (upgraded, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert!(upgraded.contains(&site.join("_pytest/new_plugin.py")));
 
         // A new module in a `_pytest` subpackage: the subpackage's folder changes, not `_pytest`'s.
         write_file(&site.join("_pytest/sub/base.py"), "");
-        let (sub_base, hit) = cached_tail(&roots);
+        now += Duration::from_secs(5);
+        let (sub_base, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert!(sub_base.contains(&site.join("_pytest/sub/base.py")));
         write_file(&site.join("_pytest/sub/ext.py"), "");
-        let (sub_ext, hit) = cached_tail(&roots);
+        now += Duration::from_secs(5);
+        let (sub_ext, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert!(sub_ext.contains(&site.join("_pytest/sub/ext.py")));
+    }
+
+    #[test]
+    fn an_unchanged_tail_is_not_restamped_within_the_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        let site = fake_site_packages(dir.path());
+        let roots = [site.clone()];
+        let now = Instant::now();
+
+        let (first, hit) = cached_tail(&roots, now);
+        assert!(!hit);
+
+        // A second call at the same instant is a cache hit sharing the same tail.
+        let (second, hit) = cached_tail(&roots, now);
+        assert!(hit);
+        assert!(Arc::ptr_eq(&first, &second));
+
+        // A newly installed plugin made after the first call is not seen inside the TTL: the
+        // cached tail is served without restamping the folders.
+        write_file(
+            &site.join("pytest_asyncio-0.23.dist-info/entry_points.txt"),
+            "[pytest11]\nasyncio = pytest_asyncio.plugin\n",
+        );
+        write_file(&site.join("pytest_asyncio/plugin.py"), "");
+        let within = now + TAIL_STAMP_TTL - Duration::from_millis(1);
+        let (stale, hit) = cached_tail(&roots, within);
+        assert!(hit);
+        assert!(Arc::ptr_eq(&first, &stale));
+        assert!(!stale.contains(&site.join("pytest_asyncio/plugin.py")));
+
+        // Once the TTL has passed, the folders are restamped and the change is picked up.
+        let expired = now + TAIL_STAMP_TTL;
+        let (rebuilt, hit) = cached_tail(&roots, expired);
+        assert!(!hit);
+        assert!(!Arc::ptr_eq(&first, &rebuilt));
+        assert!(rebuilt.contains(&site.join("pytest_asyncio/plugin.py")));
+
+        // An expired check that finds no change serves the same tail and refreshes `checked`.
+        let refreshed = expired + TAIL_STAMP_TTL;
+        let (same, hit) = cached_tail(&roots, refreshed);
+        assert!(hit);
+        assert!(Arc::ptr_eq(&rebuilt, &same));
+
+        // Because `checked` moved to `refreshed`, a later change is not seen within the TTL of
+        // that check, then is seen once the TTL from `refreshed` passes.
+        write_file(&site.join("_pytest/new_plugin.py"), "");
+        let (still, hit) = cached_tail(&roots, refreshed + TAIL_STAMP_TTL - Duration::from_millis(1));
+        assert!(hit);
+        assert!(Arc::ptr_eq(&rebuilt, &still));
+        assert!(!still.contains(&site.join("_pytest/new_plugin.py")));
+        let (seen, hit) = cached_tail(&roots, refreshed + TAIL_STAMP_TTL);
+        assert!(!hit);
+        assert!(seen.contains(&site.join("_pytest/new_plugin.py")));
     }
 
     #[test]
@@ -1057,14 +1135,15 @@ mod tests {
         );
         write_file(&b.join("pytest_asyncio/plugin.py"), "");
 
-        let (tail_a, hit_a) = cached_tail(std::slice::from_ref(&a));
-        let (tail_b, hit_b) = cached_tail(std::slice::from_ref(&b));
+        let now = Instant::now();
+        let (tail_a, hit_a) = cached_tail(std::slice::from_ref(&a), now);
+        let (tail_b, hit_b) = cached_tail(std::slice::from_ref(&b), now);
         assert!(!hit_a && !hit_b);
         assert!(!tail_a.contains(&b.join("pytest_asyncio/plugin.py")));
         assert!(tail_b.contains(&b.join("pytest_asyncio/plugin.py")));
 
-        assert!(cached_tail(std::slice::from_ref(&a)).1);
-        assert!(cached_tail(std::slice::from_ref(&b)).1);
+        assert!(cached_tail(std::slice::from_ref(&a), now).1);
+        assert!(cached_tail(std::slice::from_ref(&b), now).1);
     }
 
     /// A `Host` with an open project in `base/project`.
