@@ -2,6 +2,7 @@
   "Resolve using Left": "Resolve using Left",
   "Resolve using Right": "Resolve using Right",
   "Discard changes made in Result and reload the conflict from disk?": "Discard changes made in Result and reload the conflict from disk?",
+  "Separate several child suffixes with semicolons.": "Separate several child suffixes with semicolons.",
   "Show Breadcrumbs at Top": "Show Breadcrumbs at Top",
   "Show Breadcrumbs at Bottom": "Show Breadcrumbs at Bottom",
   "Hide Breadcrumbs": "Hide Breadcrumbs",

@@ -2,6 +2,7 @@
   "Resolve using Left": "使用左侧解决",
   "Resolve using Right": "使用右侧解决",
   "Discard changes made in Result and reload the conflict from disk?": "放弃在“结果”中所做的更改并从磁盘重新加载冲突？",
+  "Separate several child suffixes with semicolons.": "多个子文件后缀用分号分隔。",
   "Show Breadcrumbs at Top": "在顶部显示面包屑",
   "Show Breadcrumbs at Bottom": "在底部显示面包屑",
   "Hide Breadcrumbs": "隐藏面包屑",
