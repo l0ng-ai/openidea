@@ -2706,6 +2706,17 @@ export const commands = {
 	carriedUntitled?: { [key in string]: string } | null,
 } | null>("project_current"),
 	/**
+	 *  The icon detected for `root`: an image in the project as a `data:` URL, or a GitHub owner avatar.
+	 *  `None` means nothing matched, and callers fall back to coloured initials.
+	 */
+	projectDetectIcon: (root: string) => __TAURI_INVOKE<{
+	src: string,
+	/**  `file` for an in-project image, `github` for the owner's avatar. */
+	source: string,
+	/**  Relative path of the image, or `owner/repo` for GitHub. */
+	label: string,
+} | null>("project_detect_icon", { root }),
+	/**
 	 *  File › Rename Project…: the project's display name (title bar, recent
 	 *  projects); an empty `name` restores the folder name. Stored in the project's settings.
 	 */
@@ -11636,6 +11647,15 @@ export type DeploymentSettings = {
 export type DeploymentType = "sftp" | "ftp" | 
 /**  FTP secured with `AUTH TLS` (explicit FTPS). */
 "ftps" | "local";
+
+/**  An automatically detected project icon. */
+export type DetectedProjectIcon = {
+	src: string,
+	/**  `file` for an in-project image, `github` for the owner's avatar. */
+	source: string,
+	/**  Relative path of the image, or `owner/repo` for GitHub. */
+	label: string,
+};
 
 /**  An existing dev container whose configuration changed since it was built. */
 export type DevContainerConfigChange = {

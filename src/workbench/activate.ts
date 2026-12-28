@@ -36,6 +36,7 @@ import { installToolWindowActions } from "./toolwindows/actions";
 import { installToolWindowLayoutsSync, loadProjectToolWindowLayout } from "./toolwindows/layouts";
 import { installToolWindowLayoutSync, setFocusedToolWindow, toolWindowServiceImpl } from "./toolwindows/store";
 import { TabColorPicker } from "./TabColorPicker";
+import { ProjectIconDialog } from "./ProjectIconDialog";
 import { WebConnectionBanner } from "./WebConnectionBanner";
 import { installWebSessionGuard } from "./webSessionGuard";
 
@@ -108,6 +109,7 @@ export function activateWorkbench(): () => void {
     registerOverlay({ id: "workbench.customizeToolbar", component: MainToolbarDialogHost }),
     registerOverlay({ id: "workbench.backgroundTasks", component: BackgroundTasksHost }),
     registerOverlay({ id: "workbench.projectColor", component: TabColorPicker }),
+    registerOverlay({ id: "workbench.projectIcon", component: ProjectIconDialog }),
     registerStatusItem({ id: "workbench.tasks", align: "right", priority: 0, component: TaskStatus, lightEdit: true }),
     registerStatusItem({ id: "workbench.info", align: "left", priority: 5, component: StatusInfo, lightEdit: true }),
     registerToolWindow({

@@ -12,29 +12,74 @@ test("a project's own icon replaces its initials; any project's colour changes f
   await stubDesktop(page);
   await page.evaluate((icon) => {
     const handlers = window.__ipc.handlers;
-    handlers.recent_projects = () => [{ name: "billing", path: "/dev/billing", branch: null, openedAtMs: 1 }];
+    handlers.recent_projects = () => [
+      { name: "billing", path: "/dev/billing", branch: null, openedAtMs: 1 },
+      { name: "auto-api", path: "/dev/auto-api", branch: null, openedAtMs: 2 },
+      { name: "plain", path: "/dev/plain", branch: null, openedAtMs: 3 },
+      { name: "avatar", path: "/dev/avatar", branch: null, openedAtMs: 4 },
+    ];
     handlers.recent_project_groups = () => [];
     handlers.window_open_projects = () => [{ name: "acme-api", root: "/dev/acme-api", remote: null }];
     // An IntelliJ project with `.idea/icon.svg`.
     handlers.fs_read_image = (args) => {
       if ((args as { path: string }).path === "/dev/billing/.idea/icon.svg") return icon;
-      throw new Error("not found");
+      return null;
+    };
+    // Auto-detected favicon for `auto-api`, a GitHub avatar for `avatar`.
+    handlers.project_detect_icon = (args) => {
+      const root = (args as { root: string }).root;
+      if (root === "/dev/auto-api") return { src: icon, source: "file", label: "public/favicon.svg" };
+      if (root === "/dev/avatar")
+        return { src: "https://github.com/l0ng-ai.png?size=64", source: "github", label: "l0ng-ai/openidea" };
+      return null;
     };
   }, ICON);
 
-  const widget = page.getByRole("button", { name: "acme-api", exact: true });
+  const widget = page.getByRole("button", { name: /acme-api/ });
   await widget.click();
   const popup = page.getByRole("dialog", { name: "Projects" });
   const billing = popup.getByRole("option", { name: /billing/ });
   await expect(billing.locator("img")).toHaveAttribute("src", ICON);
-  // Without an icon the initials stay.
-  const acme = popup.getByRole("option", { name: /acme-api/ });
-  await expect(acme.locator("img")).toHaveCount(0);
-  await expect(acme).toContainText("AA");
+  // A project with no icon keeps its initials.
+  const plain = popup.getByRole("option", { name: /plain/ });
+  await expect(plain.locator("img")).toHaveCount(0);
+  await expect(plain).toContainText("P");
 
-  const avatar = widget.locator("span[aria-hidden]").first();
-  const color = () => avatar.evaluate((el) => getComputedStyle(el).backgroundImage);
+  // View Project Icon… shows where the icon came from and lets the project use its initials.
+  const auto = popup.getByRole("option", { name: /auto-api/ });
+  await expect(auto.locator("img")).toHaveAttribute("src", ICON);
+  await auto.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "View Project Icon…" }).click();
+  const iconDialog = page.getByRole("dialog", { name: "Project Icon" });
+  await expect(iconDialog).toContainText("Auto-detected");
+  await expect(iconDialog).toContainText("public/favicon.svg");
+  await expect(iconDialog).toContainText("data:image/svg+xml;base64,…");
+  await iconDialog.getByRole("button", { name: "Use Coloured Initials" }).click();
+  await expect(iconDialog).toContainText("Icon hidden, showing coloured initials");
+  await iconDialog.getByRole("button", { name: "Close" }).click();
+  // The project widget's popup closed behind the dialog: reopen it to see the initials.
+  await widget.click();
+  const reopened = page.getByRole("dialog", { name: "Projects" });
+  const autoAfter = reopened.getByRole("option", { name: /auto-api/ });
+  await expect(autoAfter.locator("img")).toHaveCount(0);
+  await expect(autoAfter).toContainText("AA");
+
+  // A GitHub avatar shows its URL whole.
+  const avatar = reopened.getByRole("option", { name: /avatar/ });
+  await avatar.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "View Project Icon…" }).click();
+  const avatarDialog = page.getByRole("dialog", { name: "Project Icon" });
+  await expect(avatarDialog).toContainText("GitHub avatar");
+  await expect(avatarDialog).toContainText("l0ng-ai/openidea");
+  await expect(avatarDialog).toContainText("https://github.com/l0ng-ai.png?size=64");
+  await avatarDialog.getByRole("button", { name: "Close" }).click();
+
+  await widget.click();
+  const menuPopup = page.getByRole("dialog", { name: "Projects" });
+  const avatarButton = widget.locator("span[aria-hidden]").first();
+  const color = () => avatarButton.evaluate((el) => getComputedStyle(el).backgroundImage);
   const before = await color();
+  const acme = menuPopup.getByRole("option", { name: /acme-api/ });
   await acme.click({ button: "right" });
   // An open project has the recent project's folder actions too.
   await expect(page.getByRole("menuitem", { name: /^Show in / })).toBeVisible();

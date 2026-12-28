@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import type { RemoteTarget } from "@/platform/ipc";
 import { parseRemoteLocation } from "@/platform/remote";
@@ -102,10 +102,24 @@ export function ProjectBadge({
 }
 
 /**
- * An avatar's content: the project's own icon (Change Project Icon…, `.idea/icon.svg`) when it has
- * one, else its initials. The avatar drops its colour behind an icon (`:has(> img)`).
+ * An avatar's content: the project's own icon (Change Project Icon…, `.idea/icon.svg`) or an
+ * automatically detected icon when it has one, else its initials. An image that fails to load
+ * (a GitHub avatar offline, a deleted file) falls back to the initials instead of a blank tile.
+ * The avatar drops its colour behind an icon (`:has(> img)`).
  */
 export function ProjectAvatar({ name, root }: { name: string; root: string | null | undefined }) {
   const icon = useProjectIcon(root);
-  return icon ? <img className={styles.icon} src={icon} alt="" draggable={false} /> : <>{projectInitials(name)}</>;
+  const [failed, setFailed] = useState<string | null>(null);
+  if (icon && icon !== failed)
+    return (
+      <img
+        className={styles.icon}
+        src={icon}
+        alt=""
+        draggable={false}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(icon)}
+      />
+    );
+  return <>{projectInitials(name)}</>;
 }
