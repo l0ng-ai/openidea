@@ -103,6 +103,8 @@ The **+** button in its toolbar installs a package from elsewhere: **Install fro
 
 Requirements files (`requirements.txt`, `requirements-dev.txt`, and other `.txt` files in a `requirements` folder, except constraints files) are highlighted as pip requirements. At the start of a requirement line, package-name completion suggests the packages installed in the project's Python interpreter, with their installed versions, without looking anything up on PyPI. In requirements files and the `[project].dependencies` of `pyproject.toml`, version completion lists releases from PyPI, and the **Newer dependency version available** inspection offers a quick fix to update a requirement.
 
+A `Pipfile`'s `[packages]` and `[dev-packages]` entries are checked too, whether a version specifier string (`requests = ">=2.31"`) or a table (`flask = {version = ">=2.0", extras = ["dotenv"]}`, optionally with `markers`): the requirement check, the newer-version inspection and quick fix, and version completion on the specifier all work there. The IDE does not install Pipfile entries itself; pipenv does (**Install Python Dependencies** on the Pipfile runs `pipenv install`). A `[[source]]` other than PyPI, or a package's `index` naming one, disables the PyPI lookups for that Pipfile as for other manifests, so private package names are not sent to pypi.org.
+
 Other options on the page:
 
 - **Activate virtualenv** (section **Terminal**): new terminal sessions run the virtualenv's activate script.
