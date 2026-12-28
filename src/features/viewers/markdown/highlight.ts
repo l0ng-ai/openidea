@@ -80,7 +80,7 @@ interface TextRun {
 }
 
 /** Collects contiguous inline text runs under `root`, separated at block boundaries. */
-function collectRuns(root: Node): TextRun[] {
+export function collectRuns(root: Node): TextRun[] {
   const runs: TextRun[] = [];
   let pieces: TextPiece[] = [];
   let text = "";

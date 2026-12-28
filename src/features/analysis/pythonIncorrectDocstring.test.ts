@@ -326,14 +326,15 @@ describe("the inspection in the editor", () => {
       },
     ]);
     view.dispatch({ selection: { anchor: at } });
-    expect(contributedIntentions(view).map((i) => i.label)).toEqual(["Add docstring parameter 'b'"]);
+    expect(contributedIntentions(view).map((i) => i.label)).toEqual(["Add docstring parameter 'b'", "Fix docstring"]);
     const fixes = contributedQuickFixes(view, at, at + 1);
-    expect(fixes).toHaveLength(1);
+    expect(fixes).toHaveLength(2);
     expect(fixes[0]).toMatchObject({
       id: `python.incorrectDocstring:add:${at}:${at + 1}`,
       label: "Add docstring parameter 'b'",
       quickFix: true,
     });
+    expect(fixes[1]).toMatchObject({ id: "python.fixDocstring", label: "Fix docstring", quickFix: true });
     await fixes[0]!.run();
     const expected = 'def f(a, b):\n    """Doc.\n\n    :param a: x\n    :param b:\n    """\n';
     expect(view.state.doc.toString()).toBe(expected);
@@ -349,9 +350,11 @@ describe("the inspection in the editor", () => {
     await reported(2);
     expect(contributedQuickFixes(view, bAt, bAt + 1)).toMatchObject([
       { id: `python.incorrectDocstring:add:${bAt}:${bAt + 1}`, label: "Add docstring parameter 'b'" },
+      { id: "python.fixDocstring", label: "Fix docstring" },
     ]);
     expect(contributedQuickFixes(view, cAt, cAt + 1)).toMatchObject([
       { id: `python.incorrectDocstring:add:${cAt}:${cAt + 1}`, label: "Add docstring parameter 'c'" },
+      { id: "python.fixDocstring", label: "Fix docstring" },
     ]);
   });
 
@@ -371,14 +374,18 @@ describe("the inspection in the editor", () => {
       },
     ]);
     view.dispatch({ selection: { anchor: at } });
-    expect(contributedIntentions(view).map((i) => i.label)).toEqual(["Remove docstring parameter 'z'"]);
+    expect(contributedIntentions(view).map((i) => i.label)).toEqual([
+      "Remove docstring parameter 'z'",
+      "Fix docstring",
+    ]);
     const fixes = contributedQuickFixes(view, at, at + 1);
-    expect(fixes).toHaveLength(1);
+    expect(fixes).toHaveLength(2);
     expect(fixes[0]).toMatchObject({
       id: `python.incorrectDocstring:remove:${at}:${at + 1}`,
       label: "Remove docstring parameter 'z'",
       quickFix: true,
     });
+    expect(fixes[1]).toMatchObject({ id: "python.fixDocstring", label: "Fix docstring", quickFix: true });
     await fixes[0]!.run();
     expect(view.state.doc.toString()).toBe('def f(a):\n    """Doc.\n\n    :param a: x\n    """\n');
     expect(view.state.selection.main.head).toBe(lineStart);
@@ -396,7 +403,7 @@ describe("the inspection in the editor", () => {
     setInspections({});
     await reported();
     expect(docPythonFacts).toHaveBeenCalledWith(DOC);
-    expect(contributedQuickFixes(view, at, at + 1)).toHaveLength(1);
+    expect(contributedQuickFixes(view, at, at + 1)).toHaveLength(2);
     setInspections({ [ID]: { severity: "error" } });
     await vi.waitFor(() => expect(diagnosticsFor(PATH)).toMatchObject([{ severity: "error" }]), { timeout: 2000 });
     setInspections({ [ID]: { enabled: false } });
@@ -465,7 +472,10 @@ describe("the inspection in the editor", () => {
     expect(view.state.doc.toString()).toBe('def f(a, c):\n    """Doc.\n\n    :param a: x\n    """\n');
     await vi.waitFor(
       () =>
-        expect(contributedQuickFixes(view, bAt, bAt + 1).map((f) => f.label)).toEqual(["Add docstring parameter 'c'"]),
+        expect(contributedQuickFixes(view, bAt, bAt + 1).map((f) => f.label)).toEqual([
+          "Add docstring parameter 'c'",
+          "Fix docstring",
+        ]),
       { timeout: 2000 },
     );
     const [fresh] = contributedQuickFixes(view, bAt, bAt + 1);
@@ -482,6 +492,166 @@ describe("the inspection in the editor", () => {
     expect(contributedQuickFixes(view, at, at + 1)).toEqual([]);
     view.dispatch({ selection: { anchor: at } });
     expect(contributedIntentions(view)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "reStructuredText",
+      'def f(a, b):\n    """Doc.\n\n    :param a: first\n    :param z: extra\n    """\n',
+      'def f(a, b):\n    """Doc.\n\n    :param a: first\n    :param b:\n    """\n',
+    ],
+    [
+      "Epytext",
+      'def f(a, b):\n    """Doc.\n\n    @param a: first\n    @param z: extra\n    """\n',
+      'def f(a, b):\n    """Doc.\n\n    @param a: first\n    @param b:\n    """\n',
+    ],
+    [
+      "Google",
+      'def f(a, b):\n    """Doc.\n\n    Args:\n        a (int): first\n        z: extra\n    """\n',
+      'def f(a, b):\n    """Doc.\n\n    Args:\n        a (int): first\n        b:\n    """\n',
+    ],
+    [
+      "NumPy",
+      'def f(a, b):\n    """Doc.\n\n    Parameters\n    ----------\n    a : int\n    z : str\n    """\n',
+      'def f(a, b):\n    """Doc.\n\n    Parameters\n    ----------\n    a : int\n    b\n    """\n',
+    ],
+  ])("fixes the whole docstring in %s from one Fix docstring action", async (_name, doc, expected) => {
+    const view = mount(doc);
+    await reported(2);
+    const at = doc.indexOf("b)");
+    view.dispatch({ selection: { anchor: at } });
+    const fixes = contributedQuickFixes(view, at, at + 1);
+    expect(fixes.map((fix) => fix.label)).toEqual(["Add docstring parameter 'b'", "Fix docstring"]);
+    const fixAll = fixes.find((fix) => fix.label === "Fix docstring");
+    expect(fixAll).toMatchObject({ id: "python.fixDocstring", label: "Fix docstring", quickFix: true });
+    await fixAll!.run();
+    expect(view.state.doc.toString()).toBe(expected);
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]), { timeout: 2000 });
+  });
+
+  it("replaces the last removed entry when no entry of the format remains", async () => {
+    const doc = 'def f(a):\n    """Doc.\n\n    :param z: extra\n    """\n';
+    const expected = 'def f(a):\n    """Doc.\n\n    :param a:\n    """\n';
+    const view = mount(doc);
+    await reported(2);
+    view.dispatch({ selection: { anchor: doc.indexOf("Doc.") + 1 } });
+    const fixAll = contributedIntentions(view).find((intention) => intention.label === "Fix docstring");
+    expect(fixAll).toBeDefined();
+    await fixAll!.run();
+    expect(view.state.doc.toString()).toBe(expected);
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]), { timeout: 2000 });
+  });
+
+  it("adds several missing parameters in signature order from one Fix docstring action", async () => {
+    const doc = 'def f(a, omega, beta):\n    """Doc.\n\n    :param a: first\n    """\n';
+    const expected =
+      'def f(a, omega, beta):\n    """Doc.\n\n    :param a: first\n    :param omega:\n    :param beta:\n    """\n';
+    const view = mount(doc);
+    await reported(2);
+    const at = doc.indexOf("omega");
+    view.dispatch({ selection: { anchor: at } });
+    const fixAll = contributedQuickFixes(view, at, at + 1).find((fix) => fix.label === "Fix docstring");
+    expect(fixAll).toBeDefined();
+    await fixAll!.run();
+    expect(view.state.doc.toString()).toBe(expected);
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]), { timeout: 2000 });
+  });
+
+  it("skips findings without a safe fix when other fixes apply", async () => {
+    const doc = 'def f(a, b):\n    """Doc.\n\n    :param a: first\n    :param z: one\n    :param z: two\n    """\n';
+    const expected =
+      'def f(a, b):\n    """Doc.\n\n    :param a: first\n    :param z: one\n    :param z: two\n    :param b:\n    """\n';
+    const view = mount(doc);
+    await reported(3);
+    const at = doc.indexOf("b)");
+    view.dispatch({ selection: { anchor: at } });
+    const fixAll = contributedQuickFixes(view, at, at + 1).find((fix) => fix.label === "Fix docstring");
+    expect(fixAll).toBeDefined();
+    await fixAll!.run();
+    expect(view.state.doc.toString()).toBe(expected);
+  });
+
+  it("offers no Fix docstring action when there are no findings", async () => {
+    const doc = 'def f(a):\n    """Doc.\n\n    :param a: first\n    """\n';
+    const view = mount(doc);
+    await wait(50);
+    view.dispatch({ selection: { anchor: doc.indexOf("Doc.") + 1 } });
+    expect(contributedIntentions(view)).toEqual([]);
+    expect(contributedQuickFixes(view, 0, doc.length)).toEqual([]);
+  });
+
+  it("offers no Fix docstring action when nothing can be fixed safely", async () => {
+    const doc = "def f(a, b):\n    ':param a: x'\n";
+    const view = mount(doc);
+    await reported();
+    const inDoc = doc.indexOf(":param");
+    view.dispatch({ selection: { anchor: inDoc } });
+    expect(contributedIntentions(view)).toEqual([]);
+    const at = doc.indexOf("b)");
+    expect(contributedQuickFixes(view, at, at + 1)).toEqual([]);
+    expect(contributedQuickFixes(view, inDoc, inDoc)).toEqual([]);
+  });
+
+  it("offers no Fix docstring action in a read-only editor", async () => {
+    const doc = 'def f(a, b):\n    """Doc.\n\n    :param a: first\n    :param z: extra\n    """\n';
+    const view = mount(doc, [EditorState.readOnly.of(true)]);
+    await reported(2);
+    view.dispatch({ selection: { anchor: doc.indexOf("Doc.") + 1 } });
+    expect(contributedIntentions(view)).toEqual([]);
+    expect(contributedQuickFixes(view, 0, doc.length)).toEqual([]);
+  });
+
+  it("offers Fix docstring inside the docstring and not for another function", async () => {
+    const doc =
+      'def f(a, b):\n    """Doc.\n\n    :param a: first\n    :param z: extra\n    """\n\ndef g(c):\n    """Ok."""\n';
+    const view = mount(doc);
+    await reported(2);
+    const inside = doc.indexOf("Doc.") + 1;
+    view.dispatch({ selection: { anchor: inside } });
+    expect(contributedIntentions(view)).toMatchObject([
+      { id: "python.fixDocstring", label: "Fix docstring", quickFix: true },
+    ]);
+    expect(contributedQuickFixes(view, inside, inside)).toMatchObject([
+      { id: "python.fixDocstring", label: "Fix docstring", quickFix: true },
+    ]);
+    const other = doc.indexOf("Ok.") + 1;
+    view.dispatch({ selection: { anchor: other } });
+    expect(contributedIntentions(view)).toEqual([]);
+    expect(contributedQuickFixes(view, other, other)).toEqual([]);
+  });
+
+  it("fixes only the function whose docstring the caret is in", async () => {
+    const doc =
+      'def f(a, b):\n    """Doc.\n\n    :param a: first\n    """\n\ndef g(c, d):\n    """Doc.\n\n    :param c: first\n    """\n';
+    const expected =
+      'def f(a, b):\n    """Doc.\n\n    :param a: first\n    :param b:\n    """\n\ndef g(c, d):\n    """Doc.\n\n    :param c: first\n    """\n';
+    const view = mount(doc);
+    await reported(2);
+    view.dispatch({ selection: { anchor: doc.indexOf("Doc.") + 1 } });
+    const fixAll = contributedIntentions(view).find((intention) => intention.label === "Fix docstring");
+    expect(fixAll).toBeDefined();
+    await fixAll!.run();
+    expect(view.state.doc.toString()).toBe(expected);
+    await vi.waitFor(
+      () =>
+        expect(diagnosticsFor(PATH).map((diagnostic) => diagnostic.message)).toEqual([
+          "Missing parameter d in docstring",
+        ]),
+      { timeout: 2000 },
+    );
+  });
+
+  it("does not apply a stale Fix docstring action after the document changes", async () => {
+    const doc = 'def f(a, b):\n    """Doc.\n\n    :param a: first\n    :param z: extra\n    """\n';
+    const change = doc.indexOf("extra");
+    const view = mount(doc);
+    await reported(2);
+    view.dispatch({ selection: { anchor: doc.indexOf("Doc.") + 1 } });
+    const fixAll = contributedIntentions(view).find((intention) => intention.label === "Fix docstring");
+    expect(fixAll).toBeDefined();
+    view.dispatch({ changes: { from: change, to: change + "extra".length, insert: "other" } });
+    await fixAll!.run();
+    expect(view.state.doc.toString()).toBe(doc.replace("extra", "other"));
   });
 
   it("installs for editable Python documents only", () => {

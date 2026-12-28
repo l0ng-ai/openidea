@@ -1,13 +1,15 @@
 /**
- * The `requires-python` lower bound governing a Python file: each workspace
- * member has its own `pyproject.toml`, so annotations and t-strings follow the
- * file's member, not the workspace root. Reads are cached per member root for
- * 30 s and forgotten when the project changes.
+ * The Python version lower bound governing a Python file: each workspace member
+ * has its own `pyproject.toml`, so annotations and t-strings follow the file's
+ * member, not the workspace root. Reads `requires-python` and, when absent,
+ * Poetry's `python` constraint in `[tool.poetry.dependencies]`. Reads are
+ * cached per member root for 30 s and forgotten when the project changes.
  */
 import { projectFolder, useProject } from "@/platform/project";
 import { readFileLines } from "../../files";
 
 const CACHE_MS = 30_000;
+const VERSION = /(?:>=|~=|==|\^|~)\s*3\.(\d+)/;
 const cache = new Map<string, { at: number; value: Promise<number> }>();
 
 /** Forgets cached pyproject.toml reads (project change, tests). */
@@ -17,10 +19,26 @@ export function clearRequiresPythonCache(): void {
 
 useProject.subscribe(() => clearRequiresPythonCache());
 
-/** The lowest Python 3 minor version `requires-python` allows, or 0 when unknown. */
+/** The lowest Python 3 minor version `requires-python` (or Poetry's `python`) allows, or 0 when unknown. */
 export function requiredMinor(pyproject: readonly string[]): number {
-  const spec = pyproject.map((l) => /^\s*requires-python\s*=\s*["']([^"']*)["']/.exec(l)?.[1]).find(Boolean);
-  const m = spec && /(?:>=|~=|==)\s*3\.(\d+)/.exec(spec);
+  let requiresPython: string | undefined;
+  let poetryPython: string | undefined;
+  let table = "";
+  for (const line of pyproject) {
+    const trimmed = line.trimStart();
+    if (trimmed.startsWith("[")) {
+      table = trimmed.startsWith("[[") ? "" : (/^\[([^\]]+)\]/.exec(trimmed)?.[1] ?? "");
+      continue;
+    }
+    if (requiresPython === undefined) {
+      requiresPython = /^\s*requires-python\s*=\s*["']([^"']*)["']/.exec(line)?.[1];
+    }
+    if (table === "tool.poetry.dependencies" && poetryPython === undefined) {
+      poetryPython = /^\s*python\s*=\s*["']([^"']*)["']/.exec(line)?.[1];
+    }
+  }
+  const spec = requiresPython ?? poetryPython;
+  const m = spec !== undefined ? VERSION.exec(spec) : null;
   return m ? Number(m[1]) : 0;
 }
 

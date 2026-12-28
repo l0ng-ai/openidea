@@ -3,7 +3,7 @@
 
 export type ConsoleVariable = { name: string; type: string; value: string };
 export type ConsoleMessage =
-  | { ready: { version: string; ipython: string | null; django?: string } }
+  | { ready: { version: string; ipython: string | null; django?: string; flask?: string } }
   | { done: { variables: ConsoleVariable[] } }
   | { completions: { id: number; start: number; items: string[] } };
 
