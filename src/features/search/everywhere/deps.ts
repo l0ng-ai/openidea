@@ -31,6 +31,7 @@ export function ipcDeps(ctx: ContextKeys): SeDeps {
   return {
     findFiles: (q, limit) => call(commands.findFiles(q, limit)),
     findDirs: (q, limit) => call(commands.findDirs(q, limit)),
+    fileAt: (path) => call(commands.findFileAt(path)),
     findLibraryFiles: async (q, limit) => {
       const roots = libraryRootPaths();
       return roots.length ? call(commands.findLibraryFiles(roots, q, limit)) : [];
