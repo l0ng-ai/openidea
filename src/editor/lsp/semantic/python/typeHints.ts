@@ -169,7 +169,9 @@ interface Annotation {
   edits: TextEdit[];
 }
 
-const hoverAnnotations = new WeakMap<Text, Map<number, Annotation>>();
+/** How long an answer is reused: it can depend on other files, whose edits don't change this text. */
+const HOVER_REUSE_MS = 5_000;
+const hoverAnnotations = new WeakMap<Text, Map<number, { at: number; annotation: Annotation }>>();
 
 async function hoverAnnotation(
   docId: number,
@@ -178,7 +180,7 @@ async function hoverAnnotation(
   live: () => boolean,
 ): Promise<Annotation | null> {
   const cached = hoverAnnotations.get(doc)?.get(end);
-  if (cached) return cached;
+  if (cached && Date.now() - cached.at < HOVER_REUSE_MS) return cached.annotation;
   const hover = await lspRequest(() => commands.lspHover(nextRequestId(), docId, offsetToPos(doc, end - 1)), live);
   const type = hover && builtinHoverType(hover.contents.value);
   if (!type) return null;
@@ -187,8 +189,8 @@ async function hoverAnnotation(
     label: `: ${type}`,
     edits: [{ range: at, new_text: value === undefined ? `: ${type}` : `: ${type} = ` }],
   };
-  const byOffset = hoverAnnotations.get(doc) ?? new Map<number, Annotation>();
-  byOffset.set(end, annotation);
+  const byOffset = hoverAnnotations.get(doc) ?? new Map<number, { at: number; annotation: Annotation }>();
+  byOffset.set(end, { at: Date.now(), annotation });
   hoverAnnotations.set(doc, byOffset);
   return annotation;
 }

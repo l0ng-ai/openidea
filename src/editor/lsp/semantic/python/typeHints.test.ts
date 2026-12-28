@@ -282,6 +282,17 @@ describe("pythonTypeHintIntentions", () => {
     expect(ipc.lspHover).toHaveBeenCalledTimes(2);
   });
 
+  it("asks again after a while, as an edit in another file can change the type", async () => {
+    ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [] });
+    ipc.lspHover.mockResolvedValue(hover("(parameter) host: str"));
+    const view = mount('def connect(host="h"):\n    return None\n', "connect");
+    await pythonTypeHintIntentions(view, new AbortController().signal);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6_000);
+    await pythonTypeHintIntentions(view, new AbortController().signal);
+    now.mockRestore();
+    expect(ipc.lspHover).toHaveBeenCalledTimes(2);
+  });
+
   it("stops remaining parameter hovers when the signal aborts during the first one", async () => {
     const controller = new AbortController();
     ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [hint(0, 40, "-> str", [[0, 40, " -> str"]])] });
