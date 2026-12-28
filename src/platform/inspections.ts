@@ -452,6 +452,10 @@ export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION = "builtin:php-array-push-
 /** PhpStorm's unnecessary else branch inspection (`editor/lsp/semantic/php/unnecessaryElseBranch.ts`). */
 export const PHP_UNNECESSARY_ELSE_BRANCH_PRODUCER = "php-unnecessary-else-branch";
 export const PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION = "builtin:php-unnecessary-else-branch";
+
+/** PhpStorm's 'switch' can be replaced with 'match' inspection (`editor/lsp/semantic/php/switchMatch.ts`). */
+export const PHP_SWITCH_MATCH_PRODUCER = "php-switch-match";
+export const PHP_SWITCH_MATCH_INSPECTION = "builtin:php-switch-match";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -1490,6 +1494,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports the else branches in if statements whose preceding branches always execute a terminating statement such as return or throw. Such branches are redundant and can be safely omitted. Only direct terminating statements count: every preceding if and elseif branch must end with a return statement with an expression or a throw statement, as the last direct statement of a complete block or as the branch's single statement. The inspection is at JetBrains' INFORMATION level, which OpenIDEA shows with the 'none' (hint) level, so nothing is highlighted by default and Alt+Enter offers 'Remove else' at the caret; a higher level highlights the else keyword. The fix removes the else keyword, unwraps an else block and leaves its statements after the if, keeping indentation; an else body that contains comments gets no fix. Alternative syntax (else:/endif), exit/die, goto, loops, nested control flow, try/catch, bare return, comments between a branch and the else or between else and its body, and incomplete code are left alone. The check reads only the syntax tree.",
     // As in JetBrains, INFORMATION means no highlighting by default (`none` maps to the hint severity).
     defaultLevel: "none",
+  },
+  {
+    id: PHP_SWITCH_MATCH_INSPECTION,
+    producer: PHP_SWITCH_MATCH_PRODUCER,
+    name: "'switch' can be replaced with 'match' expression",
+    group: "PHP",
+    description:
+      "Reports a 'switch' whose every branch assigns the same variable, or whose every branch returns a value, so that it can be written as one 'match' expression (PHP 8.0). Alt+Enter offers 'Replace 'switch' with 'match''. Cases that fall through together become one arm ('2, 3 => \u2026') and a branch may throw ('default => throw new E()'). A 'default' branch is required, since 'match' throws where 'switch' would do nothing, and every branch but the last must end with 'break;' unless it returns or throws. Branches with other statements, 'break 2', the 'switch (): endswitch;' form, comments and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 8.0. Note that 'match' compares with '===' where 'switch' compares with '=='. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
   },
 ];
 
