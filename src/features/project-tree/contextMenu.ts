@@ -313,7 +313,7 @@ export function contextMenuItems(
       icon: "cut",
       shortcut: keyLabel("project.cut"),
       disabled: !nonRoot.length,
-      run: () => copySelection(true),
+      run: () => copySelection(true, nodes),
     },
     {
       id: "copy",
@@ -321,7 +321,7 @@ export function contextMenuItems(
       icon: "copy",
       shortcut: keyLabel("project.copy"),
       disabled: !nonRoot.length,
-      run: () => copySelection(false),
+      run: () => copySelection(false, nodes),
     },
     copyPathItem(nodes, at, false),
     {
@@ -563,7 +563,13 @@ function libraryMenuItems(nodes: ProjectNode[], at: MenuPoint): MenuItem[] {
   const single = nodes.length === 1 ? nodes[0]! : null;
   const folder = single?.dir ? single.path : null;
   const items: Entry[] = [
-    { id: "copy", label: "Copy", icon: "copy", shortcut: keyLabel("project.copy"), run: () => copySelection(false) },
+    {
+      id: "copy",
+      label: "Copy",
+      icon: "copy",
+      shortcut: keyLabel("project.copy"),
+      run: () => copySelection(false, nodes),
+    },
     copyPathItem(nodes, at, true),
     { kind: "separator" },
     !!folder && delegated("find.inPath", { directory: folder }, "Find in Files…", { icon: "search" }),
