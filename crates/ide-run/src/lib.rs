@@ -540,3 +540,15 @@ mod linkage_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod python_kind_tests {
+    use super::is_python_kind;
+
+    #[test]
+    fn sphinx_is_a_python_kind() {
+        assert!(is_python_kind("sphinx"));
+        assert!(is_python_kind("celery"));
+        assert!(!is_python_kind("cargo"));
+    }
+}
