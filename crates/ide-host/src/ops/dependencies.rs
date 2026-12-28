@@ -437,8 +437,13 @@ impl DependencyVersionSource for NpmRegistry {
     }
 }
 
-struct PypiSource;
-impl DependencyVersionSource for PypiSource {
+/// PyPI, unless the project installs from another index: a private package may have a public
+/// namesake, and its name is not sent anywhere unasked.
+struct PypiSource<'a> {
+    /// Asked before the first request only; it can start pip.
+    private_index: &'a (dyn Fn() -> IdeResult<bool> + Sync),
+}
+impl DependencyVersionSource for PypiSource<'_> {
     fn id(&self) -> &'static str {
         "pypi"
     }
@@ -449,6 +454,9 @@ impl DependencyVersionSource for PypiSource {
     }
 
     fn fetch(&self, package: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
+        if (self.private_index)()? {
+            return Err(IdeError::unavailable("the project installs packages from another index than PyPI"));
+        }
         let url = pypi::project_url(package).ok_or_else(|| IdeError::internal("invalid package name"))?;
         let search_path = std::env::var_os("PATH").unwrap_or_default();
         let text = ide_tools::Http::new(&search_path)?.https_only().get_text_limited_or_empty_on_404(
@@ -612,9 +620,25 @@ pub async fn dependency_versions(
             }
             let manifest = python::manifest(snap.path.as_ref(), &snap.text, &|path| std::fs::read_to_string(path).ok());
             if !manifest.requirements.is_empty() {
-                if !public_registries {
+                if !public_registries || python::names_index(&snap.text) {
                     return Ok(Vec::new());
                 }
+                let private = std::sync::OnceLock::new();
+                let private_index = || -> IdeResult<bool> {
+                    if let Some(known) = private.get() {
+                        return Ok(*known);
+                    }
+                    // Asking pip runs the project's interpreter.
+                    project.require_trust()?;
+                    let found = match super::sdk::effective_python(&config_dir, &project, Some(snap.path.as_ref())) {
+                        Some(python) => {
+                            ide_sdk::python::configured_index(&python, Some(&project.root), &cancel)?.is_some()
+                        }
+                        None => false,
+                    };
+                    Ok(*private.get_or_init(|| found))
+                };
+                let source = PypiSource { private_index: &private_index };
                 let mut out = Vec::new();
                 for requirement in manifest.requirements {
                     let dependency = requirement.dependency;
@@ -627,7 +651,7 @@ pub async fn dependency_versions(
                     if cancel.is_cancelled() {
                         return Err(IdeError::cancelled());
                     }
-                    let versions = cache.versions(&PypiSource, &dependency.package, &cancel)?;
+                    let versions = cache.versions(&source, &dependency.package, &cancel)?;
                     let update = python::update(&dependency.requirement, &versions);
                     out.push(DependencyVersions { dependency, versions, update });
                 }
@@ -911,7 +935,7 @@ mod tests {
             "pypi"
         }
         fn cache_key(&self, package: &str) -> Option<String> {
-            PypiSource.cache_key(package)
+            PypiSource { private_index: &|| Ok(false) }.cache_key(package)
         }
         fn fetch(&self, package: &str, _: &CancellationToken) -> IdeResult<Vec<String>> {
             Ok(match pypi::normalize(package).as_str() {
@@ -1159,6 +1183,13 @@ localRepository = "{}"
         assert_eq!(at_cursor.len(), 1);
         assert_eq!(at_cursor[0].dependency.package, "typing_extensions");
         host.close_project("main");
+    }
+
+    #[test]
+    fn a_private_index_keeps_package_names_from_pypi() {
+        let source = PypiSource { private_index: &|| Ok(true) };
+        let error = source.fetch("acme-internal", &CancellationToken::new()).unwrap_err();
+        assert!(error.message.contains("another index"), "{error:?}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

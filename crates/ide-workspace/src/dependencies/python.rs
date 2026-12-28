@@ -145,6 +145,20 @@ pub fn update(requirement: &str, versions: &[String]) -> Option<DependencyUpdate
     })
 }
 
+/// Whether the manifest itself names a package index other than PyPI: pip's options in a
+/// requirements file, or uv, Poetry and PDM sources in `pyproject.toml`.
+pub fn names_index(text: &str) -> bool {
+    const OPTIONS: [&str; 3] = ["-i", "--index-url", "--extra-index-url"];
+    const SOURCES: [&str; 3] = ["[[tool.uv.index]]", "[[tool.poetry.source]]", "[[tool.pdm.source]]"];
+    text.lines().map(str::trim).any(|line| {
+        let option = OPTIONS.iter().find_map(|option| line.strip_prefix(option)).is_some_and(|rest| {
+            let url = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
+            url.len() < rest.len() && !url.starts_with("https://pypi.org/simple")
+        });
+        option || SOURCES.contains(&line)
+    })
+}
+
 /// Whether `requirement` is a plain package requirement from the index (`requests>=2`),
 /// rather than a direct URL reference (`pkg @ https://…`).
 pub fn registry_requirement(requirement: &str) -> bool {
@@ -808,6 +822,22 @@ local-lib = { path = "../local" }
     fn names_normalize_per_pep_503() {
         assert_eq!(normalize("Typing__Extensions"), "typing-extensions");
         assert_eq!(normalize("zope.interface"), "zope-interface");
+    }
+
+    #[test]
+    fn finds_an_index_named_by_the_manifest() {
+        for text in [
+            "requests\n--index-url https://pypi.acme.dev/simple\n",
+            "--extra-index-url=https://pypi.acme.dev/simple\n",
+            "-i https://pypi.acme.dev/simple\n",
+            "[project]\n[[tool.uv.index]]\nurl = \"https://pypi.acme.dev\"\n",
+            "[[tool.poetry.source]]\n",
+        ] {
+            assert!(names_index(text), "{text}");
+        }
+        for text in ["requests>=2\n", "--index-url https://pypi.org/simple\n", "-r base.txt\n", "-invalid\n"] {
+            assert!(!names_index(text), "{text}");
+        }
     }
 
     fn releases(list: &[&str]) -> Vec<String> {
