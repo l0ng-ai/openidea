@@ -53,7 +53,8 @@ export function filterRecentFiles(
     if (query.trim()) {
       const hit = matchText(name, query);
       if (hit) indices = hit.indices;
-      else if (!matchText(rel, query)) continue;
+      // Scattered letters of a deep path match almost any query, so a path has to match word by word.
+      else if (!matchText(rel, query, { wordAligned: true })) continue;
     }
     out.push({
       path,
@@ -113,11 +114,20 @@ export function sharedFileNames(items: readonly RecentFileItem[]): Set<string> {
   return shared;
 }
 
-/** IDEA preselects the previous file so ⌘E ↵ toggles between the last two. */
+/**
+ * IDEA preselects the previous file so ⌘E ↵ toggles between the last two. While a query filters
+ * the list, the rows stay in recency order and the best name match is selected.
+ */
 export function initialFileIndex(items: readonly RecentFileItem[], activePath: string | null, query: string): number {
   if (!items.length) return -1;
-  if (!query && items.length > 1 && items[0]!.path === activePath) return 1;
-  return 0;
+  if (!query.trim()) return items.length > 1 && items[0]!.path === activePath ? 1 : 0;
+  let best = 0;
+  let bestScore = -Infinity;
+  items.forEach((item, i) => {
+    const score = matchText(item.name, query)?.score ?? -Infinity;
+    if (score > bestScore) [best, bestScore] = [i, score];
+  });
+  return best;
 }
 
 /** Switcher (⌃⇥) files: only open editors, most recently opened first. */
