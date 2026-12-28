@@ -1031,6 +1031,53 @@ fn a_prepare_run_keeps_the_installed_jar_of_a_reactor_module() {
 }
 
 #[test]
+fn a_module_that_only_shades_its_dependencies_is_packaged_for_the_others() {
+    let parent = ROOT_POM.replace("</modules>", "<module>shaded</module></modules>");
+    let shaded = LIB_POM.replace("<artifactId>lib</artifactId>", "<artifactId>shaded</artifactId>").replace(
+        "</project>",
+        "<dependencies><dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId>
+         <version>1.7.36</version></dependency></dependencies>
+         <build><plugins><plugin><groupId>org.apache.maven.plugins</groupId>
+         <artifactId>maven-shade-plugin</artifactId><version>3.6.0</version><executions><execution>
+         <phase>package</phase><goals><goal>shade</goal></goals></execution></executions><configuration>
+         <createDependencyReducedPom>false</createDependencyReducedPom><relocations><relocation>
+         <pattern>org.slf4j</pattern><shadedPattern>t.slf4j</shadedPattern></relocation></relocations>
+         </configuration></plugin></plugins></build></project>",
+    );
+    let app = APP_POM.replace(
+        "</dependencies>",
+        "<dependency><groupId>t</groupId><artifactId>shaded</artifactId><version>1</version></dependency></dependencies>",
+    );
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &parent),
+        ("shaded/pom.xml", &shaded),
+        ("lib/src/main/java/Lib.java", "public class Lib {}"),
+        ("app/pom.xml", &app),
+        ("app/src/main/java/App.java", "class App { Lib lib; t.slf4j.Logger log; }"),
+        ("app/src/test/java/AppTest.java", "class AppTest { App app; }"),
+    ]) else {
+        return;
+    };
+    let module = f.root.join("app");
+    let Ok(Built::Unsupported(reason)) = f.try_build(Target::Module(&module), &[]) else { panic!() };
+    assert!(reason.contains("maven-shade-plugin"), "{reason}");
+    let cancel = CancellationToken::new();
+    for test in [false, true] {
+        let built =
+            crate::compile::build_for_launch(&f.root, &f.model, &module, test, BuildKind::Rebuild, &cancel, &|_| {})
+                .unwrap();
+        assert_eq!(built.failure, None);
+    }
+    assert!(module.join("target/classes/App.class").is_file());
+    // The other modules stop at their classes.
+    assert!(!module.join("target/app-1.jar").exists());
+    assert!(!f.root.join("lib/target/lib-1.jar").exists());
+    let cp =
+        crate::compile::module_classpath(&f.root, &f.model, &module, false, false, None, &f.cache, &cancel).unwrap();
+    assert!(std::env::split_paths(&cp).any(|p| p.ends_with("shaded/target/shaded-1.jar")), "{cp}");
+}
+
+#[test]
 fn a_real_maven_compile_goal_can_be_skipped_with_a_cached_reactor() {
     let pom = APP_POM.replace(
         "</build>",
