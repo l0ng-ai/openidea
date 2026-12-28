@@ -429,7 +429,7 @@ Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django �
 
 在调试器下，Flask 以 `--no-debugger` 运行，异常交给 debugpy 而不是浏览器内调试器。启用自动重新加载时，请求由子进程处理：**调试时自动附加到子进程**（默认开启，位于 **设置 › 构建、执行、部署 › Python 调试器**）开启时断点在子进程中生效；关闭时调试会去掉自动重新加载（`--no-reload`，不加 `--reload`）。
 
-顶层（或 `src/` 下）的 `app.py`、`wsgi.py`、`main.py` 或 `app/main.py` 若把 `Flask(...)` 或 `FastAPI(...)`（或 `flask.Flask(...)`、`fastapi.FastAPI(...)`）赋给模块级变量，会自动检测出对应配置（`FLASK_APP=app` 的 `flask run`、`uvicorn app.main:app --reload`）。在工厂函数里创建的应用不会被检测到，需要手动添加配置。检测不会检查 Flask 或 uvicorn 是否已安装。
+顶层（或 `src/` 下）的 `app.py`、`wsgi.py`、`main.py` 或 `app/main.py` 若把 `Flask(...)` 或 `FastAPI(...)`（或 `flask.Flask(...)`、`fastapi.FastAPI(...)`）赋给模块级变量，会自动检测出对应配置（`FLASK_APP=app` 的 `flask run`、`uvicorn app.main:app --reload`）。顶层的 `create_app` 或 `make_app` 函数若直接返回 `Flask(...)`/`FastAPI(...)`，或返回赋值为该实例的变量，也会被检测到（`FLASK_APP=app:create_app()`、`uvicorn app:create_app --factory --reload`）；模块级赋值优先于工厂函数。还返回其他值、用 `async def` 或类方法定义的工厂函数，以及定义在其他模块中的工厂函数不会被检测到，需要手动添加配置。检测不会检查 Flask 或 uvicorn 是否已安装。
 
 ### Django 模板
 
