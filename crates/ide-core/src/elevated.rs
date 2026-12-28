@@ -5,8 +5,7 @@
 //! request, starts the target process and relays stdin/stdout/stderr and the exit
 //! status over the same connection. On Windows the helper is started through
 //! `ShellExecuteExW` with the `runas` verb (UAC); on macOS through
-//! `osascript ... with administrator privileges`; on Linux through `pkexec`, using
-//! the user systemd manager when available so polkit reaches the graphical session.
+//! `osascript ... with administrator privileges`.
 //! Remote Dev Unix hosts start the helper through `sudo -S` with a one-shot password.
 
 use crate::{IdeError, IdeResult};
@@ -441,7 +440,12 @@ impl ElevatedProcess {
         }
         #[cfg(unix)]
         {
-            spawn_elevated_process(exe, request, password)
+            if password.is_some() || cfg!(target_os = "macos") {
+                spawn_elevated_process(exe, request, password)
+            } else {
+                let _ = (exe, request);
+                Err(IdeError::unavailable("elevated launches are not supported on this platform"))
+            }
         }
         #[cfg(not(any(windows, unix)))]
         {
@@ -549,12 +553,8 @@ fn spawn_elevated_process(
     let mut launcher = launch_helper(exe, port, secret.path(), password)?;
     let (tx, rx) = std::sync::mpsc::channel::<io::Result<TcpStream>>();
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
-    // On macOS the helper runs in the launcher's foreground, so any launcher exit means the
-    // helper is gone too. Remote sudo runs the same way; only local Linux launchers may exit
-    // successfully while the helper keeps going.
-    let ignore_launcher_success = cfg!(target_os = "linux") && password.is_none();
+    // The helper runs in the launcher's foreground, so it is gone too, whatever the status.
     let mut stream = loop {
-        let mut launcher_done = false;
         if let Some(child) = launcher.as_mut() {
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -562,18 +562,11 @@ fn spawn_elevated_process(
                     if let Some(mut stderr) = child.stderr.take() {
                         let _ = stderr.read_to_string(&mut detail);
                     }
-                    if status.success() && ignore_launcher_success {
-                        launcher_done = true;
-                    } else {
-                        return Err(launcher_error(status, detail.trim()));
-                    }
+                    return Err(launcher_error(status, detail.trim()));
                 }
                 Ok(None) => {}
                 Err(e) => return Err(IdeError::unavailable(format!("cannot monitor elevation launcher: {e}"))),
             }
-        }
-        if launcher_done {
-            launcher = None;
         }
         match listener.accept() {
             Ok((stream, _)) => {
@@ -740,11 +733,7 @@ fn launcher_error(status: std::process::ExitStatus, stderr: &str) -> IdeError {
     {
         return IdeError::new(crate::error::ErrorKind::PermissionDenied, "sudo authentication failed");
     }
-    let cancelled = matches!(status.code(), Some(126 | 127))
-        || lower.contains("not authorized")
-        || lower.contains("dismissed")
-        || lower.contains("cancel")
-        || lower.contains("-128");
+    let cancelled = lower.contains("cancel") || lower.contains("-128");
     if cancelled {
         return IdeError::new(crate::error::ErrorKind::PermissionDenied, "elevation was cancelled");
     }
@@ -828,39 +817,6 @@ fn launch_helper(
             }
             Ok(Some(child))
         } else {
-            #[cfg(target_os = "linux")]
-            {
-                let systemd_user = Command::new("systemd-run")
-                    .args(["--user", "--version"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|status| status.success());
-                let mut command = if systemd_user {
-                    // Launch through the user systemd manager so polkit can reach the
-                    // graphical session's authentication agent.
-                    let mut command = Command::new("systemd-run");
-                    command.args(["--user", "--wait", "--pipe", "--collect", "--quiet", "pkexec"]);
-                    command
-                } else {
-                    Command::new("pkexec")
-                };
-                let port = port.to_string();
-                command
-                    .arg("--disable-internal-agent")
-                    .arg(exe)
-                    .arg(HELPER_FLAG)
-                    .arg(&port)
-                    .arg(secret_path)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::piped());
-                let child = command
-                    .spawn()
-                    .map_err(|e| IdeError::unavailable(format!("could not start pkexec for elevation: {e}")))?;
-                Ok(Some(child))
-            }
             #[cfg(target_os = "macos")]
             {
                 fn shell_quote(s: &str) -> String {
@@ -881,7 +837,7 @@ fn launch_helper(
                     .map_err(|e| IdeError::unavailable(format!("could not start osascript for elevation: {e}")))?;
                 Ok(Some(child))
             }
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            #[cfg(not(target_os = "macos"))]
             {
                 let _ = (exe, port, secret_path);
                 Err(IdeError::unavailable("elevated launches are not supported on this platform"))

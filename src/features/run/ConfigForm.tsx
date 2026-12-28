@@ -447,7 +447,7 @@ export function ConfigForm({
 
   const terminal = terminalApplies(config, type);
   const watchApplies = config.isTest && frameworkFor(config) === "js";
-  const elevatedSupported = usePlatform((s) => s.os === "windows" || s.os === "macos" || s.os === "linux");
+  const elevatedSupported = usePlatform((s) => s.os === "windows" || s.os === "macos");
   // A terminal has no separate input file: the two options exclude each other.
   const blocked = (id: OptionId) =>
     (id === "emulateTerminal" && (isShown("stdinFile") || !!config.elevated)) ||

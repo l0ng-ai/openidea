@@ -46,14 +46,14 @@ describe("Run with elevated privileges option", () => {
     );
   });
 
-  it("is offered on Windows, macOS and Linux and hidden on unsupported platforms unless already set", async () => {
-    usePlatform.setState({ os: "web" });
+  it("is hidden on unsupported platforms unless it is already set", async () => {
+    usePlatform.setState({ os: "linux" });
     render(<ConfigForm config={config} all={[]} type={undefined} errors={{}} onChange={vi.fn()} modifyRequest={0} />);
     fireEvent.click(screen.getByRole("button", { name: /Modify options/ }));
     expect(screen.queryByRole("menuitemcheckbox", { name: "Run with elevated privileges" })).toBeNull();
     cleanup();
 
-    usePlatform.setState({ os: "web" });
+    usePlatform.setState({ os: "linux" });
     render(
       <ConfigForm
         config={{ ...config, elevated: true }}
@@ -68,15 +68,10 @@ describe("Run with elevated privileges option", () => {
     expect(await screen.findByRole("menuitemcheckbox", { name: "Run with elevated privileges" })).toBeTruthy();
     cleanup();
 
-    const expectOffered = async (os: string) => {
-      usePlatform.setState({ os });
-      render(<ConfigForm config={config} all={[]} type={undefined} errors={{}} onChange={vi.fn()} modifyRequest={0} />);
-      fireEvent.click(screen.getByRole("button", { name: /Modify options/ }));
-      expect(await screen.findByRole("menuitemcheckbox", { name: "Run with elevated privileges" })).toBeTruthy();
-      cleanup();
-    };
-    await expectOffered("macos");
-    await expectOffered("linux");
+    usePlatform.setState({ os: "macos" });
+    render(<ConfigForm config={config} all={[]} type={undefined} errors={{}} onChange={vi.fn()} modifyRequest={0} />);
+    fireEvent.click(screen.getByRole("button", { name: /Modify options/ }));
+    expect(await screen.findByRole("menuitemcheckbox", { name: "Run with elevated privileges" })).toBeTruthy();
   });
 
   it("keeps elevated and terminal emulation mutually exclusive", () => {
