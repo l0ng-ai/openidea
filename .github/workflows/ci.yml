@@ -12,6 +12,7 @@ permissions:
   contents: read
 
 concurrency:
+  # cancel-ci-on-close.yml joins a pull request's group by this name.
   group: ci-${{ github.ref }}
   # A newer push supersedes a pull request's run in progress. Runs on main and in the merge
   # queue finish, so a broken main shows up and the queue's required checks report.
