@@ -388,7 +388,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
