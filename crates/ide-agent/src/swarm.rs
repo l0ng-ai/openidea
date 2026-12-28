@@ -515,6 +515,12 @@ fn stall_notice(posts: &[SwarmPost]) -> Option<String> {
     ))
 }
 
+/// A member's post puts a finished swarm back to work: the user went on talking to the coordinator
+/// or a worker, and whoever the post calls on has to be woken.
+fn reopens(state: SwarmState, author: &str) -> bool {
+    state == SwarmState::Done && author != SYSTEM_AUTHOR
+}
+
 /// The swarm is finished when every member's turn has ended, no wake is pending and the
 /// coordinator has read everything on the board. A pending stall reminder keeps it running so
 /// the coordinator can still be woken while tracked work is open.
@@ -747,6 +753,8 @@ impl AgentManager {
             && post.text.starts_with("[done]")
         {
             run.swarm.state = SwarmState::Done;
+        } else if reopens(run.swarm.state, author) {
+            run.swarm.state = SwarmState::Running;
         }
         self.swarms.append_post(&run.swarm.id, &post);
         self.swarms.save_state(&run.swarm);
@@ -881,7 +889,7 @@ impl AgentManager {
             members.iter().filter_map(|(name, task)| Some((name.clone(), self.task_view(task.as_deref()?)?))).collect();
         let mut runs = self.swarms.runs.lock();
         let Some(run) = runs.get_mut(id) else { return Vec::new() };
-        // Done is terminal for the scheduler: finished swarms are never woken again.
+        // Nobody is woken until a member posts again (see `reopens`).
         if run.swarm.state == SwarmState::Done {
             return Vec::new();
         }
@@ -993,10 +1001,7 @@ impl AgentManager {
         }
 
         let pending_wake = !actions.is_empty() || waiting_for_room;
-        if run.swarm.state == SwarmState::Running
-            && !pending_wake
-            && swarm_finished(&run.swarm, &views, &run.posts, pending_wake)
-        {
+        if run.swarm.state == SwarmState::Running && swarm_finished(&run.swarm, &views, &run.posts, pending_wake) {
             run.swarm.state = SwarmState::Done;
             run.idle_ticks = 0;
             changed = true;
@@ -3178,6 +3183,15 @@ mod tests {
 
         let lone = AgentSwarm { members: vec![member(COORDINATOR)], ..swarm.clone() };
         assert!(!swarm_finished(&lone, &all_ready(&[(COORDINATOR, AgentStatus::Ready)]), &[], false));
+    }
+
+    #[test]
+    fn a_members_post_reopens_a_finished_swarm() {
+        assert!(reopens(SwarmState::Done, COORDINATOR));
+        assert!(reopens(SwarmState::Done, "api"));
+        assert!(!reopens(SwarmState::Done, SYSTEM_AUTHOR));
+        assert!(!reopens(SwarmState::Stopped, COORDINATOR));
+        assert!(!reopens(SwarmState::Running, COORDINATOR));
     }
 
     fn agent_swarm_with_posts(swarm: &AgentSwarm, posts: &[SwarmPost]) -> (AgentSwarm, Vec<SwarmPost>) {
