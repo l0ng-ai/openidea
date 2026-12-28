@@ -13,7 +13,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { call, commands, type RecentProject, type RecentProjectGroup } from "@/platform/ipc";
-import { revealInFileManager, showInFileManagerLabel } from "@/platform/fileManager";
+import { fileManagerPath, revealInFileManager, showInFileManagerLabel } from "@/platform/fileManager";
 import { parseRemoteLocation } from "@/platform/remote";
 import {
   HighlightedText,
@@ -96,7 +96,13 @@ export function ProjectBadge({
 
 /** Change Project Icon…: an SVG or PNG for the project, kept in its `.openidea` folder. */
 async function chooseProjectIcon(root: string) {
-  const file = await openDialog({ filters: [{ name: tx("Image files"), extensions: ["svg", "png"] }] });
+  const remote = parseRemoteLocation(root);
+  // The dialog is this computer's: it can show a WSL project's folder, but no other host's.
+  const defaultPath =
+    !remote || remote.target.kind === "wsl"
+      ? fileManagerPath(remote?.path ?? root, undefined, remote?.target ?? null)
+      : undefined;
+  const file = await openDialog({ defaultPath, filters: [{ name: tx("Image files"), extensions: ["svg", "png"] }] });
   if (typeof file !== "string") return;
   await setProjectIcon(root, file).catch((e: unknown) =>
     showError(tx("Cannot change the project icon"), describeError(e)),

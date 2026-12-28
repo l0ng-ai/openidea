@@ -57,7 +57,7 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 ### 解释器路径
 
-**设置 › 语言和框架 › Python › 所有解释器 › 显示所选解释器的路径** 列出该解释器的 `sys.path`，并可以把项目之外的文件夹（例如共享库的检出目录）添加进去。添加的文件夹按解释器保存在 IDE 设置中，因此对使用该解释器的每个项目生效。basedpyright 和 Pyright 通过 `extraPaths` 获得这些文件夹，运行、调试、测试和 Python 控制台通过 `PYTHONPATH` 获得，它们也会显示在 **External Libraries** 下。运行时它们会先于解释器自带的条目被搜索。已不存在的文件夹会标记为缺失并被跳过；`PYTHONPATH` 无法容纳的文件夹（不是绝对路径，或名称中含有分隔符）同样会被跳过。位于项目内的文件夹不会列在 External Libraries 下，其中的文件仍可编辑。解释器自带的条目不能删除，Docker 或 Compose 运行目标没有可编辑的路径。
+**设置 › 语言和框架 › Python › 所有解释器 › 显示所选解释器的路径** 列出该解释器的 `sys.path`，并可以把项目之外的文件夹（例如共享库的检出目录）添加进去。添加的文件夹按解释器保存在 IDE 设置中，因此对使用该解释器的每个项目生效。basedpyright 和 Pyright 通过 `extraPaths` 获得这些文件夹，ty、Pyrefly、运行、调试、测试和 Python 控制台通过 `PYTHONPATH` 获得，它们也会显示在 **External Libraries** 下。运行时它们会先于解释器自带的条目被搜索。已不存在的文件夹会标记为缺失并被跳过；`PYTHONPATH` 无法容纳的文件夹（不是绝对路径，或名称中含有分隔符）同样会被跳过。位于项目内的文件夹不会列在 External Libraries 下，其中的文件仍可编辑。解释器自带的条目不能删除，Docker 或 Compose 运行目标没有可编辑的路径。
 
 ### 以 Docker 或 Compose 运行目标作为解释器
 
@@ -359,7 +359,7 @@ d['b'] = 2
 | 运行上下文配置 | `⌃⇧R` | `Ctrl+Shift+F10` |
 | 调试上下文配置 | `⌃⇧D` | 无               |
 
-**使用覆盖率运行** 使用项目解释器中的 coverage.py，**性能分析** 使用 yappi、py-spy 或标准库的 cProfile。缺少时 IDE 会提示，并给出安装命令（例如 uv 项目中的 `uv add --dev coverage`）。详见[覆盖率](/zh/guide/coverage)和[性能分析](/zh/guide/profiler)。
+**使用覆盖率运行** 使用项目解释器中的 coverage.py（lcov 报告需要 6.3 或更高版本），**性能分析** 使用 yappi、py-spy 或标准库的 cProfile。缺少时 IDE 会提示，并给出安装命令（例如 uv 项目中的 `uv add --dev coverage`）。详见[覆盖率](/zh/guide/coverage)和[性能分析](/zh/guide/profiler)。
 
 Jupyter Notebook（`.ipynb`）在 Python 解释器上运行，见 [Notebook](/zh/guide/notebook)。
 
@@ -490,5 +490,5 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 
 - 同一时间只运行一个类型检查器。Ruff 只在有 Ruff 配置的项目中运行。
 - 代码智能和诊断来自语言服务器；IDE 自身只计算本页介绍的、仅基于语法的检查。
-- 覆盖率和性能分析需要你的环境中装有 coverage.py（性能分析可再装 yappi 或 py-spy），IDE 不自带这两个工具。
+- 覆盖率和性能分析需要你的环境中装有 coverage.py（lcov 报告需要 6.3 或更高版本；性能分析可再装 yappi 或 py-spy），IDE 不自带这两个工具。
 - 左侧栏的运行图标基于逐行扫描，不常见的测试写法可能没有图标，但仍可以通过 pytest 配置运行。

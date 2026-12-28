@@ -5,8 +5,8 @@
  */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
-import { ViewPlugin, type EditorView } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
+import type { EditorView } from "@codemirror/view";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import {
   inspectionControlProviders,
   intentionProviders,
@@ -15,21 +15,24 @@ import {
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
-import { holdFileDiagnostics, inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
+import { inspectionsAt } from "@/editor/lsp/diagnostics";
 import { isDocstring } from "@/editor/lsp/semantic/python/quotes";
 import { tx } from "@/platform/i18n";
 import {
-  applyProfile,
   enabledByDefault,
   inspectionProfile,
   PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION,
   PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER,
-  subscribeInspectionProfile,
   type ProfileOverrides,
 } from "@/platform/inspections";
-import { isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
-import { pythonFactsOf } from "./pythonFacts";
-import { isSuppressed, suppressControls, type FactsOf } from "./pythonSuppression";
+import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { isSuppressed, suppressControls } from "./pythonSuppression";
+import {
+  latestSyntaxFacts,
+  latestSyntaxFindings,
+  pythonSyntaxInspection,
+  pythonSyntaxExtensions,
+} from "./pythonSyntaxRunner";
 
 export interface SingleQuotedDocstringFinding {
   literalFrom: number;
@@ -171,8 +174,8 @@ function hasError(node: SyntaxNode): boolean {
 }
 
 /** Every non-triple-double-quoted docstring of `state`, in source order. */
-export function singleQuotedDocstringFindings(state: EditorState): SingleQuotedDocstringFinding[] {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+export function singleQuotedDocstringFindings(state: EditorState, tree?: Tree): SingleQuotedDocstringFinding[] {
+  tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const out: SingleQuotedDocstringFinding[] = [];
   tree.iterate({
     enter: (ref) => {
@@ -191,154 +194,87 @@ export function singleQuotedDocstringFindings(state: EditorState): SingleQuotedD
 
 // --- the editor plugin -------------------------------------------------------
 
-const DEBOUNCE_MS = 400;
-
-interface Latest {
-  doc: Text;
-  findings: SingleQuotedDocstringFinding[];
-}
-
-/** Each view's findings and facts of the last run, for quick fixes and ⌥↵ Suppress rows. */
-const latestFindings = new WeakMap<EditorView, Latest>();
-const latestFacts = new WeakMap<EditorView, FactsOf>();
+const isOn = (profile: ProfileOverrides) =>
+  profile[PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION]?.enabled ??
+  enabledByDefault(PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION);
 
 /** Reports single-quoted docstrings of Python documents and offers to convert them. */
 export function pythonSingleQuotedDocstringExtension(ctx: EditorDocContext): Extension {
-  if (ctx.language !== "python" || ctx.virtual || ctx.readOnly || ctx.doc < 0) return [];
-  const isOn = (profile: ProfileOverrides) =>
-    profile[PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION]?.enabled ??
-    enabledByDefault(PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION);
-  const plugin = ViewPlugin.define((view: EditorView) => {
-    if (!isTauri()) return {};
-    const release = holdFileDiagnostics(ctx.path, PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let generation = 0;
-    let destroyed = false;
-
-    const clear = () => {
-      latestFindings.delete(view);
-      latestFacts.delete(view);
-      setFileDiagnostics(ctx.path, PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER, []);
-    };
-
-    const run = async () => {
-      const current = ++generation;
-      const doc = view.state.doc;
-      if (!isOn(inspectionProfile())) {
-        clear();
-        return;
-      }
-      const findings = singleQuotedDocstringFindings(view.state);
-      if (!findings.length) {
-        clear();
-        return;
-      }
-      try {
-        const facts = await pythonFactsOf(ctx.doc, doc);
-        if (destroyed || current !== generation || view.state.doc !== doc) return;
-        const now = inspectionProfile();
-        if (!isOn(now)) {
-          clear();
-          return;
-        }
-        const diagnostics: Diagnostic[] = [];
-        const visible: SingleQuotedDocstringFinding[] = [];
-        for (const finding of findings) {
-          let kept = false;
-          for (const span of finding.spans) {
-            const diagnostic: Diagnostic = {
-              range: offsetsToRange(doc, span.from, span.to),
-              severity: "info",
-              message: tx`Triple double-quoted strings should be used for docstrings.`,
-              source: "Python",
-              code: PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION,
-            };
-            if (isSuppressed(diagnostic, facts.suppressions)) continue;
-            diagnostics.push(diagnostic);
-            kept = true;
-          }
-          if (kept) visible.push(finding);
-        }
-        latestFindings.set(view, { doc, findings: visible });
-        latestFacts.set(view, { facts, doc });
-        setFileDiagnostics(ctx.path, PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER, [
-          ...applyProfile(now, PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER, diagnostics),
-        ]);
-      } catch (e) {
-        if (!destroyed && current === generation && !isCancelled(e)) console.debug("[pythonSingleQuotedDocstring]", e);
-      }
-    };
-
-    const schedule = (delay = DEBOUNCE_MS) => {
-      clearTimeout(timer);
-      generation++;
-      latestFindings.delete(view);
-      latestFacts.delete(view);
-      timer = setTimeout(() => void run(), delay);
-    };
-
-    const offProfile = subscribeInspectionProfile(() => schedule(0));
-    void run();
-
-    return {
-      update: (u) => {
-        if (u.docChanged) schedule();
-      },
-      destroy: () => {
-        destroyed = true;
-        generation++;
-        clearTimeout(timer);
-        offProfile();
-        latestFindings.delete(view);
-        latestFacts.delete(view);
-        release();
-      },
-    };
-  });
-
-  const reports = (doc: Text, pos: number) =>
-    inspectionsAt(ctx.path, doc, pos).some((i) => i.id === PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION);
-
-  const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
-    if (view.state.readOnly) return [];
-    const current = latestFindings.get(view);
-    if (!current || current.doc !== view.state.doc || !isOn(inspectionProfile())) return [];
-    const out: ContributedIntention[] = [];
-    for (const finding of current.findings) {
-      if (finding.fix === null) continue;
-      const span = finding.spans.find((s) => from <= s.to && to >= s.from);
-      if (!span) continue;
-      const pos = Math.max(span.from, Math.min(span.to, from));
-      if (!reports(current.doc, pos)) continue;
-      out.push({
-        id: `python.convertDocstring:${finding.literalFrom}`,
-        label: tx`Convert docstring to the triple double-quoted string form`,
-        quickFix: true,
-        run: () => {
-          if (view.state.readOnly || view.state.doc !== current.doc) return;
-          const now = inspectionProfile();
-          if (!isOn(now)) return;
-          const still = singleQuotedDocstringFindings(view.state).find(
-            (f) => f.literalFrom === finding.literalFrom && f.literalTo === finding.literalTo && f.fix !== null,
-          );
-          if (!still || !reports(view.state.doc, still.spans[0]!.from)) return;
-          view.dispatch({
-            changes: { from: still.literalFrom, to: still.literalTo, insert: still.fix! },
-            userEvent: "input",
-          });
-        },
-      });
-    }
-    return out;
-  };
-
-  return [
-    plugin,
-    inspectionControlProviders.of((view, id) => suppressControls(view, id, latestFacts.get(view))),
-    quickFixProviders.of((view, from, to) => fixes(view, from, to)),
-    intentionProviders.of((view) => {
-      const { head } = view.state.selection.main;
-      return fixes(view, head, head);
-    }),
-  ];
+  return pythonSyntaxExtensions(ctx, [pythonSingleQuotedDocstringInspection]);
 }
+
+export const pythonSingleQuotedDocstringInspection = pythonSyntaxInspection<SingleQuotedDocstringFinding>({
+  producer: PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER,
+  debugName: "pythonSingleQuotedDocstring",
+  isOn,
+  find: (state, tree) => singleQuotedDocstringFindings(state, tree),
+  report: (doc: Text, findings: readonly SingleQuotedDocstringFinding[], facts: PythonFacts) => {
+    const diagnostics: Diagnostic[] = [];
+    const visible: SingleQuotedDocstringFinding[] = [];
+    for (const finding of findings) {
+      let kept = false;
+      for (const span of finding.spans) {
+        const diagnostic: Diagnostic = {
+          range: offsetsToRange(doc, span.from, span.to),
+          severity: "info",
+          message: tx`Triple double-quoted strings should be used for docstrings.`,
+          source: "Python",
+          code: PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION,
+        };
+        if (isSuppressed(diagnostic, facts.suppressions)) continue;
+        diagnostics.push(diagnostic);
+        kept = true;
+      }
+      if (kept) visible.push(finding);
+    }
+    return { diagnostics, findings: visible };
+  },
+  controls: (ctx) => {
+    const reports = (doc: Text, pos: number) =>
+      inspectionsAt(ctx.path, doc, pos).some((i) => i.id === PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION);
+
+    const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
+      if (view.state.readOnly) return [];
+      const current = latestSyntaxFindings<SingleQuotedDocstringFinding>(view, PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER);
+      if (!current || current.doc !== view.state.doc || !isOn(inspectionProfile())) return [];
+      const out: ContributedIntention[] = [];
+      for (const finding of current.findings) {
+        if (finding.fix === null) continue;
+        const span = finding.spans.find((s) => from <= s.to && to >= s.from);
+        if (!span) continue;
+        const pos = Math.max(span.from, Math.min(span.to, from));
+        if (!reports(current.doc, pos)) continue;
+        out.push({
+          id: `python.convertDocstring:${finding.literalFrom}`,
+          label: tx`Convert docstring to the triple double-quoted string form`,
+          quickFix: true,
+          run: () => {
+            if (view.state.readOnly || view.state.doc !== current.doc) return;
+            const now = inspectionProfile();
+            if (!isOn(now)) return;
+            const still = singleQuotedDocstringFindings(view.state).find(
+              (f) => f.literalFrom === finding.literalFrom && f.literalTo === finding.literalTo && f.fix !== null,
+            );
+            if (!still || !reports(view.state.doc, still.spans[0]!.from)) return;
+            view.dispatch({
+              changes: { from: still.literalFrom, to: still.literalTo, insert: still.fix! },
+              userEvent: "input",
+            });
+          },
+        });
+      }
+      return out;
+    };
+
+    return [
+      inspectionControlProviders.of((view, id) =>
+        suppressControls(view, id, latestSyntaxFacts(view, PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER)),
+      ),
+      quickFixProviders.of((view, from, to) => fixes(view, from, to)),
+      intentionProviders.of((view) => {
+        const { head } = view.state.selection.main;
+        return fixes(view, head, head);
+      }),
+    ];
+  },
+});
