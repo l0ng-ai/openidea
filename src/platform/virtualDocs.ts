@@ -159,6 +159,13 @@ export function invalidateVirtualDocuments(): void {
   cachedDescriptions.clear();
 }
 
+/** Forgets cached Effective POM documents after a Maven reload; their URI stays the same. */
+export function invalidateEffectivePomDocuments(): void {
+  for (const uri of [...cache.keys()]) {
+    if (uri.startsWith("effective-pom:")) invalidateVirtualDocument(uri);
+  }
+}
+
 /** Resolved description of a cached virtual document (e.g. C# assembly name), if loaded. */
 export function cachedVirtualDescription(uri: string): string | null {
   return cachedDescriptions.get(uri) ?? null;

@@ -4,6 +4,7 @@ import {
   effectivePomOf,
   effectivePomUri,
   gitRevisionOf,
+  invalidateEffectivePomDocuments,
   invalidateVirtualDocument,
   invalidateVirtualDocuments,
   isVirtualUri,
@@ -247,6 +248,28 @@ describe("virtualDocument cache", () => {
     expect(cachedVirtualDescription(uris[0]!)).toBeNull();
     invalidateVirtualDocuments();
     expect(cachedVirtualDescription(uris[1]!)).toBeNull();
+    fetch.mockRestore();
+  });
+
+  it("invalidates only Effective POM documents after a Maven reload", async () => {
+    invalidateVirtualDocuments();
+    const fetch = vi
+      .spyOn(commands, "lspVirtualDocument")
+      .mockImplementation(
+        async (uri) => ({ status: "ok", data: { uri, text: uri, description: `asm:${uri}` } }) as never,
+      );
+    const pom = effectivePomUri("app/pom.xml");
+    const jdt = "jdt://contents/lib.jar/p/Lib.class";
+    await virtualDocument(pom);
+    await virtualDocument(jdt);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    invalidateEffectivePomDocuments();
+    expect(cachedVirtualDescription(pom)).toBeNull();
+    expect(cachedVirtualDescription(jdt)).toBe(`asm:${jdt}`);
+    await virtualDocument(pom);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    await virtualDocument(jdt);
+    expect(fetch).toHaveBeenCalledTimes(3);
     fetch.mockRestore();
   });
 });
