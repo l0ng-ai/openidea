@@ -43,31 +43,39 @@ fn windows_debuggee_process() {
 }
 
 #[cfg(windows)]
+struct WindowsDebuggee(std::process::Child, Option<ide_core::process::ProcessTree>);
+
+#[cfg(windows)]
+impl Drop for WindowsDebuggee {
+    fn drop(&mut self) {
+        if let Some(tree) = &self.1 {
+            tree.terminate();
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(windows)]
+fn windows_debuggee(wrapper: bool) -> WindowsDebuggee {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    ide_core::process::prepare(&mut command)
+        .args(["--exact", "tests::windows_debuggee_process", "--ignored", "--nocapture"])
+        .env("OPENIDEA_TEST_DEBUGGEE", if wrapper { "wrapper" } else { "leaf" })
+        .stdout(std::process::Stdio::piped());
+    WindowsDebuggee(command.spawn().unwrap(), None)
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn windows_stop_releases_the_debuggees_port_before_returning() {
     use std::io::BufRead;
     use std::sync::atomic::Ordering;
 
-    struct Child(std::process::Child, Option<ide_core::process::ProcessTree>);
-    impl Drop for Child {
-        fn drop(&mut self) {
-            if let Some(tree) = &self.1 {
-                tree.terminate();
-            }
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
     for (second_stop, wrapper, supports_terminate) in
         [(false, false, false), (true, false, false), (true, true, false), (true, true, true)]
     {
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        ide_core::process::prepare(&mut command)
-            .args(["--exact", "tests::windows_debuggee_process", "--ignored", "--nocapture"])
-            .env("OPENIDEA_TEST_DEBUGGEE", if wrapper { "wrapper" } else { "leaf" })
-            .stdout(std::process::Stdio::piped());
-        let mut child = Child(command.spawn().unwrap(), None);
+        let mut child = windows_debuggee(wrapper);
         let port: u16 = std::io::BufReader::new(child.0.stdout.take().unwrap())
             .lines()
             .map(Result::unwrap)
@@ -1015,7 +1023,11 @@ mod local_debuggee {
         }
         assert_eq!(manager.debuggee_pid(id).unwrap(), Some(PID));
         assert_eq!(manager.local_debuggee_pid(id).unwrap(), expected);
-        assert_eq!(manager.local_debuggee_ownership(id).unwrap().is_some(), expected.is_some());
+        match manager.local_debuggee_state(id) {
+            OwnershipState::Live(owner) => assert_eq!(Some(owner.root()), expected),
+            OwnershipState::Pending => assert_eq!(expected, None),
+            OwnershipState::Ended => panic!("session ended"),
+        }
     }
 
     fn adapter_script() -> Script {
@@ -1032,9 +1044,9 @@ mod local_debuggee {
 
             let h = harness(Script::default());
             let id = h.start(config()).await.unwrap();
-            assert_eq!(h.manager.local_debuggee_ownership(id).unwrap(), None);
+            assert_eq!(h.manager.local_debuggee_state(id), OwnershipState::Pending);
             h.manager.session(id).unwrap().record_process(&json!({"systemProcessId": 11, "isLocalProcess": true}));
-            let owner = h.manager.local_debuggee_ownership(id).unwrap().unwrap();
+            let OwnershipState::Live(owner) = h.manager.local_debuggee_state(id) else { panic!("no debuggee") };
             let table = ProcessTable::from_entries([
                 ProcEntry { pid: 10, ppid: 1, name: "adapter".into() },
                 ProcEntry { pid: 11, ppid: 10, name: "program".into() },
@@ -1049,26 +1061,32 @@ mod local_debuggee {
             let extra_json = Some(json!({"debugServer": "10.0.0.5:4711"}).to_string());
             let id = h.start(LaunchConfig { extra_json, ..config() }).await.unwrap();
             check(&h.manager, id, None).await;
-            assert_eq!(h.manager.local_debuggee_ownership(id).unwrap(), None);
+            assert_eq!(h.manager.local_debuggee_state(id), OwnershipState::Pending);
         }
 
         #[cfg(windows)]
         #[tokio::test]
-        async fn a_busy_job_skips_only_the_current_ownership_read() {
-            let h = harness(adapter_script());
+        async fn a_busy_job_is_pending_for_one_read() {
+            let h = harness(Script::default());
             let id = h.start(config()).await.unwrap();
-            check(&h.manager, id, Some(PID)).await;
             let session = h.manager.session(id).unwrap();
+            let child = windows_debuggee(false);
+            let pid = child.0.id();
+            session.record_debuggee_pid(Some(i64::from(pid)), true);
+            *session.job.lock() = Some(ide_core::process::Job::for_child(&child.0).unwrap());
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::scope(|scope| {
                 let _job = session.job.lock();
                 scope.spawn(|| {
-                    let _ = tx.send(h.manager.local_debuggee_ownership(id));
+                    let _ = tx.send(h.manager.local_debuggee_state(id));
                 });
                 let result = rx.recv_timeout(Duration::from_millis(500)).expect("ownership waited for the job");
-                assert_eq!(result.unwrap(), None);
+                assert_eq!(result, OwnershipState::Pending);
             });
-            assert!(h.manager.local_debuggee_ownership(id).unwrap().is_some());
+            assert!(matches!(
+                h.manager.local_debuggee_state(id),
+                OwnershipState::Live(Ownership::JobSubtree { root, members, .. }) if root == pid && members.contains(&pid)
+            ));
         }
 
         #[cfg(windows)]
@@ -1078,10 +1096,7 @@ mod local_debuggee {
             let id = h.start(config()).await.unwrap();
             check(&h.manager, id, Some(PID)).await;
             assert!(h.manager.session(id).unwrap().job.lock().is_none());
-            assert_eq!(
-                h.manager.local_debuggee_ownership(id).unwrap(),
-                Some(ide_core::process::Ownership::Root { root: PID })
-            );
+            assert_eq!(h.manager.local_debuggee_state(id), OwnershipState::Live(Ownership::Root { root: PID }));
         }
     }
 

@@ -13,7 +13,7 @@
 use criterion::{
     BatchSize, BenchmarkGroup, Criterion, black_box, criterion_group, criterion_main, measurement::WallTime,
 };
-use ide_core::process::Ownership;
+use ide_core::process::{Ownership, OwnershipState};
 use ide_core::{LanguageId, RunId};
 use ide_host::plugins::{Consent, PluginHost};
 use ide_plugin::{Invocation, Limits, RunMetricsEvent};
@@ -172,7 +172,7 @@ fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
         invoke("subscribe");
         for (id, child) in (1..).zip(&children) {
             let pid = child.id();
-            host.track_run_metrics("main", RunId(id), || true, move || Some(Ownership::Tree { root: pid }));
+            host.track_run_metrics("main", RunId(id), move || OwnershipState::Live(Ownership::Tree { root: pid }));
         }
 
         let mut now = Instant::now();

@@ -1,6 +1,7 @@
 use super::{Channel, Emit};
 use crate::Host;
 use ide_command::command;
+use ide_core::process::OwnershipState;
 use ide_core::remote_settings::RunTargetKind;
 use ide_core::{IdeError, IdeResult, RunId};
 use ide_run::{OutputChunk, RunAttach, RunClient, RunConfig, RunInfo, StartOptions};
@@ -575,13 +576,9 @@ async fn run_start_with_password(
         if local && project.require_trust().is_ok() {
             let weak = host.this.clone();
             let id = info.id;
-            let owner = weak.clone();
-            plugins.track_run_metrics(
-                window,
-                id,
-                move || weak.upgrade().and_then(|host| host.processes.pid(id)).is_some(),
-                move || owner.upgrade()?.processes.ownership(id),
-            );
+            plugins.track_run_metrics(window, id, move || {
+                weak.upgrade().map_or(OwnershipState::Ended, |host| host.processes.ownership_state(id))
+            });
         }
         if let Some(operation) = operation {
             plugins.run_operation_started(window, &operation, info.id);

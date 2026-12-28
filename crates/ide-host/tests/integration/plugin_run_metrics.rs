@@ -237,9 +237,7 @@ async fn samples_are_empty_after_stop_until_the_last_descendant_exits() {
             if matches!(events.as_slice(), [RunMetricsEvent::Ended { id: ended, .. }] if ended == &id) {
                 break;
             }
-            if !events.is_empty() {
-                assert_empty_sample(&events);
-            }
+            assert_empty_sample(&events);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })

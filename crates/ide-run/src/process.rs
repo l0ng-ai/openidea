@@ -5,7 +5,7 @@ use crate::junit::{ReportSnapshot, TestCaseReport};
 use crate::ruby_reporter::RecordFilter;
 use crate::utf8::OutputDecoder;
 use crate::{OutputChunk, RunAttach, RunConfig, RunInfo};
-use ide_core::process::Ownership;
+use ide_core::process::{Ownership, OwnershipState};
 use ide_core::pty::native_pty_system;
 use ide_core::{IdeError, IdeEvent, IdeResult, RunId, SharedSink};
 use parking_lot::Mutex;
@@ -1380,17 +1380,21 @@ impl ProcessManager {
     }
 
     /// Processes owned by the current run, including after a build hands off to its program.
-    pub fn ownership(&self, id: RunId) -> Option<Ownership> {
-        let root = self.pid(id)?;
+    pub fn ownership_state(&self, id: RunId) -> OwnershipState {
+        let Ok(entry) = self.entry(id) else { return OwnershipState::Ended };
+        if entry.exited.load(Ordering::Acquire) {
+            return OwnershipState::Ended;
+        }
+        let Some(root) = *entry.pid.lock() else { return OwnershipState::Ended };
         #[cfg(windows)]
-        if let Some(job) = &self.entry(id).ok()?.job {
+        if let Some(job) = &entry.job {
             let (members, partial) = job.process_ids();
-            return Some(Ownership::Job { root, members, partial });
+            return OwnershipState::Live(Ownership::Job { root, members, partial });
         }
         #[cfg(unix)]
-        return Some(Ownership::Tree { root });
+        return OwnershipState::Live(Ownership::Tree { root });
         #[cfg(not(unix))]
-        Some(Ownership::Root { root })
+        OwnershipState::Live(Ownership::Root { root })
     }
 
     /// Returns `None` while running, or the exit code once output has drained.
@@ -2457,26 +2461,26 @@ mod tests {
         let pm = ProcessManager::new();
         let entry = test_entry(Some(7));
         pm.register(entry.clone());
-        let build = pm.ownership(entry.id);
+        let build = pm.ownership_state(entry.id);
         *entry.pid.lock() = Some(8);
-        let run = pm.ownership(entry.id);
+        let run = pm.ownership_state(entry.id);
         entry.exited.store(true, Ordering::Release);
         #[cfg(unix)]
         let expected = |root| Ownership::Tree { root };
         #[cfg(not(unix))]
         let expected = |root| Ownership::Root { root };
-        assert_eq!(build, Some(expected(7)));
-        assert_eq!(run, Some(expected(8)));
+        assert_eq!(build, OwnershipState::Live(expected(7)));
+        assert_eq!(run, OwnershipState::Live(expected(8)));
     }
 
     #[test]
-    fn ownership_is_none_after_exit() {
+    fn ownership_ends_after_exit() {
         let pm = ProcessManager::new();
         let entry = test_entry(Some(7));
         entry.exited.store(true, Ordering::Release);
         pm.register(entry.clone());
-        assert_eq!(pm.ownership(entry.id), None);
-        assert_eq!(pm.ownership(RunId::next()), None);
+        assert_eq!(pm.ownership_state(entry.id), OwnershipState::Ended);
+        assert_eq!(pm.ownership_state(RunId::next()), OwnershipState::Ended);
     }
 
     #[cfg(unix)]
@@ -2488,7 +2492,7 @@ mod tests {
         let pm = ProcessManager::new();
         let info = pm.start(dir.path(), &config, &StartOptions::default(), Arc::new(|_| {}), Box::new(|_| {})).unwrap();
         let root = info.pid.unwrap();
-        let owner = pm.ownership(info.id).unwrap();
+        let OwnershipState::Live(owner) = pm.ownership_state(info.id) else { panic!("shell not running") };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let table = ide_workspace::memory::ProcessTable::snapshot();
@@ -2509,9 +2513,9 @@ mod tests {
         let entry = test_entry(Some(7));
         assert!(entry.job.is_none());
         pm.register(entry.clone());
-        let owner = pm.ownership(entry.id);
+        let owner = pm.ownership_state(entry.id);
         entry.exited.store(true, Ordering::Release);
-        assert_eq!(owner, Some(Ownership::Root { root: 7 }));
+        assert_eq!(owner, OwnershipState::Live(Ownership::Root { root: 7 }));
     }
 
     fn test_entry(pid: Option<u32>) -> Arc<Entry> {

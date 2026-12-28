@@ -44,7 +44,7 @@ pub use console::SessionConsole;
 pub use disassembly::{Instruction, MAX_INSTRUCTIONS};
 pub use exception_classes::{ExceptionClassBreakpoint, ExceptionClassSupport};
 use futures::future::join_all;
-use ide_core::process::Ownership;
+use ide_core::process::{Ownership, OwnershipState};
 use ide_core::{DebugSessionId, IdeError, IdeResult, RunId, SharedSink};
 use ide_language::LanguageRegistry;
 pub use js_cdp::JsResponseRule;
@@ -3023,38 +3023,46 @@ impl DebugManager {
 
     /// A local launch and its children, or a direct attach to the exact pid requested.
     pub fn local_debuggee_pid(&self, s: DebugSessionId) -> IdeResult<Option<u32>> {
+        Ok(self.local_debuggee(s)?.map(|(_, pid)| pid))
+    }
+
+    fn local_debuggee(&self, s: DebugSessionId) -> IdeResult<Option<(Arc<Session>, u32)>> {
         let sessions = self.sessions.lock();
-        let mut session = sessions.get(&s).ok_or_else(|| no_session(s))?;
+        let session = sessions.get(&s).ok_or_else(|| no_session(s))?;
         let pid = session.metrics_pid.load(Ordering::Acquire);
         if pid <= 0 {
             return Ok(None);
         }
-        while let Some(parent) = session.parent {
+        let mut current = session;
+        while let Some(parent) = current.parent {
             let Some(ancestor) = sessions.get(&parent) else { return Ok(None) };
             if ancestor.metrics_pid.load(Ordering::Acquire) < 0 {
                 return Ok(None);
             }
-            session = ancestor;
+            current = ancestor;
         }
-        Ok(u32::try_from(pid).ok())
+        Ok(u32::try_from(pid).ok().map(|pid| (session.clone(), pid)))
     }
 
     /// The local debuggee's subtree, excluding the adapter and its other children.
-    pub fn local_debuggee_ownership(&self, s: DebugSessionId) -> IdeResult<Option<Ownership>> {
-        let Some(root) = self.local_debuggee_pid(s)? else { return Ok(None) };
+    pub fn local_debuggee_state(&self, s: DebugSessionId) -> OwnershipState {
+        let (_session, root) = match self.local_debuggee(s) {
+            Ok(Some(local)) => local,
+            Ok(None) => return OwnershipState::Pending,
+            Err(_) => return OwnershipState::Ended,
+        };
         #[cfg(windows)]
         {
-            let session = self.session(s)?;
-            let Some(job) = session.job.try_lock() else { return Ok(None) };
+            let Some(job) = _session.job.try_lock() else { return OwnershipState::Pending };
             if let Some(job) = job.as_ref() {
                 let (members, partial) = job.process_ids();
-                return Ok(Some(Ownership::JobSubtree { root, members, partial }));
+                return OwnershipState::Live(Ownership::JobSubtree { root, members, partial });
             }
         }
         #[cfg(unix)]
-        return Ok(Some(Ownership::Tree { root }));
+        return OwnershipState::Live(Ownership::Tree { root });
         #[cfg(not(unix))]
-        Ok(Some(Ownership::Root { root }))
+        OwnershipState::Live(Ownership::Root { root })
     }
 
     /// `Thread.print -l` of the session's JVM, taking the session's class-table turn, and on JDK

@@ -1,3 +1,4 @@
+use ide_core::process::OwnershipState;
 use ide_run::{ProcessManager, StartOptions, detect};
 use ide_workspace::memory::{ProcessTable, exe_path};
 use std::fmt::Write;
@@ -26,7 +27,7 @@ fn check(tool: &str, kind: &str, task: &str, exe: &str, files: &[(&str, &str)]) 
     let mut saw_root = false;
     let mut saw_program = false;
     while Instant::now() < deadline {
-        let Some(owner) = pm.ownership(info.id) else { break };
+        let OwnershipState::Live(owner) = pm.ownership_state(info.id) else { break };
         let table = ProcessTable::snapshot();
         let pids = table.owned_tree(&owner);
         let app = fs::read_to_string(root.join("app.pid")).ok().and_then(|s| s.trim().parse::<u32>().ok());

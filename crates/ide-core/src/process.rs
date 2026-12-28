@@ -621,6 +621,17 @@ fn signal_group(child: &Child, signal: libc::c_int) {
 #[cfg(windows)]
 const TREE_EXIT_WAIT: Duration = Duration::from_secs(5);
 
+/// The result of one ownership read for a run or debug session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnershipState {
+    Live(Ownership),
+    /// Skip this sample. The session has no known local debuggee yet (or is remote),
+    /// or its Windows job lock is busy. A busy job must never fall back to root only.
+    Pending,
+    /// The run exited, the session ended, or its manager was dropped.
+    Ended,
+}
+
 /// Processes a local launch owns at the time of a sample.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ownership {
