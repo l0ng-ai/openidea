@@ -580,8 +580,12 @@ export function missingModules(files: readonly PythonFile[]): Missing[] {
   return out;
 }
 
-/** Every Flask, FastAPI and Django route of the parsed `files`. */
-export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
+/**
+ * Every Flask, FastAPI and Django route of the parsed `files`; with `only`, only those attributed
+ * to the file at that path, with project-wide prefixes, endpoints and URLconfs still resolved.
+ */
+export function routesOf(files: readonly PythonFile[], only?: string): PythonRoute[] {
+  if (only !== undefined && !files.some((file) => file.source.path === only)) return [];
   const modules = moduleFinder(files);
   const resolve = objectResolver(modules);
   const fileOf = (module: string, user: PythonFile) => modules(module, user).files.at(0);
@@ -706,7 +710,7 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
   };
 
   const routes: PythonRoute[] = [];
-  for (const file of files) {
+  for (const file of only === undefined ? files : files.filter((f) => f.source.path === only)) {
     const lines = lineStarts(file.source.text);
     for (const d of file.decorators) {
       // Only receivers known to be an app, blueprint or router: `@mock.patch("…")` is not a route.
@@ -749,7 +753,7 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
       }
     }
   }
-  return [...routes, ...djangoRoutes(files, stringOf, valueOf)];
+  return [...routes, ...djangoRoutes(files, stringOf, valueOf, only)];
 }
 
 export function lineStarts(text: string): number[] {

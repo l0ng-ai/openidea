@@ -72,6 +72,14 @@ interface workspace {
         /// contents win over the disk. A missing path is `not-found`.
         /// Requires `project.read`.
         read-file: func(path: string) -> result<string, error>;
+        /// Reads several UTF-8 text files inside the project (API 1.27), each
+        /// as `read-file` reads it (unsaved editor contents win), in the
+        /// returned order. A missing, unreadable or refused path, or one over
+        /// 16 MiB, is `none` for that path; paths leaving the root are refused
+        /// that way too. At most 512 paths and 16 MiB of text per call; a
+        /// larger batch is `invalid` and must be split. Requires
+        /// `project.read`.
+        read-files: func(paths: list<string>) -> result<list<option<string>>, error>;
         /// Reads the bytes of a file inside the project (absolute, or
         /// relative to the root) — images, archives, fonts — at most 16 MiB,
         /// as `fs.read-bytes` allows; paths leaving the root are refused and
