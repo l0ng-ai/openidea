@@ -1148,7 +1148,7 @@ struct TaskFile {
     turn: Option<worktree::TurnStart>,
     /// The checkout as each turn of the conversation started (by turn, `None` where it wasn't
     /// recorded), the copies in the store's `<id>.turn` folder.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "worktree::saved_turns")]
     turns: Vec<Option<worktree::TurnStart>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     subagents: Vec<SavedSubagent>,
@@ -1216,7 +1216,7 @@ struct SavedBody {
     subagents: Vec<SavedSubagent>,
     #[serde(default)]
     turn: Option<worktree::TurnStart>,
-    #[serde(default)]
+    #[serde(default, with = "worktree::saved_turns")]
     turns: Vec<Option<worktree::TurnStart>>,
 }
 
@@ -8996,9 +8996,11 @@ impl Task {
         }
         let asked = self.saves_asked.fetch_add(1, Ordering::AcqRel) + 1;
         let path = self.shared.paths.store_dir.join(format!("{}.json", self.id));
-        if let Err(e) =
-            serde_json::to_vec(&task_file(&s)).map_err(|e| e.to_string()).and_then(|b| write_file(&path, &b))
-        {
+        // Most conversations were only read: a file that has it all is not written again.
+        let written = serde_json::to_vec(&task_file(&s)).map_err(|e| e.to_string()).and_then(|bytes| {
+            if std::fs::read(&path).is_ok_and(|saved| saved == bytes) { Ok(()) } else { write_file(&path, &bytes) }
+        });
+        if let Err(e) = written {
             tracing::warn!("saving agent task {}: {e}", self.id);
             return false;
         }

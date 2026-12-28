@@ -361,7 +361,62 @@ pub(crate) fn outline(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) ->
             flavor: b.raw.flavor,
         }
     }
-    collect(g, q, tree, text).into_iter().map(convert).collect()
+    let mut items: Vec<OutlineItem> = collect(g, q, tree, text).into_iter().map(convert).collect();
+    if g.spec.name == "python" {
+        attach_python_attributes(tree, text, &mut items);
+    }
+    items
+}
+
+/// Adds class attributes assigned on the receiver (`self.size = 0`) to their class: the outline
+/// query lists class-body assignments only, while inheritance reads fields from this outline
+/// instead of asking a language server.
+fn attach_python_attributes(tree: &Tree, text: &str, items: &mut [OutlineItem]) {
+    let idx = LineIndex::new(text);
+    let mut by_class: HashMap<ide_core::Range, Vec<super::python_facts::PythonAttribute>> =
+        super::python_facts::outline_attributes(tree, text, &idx).into_iter().collect();
+    if by_class.is_empty() {
+        return;
+    }
+    for item in items {
+        attach_class_attributes(item, &mut by_class);
+    }
+}
+
+fn attach_class_attributes(
+    item: &mut OutlineItem,
+    attributes: &mut HashMap<ide_core::Range, Vec<super::python_facts::PythonAttribute>>,
+) {
+    if item.kind == SymbolKind::Class
+        && let Some(found) = attributes.remove(&item.selection_range)
+    {
+        for attribute in found {
+            let visibility = implicit_visibility(
+                "python",
+                ItemKind::Symbol(SymbolKind::Field),
+                SymbolKind::Field,
+                &attribute.name,
+                Some(ItemKind::Symbol(SymbolKind::Class)),
+                false,
+            );
+            item.children.push(OutlineItem {
+                name: attribute.name,
+                detail: None,
+                kind: SymbolKind::Field,
+                range: attribute.range,
+                selection_range: attribute.selection,
+                children: Vec::new(),
+                visibility,
+                implements: None,
+                self_type: None,
+                flavor: None,
+            });
+        }
+        item.children.sort_by_key(|child| (child.range.start.line, child.range.start.col));
+    }
+    for child in &mut item.children {
+        attach_class_attributes(child, attributes);
+    }
 }
 
 /// [`outline`], plus, for the HTML grammar, each inline `<script>` region's

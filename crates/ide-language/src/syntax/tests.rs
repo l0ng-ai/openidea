@@ -416,6 +416,7 @@ def top(a, b=1):
         Class Foo
           Field attr
           Constructor __init__
+          Field a
           Method p
           Class Inner
         Function top
@@ -425,6 +426,31 @@ def top(a, b=1):
     let t = tags("python", src);
     assert!(has_tag(&t, "p", SymbolKind::Method, Some("Foo")));
     assert!(has_tag(&t, "Inner", SymbolKind::Class, Some("Foo")));
+}
+
+#[test]
+fn outline_python_lists_attributes_assigned_on_self() {
+    let src = "class Model:\n    def __init__(self, value):\n        self.value = value\n        self._hidden = 0\n        self.value = value + 1\n        other.value = 1\n        self.ready: bool = False\n\n    def reset(self):\n        pass\n\n    class Nested:\n        def load(self):\n            self.nested = 1\n";
+    let items = syntax().outline(&lang("python"), src);
+    let model = &items[0];
+    let fields: Vec<(&str, u32)> = model
+        .children
+        .iter()
+        .filter(|item| item.kind == SymbolKind::Field)
+        .map(|item| (item.name.as_str(), item.selection_range.start.line))
+        .collect();
+    assert_eq!(fields, [("value", 2), ("_hidden", 3), ("ready", 6)]);
+    let value = &model.children[1];
+    assert_eq!(value.kind, SymbolKind::Field);
+    assert_eq!(value.range, ide_core::Range::new(Pos::new(2, 8), Pos::new(2, 26)));
+    assert_eq!(value.selection_range, ide_core::Range::new(Pos::new(2, 13), Pos::new(2, 18)));
+    assert_eq!(value.visibility, None);
+    assert_eq!(model.children[2].visibility, Some(Visibility::Private));
+
+    let nested = model.children.iter().find(|item| item.name == "Nested").unwrap();
+    let field = nested.children.iter().find(|item| item.name == "nested").unwrap();
+    assert_eq!(field.kind, SymbolKind::Field);
+    assert_eq!(field.selection_range.start.line, 13);
 }
 
 #[test]

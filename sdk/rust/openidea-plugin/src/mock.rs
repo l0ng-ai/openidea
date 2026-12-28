@@ -372,6 +372,10 @@ pub struct MockLogTab {
 
 /// At most 8 programs a plugin may keep running, as the host allows.
 const MAX_CHILDREN: usize = 8;
+/// Most paths one `Project::read_files` call accepts (as the host enforces).
+const MAX_BATCH_READ_FILES: usize = 512;
+/// Most total text one `Project::read_files` call returns (as the host enforces).
+const MAX_BATCH_READ_BYTES: usize = 16 << 20;
 
 thread_local! {
     static CURRENT: RefCell<Option<Rc<RefCell<State>>>> = const { RefCell::new(None) };
@@ -2117,6 +2121,44 @@ pub mod current {
                 return Ok(e.text.clone());
             }
             s.files.get(rel).or_else(|| s.files.get(path)).cloned().ok_or_else(|| Error::NotFound(path.into()))
+        })
+    }
+
+    pub fn project_read_files(p: &ProjectRes, paths: &[&str]) -> Result<Vec<Option<String>>, Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            if paths.len() > MAX_BATCH_READ_FILES {
+                return Err(Error::Invalid(format!(
+                    "read-files accepts at most {MAX_BATCH_READ_FILES} paths per call; split into smaller batches"
+                )));
+            }
+            let root = p.root.as_str();
+            let mut out = Vec::with_capacity(paths.len());
+            let mut total = 0usize;
+            for path in paths {
+                let text = match rel_in_root(p, path) {
+                    Ok(rel) => {
+                        let open = s.editor.as_ref().filter(|e| e.path == *path || e.path == format!("{root}/{rel}"));
+                        if let Some(editor) = open {
+                            Some(editor.text.clone())
+                        } else {
+                            s.files.get(rel).or_else(|| s.files.get(*path)).cloned()
+                        }
+                    }
+                    Err(_) => None,
+                };
+                if let Some(text) = &text {
+                    total = total.saturating_add(text.len());
+                }
+                out.push(text);
+            }
+            if total > MAX_BATCH_READ_BYTES {
+                return Err(Error::Invalid(format!(
+                    "read-files returns at most {} MiB of text per call; split into smaller batches",
+                    MAX_BATCH_READ_BYTES >> 20
+                )));
+            }
+            Ok(out)
         })
     }
 
@@ -5409,6 +5451,38 @@ mod tests {
             assert!(task.is_cancelled());
         }
         assert!(mock.tasks()[0].ended);
+    }
+
+    #[test]
+    fn project_read_files_matches_read_file_in_order() {
+        let mock = MockHost::install();
+        mock.add_file("src/a.txt", "alpha");
+        mock.add_file("src/b.txt", "beta\n");
+        mock.open_editor("/project/src/b.txt", "text", "unsaved beta", &[]);
+        let project = mock.invocation().project().unwrap();
+        let paths = ["src/a.txt", "/project/src/a.txt", "src/b.txt", "src/missing.txt", "../outside.txt", "src"];
+        assert_eq!(
+            project.read_files(&paths).unwrap(),
+            vec![Some("alpha".to_owned()), Some("alpha".to_owned()), Some("unsaved beta".to_owned()), None, None, None,]
+        );
+        let single: Vec<Option<String>> = paths.iter().map(|path| project.read_file(path).ok()).collect();
+        assert_eq!(project.read_files(&paths).unwrap(), single);
+        assert_eq!(project.read_files(&[]).unwrap(), Vec::<Option<String>>::new());
+
+        let many = vec!["src/a.txt"; 513];
+        let err = project.read_files(&many).unwrap_err();
+        assert!(matches!(&err, Error::Invalid(message) if message.contains("split")), "{err:?}");
+
+        let big = MockHost::install();
+        big.add_file("a.txt", &"a".repeat(9 << 20));
+        big.add_file("b.txt", &"b".repeat(9 << 20));
+        let project = big.invocation().project().unwrap();
+        let err = project.read_files(&["a.txt", "b.txt"]).unwrap_err();
+        assert!(matches!(&err, Error::Invalid(message) if message.contains("split")), "{err:?}");
+
+        let denied = MockHost::install().with_capabilities(&[]);
+        let project = denied.invocation().project().unwrap();
+        assert!(matches!(project.read_files(&["src/a.txt"]), Err(Error::Denied(_))));
     }
 
     #[test]
