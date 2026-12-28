@@ -103,6 +103,9 @@ describe("PHPStan inspections", () => {
       "builtin:php-get-class",
       "builtin:php-type-cast",
       "builtin:php-combined-assignment",
+      "builtin:php-alias-function",
+      "builtin:php-short-ternary",
+      "builtin:php-redundant-cast",
       "builtin:php-unnecessary-else-branch",
       "builtin:php-switch-match",
     ]);
