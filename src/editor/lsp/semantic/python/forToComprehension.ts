@@ -293,7 +293,7 @@ function isWordChar(text: string, index: number): boolean {
 }
 
 /** Whether `name` occurs as a whole word at or after `from`. */
-function wordUsed(state: EditorState, name: string, from = 0): boolean {
+export function wordUsed(state: EditorState, name: string, from = 0): boolean {
   const first = state.doc.lineAt(from);
   let at = from - first.from;
   for (const text of state.doc.iterLines(first.number)) {

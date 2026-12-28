@@ -10,6 +10,7 @@ import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { continuesLine, operandText } from "./conditional";
+import { wordUsed } from "./forToComprehension";
 import { hasSyntaxError } from "./invertIf";
 
 /** Statements whose parts run repeatedly, conditionally or after others have bound names. */
@@ -84,30 +85,6 @@ function canMoveAbove(state: EditorState, lambda: SyntaxNode, params: SyntaxNode
   const used = new Set<string>();
   namesIn(state, lambda, used);
   return ![...names].some((name) => used.has(name));
-}
-
-const WORD = /[\p{L}\p{N}_]/u;
-
-function isWordChar(text: string, index: number): boolean {
-  if (index < 0 || index >= text.length) return false;
-  const code = text.charCodeAt(index);
-  const start = code >= 0xdc00 && code <= 0xdfff && index > 0 ? index - 1 : index;
-  return WORD.test(String.fromCodePoint(text.codePointAt(start)!));
-}
-
-/** Whether `name` occurs as a whole word at or after `from`. */
-function wordUsed(state: EditorState, name: string, from = 0): boolean {
-  const first = state.doc.lineAt(from);
-  let at = from - first.from;
-  for (const text of state.doc.iterLines(first.number)) {
-    if (text.includes(name, at)) {
-      for (let found = text.indexOf(name, at); found >= 0; found = text.indexOf(name, found + 1)) {
-        if (!isWordChar(text, found - 1) && !isWordChar(text, found + name.length)) return true;
-      }
-    }
-    at = 0;
-  }
-  return false;
 }
 
 function unusedName(state: EditorState): string {
