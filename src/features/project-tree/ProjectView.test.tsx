@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { emitLocalIdeEvent } from "@/platform/ipc";
@@ -123,6 +123,11 @@ function dispatchViaKeymap() {
   setContext("projectOpen", true);
   uninstallDispatcher = installKeyboardDispatcher(window);
 }
+
+// Delete loads it on first use; under load that import can outlast a waitFor.
+beforeAll(async () => {
+  await import("@/editor/refactor");
+});
 
 beforeEach(() => {
   localStorage.clear();
