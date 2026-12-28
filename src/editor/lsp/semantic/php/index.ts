@@ -20,6 +20,7 @@ import { phpTraditionalArrayLiteralFixes, phpTraditionalArrayLiteralIntentions }
 import { phpUnnecessaryDoubleQuotesFixes } from "./unnecessaryDoubleQuotes";
 import { phpUnnecessaryElseBranchFixes, phpUnnecessaryElseBranchIntentions } from "./unnecessaryElseBranch";
 import { phpShortListIntentions } from "./shortList";
+import { phpVoidReturnValueFixes, phpVoidReturnValueIntentions } from "./voidReturnValue";
 import { phpUnnecessaryStopStatementFixes, phpUnnecessaryStopStatementIntentions } from "./unnecessaryStopStatement";
 
 const STYLE = {
@@ -116,6 +117,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpUnnecessaryElseBranchIntentions(view),
     ...phpIssetNestedAccessIntentions(view),
     ...phpArrayPushSingleElementIntentions(view),
+    ...phpVoidReturnValueIntentions(view),
   ],
   // Alt+Enter lists local rows from `intentions`, not `quickFixes`: the caret intention covers
   // `array` to `(`, and `phpTraditionalArrayLiteralIntentions` adds the row elsewhere without
@@ -127,6 +129,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpTraditionalArrayLiteralFixes(view, from, to),
     ...phpUnnecessaryDoubleQuotesFixes(view, from, to),
     ...phpArrayPushSingleElementFixes(view, from, to),
+    ...phpVoidReturnValueFixes(view, from, to),
   ],
   generate: phpGenerateEntries,
 };

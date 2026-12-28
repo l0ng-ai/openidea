@@ -94,6 +94,7 @@ describe("PHPStan inspections", () => {
       "builtin:php-traditional-array-literal",
       "builtin:php-unnecessary-double-quotes",
       "builtin:php-isset-nested-access",
+      "builtin:php-void-return-value",
       "builtin:php-array-push-single-element",
       "builtin:php-unnecessary-else-branch",
     ]);
