@@ -36,6 +36,12 @@ import { updateWebSettings, useWebSettings } from "@/features/web/settings";
 
 export const TOOLS_GROUP = "Tools";
 
+const COMPLETION_POPUP_OPTIONS = [
+  { value: "parameters", label: "Only for parameters" },
+  { value: "always", label: "Always" },
+  { value: "never", label: "Never" },
+];
+
 const SEND_KEY_OPTIONS = [
   { value: "enter", label: "Enter" },
   { value: "modEnter", label: "⌘Enter" },
@@ -302,6 +308,12 @@ function TerminalOptions() {
           }
         />
       </div>
+      <SettingSelect
+        k="terminal.completionPopup"
+        label="Show completion popup automatically"
+        hint="In bash, zsh and fish with shell integration. The Basic Completion shortcut opens it at any time."
+        options={COMPLETION_POPUP_OPTIONS}
+      />
       <SettingSelect
         k="terminal.maxFps"
         label="Maximum refresh rate"

@@ -48,6 +48,12 @@ With **Override IDE shortcuts** on (the default), the terminal keeps most keys f
 
 The pane's context menu has **Copy**, **Paste**, **Select All**, **Clear Buffer**, **Split Right**, **Split Down** and **Close Session** (plus **Restart Session** after the process exits).
 
+## Command completion
+
+In bash, zsh and fish with **Shell integration** on, a popup suggests files and folders while you type a parameter. After `cd` it lists folders only. The Basic Completion shortcut (`Ctrl+Space`) opens it at any time, also for the command itself: it then lists the programs on the shell's `PATH`.
+
+`↑` and `↓` select, `Enter` or `Tab` inserts the selected name without running the command, and `Esc` closes the popup. While it is closed these keys go to the shell. Names are quoted for the shell when they need it.
+
 ## Find
 
 `⌘F` (or **Find in Terminal**) opens the find bar over the scrollback (10,000 lines). Toggle **Match Case** (`Alt+C`), **Words** (`Alt+W`) and **Regex** (`Alt+X`); `Enter` and `Shift+Enter` move between matches, `Esc` closes the bar.
@@ -80,28 +86,29 @@ With **Shell integration** on, zsh, bash and fish report the current directory a
 
 **Settings › Tools › Terminal**:
 
-| Setting                                         | Default      | Notes                                                                                                                                       |
-| ----------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Start directory**                             | Project root | Relative paths resolve against the project root. **Open in Terminal** still opens the chosen folder. Project setting.                       |
-| **Environment variables**                       | none         | Added to new sessions. Project setting.                                                                                                     |
-| **Shell path**                                  | login shell  | A command line, e.g. `/bin/zsh --login`. **Installed Shells** lists what was found.                                                         |
-| **Default Tab name**                            | empty        | Empty names tabs `Local`, or after the remote host in a remote window. A name you type is used as is.                                       |
-| **Keep SSH connection name as tab name**        | off          | On: tabs opened by **Start SSH Session** ignore the titles the remote host sets.                                                            |
-| **Audible bell**                                | on           |                                                                                                                                             |
-| **Close session when it ends**                  | on           |                                                                                                                                             |
-| **Mouse reporting**                             | on           | Off: programs can't capture the mouse.                                                                                                      |
-| **Copy to clipboard on selection**              | off          |                                                                                                                                             |
-| **Let programs copy to the clipboard (OSC 52)** | on           | tmux (`set-clipboard on`), Neovim and other programs set the clipboard, also over SSH. They can't read it; payloads over 1 MiB are ignored. |
-| **Paste on middle mouse button click**          | on           |                                                                                                                                             |
-| **Paste on right click**                        | off          | On: right-click pastes; Ctrl or Shift + right-click opens the context menu.                                                                 |
-| **Move focus to the Editor with Escape**        | off          | Otherwise `Esc` goes to the shell.                                                                                                          |
-| **Override IDE shortcuts**                      | on           | See above.                                                                                                                                  |
-| **Shell integration**                           | on           |                                                                                                                                             |
-| **Highlight hyperlinks**                        | on           |                                                                                                                                             |
-| **Use Option as Meta key**                      | off          | macOS only.                                                                                                                                 |
-| **Cursor shape**                                | Block        | Block, Underline or Vertical.                                                                                                               |
-| **Blinking cursor**                             | on           |                                                                                                                                             |
-| **Use editor font**                             | on           | Off: set **Font**, **Size** (6–72), **Line height**, **Fallback font** and **Column width**.                                                |
+| Setting                                         | Default             | Notes                                                                                                                                       |
+| ----------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Start directory**                             | Project root        | Relative paths resolve against the project root. **Open in Terminal** still opens the chosen folder. Project setting.                       |
+| **Environment variables**                       | none                | Added to new sessions. Project setting.                                                                                                     |
+| **Shell path**                                  | login shell         | A command line, e.g. `/bin/zsh --login`. **Installed Shells** lists what was found.                                                         |
+| **Default Tab name**                            | empty               | Empty names tabs `Local`, or after the remote host in a remote window. A name you type is used as is.                                       |
+| **Keep SSH connection name as tab name**        | off                 | On: tabs opened by **Start SSH Session** ignore the titles the remote host sets.                                                            |
+| **Audible bell**                                | on                  |                                                                                                                                             |
+| **Close session when it ends**                  | on                  |                                                                                                                                             |
+| **Mouse reporting**                             | on                  | Off: programs can't capture the mouse.                                                                                                      |
+| **Copy to clipboard on selection**              | off                 |                                                                                                                                             |
+| **Let programs copy to the clipboard (OSC 52)** | on                  | tmux (`set-clipboard on`), Neovim and other programs set the clipboard, also over SSH. They can't read it; payloads over 1 MiB are ignored. |
+| **Paste on middle mouse button click**          | on                  |                                                                                                                                             |
+| **Paste on right click**                        | off                 | On: right-click pastes; Ctrl or Shift + right-click opens the context menu.                                                                 |
+| **Move focus to the Editor with Escape**        | off                 | Otherwise `Esc` goes to the shell.                                                                                                          |
+| **Override IDE shortcuts**                      | on                  | See above.                                                                                                                                  |
+| **Shell integration**                           | on                  |                                                                                                                                             |
+| **Show completion popup automatically**         | Only for parameters | Only for parameters, Always or Never.                                                                                                       |
+| **Highlight hyperlinks**                        | on                  |                                                                                                                                             |
+| **Use Option as Meta key**                      | off                 | macOS only.                                                                                                                                 |
+| **Cursor shape**                                | Block               | Block, Underline or Vertical.                                                                                                               |
+| **Blinking cursor**                             | on                  |                                                                                                                                             |
+| **Use editor font**                             | on                  | Off: set **Font**, **Size** (6–72), **Line height**, **Fallback font** and **Column width**.                                                |
 
 Changes apply to open sessions right away. Colours follow the IDE theme.
 

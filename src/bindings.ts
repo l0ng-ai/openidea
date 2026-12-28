@@ -3649,6 +3649,8 @@ export const commands = {
 	termAttach: (id: TerminalId, cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalAttach, IdeError>(__TAURI_INVOKE("term_attach", { id, cols, rows, onOutput })),
 	/**  Installed shells for the Terminal's "New Predefined Session" menu. */
 	termAvailableShells: () => __TAURI_INVOKE<string[]>("term_available_shells"),
+	/**  What continues the word being typed at a prompt: programs on the shell's `PATH`, or paths. */
+	termCompletions: (request: TerminalCompletionRequest) => typedError<TerminalSuggestion[], IdeError>(__TAURI_INVOKE("term_completions", { request })),
 	/**  Shell used when Settings › Terminal › Shell path is empty. */
 	termDefaultShell: () => __TAURI_INVOKE<string>("term_default_shell"),
 	/**
@@ -24531,6 +24533,19 @@ export type TerminalAttach = {
 	buffered: string,
 };
 
+/**  The word before the cursor, without its quotes. */
+export type TerminalCompletionRequest = {
+	/**  The shell's working directory. */
+	cwd: string,
+	/**  The shell's `PATH`, when it reported one. */
+	path: string | null,
+	word: string,
+	/**  The word names the program to run. */
+	command: boolean,
+	/**  Only folders fit (`cd`). */
+	directoriesOnly: boolean,
+};
+
 /**  TerminalExited data exchanged with the IDE. */
 export type TerminalExited = {
 	id: string,
@@ -24607,6 +24622,8 @@ export type TerminalSettings = {
 	highlightHyperlinks?: boolean,
 	/**  Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it. */
 	runCommandsUsingIde?: boolean,
+	/**  When the completion popup opens by itself at a prompt: `parameters` | `always` | `never`. */
+	completionPopup?: string,
 	optionAsMeta?: boolean,
 	/**  Escape moves focus to the editor instead of reaching the shell. */
 	escapeToEditor?: boolean,
@@ -24625,6 +24642,13 @@ export type TerminalSettings = {
 	/**  Multiple of the cell width. */
 	columnWidth?: number | null,
 };
+
+export type TerminalSuggestion = {
+	name: string,
+	kind: TerminalSuggestionKind,
+};
+
+export type TerminalSuggestionKind = "command" | "directory" | "file";
 
 export type TerminalView = { kind: "value"; value: JvmValue } | { kind: "void" } | { kind: "threw"; exception: JvmValue };
 

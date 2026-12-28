@@ -2,7 +2,9 @@ use super::{Channel, Emit};
 use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, IpcBytes, TerminalId};
-use ide_terminal::{TerminalAttach, TerminalInfo, TerminalOptions, TerminalSessionInfo};
+use ide_terminal::{
+    TerminalAttach, TerminalCompletionRequest, TerminalInfo, TerminalOptions, TerminalSessionInfo, TerminalSuggestion,
+};
 
 mod agents;
 mod images;
@@ -281,6 +283,12 @@ pub async fn term_agents(host: &Host, window: &str) -> IdeResult<Vec<TerminalAge
     Ok(agents::running(&host.terminals, &host.terminal_key(window), &processes))
 }
 
+/// What continues the word being typed at a prompt: programs on the shell's `PATH`, or paths.
+#[command(trust = always)]
+pub async fn term_completions(host: &Host, request: TerminalCompletionRequest) -> IdeResult<Vec<TerminalSuggestion>> {
+    host.blocking(move || Ok(ide_terminal::complete(&request))).await
+}
+
 /// Shell used when Settings › Terminal › Shell path is empty.
 #[command(trust = always)]
 pub fn term_default_shell() -> String {
@@ -332,6 +340,7 @@ ide_command::domain!(
     term_agents,
     term_attach,
     term_available_shells,
+    term_completions,
     term_default_shell,
     term_is_busy,
     term_kill,
