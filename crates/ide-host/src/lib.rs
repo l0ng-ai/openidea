@@ -424,6 +424,9 @@ impl Host {
             open_locks: Default::default(),
         };
         host.apply_proxy();
+        // Children can't read a PAC script: they get a local proxy that follows it.
+        #[cfg(target_os = "macos")]
+        ide_core::process::set_auto_proxy(ide_http::child_proxy_url);
         host.apply_added_jdks();
         host.apply_git_executable();
         // Before any project starts jdtls; the deleting itself can take a while.

@@ -7,6 +7,7 @@ import { completedSyntaxState } from "@/test/syntax";
 import { useProject } from "@/platform/project";
 import { lspDoc } from "../../lsp";
 import { languageSemantics } from "../languages";
+import { clearRequiresPythonCache } from "./pyproject";
 import { pythonTypeCommentIntentions } from "./typeComment";
 import "./index";
 
@@ -16,7 +17,10 @@ vi.mock("../../files", async (orig) => ({ ...(await orig<typeof import("../../fi
 const python = (await languages.find((mode) => mode.name === "Python")!.load()).language;
 const views: EditorView[] = [];
 
-const requirePython = (version: string) => files.readFileLines.mockResolvedValue([`requires-python = ">=${version}"`]);
+const requirePython = (version: string) => {
+  files.readFileLines.mockResolvedValue([`requires-python = ">=${version}"`]);
+  clearRequiresPythonCache();
+};
 
 beforeEach(() => {
   useProject.setState({ project: { root: "/p" } } as never);
@@ -279,5 +283,28 @@ describe("Convert to variable annotation in Python", () => {
 
   it("offers nothing once the request is aborted", async () => {
     expect(await actionOf(mount("x = ¦1  # type: int\n"), AbortSignal.abort())).toBeUndefined();
+  });
+
+  it("reads requires-python from the file's workspace member and caches it per member", async () => {
+    useProject.setState({
+      project: {
+        root: "/ws",
+        workspace: { version: 1, name: "ws", projects: ["/ws", "/ws/py310", "/ws/py38"] },
+      },
+    } as never);
+    files.readFileLines.mockImplementation(async (path: string) => {
+      if (path === "/ws/pyproject.toml") return ['requires-python = ">=3.8"'];
+      if (path === "/ws/py310/pyproject.toml") return ['requires-python = ">=3.10"'];
+      if (path === "/ws/py38/pyproject.toml") return ['requires-python = ">=3.8"'];
+      return null;
+    });
+    // The workspace root allows only 3.8; the member allows 3.10, so the pipe syntax needs no quotes.
+    expect(await converted("x = ¦y  # type: int | None\n", { path: "/ws/py310/a.py" })).toBe("x: int | None = y\n");
+    expect(await converted("x = ¦y  # type: int | None\n", { path: "/ws/py310/b.py" })).toBe("x: int | None = y\n");
+    expect(files.readFileLines.mock.calls.filter(([p]) => p === "/ws/py310/pyproject.toml")).toHaveLength(1);
+    expect(files.readFileLines).not.toHaveBeenCalledWith("/ws/pyproject.toml");
+    // A member that allows only 3.8 quotes the pipe syntax.
+    expect(await converted("x = ¦y  # type: int | None\n", { path: "/ws/py38/a.py" })).toBe('x: "int | None" = y\n');
+    expect(files.readFileLines.mock.calls.filter(([p]) => p === "/ws/py38/pyproject.toml")).toHaveLength(1);
   });
 });

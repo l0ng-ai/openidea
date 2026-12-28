@@ -10,7 +10,7 @@ import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
 import { formatBinding, hasPrimaryModifier, hostBinding } from "@/platform/keymap";
-import { Input, IconButton, Popup, Select, T, EmptyState, showContextMenu, type MenuItem } from "@/ui";
+import { HighlightedText, Input, IconButton, Popup, Select, T, EmptyState, showContextMenu, type MenuItem } from "@/ui";
 import { PopupDocument } from "@/ui/popupDocument";
 import { copySelectionOnKeyDown, copyText } from "@/ui/selectableText";
 import { useConsoleSelection } from "@/ui/useConsoleSelection";
@@ -186,12 +186,17 @@ export function LogcatView() {
   /** Android Studio's default filter: the project's own app, whatever its PID is now. */
   const filterToApp = () => applyFilter(withMine(query));
 
+  // New lines must not change an open list, only what is typed.
+  const latestLines = useRef(lines);
+  useEffect(() => {
+    latestLines.current = lines;
+  }, [lines]);
   const suggestions = useMemo(
     () =>
       completionState.open
-        ? logcatCompletions(query, completionState.cursor, lines, mine, completionState.explicit)
+        ? logcatCompletions(query, completionState.cursor, latestLines.current, mine, completionState.explicit)
         : [],
-    [completionState.open, completionState.cursor, completionState.explicit, query, lines, mine],
+    [completionState.open, completionState.cursor, completionState.explicit, query, mine],
   );
   const completionVisible = completionState.open && suggestions.length > 0;
   const activeCompletionIndex = suggestions.length ? completionState.activeIndex % suggestions.length : 0;
@@ -207,7 +212,8 @@ export function LogcatView() {
       cursor: result.cursor,
       activeIndex: 0,
     });
-    requestAnimationFrame(() => {
+    // After React has put the text in the box, before the next key: a frame later a fast typist is already ahead.
+    queueMicrotask(() => {
       const input = filterInputRef.current;
       if (!input) return;
       input.focus();
@@ -421,7 +427,7 @@ export function LogcatView() {
               }}
               onMouseEnter={() => setCompletionState((state) => ({ ...state, activeIndex: index }))}
             >
-              <span className={styles.completionLabel}>{item.label}</span>
+              <HighlightedText className={styles.completionLabel} text={item.label} indices={item.indices} />
               {item.detail && (
                 <span className={styles.completionDetail}>{item.kind === "key" ? tx(item.detail) : item.detail}</span>
               )}
