@@ -92,6 +92,16 @@ it("indexes toolbar and status bar visibility in Appearance settings", () => {
   expect(labels).toContain("Show status bar");
 });
 
+it("binds the Appearance breadcrumbs toggle to the editor breadcrumbs setting", () => {
+  const appearance = BEHAVIOR_PAGES.find((p) => p.id === "appearance")!;
+  const uiOptions = appearance.sections!.find((s) => s.title === "UI Options")!;
+  expect(uiOptions.options).toContainEqual({
+    kind: "toggle",
+    key: "editor.breadcrumbs.show",
+    label: "Show breadcrumbs",
+  });
+});
+
 describe("the page a search names", () => {
   const notifications = page({
     id: "notifications",

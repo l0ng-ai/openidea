@@ -6512,6 +6512,7 @@
   "Show all": "Show all",
   "Show all modules": "Show all modules",
   "Show bottom arrows": "Show bottom arrows",
+  "Show breadcrumbs": "Show breadcrumbs",
   "Show console when a message is printed to standard error stream": "Show console when a message is printed to standard error stream",
   "Show console when a message is printed to standard output stream": "Show console when a message is printed to standard output stream",
   "Show diagnostic source and code on hover": "Show diagnostic source and code on hover",
