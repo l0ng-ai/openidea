@@ -1287,6 +1287,35 @@ describe("go to related rows (#9089)", () => {
     expect(backend.page.mock.calls[0]![4]).toBe("id = 42");
   });
 
+  it("lists a table that references itself once in each direction", async () => {
+    backend.driver = "postgres";
+    const parent = () => ({
+      schema: "public",
+      table: "orders",
+      columns: ["customer_id"],
+      refSchema: "public",
+      refTable: "orders",
+      refColumns: ["id"],
+    });
+    backend.completion = { source: { defaultSchema: "public", tables: [], foreignKeys: [parent()] } };
+    backend.page.mockResolvedValue({
+      status: "ok",
+      data: { ...orders, details: { ...orders.details, foreignKeys: [parent()] } },
+    });
+    render(
+      <>
+        <TableEditor input={tableInput("source", "public", "orders")} />
+        <ContextMenuHost />
+      </>,
+    );
+    const cell = await screen.findByRole("gridcell", { name: "42" });
+    fireEvent.mouseDown(cell, { button: 0 });
+    fireEvent.contextMenu(cell);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Go to Related Rows" }));
+    expect(await screen.findAllByRole("menuitem", { name: "orders (id)" })).toHaveLength(1);
+    expect(screen.getAllByRole("menuitem", { name: "orders (customer_id)" })).toHaveLength(1);
+  });
+
   it("opens related rows at the selected cell with the assigned shortcut and navigates by keyboard", async () => {
     backend.driver = "postgres";
     backend.page.mockResolvedValue({ status: "ok", data: orders });
