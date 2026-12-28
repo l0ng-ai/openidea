@@ -10,6 +10,7 @@ import { phpGenerateEntries } from "./generate";
 import { phpHighlight } from "./highlighting";
 import { phpInvertIfIntentions } from "./invertIf";
 import { phpIssetNestedAccessFixes, phpIssetNestedAccessIntentions } from "./issetNestedAccess";
+import { phpMissingKeywords } from "./keywords";
 import { phpLocalName } from "./locals";
 import { phpPromotePropertyIntentions } from "./promoteProperty";
 import { phpPropertyIntentions } from "./propertyActions";
@@ -64,6 +65,7 @@ function phpRanges(tree: Tree, doc: Text, rainbow?: (name: string) => string, fr
 const phpSemantics: LanguageSemantics = {
   constructAt: (state, pos) => phpConstructAt(state, pos, "php"),
   constructDocumentation: (name) => phpConstructDocumentation("php", name),
+  missingKeywords: phpMissingKeywords,
   fallbackRanges: (tree, doc, rainbow) => phpRanges(tree, doc, rainbow),
   rangesIn: (tree, doc, windows, rainbow) => ({
     syntax: [],

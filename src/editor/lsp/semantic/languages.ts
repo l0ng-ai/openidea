@@ -81,6 +81,8 @@ export interface LanguageSemantics {
   constructAt?(state: EditorState, pos: number): ConstructDoc | null;
   /** Construct documentation by name (completion item detail). */
   constructDocumentation?(name: string): string | null;
+  /** Keywords that fit where a word starts at `from`, but that the language's servers don't list. */
+  missingKeywords?(state: EditorState, from: number): string[];
   /** Bulb intentions contributed on this language's documents. */
   intentions?(view: EditorView): ContributedIntention[];
   /** Local fixes of the problems at `from..to` on this language's documents (also listed by ⌥↵ at the caret). */
