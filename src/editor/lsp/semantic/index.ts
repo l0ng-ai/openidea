@@ -153,8 +153,48 @@ export function semanticRanges(
   const format = editorPrefs().docstringFormat;
   const syntax = semantics?.syntaxRanges && tree ? semantics.syntaxRanges(tree, doc, symbols ?? new Map(), format) : [];
   const covered = rangeCoverage(syntax);
-  const serverRanges: Array<{ from: number; to: number }> = [];
-  const out: SemanticRange[] = [];
+  const kindOf = symbols ? (from: number, to: number) => symbols.get(`${from}:${to}`) : undefined;
+  const server = serverTokenRanges(doc, tokens, rainbow, semantics, tree, kindOf);
+  const out = server.marks.filter((r) => !covered(r.from, r.to));
+  if (semantics?.fallbackRanges && tree) {
+    const serverCovered = rangeCoverage(server.extents);
+    out.push(
+      ...semantics
+        .fallbackRanges(
+          tree,
+          doc,
+          rainbow ? (name) => `cm-sem-rainbow-${rainbowIndex(name)}` : undefined,
+          symbols ?? new Map(),
+        )
+        .filter((r) => !covered(r.from, r.to) && !serverCovered(r.from, r.to)),
+    );
+  }
+  out.push(...syntax);
+  return out.filter(nonEmpty).sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
+interface ServerTokenRanges {
+  /** Styled server marks, before syntax coverage; their `source` is undefined. */
+  marks: SemanticRange[];
+  /** Geometry of every valid token seen, for `fallbackRanges` coverage. */
+  extents: Array<{ from: number; to: number }>;
+}
+
+/**
+ * The marks `semanticRanges` gives `tokens`, with `kindOf` resolving each identifier's kind and `touch`
+ * skipping tokens that do not meet the windows being recomputed.
+ */
+function serverTokenRanges(
+  doc: Text,
+  tokens: SemanticTokens,
+  rainbow: boolean,
+  semantics: LanguageSemantics | undefined,
+  tree: Tree | undefined,
+  kindOf: ((from: number, to: number) => string | undefined) | undefined,
+  touch?: (from: number, to: number) => boolean,
+): ServerTokenRanges {
+  const marks: SemanticRange[] = [];
+  const extents: Array<{ from: number; to: number }> = [];
   const { data, tokenTypes, tokenModifiers } = tokens;
   // Servers with a `local` modifier (TypeScript) tell module-level variables apart.
   const marksLocals = tokenModifiers.includes("local");
@@ -169,8 +209,9 @@ export function semanticRanges(
     const from = l.from + Math.min(col, l.length);
     const to = Math.min(from + len, l.to);
     if (from >= to) continue;
+    if (touch && !touch(from, to)) continue;
     const type = tokenTypes[typeIdx] ?? "";
-    const kind = symbols?.get(`${from}:${to}`);
+    const kind = kindOf?.(from, to);
     const names: string[] = [];
     for (let b = 0; b < tokenModifiers.length; b++) if (mods & (1 << b)) names.push(tokenModifiers[b]!);
     const classes: string[] = [];
@@ -194,27 +235,12 @@ export function semanticRanges(
       (semantics?.isLocal
         ? semantics.isLocal({ type, modifiers: names, kind })
         : RAINBOW_TYPES.has(type) && (type === "parameter" || !marksLocals || names.includes("local")));
-    serverRanges.push({ from, to });
+    extents.push({ from, to });
     if (!classes.length && !local) continue;
-    if (covered(from, to)) continue;
     if (local) classes.push(`cm-sem-rainbow-${rainbowIndex(doc.sliceString(from, to))}`);
-    out.push({ from, to, className: classes.join(" ") });
+    marks.push({ from, to, className: classes.join(" ") });
   }
-  if (semantics?.fallbackRanges && tree) {
-    const serverCovered = rangeCoverage(serverRanges);
-    out.push(
-      ...semantics
-        .fallbackRanges(
-          tree,
-          doc,
-          rainbow ? (name) => `cm-sem-rainbow-${rainbowIndex(name)}` : undefined,
-          symbols ?? new Map(),
-        )
-        .filter((r) => !covered(r.from, r.to) && !serverCovered(r.from, r.to)),
-    );
-  }
-  out.push(...syntax);
-  return out.filter(nonEmpty).sort((a, b) => a.from - b.from || a.to - b.to);
+  return { marks, extents };
 }
 
 const markCache = new Map<string, Decoration>();
@@ -307,6 +333,17 @@ function lineWindows(doc: Text, ranges: ReadonlyArray<{ from: number; to: number
   return out;
 }
 
+/** `ranges` sorted and merged where they overlap. */
+function mergeRanges(ranges: ReadonlyArray<{ from: number; to: number }>) {
+  const out: Array<{ from: number; to: number }> = [];
+  for (const r of [...ranges].sort((a, b) => a.from - b.from || a.to - b.to)) {
+    const last = out.at(-1);
+    if (last && r.from <= last.to) last.to = Math.max(last.to, r.to);
+    else out.push({ from: r.from, to: r.to });
+  }
+  return out;
+}
+
 /** Whether two server answers carry the same tokens. */
 function sameTokens(a: SemanticTokens | null, b: SemanticTokens | null): boolean {
   if (!a || !b) return a === b;
@@ -357,6 +394,8 @@ const semanticPlugin = ViewPlugin.fromClass(
     private edited: Array<{ from: number; to: number }> | null = null;
     /** A whole-file `refreshSyntax` is queued; a later edit that would not need one still runs it. */
     private wholeQueued = false;
+    /** Edited ranges (in the current document) since the last whole-file answer, for a windowed server apply. */
+    private editRanges: Array<{ from: number; to: number }> | null = null;
     /** The tokens of a document the server answers by range, and the lines (0-based, inclusive) asked so far. */
     private ranged: { doc: Text; tokens: SemanticTokens; lines: Array<[number, number]> } | null = null;
     /** The range request in flight: one at a time, so fast scrolling doesn't pile them up. */
@@ -367,18 +406,19 @@ const semanticPlugin = ViewPlugin.fromClass(
       queueMicrotask(() => {
         if (!this.destroyed) this.decorate(this.view.state.doc, null);
       });
-      this.offReady = onLspRefresh("semanticTokens", () => this.refresh());
+      this.offReady = onLspRefresh("semanticTokens", () => this.refreshWhole());
       // A server whose request timed out while it was loading the project
       // (`csharp-ls: textDocument/semanticTokens/full timed out`) sends no
       // `workspace/semanticTokens/refresh` when the load ends; ask once its
       // long busy spell settles, like the other background features do.
-      this.offSettled = onServerSettled(() => this.refresh());
+      this.offSettled = onServerSettled(() => this.refreshWhole());
       // The language's parse-tree rules may arrive after this view opened (its module is lazy).
       this.offSemantics = onLanguageSemanticsChanged(() => {
         if (this.destroyed) return;
         const semantics = languageSemantics(docOf(this.view)?.language);
         if (semantics === this.semantics) return;
         this.semantics = semantics;
+        this.editRanges = null;
         if (!semantics) return;
         const last = this.last;
         if (last && last.doc === this.view.state.doc) this.decorate(last.doc, last.tokens);
@@ -394,6 +434,7 @@ const semanticPlugin = ViewPlugin.fromClass(
       // The parser and the document's language are reconfigured in separate transactions.
       const switched = semantics !== this.semantics;
       this.semantics = semantics;
+      if (switched) this.editRanges = null;
       // The answer in flight is for text that is gone; `run` starts over once the edits settle.
       if (u.docChanged) {
         this.cancelRange();
@@ -422,12 +463,22 @@ const semanticPlugin = ViewPlugin.fromClass(
           }));
           const reach = semantics.rangesReach ?? 0;
           const end = u.state.doc.length;
-          u.changes.iterChangedRanges(
-            (_fromA, _toA, from, to) => void ranges.push({ from, to: Math.min(end, to + reach) }),
-          );
+          const changed: Array<{ from: number; to: number }> = [];
+          u.changes.iterChangedRanges((_fromA, _toA, from, to) => {
+            const range = { from, to: Math.min(end, to + reach) };
+            ranges.push(range);
+            changed.push(range);
+          });
           this.pending = ranges;
           this.pendingEdit = true;
           if (!queued) queueMicrotask(() => this.refreshWindows());
+          if (u.docChanged) {
+            const edits = (this.editRanges ?? []).map((r) => ({
+              from: u.changes.mapPos(r.from, -1),
+              to: u.changes.mapPos(r.to, 1),
+            }));
+            this.editRanges = mergeRanges([...edits, ...changed]);
+          }
         } else if (edited) {
           // Without parse-tree colours only the server marks an edit changed can go, and only there.
           const queued = this.edited !== null;
@@ -452,6 +503,7 @@ const semanticPlugin = ViewPlugin.fromClass(
       // The None highlighting level takes the semantic colouring out too; coming back
       // re-decorates from the cached answer without a new request.
       if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setHighlightingLevel)))) {
+        this.editRanges = null;
         const last = this.last;
         queueMicrotask(() => {
           if (this.destroyed) return;
@@ -468,6 +520,7 @@ const semanticPlugin = ViewPlugin.fromClass(
       this.rainbow = rainbow;
       this.dimInactive = dimInactive;
       this.docstringFormat = docstringFormat;
+      this.editRanges = null;
       const last = this.last;
       // Settings arrive as a compartment reconfiguration; no dispatching inside an update.
       if (last && last.doc === u.state.doc)
@@ -478,6 +531,11 @@ const semanticPlugin = ViewPlugin.fromClass(
         this.coloured = null;
         this.refresh();
       }
+    }
+    /** A server-requested refresh or a busy spell ending decorates the whole file, as opening it does. */
+    private refreshWhole() {
+      this.editRanges = null;
+      this.refresh();
     }
     /**
      * `refreshSyntax` limited to the queued ranges and the viewport, through `rangesIn`: there the marks come out
@@ -543,6 +601,95 @@ const semanticPlugin = ViewPlugin.fromClass(
         if (nonEmpty(r) && touches(r) && !covered(r.from, r.to) && !retainedCovered(r.from, r.to))
           add.push(markFor(r.className, r.source).range(r.from, r.to));
       return deco.update({ filter: keep, filterFrom: w.from, filterTo: w.to, add, sort: true });
+    }
+    /**
+     * `deco` with window `w`'s parse-tree and server marks replaced by a fresh pass: shown `syntax` ranges win
+     * over the fresh `server` marks, which win over `fallback`; marks outside `w` stay mapped.
+     */
+    private applyServerWindowRanges(
+      deco: DecorationSet,
+      doc: Text,
+      w: { from: number; to: number },
+      syntax: SemanticRange[],
+      server: SemanticRange[],
+      fallback: SemanticRange[],
+    ): DecorationSet {
+      const touches = (r: { from: number; to: number }) => r.from <= w.to && r.to >= w.from;
+      const shown = syntax.filter((r) => nonEmpty(r) && touches(r));
+      const covered = rangeCoverage([...shown]);
+      const add: Range<Decoration>[] = shown.map((r) => markFor(r.className, r.source).range(r.from, r.to));
+      for (const r of server)
+        if (nonEmpty(r) && touches(r) && !covered(r.from, r.to))
+          add.push(markFor(r.className, r.source, doc.sliceString(r.from, r.to)).range(r.from, r.to));
+      for (const r of fallback)
+        if (nonEmpty(r) && touches(r) && !covered(r.from, r.to))
+          add.push(markFor(r.className, r.source).range(r.from, r.to));
+      return deco.update({ filter: () => false, filterFrom: w.from, filterTo: w.to, add, sort: true });
+    }
+    /**
+     * Applies a fresh whole-file server answer to the edited and visible lines only, as `refreshWindows`
+     * recomputes the parse tree: the rest of the file keeps its mapped marks. Returns false when the language
+     * has no windowed semantics or the file's windows are past the limits, so the caller decorates all of it.
+     */
+    private applyServerWindows(doc: Text, tokens: SemanticTokens): boolean {
+      const state = this.view.state;
+      if (state.doc !== doc || highlightingLevelOf(state) === "none") return false;
+      const semantics = languageSemantics(docOf(this.view)?.language);
+      const edits = this.editRanges;
+      if (!semantics?.rangesIn || !edits) return false;
+      const windows = lineWindows(doc, [...edits, this.view.viewport]);
+      if (windows.length > MAX_WINDOWS || windows.reduce((n, w) => n + w.to - w.from, 0) > doc.length / 2) return false;
+      const tree = syntaxTree(state);
+      const rainbow = this.rainbow;
+      const { syntax, fallback } = semantics.rangesIn(
+        tree,
+        doc,
+        windows,
+        rainbow ? (name) => `cm-sem-rainbow-${rainbowIndex(name)}` : undefined,
+        editorPrefs().docstringFormat,
+      );
+      const within = (from: number, to: number) => windows.some((w) => from <= w.to && to >= w.from);
+      let wholeSymbols: Map<string, string> | null = null;
+      const kindOf = semantics.symbolKindAt
+        ? (from: number, to: number) => semantics.symbolKindAt!(tree, doc, from, to)
+        : semantics.symbolKinds
+          ? (from: number, to: number) => {
+              if (!wholeSymbols) wholeSymbols = semantics.symbolKinds!(tree, doc);
+              return wholeSymbols.get(`${from}:${to}`);
+            }
+          : undefined;
+      const server = serverTokenRanges(doc, tokens, rainbow, semantics, tree, kindOf, within);
+      const covered = rangeCoverage([...syntax]);
+      const serverCovered = rangeCoverage(server.extents);
+      const freshFallback = fallback.filter(
+        (r) => nonEmpty(r) && !covered(r.from, r.to) && !serverCovered(r.from, r.to),
+      );
+      const serverMarks = server.marks.filter((r) => !covered(r.from, r.to));
+      let deco = state.field(semanticField);
+      for (const w of windows) deco = this.applyServerWindowRanges(deco, doc, w, syntax, serverMarks, freshFallback);
+      this.view.dispatch({ effects: setSemantic.of(deco) });
+      this.last = { doc, tokens };
+      this.decorated = null;
+      this.editRanges = null;
+      this.pending = null;
+      this.pendingEdit = false;
+      const firstLine = doc.lineAt(windows[0]!.from).number;
+      const lastLine = doc.lineAt(windows.at(-1)!.to).number;
+      let whole =
+        firstLine === 1 && lastLine === doc.lines && windows[0]!.from === 0 && windows.at(-1)!.to === doc.length;
+      for (let i = 1; whole && i < windows.length; i++)
+        whole = doc.lineAt(windows[i]!.from).number === doc.lineAt(windows[i - 1]!.to).number + 1;
+      if (whole) {
+        this.sliceToken++;
+        this.settle.cancel();
+        this.unsettled = false;
+        this.wholeQueued = false;
+        this.edited = null;
+        this.coloured = doc;
+      }
+      // Otherwise the settle pass still under way paints the remaining lines; `applyWindowRanges`
+      // keeps these fresh server marks (not `languageSyntax`) while recomputing the parse tree.
+      return true;
     }
     /**
      * The whole-file pass `settle` runs. When the language's `rangesIn` can compute any window on its own
@@ -656,6 +803,7 @@ const semanticPlugin = ViewPlugin.fromClass(
     }
     decorate(doc: Text, tokens: SemanticTokens | null) {
       this.last = { doc, tokens };
+      this.editRanges = null;
       this.unsettled = false;
       this.sliceToken++;
       if (highlightingLevelOf(this.view.state) === "none") {
@@ -713,6 +861,7 @@ const semanticPlugin = ViewPlugin.fromClass(
         const tokens = await lspRequest(() => commands.lspSemanticTokens(doc.doc));
         if (view.state.doc !== state.doc) return this.refresh();
         this.cancelRange();
+        const wasRanged = this.ranged !== null;
         if (tokens?.byRange) {
           // Marks mapped from before stay until the first range answer replaces them.
           this.ranged = { doc: state.doc, tokens: { ...tokens, data: [] }, lines: [] };
@@ -722,8 +871,18 @@ const semanticPlugin = ViewPlugin.fromClass(
         // No server marks to add or take away, and the parse tree's are up to date.
         if (this.coloured === state.doc && this.last && !this.last.tokens?.data.length && !tokens?.data.length) {
           this.last = { doc: state.doc, tokens };
+          this.editRanges = null;
           return;
         }
+        // After an edit the answer updates the edited and visible lines only; the mapped marks elsewhere
+        // stay until the lines they belong to are edited or scrolled into view.
+        if (
+          !wasRanged &&
+          tokens?.data.length &&
+          this.last?.tokens?.data.length &&
+          this.applyServerWindows(state.doc, tokens)
+        )
+          return;
         this.decorate(state.doc, tokens);
       } catch (e) {
         if (isUnavailable(e)) semanticBackoff.mark(doc.doc);
