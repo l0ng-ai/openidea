@@ -132,7 +132,7 @@ struct LaunchEnv {
 impl LaunchEnv {
     /// The names that decide whether the program gets the Auto mode's proxy.
     fn names(&self) -> impl Iterator<Item = &str> {
-        self.vars.keys().map(String::as_str).chain(self.no_auto_proxy.then_some("HTTPS_PROXY"))
+        self.vars.keys().map(String::as_str).chain(self.no_auto_proxy.then_some(ide_core::process::NO_AUTO_PROXY))
     }
 }
 
