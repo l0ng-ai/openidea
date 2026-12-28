@@ -100,6 +100,9 @@ describe("PHPStan inspections", () => {
       "builtin:php-dirname-file",
       "builtin:php-isset-coalesce",
       "builtin:php-is-null",
+      "builtin:php-get-class",
+      "builtin:php-type-cast",
+      "builtin:php-combined-assignment",
       "builtin:php-unnecessary-else-branch",
       "builtin:php-switch-match",
     ]);
