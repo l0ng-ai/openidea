@@ -17,7 +17,10 @@ use ide_host::{
         vcs::vcs_commit,
     },
 };
-use ide_workspace::{FileMove, SettingsScope};
+use ide_workspace::{
+    FileMove, SettingsScope,
+    documents::{DocumentObserver, EditOrigin},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -735,6 +738,93 @@ async fn agent_review_a_refactoring_during_a_turn_is_the_users() {
         assert_eq!(answer.text, "Two\nsame\nagent\n");
         assert_eq!(answer.hunks[0].old_text, "old\n");
     }
+}
+
+/// Has these files read again when undo or redo has written them and is about to say so.
+struct ReadMeanwhile(std::sync::Weak<ide_agent::AgentManager>, Vec<PathBuf>);
+
+impl DocumentObserver for ReadMeanwhile {
+    fn moved(&self, _: &Path, _: &Path) {
+        if let Some(agents) = self.0.upgrade() {
+            agents.notify_fs_changes(&self.1, false);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_a_refactoring_undone_or_redone_during_a_turn_is_the_users() {
+    let f = Fixture::new();
+    let [edited, from] = ["edited", "One"].map(|name| f.write(name, "One\nsame\nold\n"));
+    let to = f.root.join("Two");
+    f.commit();
+    let id = f.start().await;
+    for path in [&edited, &from] {
+        fs::write(path, "One\nsame\nagent\n").unwrap();
+    }
+    f.notify(&[edited.clone(), from.clone()]);
+    f.count(2).await;
+    let project = f.host.project("main").unwrap();
+    let rename = FileEdit::Rename { from: from.clone().into(), to: to.clone().into() };
+    let files = vec![first_line(&edited, "Two"), first_line(&from, "Two"), rename];
+    let edit = WorkspaceEdit { files, ..Default::default() };
+    let step = project.documents.apply_workspace_edit_quietly(&edit).unwrap().unwrap();
+    let reader = ReadMeanwhile(Arc::downgrade(&project.agents), vec![edited.clone(), from.clone(), to.clone()]);
+    project.documents.add_observer(Arc::new(reader));
+    let check = |moved: &Path, text: &str| {
+        for path in [&edited, moved] {
+            let answer = project.agents.review_hunks(path).unwrap();
+            assert_eq!(answer.text, text, "{}", path.display());
+            let old: Vec<_> = answer.hunks.iter().map(|h| h.old_text.as_str()).collect();
+            assert_eq!(old, ["old\n"], "the user's line is among the agent's in {}", path.display());
+        }
+        assert_eq!(project.agents.review_files().len(), 2);
+    };
+    for _ in 0..2 {
+        undo_workspace_edit(&f.host, "main", step).await.unwrap();
+        check(&from, "One\nsame\nagent\n");
+        redo_workspace_edit(&f.host, "main", step).await.unwrap();
+        check(&to, "Two\nsame\nagent\n");
+    }
+    // What the agent writes afterwards is still its own.
+    fs::write(&edited, "Two\nagent\nagent\n").unwrap();
+    f.notify(std::slice::from_ref(&edited));
+    f.finish(&id).await;
+    let answer = project.agents.review_hunks(&edited).unwrap();
+    assert_eq!(answer.hunks.iter().map(|h| h.old_text.as_str()).collect::<Vec<_>>(), ["same\nold\n"]);
+}
+
+/// The agent writes a file the undo has already put back, before the undo is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_what_the_agent_writes_during_an_undo_is_its_own() {
+    struct Agent(PathBuf);
+    impl DocumentObserver for Agent {
+        fn observes_text(&self, _: &Path) -> bool {
+            true
+        }
+        fn text_changed(&self, _: &Path, origin: EditOrigin, _: &str, _: &str) {
+            if origin == EditOrigin::Ide {
+                fs::write(&self.0, "One\nsame\nagent\n").unwrap();
+            }
+        }
+    }
+    let f = Fixture::new();
+    let (closed, open) = (f.write("closed", "One\nsame\nold\n"), f.write("open", "One\nsame\nold\n"));
+    f.commit();
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    project.documents.open(&open).unwrap();
+    let edit =
+        WorkspaceEdit { files: [&closed, &open].map(|path| first_line(path, "Two")).into(), ..Default::default() };
+    let step = project.documents.apply_workspace_edit_quietly(&edit).unwrap().unwrap();
+    project.documents.add_observer(Arc::new(Agent(closed.clone())));
+    undo_workspace_edit(&f.host, "main", step).await.unwrap();
+    f.notify(std::slice::from_ref(&closed));
+    let files = f.finish(&id).await;
+    assert_eq!(files.iter().map(|file| &file.path.0).collect::<Vec<_>>(), [&closed]);
+    let answer = project.agents.review_hunks(&closed).unwrap();
+    assert_eq!(answer.text, "One\nsame\nagent\n");
+    assert_eq!(answer.hunks.iter().map(|h| h.old_text.as_str()).collect::<Vec<_>>(), ["old\n"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
