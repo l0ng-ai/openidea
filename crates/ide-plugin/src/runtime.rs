@@ -594,8 +594,8 @@ pub trait HostApi: Send + Sync {
     fn open_project(&self, client: Option<&str>, path: String, new_window: bool) -> Result<(), HostError>;
     /// Shows `prompt` in `client`'s window and waits for the answer until the
     /// user gives one or `cancel` fires: the chosen keys (`QuickPick`), the
-    /// text (`Input`, one element) or any value (`Confirm`: OK); `None` when
-    /// dismissed.
+    /// text (`Input`, one element), the pressed DOM key (`ReadKey`, one element)
+    /// or any value (`Confirm`: OK, `Message`); `None` when dismissed.
     fn ask(
         &self,
         client: Option<&str>,

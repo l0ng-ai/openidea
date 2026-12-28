@@ -4541,11 +4541,63 @@ fn search_picker_requires_api_1_26() {
     let copy = f._tmp.path().join("old-picker");
     copy_dir(&sample("pick-at"), &copy);
     let manifest = copy.join("plugin.toml");
-    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.26", "^1.22");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.27", "^1.22");
     std::fs::write(manifest, text).unwrap();
     f.install(&copy);
     let error = f.run("test.pick-at", "pick-search", None).unwrap_err();
     assert!(error.contains("ui.pick-search") && error.contains("1.26"), "{error}");
+}
+
+#[test]
+fn read_key_returns_the_pressed_key_and_excludes_the_wait_from_the_budget() {
+    use ide_plugin::Prompt;
+    let f = fixture(Limits { timeout: Duration::from_millis(500), ..Limits::default() });
+    let info = f.install(&sample("pick-at"));
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let ask = |answer: Option<&[&str]>, delay: Duration| {
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| f.run("test.pick-at", "read-key", None));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let (client, prompt_id, prompt) = loop {
+                let asked = f.take_events().into_iter().find_map(|(client, e)| match e {
+                    PluginEvent::PromptRequested { prompt_id, prompt, .. } => Some((client, prompt_id, prompt)),
+                    _ => None,
+                });
+                if let Some(asked) = asked {
+                    break asked;
+                }
+                assert!(Instant::now() < deadline && !running.is_finished(), "the command never asked");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(client.as_deref(), Some("main"));
+            std::thread::sleep(delay);
+            let answer = answer.map(|a| a.iter().map(|s| (*s).to_owned()).collect());
+            assert!(f.host.answer_prompt(&prompt_id, answer));
+            (running.join().unwrap(), prompt)
+        })
+    };
+
+    let (result, prompt) = ask(Some(&["Escape"]), Duration::from_millis(1200));
+    assert_eq!(prompt, Prompt::ReadKey);
+    assert_eq!(result.unwrap().as_deref(), Some("Escape"), "the wait is not part of the 500 ms budget");
+
+    let (result, prompt) = ask(None, Duration::ZERO);
+    assert_eq!(prompt, Prompt::ReadKey);
+    assert_eq!(result.unwrap().as_deref(), Some("none"), "dismissed when the editor loses focus");
+}
+
+#[test]
+fn read_key_requires_api_1_27() {
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("old-read-key");
+    copy_dir(&sample("pick-at"), &copy);
+    let manifest = copy.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.27", "^1.26");
+    std::fs::write(manifest, text).unwrap();
+    f.install(&copy);
+    let error = f.run("test.pick-at", "read-key", None).unwrap_err();
+    assert!(error.contains("ui.read-key") && error.contains("1.27"), "{error}");
 }
 
 #[test]

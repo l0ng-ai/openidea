@@ -303,6 +303,10 @@ mod imp {
         wit::ui::input_multiline(prompt, value).map_err(error)
     }
 
+    pub fn read_key() -> Result<Option<String>, Error> {
+        wit::ui::read_key().map_err(error)
+    }
+
     pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
         wit::ui::confirm(title, body).map_err(error)
     }
@@ -3151,6 +3155,16 @@ pub fn input(prompt: &str, value: Option<&str>) -> Result<Option<String>, Error>
 /// on Cmd/Ctrl+Enter.
 pub fn input_multiline(prompt: &str, value: Option<&str>) -> Result<Option<String>, Error> {
     imp::input_multiline(prompt, value)
+}
+
+/// Reads the next key pressed in the calling window's focused editor (API 1.27)
+/// as its DOM `KeyboardEvent.key` string (`"a"`, `"Escape"`, `"ArrowUp"`, …),
+/// or `None` when the editor loses focus, the prompt closes or the call is
+/// cancelled. Auto-repeat, IME composition and a bare modifier key are ignored;
+/// the editor does not handle the returned key. Same window rules as [`pick`],
+/// needs no capability, and waiting doesn't count against the call's budget.
+pub fn read_key() -> Result<Option<String>, Error> {
+    imp::read_key()
 }
 
 /// Asks for confirmation: `true` on OK, `false` on Cancel or Escape.

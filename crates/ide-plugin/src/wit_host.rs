@@ -736,7 +736,8 @@ impl StoreData {
                 Prompt::QuickPick { .. }
                 | Prompt::Input { multiline: false, .. }
                 | Prompt::Confirm { .. }
-                | Prompt::Message { .. },
+                | Prompt::Message { .. }
+                | Prompt::ReadKey,
                 Some(client),
             ) => Some(client.clone()),
             _ => {
@@ -1274,6 +1275,14 @@ impl ui::Host for StoreData {
         let prompt =
             Prompt::Input { prompt: clip(prompt, MAX_TITLE), value: value.map(|v| clip(v, 4096)), multiline: true };
         Ok(self.ask(prompt).map(|answer| answer.and_then(|text| text.into_iter().next())))
+    }
+
+    fn read_key(&mut self) -> Fallible<Option<String>> {
+        let answer = (|| {
+            self.host.require_api("ui.read-key", 27).map_err(to_wit)?;
+            self.ask(Prompt::ReadKey).map(|answer| answer.and_then(|keys| keys.into_iter().next()))
+        })();
+        Ok(answer)
     }
 
     fn confirm(&mut self, title: String, body: String) -> Fallible<bool> {

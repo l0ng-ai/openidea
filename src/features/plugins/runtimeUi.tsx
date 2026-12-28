@@ -55,7 +55,14 @@ import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setPluginDecorations } from "./decorations";
 import { setPluginConsoleLinks, setPluginConsoleRules } from "./consoleRules";
-import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
+import {
+  activeEditor,
+  editorsFor,
+  focusedCellEditor,
+  onEditorEvent,
+  useEditorRegistry,
+  type TextEditorHandle,
+} from "@/editor/api";
 import { openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
@@ -66,7 +73,7 @@ import { tx, VerbatimTextContext } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { ipcPath } from "@/platform/paths";
-import { shortcutLabel } from "@/platform/keymap";
+import { shortcutLabel, suspendKeyboardDispatch } from "@/platform/keymap";
 import { BarButton } from "@/ui/BarButton";
 import { Icon, Menu, type MenuItem } from "@/ui";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
@@ -743,6 +750,66 @@ function trackWorkbenchEvents(): () => void {
 
 const openPrompts = new Map<string, AbortController>();
 
+/** Keys that only change another key's meaning, never a key on their own. */
+const BARE_EDITOR_MODIFIERS = new Set(["Alt", "AltGraph", "Control", "Meta", "Shift"]);
+
+/** The editor that has keyboard focus: an editor tab, a diff pane or a notebook cell. */
+function focusedEditorView(): EditorView | null {
+  const active = document.activeElement;
+  const view =
+    (active instanceof HTMLElement ? EditorView.findFromDOM(active) : null) ??
+    focusedCellEditor() ??
+    activeEditor()?.view ??
+    null;
+  return view?.hasFocus ? view : null;
+}
+
+/**
+ * Waits for the next key press in the focused editor (`ui.read-key`, API 1.27).
+ * Returns `KeyboardEvent.key`, or `null` when no editor has focus, focus leaves
+ * it or `signal` aborts. Auto-repeat, IME composition and a bare modifier key
+ * are ignored; the returned key is consumed so the editor does not handle it.
+ */
+function readEditorKey(signal: AbortSignal): Promise<string | null> {
+  return new Promise((resolve) => {
+    const view = focusedEditorView();
+    if (!view || signal.aborted) {
+      resolve(null);
+      return;
+    }
+    // The IDE keymap listens on the window before the editor sees a key; pause it
+    // so Escape, Enter and Backspace come back instead of running a workbench action.
+    const resumeKeys = suspendKeyboardDispatch();
+    let settled = false;
+    const finish = (key: string | null) => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener("keydown", onKeyDown, true);
+      view.contentDOM.removeEventListener("blur", onBlur);
+      view.contentDOM.removeEventListener("focusout", onBlur);
+      window.removeEventListener("blur", onBlur);
+      signal.removeEventListener("abort", onAbort);
+      resumeKeys();
+      resolve(key);
+    };
+    const onAbort = () => finish(null);
+    const onBlur = () => finish(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || event.key === "Process") return;
+      if (BARE_EDITOR_MODIFIERS.has(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      finish(event.key);
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    view.contentDOM.addEventListener("blur", onBlur);
+    view.contentDOM.addEventListener("focusout", onBlur);
+    window.addEventListener("blur", onBlur);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** The user's answer in the shape `plugin_answer_prompt` takes: `null` when dismissed. */
 async function askUser(
   pluginId: string,
@@ -830,6 +897,10 @@ async function askUser(
         verbatim: true,
       });
       return text === null ? null : [text];
+    }
+    case "readKey": {
+      const key = await readEditorKey(signal);
+      return key === null ? null : [key];
     }
     case "confirm":
       return (await confirm({ title: prompt.title, message: prompt.message, ok: tx("OK"), signal, verbatim: true }))

@@ -266,7 +266,7 @@ pub struct ProgramChange {
 }
 
 /// What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
-/// `ui.input-multiline`, `ui.confirm`, `ui.message`).
+/// `ui.input-multiline`, `ui.confirm`, `ui.message`, `ui.read-key`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Prompt {
@@ -326,6 +326,7 @@ pub enum Prompt {
         host: String,
         session_only: bool,
     },
+    ReadKey,
 }
 
 /// Kinds of workbench events a plugin can subscribe to (`on-event:<kind>`).

@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
+import { _setActiveEditor, type TextEditorHandle } from "@/editor/api";
+import { keyboardDispatchSuspended } from "@/platform/keymap";
 import type { RemoteSession } from "@/bindings";
 import { useRemote } from "@/platform/remote";
 import {
@@ -319,5 +322,120 @@ describe("plugin notification muting scope", () => {
       "plugins:alpha:Sync done",
       "plugins:beta:Sync done",
     ]);
+  });
+});
+
+describe("plugin read-key prompt", () => {
+  let answerPrompt: ReturnType<typeof vi.fn<PluginsBackend["answerPrompt"]>>;
+  let views: EditorView[] = [];
+
+  beforeEach(() => {
+    answerPrompt = vi.fn<PluginsBackend["answerPrompt"]>().mockResolvedValue(undefined);
+    setPluginsBackend({ ...createMemoryPluginsBackend(), answerPrompt });
+    views = [];
+  });
+
+  afterEach(() => {
+    for (const view of views.splice(0)) {
+      view.destroy();
+      view.dom.remove();
+    }
+    _setActiveEditor(null);
+    setPluginsBackend(null);
+    vi.restoreAllMocks();
+  });
+
+  function focusedEditor(doc = "abc") {
+    const view = new EditorView({ doc, parent: document.body });
+    views.push(view);
+    _setActiveEditor({ view, ctx: {} as TextEditorHandle["ctx"] });
+    view.focus();
+    expect(view.hasFocus).toBe(true);
+    return view;
+  }
+
+  const request = (promptId: string) =>
+    act(
+      () =>
+        void handleRuntimeEvent({
+          type: "promptRequested",
+          pluginId: "p",
+          promptId,
+          prompt: { kind: "readKey" },
+        }),
+    );
+
+  it("consumes the next key of the focused editor and answers with KeyboardEvent.key", async () => {
+    const view = focusedEditor();
+    const reachedEditor = vi.fn();
+    view.contentDOM.addEventListener("keydown", reachedEditor);
+    request("1");
+    expect(keyboardDispatchSuspended()).toBe(true);
+    let event: KeyboardEvent | undefined;
+    act(() => {
+      event = new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true });
+      view.contentDOM.dispatchEvent(event);
+    });
+    await vi.waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("1", ["Backspace"]));
+    expect(event?.defaultPrevented).toBe(true);
+    expect(reachedEditor).not.toHaveBeenCalled();
+    expect(view.state.doc.toString()).toBe("abc");
+    expect(keyboardDispatchSuspended()).toBe(false);
+  });
+
+  it("ignores auto-repeat, IME composition and bare modifier keys", async () => {
+    const view = focusedEditor();
+    request("2");
+    act(() => {
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "a", repeat: true, bubbles: true, cancelable: true }),
+      );
+      const composing = new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true });
+      Object.defineProperty(composing, "isComposing", { value: true });
+      view.contentDOM.dispatchEvent(composing);
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Process", bubbles: true, cancelable: true }));
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Shift", shiftKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    await Promise.resolve();
+    expect(answerPrompt).not.toHaveBeenCalled();
+    act(() => {
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("2", ["Enter"]));
+
+    answerPrompt.mockClear();
+    request("2b");
+    act(() => {
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("2b", ["Escape"]));
+  });
+
+  it("answers null when no editor is focused or focus leaves it", async () => {
+    request("3");
+    await vi.waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("3", null));
+    answerPrompt.mockClear();
+
+    const view = focusedEditor();
+    request("4");
+    expect(keyboardDispatchSuspended()).toBe(true);
+    act(() => view.contentDOM.blur());
+    await vi.waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("4", null));
+    expect(keyboardDispatchSuspended()).toBe(false);
+  });
+
+  it("stops waiting and resumes keys when the prompt is closed", async () => {
+    const view = focusedEditor();
+    request("5");
+    expect(keyboardDispatchSuspended()).toBe(true);
+    act(() => void handleRuntimeEvent({ type: "promptClosed", promptId: "5" }));
+    expect(keyboardDispatchSuspended()).toBe(false);
+    act(() => {
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true }));
+    });
+    await Promise.resolve();
+    expect(answerPrompt).not.toHaveBeenCalled();
   });
 });
