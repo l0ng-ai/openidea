@@ -1,4 +1,6 @@
 {
+  "Add PHPDoc": "Add PHPDoc",
+  "Update PHPDoc": "Update PHPDoc",
   "Resolve using Left": "Resolve using Left",
   "Resolve using Right": "Resolve using Right",
   "Discard changes made in Result and reload the conflict from disk?": "Discard changes made in Result and reload the conflict from disk?",
