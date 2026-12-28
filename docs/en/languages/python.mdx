@@ -392,7 +392,7 @@ In a project with a `manage.py` (the deepest one whose folder contains the activ
 
 - The input box is a plain text box: there is no completion or syntax highlighting.
 - A running command cannot be interrupted: **Stop Console** and **Restart Console** end the process (and its variables).
-- The command history is kept in memory only. It survives **Restart Console**, but changing the project stops the console and clears its output, variables and history, and nothing is saved across IDE sessions.
+- The command history is saved per project and is there again after a restart; the output and the variables are not. Changing the project stops the console and clears them.
 - Only the last 1,000,000 characters of output are kept.
 
 ## Debugging
