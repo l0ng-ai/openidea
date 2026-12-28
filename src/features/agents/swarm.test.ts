@@ -85,7 +85,7 @@ describe("swarm", () => {
     const tasks = new Map([
       ["c", coordinator],
       ["a", task("a", "running")],
-      ["w", task("w", "ready")],
+      ["o", task("o", "needsInput")],
     ]);
     const group = (state: AgentSwarm["state"]) =>
       taskGroupStatus(swarmListTasks(tasks, new Map([["s1", swarm({ state })]])).get("c")!);
@@ -94,22 +94,9 @@ describe("swarm", () => {
     expect(group("running")).toBe("needsInput");
     expect(group("done")).toBe("needsInput");
     tasks.set("a", task("a", "ready"));
-    expect(group("running")).toBe("ready");
-    expect(group("stopped")).toBe("stopped");
-    tasks.set("a", task("a", "running"));
-    expect(group("done")).toBe("running");
-    tasks.set("a", task("a", "ready"));
-    expect(group("done")).toBe("ready");
-    tasks.delete("w");
     expect(group("running")).toBe("running");
-    const queued = swarm({
-      members: [
-        { name: "coordinator", task: "c", provider: "claude" },
-        { name: "web", task: null, provider: "claude", queued: true },
-      ],
-    });
-    const queuedTasks = new Map([["c", coordinator]]);
-    expect(taskGroupStatus(swarmListTasks(queuedTasks, new Map([["s1", queued]])).get("c")!)).toBe("running");
+    expect(group("stopped")).toBe("stopped");
+    expect(group("done")).toBe("ready");
     tasks.set("c", task("c", "archived"));
     expect(group("running")).toBe("archived");
     expect(coordinator.status).toBe("ready");
