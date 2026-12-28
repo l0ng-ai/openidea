@@ -46,3 +46,13 @@ it("chooses an installed Maven runner JRE in project scope and returns to Projec
   fireEvent.click(screen.getByRole("option", { name: "Use Project JDK" }));
   expect(stagedValue(useSettingsDialog.getState(), "project", "languages.java.maven.runnerJre")).toBe("");
 });
+
+it("stages the Maven VM options the runner passes as MAVEN_OPTS", () => {
+  render(
+    <PageContext.Provider value={MAVEN_CONTEXT}>
+      <MavenPage />
+    </PageContext.Provider>,
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "VM Options" }), { target: { value: "-Xmx2g" } });
+  expect(stagedValue(useSettingsDialog.getState(), "project", "languages.java.maven.vmOptions")).toBe("-Xmx2g");
+});

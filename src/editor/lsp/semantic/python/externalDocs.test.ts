@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { describe, expect, it, vi } from "vitest";
+import { EditorState, Text } from "@codemirror/state";
 import { completedSyntaxState } from "@/test/syntax";
 import { findLanguageDescription, loadSupport } from "../../../core/cm/languages";
 import type { ExternalDocMapping } from "@/platform/externalDocsSettings";
@@ -9,6 +9,7 @@ import {
   pythonExternalDocUrl,
   pythonExternalDocUrlInText,
   pythonImportBindings,
+  pythonImports,
   resolvePythonChain,
   resolvePythonExternalDoc,
 } from "./externalDocs";
@@ -217,6 +218,9 @@ describe("Python external documentation URLs", () => {
     expect(pythonDottedChainAt("", 0)).toBeNull();
     expect(pythonDottedChainAt("x", -1)).toBeNull();
     expect(pythonDottedChainAt("x", 2)).toBeNull();
+    expect(pythonDottedChainAt(Text.of(["result = np.linalg.norm(data)"]), text.indexOf("norm") + 1)).toBe(
+      "np.linalg.norm",
+    );
   });
 
   it("resolves chains in source text through imports and user mappings", () => {
@@ -260,5 +264,40 @@ describe("Python external documentation URLs", () => {
     expect(pythonExternalDocUrl(state, fstringHead)).toBe(`${LIBRARY}json.html`);
     const callPos = source.lastIndexOf("loads") + 2;
     expect(pythonExternalDocUrl(state, callPos)).toBe(`${LIBRARY}json.html#json.loads`);
+  });
+
+  it("parses a document snapshot's imports once and invalidates the cache on edits", async () => {
+    const python = await loadSupport(findLanguageDescription("Python", "demo.py")!);
+    const source = ["import numpy as np", "value = np.array([1, 2])", "other = np.linalg.norm(value)"].join("\n");
+    const state = completedSyntaxState(EditorState.create({ doc: source, extensions: [python!] }));
+    const editedSource = source.replace("import numpy as np", "import pandas as np");
+    const edited = completedSyntaxState(
+      state.update({
+        changes: { from: 0, to: "import numpy as np".length, insert: "import pandas as np" },
+      }).state,
+    );
+    const scans = vi.spyOn(Text.prototype, "iterLines");
+    const copies = vi.spyOn(Text.prototype, "toString");
+    try {
+      expect(pythonExternalDocUrl(state, source.indexOf("array") + 2)).toBe(
+        "https://numpy.org/doc/stable/reference/generated/numpy.array.html",
+      );
+      expect(pythonExternalDocUrl(state, source.indexOf("norm") + 1)).toBe(
+        "https://numpy.org/doc/stable/reference/generated/numpy.linalg.norm.html",
+      );
+      expect(pythonImports(state.doc)).toBe(pythonImports(state.doc));
+      expect(pythonImportBindings(state.doc).get("np")).toBe("numpy");
+      expect(scans).toHaveBeenCalledTimes(1);
+      expect(copies).not.toHaveBeenCalled();
+
+      expect(pythonExternalDocUrl(edited, editedSource.indexOf("array") + 2)).toBe(
+        "https://pandas.pydata.org/docs/reference/api/pandas.array.html",
+      );
+      expect(scans).toHaveBeenCalledTimes(2);
+      expect(copies).not.toHaveBeenCalled();
+    } finally {
+      scans.mockRestore();
+      copies.mockRestore();
+    }
   });
 });
