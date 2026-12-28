@@ -1,5 +1,4 @@
 /** Downloads sources or javadoc of a Maven dependency via the project's Maven settings. */
-import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 
@@ -27,7 +26,7 @@ export function downloadArtifactArg(value: unknown): DownloadArtifactArg | null 
 }
 
 export async function downloadMavenArtifact(arg: DownloadArtifactArg): Promise<void> {
-  const kind = arg.classifier === "javadoc" ? "Javadoc" : "Sources";
+  const javadoc = arg.classifier === "javadoc";
   const request = nextRequestId();
   try {
     const path = await call(
@@ -37,15 +36,17 @@ export async function downloadMavenArtifact(arg: DownloadArtifactArg): Promise<v
       notifications().notify({
         level: "info",
         group: "maven",
-        title: tx`${kind} attachment downloaded`,
+        title: javadoc ? "Javadoc attachment downloaded" : "Sources attachment downloaded",
         body: `${arg.groupId}:${arg.artifactId}:${arg.version}`,
       });
     } else {
       notifications().notify({
         level: "info",
         group: "maven",
-        title: tx`${kind} not found`,
-        body: tx`No ${arg.classifier} jar is published for this artifact.`,
+        title: javadoc ? "Javadoc not found" : "Sources not found",
+        body: javadoc
+          ? "No javadoc jar is published for this artifact."
+          : "No sources jar is published for this artifact.",
       });
     }
   } catch (error) {
@@ -53,7 +54,7 @@ export async function downloadMavenArtifact(arg: DownloadArtifactArg): Promise<v
     notifications().notify({
       level: "error",
       group: "maven",
-      title: tx`Cannot download ${kind}`,
+      title: javadoc ? "Cannot download Javadoc" : "Cannot download Sources",
       body: String(error),
     });
   }
