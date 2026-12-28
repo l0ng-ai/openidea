@@ -101,7 +101,7 @@ When it has a package's details from PyPI, the pane also lists the project's lin
 
 The **+** button in its toolbar installs a package from elsewhere: **Install from Version Control…** takes a repository URL (`git+https://…`; a plain `https://`, `ssh://` or `git@host:path` URL is installed with Git), **Install from Disk…** a project directory or a wheel or source archive; a relative path is relative to the project, and a name alone is a folder, never a PyPI package. With **Install as editable (-e)**, a project directory is installed in editable mode, so changes to its sources apply without reinstalling. Only a local directory can be editable: to edit a repository's code, clone it and install the clone from disk.
 
-Requirements files (`requirements.txt`, `requirements-dev.txt`, and other `.txt` files in a `requirements` folder, except constraints files) are highlighted as pip requirements. At the start of a requirement line, package-name completion suggests the packages installed in the project's Python interpreter, with their installed versions, without looking anything up on PyPI.
+Requirements files (`requirements.txt`, `requirements-dev.txt`, and other `.txt` files in a `requirements` folder, except constraints files) are highlighted as pip requirements. At the start of a requirement line, package-name completion suggests the packages installed in the project's Python interpreter, with their installed versions, without looking anything up on PyPI. In requirements files and the `[project].dependencies` of `pyproject.toml`, version completion lists releases from PyPI, and the **Newer dependency version available** inspection offers a quick fix to update a requirement.
 
 Other options on the page:
 
