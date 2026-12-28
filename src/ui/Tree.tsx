@@ -85,8 +85,8 @@ export interface TreeOccurrence {
 
 export interface TreeHandle {
   focus(): void;
-  /** Selects `key` (must be visible, i.e. ancestors expanded) and centers it unless it is in view; false when no row has `key`. */
-  reveal(key: string): boolean;
+  /** Selects `key` (must be visible, i.e. ancestors expanded) and centers it unless it is in view, or always with `center`; false when no row has `key`. */
+  reveal(key: string, options?: { center?: boolean }): boolean;
   /** Scrolls the row with `key` into view without changing the selection. */
   scrollIntoView(key: string): void;
   /** Centers the selected lead row without changing the selection. */
@@ -718,7 +718,7 @@ export function Tree<T>(props: TreeProps<T>) {
   useImperativeHandle(handleRef ?? localHandleRef, () => {
     const handle: TreeHandle = {
       focus: () => scrollRef.current?.focus(),
-      reveal: (key: string) => {
+      reveal: (key: string, options?: { center?: boolean }) => {
         const index = indexOfKey.get(key);
         if (index === undefined) {
           return false;
@@ -730,6 +730,7 @@ export function Tree<T>(props: TreeProps<T>) {
         const row = virtualizer.getVirtualItems().find((item) => item.index === index);
         // At a fractional display scale the row can stick out by less than a pixel after it was scrolled into view.
         if (
+          !options?.center &&
           viewport &&
           row &&
           row.start >= viewport.scrollTop + currentStickyHeight() - 1 &&

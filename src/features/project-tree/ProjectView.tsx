@@ -22,7 +22,14 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
-import { isLibraryPath, libraryNavigationOrigin, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
+import {
+  isLibraryPath,
+  libraryNavigationOrigin,
+  markLibraryFile,
+  revealRange,
+  takeCodeNavigationTarget,
+  useEditorRegistry,
+} from "@/editor/api";
 import { useDocMeta } from "@/editor/core/model/docMeta";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
@@ -1024,7 +1031,7 @@ export function ProjectView() {
   // Select a revealed path once its row exists.
   useEffect(() => {
     if (!revealRequest || revealRequest.projectionPending) return;
-    const { path, focus, seq, explain } = revealRequest;
+    const { path, focus, seq, explain, center } = revealRequest;
     const exact = model.keyOfPath.get(path) ?? (model.byKey.has(path) ? path : undefined);
     const waitPath = pathOfKey(path);
     const loadingAncestors = info.pending.some((p) => p === waitPath || isInside(waitPath, p));
@@ -1047,7 +1054,7 @@ export function ProjectView() {
     clearRevealRequest(seq);
     revealing.current = true;
     passiveReveal.current = !focus;
-    handle.current?.reveal(key);
+    handle.current?.reveal(key, { center });
     passiveReveal.current = false;
     revealing.current = false;
     if (focus) handle.current?.focus();
@@ -1072,7 +1079,10 @@ export function ProjectView() {
   // An explicit navigation may itself open Project. Finishing it must not trigger another reveal.
   const hasExplicitTarget = useEffectEvent(() => editing || revealRequest?.focus || revealRequest?.explain);
   useEffect(() => {
+    // Consume the navigation mark on every active-file change, even when the tree skips the reveal.
+    const navigated = activePath ? takeCodeNavigationTarget(activePath) : false;
     if (!paneShown || !options.autoscrollFromSource || !activePath || hasExplicitTarget()) return;
+    const center = navigated && options.centerOnGoToDefinition;
     const tree = useProjectTree.getState();
     const parent = parentOf(activePath);
     const entries = tree.listings.get(parent);
@@ -1085,14 +1095,14 @@ export function ProjectView() {
     ) {
       let cancelled = false;
       void reloadLoadedDirs([parent]).then(() => {
-        if (!cancelled) revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
+        if (!cancelled) revealPath(activePath, false, { from: libraryNavigationOrigin(activePath), center });
       });
       return () => {
         cancelled = true;
       };
     }
-    revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
-  }, [activePath, options.autoscrollFromSource, paneShown]);
+    revealPath(activePath, false, { from: libraryNavigationOrigin(activePath), center });
+  }, [activePath, options.autoscrollFromSource, options.centerOnGoToDefinition, paneShown]);
 
   const isExpandable = useCallback(
     (n: ProjectNode) =>

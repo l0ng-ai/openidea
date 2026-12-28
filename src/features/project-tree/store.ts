@@ -102,6 +102,8 @@ export interface ViewOptions extends TreeOptions {
   showUnityMetaWarnings: boolean;
   /** Select the active editor's file in the tree (IDEA: Always Select Opened File). */
   autoscrollFromSource: boolean;
+  /** Center the target file in the tree when navigation jumps to it in another file. */
+  centerOnGoToDefinition: boolean;
   /** Open the selected file on single click or keyboard navigation (IDEA: Open Files with Single Click). */
   singleClickOpen: boolean;
   /** Single click on a folder row expands / collapses it (IDEA: Open Directories with Single Click). */
@@ -124,6 +126,7 @@ export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
   ...DEFAULT_TREE_OPTIONS,
   showUnityMetaWarnings: true,
   autoscrollFromSource: false,
+  centerOnGoToDefinition: false,
   singleClickOpen: false,
   singleClickExpand: false,
   showMembers: false,
@@ -218,6 +221,7 @@ interface ProjectTreeState {
     focus: boolean;
     seq: number;
     explain?: boolean;
+    center?: boolean;
     projectionPending?: "listings" | "providers";
   } | null;
   /** Folder key highlighted as drop target. */
@@ -2215,10 +2219,15 @@ async function readHead(path: string): Promise<string> {
 export function revealPath(
   requested: string,
   focus = false,
-  { explain = false, expand = false, from }: { explain?: boolean; expand?: boolean; from?: string | null } = {},
+  {
+    explain = false,
+    expand = false,
+    from,
+    center = false,
+  }: { explain?: boolean; expand?: boolean; from?: string | null; center?: boolean } = {},
 ) {
   const seq = ++originSeq;
-  const reveal = (target: RevealTarget | null) => !!target && revealTarget(target, focus, explain, expand);
+  const reveal = (target: RevealTarget | null) => !!target && revealTarget(target, focus, explain, expand, center);
   /** Selects the target found later, unless another reveal started meanwhile. */
   const later = (find: () => Promise<RevealTarget | null>) => {
     void find()
@@ -2247,7 +2256,7 @@ export function revealPath(
   return false;
 }
 
-function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, expand: boolean) {
+function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, expand: boolean, center: boolean) {
   const { expanded } = get();
   const model = currentModel();
   if ("expandKeys" in resolved) {
@@ -2261,7 +2270,15 @@ function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, 
         changed = true;
       }
     if (changed) setExpanded(next);
-    set({ revealRequest: { path: resolved.path, focus, seq: ++revealSeq, ...(explain ? { explain } : {}) } });
+    set({
+      revealRequest: {
+        path: resolved.path,
+        focus,
+        seq: ++revealSeq,
+        ...(explain ? { explain } : {}),
+        ...(center ? { center } : {}),
+      },
+    });
     if (resolved.root) void loadDir(resolved.root);
     return true;
   }
@@ -2300,6 +2317,7 @@ function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, 
     focus,
     seq: ++revealSeq,
     ...(explain ? { explain } : {}),
+    ...(center ? { center } : {}),
     ...(pluginPane || flatRoot >= 0 ? { projectionPending: "listings" as const } : {}),
   };
   set({ revealRequest: request });

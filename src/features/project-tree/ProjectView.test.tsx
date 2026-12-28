@@ -41,7 +41,7 @@ import {
   applyFsChange,
 } from "./store";
 import type { OutlineItem, ProjectInfo, UnityProjectInfo } from "@/bindings";
-import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
+import { _emitEditorEvent, openCodeLocation, useEditorRegistry } from "@/editor/api";
 import { useDocMeta } from "@/editor/core/model/document";
 import { LspPopups } from "@/editor/lsp/Popups";
 import { closePopup, useLspPopup } from "@/editor/lsp/popupStore";
@@ -2037,6 +2037,95 @@ describe("ProjectView", () => {
       expect(rows()).not.toContain("f001.txt");
       act(() => beginRename(selectModel(useProjectTree.getState()).byKey.get("/w/acme/big/f001.txt")!));
       expect(await screen.findByRole("textbox", { name: "New name" })).toHaveFocus();
+    });
+  });
+
+  describe("Center Current File on Go to Definition", () => {
+    // jsdom has no layout: keep the scroll offset the virtualizer writes and report it back.
+    function scrollable(tree: HTMLElement) {
+      let top = 0;
+      Object.defineProperty(tree, "scrollTop", {
+        configurable: true,
+        get: () => top,
+        set: (v: number) => void (top = v),
+      });
+      tree.scrollTo = ((opts: ScrollToOptions) => {
+        top = opts.top ?? top;
+        tree.dispatchEvent(new Event("scroll"));
+      }) as Element["scrollTo"];
+      return (to: number) => act(() => tree.scrollTo({ top: to }));
+    }
+
+    it("toggles the option from the Behavior menu and its action", () => {
+      const { result } = renderHook(() => useProjectHeaderMenu());
+      type Item = Extract<MenuItem, { id?: string }>;
+      const behavior = () => (result.current[0] as Item).submenu as Item[];
+      const item = () => behavior().find((i) => i.id === "centerOnGoToDefinition")!;
+      try {
+        expect(item().checked).toBe(false);
+        act(() => item().run!());
+        expect(useProjectTree.getState().options.centerOnGoToDefinition).toBe(true);
+        expect(getAction("project.option.centerOnGoToDefinition")?.toggled?.()).toBe(true);
+        act(() => void executeAction("project.option.centerOnGoToDefinition"));
+        expect(useProjectTree.getState().options.centerOnGoToDefinition).toBe(false);
+      } finally {
+        act(() => setViewOption("centerOnGoToDefinition", false));
+      }
+    });
+
+    it("centers the target only on code navigation when both options are on", async () => {
+      for (let i = 0; i < 300; i++)
+        fs.nodes.set(`/w/acme/big/f${String(i).padStart(3, "0")}.txt`, { kind: "file", size: 1 });
+      fs.nodes.set("/w/acme/big", { kind: "dir" });
+      const { tree, rows } = setup();
+      const scroll = scrollable(tree);
+      const visible = "/w/acme/big/f250.txt";
+      const navigated = "/w/acme/big/f251.txt";
+      try {
+        act(() => useProjectTree.setState({ expanded: new Set([ROOT, "/w/acme/big"]) }));
+        await waitFor(() => expect(rows()).toContain("f000.txt"));
+        scroll(250 * 22);
+        await waitFor(() => expect(rows()).not.toContain("f000.txt"));
+        provideEditorService({
+          openFile,
+          activePath: () => ROOT + "/README.md",
+        } as unknown as EditorService);
+        act(() => {
+          setViewOption("autoscrollFromSource", true);
+          setViewOption("centerOnGoToDefinition", true);
+        });
+        // A plain tab switch keeps the viewport when the row is already visible.
+        act(() => useEditorRegistry.setState({ active: { ctx: { path: visible } } } as never));
+        await waitFor(() => expect(useProjectTree.getState().lead).toBe(visible));
+        expect(tree.scrollTop).toBe(250 * 22);
+
+        act(() => useEditorRegistry.setState({ active: { ctx: { path: ROOT + "/README.md" } } } as never));
+        await waitFor(() => expect(useProjectTree.getState().lead).toBe(ROOT + "/README.md"));
+        scroll(250 * 22);
+        await act(async () => {
+          await openCodeLocation(navigated);
+          useEditorRegistry.setState({ active: { ctx: { path: navigated } } } as never);
+        });
+        await waitFor(() => expect(useProjectTree.getState().lead).toBe(navigated));
+        expect(tree.scrollTop).not.toBe(250 * 22);
+
+        // With the new option off, a code navigation only reveals the row.
+        act(() => setViewOption("centerOnGoToDefinition", false));
+        scroll(250 * 22);
+        act(() => useEditorRegistry.setState({ active: { ctx: { path: ROOT + "/README.md" } } } as never));
+        await waitFor(() => expect(useProjectTree.getState().lead).toBe(ROOT + "/README.md"));
+        scroll(250 * 22);
+        await act(async () => {
+          await openCodeLocation(visible);
+          useEditorRegistry.setState({ active: { ctx: { path: visible } } } as never);
+        });
+        await waitFor(() => expect(useProjectTree.getState().lead).toBe(visible));
+        expect(tree.scrollTop).toBe(250 * 22);
+      } finally {
+        act(() => useEditorRegistry.setState({ active: null }));
+        setViewOption("autoscrollFromSource", false);
+        setViewOption("centerOnGoToDefinition", false);
+      }
     });
   });
 });
