@@ -12,6 +12,7 @@ import { phpInvertIfIntentions } from "./invertIf";
 import { phpIssetNestedAccessFixes, phpIssetNestedAccessIntentions } from "./issetNestedAccess";
 import { phpMissingKeywords } from "./keywords";
 import { phpLocalName } from "./locals";
+import { phpDocIntentions } from "./phpDoc";
 import { phpPromotePropertyIntentions } from "./promoteProperty";
 import { phpPropertyIntentions } from "./propertyActions";
 import { phpReplaceQuotesIntentions } from "./replaceQuotes";
@@ -112,6 +113,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpPromotePropertyIntentions(view),
     ...phpPropertyIntentions(view),
     ...phpInvertIfIntentions(view),
+    ...phpDocIntentions(view),
     ...phpUnnecessaryStopStatementIntentions(view),
     ...phpUnnecessaryElseBranchIntentions(view),
     ...phpIssetNestedAccessIntentions(view),
