@@ -10016,5 +10016,17 @@
   "Enter the password for sudo on the remote host:": "Enter the password for sudo on the remote host:",
   "Password is required": "Password is required",
   "Used once for this launch and not saved.": "Used once for this launch and not saved.",
-  "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.": "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit."
+  "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.": "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.",
+  "Sphinx task": "Sphinx task",
+  "Build documentation with Sphinx": "Build documentation with Sphinx",
+  "Input directory": "Input directory",
+  "Directory with conf.py (default: docs)": "Directory with conf.py (default: docs)",
+  "Where the HTML is written (default: docs/_build)": "Where the HTML is written (default: docs/_build)",
+  "Builder": "Builder",
+  "Sphinx builder, e.g. html, dirhtml, latexpdf, doctest (default: html)": "Sphinx builder, e.g. html, dirhtml, latexpdf, doctest (default: html)",
+  "e.g. -W --keep-going -n": "e.g. -W --keep-going -n",
+  "Passed to sphinx-build after the directories": "Passed to sphinx-build after the directories",
+  "docs": "docs",
+  "docs/_build": "docs/_build",
+  "html": "html"
 }
