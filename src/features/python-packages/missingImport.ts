@@ -15,6 +15,7 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import type { EditorDiagnostic } from "@/editor/lsp/diagnostics";
+import { executeAction, getAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { dirname, useProject } from "@/platform/project";
@@ -261,6 +262,7 @@ export async function installMissingPackage(path: string, pkg: string): Promise<
         upsertTask({ id, title, message: null, fraction: 1, done: true });
       }
     });
+    if (getAction("libraries.reload")) void executeAction("libraries.reload");
     notifications().notify({ level: "info", title: tx`Package ${pkg} installed` });
   } catch (e) {
     if (!isCancelled(e))
