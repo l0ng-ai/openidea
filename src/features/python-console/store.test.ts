@@ -77,7 +77,8 @@ const {
   useConsole,
 } = await import("./store");
 const { completeRequest, fileRequest, request } = await import("./protocol");
-const settle = () => new Promise((r) => setTimeout(r, 0));
+// Long enough for the first start to load the driver.
+const settle = () => new Promise((r) => setTimeout(r, 20));
 const text = () =>
   useConsole
     .getState()
