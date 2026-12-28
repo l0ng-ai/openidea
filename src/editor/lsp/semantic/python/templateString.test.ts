@@ -414,6 +414,31 @@ describe("Python f-string and t-string conversion", () => {
     expect(ipc.sdkPythonInterpreter).toHaveBeenCalledWith("/opt/python3.14");
   });
 
+  it("caches the effective interpreter lookup and forgets it on clear or project change", async () => {
+    noPyproject();
+    useInterpreter("3.14", "/opt/python3.14");
+    expect(await converted(`x = f"a"¦\n`)).toBe(`x = t"a"\n`);
+    expect(await converted(`x = f"b"¦\n`)).toBe(`x = t"b"\n`);
+    expect(ipc.sdkPythonEffective).toHaveBeenCalledTimes(1);
+    expect(ipc.sdkPythonEffective).toHaveBeenCalledWith("/p/m.py");
+
+    clearTemplateStringCache();
+    expect(await converted(`x = f"a"¦\n`)).toBe(`x = t"a"\n`);
+    expect(ipc.sdkPythonEffective).toHaveBeenCalledTimes(2);
+
+    useProject.setState({ project: { root: "/q" } } as never);
+    expect(await converted(`x = t"a"¦\n`)).toBe(`x = f"a"\n`);
+    expect(ipc.sdkPythonEffective).toHaveBeenCalledTimes(3);
+  });
+
+  it("remembers a failed effective interpreter lookup for the file", async () => {
+    noPyproject();
+    ipc.sdkPythonEffective.mockRejectedValue(new Error("no interpreter"));
+    expect(await converted(`x = t"a"¦\n`)).toBeNull();
+    expect(await converted(`x = f"a"¦\n`)).toBeNull();
+    expect(ipc.sdkPythonEffective).toHaveBeenCalledTimes(1);
+  });
+
   it("reads requires-python from the file's workspace member and caches it per member", async () => {
     useProject.setState({
       project: {

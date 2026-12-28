@@ -18,7 +18,9 @@ import { holdFileDiagnostics, setFileDiagnostics } from "@/editor/lsp/diagnostic
 import {
   createTemplate as createTemplateFile,
   forgetTemplates,
+  isTemplateFilesChange,
   isTemplateName,
+  isTemplateRootSource,
   resolveTemplate,
   templateFiles,
   templateNameAt,
@@ -40,7 +42,6 @@ import { notifications } from "@/workbench/contributions";
 /** Larger templates are not scanned after each edit. */
 const MAX_LENGTH = 200_000;
 const DELAY_MS = 300;
-const TEMPLATES_DIR = /[\\/]templates[\\/]/;
 const TAG_NAMES = new Set(["extends", "include", "import", "from"]);
 /** What may follow a literal template name in the tag: a list separator or a keyword, not an operator. */
 const CONTINUE_AFTER = /^(?:,|\]|\)|(?:if|else|ignore|with|without|as|import|only|recursive)\b)/;
@@ -203,12 +204,17 @@ export function jinjaTemplateReferences(text: string): TemplateReference[] {
 }
 
 /** References in `text` that `files` does not resolve, in source order. */
-export function missingJinjaTemplates(path: string, text: string, files: readonly string[]): TemplateReference[] {
+export function missingJinjaTemplates(
+  path: string,
+  text: string,
+  files: readonly string[],
+  roots?: readonly string[],
+): TemplateReference[] {
   if (!files.length) return [];
   const from = ipcPath(path);
   const out: TemplateReference[] = [];
   for (const ref of jinjaTemplateReferences(text)) {
-    if (resolveTemplate(ref.name, from, files).length) continue;
+    if (resolveTemplate(ref.name, from, files, roots).length) continue;
     out.push(ref);
   }
   return out;
@@ -306,8 +312,12 @@ export function jinjaTemplateInspectionExtension(ctx: EditorDocContext): Extensi
 
     offFs = onIdeEvent("fsChanged", (event) => {
       const changed = [...event.created, ...event.modified, ...event.removed].map(String);
-      if (!changed.some((p) => TEMPLATES_DIR.test(p))) return;
-      if ([...event.created, ...event.removed].some((p) => TEMPLATES_DIR.test(String(p)))) forgetTemplates();
+      if (!changed.some((p) => isTemplateFilesChange(p))) return;
+      if (
+        [...event.created, ...event.removed].some((p) => isTemplateFilesChange(String(p))) ||
+        event.modified.some((p) => isTemplateRootSource(String(p)))
+      )
+        forgetTemplates();
       schedule(DELAY_MS);
     });
     offIndex = onIndexListChanged(() => {

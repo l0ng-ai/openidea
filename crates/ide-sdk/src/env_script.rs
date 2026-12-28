@@ -77,7 +77,7 @@ fn run(script: &Path) -> IdeResult<(bool, Vec<u8>, Vec<u8>)> {
     let mut cmd = Command::new("/bin/sh");
     cmd.args(["-c", &dump, "sh"]).arg(script);
     // The changes are kept: the Auto mode's proxy, which ends with the IDE, must not be in them.
-    let output = ide_core::process::prepare_with(&mut cmd, ide_core::proxy_settings::PROXY_ENV)
+    let output = ide_core::process::prepare_with(&mut cmd, [ide_core::process::NO_AUTO_PROXY])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

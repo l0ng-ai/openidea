@@ -1156,6 +1156,13 @@ fn env_name_eq(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
     }
 }
 
+/// Readies `command` for a call that adds `env`, which may name a proxy in place of the Auto mode's
+/// forwarder but not of the user's manual one ([`append_process_env`] refuses a name that is set).
+fn prepare_process(command: &mut StdCommand, env: &[(String, String)]) {
+    let manual = ide_core::proxy_settings::proxy().manual();
+    ide_core::process::prepare_with(command, env.iter().map(|(name, _)| name).filter(|_| !manual));
+}
+
 /// Validates against the environment after `prepare`, then freezes that snapshot
 /// so only new keys are added, including when the host environment changes later.
 fn append_process_env(command: &mut StdCommand, env: &[(String, String)]) -> Result<(), HostError> {
@@ -5125,7 +5132,7 @@ impl HostApi for PluginApi {
         stages.approve = stages.lap();
         let cwd = self.spawn_dir(cwd);
         let mut command = StdCommand::new(&binary);
-        ide_core::process::prepare_with(&mut command, cmd.env.iter().map(|(name, _)| name));
+        prepare_process(&mut command, &cmd.env);
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
         stages.prepare = stages.lap();
@@ -5312,7 +5319,7 @@ impl HostApi for PluginApi {
             }
         }
         let mut command = StdCommand::new(&binary);
-        ide_core::process::prepare_with(&mut command, cmd.env.iter().map(|(name, _)| name));
+        prepare_process(&mut command, &cmd.env);
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
         let mut child = command
