@@ -5,7 +5,9 @@ import {
   canChangeProjectIcon,
   hasCustomProjectIcon,
   projectIconCandidates,
+  projectIconInfo,
   setProjectIcon,
+  setProjectIconSuppressed,
   useProjectIcon,
 } from "./projectIcon";
 
@@ -16,6 +18,7 @@ const hostFiles = new Map<string, string>();
 let hostLost = false;
 /** What a hostile host puts in place of the image header. */
 let hostReply: string | null = null;
+let autoIcon: { src: string; source: string; label: string } | null = null;
 let full = false;
 /** Whether the host's server is from before `fs_replace_file_bytes`. */
 let oldServer = false;
@@ -35,6 +38,8 @@ function backend(cmd: string, args: Record<string, string>, disk = files): unkno
   switch (cmd) {
     case "fs_read_image":
       return `${hostReply ?? "data:image/svg+xml;base64,"}${read(args.path!)}`;
+    case "project_detect_icon":
+      return autoIcon;
     case "fs_read_range":
       return { offset: 0, data: read(args.path!), total: atob(read(args.path!)).length };
     case "fs_copy":
@@ -66,6 +71,7 @@ afterEach(() => {
   hostFiles.clear();
   hostLost = false;
   hostReply = null;
+  autoIcon = null;
   localStorage.clear();
   full = false;
   oldServer = false;
@@ -74,6 +80,74 @@ afterEach(() => {
 });
 
 describe("project icon", () => {
+  it("falls back to an automatically detected icon before initials", async () => {
+    const src = "data:image/png;base64,aWRlYQ==";
+    autoIcon = { src, source: "file", label: "favicon.png" };
+    const { result } = renderHook(() => useProjectIcon("/work/app"));
+    await waitFor(() => expect(result.current).toBe(src));
+    const cache = JSON.parse(localStorage.getItem("openidea.projectIcon.cache.v1") ?? "{}");
+    expect(cache["/work/app|light"]).toMatchObject({
+      url: src,
+      kind: "detected",
+      origin: "file",
+      source: "favicon.png",
+    });
+  });
+
+  it("rejects an auto-detected icon with an unsafe URL", async () => {
+    autoIcon = { src: "https://example.com/track.png", source: "github", label: "someone/app" };
+    const { result } = renderHook(() => useProjectIcon("/work/unsafe"));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(result.current).toBeNull();
+  });
+
+  it("reports where a detected icon came from and its URL", async () => {
+    const src = "data:image/png;base64,aWRlYQ==";
+    autoIcon = { src, source: "file", label: "public/favicon.png" };
+    const { result } = renderHook(() => useProjectIcon("/work/info"));
+    await waitFor(() => expect(result.current).toBe(src));
+    expect(projectIconInfo("/work/info", false)).toEqual({
+      kind: "detected",
+      origin: "file",
+      source: "public/favicon.png",
+      url: src,
+      suppressed: false,
+    });
+  });
+
+  it("hides an icon for coloured initials until it is shown again", async () => {
+    const src = "https://github.com/l0ng-ai.png?size=64";
+    autoIcon = { src, source: "github", label: "l0ng-ai/openidea" };
+    const { result } = renderHook(() => useProjectIcon("/work/hide"));
+    await waitFor(() => expect(result.current).toBe(src));
+    act(() => setProjectIconSuppressed("/work/hide", true));
+    expect(result.current).toBeNull();
+    expect(projectIconInfo("/work/hide", false)).toMatchObject({
+      kind: "detected",
+      origin: "github",
+      source: "l0ng-ai/openidea",
+      url: src,
+      suppressed: true,
+    });
+    act(() => setProjectIconSuppressed("/work/hide", false));
+    expect(result.current).toBe(src);
+  });
+
+  it("shows a newly chosen custom icon even after coloured initials were chosen", async () => {
+    files.set("/pics/logo.svg", "bG9nbw==");
+    act(() => setProjectIconSuppressed("/work/chosen", true));
+    const { result } = renderHook(() => useProjectIcon("/work/chosen"));
+    expect(result.current).toBeNull();
+    await act(() => setProjectIcon("/work/chosen", "/pics/logo.svg"));
+    await waitFor(() => expect(result.current).toBe("data:image/svg+xml;base64,bG9nbw=="));
+    expect(projectIconInfo("/work/chosen", false)).toMatchObject({
+      kind: "custom",
+      origin: "custom",
+      source: "/work/chosen/.openidea/icon.svg",
+      suppressed: false,
+    });
+  });
+
   it("looks in .openidea, then IntelliJ's .idea; the dark variant first in a dark theme", () => {
     expect(projectIconCandidates("/work/app", false)).toEqual([
       "/work/app/.openidea/icon.svg",

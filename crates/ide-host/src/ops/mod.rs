@@ -38,6 +38,7 @@ pub mod nav;
 pub mod notebook;
 pub mod plots;
 pub mod project;
+pub mod project_icon;
 pub mod pytest_fixtures;
 mod python;
 pub mod python_stubs;
@@ -137,6 +138,7 @@ ide_command::domains!(
     plugins_search: crate::plugins::search,
     plugins_views: crate::plugins::views,
     project: crate::ops::project,
+    project_icon: crate::ops::project_icon,
     refactor: crate::ops::refactor,
     routes: crate::ops::routes,
     rst: crate::ops::rst,

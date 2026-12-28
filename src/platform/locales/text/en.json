@@ -9899,5 +9899,14 @@
   "Allow {name} to read files under {folderPath}?": "Allow {name} to read files under {folderPath}?",
   "This folder comes from the plugin's “{key}” setting.": "This folder comes from the plugin's “{key}” setting.",
   "The plugin will be able to read any file inside this folder, outside the project.": "The plugin will be able to read any file inside this folder, outside the project.",
-  "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.": "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions."
+  "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.": "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.",
+  "View Project Icon…": "View Project Icon…",
+  "Project Icon": "Project Icon",
+  "Custom icon": "Custom icon",
+  "Auto-detected": "Auto-detected",
+  "GitHub avatar": "GitHub avatar",
+  "No icon": "No icon",
+  "Use Coloured Initials": "Use Coloured Initials",
+  "Show Project Icon": "Show Project Icon",
+  "Icon hidden, showing coloured initials": "Icon hidden, showing coloured initials"
 }
