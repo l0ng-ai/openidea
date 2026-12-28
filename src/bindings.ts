@@ -3651,7 +3651,8 @@ export const commands = {
 	termAvailableShells: () => __TAURI_INVOKE<string[]>("term_available_shells"),
 	/**
 	 *  What continues the word being typed at a prompt: programs on the shell's `PATH` or paths, and
-	 *  in fish what its own completions offer.
+	 *  in fish what its own completions offer. Those run programs such as `git` in the folder while
+	 *  the user types, so not in Restricted Mode.
 	 */
 	termCompletions: (request: TerminalCompletionRequest) => typedError<TerminalSuggestion[], IdeError>(__TAURI_INVOKE("term_completions", { request })),
 	/**  Shell used when Settings › Terminal › Shell path is empty. */

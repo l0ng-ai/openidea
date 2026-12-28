@@ -284,10 +284,16 @@ pub async fn term_agents(host: &Host, window: &str) -> IdeResult<Vec<TerminalAge
 }
 
 /// What continues the word being typed at a prompt: programs on the shell's `PATH` or paths, and
-/// in fish what its own completions offer.
+/// in fish what its own completions offer. Those run programs such as `git` in the folder while
+/// the user types, so not in Restricted Mode.
 #[command(trust = always)]
-pub async fn term_completions(host: &Host, request: TerminalCompletionRequest) -> IdeResult<Vec<TerminalSuggestion>> {
-    let fish = request.fish.as_ref().and_then(|fish| host.terminals.fish_program(fish.terminal));
+pub async fn term_completions(
+    host: &Host,
+    window: &str,
+    request: TerminalCompletionRequest,
+) -> IdeResult<Vec<TerminalSuggestion>> {
+    let restricted = host.project(window).is_ok_and(|p| !p.is_trusted());
+    let fish = request.fish.as_ref().filter(|_| !restricted).and_then(|f| host.terminals.fish_program(f.terminal));
     host.blocking(move || Ok(ide_terminal::complete(&request, fish.as_deref()))).await
 }
 
