@@ -258,6 +258,7 @@ impl JavaBuildService {
             .any(|g| !previous.generated_origins.contains_key(g) && !merges_previous_output(g))
             || previous.unowned.iter().any(|path| !merges_previous_output(path));
         let from_scratch = from_scratch || (unattributed && has_changes);
+        let changed_sources = changed.len();
 
         let mut state = SetState {
             stamp,
@@ -584,6 +585,11 @@ impl JavaBuildService {
                 set = set.set_name,
                 files = compiled.len(),
                 rounds,
+                changed_sources,
+                from_scratch,
+                had_state,
+                stamp_changed,
+                unattributed,
                 upstream = set.upstream_states.len(),
                 libraries = set.libraries.len(),
                 javac_ms = javac_time.as_millis(),

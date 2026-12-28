@@ -490,6 +490,8 @@ export async function reloadChangedClasses(
       try {
         await onStructuralChange();
         for (const s of sessions) unapplied.delete(s.id);
+        // Also takes the place of the progress of the build above.
+        notifications().notify({ group: "run", level: "info", key: KEY, title: "Tomcat application reload requested" });
         return;
       } catch (e) {
         errors.push(e instanceof Error ? e.message : String(e));
