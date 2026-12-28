@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { CompletionContext } from "@codemirror/autocomplete";
+import { CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import type { DependencyVersions } from "@/bindings";
 
 const dependencyVersions = vi.fn();
+const pythonRequirements = vi.fn();
 const cancelRequest = vi.fn(async () => {});
 const fsReadText = vi.fn();
 const lspCodeActions = vi.fn(async () => ({ status: "error", error: { kind: "unavailable", message: "No server" } }));
@@ -13,10 +14,18 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...actual,
     isTauri: () => true,
-    commands: { ...actual.commands, dependencyVersions, cancelRequest, lspCodeActions, fsReadText },
+    commands: {
+      ...actual.commands,
+      dependencyVersions,
+      pythonRequirements,
+      cancelRequest,
+      lspCodeActions,
+      fsReadText,
+    },
   };
 });
 const { activate, versionCompletions } = await import("./index");
+const { pythonVersionToken } = await import("./pythonVersions");
 const { editorContributions, contributedIntentions, _emitEditorEvent } = await import("@/editor/api");
 const { diagnosticsFor } = await import("@/editor/lsp/diagnostics");
 const { lspDoc } = await import("@/editor/lsp/lsp");
@@ -41,6 +50,7 @@ beforeEach(() => {
     path in files ? { status: "ok", data: files[path] } : { status: "error", error: { kind: "notFound" } },
   );
   dependencyVersions.mockResolvedValue({ status: "ok", data: [item] });
+  pythonRequirements.mockResolvedValue({ status: "ok", data: null });
   useProject.setState({ project: { root: "/p" } as never, settings: {} as never });
   deactivate = activate();
 });
@@ -212,6 +222,145 @@ describe("Cargo dependency versions", () => {
     const context = new CompletionContext(state, 4, true);
     const result = versionCompletions({ ...item, dependency: { ...item.dependency, from: 0, to: 4 } }, context);
     expect(result.options[0]).toMatchObject({ label: "2.0.0-beta.1", apply: "^2.0.0-beta.1" });
+  });
+});
+
+describe("Python dependency versions", () => {
+  const requirementsHeader = "# 中文 😀\n";
+  const requestsRequirement = 'requests[socks]>=2.31 ; python_version >= "3.10"';
+  const requirementsSource = `${requirementsHeader}${requestsRequirement}\nDjango>=4.2,<5\n`;
+  const requestsFrom = requirementsSource.indexOf(requestsRequirement);
+  const requestsItem: DependencyVersions = {
+    dependency: {
+      package: "requests",
+      requirement: requestsRequirement,
+      from: requestsFrom,
+      to: requestsFrom + requestsRequirement.length,
+    },
+    versions: ["3.0.0", "2.32.3"],
+    update: { latest: "3.0.0", replacement: 'requests[socks]>=3.0.0 ; python_version >= "3.10"' },
+  };
+
+  it("publishes an info diagnostic and replaces the full requirement through context actions", async () => {
+    dependencyVersions.mockResolvedValue({ status: "ok", data: [requestsItem] });
+    const view = editor("/p/requirements.txt", false, requirementsSource);
+    view.dispatch({ selection: { anchor: requestsFrom + 2 } });
+    await settle();
+    expect(dependencyVersions).toHaveBeenCalledWith(7, null, expect.any(Number));
+    expect(diagnosticsFor("/p/requirements.txt")).toMatchObject([
+      {
+        severity: "info",
+        message: "A newer version is available: 3.0.0",
+        source: "Python",
+        range: { start: { line: 1, col: 0 }, end: { line: 1, col: requestsRequirement.length } },
+      },
+    ]);
+    const [fix] = contributedIntentions(view);
+    expect(fix?.label).toBe("Update to 3.0.0");
+    await fix!.run();
+    expect(view.state.doc.toString()).toBe(
+      requirementsSource.replace(requestsRequirement, requestsItem.update!.replacement),
+    );
+  });
+
+  it("completes only the requirement's version token, preserving extras and markers", async () => {
+    dependencyVersions.mockResolvedValue({ status: "ok", data: [requestsItem] });
+    const view = editor("/p/requirements.txt", false, requirementsSource);
+    const versionAt = requirementsSource.indexOf("2.31");
+    const complete = view.state.languageDataAt<(ctx: CompletionContext) => Promise<CompletionResult | null>>(
+      "openideaCompletion",
+      versionAt,
+    )[0]!;
+    const result = await complete(new CompletionContext(view.state, versionAt, false, view));
+    expect(result).toMatchObject({
+      from: versionAt,
+      to: versionAt + 4,
+      filter: false,
+      options: [
+        { label: "3.0.0", detail: "requests", apply: "3.0.0" },
+        { label: "2.32.3", detail: "requests", apply: "2.32.3" },
+      ],
+    });
+    if (!result) throw new Error("Missing version completions");
+    expect(dependencyVersions).toHaveBeenLastCalledWith(7, versionAt, expect.any(Number));
+    view.dispatch({ changes: { from: result.from, to: result.to, insert: String(result.options[0]!.apply) } });
+    expect(view.state.doc.toString()).toBe(
+      requirementsSource.replace("requests[socks]>=2.31", "requests[socks]>=3.0.0"),
+    );
+  });
+
+  const pyprojectSource = [
+    "[project]",
+    'name = "demo"',
+    "dependencies = [",
+    '  "Django>=4.2,<5",',
+    "  \"typing_extensions[extra]>=4.0 ; python_version < '3.11'\",",
+    "]",
+    "",
+  ].join("\n");
+  const djangoRequirement = "Django>=4.2,<5";
+  const djangoFrom = pyprojectSource.indexOf(djangoRequirement);
+  const djangoItem: DependencyVersions = {
+    dependency: {
+      package: "Django",
+      requirement: djangoRequirement,
+      from: djangoFrom,
+      to: djangoFrom + djangoRequirement.length,
+    },
+    versions: ["5.1.0", "4.2.10", "4.2.0"],
+    update: { latest: "4.2.10", replacement: "Django>=4.2.10,<5" },
+  };
+
+  it("opens pyproject.toml, fixes a bounded requirement and completes one compound token", async () => {
+    dependencyVersions.mockResolvedValue({ status: "ok", data: [djangoItem] });
+    const view = editor("/p/pyproject.toml", false, pyprojectSource);
+    const versionAt = djangoFrom + "Django>=".length;
+    view.dispatch({ selection: { anchor: versionAt + 1 } });
+    await settle();
+    expect(dependencyVersions).toHaveBeenCalledWith(7, null, expect.any(Number));
+    expect(diagnosticsFor("/p/pyproject.toml")).toMatchObject([
+      {
+        severity: "info",
+        message: "A newer version is available: 4.2.10",
+        source: "Python",
+        range: { start: { line: 3, col: 3 }, end: { line: 3, col: 3 + djangoRequirement.length } },
+      },
+    ]);
+    const complete = view.state.languageDataAt<(ctx: CompletionContext) => Promise<CompletionResult | null>>(
+      "openideaCompletion",
+      versionAt,
+    )[0]!;
+    const result = await complete(new CompletionContext(view.state, versionAt, false, view));
+    expect(result).toMatchObject({
+      from: versionAt,
+      to: versionAt + "4.2".length,
+      options: [
+        { label: "5.1.0", apply: "5.1.0" },
+        { label: "4.2.10", apply: "4.2.10" },
+        { label: "4.2.0", apply: "4.2.0" },
+      ],
+    });
+    if (!result) throw new Error("Missing version completions");
+    const option = result.options.find((candidate) => candidate.label === "4.2.10")!;
+    const applied = pyprojectSource.slice(0, result.from) + String(option.apply) + pyprojectSource.slice(result.to);
+    expect(applied).toBe(pyprojectSource.replace(djangoRequirement, "Django>=4.2.10,<5"));
+    const [fix] = contributedIntentions(view);
+    expect(fix?.label).toBe("Update to 4.2.10");
+    await fix!.run();
+    expect(view.state.doc.toString()).toBe(pyprojectSource.replace(djangoRequirement, "Django>=4.2.10,<5"));
+  });
+
+  it("finds only the version token and skips markers, extras and direct references", () => {
+    const raw = 'requests[socks]>=2.31 ; python_version >= "3.10"';
+    const at = raw.indexOf("2.31");
+    expect(pythonVersionToken(raw, at + 2)).toEqual({ from: at, to: at + 4, typed: "2." });
+    expect(pythonVersionToken(raw, raw.indexOf("socks"))).toBeNull();
+    expect(pythonVersionToken(raw, raw.indexOf("3.10"))).toBeNull();
+    expect(pythonVersionToken("requests>= ", 11)).toEqual({ from: 11, to: 11, typed: "" });
+    expect(pythonVersionToken("pkg @ https://example.com/pkg.whl", 10)).toBeNull();
+    const compound = "Django>=4.2,<5";
+    const bound = compound.indexOf("5");
+    expect(pythonVersionToken(compound, bound)).toEqual({ from: bound, to: bound + 1, typed: "" });
   });
 });
 

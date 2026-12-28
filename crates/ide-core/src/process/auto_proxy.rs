@@ -10,6 +10,11 @@ use std::sync::OnceLock;
 const FORWARDED: [&str; 4] = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"];
 const NO_PROXY: [&str; 2] = ["NO_PROXY", "no_proxy"];
 
+/// Among the names a child's variables have, says that it never gets the Auto mode's proxy: what
+/// it prints is kept, or its environment goes where the forwarder can't be reached. No variable
+/// has this name.
+pub const NO_AUTO_PROXY: &str = "=";
+
 static FORWARDER: OnceLock<fn() -> Option<String>> = OnceLock::new();
 
 /// Registers what gives the forwarder's URL, or `None` while children need none. Asked for
@@ -40,7 +45,7 @@ pub(super) fn changes(changes: &[Change], own: &[OsString]) -> Vec<Change> {
         let name = OsStr::new(name);
         own.iter().any(|k| same_key(k, name)) || child_var_in(changes, name).is_some()
     };
-    if PROXY_ENV.iter().any(has) {
+    if own.iter().any(|name| name == NO_AUTO_PROXY) || PROXY_ENV.iter().any(has) {
         return Vec::new();
     }
     let Some(url) = FORWARDER.get().and_then(|url| url()) else { return Vec::new() };
@@ -50,4 +55,30 @@ pub(super) fn changes(changes: &[Change], own: &[OsString]) -> Vec<Change> {
         added.extend(NO_PROXY.iter().map(|name| set(name, &LOOPBACK.join(","))));
     }
     added
+}
+
+/// The manual proxy's variables for a child whose project or `own` variables are `named`. One of
+/// those replaces ours in both cases (removed, not left out: the inherited value that ours hid
+/// must not come back), for the reason in [`changes`].
+pub(super) fn manual_changes(named: &[&OsStr]) -> Vec<Change> {
+    let mut vars = crate::proxy_settings::proxy().child_env();
+    for (name, value) in &mut vars {
+        if named.iter().any(|n| n.eq_ignore_ascii_case(&*name)) {
+            *value = None;
+        }
+    }
+    vars
+}
+
+/// The other case of each proxy variable in `own`, with its value, while a manual proxy is set:
+/// for a program that another process starts over its own environment, from which ours can't be
+/// removed.
+pub fn manual_proxy_twins<'a>(own: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<(String, String)> {
+    if cfg!(windows) || !crate::proxy_settings::proxy().manual() {
+        return Vec::new();
+    }
+    let own: Vec<_> = own.into_iter().collect();
+    let names = || PROXY_ENV.iter().chain(&NO_PROXY).filter(|name| !own.iter().any(|(k, _)| k == *name));
+    let value = |name: &str| own.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| (*v).to_owned());
+    names().filter_map(|name| Some(((*name).to_owned(), value(name)?))).collect()
 }

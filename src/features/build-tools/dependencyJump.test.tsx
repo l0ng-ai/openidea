@@ -148,7 +148,12 @@ describe("Maven tool window: Jump to Source on a dependency", () => {
     const items = menuItems("com.google.inject:guice:5.1.0");
     const jump = items.find((i) => "label" in i && i.label === "Jump to Source");
     expect(jump).toMatchObject({ shortcut: "F4" });
-    expect(items.map((i) => ("label" in i ? i.label : i.kind))).toEqual(["Jump to Source", "Copy Coordinates"]);
+    expect(items.map((i) => ("label" in i ? i.label : i.kind))).toEqual([
+      "Jump to Source",
+      "Copy Coordinates",
+      "Download Sources",
+      "Download Documentation",
+    ]);
     await act(async () => (jump as { run: () => void }).run());
     expect(mocks.declaration).toHaveBeenCalledWith("app/pom.xml", {
       groupId: "com.google.inject",

@@ -437,6 +437,42 @@ impl DependencyVersionSource for NpmRegistry {
     }
 }
 
+/// PyPI, unless the project installs from another index: a private package may have a public
+/// namesake, and its name is not sent anywhere unasked.
+struct PypiSource<'a> {
+    /// Asked before the first request only; it can start pip.
+    private_index: &'a (dyn Fn() -> IdeResult<bool> + Sync),
+}
+impl DependencyVersionSource for PypiSource<'_> {
+    fn id(&self) -> &'static str {
+        "pypi"
+    }
+
+    /// PEP 503 names may contain dots or underscores, so hash the normalized name.
+    fn cache_key(&self, package: &str) -> Option<String> {
+        Some(hashed_key(self.id(), &pypi::normalize(package)))
+    }
+
+    fn fetch(&self, package: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
+        if (self.private_index)()? {
+            return Err(IdeError::unavailable("the project installs packages from another index than PyPI"));
+        }
+        let url = pypi::project_url(package).ok_or_else(|| IdeError::internal("invalid package name"))?;
+        let search_path = std::env::var_os("PATH").unwrap_or_default();
+        let text = ide_tools::Http::new(&search_path)?.https_only().get_text_limited_or_empty_on_404(
+            &url,
+            16 * 1024 * 1024,
+            cancel,
+        )?;
+        // The helper's body for a 404.
+        if text == "[]" {
+            return Ok(Vec::new());
+        }
+        let project = pypi::parse_project(&text).ok_or_else(|| IdeError::internal("invalid PyPI response"))?;
+        Ok(pypi::sorted_versions(&project.versions))
+    }
+}
+
 struct GoModules {
     root: PathBuf,
     env: BTreeMap<String, String>,
@@ -579,6 +615,45 @@ pub async fn dependency_versions(
                         versions,
                         update,
                     });
+                }
+                return Ok(out);
+            }
+            let manifest = python::manifest(snap.path.as_ref(), &snap.text, &|path| std::fs::read_to_string(path).ok());
+            if !manifest.requirements.is_empty() {
+                if !public_registries || python::names_index(&snap.text) {
+                    return Ok(Vec::new());
+                }
+                let private = std::sync::OnceLock::new();
+                let private_index = || -> IdeResult<bool> {
+                    if let Some(known) = private.get() {
+                        return Ok(*known);
+                    }
+                    // Asking pip runs the project's interpreter.
+                    project.require_trust()?;
+                    let found = match super::sdk::effective_python(&config_dir, &project, Some(snap.path.as_ref())) {
+                        Some(python) => {
+                            ide_sdk::python::configured_index(&python, Some(&project.root), &cancel)?.is_some()
+                        }
+                        None => false,
+                    };
+                    Ok(*private.get_or_init(|| found))
+                };
+                let source = PypiSource { private_index: &private_index };
+                let mut out = Vec::new();
+                for requirement in manifest.requirements {
+                    let dependency = requirement.dependency;
+                    if offset.is_some_and(|pos| pos < dependency.from || pos > dependency.to) {
+                        continue;
+                    }
+                    if !python::registry_requirement(&dependency.requirement) {
+                        continue;
+                    }
+                    if cancel.is_cancelled() {
+                        return Err(IdeError::cancelled());
+                    }
+                    let versions = cache.versions(&source, &dependency.package, &cancel)?;
+                    let update = python::update(&dependency.requirement, &versions);
+                    out.push(DependencyVersions { dependency, versions, update });
                 }
                 return Ok(out);
             }
@@ -854,6 +929,24 @@ mod tests {
         host.close_project("main");
     }
 
+    struct CachedPypi;
+    impl DependencyVersionSource for CachedPypi {
+        fn id(&self) -> &'static str {
+            "pypi"
+        }
+        fn cache_key(&self, package: &str) -> Option<String> {
+            PypiSource { private_index: &|| Ok(false) }.cache_key(package)
+        }
+        fn fetch(&self, package: &str, _: &CancellationToken) -> IdeResult<Vec<String>> {
+            Ok(match pypi::normalize(package).as_str() {
+                "requests" => vec!["3.0.0".into(), "2.32.3".into()],
+                "django" => vec!["5.1.0".into(), "4.2.10".into(), "4.2.0".into()],
+                "typing-extensions" => vec!["4.12.2".into()],
+                _ => vec![],
+            })
+        }
+    }
+
     struct CachedNpm;
     impl DependencyVersionSource for CachedNpm {
         fn id(&self) -> &'static str {
@@ -1010,6 +1103,111 @@ localRepository = "{}"
             .unwrap();
         assert_eq!(at_cursor.len(), 1);
         assert!(dependency_versions(&host, "main", info.id, Some(0), RequestId(442)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn requirements_txt_inspects_newer_versions_and_completes_at_the_cursor() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let text = "# 中文 😀\nrequests[socks]>=2.31 ; python_version >= \"3.10\"\nDjango>=4.2,<5\nlocal @ https://example.com/local.whl\n";
+        let path = root.join("requirements.txt");
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        // `django` differs from the manifest's `Django` in case: the cache key normalizes names.
+        for package in ["requests", "django"] {
+            host.dependency_versions.versions(&CachedPypi, package, &CancellationToken::new()).unwrap();
+        }
+        let all = dependency_versions(&host, "main", info.id, None, RequestId(460)).await.unwrap();
+        assert_eq!(all.len(), 2);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let span = |from: u32, to: u32| String::from_utf16(&units[from as usize..to as usize]).unwrap();
+        let requests = &all[0];
+        assert_eq!(requests.dependency.package, "requests");
+        assert_eq!(requests.dependency.requirement, "requests[socks]>=2.31 ; python_version >= \"3.10\"");
+        assert_eq!(span(requests.dependency.from, requests.dependency.to), requests.dependency.requirement);
+        assert_eq!(requests.versions, ["3.0.0", "2.32.3"]);
+        assert_eq!(requests.update.as_ref().unwrap().latest, "3.0.0");
+        assert_eq!(
+            requests.update.as_ref().unwrap().replacement,
+            "requests[socks]>=3.0.0 ; python_version >= \"3.10\""
+        );
+        let django = &all[1];
+        assert_eq!(django.dependency.package, "Django");
+        assert_eq!(django.dependency.requirement, "Django>=4.2,<5");
+        assert_eq!(span(django.dependency.from, django.dependency.to), "Django>=4.2,<5");
+        assert_eq!(django.update.as_ref().unwrap().latest, "4.2.10");
+        assert_eq!(django.update.as_ref().unwrap().replacement, "Django>=4.2.10,<5");
+        let at_cursor = dependency_versions(&host, "main", info.id, Some(django.dependency.from + 7), RequestId(461))
+            .await
+            .unwrap();
+        assert_eq!(at_cursor.len(), 1);
+        assert_eq!(at_cursor[0].dependency.package, "Django");
+        assert!(dependency_versions(&host, "main", info.id, Some(0), RequestId(462)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pyproject_toml_inspects_project_dependencies_without_being_a_gradle_toml() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let text = "[project]\nname = \"demo\"\ndependencies = [\n  \"requests>=2.31\",\n  \"typing_extensions[extra]>=4.0 ; python_version < '3.11'\",\n  \"local @ https://example.com/local.whl\",\n]\n";
+        let path = root.join("pyproject.toml");
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        for package in ["requests", "typing_extensions"] {
+            host.dependency_versions.versions(&CachedPypi, package, &CancellationToken::new()).unwrap();
+        }
+        let all = dependency_versions(&host, "main", info.id, None, RequestId(470)).await.unwrap();
+        assert_eq!(all.len(), 2);
+        let requests = all.iter().find(|d| d.dependency.package == "requests").unwrap();
+        assert_eq!(requests.update.as_ref().unwrap().replacement, "requests>=3.0.0");
+        assert_eq!(&text[requests.dependency.from as usize..requests.dependency.to as usize], "requests>=2.31");
+        let typing = all.iter().find(|d| d.dependency.package == "typing_extensions").unwrap();
+        assert_eq!(typing.dependency.requirement, "typing_extensions[extra]>=4.0 ; python_version < '3.11'");
+        assert_eq!(
+            typing.update.as_ref().unwrap().replacement,
+            "typing_extensions[extra]>=4.12.2 ; python_version < '3.11'"
+        );
+        let at_cursor = dependency_versions(&host, "main", info.id, Some(typing.dependency.from + 2), RequestId(471))
+            .await
+            .unwrap();
+        assert_eq!(at_cursor.len(), 1);
+        assert_eq!(at_cursor[0].dependency.package, "typing_extensions");
+        host.close_project("main");
+    }
+
+    #[test]
+    fn a_private_index_keeps_package_names_from_pypi() {
+        let source = PypiSource { private_index: &|| Ok(true) };
+        let error = source.fetch("acme-internal", &CancellationToken::new()).unwrap_err();
+        assert!(error.message.contains("another index"), "{error:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn configured_registries_only_skips_pypi_lookups() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(base.join("config")).unwrap();
+        std::fs::write(base.join("config/settings.toml"), "[toolDownloads]\nconfiguredRegistriesOnly = true\n")
+            .unwrap();
+        let path = root.join("requirements.txt");
+        std::fs::write(&path, "requests>=2.31\n").unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        // With no cache entry, reaching PypiSource would ask the network.
+        assert!(dependency_versions(&host, "main", info.id, None, RequestId(480)).await.unwrap().is_empty());
         host.close_project("main");
     }
 

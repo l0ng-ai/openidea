@@ -8,6 +8,7 @@ import { phpConcatInterpolationIntentions } from "./concatInterpolation";
 import { phpConstructAt, phpConstructDocumentation } from "./constructs";
 import { phpGenerateEntries } from "./generate";
 import { phpHighlight } from "./highlighting";
+import { phpIfStatementIntentions } from "./ifStatements";
 import { phpInvertIfIntentions } from "./invertIf";
 import { phpIssetNestedAccessFixes, phpIssetNestedAccessIntentions } from "./issetNestedAccess";
 import { phpMissingKeywords } from "./keywords";
@@ -116,6 +117,7 @@ const phpSemantics: LanguageSemantics = {
     ...phpPromotePropertyIntentions(view),
     ...phpPropertyIntentions(view),
     ...phpInvertIfIntentions(view),
+    ...phpIfStatementIntentions(view),
     ...phpDocIntentions(view),
     ...phpUnnecessaryStopStatementIntentions(view),
     ...phpUnnecessaryElseBranchIntentions(view),
