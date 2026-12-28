@@ -26,6 +26,8 @@ export interface FileTarget {
   className?: string;
   /** A logger's class, its package maybe shortened, rather than a stack frame's file. */
   jvmClass?: boolean;
+  /** What the logger printed after the class, to find the statement that logged it. */
+  logged?: string;
   /**
    * No line: the describe chain and name of a JS test (Cypress prints no line), or the class chain
    * and name of a Python test, found in the file.
@@ -488,6 +490,7 @@ export function findJvmLoggerLinks(text: string): OutputLink[] {
         resolve: "name",
         className,
         jvmClass: true,
+        logged: text.slice(end),
       },
     });
   }
