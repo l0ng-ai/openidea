@@ -62,6 +62,7 @@ import {
 import { TERMINAL_TAB_MIME, cliEditorPayload, moveEditorToTerminal } from "./cli";
 import { openTerminalFind, TerminalFindBar, useTerminalFind } from "./FindBar";
 import { TerminalFontZoomIndicator } from "./TerminalFontZoomIndicator";
+import { CompletionPopup } from "./CompletionPopup";
 import styles from "./Terminal.module.css";
 
 const TAB_PREFIX = "openidea-terminal";
@@ -104,6 +105,7 @@ function TerminalPane({ sessionKey, active, autofocus }: { sessionKey: string; a
         onContextMenu={(e) => paneMenu(e, sessionKey)}
       />
       {active && <TerminalFontZoomIndicator session={getSession(sessionKey)} />}
+      {active && <CompletionPopup session={getSession(sessionKey)} />}
     </>
   );
 }

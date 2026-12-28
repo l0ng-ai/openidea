@@ -1363,22 +1363,26 @@ export class EditorController implements SlotHost {
     return this.walkNavigation(this.vimNav, direction, steps);
   }
 
+  private caretPlace() {
+    const slot = this.activeSlot;
+    return slot && !slot.disposed ? { path: slot.model.path, ...slot.caret() } : null;
+  }
+
   /** Navigate › Last Edit Location (⇧⌘⌫): repeated, walks back through older edits. */
   lastEditLocation() {
-    const slot = this.activeSlot;
-    const caret = slot && !slot.disposed ? { path: slot.model.path, ...slot.caret() } : null;
-    return this.goToEdit(this.edits.back(caret));
+    return this.goToEdit(this.edits.back(this.caretPlace()));
   }
 
   /** Navigate › Next Edit Location: back towards the newest edit. */
   nextEditLocation() {
-    return this.goToEdit(this.edits.forward());
+    return this.goToEdit(this.edits.forward(this.caretPlace()));
   }
 
   private async goToEdit(loc: { path: string; line: number; col: number } | null) {
     if (!loc) return false;
     if (this.activeSlot) this.recordNav(this.activeSlot);
     await this.openFile(loc.path, { selection: { line: loc.line, col: loc.col }, focus: true });
+    this.edits.arrived(this.caretPlace());
     return true;
   }
 

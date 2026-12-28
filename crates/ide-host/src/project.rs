@@ -995,6 +995,7 @@ impl Host {
             let agents_weak = agents_weak.clone();
             let host = self.this.clone();
             let settings_file = settings.file(ide_workspace::settings::SettingsScope::Project).map(Path::to_path_buf);
+            let local_run_configs = ide_run::local_configs_path(&root);
             let (backends, vcs_providers, backend_scan, unresolved_markers) =
                 (backends.clone(), vcs_providers.clone(), backend_scan.clone(), unresolved_markers.clone());
             let repos_retried = repos_retried.clone();
@@ -1074,6 +1075,11 @@ impl Host {
                         && let Some(host) = host.upgrade()
                     {
                         crate::ops::project::project_settings_file_changed(&host, &root);
+                    }
+                    // The local run configurations, which Git ignores: `FsChanged` leaves them out.
+                    if batch.ignored.contains(&local_run_configs) {
+                        run_configs_flight.invalidate();
+                        sink.emit(IdeEvent::SettingsChanged { key: LOCAL_RUN_CONFIGS_CHANGED.into() });
                     }
                     if trusted.load(Ordering::Acquire) {
                         // An ignored folder that appears is reported as created too.
@@ -1456,6 +1462,8 @@ impl Host {
             }
             paths.into_iter().map(|path| ide_core::canonicalize(&path).unwrap_or(path)).collect()
         });
+        let review_docs = Arc::downgrade(&documents);
+        agents.set_review_moving_hook(move || review_docs.upgrade().is_some_and(|docs| docs.moving_files()));
         let review_docs = Arc::downgrade(&documents);
         agents.set_review_encoder(move |path, text| review_docs.upgrade()?.bytes_as_saved(path, text));
         let _ = agents_weak.set(Arc::downgrade(&agents));
@@ -3466,6 +3474,9 @@ fn reported(batch: &ide_vfs::FsBatch, paths: &[PathBuf], more: &[PathBuf]) -> Ve
     paths.iter().chain(more).filter(|path| batch.with_folder.binary_search(path).is_err()).cloned().collect()
 }
 
+/// The `SettingsChanged` key for an edit of `run.local.toml`: windows read the run configurations again.
+const LOCAL_RUN_CONFIGS_CHANGED: &str = "run.local";
+
 /// Local History for changes made outside the IDE (other tools, VCS, deletions).
 /// Contents equal to the last snapshot (e.g. the IDE's own saves) are skipped.
 /// The batch's ignored files (`.env`), split into those still on disk and those removed.
@@ -4620,6 +4631,12 @@ impl DocumentObserver for ReviewObserver {
     fn moved(&self, from: &Path, to: &Path) {
         if let Some(agents) = self.0.upgrade() {
             agents.review_move(from, to);
+        }
+    }
+
+    fn restored(&self, roots: &[PathBuf]) {
+        if let Some(agents) = self.0.upgrade() {
+            agents.review_restored(roots);
         }
     }
 

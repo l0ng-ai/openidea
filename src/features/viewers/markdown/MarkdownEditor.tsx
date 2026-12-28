@@ -856,7 +856,7 @@ function MarkdownPreview({
   const seenNav = useRef(navSeq);
   const cancelPulse = useRef<(() => void) | null>(null);
   const cancelReveal = useRef<(() => void) | null>(null);
-  const seenFindMatch = useRef<number | null>(null);
+  const seenFindMatch = useRef<number | null>(find?.currentMatchIndex ?? null);
   /** scrollTop set by navigation, whose scroll event isn't the user's. */
   const scrolledTo = useRef<number | null>(null);
   /** The offset a mount restore clamped short of (content not drawn yet), retried on the next settle. */

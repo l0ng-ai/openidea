@@ -448,6 +448,9 @@ pub(super) fn maven_steps(
         s.args.extend(goals.iter().map(|g| (*g).to_owned()));
         s.env = p.env.clone();
         offer_local_parents(m, p, &mut s)?;
+        if kind != BuildKind::Artifacts && has_shaded_module(root, m, p) {
+            add_shaded_jars(&mut s)?;
+        }
         Ok(s)
     };
     let Some(module) = module else {
@@ -1639,6 +1642,32 @@ fn has_reactor_test_jar(root: &Path, model: &BuildModel, module: &Path) -> bool 
         }
     }
     false
+}
+
+/// Whether a module that the reactor `top` depends on looks like one whose classes exist only in
+/// the jar the shade plugin makes: it has no sources. The extension knows for sure (#13612).
+fn has_shaded_module(root: &Path, m: &maven::MavenModel, top: &maven::MavenProject) -> bool {
+    let shaded = |p: &maven::MavenProject| {
+        p.packaging == "jar"
+            && p.plugins.iter().any(|plugin| plugin.artifact_id == "maven-shade-plugin")
+            && !subdir(root, &p.dir).join("src/main/java").exists()
+    };
+    if !m.projects.iter().any(shaded) {
+        return false;
+    }
+    let reactor = reactor_projects(m, top);
+    let mut dependencies = reactor.iter().flat_map(|p| &p.dependencies);
+    dependencies.any(|dep| reactor_dependency(&reactor, dep).is_some_and(shaded))
+}
+
+/// Before the goals: callers replace the last argument.
+fn add_shaded_jars(step: &mut BuildStep) -> IdeResult<()> {
+    if !step.args.iter().any(|arg| arg.starts_with(EXTENSIONS)) {
+        step.args.extend(own_extensions(step).map(|paths| format!("{EXTENSIONS}{paths}")));
+    }
+    add_extension(step)?;
+    step.args.insert(0, "-Dopenidea.build.shadedJars=true".into());
+    Ok(())
 }
 
 const WORKSPACE: &str = "-Dopenidea.build.workspace=";

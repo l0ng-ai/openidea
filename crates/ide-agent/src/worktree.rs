@@ -5,6 +5,7 @@ use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
 use ide_vcs::{ChangeKind, LogQuery, Repo};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -1465,10 +1466,10 @@ impl TaskBase {
         saved: Option<&Path>,
         touched: Option<&BTreeSet<String>>,
     ) -> IdeResult<AgentChanges> {
-        let cwd = self.cwd();
-        if matches!(self, Self::Local { .. }) || spans_repos(cwd) {
-            return Ok(AgentChanges { uncommitted: self.changes(before, saved, touched)?, commits: Vec::new() });
-        }
+        let (cwd, base) = match self {
+            Self::Worktree { cwd, base } if !spans_repos(cwd) => (cwd, base),
+            _ => return Ok(AgentChanges { uncommitted: self.changes(before, saved, touched)?, ..Default::default() }),
+        };
         let Some(repo) = discover(cwd)? else { return Ok(AgentChanges::default()) };
         let head = repo.head()?.1;
         let uncommitted = match &head {
@@ -1485,11 +1486,47 @@ impl TaskBase {
                 without_untouched(all, before)
             }
         };
-        let commits = match (self, &head) {
-            (Self::Worktree { cwd, base }, Some(head)) => commits(cwd, base, head)?,
-            _ => Vec::new(),
+        let commits = match &head {
+            Some(head) => commits(cwd, base, head)?,
+            None => Vec::new(),
         };
-        Ok(AgentChanges { uncommitted, commits })
+        let kept = self.uncommitted_before(before, head.as_deref())?;
+        let drops_earlier_edits = uncommitted
+            .iter()
+            .filter(|c| drops_edits(&repo, c, base, head.as_deref(), before, &kept, saved))
+            .map(|c| c.rel_path.clone())
+            .collect();
+        let Some(at) = TurnRepos::of(cwd)?.filter(|_| !kept.is_empty()) else {
+            return Ok(AgentChanges { uncommitted, drops_earlier_edits, commits, ..Default::default() });
+        };
+        let uncommitted = compare_with_start(&at, uncommitted, Vec::new(), &kept, saved);
+        let from_start = uncommitted
+            .iter()
+            .filter(|c| kept.contains_key(&c.rel_path) || c.old_path.as_ref().is_some_and(|old| kept.contains_key(old)))
+            .map(|c| c.rel_path.clone())
+            .collect();
+        Ok(AgentChanges { uncommitted, from_start, drops_earlier_edits, commits })
+    }
+
+    /// The files of `before` that the grouped view compares with how the task found them. One that
+    /// a commit made since changed is compared with `head`, as files that were unchanged are:
+    /// going back further would undo the commit.
+    pub(crate) fn uncommitted_before<'a>(
+        &self,
+        before: &'a BTreeMap<String, Stamp>,
+        head: Option<&str>,
+    ) -> IdeResult<Cow<'a, BTreeMap<String, Stamp>>> {
+        let Self::Worktree { cwd, base } = self else { return Ok(Cow::Borrowed(before)) };
+        if before.is_empty() || spans_repos(cwd) {
+            return Ok(Cow::Borrowed(before));
+        }
+        let Some(repo) = discover(cwd)? else { return Ok(Cow::Borrowed(before)) };
+        Ok(match committed_between(&repo, Some(base), head) {
+            Some(committed) if !committed.is_empty() => Cow::Owned(
+                before.iter().filter(|(rel, _)| !committed.contains(*rel)).map(|(rel, s)| (rel.clone(), *s)).collect(),
+            ),
+            _ => Cow::Borrowed(before),
+        })
     }
 
     /// The revision the task's changed files go back to on rollback, and are compared with:
@@ -2596,6 +2633,59 @@ pub(crate) fn at_task_start(
         }),
         None => Ok(None),
     }
+}
+
+/// Whether rolling `change` back to `head` drops edits made before the task, which started from
+/// `base`: `before` has the file and `kept` doesn't, as a commit changed it since. Also when that
+/// can't be told: the copy of the file wasn't saved, or it isn't text.
+fn drops_edits(
+    repo: &Repo,
+    change: &AgentChange,
+    base: &str,
+    head: Option<&str>,
+    before: &BTreeMap<String, Stamp>,
+    kept: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+) -> bool {
+    // A renamed file has the edits its old path had.
+    let was = std::iter::once(&change.rel_path).chain(&change.old_path).find(|rel| before.contains_key(*rel));
+    let Some(rel) = was.filter(|rel| !kept.contains_key(*rel)) else { return false };
+    let at = |rev: &str| at_rev(repo, &repo.root().join(rel), rev).ok().map(Option::unwrap_or_default);
+    let (Some(committed), Some(start), Some(head), Some(now)) = (
+        at(base),
+        at_task_start(rel, before, saved).ok().flatten().map(Option::unwrap_or_default),
+        head.map_or_else(|| Some(Entry::default()), at),
+        on_disk(&change.path, &change.rel_path).map(Option::unwrap_or_default),
+    ) else {
+        return true;
+    };
+    drops_lines(&committed.bytes, &start.bytes, &head.bytes, &now.bytes)
+}
+
+/// Whether going from `now` back to `head` loses edits made from `committed` to `start`: lines
+/// added then that `now` still has and `head` doesn't, or removed then that `head` still has.
+fn drops_lines(committed: &[u8], start: &[u8], head: &[u8], now: &[u8]) -> bool {
+    let all = [committed, start, head, now];
+    if start == head {
+        return false;
+    }
+    if all.iter().any(|b| b.contains(&0)) || all.iter().map(|b| b.len()).sum::<usize>() > MAX_SUMMARY_BYTES {
+        return true;
+    }
+    let [committed, start, head, now] = all.map(String::from_utf8_lossy);
+    let lines = |from: u32, count: u32| from..from + count;
+    // The lines of `old` that `new` doesn't have.
+    let gone = |old: &str, new: &str| -> BTreeSet<u32> {
+        ide_vcs::diff_hunks(old, new).iter().flat_map(|h| lines(h.old_start, h.old_lines)).collect()
+    };
+    let added: BTreeSet<u32> =
+        ide_vcs::diff_hunks(&committed, &start).iter().flat_map(|h| lines(h.start, h.lines)).collect();
+    let (not_in_head, not_now) = (gone(&start, &head), gone(&start, &now));
+    if added.iter().any(|line| not_in_head.contains(line) && !not_now.contains(line)) {
+        return true;
+    }
+    let (removed_by_head, removed_now) = (gone(&committed, &head), gone(&committed, &now));
+    gone(&committed, &start).iter().any(|line| !removed_by_head.contains(line) && removed_now.contains(line))
 }
 
 fn restore_content(
@@ -3809,21 +3899,23 @@ pub(crate) fn turn_text(cwd: &Path, path: &Path, start: &TurnStart, dir: &Path) 
 
 /// The text of `path` as the task found it, when it (or the file it was renamed from) was changed
 /// already then (`Some(None)`: there was no file). `None` when it was unchanged, as committed.
+/// `rev` is what the file is compared with then.
 pub(crate) fn text_at_task_start(
-    task: &TaskBase,
+    cwd: &Path,
     path: &Path,
+    rev: Option<&str>,
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
 ) -> IdeResult<Option<Option<String>>> {
-    let at = if before.is_empty() { None } else { TurnRepos::of(task.cwd())? };
+    let at = if before.is_empty() { None } else { TurnRepos::of(cwd)? };
     let Some(at) = at else { return Ok(None) };
     let path = normalize_lexical(path);
     let Ok(mut rel) = rel_in(&at.base, &path) else { return Ok(None) };
     if !before.contains_key(&rel)
-        && let Some(rev) = task.rev()?
+        && let Some(rev) = rev
         && let Some(repo) = at.owner(&at.base.join(&rel))
-        && repo.file_mode_at(&at.base.join(&rel), Some(&rev)).is_ok_and(|mode| mode.is_none())
-        && let Some(source) = rename_sources(task.cwd(), &rev)?.remove(&rel)
+        && repo.file_mode_at(&at.base.join(&rel), Some(rev)).is_ok_and(|mode| mode.is_none())
+        && let Some(source) = rename_sources(cwd, rev)?.remove(&rel)
     {
         rel = source.rel_path;
     }
@@ -4188,6 +4280,24 @@ mod tests {
         assert_eq!(start("committed.txt").unwrap(), None, "as committed");
         assert!(start("not-copied.txt").unwrap_err().message.contains("not-copied.txt"));
         assert!(at_task_start("copied.txt", &before, None).is_err());
+    }
+
+    #[test]
+    fn going_back_to_a_commit_drops_the_edits_it_left_out() {
+        let drops = |committed: &str, start: &str, head: &str, now: &str| {
+            drops_lines(committed.as_bytes(), start.as_bytes(), head.as_bytes(), now.as_bytes())
+        };
+        // An added line that is not in the commit, and one that is.
+        assert!(drops("a\n", "a\nmine\n", "x\na\n", "x\na\nmine\n"));
+        assert!(!drops("a\n", "a\nmine\n", "a\nmine\nx\n", "a\nmine\nx\ny\n"));
+        // A removed line that the commit still has, and one it removed too.
+        assert!(drops("a\nb\nc\n", "a\nc\n", "a\nb\nc\nx\n", "a\nc\nx\n"));
+        assert!(!drops("a\nb\nc\n", "a\nc\n", "a\nc\nx\n", "a\nc\nx\ny\n"));
+        // The task already replaced the edit: going back loses nothing more.
+        assert!(!drops("a\n", "a\nmine\n", "a\ntheirs\n", "a\ntheirs\nx\n"));
+        // Line endings alone are no edit; binary content can't be told.
+        assert!(!drops("a\n", "a\r\nmine\r\n", "a\nmine\n", "a\r\nmine\r\nx\r\n"));
+        assert!(drops("a", "a\0b", "a\0c", "a\0d"));
     }
 
     #[test]
@@ -4634,7 +4744,10 @@ mod tests {
                 ("lost.txt", ChangeKind::Deleted, 0, 1),
             ]
         );
-        let text = |rel: &str| text_at_task_start(&at, &file(rel), &snapshot.before, Some(&saved)).unwrap();
+        let text = |rel: &str| {
+            let rev = at.rev().unwrap();
+            text_at_task_start(at.cwd(), &file(rel), rev.as_deref(), &snapshot.before, Some(&saved)).unwrap()
+        };
         assert_eq!(text("a.txt"), Some(Some("one\nmine\n".into())));
         put_back(plan_restore(&at, &snapshot.before, Some(&saved), None).unwrap(), &snapshot.before, Some(&saved))
             .unwrap();

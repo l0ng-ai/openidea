@@ -385,6 +385,10 @@ async function readModel(recheck: boolean, suppressMavenAutoReload = false): Pro
           (running.request === during && reloads && roots))
       )
         [scopedSync, scopedMissed, handedRoots] = [running.request, true, external ? null : (roots ?? null)];
+      if (external)
+        for (const build of model.gradle ?? [])
+          // Queued behind a Gradle reload already running, which may have read the files before the change.
+          if (build.stale && build.syncedAt !== null) requestSync("gradle", build.dir, true);
       if (external && model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt(true);
     }
   } catch (e) {

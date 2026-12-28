@@ -96,6 +96,7 @@ agent_providers                              trusted            project_host bin
 agent_reconcile_interrupted                  trusted            project_host bindings async
 agent_recorded_changes                       trusted            project_host bindings async
 agent_refresh_models                         trusted            project_host bindings async
+agent_refresh_session                        trusted            project_host bindings async
 agent_refresh_usage_limits                   trusted            project_host bindings async
 agent_registry_install                       always             project_host bindings async
 agent_registry_list                          always             project_host bindings async
@@ -1097,7 +1098,9 @@ system_probe_hotkeys                         always             desktop      bin
 term_agents                                  always             project_host bindings async
 term_attach                                  always             project_host bindings async
 term_available_shells                        always             project_host bindings async
+term_completions                             always             project_host bindings async
 term_default_shell                           always             project_host bindings sync
+term_history                                 always             project_host bindings async
 term_is_busy                                 always             project_host bindings async
 term_kill                                    always             project_host bindings sync
 term_list                                    always             project_host bindings async

@@ -3,8 +3,8 @@
  * coloured initials (title bar project widget, Welcome screen and recent project lists).
  * Read from `.openidea/` (Change Project Icon… writes there) and then from IntelliJ's `.idea/`,
  * `icon_dark.*` first in a dark theme; SVG before PNG. A remote project's
- * files are read and written over the connection of the window it is open in; everywhere else it
- * shows the icon it had when last open.
+ * files are read and written over the connection of the window it is open in, and read over the phone
+ * app's connections; everywhere else it shows the icon it had when last read.
  */
 import { useEffect, useSyncExternalStore } from "react";
 import { toBase64 } from "@/platform/base64";
@@ -25,13 +25,33 @@ function childPath(root: string, ...parts: string[]): string {
 
 const dark = () => typeof document !== "undefined" && document.documentElement.dataset.theme === "dark";
 
-/** Where `root`'s files are: a folder of this computer or of this window's remote host; null for any other remote project. */
-function projectFolder(root: string): { path: string; remote: boolean } | null {
-  if (!parseRemoteLocation(root)) return { path: root, remote: false };
+/** How the icon of a project on another computer is read. */
+export interface ProjectIconSource {
+  /** The project's folder on that computer. */
+  path: string;
+  read: (path: string) => Promise<string>;
+  /** Identifies the connection: a read it failed is tried again on the next one. */
+  connection: object;
+}
+
+let iconSource: (root: string) => ProjectIconSource | null = () => null;
+
+/** The phone app reads icons over its own connections instead of a remote-development session. */
+export function setProjectIconSource(source: typeof iconSource) {
+  iconSource = source;
+}
+
+/** Where `root`'s files are: a folder of this computer or of a connected one; null for any other remote project. */
+function projectFolder(root: string): { path: string; remote: Omit<ProjectIconSource, "path"> | null } | null {
+  if (!parseRemoteLocation(root)) return { path: root, remote: null };
   const session = useRemote.getState().session;
-  return session && hostSupports("fs_read_image") && remoteLocation(session.target, session.root) === root
-    ? { path: session.root, remote: true }
-    : null;
+  if (session && hostSupports("fs_read_image") && remoteLocation(session.target, session.root) === root)
+    return {
+      path: session.root,
+      remote: { connection: session, read: (path) => call(commands.fsReadImage(path)) },
+    };
+  const source = iconSource(root);
+  return source && { path: source.path, remote: source };
 }
 
 /** The remote connections whose server can write an icon. */
@@ -59,8 +79,8 @@ export function canChangeProjectIcon(root: string): boolean {
 const MAX_ICON_LENGTH = Math.ceil((64 * 1024 * 1024) / 3) * 4 + 100;
 
 /** An image read on a remote host, which isn't trusted to answer with one: anything else could make the page load it. */
-async function readRemoteIcon(path: string): Promise<string | null> {
-  const url = await call(commands.fsReadImage(path));
+async function readRemoteIcon(path: string, read: ProjectIconSource["read"]): Promise<string | null> {
+  const url = await read(path);
   return /^data:image\/(svg\+xml|png);base64,/.test(url) && url.length <= MAX_ICON_LENGTH ? url : null;
 }
 
@@ -84,6 +104,8 @@ export function projectIconCandidates(root: string, darkTheme: boolean): string[
 
 /** Per `root|theme`: the icon's data URL and file; `undefined` while it loads, `null` without one. */
 const icons = new Map<string, { url: string; path: string } | null | undefined>();
+/** The connection an icon could not be read over, per key of {@link icons}. */
+const failed = new Map<string, object>();
 const listeners = new Set<() => void>();
 let version = 0;
 
@@ -106,12 +128,12 @@ async function load(root: string, darkTheme: boolean, key: string) {
   let unreadable = false;
   for (const path of folder ? projectIconCandidates(folder.path, darkTheme) : []) {
     // oxlint-disable-next-line no-await-in-loop -- candidates are ordered by preference; the first readable icon wins
-    const url = await (folder!.remote ? readRemoteIcon(path) : callDesktop<string>("fs_read_image", { path })).catch(
-      (e: unknown) => {
-        unreadable ||= !isErrorKind(e, "notFound");
-        return null;
-      },
-    );
+    const url = await (
+      folder!.remote ? readRemoteIcon(path, folder!.remote.read) : callDesktop<string>("fs_read_image", { path })
+    ).catch((e: unknown) => {
+      unreadable ||= !isErrorKind(e, "notFound");
+      return null;
+    });
     if (url) {
       if (folder!.remote) rememberIcon(root, url);
       icons.set(key, { url, path });
@@ -120,7 +142,8 @@ async function load(root: string, darkTheme: boolean, key: string) {
     }
   }
   // A lost connection says nothing about the icon: keep the one seen last.
-  if (folder?.remote && !unreadable) rememberIcon(root, null);
+  if (folder?.remote && unreadable) failed.set(key, folder.remote.connection);
+  else if (folder?.remote) rememberIcon(root, null);
   icons.set(key, null);
   emit();
 }
@@ -129,17 +152,20 @@ async function load(root: string, darkTheme: boolean, key: string) {
 export function useProjectIcon(root: string | null | undefined): string | null {
   useSyncExternalStore(subscribe, () => version);
   const session = useRemote((s) => s.session);
-  const reachable = !!root && projectFolder(root) !== null;
+  const folder = root ? projectFolder(root) : null;
+  const reachable = folder !== null;
   const key = `${root}|${dark() ? "dark" : "light"}`;
   const known = reachable ? icons.get(key) : null;
   // Not looked up yet, or dropped by a change: (re)load it.
-  const unknown = reachable && !icons.has(key);
+  const retry = !!folder?.remote && failed.has(key) && failed.get(key) !== folder.remote.connection;
+  const unknown = reachable && (!icons.has(key) || retry);
   useEffect(() => {
-    if (!unknown || icons.has(key)) return;
+    if (!unknown || (icons.has(key) && !failed.has(key))) return;
+    failed.delete(key);
     icons.set(key, undefined);
     void load(root!, key.endsWith("|dark"), key);
   }, [unknown, root, key]);
-  const remote = reachable && !!parseRemoteLocation(root);
+  const remote = !!folder?.remote;
   useEffect(() => {
     if (remote && session) void checkWritable(session);
   }, [remote, session]);

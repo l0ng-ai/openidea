@@ -36,6 +36,7 @@ import org.apache.maven.model.ConfigurationContainer;
 import org.apache.maven.model.Dependency;
 import org.apache.maven.model.Model;
 import org.apache.maven.model.Plugin;
+import org.apache.maven.model.PluginExecution;
 import org.apache.maven.model.io.xpp3.MavenXpp3Writer;
 import org.apache.maven.model.Resource;
 import org.apache.maven.plugin.BuildPluginManager;
@@ -89,6 +90,9 @@ import org.eclipse.aether.resolution.DependencyResult;
 public final class BuildModel extends AbstractMavenLifecycleParticipant
         implements ProjectExecutionListener, MojoExecutionListener {
     private static final String LAUNCH_TEST_JARS = "openidea.launch.testJars";
+    private static final String SHADED_JARS = "openidea.build.shadedJars";
+    private static final String SHADE = "org.apache.maven.plugins:maven-shade-plugin";
+    private static final String JAR = "org.apache.maven.plugins:maven-jar-plugin";
     private static final String COMPILER = "org.apache.maven.plugins:maven-compiler-plugin";
     private static final String RESOURCES = "org.apache.maven.plugins:maven-resources-plugin";
     private static final String ADD_TEST_SOURCE = "org.codehaus.mojo:build-helper-maven-plugin:add-test-source";
@@ -153,6 +157,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
      */
     @Override public void afterProjectsRead(MavenSession session) {
         if (session.getUserProperties().containsKey(LAUNCH_TEST_JARS)) markTestJarProducers(session);
+        if (session.getUserProperties().containsKey(SHADED_JARS)) markShadedProducers(session);
         String output = session.getUserProperties().getProperty("openidea.build.output");
         if (output == null) return;
         // A pom aggregator has no default resources binding. Without a version Maven still
@@ -202,9 +207,70 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
         }
     }
 
+    private static void markShadedProducers(MavenSession session) {
+        Map<String, MavenProject> projects = reactorProjects(session);
+        for (MavenProject consumer : session.getProjects()) {
+            for (Dependency dep : consumer.getDependencies()) {
+                if (!"jar".equals(dep.getType()) || dep.getClassifier() != null && !dep.getClassifier().isEmpty()) continue;
+                MavenProject producer = projects.get(dep.getGroupId() + ":" + dep.getArtifactId() + ":" + dep.getVersion());
+                if (producer != null && onlyShaded(producer)) producer.setContextValue(SHADED_JARS, true);
+            }
+        }
+    }
+
+    /**
+     * Whether the project compiles nothing itself and its jar holds the relocated classes of its
+     * dependencies: the other projects can't take those from its output folder, which stays empty.
+     */
+    private static boolean onlyShaded(MavenProject project) {
+        Plugin plugin = project.getPlugin(SHADE);
+        if (plugin == null || !"jar".equals(project.getPackaging())) return false;
+        for (String root : project.getCompileSourceRoots()) if (new File(root).exists()) return false;
+        for (PluginExecution execution : plugin.getExecutions()) {
+            if (!execution.getGoals().contains("shade")) continue;
+            if (execution.getPhase() != null && !"package".equals(execution.getPhase())) continue;
+            Xpp3Dom configuration = (Xpp3Dom) execution.getConfiguration();
+            if (configuration == null) continue;
+            Xpp3Dom relocations = configuration.getChild("relocations");
+            Xpp3Dom attached = configuration.getChild("shadedArtifactAttached");
+            if (relocations != null && relocations.getChildCount() > 0
+                && (attached == null || !"true".equals(attached.getValue()))) return true;
+        }
+        return false;
+    }
+
+    @Override public void beforeProjectLifecycleExecution(ProjectExecutionEvent event) throws LifecycleExecutionException {
+        addTestCompile(event);
+        addShadedJar(event);
+    }
+
+    // Maven gives the other projects the jar once this session packaged it. Nothing else bound to
+    // `package` runs (#13612).
+    private void addShadedJar(ProjectExecutionEvent event) throws LifecycleExecutionException {
+        if (!Boolean.TRUE.equals(event.getProject().getContextValue(SHADED_JARS))) return;
+        List<MojoExecution> plan = event.getExecutionPlan();
+        int index = 0;
+        for (int i = 0; i < plan.size(); i++) {
+            String phase = phase(plan.get(i));
+            if ("package".equals(phase)) return;
+            if (!phase.isEmpty()) index = i + 1;
+        }
+        if (index == 0) return;
+        try {
+            MavenExecutionPlan packaged = lifecycle.calculateExecutionPlan(event.getSession(), true, "package");
+            for (MojoExecution execution : packaged.getMojoExecutions()) {
+                if (!"package".equals(phase(execution))) continue;
+                String goal = goal(execution);
+                if (goal.equals(JAR + ":jar") || goal.equals(SHADE + ":shade")) plan.add(index++, execution);
+            }
+        } catch (Exception e) {
+            throw new LifecycleExecutionException(e);
+        }
+    }
+
     // ReactorReader needs test-compile in this session. Extend only the producer's lifecycle,
     // ahead of any command-line goal such as dependency:build-classpath (#13612).
-    @Override public void beforeProjectLifecycleExecution(ProjectExecutionEvent event) throws LifecycleExecutionException {
+    private void addTestCompile(ProjectExecutionEvent event) throws LifecycleExecutionException {
         if (!Boolean.TRUE.equals(event.getProject().getContextValue(LAUNCH_TEST_JARS))) return;
         List<MojoExecution> plan = event.getExecutionPlan();
         int index = 0;
@@ -307,6 +373,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
 
     private boolean leavesToMaven(MavenSession session, MavenProject project, boolean test, Set<String> ignored)
             throws Exception {
+        if (onlyShaded(project)) return true;
         for (String root : project.getCompileSourceRoots())
             if (new File(root, "module-info.java").isFile()) return true;
         session.setCurrentProject(project);
@@ -547,6 +614,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
             .append(",\"version\":").append(q(project.getVersion()))
             .append(",\"packaging\":").append(q(project.getPackaging()));
         List<String> problems = new ArrayList<>();
+        if (onlyShaded(project)) problems.add("its classes are only in the jar maven-shade-plugin makes");
         Map<String, Mojo> compilers = new HashMap<>();
         List<MojoExecution> configured = new ArrayList<>();
         List<String> others = new ArrayList<>();

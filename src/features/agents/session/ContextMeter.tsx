@@ -394,10 +394,7 @@ function SessionInfoDetails({
         </div>
       )}
 
-      {!limitItems.length && refreshLimits && (readingLimits || (!usage && !cost && !turnTokens)) && (
-        <span className={styles.sessionInfoMuted}>{readingLimits ? tx("Loading…") : tx("Unavailable")}</span>
-      )}
-      {limitItems.length > 0 && (
+      {(limitItems.length > 0 || refreshLimits) && (
         <div className={clsx(styles.sessionInfoSection, (usage || cost || turnTokens) && styles.sessionInfoDivided)}>
           <div
             className={styles.sessionInfoSectionTitle}
@@ -407,6 +404,9 @@ function SessionInfoDetails({
             {info?.plan && <span className={styles.limitPlan}>{info.plan}</span>}
           </div>
           <div className={styles.limitsList}>
+            {!limitItems.length && (
+              <span className={styles.sessionInfoMuted}>{readingLimits ? tx("Loading…") : tx("Unavailable")}</span>
+            )}
             {limitItems.map((item) => {
               if (item.expired)
                 return (
