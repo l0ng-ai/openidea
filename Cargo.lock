@@ -5153,6 +5153,7 @@ dependencies = [
  "tonic",
  "tonic-health",
  "tonic-reflection",
+ "tower-service",
  "tracing",
  "uuid",
 ]
