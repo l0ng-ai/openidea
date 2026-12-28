@@ -735,9 +735,41 @@ fn pip_env(python: &Path) -> Vec<(String, String)> {
 /// package in turn.
 const OUTDATED_LIMIT: Duration = Duration::from_secs(120);
 
+/// Bounded cache of installed package lists, keyed by interpreter path.
+const PACKAGES_CACHE_LIMIT: usize = 16;
+
+struct CachedPackages {
+    fingerprint: crate::discover::Fingerprint,
+    env: (Option<OsString>, Option<OsString>),
+    site: Vec<(PathBuf, Option<SystemTime>)>,
+    packages: Vec<PythonPackage>,
+}
+
+type PackagesCache = HashMap<PathBuf, CachedPackages>;
+
+static PACKAGES_CACHE: LazyLock<Mutex<PackagesCache>> = LazyLock::new(Default::default);
+
 /// Installed packages (`pip list --format=json`), sorted by name. With `outdated`, only the
 /// ones the configured index has a newer release of (`--outdated`, which goes to the network).
 pub fn list_packages(python: &Path, outdated: bool, cancel: &CancellationToken) -> IdeResult<Vec<PythonPackage>> {
+    list_packages_cached(python, outdated, cancel, || list_packages_now(python, outdated, cancel))
+}
+
+/// Uses the installed-package cache for the installed list only; `outdated` goes to the network
+/// and is asked every time.
+fn list_packages_cached(
+    python: &Path,
+    outdated: bool,
+    cancel: &CancellationToken,
+    run: impl FnOnce() -> IdeResult<Vec<PythonPackage>>,
+) -> IdeResult<Vec<PythonPackage>> {
+    if outdated {
+        return run();
+    }
+    cached_list_packages(python, cancel, run)
+}
+
+fn list_packages_now(python: &Path, outdated: bool, cancel: &CancellationToken) -> IdeResult<Vec<PythonPackage>> {
     if !python.is_file() {
         return Err(IdeError::not_found(format!("{} does not exist", python.display())));
     }
@@ -771,6 +803,72 @@ pub fn list_packages(python: &Path, outdated: bool, cancel: &CancellationToken) 
         packages.retain(|p| !owned.contains_key(&dist_key(&p.name)));
     }
     packages.sort_by_key(|p| p.name.to_lowercase());
+    Ok(packages)
+}
+
+/// Whether every package `python` sees is in its own site-packages folders: a virtualenv without
+/// the system's packages. Another interpreter also has the user's (`pip install --user`) and, on
+/// Debian, `/usr/local/lib`, which its installation does not name.
+fn has_only_own_packages(python: &Path) -> bool {
+    let config = venv_of(python).and_then(|venv| std::fs::read_to_string(venv.join("pyvenv.cfg")).ok());
+    let shares_system = |config: &str| {
+        config.lines().filter_map(|line| line.split_once('=')).any(|(key, value)| {
+            key.trim() == "include-system-site-packages" && value.trim().eq_ignore_ascii_case("true")
+        })
+    };
+    config.is_some_and(|config| !shares_system(&config))
+}
+
+/// Returns the installed package list, reusing a cached list while the interpreter, `PYTHONPATH`
+/// / `PYTHONHOME` and its site-packages folders are unchanged. Interpreters that also see
+/// packages elsewhere, shims and ones whose metadata cannot be read are asked every time;
+/// failures and cancellations are not cached.
+fn cached_list_packages(
+    python: &Path,
+    cancel: &CancellationToken,
+    run: impl FnOnce() -> IdeResult<Vec<PythonPackage>>,
+) -> IdeResult<Vec<PythonPackage>> {
+    cached_list_packages_in(&PACKAGES_CACHE, python, cancel, run)
+}
+
+fn cached_list_packages_in(
+    cache: &Mutex<PackagesCache>,
+    python: &Path,
+    cancel: &CancellationToken,
+    run: impl FnOnce() -> IdeResult<Vec<PythonPackage>>,
+) -> IdeResult<Vec<PythonPackage>> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let cacheable = !crate::discover::is_shim(python)
+        && std::env::var_os("PYTHONPATH").is_none_or(|path| path.is_empty())
+        && has_only_own_packages(python);
+    let Some(fingerprint) = crate::discover::fingerprint(python).filter(|_| cacheable) else {
+        return run();
+    };
+    let env = (std::env::var_os("PYTHONPATH"), std::env::var_os("PYTHONHOME"));
+    let site = site_packages_stamp(python);
+    {
+        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.get(python)
+            && cached.fingerprint == fingerprint
+            && cached.env == env
+            && cached.site == site
+        {
+            return Ok(cached.packages.clone());
+        }
+    }
+    let started = SystemTime::now();
+    let packages = run()?;
+    // A package installed while pip listed them may be missing from the list.
+    if site.iter().any(|(_, modified)| modified.is_some_and(|at| at >= started)) {
+        return Ok(packages);
+    }
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= PACKAGES_CACHE_LIMIT && !cache.contains_key(python) {
+        cache.clear();
+    }
+    cache.insert(python.to_path_buf(), CachedPackages { fingerprint, env, site, packages: packages.clone() });
     Ok(packages)
 }
 
@@ -1433,6 +1531,29 @@ pub fn uninstall_package(
     stream(&program, &args, dir.as_ref().map(|d| d.path()), &pip_env(python), cancel, on_line).map(|_| ())
 }
 
+/// Bounded cache of the configured package index, keyed by interpreter path.
+const INDEX_CACHE_LIMIT: usize = 16;
+
+/// What [`configured_index`] depends on besides the interpreter: the installer kind, the
+/// package-index environment variables, the project and the configuration files.
+#[derive(PartialEq)]
+struct IndexStamp {
+    uv: bool,
+    project_root: Option<PathBuf>,
+    env: Vec<(&'static str, Option<OsString>)>,
+    files: crate::libraries::Stamp,
+}
+
+struct CachedIndex {
+    fingerprint: crate::discover::Fingerprint,
+    stamp: IndexStamp,
+    index: Option<String>,
+}
+
+type IndexCache = HashMap<PathBuf, CachedIndex>;
+
+static INDEX_CACHE: LazyLock<Mutex<IndexCache>> = LazyLock::new(Default::default);
+
 /// A package index other than PyPI that installing from `python` uses, as configured for pip
 /// (`pip config list`, `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`) or for uv (its environment
 /// variables, `uv.toml`, `[tool.uv]` in the project's `pyproject.toml`). Package names should
@@ -1448,7 +1569,136 @@ pub fn configured_index(
             return Ok(Some(url));
         }
     }
-    match installer(python)? {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let installer = installer(python)?;
+    let stamp = index_stamp(python, project_root, &installer);
+    cached_configured_index(python, cancel, stamp, || read_configured_index(python, project_root, &installer, cancel))
+}
+
+/// The settings and configuration files the configured index depends on. Their modification
+/// times and sizes invalidate the cached answer, so an edited `uv.toml` or `pyproject.toml` (or
+/// pip config file) is read again on the next request.
+fn index_stamp(python: &Path, project_root: Option<&Path>, installer: &Installer) -> IndexStamp {
+    const ENV_KEYS: [&str; 9] = [
+        "PIP_INDEX_URL",
+        "PIP_EXTRA_INDEX_URL",
+        "PIP_CONFIG_FILE",
+        "UV_INDEX_URL",
+        "UV_EXTRA_INDEX_URL",
+        "UV_DEFAULT_INDEX",
+        "UV_INDEX",
+        "XDG_CONFIG_HOME",
+        "XDG_CONFIG_DIRS",
+    ];
+    let env = ENV_KEYS.into_iter().map(|key| (key, std::env::var_os(key))).collect();
+    let uv = matches!(installer, Installer::Uv(_));
+    let files = if uv { uv_config_files(project_root) } else { pip_config_files(python) };
+    IndexStamp { uv, project_root: project_root.map(Path::to_path_buf), env, files: crate::libraries::stamp(&files) }
+}
+
+/// The uv configuration files that can set the index for a project, in precedence order.
+fn uv_config_files(project_root: Option<&Path>) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    if let Some(root) = project_root {
+        files.push(root.join("uv.toml"));
+        files.push(root.join("pyproject.toml"));
+    }
+    if let Some(config) =
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".config")))
+    {
+        files.push(config.join("uv/uv.toml"));
+    }
+    if let Some(config) = dirs::config_dir() {
+        files.push(config.join("uv/uv.toml"));
+    }
+    files.push(PathBuf::from("/etc/uv/uv.toml"));
+    files
+}
+
+/// The configuration files `pip config list` reads for `python`: `PIP_CONFIG_FILE`, the
+/// environment's (site) file, the user's and the global ones.
+fn pip_config_files(python: &Path) -> Vec<PathBuf> {
+    let name = if cfg!(windows) { "pip.ini" } else { "pip.conf" };
+    let mut files = Vec::new();
+    if let Some(file) = std::env::var_os("PIP_CONFIG_FILE").filter(|file| !file.is_empty()) {
+        files.push(PathBuf::from(file));
+    }
+    if let Some(root) = venv_of(python).or_else(|| installation_root(python)) {
+        files.push(root.join(name));
+    }
+    if let Some(config) = dirs::config_dir() {
+        files.push(config.join("pip").join(name));
+    }
+    if let Some(home) = dirs::home_dir() {
+        files.push(home.join(".pip").join(name));
+    }
+    #[cfg(unix)]
+    {
+        files.push(PathBuf::from("/etc/pip.conf"));
+        if cfg!(target_os = "macos") {
+            files.push(PathBuf::from("/Library/Application Support/pip/pip.conf"));
+        }
+        let dirs = std::env::var("XDG_CONFIG_DIRS").unwrap_or_else(|_| "/etc/xdg".to_owned());
+        for dir in dirs.split(':').filter(|dir| !dir.is_empty()) {
+            files.push(PathBuf::from(dir).join("pip").join(name));
+        }
+    }
+    files
+}
+
+fn cached_configured_index(
+    python: &Path,
+    cancel: &CancellationToken,
+    stamp: IndexStamp,
+    run: impl FnOnce() -> IdeResult<Option<String>>,
+) -> IdeResult<Option<String>> {
+    cached_configured_index_in(&INDEX_CACHE, python, cancel, stamp, run)
+}
+
+/// Returns the configured index, reusing a cached answer while the interpreter, the installer,
+/// the package-index environment and the configuration files are unchanged. Shims and
+/// interpreters whose metadata cannot be read are asked every time; failures and cancellations
+/// are not cached.
+fn cached_configured_index_in(
+    cache: &Mutex<IndexCache>,
+    python: &Path,
+    cancel: &CancellationToken,
+    stamp: IndexStamp,
+    run: impl FnOnce() -> IdeResult<Option<String>>,
+) -> IdeResult<Option<String>> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let Some(fingerprint) = crate::discover::fingerprint(python).filter(|_| !crate::discover::is_shim(python)) else {
+        return run();
+    };
+    {
+        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.get(python)
+            && cached.fingerprint == fingerprint
+            && cached.stamp == stamp
+        {
+            return Ok(cached.index.clone());
+        }
+    }
+    let index = run()?;
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= INDEX_CACHE_LIMIT && !cache.contains_key(python) {
+        cache.clear();
+    }
+    cache.insert(python.to_path_buf(), CachedIndex { fingerprint, stamp, index: index.clone() });
+    Ok(index)
+}
+
+fn read_configured_index(
+    python: &Path,
+    project_root: Option<&Path>,
+    installer: &Installer,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<String>> {
+    match installer {
         Installer::Pip => {
             let (program, args) = pip_command(python, &Installer::Pip, &["config", "list"]);
             let dir = neutral_dir();
@@ -1456,26 +1706,13 @@ pub fn configured_index(
             Ok(pip_config_index(&out))
         }
         Installer::Uv(_) => {
+            let env = |key: &str| std::env::var(key).ok().and_then(|v| custom_index_url(&v).map(str::to_owned));
             for key in ["UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_DEFAULT_INDEX", "UV_INDEX"] {
                 if let Some(url) = env(key) {
                     return Ok(Some(url));
                 }
             }
-            let mut files: Vec<PathBuf> = Vec::new();
-            if let Some(root) = project_root {
-                files.push(root.join("uv.toml"));
-                files.push(root.join("pyproject.toml"));
-            }
-            if let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
-            {
-                files.push(config.join("uv/uv.toml"));
-            }
-            if let Some(config) = dirs::config_dir() {
-                files.push(config.join("uv/uv.toml"));
-            }
-            files.push(PathBuf::from("/etc/uv/uv.toml"));
+            let files = uv_config_files(project_root);
             Ok(files.iter().find_map(|f| uv_config_index(f.file_name()?.to_str()?, &std::fs::read_to_string(f).ok()?)))
         }
     }
@@ -1896,5 +2133,532 @@ mod installer_cache_tests {
         // The last prefix is still cached.
         assert_eq!(cached(prefixes.last().unwrap()).get("six").map(String::as_str), Some("six"));
         assert_eq!(parses.get(), CONDA_OWNED_CACHE_LIMIT + 2);
+    }
+}
+
+#[cfg(test)]
+mod package_cache_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// A fake virtualenv at `<tmp>/venv` with an interpreter, `pyvenv.cfg` and `site-packages`.
+    fn fake_venv(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let home = tmp.join("venv");
+        let python = home.join(bin_dir()).join(exe("python"));
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "").unwrap();
+        std::fs::write(home.join("pyvenv.cfg"), format!("home = {}\n", tmp.join("base").display())).unwrap();
+        let site = home.join("Lib").join("site-packages");
+        std::fs::create_dir_all(&site).unwrap();
+        (home, python, site)
+    }
+
+    fn package(version: &str, latest: Option<&str>) -> Vec<PythonPackage> {
+        vec![PythonPackage {
+            name: "requests".into(),
+            version: version.into(),
+            latest_version: latest.map(str::to_owned),
+        }]
+    }
+
+    fn counted(runs: &Cell<usize>, version: &str, latest: Option<&str>) -> IdeResult<Vec<PythonPackage>> {
+        runs.set(runs.get() + 1);
+        Ok(package(version, latest))
+    }
+
+    #[test]
+    fn installed_packages_are_reused_until_its_virtualenv_or_site_packages_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, python, site) = fake_venv(tmp.path());
+        let cache = Mutex::new(PackagesCache::new());
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+
+        let first = cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "2.31", None)).unwrap();
+        assert_eq!(runs.get(), 1);
+        assert_eq!(first[0].version, "2.31");
+        // Same interpreter, virtualenv and site-packages: the cached list is returned.
+        let reused = cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "9.9.9", None)).unwrap();
+        assert_eq!(runs.get(), 1);
+        assert_eq!(reused[0].version, "2.31");
+
+        // Installing a package changes the site-packages folder's modification time.
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::create_dir(site.join("requests-2.32.dist-info")).unwrap();
+        let installed = cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "2.32", None)).unwrap();
+        assert_eq!(runs.get(), 2);
+        assert_eq!(installed[0].version, "2.32");
+
+        // Rewriting `pyvenv.cfg` with longer content changes the interpreter's fingerprint.
+        let cfg = format!("home = {}\nversion_info = 3.12.1.final.0\n", tmp.path().join("base").display());
+        std::fs::write(home.join("pyvenv.cfg"), cfg).unwrap();
+        let changed = cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "2.33", None)).unwrap();
+        assert_eq!(runs.get(), 3);
+        assert_eq!(changed[0].version, "2.33");
+    }
+
+    #[test]
+    fn failed_or_cancelled_package_lists_are_not_cached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, python, _site) = fake_venv(tmp.path());
+        let cache = Mutex::new(PackagesCache::new());
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+
+        let failed = cached_list_packages_in(&cache, &python, &cancel, || {
+            runs.set(runs.get() + 1);
+            Err(IdeError::unavailable("pip failed"))
+        });
+        assert_eq!(failed.err().map(|e| e.kind), Some(ide_core::error::ErrorKind::Unavailable));
+        assert_eq!(runs.get(), 1);
+        let found = cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "2.31", None)).unwrap();
+        assert_eq!(runs.get(), 2);
+        assert_eq!(found[0].version, "2.31");
+
+        // A cancelled request is not answered from the cache, nor cached itself.
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let result = cached_list_packages_in(&cache, &python, &cancelled, || counted(&runs, "9.9.9", None));
+        assert_eq!(result.err().map(|e| e.kind), Some(ide_core::error::ErrorKind::Cancelled));
+        assert_eq!(runs.get(), 2);
+
+        // Invalidate the cached list, then cancel while the list is being read.
+        let cfg = format!("home = {}\nversion_info = 3.12.1.final.0\n", tmp.path().join("base").display());
+        std::fs::write(home.join("pyvenv.cfg"), cfg).unwrap();
+        let stopping = CancellationToken::new();
+        let result = cached_list_packages_in(&cache, &python, &stopping, || {
+            runs.set(runs.get() + 1);
+            stopping.cancel();
+            Err(IdeError::cancelled())
+        });
+        assert_eq!(result.err().map(|e| e.kind), Some(ide_core::error::ErrorKind::Cancelled));
+        assert_eq!(runs.get(), 3);
+        let recovered =
+            cached_list_packages_in(&cache, &python, &CancellationToken::new(), || counted(&runs, "2.32", None))
+                .unwrap();
+        assert_eq!(runs.get(), 4);
+        assert_eq!(recovered[0].version, "2.32");
+    }
+
+    #[test]
+    fn outdated_package_lists_bypass_the_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_home, python, _site) = fake_venv(tmp.path());
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+
+        let installed = list_packages_cached(&python, false, &cancel, || counted(&runs, "2.31", None)).unwrap();
+        assert_eq!(runs.get(), 1);
+        assert_eq!(installed[0].latest_version, None);
+        let reused = list_packages_cached(&python, false, &cancel, || counted(&runs, "9.9.9", None)).unwrap();
+        assert_eq!(runs.get(), 1);
+        assert_eq!(reused[0].version, "2.31");
+
+        let outdated = list_packages_cached(&python, true, &cancel, || counted(&runs, "2.31", Some("2.32"))).unwrap();
+        assert_eq!(runs.get(), 2);
+        assert_eq!(outdated[0].latest_version.as_deref(), Some("2.32"));
+        let again = list_packages_cached(&python, true, &cancel, || counted(&runs, "2.31", Some("2.33"))).unwrap();
+        assert_eq!(runs.get(), 3);
+        assert_eq!(again[0].latest_version.as_deref(), Some("2.33"));
+        // The outdated answers did not replace the cached installed list.
+        let still = list_packages_cached(&python, false, &cancel, || counted(&runs, "9.9.9", None)).unwrap();
+        assert_eq!(runs.get(), 3);
+        assert_eq!(still[0].version, "2.31");
+        assert_eq!(still[0].latest_version, None);
+    }
+
+    #[test]
+    fn shims_and_interpreters_without_metadata_are_asked_every_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Mutex::new(PackagesCache::new());
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+
+        // No metadata: the interpreter is gone.
+        let gone = tmp.path().join("gone").join(exe("python"));
+        cached_list_packages_in(&cache, &gone, &cancel, || counted(&runs, "1", None)).unwrap();
+        cached_list_packages_in(&cache, &gone, &cancel, || counted(&runs, "2", None)).unwrap();
+        assert_eq!(runs.get(), 2);
+
+        // A version manager's shim runs whichever interpreter is currently selected.
+        let shim = tmp.path().join("shims").join(exe("python"));
+        std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        std::fs::write(&shim, "shim").unwrap();
+        assert!(crate::discover::is_shim(&shim));
+        cached_list_packages_in(&cache, &shim, &cancel, || counted(&runs, "3", None)).unwrap();
+        cached_list_packages_in(&cache, &shim, &cancel, || counted(&runs, "4", None)).unwrap();
+        assert_eq!(runs.get(), 4);
+    }
+
+    #[test]
+    fn interpreters_that_see_other_folders_are_asked_every_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Mutex::new(PackagesCache::new());
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+
+        // A virtualenv that shares the system's packages, then an installation without a virtualenv.
+        let (home, python, _site) = fake_venv(tmp.path());
+        std::fs::write(home.join("pyvenv.cfg"), "home = /usr\ninclude-system-site-packages = true\n").unwrap();
+        cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "1", None)).unwrap();
+        cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "2", None)).unwrap();
+        assert_eq!(runs.get(), 2);
+        std::fs::remove_file(home.join("pyvenv.cfg")).unwrap();
+        cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "3", None)).unwrap();
+        cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "4", None)).unwrap();
+        assert_eq!(runs.get(), 4);
+    }
+
+    #[test]
+    fn the_package_cache_is_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Mutex::new(PackagesCache::new());
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+        let pythons: Vec<PathBuf> = (0..=PACKAGES_CACHE_LIMIT)
+            .map(|i| {
+                let dir = tmp.path().join(format!("venv{i}"));
+                let (_, python, _) = fake_venv(&dir);
+                python
+            })
+            .collect();
+        for python in &pythons {
+            cached_list_packages_in(&cache, python, &cancel, || counted(&runs, "1.0", None)).unwrap();
+        }
+        assert_eq!(runs.get(), PACKAGES_CACHE_LIMIT + 1);
+        // The cache was cleared when full: the first interpreter is asked again.
+        cached_list_packages_in(&cache, &pythons[0], &cancel, || counted(&runs, "1.0", None)).unwrap();
+        assert_eq!(runs.get(), PACKAGES_CACHE_LIMIT + 2);
+        // The last one is still cached.
+        cached_list_packages_in(&cache, pythons.last().unwrap(), &cancel, || counted(&runs, "1.0", None)).unwrap();
+        assert_eq!(runs.get(), PACKAGES_CACHE_LIMIT + 2);
+    }
+
+    /// A fake uv virtualenv at `<tmp>/venv`: `pyvenv.cfg` names the base with a fake `uv` there.
+    fn fake_uv_venv(tmp: &Path) -> (PathBuf, PathBuf) {
+        let base = tmp.join("base");
+        let uv = base.join(bin_dir()).join(exe("uv"));
+        std::fs::create_dir_all(uv.parent().unwrap()).unwrap();
+        std::fs::write(&uv, "").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&uv, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let home = tmp.join("venv");
+        let python = home.join(bin_dir()).join(exe("python"));
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "").unwrap();
+        // `pyvenv.cfg` names the scripts folder on Unix, the installation root on Windows.
+        let scripts = if cfg!(windows) { base.clone() } else { base.join(bin_dir()) };
+        std::fs::write(home.join("pyvenv.cfg"), format!("home = {}\nuv = 0.1.0\n", scripts.display())).unwrap();
+        (home, python)
+    }
+
+    #[test]
+    fn configured_index_is_reused_until_the_interpreter_or_config_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, python) = fake_uv_venv(tmp.path());
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let config = project.join("uv.toml");
+        std::fs::write(&config, "index-url = \"https://pypi.acme.dev/simple\"\n").unwrap();
+
+        let installer = installer(&python).unwrap();
+        assert!(matches!(&installer, Installer::Uv(_)));
+        let cache = Mutex::new(IndexCache::new());
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+        let read = |url: &str| -> IdeResult<Option<String>> {
+            runs.set(runs.get() + 1);
+            Ok(Some(url.to_owned()))
+        };
+
+        let stamp = index_stamp(&python, Some(&project), &installer);
+        let first =
+            cached_configured_index_in(&cache, &python, &cancel, stamp, || read("https://pypi.acme.dev/simple"))
+                .unwrap();
+        assert_eq!(runs.get(), 1);
+        assert_eq!(first.as_deref(), Some("https://pypi.acme.dev/simple"));
+
+        // Same interpreter, project and configuration files: the cached answer, the read does not run.
+        let stamp = index_stamp(&python, Some(&project), &installer);
+        let reused =
+            cached_configured_index_in(&cache, &python, &cancel, stamp, || read("https://pypi.other.example/simple"))
+                .unwrap();
+        assert_eq!(runs.get(), 1);
+        assert_eq!(reused.as_deref(), Some("https://pypi.acme.dev/simple"));
+
+        // Editing `uv.toml` changes its stamp, so the index is read again.
+        std::fs::write(&config, "index-url = \"https://pypi.changed.example/simple\"\n").unwrap();
+        let stamp = index_stamp(&python, Some(&project), &installer);
+        let edited =
+            cached_configured_index_in(&cache, &python, &cancel, stamp, || read("https://pypi.changed.example/simple"))
+                .unwrap();
+        assert_eq!(runs.get(), 2);
+        assert_eq!(edited.as_deref(), Some("https://pypi.changed.example/simple"));
+
+        // Rewriting `pyvenv.cfg` with longer content changes the interpreter's fingerprint.
+        let cfg = format!("home = {}\nuv = 0.1.0\nversion_info = 3.12.1.final.0\n", tmp.path().join("base").display());
+        std::fs::write(home.join("pyvenv.cfg"), cfg).unwrap();
+        let stamp = index_stamp(&python, Some(&project), &installer);
+        let changed =
+            cached_configured_index_in(&cache, &python, &cancel, stamp, || read("https://pypi.new.example/simple"))
+                .unwrap();
+        assert_eq!(runs.get(), 3);
+        assert_eq!(changed.as_deref(), Some("https://pypi.new.example/simple"));
+    }
+
+    #[test]
+    fn failed_or_cancelled_configured_index_is_not_cached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_home, python) = fake_uv_venv(tmp.path());
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let installer = installer(&python).unwrap();
+        let cache = Mutex::new(IndexCache::new());
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+
+        let stamp = index_stamp(&python, Some(&project), &installer);
+        let failed = cached_configured_index_in(&cache, &python, &cancel, stamp, || {
+            runs.set(runs.get() + 1);
+            Err(IdeError::unavailable("pip failed"))
+        });
+        assert_eq!(failed.err().map(|e| e.kind), Some(ide_core::error::ErrorKind::Unavailable));
+        assert_eq!(runs.get(), 1);
+        let stamp = index_stamp(&python, Some(&project), &installer);
+        let found = cached_configured_index_in(&cache, &python, &cancel, stamp, || {
+            runs.set(runs.get() + 1);
+            Ok(Some("https://pypi.acme.dev/simple".to_owned()))
+        })
+        .unwrap();
+        assert_eq!(runs.get(), 2);
+        assert_eq!(found.as_deref(), Some("https://pypi.acme.dev/simple"));
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let stamp = index_stamp(&python, Some(&project), &installer);
+        let result = cached_configured_index_in(&cache, &python, &cancelled, stamp, || {
+            runs.set(runs.get() + 1);
+            Ok(Some("https://pypi.other.example/simple".to_owned()))
+        });
+        assert_eq!(result.err().map(|e| e.kind), Some(ide_core::error::ErrorKind::Cancelled));
+        assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn configured_index_reads_uv_configuration() {
+        // Environment overrides win over config files; a developer machine setting one is not this test's subject.
+        let overridden = [
+            "PIP_INDEX_URL",
+            "PIP_EXTRA_INDEX_URL",
+            "UV_INDEX_URL",
+            "UV_EXTRA_INDEX_URL",
+            "UV_DEFAULT_INDEX",
+            "UV_INDEX",
+        ];
+        if overridden.iter().any(|key| std::env::var_os(key).is_some()) {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let (_home, python) = fake_uv_venv(tmp.path());
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let config = project.join("uv.toml");
+        let cancel = CancellationToken::new();
+        std::fs::write(&config, "index-url = \"https://pypi.acme.dev/simple\"\n").unwrap();
+        assert_eq!(
+            configured_index(&python, Some(&project), &cancel).unwrap().as_deref(),
+            Some("https://pypi.acme.dev/simple")
+        );
+        // Editing `uv.toml` invalidates the cached index.
+        std::fs::write(&config, "index-url = \"https://pypi.changed.example/simple\"\n").unwrap();
+        assert_eq!(
+            configured_index(&python, Some(&project), &cancel).unwrap().as_deref(),
+            Some("https://pypi.changed.example/simple")
+        );
+    }
+
+    #[cfg(unix)]
+    mod fake_pip_tests {
+        use crate::python::{configured_index, list_packages};
+        use crate::{bin_dir, exe};
+        use ide_core::CancellationToken;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        use std::time::Duration;
+
+        fn write_python(python: &Path, script: &str) {
+            std::fs::write(python, script).unwrap();
+            std::fs::set_permissions(python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        #[test]
+        fn list_packages_reuses_a_fake_pips_list_until_the_site_or_interpreter_changes() {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path().join("venv");
+            let python = home.join(bin_dir()).join(exe("python"));
+            std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+            let site = home.join("Lib").join("site-packages");
+            std::fs::create_dir_all(&site).unwrap();
+            std::fs::write(home.join("pyvenv.cfg"), format!("home = {}\n", tmp.path().join("base").display())).unwrap();
+            let log = tmp.path().join("pip.log");
+            let state = tmp.path().join("packages.json");
+            let slow = tmp.path().join("slow");
+            let fail = tmp.path().join("fail");
+            std::fs::write(&state, r#"[{"name":"requests","version":"2.31.0"}]"#).unwrap();
+            let script = |extra: &str| {
+                let text = format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n\
+                     *--version*) echo 'pip 24.0' ;;\n\
+                     *'list --format json --outdated'*)\n\
+                       if [ -f '{slow}' ]; then exec sleep 30; fi\n\
+                       echo '[{{\"name\":\"requests\",\"version\":\"2.31.0\",\"latest_version\":\"2.32.0\"}}]' ;;\n\
+                     *'list --format json'*)\n\
+                       if [ -f '{slow}' ]; then exec sleep 30; fi\n\
+                       if [ -f '{fail}' ]; then echo 'pip failed' >&2; exit 1; fi\n\
+                       cat '{state}' ;;\n\
+                     esac\n{extra}\n",
+                    log = log.display(),
+                    slow = slow.display(),
+                    fail = fail.display(),
+                    state = state.display(),
+                );
+                write_python(&python, &text);
+            };
+            script("");
+            let spawns = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+            let list_spawns = || {
+                std::fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|line| line.contains("list --format json"))
+                    .count()
+            };
+            let cancel = CancellationToken::new();
+
+            let first = list_packages(&python, false, &cancel).unwrap();
+            assert_eq!(first[0].version, "2.31.0");
+            assert_eq!(list_spawns(), 1);
+            let after_first = spawns();
+            // A second look within the cache window does not spawn pip at all.
+            let reused = list_packages(&python, false, &cancel).unwrap();
+            assert_eq!(reused[0].version, "2.31.0");
+            assert_eq!(spawns(), after_first);
+
+            // Installing a package changes the site-packages folder's modification time.
+            std::thread::sleep(Duration::from_millis(50));
+            std::fs::create_dir(site.join("requests-2.32.dist-info")).unwrap();
+            std::fs::write(&state, r#"[{"name":"requests","version":"2.32.0"}]"#).unwrap();
+            let installed = list_packages(&python, false, &cancel).unwrap();
+            assert_eq!(installed[0].version, "2.32.0");
+            assert_eq!(list_spawns(), 2);
+
+            // Rewriting the interpreter with longer content changes its fingerprint.
+            script("# upgraded");
+            std::fs::write(&state, r#"[{"name":"requests","version":"2.33.0"}]"#).unwrap();
+            let changed = list_packages(&python, false, &cancel).unwrap();
+            assert_eq!(changed[0].version, "2.33.0");
+            assert_eq!(list_spawns(), 3);
+
+            // A failure is not cached: after it clears, the next request asks pip again.
+            std::thread::sleep(Duration::from_millis(50));
+            std::fs::create_dir(site.join("requests-2.33.dist-info")).unwrap();
+            std::fs::write(&state, r#"[{"name":"requests","version":"2.34.0"}]"#).unwrap();
+            std::fs::write(&fail, "").unwrap();
+            assert!(list_packages(&python, false, &cancel).is_err());
+            std::fs::remove_file(&fail).unwrap();
+            let recovered = list_packages(&python, false, &cancel).unwrap();
+            assert_eq!(recovered[0].version, "2.34.0");
+
+            // A cancelled request is not cached either: the next request reads the list again.
+            std::thread::sleep(Duration::from_millis(50));
+            std::fs::create_dir(site.join("requests-2.34.dist-info")).unwrap();
+            std::fs::write(&state, r#"[{"name":"requests","version":"2.35.0"}]"#).unwrap();
+            std::fs::write(&slow, "").unwrap();
+            let stopping = CancellationToken::new();
+            let trigger = stopping.clone();
+            let canceller = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                trigger.cancel();
+            });
+            let cancelled = list_packages(&python, false, &stopping);
+            canceller.join().unwrap();
+            assert_eq!(cancelled.err().map(|e| e.kind), Some(ide_core::error::ErrorKind::Cancelled));
+            std::fs::remove_file(&slow).unwrap();
+            let after_cancel = list_packages(&python, false, &cancel).unwrap();
+            assert_eq!(after_cancel[0].version, "2.35.0");
+
+            // A token cancelled before the request is not answered from the cache, and spawns nothing.
+            let pre = CancellationToken::new();
+            pre.cancel();
+            let before = spawns();
+            let cancelled = list_packages(&python, false, &pre);
+            assert_eq!(cancelled.err().map(|e| e.kind), Some(ide_core::error::ErrorKind::Cancelled));
+            assert_eq!(spawns(), before);
+
+            // `outdated` always asks pip, leaving the cached installed list as it was.
+            let before_outdated = list_spawns();
+            let outdated = list_packages(&python, true, &cancel).unwrap();
+            assert_eq!(outdated[0].latest_version.as_deref(), Some("2.32.0"));
+            assert_eq!(list_spawns(), before_outdated + 1);
+            let outdated = list_packages(&python, true, &cancel).unwrap();
+            assert_eq!(outdated[0].latest_version.as_deref(), Some("2.32.0"));
+            assert_eq!(list_spawns(), before_outdated + 2);
+            let still = list_packages(&python, false, &cancel).unwrap();
+            assert_eq!(still[0].version, "2.35.0");
+            assert_eq!(still[0].latest_version, None);
+            assert_eq!(list_spawns(), before_outdated + 2);
+        }
+
+        #[test]
+        fn configured_index_reuses_a_fake_pips_config_until_the_config_or_interpreter_changes() {
+            if ["PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL"].iter().any(|key| std::env::var_os(key).is_some()) {
+                return;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path().join("venv");
+            let python = home.join(bin_dir()).join(exe("python"));
+            std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+            std::fs::write(home.join("pyvenv.cfg"), format!("home = {}\n", tmp.path().join("base").display())).unwrap();
+            let log = tmp.path().join("pip.log");
+            let text = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n\
+                 *--version*) echo 'pip 24.0' ;;\n\
+                 *'config list'*)\n\
+                   if [ -f '{home}/pip.conf' ]; then\n\
+                     printf \"global.index-url='%s'\\n\" \"$(sed -n 's/^index-url *= *//p' '{home}/pip.conf')\"\n\
+                   fi ;;\n\
+                 esac\n",
+                log = log.display(),
+                home = home.display(),
+            );
+            write_python(&python, &text);
+            std::fs::write(home.join("pip.conf"), "index-url = https://pypi.acme.dev/simple\n").unwrap();
+            let cancel = CancellationToken::new();
+            let configs = || {
+                std::fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|line| line.contains("config list"))
+                    .count()
+            };
+
+            let first = configured_index(&python, None, &cancel).unwrap();
+            assert_eq!(first.as_deref(), Some("https://pypi.acme.dev/simple"));
+            assert_eq!(configs(), 1);
+            let reused = configured_index(&python, None, &cancel).unwrap();
+            assert_eq!(reused.as_deref(), Some("https://pypi.acme.dev/simple"));
+            assert_eq!(configs(), 1, "the cached index does not run pip config again");
+
+            std::fs::write(home.join("pip.conf"), "index-url = https://pypi.changed.example/simple\n").unwrap();
+            let edited = configured_index(&python, None, &cancel).unwrap();
+            assert_eq!(edited.as_deref(), Some("https://pypi.changed.example/simple"));
+            assert_eq!(configs(), 2);
+
+            let cfg = format!("home = {}\nversion_info = 3.12.1.final.0\n", tmp.path().join("base").display());
+            std::fs::write(home.join("pyvenv.cfg"), cfg).unwrap();
+            let changed = configured_index(&python, None, &cancel).unwrap();
+            assert_eq!(changed.as_deref(), Some("https://pypi.changed.example/simple"));
+            assert_eq!(configs(), 3);
+        }
     }
 }

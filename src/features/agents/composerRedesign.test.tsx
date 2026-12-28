@@ -221,6 +221,45 @@ describe("composerModel markdown & code-block ergonomics", () => {
 });
 
 describe("composer draft persistence", () => {
+  it("keeps another window's saved draft when typing in a different task", () => {
+    const olderWindow = useAgents.getState().composers;
+    updateComposer("one", { text: "Check the migration" });
+    flushComposerDrafts();
+
+    useAgents.setState({ composers: olderWindow });
+    updateComposer("two", { text: "Explain the build failure" });
+    flushComposerDrafts();
+    const saved = loadSavedComposerDrafts();
+    expect(saved.get("one")?.text).toBe("Check the migration");
+    expect(saved.get("two")?.text).toBe("Explain the build failure");
+  });
+
+  it("does not bring back a draft cleared in another window when clearing a different task", () => {
+    updateComposer("one", { text: "Already sent" });
+    updateComposer("two", { text: "Discard this" });
+    flushComposerDrafts();
+    const olderWindow = loadSavedComposerDrafts();
+    updateComposer("one", emptyDraft());
+
+    useAgents.setState({ composers: olderWindow });
+    updateComposer("two", emptyDraft());
+    expect(loadSavedComposerDrafts().size).toBe(0);
+  });
+
+  it("saves a draft that didn't fit once another one makes room", () => {
+    updateComposer("two", { text: "Discard this" });
+    flushComposerDrafts();
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    updateComposer("one", { text: "Check the migration" });
+    flushComposerDrafts();
+    full.mockRestore();
+
+    updateComposer("two", emptyDraft());
+    expect(loadSavedComposerDrafts().get("one")?.text).toBe("Check the migration");
+  });
+
   it("debounces keystroke persistence, flushes on demand/clear, and omits images", () => {
     vi.useFakeTimers();
     const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
