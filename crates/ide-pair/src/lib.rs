@@ -59,7 +59,11 @@ const LINE_MAX: usize = 4096;
 /// How long a phone has to send its hello after connecting.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a ticket waits for the relay before giving direct addresses only.
+#[cfg(not(any(test, feature = "testing")))]
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Most test endpoints have no relay (`bind_local`), so this wait would run its full length.
+#[cfg(any(test, feature = "testing"))]
+const ONLINE_TIMEOUT: Duration = Duration::from_millis(200);
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairError {
