@@ -3815,6 +3815,36 @@ async fn configuration_answer_resyncs_open_documents_of_opted_in_servers() {
     assert_eq!(s.launches.load(Ordering::SeqCst), 1);
 }
 
+/// Godot publishes diagnostics only for documents it is sent: saving one open file re-sends the
+/// others, and a returning window re-sends them all after the editor rescanned the project.
+#[tokio::test(flavor = "multi_thread")]
+async fn editor_attached_servers_recheck_other_open_documents_on_save_and_focus() {
+    let h = harness_configured("mock", "mk", &[("mock", incremental_caps())], |cfg| {
+        cfg.connect = Some("127.0.0.1:9".into());
+    });
+    let (doc_a, path_a) = h.open("a.mk", "a");
+    let (_doc_b, path_b) = h.open("b.mk", "b");
+    let uri_a = uri_of(&path_a);
+    let uri_b = uri_of(&path_b);
+    let s = h.launcher.state("mock");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    eventually(|| s.docs.lock().contains_key(&uri_a) && s.docs.lock().contains_key(&uri_b)).await;
+
+    let changes = || s.notified("textDocument/didChange");
+    let before_save = changes().len();
+    h.mgr.did_save(doc_a, "a");
+    eventually(|| changes().len() > before_save).await;
+    assert_eq!(changes().last().unwrap()["textDocument"]["uri"], uri_b.as_str());
+    assert_eq!(changes().last().unwrap()["contentChanges"][0]["text"], "b");
+
+    let before_focus = changes().len();
+    h.mgr.recheck_editor_attached_documents();
+    eventually(|| changes().len() >= before_focus + 2).await;
+    let after = changes();
+    let uris: Vec<&str> = after[before_focus..].iter().map(|v| v["textDocument"]["uri"].as_str().unwrap()).collect();
+    assert!(uris.contains(&uri_a.as_str()) && uris.contains(&uri_b.as_str()), "{uris:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn shared_eslint_probes_only_html_for_a_matching_parser() {
     let servers = [("eslint", incremental_caps())];
