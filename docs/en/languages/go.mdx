@@ -11,6 +11,12 @@ gopls serves `.go`, `go.mod` and `go.work` files. A workspace starts at the near
 
 If gopls is missing, OpenIDEA shows a **gopls is not installed** notification with an **Install** button. You can also install it in **Settings › Languages & Frameworks › Language Servers**, or select your own `gopls` there. The IDE installs it with `go install golang.org/x/tools/gopls@latest` into its own tools folder, so Go must be on `PATH`. A `gopls` already on `PATH` is used as is.
 
+### SQL in strings
+
+A string that holds an SQL statement (`SELECT … FROM`, `INSERT INTO`, `UPDATE … SET` and so on) is highlighted as SQL, in raw and in interpreted strings and in strings joined with `+`. With a [data source](/en/guide/database), its tables and columns are completed and the names it doesn't have get a warning.
+
+To highlight a fragment such as a `WHERE` clause, put a `// language=SQL` comment before the string. Another language there, such as `// language=JSON`, keeps SQL off that string. See [Embedded languages](/en/guide/code-intelligence#embedded-languages).
+
 ### HTML templates
 
 `.gohtml` and `.html.gotmpl` files open as Go HTML templates. The template actions are highlighted on top of the HTML, and blocks (`{{ if }}`, `{{ range }}`, `{{ with }}`, `{{ define }}`, `{{ block }}`) fold, indent their content and match their `{{ end }}`. The markup has completion, Emmet and paired tag editing, as in an HTML file. gopls serves the actions, the HTML language server the markup. **Comment with Line Comment** uses `{{/* */}}`.

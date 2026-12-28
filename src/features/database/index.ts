@@ -385,6 +385,14 @@ export function activate(): () => void {
         () => import("./csharpSql").then((m) => m.csharpSqlExtension),
       ),
     }),
+    registerEditorContribution({
+      id: "database.go",
+      order: 59,
+      extensions: lazyEditorExtension(
+        (ctx) => ctx.language === "go" && !ctx.virtual,
+        () => import("./goSql").then((m) => m.goSqlExtension),
+      ),
+    }),
     // A reopened project starts with a fresh backend: forget the old one's state.
     useProject.subscribe((s, prev) => {
       if (s.project?.root === prev.project?.root) return;
