@@ -63,7 +63,7 @@
   box-shadow: inset 0 0 0 1px var(--tab-selected-border);
 }
 /* A theme sets --bg-tab-selected / --border-tab-selected transparent and a colour here to draw only a line. */
-.selected::after {
+.selected:not(.dropAfter)::after {
   content: "";
   position: absolute;
   left: 0;
