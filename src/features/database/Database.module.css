@@ -1707,6 +1707,57 @@
   flex: 1;
   min-height: 0;
 }
+.sheetPreview {
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-editor);
+}
+.sheetPreview table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-code);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
+.sheetPreview th,
+.sheetPreview td {
+  max-width: 320px;
+  padding: 0 8px;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sheetPreview th,
+.sheetPreview thead td {
+  background: var(--bg-editor-gutter);
+  color: var(--fg-muted);
+  font-weight: 400;
+  text-align: center;
+}
+.sheetPreview thead > tr > * {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+}
+.sheetPreview tr > :first-child {
+  position: sticky;
+  z-index: 1;
+  left: 0;
+}
+.sheetPreview thead td:first-child {
+  z-index: 2;
+}
+.sheetPreview td[data-kind="number"],
+.sheetPreview td[data-kind="date"] {
+  text-align: right;
+}
+.sheetPreview td[data-kind="header"] {
+  color: var(--fg-strong);
+  font-weight: 600;
+}
 .codePreview {
   display: flex;
   align-items: flex-start;

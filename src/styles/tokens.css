@@ -549,6 +549,8 @@ html[data-os="windows"] {
   --border-tab-selected: #2e4d89;
   --bg-tab-selected-inactive: #26282c;
   --border-tab-selected-inactive: #40434a;
+  --tab-underline-selected: transparent;
+  --tab-underline-selected-inactive: transparent;
   --bg-tab-hover: #ffffff17;
   --border-editor-tabs: #26282c;
   --bg-tree-selected: #2a4371;
@@ -979,6 +981,8 @@ html[data-os="windows"] {
   --border-tab-selected: #a7c5ff;
   --bg-tab-selected-inactive: #e9eaee;
   --border-tab-selected-inactive: #d1d3d9;
+  --tab-underline-selected: transparent;
+  --tab-underline-selected-inactive: transparent;
   --bg-tab-hover: #00000012;
   --border-editor-tabs: #e9eaee;
   --bg-tree-selected: #d0dffe;
@@ -1312,6 +1316,8 @@ html[data-os="windows"] {
   --border-tab-selected: #8fb3ff;
   --bg-tab-selected-inactive: #26282c;
   --border-tab-selected-inactive: #6f737a;
+  --tab-underline-selected: transparent;
+  --tab-underline-selected-inactive: transparent;
   --bg-tab-hover: #ffffff24;
   --border-editor-tabs: #45474d;
   --bg-tree-selected: #1f3a73;
