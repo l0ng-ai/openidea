@@ -1574,7 +1574,6 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             component: ProjectWindowToggles,
           },
           { kind: "select", key: "appearance.navigationBar", label: "Navigation bar", options: NAV_BAR_OPTIONS },
-          { kind: "toggle", key: "editor.breadcrumbs.show", label: "Show breadcrumbs" },
           {
             kind: "custom",
             label: "Main menu",

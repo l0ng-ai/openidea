@@ -1331,16 +1331,6 @@ describe("Open Settings in a separate window (#3797)", () => {
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
     expect(settingsSet).toHaveBeenCalledWith("global", "appearance.settingsInSeparateWindow", "true");
   });
-
-  it("toggles editor breadcrumbs under Appearance › UI Options", async () => {
-    const dialog = await openDialog("appearance");
-    const toggle = within(dialog).getByRole("checkbox", { name: "Show breadcrumbs" });
-    expect(toggle).toBeChecked();
-    fireEvent.click(toggle);
-    expect(toggle).not.toBeChecked();
-    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
-    expect(settingsSet).toHaveBeenCalledWith("global", "editor.breadcrumbs.show", "false");
-  });
 });
 
 it("uses the attached primary name for run-target paths", async () => {
