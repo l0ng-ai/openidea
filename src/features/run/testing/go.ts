@@ -223,6 +223,20 @@ export function goParser(): TestOutputParser {
   };
 }
 
+/** The directories all of a run's packages are in: `example.com/shop/` for `…/shop/cart` and `…/shop/orders/api`. */
+export function sharedPackagePath(packages: readonly string[]): string {
+  if (packages.length < 2) return "";
+  // A package built for a test is named `example.com/shop/cart [example.com/shop/cart.test]`.
+  const paths = packages.map((name) => name.split(" [")[0]!.split("/"));
+  const first = paths[0]!;
+  let shared = 0;
+  while (paths.every((path) => shared < path.length - 1 && path[shared] === first[shared])) shared++;
+  return first
+    .slice(0, shared)
+    .map((directory) => `${directory}/`)
+    .join("");
+}
+
 /** Decode stdout for the console while feeding complete, unsplit JSON records to the test parser. */
 export class GoTestOutput extends TestStdout {
   constructor(feedLine: (line: string) => void) {
