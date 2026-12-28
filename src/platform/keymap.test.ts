@@ -1145,6 +1145,20 @@ describe("keymap", () => {
       expect(run).toHaveBeenCalledOnce();
     });
 
+    it("ignores the Shift of the phone's on-screen keyboard, not of a hardware one", async () => {
+      const { run, tap } = setup();
+      document.documentElement.toggleAttribute("data-keyboard", true);
+      tap(1000);
+      tap(1200);
+      await Promise.resolve();
+      document.documentElement.toggleAttribute("data-keyboard", false);
+      expect(run).not.toHaveBeenCalled();
+      tap(2000);
+      tap(2200);
+      await Promise.resolve();
+      expect(run).toHaveBeenCalledOnce();
+    });
+
     it("ignores slow steps", () => {
       const { run, tap, shift } = setup();
       tap(1000);

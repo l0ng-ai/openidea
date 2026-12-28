@@ -19,7 +19,9 @@ import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { EditorView } from "@codemirror/view";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
+import { WINDOWS_TEXT_CURSOR } from "@/editor/core/cm/theme";
 import { imageName, saveImage } from "@/editor/core/cm/markdownImages";
+import { usePlatform } from "@/platform/platformInfo";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
 import { openExternalUrl as openPlatformExternalUrl } from "@/platform/openUrl";
@@ -231,6 +233,20 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           "aria-label": tx("Rich Markdown editor"),
           "aria-readonly": readOnly ? "true" : "false",
           spellcheck: "false",
+          // On Windows use the editor's drawn I-beam like the code editor (#14301); the inline
+          // cursor beats the class rules, while links and controls keep their own cursors.
+          ...(usePlatform.getState().os === "windows" ? { style: `cursor: ${WINDOWS_TEXT_CURSOR}` } : {}),
+        },
+        handleDOMEvents: {
+          // Mod+Click opens the link and leaves the caret alone. ProseMirror would select the whole block, and
+          // a caret entering a table shows its toolbar, which moves the link away before the click.
+          mousedown(pmView, event) {
+            if (event.button !== 0 || !(event.metaKey || event.ctrlKey)) return false;
+            if (!(event.target as HTMLElement | null)?.closest("a[href]")) return false;
+            event.preventDefault();
+            pmView.focus();
+            return true;
+          },
         },
         handlePaste(pmView, event) {
           if (readOnlyRef.current || draftView) return false;
@@ -422,13 +438,13 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
 
   const handleLinkClick = useCallback(
     (e: MouseEvent<HTMLDivElement>) => {
-      const anchor = (e.target as HTMLElement | null)?.closest("a");
+      const anchor = (e.target as HTMLElement | null)?.closest("a[href]");
       if (!anchor) return;
+      e.preventDefault();
       if (!(e.metaKey || e.ctrlKey) && !readOnly) return;
       const rawHref = anchor.getAttribute("href") ?? "";
       const target = resolveLink(filePath, rawHref);
       if (!target) return;
-      e.preventDefault();
       e.stopPropagation();
 
       if (target.kind === "external") {

@@ -53,6 +53,7 @@ import { DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, tableLoadCancel, tableTitle, type TableRef } from "./tableInput";
 import { installTableNavigation } from "./tableNavigation";
 import { DIAGRAM_KIND, diagramTitle } from "./erDiagram";
+import { setAutoRefresh } from "./autoRefresh";
 import { isCsvPath } from "./csv";
 import { CSV_PREVIEW_KIND, csvPreviewInput } from "./csvPreview";
 import { registerCsvLiveSource, useCsvSourceHidden } from "./csvModes";
@@ -167,6 +168,7 @@ const useDialogOpen = () => useDatabase((s) => !!s.dialog);
 /** Table editor / result grid commands as actions (IDEA's data editor actions). */
 const TABLE_COMMANDS: Array<[TableCommand, string, string, string[]]> = [
   ["reload", "db.reloadPage", "Reload Page", ["refresh", "rerun"]],
+  ["autoRefresh", "db.autoRefresh", "Auto-Refresh", ["reload page", "update interval", "timer"]],
   ["firstPage", "db.firstPage", "First Page", ["pagination"]],
   ["previousPage", "db.previousPage", "Previous Page", ["pagination"]],
   ["nextPage", "db.nextPage", "Next Page", ["pagination"]],
@@ -310,6 +312,7 @@ export function activate(): () => void {
       tabTint: (input) => colorVar(sourceById((input.data as TableRef).id)?.color),
       // Switching tabs keeps the rows, filters, page and unsubmitted edits without querying again.
       keepAlive: true,
+      onTabClose: (tabId) => setAutoRefresh(tabId, 0),
     }),
     registerTextEditorWrapper({
       id: "database.csv",

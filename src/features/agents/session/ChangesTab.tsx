@@ -7,6 +7,7 @@ import type { AgentChange, AgentCommit, AgentRecordedChange, AgentTask } from "@
 import { CombinedDiffView, type CombinedDiffHandle, type CombinedDiffItem } from "@/features/vcs/CombinedDiff";
 import { commitFileDiffData, diffInput, openDiff, withChain, type DiffData } from "@/features/vcs/diffInput";
 import { useDiffSource } from "@/features/vcs/diffSource";
+import { errorMessage } from "@/features/vcs/errorMessage";
 import { repositoryPath } from "@/features/vcs/repositoryPaths";
 import { useFormFactor } from "@/platform/formFactor";
 import { writeClipboardText } from "@/platform/clipboard";
@@ -91,6 +92,8 @@ export function useLocalHead(status: AgentTask["status"] | null, root: string | 
   return local ? head : null;
 }
 
+const NO_PATHS: readonly string[] = [];
+
 const KIND_COLOR: Partial<Record<AgentChange["kind"], string>> = {
   added: "var(--vcs-added)",
   untracked: "var(--vcs-untracked)",
@@ -111,7 +114,9 @@ export function useTaskChanges(id: string) {
   const recorded = useAgents((s) => s.recordedChanges.get(id));
   const changes = (grouped ? review?.uncommitted : sinceStart) ?? null;
   const commits = (grouped ? review?.commits : undefined) ?? NO_COMMITS;
-  return { grouped, changes, commits, recorded };
+  const fromStart = (grouped ? review?.fromStart : undefined) ?? NO_PATHS;
+  const dropsEarlierEdits = (grouped ? review?.dropsEarlierEdits : undefined) ?? NO_PATHS;
+  return { grouped, changes, commits, recorded, fromStart, dropsEarlierEdits };
 }
 
 const NO_COMMITS: readonly AgentCommit[] = [];
@@ -352,6 +357,8 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     changes: taskChanges,
     commits: taskCommits,
     recorded: taskRecorded,
+    fromStart,
+    dropsEarlierEdits,
   } = useTaskChanges(task.id);
   const scope = useChangesOptions((s) => s.scope);
   const lastTurn = useAgents((s) => s.turnChanges.get(task.id));
@@ -441,6 +448,8 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     const targetList = explicit ?? (picked.length ? picked : [...rollbackable.values()]);
     const count = targetList.length;
     if (!count || rollbackExpired) return;
+    const dropping = grouped ? targetList.filter((c) => dropsEarlierEdits.includes(c.relPath)) : [];
+    const droppingNames = dropping.map((c) => c.relPath).join(", ");
     const ok = await confirm({
       title: "Rollback Changes",
       message: (
@@ -456,13 +465,20 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                   "They go back to how they were when the last turn started. Edits of yours made to them since then are lost too.",
                 )
               : grouped
-                ? tx("They go back to the last commit; changes made after it are lost.")
+                ? dropping.length
+                  ? tx("They go back to the last commit; changes made after it are lost.")
+                  : tx(
+                      "They go back to the last commit; changes made after it are lost. Uncommitted edits from before the task are kept.",
+                    )
                 : task.isolation === "worktree"
                   ? tx("They go back to how they were when the task started, in the task's worktree.")
                   : tx(
                       "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
                     )}
           </p>
+          {dropping.length > 0 && (
+            <p>{tx`Edits from before the task that the last commit doesn't have are lost too: ${droppingNames}.`}</p>
+          )}
         </>
       ),
       ok: "Rollback",
@@ -550,13 +566,13 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       taskComments.filter((c) => matchesDiffScope(c, path, commit, baseScope)).length,
     [taskComments],
   );
-  const items = useDiffItems(diffTask, rows, grouped, scope);
+  const items = useDiffItems(diffTask, rows, grouped, scope, fromStart);
   const diff = useRef<CombinedDiffHandle>(null);
   const treeWrapRef = useRef<HTMLDivElement>(null);
   const busy = task.status === "starting" || task.status === "running";
-  const treeCtxRef = useRef({ rollback, accept, busy, rollbackExpired, scope, changes, grouped });
+  const treeCtxRef = useRef({ rollback, accept, busy, rollbackExpired, scope, changes, grouped, fromStart });
   useLayoutEffect(() => {
-    treeCtxRef.current = { rollback, accept, busy, rollbackExpired, scope, changes, grouped };
+    treeCtxRef.current = { rollback, accept, busy, rollbackExpired, scope, changes, grouped, fromStart };
   });
   const fileRowDiff = useCallback(
     async (fileRow: Extract<ChangeRow, { type: "file" }>): Promise<DiffData> => {
@@ -584,7 +600,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
           list.map((f) => f.repo),
         );
         return withChain(
-          list.map((f) => uncommittedDiffData(diffTask, f)),
+          list.map((f) => uncommittedDiffData(diffTask, f, ctx.fromStart)),
           idx,
         );
       }
@@ -1192,14 +1208,15 @@ function fileRows(rows: readonly ChangeRow[]): Extract<ChangeRow, { type: "file"
 
 /**
  * The diff of every file row, keyed like the rows. Since the task started (or the last turn),
- * the left side is the base the backend kept; grouped, `HEAD` or the commit's parent. A file
- * whose diff is unchanged keeps its object, so its block doesn't load again as the task works.
+ * the left side is the base the backend kept; grouped, `HEAD` (for the files `fromStart`, how the
+ * task found them) or the commit's parent. A file whose diff is unchanged keeps its object, so its block doesn't load again as the task works.
  */
 function useDiffItems(
   task: DiffTask,
   rows: readonly ChangeRow[],
   grouped: boolean,
   scope: ChangesScope,
+  fromStart: readonly string[],
 ): CombinedDiffItem[] | null {
   const [items, setItems] = useState<CombinedDiffItem[] | null>(null);
   const previous = useRef(new Map<string, CombinedDiffItem>());
@@ -1228,7 +1245,7 @@ function useDiffItems(
           const data = row.commit
             ? commitFileDiff(task, row.commit, row.change)
             : grouped
-              ? uncommittedDiffData(task, row.change)
+              ? uncommittedDiffData(task, row.change, fromStart)
               : await changeDiffData(task, row.change.path, scope, row.change.kind);
           return { key: row.key, data, detail: detail(row) };
         }),
@@ -1251,7 +1268,7 @@ function useDiffItems(
     return () => {
       live = false;
     };
-  }, [task, rows, grouped, scope]);
+  }, [task, rows, grouped, scope, fromStart]);
   return items;
 }
 
@@ -1282,8 +1299,11 @@ async function changeDiffData(
     left = { type: "text", text: "", label: baseLabel, absent: true };
   } else if (scope === "turn") {
     // The last turn can change while the diff is open. Keep its snapshot for the whole chain.
-    const base = await call(commands.agentBaseText(task.id, path, "lastTurn")).catch(() => null);
-    left = { type: "text", text: base ?? "", label: baseLabel };
+    const base = await call(commands.agentBaseText(task.id, path, "lastTurn")).then(
+      (text) => ({ text: text ?? "" }),
+      (error) => ({ text: "", error: errorMessage(error) }),
+    );
+    left = { type: "text", label: baseLabel, ...base };
   } else {
     left = { type: "agentBase", task: task.id, label: baseLabel };
   }
@@ -1425,17 +1445,18 @@ export async function acceptTaskFile(
   }
 }
 
-/** Diff of `path` in the grouped view: `HEAD` ↔ the working file. */
-function uncommittedDiffData(task: DiffTask, change: AgentChange): DiffData {
+/**
+ * Diff of `change` in the grouped view: `HEAD` ↔ the working file. For one of `fromStart` the left
+ * side is how the task found the file, which is also what rolling it back restores.
+ */
+function uncommittedDiffData(task: DiffTask, change: AgentChange, fromStart: readonly string[]): DiffData {
+  const oldPath = change.oldPath ? repositoryPath(task.cwd, change.oldPath) : undefined;
   const left: DiffData["left"] =
     change.kind === "added" || change.kind === "untracked"
       ? { type: "text", text: "", label: "(does not exist)", absent: true }
-      : {
-          type: "rev",
-          rev: "HEAD",
-          path: change.oldPath ? repositoryPath(task.cwd, change.oldPath) : undefined,
-          label: "HEAD",
-        };
+      : fromStart.includes(change.relPath)
+        ? { type: "agentBase", task: task.id, view: "group", label: tx("Before Task") }
+        : { type: "rev", rev: "HEAD", path: oldPath, label: "HEAD" };
   const right: DiffData["right"] =
     change.kind === "deleted"
       ? { type: "text", text: "", label: "(deleted)", absent: true }

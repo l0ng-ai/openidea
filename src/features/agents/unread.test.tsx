@@ -986,6 +986,21 @@ describe("the diff of an agent change", () => {
     expect(input.data.chain).toBeUndefined();
   });
 
+  it.each(["task", "turn"] as const)("says why the start of a file can't be shown (%s)", async (scope) => {
+    const message = "large.txt had changes of yours when the task started that weren't saved";
+    const read = vi.spyOn(commands, "agentBaseText").mockResolvedValue({
+      status: "error",
+      error: { kind: "invalidInput", message },
+    });
+    try {
+      await openChangeDiff(task("one"), "/project/large.txt", scope);
+      const { path, left } = backend.openInput.mock.lastCall![0].data;
+      await expect(loadSide(path, left)).rejects.toThrow(`Cannot show how this file was at the start: ${message}`);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("opens a file outside the change list on its own", async () => {
     useAgents.setState({ changes: new Map([["one", [change("/project/a.ts")]]]) });
     await openChangeDiff(task("one"), "/project/c.ts");
@@ -1016,6 +1031,18 @@ describe("Send to Agent menus", () => {
 });
 
 describe("Agent session notices", () => {
+  it("warns when the review queue left changes out, and only then", async () => {
+    await connect();
+    backend.notify.mockClear();
+    emit({ type: "review", files: [] });
+    expect(backend.notify).not.toHaveBeenCalled();
+    emit({ type: "review", files: [], leftOut: true });
+    expect(backend.notify).toHaveBeenCalledOnce();
+    expect(backend.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "warning", title: "Some agent changes aren't marked for review" }),
+    );
+  });
+
   it("surfaces live notice events as verbatim notifications without altering entries", async () => {
     backend.tasks = [task("one", "running")];
     await connect();

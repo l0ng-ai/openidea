@@ -177,6 +177,8 @@ pub fn run() {
     #[cfg(windows)]
     let app = app.plugin(windows_webview_keys::init());
     #[cfg(windows)]
+    let app = app.plugin(app_badge::init());
+    #[cfg(windows)]
     let app = app.plugin(windows_webview_recovery::init());
     #[cfg(target_os = "linux")]
     let app = app.plugin(linux_window_state::plugin());
@@ -466,6 +468,8 @@ pub fn run() {
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
             tracing::info!(restart, "exiting");
+            #[cfg(target_os = "linux")]
+            app_badge::clear_on_exit();
             if let Some(state) = app.try_state::<AppState>() {
                 let reason = if restart {
                     ide_agent::AgentShutdownReason::Restart

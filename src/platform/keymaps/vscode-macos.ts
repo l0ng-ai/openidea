@@ -29,6 +29,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.revertChanges": ["Meta+Alt+Z"],
   // Data editor commands: VS Code has no counterpart.
   "db.reloadPage": [],
+  "db.autoRefresh": [],
   "db.firstPage": [],
   "db.previousPage": [],
   "db.nextPage": [],

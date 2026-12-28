@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DbDriver, DbTablePage } from "@/platform/ipc";
 import { MessagesHost } from "@/workbench/messages";
@@ -15,12 +15,14 @@ import { activeTableEditor, installTableEditorFocus, type TableCommand } from ".
 import { tableInput } from "./tableInput";
 import { recordHistory } from "./filterHistory";
 import {
+  EditorShownProvider,
   EditorTabIdProvider,
   notifications,
   provideEditorService,
   provideNotificationService,
   type EditorService,
 } from "@/workbench/contributions";
+import { clearNotifications, notificationServiceImpl, useNotifications } from "@/workbench/notificationStore";
 import { exportData } from "./export";
 import { ALL_ROWS_CHUNK } from "./resultView";
 import { useDatabase } from "./store";
@@ -295,19 +297,21 @@ describe("table editor capabilities", () => {
         );
       });
       const enabled = (ctx: ContextKeys) =>
-        ["db.reloadPage", "db.exportData", "db.editFilterCriteria"].map((id) => isActionEnabled(getAction(id)!, ctx));
+        ["db.reloadPage", "db.autoRefresh", "db.exportData", "db.editFilterCriteria"].map((id) =>
+          isActionEnabled(getAction(id)!, ctx),
+        );
       const grid = await screen.findByRole("grid");
       act(() => grid.focus());
       fireEvent.keyDown(grid, { key: "a", metaKey: true });
       const opened = { ...getContext(), projectOpen: true };
       act(() => screen.getByRole("textbox", { name: "Search actions" }).focus());
 
-      expect(enabled(opened)).toEqual([true, true, true]);
-      expect(enabled({ ...getContext() })).toEqual([false, false, false]);
+      expect(enabled(opened)).toEqual([true, true, true, true]);
+      expect(enabled({ ...getContext() })).toEqual([false, false, false, false]);
       // Whole rows have no column reference to copy.
       expect(isActionEnabled(getAction("db.copyReference")!, opened)).toBe(false);
       view.unmount();
-      expect(enabled(opened)).toEqual([false, false, false]);
+      expect(enabled(opened)).toEqual([false, false, false, false]);
     } finally {
       deactivate();
       uninstallFocus();
@@ -932,6 +936,237 @@ describe("unsubmitted edits", () => {
     expect(backend.applyEdits).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(requests()).toBe(before + 1);
+  });
+});
+
+describe("Auto-Refresh", () => {
+  const requests = () => backend.page.mock.calls.length;
+  const wait = (seconds: number) => act(async () => void (await vi.advanceTimersByTimeAsync(seconds * 1000)));
+  const button = (name: string) => screen.getByRole("button", { name });
+
+  const withRows = (rows: string[][]) => ({ status: "ok", data: { ...page, result: { ...page.result, rows } } });
+  /** Shows a table in an editor tab and picks an interval of 5 seconds. */
+  async function refreshing(tabId: string, rows = page.result.rows as string[][]) {
+    backend.driver = "postgres";
+    backend.page.mockReset().mockResolvedValue(withRows(rows));
+    const tab = (shown: boolean) => (
+      <EditorTabIdProvider value={tabId}>
+        <EditorShownProvider value={shown}>
+          <TableEditor input={tableInput("source", "public", "users")} />
+          <MessagesHost />
+          <ContextMenuHost />
+        </EditorShownProvider>
+      </EditorTabIdProvider>
+    );
+    vi.useFakeTimers();
+    const view = render(tab(true));
+    await wait(0);
+    fireEvent.click(button("Auto-Refresh"));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "5 seconds" }));
+    expect(button("Auto-Refresh: 5 seconds")).toBeVisible();
+    expect(requests()).toBe(1);
+    return {
+      show: (shown: boolean) => view.rerender(tab(shown)),
+      unmount: view.unmount,
+      remount: () => render(tab(true)),
+    };
+  }
+  const choose = (current: string, entry: string) => {
+    fireEvent.click(button(current));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: entry }));
+  };
+  const typeName = (value: string) => {
+    fireEvent.doubleClick(screen.getByRole("gridcell", { name: "Ann" }));
+    const input = screen.getByRole("textbox", { name: "Edit name" });
+    fireEvent.change(input, { target: { value } });
+    return input;
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it("reloads the page in view, counting from the end of the load before, until it is disabled", async () => {
+    await refreshing("reloads");
+    fireEvent.click(screen.getByRole("columnheader", { name: /name/ }));
+    await wait(0);
+    expect(requests()).toBe(2);
+
+    let finish!: (result: unknown) => void;
+    backend.page.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    await wait(5);
+    expect(requests()).toBe(3);
+    expect(backend.page.mock.calls[2]!.slice(4, 8)).toEqual([null, [{ column: "name", descending: false }], 0, 500]);
+    // A load that takes longer than the interval has no second one beside it.
+    await wait(12);
+    expect(requests()).toBe(3);
+    const changed = { ...page, result: { ...page.result, rows: [["1", "Zoe"]] } };
+    backend.page.mockResolvedValue({ status: "ok", data: changed });
+    await act(async () => finish({ status: "ok", data: changed }));
+    expect(screen.getByRole("gridcell", { name: "Zoe" })).toBeVisible();
+    await wait(4);
+    expect(requests()).toBe(3);
+    await wait(1);
+    expect(requests()).toBe(4);
+
+    choose("Auto-Refresh: 5 seconds", "Disabled");
+    await wait(60);
+    expect(requests()).toBe(4);
+    expect(button("Auto-Refresh")).toBeVisible();
+  });
+
+  it("waits while a value is typed, then asks once before it drops the change", async () => {
+    await refreshing("refresh");
+    const input = typeName("Bob");
+    await wait(6);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await wait(5);
+    const dialog = screen.getByRole("dialog", { name: "Auto-Refresh" });
+    expect(dialog).toHaveTextContent("Changes are not submitted. Data will be lost. Continue?");
+    await wait(20);
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    expect(requests()).toBe(1);
+
+    await act(async () => fireEvent.click(button("Refresh")));
+    expect(requests()).toBe(2);
+    expect(screen.getByRole("gridcell", { name: "Ann" })).toBeVisible();
+    await wait(5);
+    expect(requests()).toBe(3);
+  });
+
+  it("keeps the change and stops asking once paused, until an interval is chosen again", async () => {
+    await refreshing("pause");
+    fireEvent.keyDown(typeName("Bob"), { key: "Enter" });
+    await wait(5);
+    await act(async () => fireEvent.click(button("Pause Auto-Refresh")));
+    await wait(20);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("gridcell", { name: "Bob" })).toBeVisible();
+    expect(requests()).toBe(1);
+
+    fireEvent.click(button("Revert"));
+    choose("Auto-Refresh: 5 seconds (paused)", "5 seconds");
+    await wait(5);
+    expect(requests()).toBe(2);
+    expect(button("Auto-Refresh: 5 seconds")).toBeVisible();
+  });
+
+  it("is paused and resumed by Paused, which only an active one offers", async () => {
+    await refreshing("paused");
+    choose("Auto-Refresh: 5 seconds", "Paused");
+    await wait(20);
+    expect(requests()).toBe(1);
+    fireEvent.click(button("Auto-Refresh: 5 seconds (paused)"));
+    expect(screen.getByRole("menuitemcheckbox", { name: "Paused" })).toBeChecked();
+    expect(screen.getByRole("menuitemcheckbox", { name: "5 seconds" })).toBeChecked();
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Paused" }));
+    await wait(5);
+    expect(requests()).toBe(2);
+
+    choose("Auto-Refresh: 5 seconds", "Disabled");
+    fireEvent.click(button("Auto-Refresh"));
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Paused" })).toBeNull();
+  });
+
+  it("waits while the Record panel holds a changed value", async () => {
+    await refreshing("record");
+    fireEvent.mouseDown(screen.getByRole("gridcell", { name: "Ann" }), { button: 0 });
+    fireEvent.click(button("Show Record / Value / Aggregates"));
+    const field = screen.getByRole("textbox", { name: /^name/ });
+    fireEvent.change(field, { target: { value: "Bob" } });
+    await wait(10);
+    expect(requests()).toBe(1);
+    expect(field).toHaveValue("Bob");
+    fireEvent.change(field, { target: { value: "Ann" } });
+    await wait(5);
+    expect(requests()).toBe(2);
+  });
+
+  it("waits while a row's menu is open, so the menu acts on the row it was opened on", async () => {
+    const deactivate = activate();
+    try {
+      await refreshing("menu", [
+        ["1", "Ann"],
+        ["2", "Ben"],
+      ]);
+      const ben = screen.getByRole("gridcell", { name: "Ben" });
+      fireEvent.mouseDown(ben, { button: 2 });
+      fireEvent.contextMenu(ben);
+      backend.page.mockResolvedValue(
+        withRows([
+          ["3", "Cat"],
+          ["1", "Ann"],
+          ["2", "Ben"],
+        ]),
+      );
+      await wait(10);
+      expect(requests()).toBe(1);
+      await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: /^Delete Rows/ })));
+      backend.applyEdits.mockResolvedValue({ status: "ok", data: 1 });
+      await act(async () => fireEvent.click(button("Submit")));
+      expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([{ kind: "delete", key: [{ column: "id", value: "2" }] }]);
+    } finally {
+      deactivate();
+    }
+  });
+
+  it("has no timer in a hidden tab, and goes on in one that is shown or mounts again", async () => {
+    const tab = await refreshing("hidden");
+    const running = vi.getTimerCount();
+    tab.show(false);
+    expect(vi.getTimerCount() - running).toBe(-1);
+    await wait(20);
+    expect(requests()).toBe(1);
+    tab.show(true);
+    await wait(4);
+    expect(requests()).toBe(1);
+    await wait(1);
+    expect(requests()).toBe(2);
+
+    tab.unmount();
+    await wait(20);
+    expect(requests()).toBe(2);
+    tab.remount();
+    await wait(0);
+    await wait(5);
+    expect(requests()).toBe(4);
+  });
+
+  it("is paused by Cancel Running Statements, which does not reload what it cancelled", async () => {
+    await refreshing("stopped");
+    backend.page.mockReturnValueOnce(new Promise(() => {}));
+    await wait(5);
+    expect(requests()).toBe(2);
+    await act(async () => fireEvent.click(button("Cancel Running Statements")));
+    expect(screen.getByRole("gridcell", { name: "Ann" })).toBeVisible();
+    await wait(20);
+    expect(requests()).toBe(2);
+    expect(button("Auto-Refresh: 5 seconds (paused)")).toBeVisible();
+  });
+
+  it("is paused when its data source is disconnected", async () => {
+    act(() => useDatabase.setState({ connected: new Set(["source"]) }));
+    await refreshing("disconnected");
+    act(() => useDatabase.setState({ connected: new Set() }));
+    await wait(20);
+    expect(requests()).toBe(1);
+    expect(button("Auto-Refresh: 5 seconds (paused)")).toBeVisible();
+  });
+
+  it.each([
+    ["failed", "other", "lost"],
+    // The rows from before the load come back.
+    ["was ended by a disconnect", "cancelled", "Ann"],
+  ])("is paused by a load that %s", async (_name, kind, shown) => {
+    await refreshing(kind);
+    backend.page.mockResolvedValueOnce({ status: "error", error: { kind, message: "lost", data: null } });
+    await wait(5);
+    expect(screen.getByText(shown)).toBeVisible();
+    expect(button("Reload Page")).toBeEnabled();
+    await wait(20);
+    expect(requests()).toBe(2);
+    choose("Auto-Refresh: 5 seconds (paused)", "Paused");
+    await wait(5);
+    expect(requests()).toBe(3);
+    expect(button("Auto-Refresh: 5 seconds")).toBeVisible();
   });
 });
 
@@ -1633,6 +1868,113 @@ describe("All rows", () => {
     expect(screen.getByRole("gridcell", { name: "Bob" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Reload Page" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Cancel Running Statements" })).toBeDisabled();
+  });
+
+  describe("failing before the first chunk", () => {
+    const previousNotifications = notifications();
+    const notify = vi.fn();
+    const failure = (kind: string, message: string) => ({ status: "error", error: { kind, message, data: null } });
+    let allAnswer: unknown;
+    const cells = () => screen.getAllByRole("gridcell").map((cell) => cell.textContent);
+    const reports = () => notify.mock.calls.map(([n]) => [n.level, n.title, n.body]);
+    const open = () => act(async () => void render(<TableEditor input={tableInput("source", "default", "users")} />));
+    const chooseAll = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+      await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
+    };
+    const press = (name: string) => act(async () => fireEvent.click(screen.getByRole("button", { name })));
+    const reload = () => press("Reload Page");
+    const balloons = () =>
+      useNotifications
+        .getState()
+        .items.filter((item) => item.balloon)
+        .map((item) => item.title);
+
+    beforeEach(() => {
+      notify.mockClear();
+      provideNotificationService({ notify });
+      const rows = [
+        ["1", "Ann"],
+        ["2", "Bob"],
+      ];
+      allAnswer = { status: "ok", data: tablePage(rows, false) };
+      backend.page.mockImplementation((...args: unknown[]) =>
+        Promise.resolve(
+          args[7] === ALL_ROWS_CHUNK ? allAnswer : { status: "ok", data: tablePage(rows.slice(0, 1), false) },
+        ),
+      );
+    });
+    afterEach(() => {
+      provideNotificationService(previousNotifications);
+      clearNotifications();
+    });
+
+    it("reports a failed reload and keeps the rows, but says nothing of a cancelled one", async () => {
+      await open();
+      await chooseAll();
+      expect(cells()).toEqual(["1", "Ann", "2", "Bob"]);
+
+      allAnswer = failure("cancelled", "Cancelled");
+      await reload();
+      expect(reports()).toEqual([]);
+      expect(cells()).toEqual(["1", "Ann", "2", "Bob"]);
+
+      allAnswer = failure("database", "connection reset");
+      await reload();
+      expect(reports()).toEqual([["error", "Cannot load all rows of users", "connection reset"]]);
+      expect(cells()).toEqual(["1", "Ann", "2", "Bob"]);
+    });
+
+    it("reports a failed switch to All and keeps the page", async () => {
+      await open();
+      allAnswer = failure("database", "connection reset");
+      await chooseAll();
+      expect(reports()).toEqual([["error", "Cannot load all rows of users", "connection reset"]]);
+      expect(cells()).toEqual(["1", "Ann"]);
+    });
+
+    it("takes the balloon away once the table loads again, a page or all rows", async () => {
+      provideNotificationService(notificationServiceImpl);
+      const loaded = allAnswer;
+      await open();
+      allAnswer = failure("database", "connection reset");
+      await chooseAll();
+      expect(balloons()).toEqual(["Cannot load all rows of users"]);
+      await reload();
+      expect(balloons()).toEqual([]);
+
+      await chooseAll();
+      expect(balloons()).toEqual(["Cannot load all rows of users"]);
+      allAnswer = loaded;
+      await chooseAll();
+      expect(cells()).toEqual(["1", "Ann", "2", "Bob"]);
+      expect(balloons()).toEqual([]);
+    });
+
+    it("keeps the balloon over the page a tab opened on All falls back to", async () => {
+      provideNotificationService(notificationServiceImpl);
+      await open();
+      await chooseAll();
+      cleanup();
+      allAnswer = failure("database", "connection reset");
+      await open();
+      expect(cells()).toEqual(["1", "Ann"]);
+      expect(balloons()).toEqual(["Cannot load all rows of users"]);
+    });
+
+    it.each([
+      ["was stopped", () => press("Cancel Running Statements")],
+      ["belongs to a closed tab", async () => cleanup()],
+    ])("says nothing when a load that %s fails", async (_name, end) => {
+      await open();
+      await chooseAll();
+      let answer!: (value: unknown) => void;
+      allAnswer = new Promise((resolve) => (answer = resolve));
+      await reload();
+      await end();
+      await act(async () => answer(failure("database", "connection reset")));
+      expect(reports()).toEqual([]);
+    });
   });
 
   it("disables editing, submit, revert and reload after the first chunk while All is still loading", async () => {

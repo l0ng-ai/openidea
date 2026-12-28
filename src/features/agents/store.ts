@@ -81,7 +81,7 @@ import { highestImageNumber, prependImagePrompt, retainedImages } from "./compos
 import { withQuote } from "./conversation";
 import { asksInCard } from "./permission";
 import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
-import { loadReview, receiveReview, resetReview } from "./review/store";
+import { loadReview, receiveReview, resetReview, warnLeftOut } from "./review/store";
 import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from "./organizationSync";
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
 import {
@@ -626,8 +626,8 @@ function markUnread(task: string) {
   if (current && current.status !== "archived" && !viewing(task) && !quietTasks.has(task)) setUnread(task, true);
 }
 
-// A cancelled turn can finish after deletion. Only internal, single-use task ids are never reopened.
-const retiredQuietTasks = new Set<string>();
+// A cancelled turn or refresh can deliver a late task snapshot after deletion.
+const retiredTasks = new Set<string>();
 
 /** Internal turns stay observable by their caller, outside the task list and notifications. */
 export function runQuietly(task: string): () => void {
@@ -637,7 +637,7 @@ export function runQuietly(task: string): () => void {
     const s = useAgents.getState();
     if (!s.quietTasks.has(task)) return;
     // The delete reply can arrive before the removal event.
-    retiredQuietTasks.add(task);
+    retiredTasks.add(task);
     const tasks = new Map(s.tasks);
     tasks.delete(task);
     const quietTasks = new Set(s.quietTasks);
@@ -1253,7 +1253,7 @@ function leaveWorkspace() {
 }
 
 export function disconnect() {
-  retiredQuietTasks.clear();
+  retiredTasks.clear();
   for (const restore of [...pendingRestores]) restore();
   leaveWorkspace();
   stopOrganizationSync();
@@ -1306,12 +1306,13 @@ function onEvent(e: AgentEvent) {
   switch (e.type) {
     case "review":
       receiveReview(e.files);
+      if (e.leftOut && !auxiliaryWindow()) warnLeftOut();
       break;
     case "taskOrganization":
       receiveOrganization(e.revision, e.organization);
       break;
     case "task": {
-      if (retiredQuietTasks.has(e.task.id)) return;
+      if (retiredTasks.has(e.task.id)) return;
       const prev = s.tasks.get(e.task.id);
       useAgents.setState({ tasks: new Map(s.tasks).set(e.task.id, e.task) });
       if (
@@ -1343,13 +1344,13 @@ function onEvent(e: AgentEvent) {
       break;
     }
     case "attention": {
-      if (retiredQuietTasks.has(e.task)) return;
+      if (retiredTasks.has(e.task)) return;
       markUnread(e.task);
       notifyAttention(e.task, e.eventId, e.reason);
       break;
     }
     case "notice": {
-      if (auxiliaryWindow() || retiredQuietTasks.has(e.task) || s.quietTasks.has(e.task)) return;
+      if (auxiliaryWindow() || retiredTasks.has(e.task) || s.quietTasks.has(e.task)) return;
       const level = e.severity === "error" || e.severity === "warning" ? e.severity : "info";
       notifications().notify({
         level,
@@ -1361,7 +1362,7 @@ function onEvent(e: AgentEvent) {
       break;
     }
     case "removed": {
-      if (s.quietTasks.has(e.id)) retiredQuietTasks.add(e.id);
+      if (s.quietTasks.has(e.id) || s.tasks.get(e.id)?.imported) retiredTasks.add(e.id);
       clearTaskMaps(e.id);
       clearAgentDiffComments(e.id);
       const tasks = new Map(s.tasks);
@@ -1655,9 +1656,9 @@ export async function loadEarlierEntries(
 }
 
 /** Loads the entries of the task's conversation, or of its subagent `subagent`'s. */
-export async function loadEntries(task: string, subagent: string | null = null): Promise<void> {
+export async function loadEntries(task: string, subagent: string | null = null, replacePending = false): Promise<void> {
   const key = entriesKey(task, subagent);
-  if (useAgents.getState().entryLoads.get(key)?.error === null) return;
+  if (!replacePending && useAgents.getState().entryLoads.get(key)?.error === null) return;
   const load = { error: null };
   useAgents.setState((s) => ({
     entryLoads: new Map(s.entryLoads).set(key, load),
@@ -2413,6 +2414,18 @@ export async function sendComparisonPrompt(
   remember(composer.text.trim());
   clearSubmittedComposer(composerKey, composer, started);
 }
+
+export async function refreshSession(task: string) {
+  const started = generation;
+  try {
+    await call(commands.agentRefreshSession(task));
+    if (started === generation && useAgents.getState().tasks.has(task)) await loadEntries(task, null, true);
+  } catch (error) {
+    if (started === generation && useAgents.getState().tasks.has(task))
+      await showError(tx("Couldn't refresh the session"), error instanceof Error ? error.message : String(error));
+  }
+}
+
 export async function refreshExternalSessions(scope: SessionScope = useAgents.getState().externalScope) {
   const started = generation;
   try {

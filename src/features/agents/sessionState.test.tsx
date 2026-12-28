@@ -4,7 +4,7 @@ import { Lexer } from "marked";
 import * as phoneRoute from "@/phone/route";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { registerActions } from "@/platform/actions";
+import { executeAction, registerActions } from "@/platform/actions";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
@@ -44,7 +44,7 @@ import {
 import { ImportSessionsOverlay } from "./ImportSessionsDialog";
 import { useSessionListOptions } from "./sessionListOptions";
 import { useChangesOptions } from "./changesOptions";
-import { taskActions } from "./taskActions";
+import { taskActions, taskMenu } from "./taskActions";
 import { replyActions } from "./replyActions";
 import { focusedSession } from "./sessionFocus";
 import styles from "./Session.module.css";
@@ -99,6 +99,7 @@ vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
     agentEntriesMobile: vi.fn(),
+    agentRefreshSession: vi.fn(async () => ({ status: "ok", data: null })),
     agentEntryImage: vi.fn(),
     agentPrompt: backend.retryPrompt,
     agentFork: backend.forkTask,
@@ -185,6 +186,7 @@ vi.mock("@/platform/ipc", async (original) => ({
           ...task(`imported-${sessionId}`),
           id: `imported-${sessionId}`,
           title: found.title,
+          imported: true,
           provider,
         },
       };
@@ -3030,6 +3032,28 @@ describe("meters in the task header", () => {
     expect(commands.agentRefreshUsageLimits).toHaveBeenCalledExactlyOnceWith("A");
   });
 
+  it("says the usage limits are unavailable when they can't be read, next to the context usage", async () => {
+    const { commands } = await import("@/platform/ipc");
+    let fail!: (reason: Error) => void;
+    vi.mocked(commands.agentRefreshUsageLimits).mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    const t = task("A");
+    const reopened: AgentTask = {
+      ...t,
+      usage: { used: 24_000, size: 200_000, cost: null },
+      capabilities: { ...t.capabilities!, usageLimits: true },
+    };
+    useAgents.setState({ tasks: new Map([["A", reopened]]) });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    fireEvent.click(screen.getByRole("button", { name: /^Context window/ }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Session Info" }));
+    expect(dialog.getByText("Usage limits")).toBeVisible();
+    expect(dialog.getByText("Loading…")).toBeVisible();
+    await act(async () => fail(new Error("no connected agent")));
+    expect(dialog.getByText("Usage limits")).toBeVisible();
+    expect(dialog.getByText("Unavailable")).toBeVisible();
+  });
+
   it("reads a new model on demand without displaying the previous model's limits", async () => {
     const { commands } = await import("@/platform/ipc");
     const { limitKey } = await import("./storeState");
@@ -3740,6 +3764,84 @@ describe("batch import", () => {
     await act(() => importExternalSessions([a]));
     expect(backend.imported).toEqual([["claude", "a"]]);
     expect(useAgents.getState().docked).toBe("imported-a");
+  });
+
+  describe("refresh imported session", () => {
+    const id = "imported-a";
+    const original: AgentEntry[] = [{ type: "agent", text: "First reply" }];
+    beforeEach(async () => {
+      await act(() => importExternalSessions([a]));
+      useAgents.setState({ entries: new Map([[id, original]]) });
+      vi.mocked(commands.agentRefreshSession).mockClear();
+    });
+
+    it("offers refresh on the imported task and shows appended CLI replies once", async () => {
+      const imported = useAgents.getState().tasks.get(id)!;
+      expect(taskMenu([imported])).toContainEqual(
+        expect.objectContaining({ action: "agents.refreshSession", arg: id }),
+      );
+      const latest: AgentEntry[] = [...original, { type: "agent", text: "CLI follow-up" }];
+      backend.entries.set(id, latest);
+      await executeAction("agents.refreshSession", id);
+      expect(commands.agentRefreshSession).toHaveBeenCalledWith(id);
+      expect(useAgents.getState().entries.get(id)).toEqual(latest);
+      await executeAction("agents.refreshSession", id);
+      expect(useAgents.getState().entries.get(id)).toEqual(latest);
+    });
+
+    it("keeps the conversation and reports a failed reread", async () => {
+      vi.mocked(commands.agentRefreshSession).mockRejectedValueOnce(new Error("Recording missing"));
+      await executeAction("agents.refreshSession", id);
+      expect(backend.errors).toEqual([["Couldn't refresh the session", "Recording missing"]]);
+      expect(useAgents.getState().entries.get(id)).toEqual(original);
+    });
+
+    it("keeps the newer refresh when the first snapshot returns last", async () => {
+      const wait = deferred<void>();
+      const first: AgentEntry[] = [...original, { type: "agent", text: "A" }];
+      const latest: AgentEntry[] = [...first, { type: "agent", text: "B" }];
+      const read = vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          await wait.promise;
+          return { status: "ok", data: { entries: first, images: [] } };
+        })
+        .mockResolvedValue({ status: "ok", data: { entries: latest, images: [] } });
+      vi.spyOn(commands as { agentConversation: unknown }, "agentConversation", "get").mockReturnValue(read);
+      const pending = executeAction("agents.refreshSession", id);
+      await waitFor(() => expect(read).toHaveBeenCalledOnce());
+      await executeAction("agents.refreshSession", id);
+      wait.resolve();
+      await pending;
+      expect(useAgents.getState().entries.get(id)).toEqual(latest);
+    });
+
+    it("respects local turns in task metadata before loading history", async () => {
+      const task = { ...useAgents.getState().tasks.get(id)!, imported: false };
+      useAgents.setState({ tasks: new Map([[id, task]]), entries: new Map() });
+      expect(taskMenu([task])).not.toContainEqual(expect.objectContaining({ action: "agents.refreshSession" }));
+      expect(await executeAction("agents.refreshSession", id)).toBe(false);
+      expect(commands.agentRefreshSession).not.toHaveBeenCalled();
+    });
+
+    it("does not offer refresh after an IDE message", async () => {
+      const imported = useAgents.getState().tasks.get(id)!;
+      useAgents.setState({
+        entries: new Map([
+          [id, [...original, { type: "user", text: "IDE", sentMs: 1000, attachments: [], images: [] }]],
+        ]),
+      });
+      expect(taskMenu([imported])).not.toContainEqual(expect.objectContaining({ action: "agents.refreshSession" }));
+      expect(await executeAction("agents.refreshSession", id)).toBe(false);
+      expect(commands.agentRefreshSession).not.toHaveBeenCalled();
+    });
+
+    it("disables refresh while the task is running", async () => {
+      const imported = useAgents.getState().tasks.get(id)!;
+      useAgents.setState({ tasks: new Map([[id, { ...imported, status: "running" }]]) });
+      expect(await executeAction("agents.refreshSession", id)).toBe(false);
+      expect(commands.agentRefreshSession).not.toHaveBeenCalled();
+    });
   });
 
   it("imports several in order without opening any", async () => {

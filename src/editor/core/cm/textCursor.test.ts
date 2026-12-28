@@ -2,6 +2,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
 import { usePlatform } from "@/platform/platformInfo";
+import { previewExtensions } from "./preview";
 import { baseExtensions } from "./setup";
 import { WINDOWS_TEXT_CURSOR, textCursorFor } from "./theme";
 
@@ -54,6 +55,19 @@ describe("the editor's I-beam on Windows (#8458)", () => {
         }),
         parent: document.body,
       });
+      views.push(view);
+      expect(getComputedStyle(view.contentDOM).cursor).toContain("url(");
+    } finally {
+      usePlatform.setState({ os });
+    }
+  });
+
+  it("is used by read-only previews too", async () => {
+    const os = usePlatform.getState().os;
+    try {
+      usePlatform.setState({ os: "windows" });
+      const extensions = await previewExtensions("/a.txt", undefined);
+      const view = new EditorView({ state: EditorState.create({ extensions }), parent: document.body });
       views.push(view);
       expect(getComputedStyle(view.contentDOM).cursor).toContain("url(");
     } finally {

@@ -22,6 +22,8 @@ export type IncomingCheck = "auto" | "always" | "check" | "never";
 export type BuildToolWindowWhen = "always" | "onError" | "never";
 export type VcsConfirm = "ask" | "silently" | "never";
 export type PatchCreated = "ask" | "no" | "reveal";
+/** When the terminal's completion popup opens by itself. */
+export type CompletionPopupMode = "parameters" | "always" | "never";
 export type CursorShape = "block" | "underline" | "bar";
 
 export interface IssueLinkValid {
@@ -250,6 +252,7 @@ export interface TerminalSettingsValid {
   useProjectSdks: boolean;
   highlightHyperlinks: boolean;
   runCommandsUsingIde: boolean;
+  completionPopup: CompletionPopupMode;
   optionAsMeta: boolean;
   escapeToEditor: boolean;
   cursorShape: CursorShape;
@@ -501,6 +504,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     useProjectSdks: false,
     highlightHyperlinks: true,
     runCommandsUsingIde: true,
+    completionPopup: "parameters",
     optionAsMeta: false,
     escapeToEditor: false,
     cursorShape: "block",
@@ -789,6 +793,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     useProjectSdks: bool(v.useProjectSdks, d.useProjectSdks),
     highlightHyperlinks: bool(v.highlightHyperlinks, d.highlightHyperlinks),
     runCommandsUsingIde: bool(v.runCommandsUsingIde, d.runCommandsUsingIde),
+    completionPopup: oneOf(v.completionPopup, ["parameters", "always", "never"] as const, d.completionPopup),
     optionAsMeta: bool(v.optionAsMeta, d.optionAsMeta),
     escapeToEditor: bool(v.escapeToEditor, d.escapeToEditor),
     cursorShape: oneOf(v.cursorShape, ["block", "underline", "bar"] as const, d.cursorShape),

@@ -430,6 +430,50 @@ pub async fn plugin_forget_net_setting(
     blocking(move || plugins.forget_net_setting(&id, &setting, http)).await
 }
 
+/// The folder path a `fs.read:setting:` grant derives from `value`, validated
+/// with the manifest path rules; an error refuses the value.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_fs_read_setting_path(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    value: String,
+) -> IdeResult<String> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.fs_read_setting_path(&id, &setting, &value)).await
+}
+
+/// Approves `path` for the plugin's `fs.read:setting:<key>` grant (applied in
+/// Settings, or the pending row); refused when the setting no longer holds it.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_approve_fs_read_setting(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    path: String,
+) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.approve_fs_read_setting(&id, &setting, &path)).await
+}
+
+/// Drops the approved folder path of a `fs.read:setting:<key>` grant (revoked,
+/// or the setting's value cleared).
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_forget_fs_read_setting(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.forget_fs_read_setting(&id, &setting)).await
+}
+
 /// Validated assets of a plugin whose id starts with `prefix` (icon theme mapping and SVGs).
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -939,11 +983,14 @@ pub fn plugin_set_theme_frame(state: State<'_, AppState>, color: Option<String>)
 
 ide_command::desktop_domain!(
     plugin_activation_event,
+    plugin_approve_fs_read_setting,
     plugin_approve_net_setting,
     plugin_assets,
     plugin_catalog,
     plugin_download_update,
+    plugin_forget_fs_read_setting,
     plugin_forget_net_setting,
+    plugin_fs_read_setting_path,
     plugin_grant,
     plugin_install_dir,
     plugin_install_set,

@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   detect: vi.fn(),
   createVenv: vi.fn(),
   hatchEnvs: vi.fn(),
-  cancel: vi.fn(),
+  cancel: vi.fn(async () => {}),
   interpreter: vi.fn(),
   choosePath: vi.fn(),
   settingsGetGlobal: vi.fn(),

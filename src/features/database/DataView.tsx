@@ -38,7 +38,16 @@ import {
   type MenuItem,
 } from "@/ui";
 import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
-import { boundRange, Grid, rangeRows, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
+import {
+  boundRange,
+  Grid,
+  rangeRows,
+  useEditingReport,
+  type CopyFormat,
+  type GridColumn,
+  type GridProps,
+  type GridRange,
+} from "./Grid";
 import type { Cell } from "./model";
 import {
   AGGREGATE_ROWS,
@@ -270,6 +279,7 @@ export interface DataViewProps extends Pick<
   | "editable"
   | "plainText"
   | "onEdit"
+  | "onEditingChange"
   | "onResetCell"
   | "driver"
   | "pasteInsertTarget"
@@ -548,6 +558,7 @@ export function DataView(props: DataViewProps) {
             plainText={props.plainText}
             onResetCell={props.onResetCell && ((r, c) => props.onResetCell!(at(r), c))}
             onEdit={props.onEdit && ((r, c, v) => props.onEdit!(at(r), c, v))}
+            onEditingChange={props.onEditingChange}
             driver={props.driver}
             pasteInsertTarget={props.pasteInsertTarget}
             pasteInsertColumns={props.pasteInsertColumns}
@@ -635,6 +646,7 @@ export function DataView(props: DataViewProps) {
                 props.rowState?.(at(activeRange.lead.row)) !== "deleted"
               }
               onEdit={(r, c, v) => props.onEdit?.(at(r), c, writtenBoolean(v, columns[c]?.type ?? "", driver))}
+              onEditingChange={props.onEditingChange}
             />
           </SplitPanel>
         </>
@@ -820,6 +832,7 @@ function SidePanel(props: {
   loadFull?: GridProps["loadFull"];
   editable: boolean;
   onEdit: (row: number, col: number, v: Cell) => void;
+  onEditingChange?: GridProps["onEditingChange"];
 }) {
   const { range, value, columns } = props;
   const bottom = usePanelPosition((s) => s.position === "bottom");
@@ -863,6 +876,7 @@ function SidePanel(props: {
             onLoad={() => void props.loadFull?.([{ row: range.lead.row, col: range.lead.col }])}
             editable={props.editable}
             onCommit={(v) => props.onEdit(range.lead.row, range.lead.col, v)}
+            onEditingChange={props.onEditingChange}
           />
         ) : (
           <AggregatesView range={range} value={value} />
@@ -882,6 +896,7 @@ function RecordView(props: {
   loadFull?: GridProps["loadFull"];
   editable: boolean;
   onEdit: (row: number, col: number, v: Cell) => void;
+  onEditingChange?: GridProps["onEditingChange"];
 }) {
   return (
     <div className={styles.recordFields}>
@@ -896,6 +911,7 @@ function RecordView(props: {
           onLoad={() => void props.loadFull?.([{ row: props.row, col: i }])}
           editable={props.editable}
           onCommit={(v) => props.onEdit(props.row, i, v)}
+          onEditingChange={props.onEditingChange}
         />
       ))}
     </div>
@@ -923,6 +939,7 @@ function RecordField(props: {
   onLoad: () => void;
   editable: boolean;
   onCommit: (v: Cell) => void;
+  onEditingChange?: GridProps["onEditingChange"];
 }) {
   const [text, setText] = useState(props.cell ?? "");
   const c = props.column;
@@ -933,6 +950,7 @@ function RecordField(props: {
     if (shown !== (props.cell ?? "") || (props.cell === null && shown !== "")) props.onCommit(shown);
   };
   const editable = props.editable && props.cut === null;
+  useEditingReport(editable && text !== (props.cell ?? ""), props.onEditingChange);
   return (
     <>
       <label className={styles.recordField}>
@@ -979,6 +997,7 @@ function ValueView(props: {
   onLoad: () => void;
   editable: boolean;
   onCommit: (v: Cell) => void;
+  onEditingChange?: GridProps["onEditingChange"];
 }) {
   const name = props.column.name;
   const editable = props.editable && props.cut === null;
@@ -999,6 +1018,7 @@ function ValueView(props: {
     if (editable && dirty && !error && !pending) props.onCommit(text);
   };
   const [windowOpen, setWindowOpen] = useState(false);
+  useEditingReport(editable && (dirty || windowOpen), props.onEditingChange);
   return (
     <div className={styles.valueView}>
       {props.cut !== null && <CutNotice shown={props.cell?.length ?? 0} total={props.cut} onLoad={props.onLoad} />}

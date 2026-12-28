@@ -55,6 +55,11 @@ pub fn moved_path(path: &Path, moves: &[FileMove]) -> PathBuf {
     out
 }
 
+/// What takes `moves` back.
+pub(crate) fn reversed(moves: &[FileMove]) -> Vec<FileMove> {
+    moves.iter().rev().map(|m| FileMove { from: m.to.clone(), to: m.from.clone() }).collect()
+}
+
 /// Text as the document layer sees it (normalized line endings, unsaved edits).
 pub fn read_text(documents: &Documents, path: &Path) -> IdeResult<String> {
     if let Some(text) = documents.text_of(path) {
@@ -139,7 +144,7 @@ impl FileMoves {
         if !paths.is_empty() {
             apply_edit(edit)?;
         }
-        if let Err(e) = crate::file_ops::move_files(moves) {
+        if let Err(e) = move_files(documents, moves) {
             restore(documents, &paths, &before);
             return Err(e);
         }
@@ -183,9 +188,8 @@ impl FileMoves {
                 .ok_or_else(|| IdeError::not_found("the refactoring can no longer be undone"))?;
             records.remove(i)
         };
-        let back: Vec<_> =
-            record.moves.iter().rev().map(|m| FileMove { from: m.to.clone(), to: m.from.clone() }).collect();
-        if let Err(e) = crate::file_ops::move_files(&back) {
+        let back = reversed(&record.moves);
+        if let Err(e) = move_files(documents, &back) {
             self.records.lock().push(record);
             return Err(e);
         }
@@ -204,6 +208,14 @@ impl FileMoves {
         }
         Ok(outcome)
     }
+}
+
+fn move_files(documents: &Documents, moves: &[FileMove]) -> IdeResult<()> {
+    documents.while_moving(|| {
+        crate::file_ops::move_files(moves)?;
+        documents.notify_moved(moves);
+        Ok(())
+    })
 }
 
 fn restore(documents: &Documents, paths: &[PathBuf], before: &[String]) {

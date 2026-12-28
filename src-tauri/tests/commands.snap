@@ -96,6 +96,7 @@ agent_providers                              trusted            project_host bin
 agent_reconcile_interrupted                  trusted            project_host bindings async
 agent_recorded_changes                       trusted            project_host bindings async
 agent_refresh_models                         trusted            project_host bindings async
+agent_refresh_session                        trusted            project_host bindings async
 agent_refresh_usage_limits                   trusted            project_host bindings async
 agent_registry_install                       always             project_host bindings async
 agent_registry_list                          always             project_host bindings async
@@ -672,7 +673,9 @@ maven_exclude_dependency                     trusted            project_host bin
 maven_goto_declaration                       trusted            project_host bindings async
 maven_local_repository                       always             project_host bindings async
 maven_managed_declarations                   trusted            project_host bindings async
+maven_pom_model_problems                     trusted            project_host bindings async
 maven_spring_starters                        trusted            project_host bindings async
+maven_undefined_properties                   trusted            project_host bindings async
 maven_user_settings_file                     always             project_host bindings async
 mcp_agent_run_closed                         trusted            project_host bindings sync
 mcp_background_projects                      always             project_host bindings sync
@@ -750,6 +753,7 @@ plugin_answer_command                        trusted            project_host bin
 plugin_answer_commit                         trusted            project_host bindings sync
 plugin_answer_prompt                         trusted            project_host bindings sync
 plugin_answer_run_target                     trusted            project_host bindings async
+plugin_approve_fs_read_setting               outside_restricted desktop      bindings async
 plugin_approve_net_setting                   outside_restricted desktop      bindings async
 plugin_assets                                always             desktop      bindings async
 plugin_cancel_task                           trusted            project_host bindings sync
@@ -774,8 +778,10 @@ plugin_editor_tab_title                      trusted            project_host bin
 plugin_endpoints                             trusted            project_host bindings async
 plugin_event_kinds                           trusted            project_host bindings async
 plugin_finish_operation                      trusted            project_host bindings sync
+plugin_forget_fs_read_setting                outside_restricted desktop      bindings async
 plugin_forget_net_setting                    outside_restricted desktop      bindings async
 plugin_formatters                            trusted            project_host bindings sync
+plugin_fs_read_setting_path                  always             desktop      bindings async
 plugin_grant                                 outside_restricted desktop      bindings async
 plugin_gutter_actions                        trusted_file       project_host bindings async
 plugin_install_dir                           outside_restricted desktop      bindings async
@@ -1094,6 +1100,7 @@ system_probe_hotkeys                         always             desktop      bin
 term_agents                                  always             project_host bindings async
 term_attach                                  always             project_host bindings async
 term_available_shells                        always             project_host bindings async
+term_completions                             always             project_host bindings async
 term_default_shell                           always             project_host bindings sync
 term_is_busy                                 always             project_host bindings async
 term_kill                                    always             project_host bindings sync

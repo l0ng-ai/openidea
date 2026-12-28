@@ -343,6 +343,11 @@ const semanticPlugin = ViewPlugin.fromClass(
       docstringFormat: string;
       semantics: LanguageSemantics | undefined;
     } | null = null;
+    /**
+     * The text whose parse-tree colours are all shown, or will be once the settle pass under way ends. Null after
+     * an edit, a new tree or a changed setting, until a pass covers the whole file again.
+     */
+    private coloured: Text | null = null;
     /** Generation of the sliced settle pass; an edit, a new tree or a new answer cancels the pending slices. */
     private sliceToken = 0;
     private destroyed = false;
@@ -397,6 +402,7 @@ const semanticPlugin = ViewPlugin.fromClass(
       if (u.docChanged || tree !== this.tree || switched) {
         this.tree = tree;
         this.sliceToken++;
+        this.coloured = null;
         this.refresh();
         const edited =
           switched ||
@@ -450,7 +456,10 @@ const semanticPlugin = ViewPlugin.fromClass(
         queueMicrotask(() => {
           if (this.destroyed) return;
           if (last && last.doc === this.view.state.doc) this.decorate(last.doc, last.tokens);
-          else this.refresh();
+          else {
+            this.coloured = null;
+            this.refresh();
+          }
         });
         return;
       }
@@ -465,7 +474,10 @@ const semanticPlugin = ViewPlugin.fromClass(
         queueMicrotask(() => {
           if (!this.destroyed && this.view.state.doc === last.doc) this.decorate(last.doc, last.tokens);
         });
-      else this.refresh();
+      else {
+        this.coloured = null;
+        this.refresh();
+      }
     }
     /**
      * `refreshSyntax` limited to the queued ranges and the viewport, through `rangesIn`: there the marks come out
@@ -545,6 +557,7 @@ const semanticPlugin = ViewPlugin.fromClass(
       if (!semantics?.rangesIn || highlightingLevelOf(this.view.state) === "none" || doc.length < SETTLE_SLICE_MIN)
         return this.refreshSyntax(doc);
       const token = ++this.sliceToken;
+      this.coloured = doc;
       const per = Math.max(1, Math.round(SETTLE_SLICE_CHARS / (doc.length / doc.lines)));
       const windows: Array<{ from: number; to: number }> = [];
       for (let first = 0; first < doc.lines; first += per) {
@@ -605,6 +618,8 @@ const semanticPlugin = ViewPlugin.fromClass(
       }
       const tree = syntaxTree(this.view.state);
       const semantics = languageSemantics(docOf(this.view)?.language);
+      // Without parse-tree colours this pass only checks the server's marks.
+      if (semantics?.syntaxRanges || semantics?.fallbackRanges) this.coloured = doc;
       // Only the parse-tree passes read the kinds here; server tokens use them in `semanticRanges`.
       const symbols =
         semantics?.symbolKinds && (semantics.syntaxRanges || semantics.fallbackRanges)
@@ -704,6 +719,11 @@ const semanticPlugin = ViewPlugin.fromClass(
           return void this.fetchRange();
         }
         this.ranged = null;
+        // No server marks to add or take away, and the parse tree's are up to date.
+        if (this.coloured === state.doc && this.last && !this.last.tokens?.data.length && !tokens?.data.length) {
+          this.last = { doc: state.doc, tokens };
+          return;
+        }
         this.decorate(state.doc, tokens);
       } catch (e) {
         if (isUnavailable(e)) semanticBackoff.mark(doc.doc);

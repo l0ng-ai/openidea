@@ -11,12 +11,13 @@ use ide_host::{
         agent::*,
         doc::{doc_autosave, doc_save},
         fs::*,
+        lsp::{redo_workspace_edit, undo_workspace_edit},
         project::settings_set,
-        refactor::refactor_copy_files,
+        refactor::{refactor_copy_files, refactor_move_files, refactor_undo_file_move},
         vcs::vcs_commit,
     },
 };
-use ide_workspace::SettingsScope;
+use ide_workspace::{FileMove, SettingsScope};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -599,6 +600,143 @@ async fn agent_review_files_ide_rename() {
     assert_eq!(project.agents.review_hunks(&to).unwrap().hunks[0].old_text, "old\n");
 }
 
+/// What waits is at `path` at once, and nowhere else when the watcher has reported the move too.
+async fn waits_only_at(f: &Fixture, path: &Path, text: &str, moved: &[&Path]) {
+    let project = f.host.project("main").unwrap();
+    let check = || {
+        let answer = project.agents.review_hunks(path).unwrap();
+        assert_eq!(answer.text, text);
+        assert!(answer.exact);
+        assert_eq!(answer.hunks.iter().map(|h| h.old_text.as_str()).collect::<Vec<_>>(), ["old\n"]);
+    };
+    check();
+    f.notify(&moved.iter().map(|p| p.to_path_buf()).collect::<Vec<_>>());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    check();
+    let files = project.agents.review_files();
+    assert_eq!(files.iter().map(|f| &*f.path.0).collect::<Vec<_>>(), [path]);
+}
+
+fn first_line(path: &Path, text: &str) -> FileEdit {
+    let range = Range { start: Pos { line: 0, col: 0 }, end: Pos { line: 0, col: 3 } };
+    FileEdit::Edit { path: path.into(), edits: vec![TextEdit { range, new_text: text.into() }], version: None }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_rename_undone_and_redone_keeps_what_waits() {
+    for open in [false, true] {
+        let f = Fixture::new();
+        let from = f.write("One", "One\nsame\nold\n");
+        f.commit();
+        let id = f.start().await;
+        f.write("One", "One\nsame\nagent\n");
+        f.finish(&id).await;
+        let project = f.host.project("main").unwrap();
+        let to = f.root.join("Two");
+        // Renaming a class renames its file and the name inside it.
+        let rename = FileEdit::Rename { from: from.clone().into(), to: to.clone().into() };
+        let edit = WorkspaceEdit { files: vec![first_line(&from, "Two"), rename], ..Default::default() };
+        let mut editor = open.then(|| project.documents.open(&from).unwrap().id);
+        // The editor reopens the file under its new name.
+        let mut follow = |path: &Path| {
+            if let Some(id) = editor.as_mut() {
+                project.documents.close(std::mem::replace(id, project.documents.open(path).unwrap().id));
+            }
+        };
+        let step = project.documents.apply_workspace_edit_quietly(&edit).unwrap().unwrap();
+        follow(&to);
+        waits_only_at(&f, &to, "Two\nsame\nagent\n", &[&from, &to]).await;
+        for _ in 0..2 {
+            undo_workspace_edit(&f.host, "main", step).await.unwrap();
+            follow(&from);
+            waits_only_at(&f, &from, "One\nsame\nagent\n", &[&from, &to]).await;
+            redo_workspace_edit(&f.host, "main", step).await.unwrap();
+            follow(&to);
+            waits_only_at(&f, &to, "Two\nsame\nagent\n", &[&from, &to]).await;
+        }
+        undo_workspace_edit(&f.host, "main", step).await.unwrap();
+        follow(&from);
+        f.undo_remaining(&from, "One\nsame\nold\n").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_file_move_and_its_undo_keep_what_waits() {
+    let f = Fixture::new();
+    let from = f.write("one/file", "One\nsame\nold\n");
+    f.commit();
+    let id = f.start().await;
+    f.write("one/file", "One\nsame\nagent\n");
+    f.finish(&id).await;
+    let (folder, renamed) = (f.root.join("one"), f.root.join("two"));
+    let to = renamed.join("file");
+    let moves = vec![FileMove { from: folder.into(), to: renamed.into() }];
+    let edit = WorkspaceEdit { files: vec![first_line(&from, "Two")], ..Default::default() };
+    let step = refactor_move_files(&f.host, "main", moves, edit, "Rename".into()).await.unwrap();
+    waits_only_at(&f, &to, "Two\nsame\nagent\n", &[&from, &to]).await;
+    let outcome = refactor_undo_file_move(&f.host, "main", step).await.unwrap();
+    assert!(outcome.conflicts.is_empty());
+    waits_only_at(&f, &from, "One\nsame\nagent\n", &[&from, &to]).await;
+    f.undo_remaining(&from, "One\nsame\nold\n").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_a_scan_during_a_file_move_forgets_nothing() {
+    let f = Fixture::new();
+    let from = f.write("One", "One\nsame\nold\n");
+    f.commit();
+    let id = f.start().await;
+    f.write("One", "One\nsame\nagent\n");
+    f.finish(&id).await;
+    let project = f.host.project("main").unwrap();
+    let to = f.root.join("Two");
+    project.documents.while_moving(|| {
+        fs::rename(&from, &to).unwrap();
+        f.notify(&[from.clone(), to.clone()]);
+        std::thread::sleep(Duration::from_millis(500));
+        project.agents.review_move(&from, &to);
+    });
+    waits_only_at(&f, &to, "One\nsame\nagent\n", &[&from, &to]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_a_refactoring_during_a_turn_is_the_users() {
+    let f = Fixture::new();
+    let paths: Vec<_> = (0..200).map(|i| f.write(&format!("{i:03}"), "One\nsame\nold\n")).collect();
+    f.commit();
+    let id = f.start().await;
+    for path in &paths {
+        fs::write(path, "One\nsame\nagent\n").unwrap();
+    }
+    f.notify(&paths);
+    f.count(paths.len()).await;
+    let project = f.host.project("main").unwrap();
+    let range = Range::new(Pos::new(0, 0), Pos::new(0, 3));
+    let rename = |path: &PathBuf| FileEdit::Edit {
+        path: path.clone().into(),
+        version: None,
+        edits: vec![TextEdit { range, new_text: "Two".into() }],
+    };
+    let edit = WorkspaceEdit { files: paths.iter().map(rename).collect(), ..Default::default() };
+    // The files are read again and again while the refactoring writes them.
+    std::thread::scope(|scope| {
+        let applied = scope.spawn(|| project.documents.apply_workspace_edit_quietly(&edit).unwrap());
+        while !applied.is_finished() {
+            f.notify(&paths);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let files = f.finish(&id).await;
+    assert_eq!(files.len(), paths.len());
+    let taken: Vec<_> = files.iter().filter(|file| file.hunks != 1).map(|file| &file.path.0).collect();
+    assert!(taken.is_empty(), "the user's line is among the agent's in {} files: {taken:?}", taken.len());
+    for path in &paths {
+        let answer = project.agents.review_hunks(path).unwrap();
+        assert_eq!(answer.text, "Two\nsame\nagent\n");
+        assert_eq!(answer.hunks[0].old_text, "old\n");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_review_commit_source_last_action_without_watcher() {
     let f = Fixture::new();
@@ -658,7 +796,7 @@ async fn agent_review_event_and_toggle() {
     project.agents.subscribe_as(
         "review",
         std::sync::Arc::new(move |event| {
-            if let ide_agent::AgentEvent::Review { files } = event {
+            if let ide_agent::AgentEvent::Review { files, .. } = event {
                 let _ = send.send(files);
             }
         }),
@@ -2080,4 +2218,63 @@ async fn agent_review_undo_compares_the_line_endings_the_document_would_write() 
             }
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_queue_has_a_total_size() {
+    let f = Fixture::new();
+    f.write("seed", "seed\n");
+    let last = f.write("last", "mine\n");
+    f.commit();
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = told.clone();
+    project.agents.subscribe_as(
+        "limit",
+        Arc::new(move |event| {
+            if let ide_agent::AgentEvent::Review { left_out: true, .. } = event {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }),
+    );
+    // 63 MiB of new files, then two that do not fit into the 64 and one that does.
+    let big = "n".repeat(7 << 20);
+    for i in 0..9 {
+        f.write(&format!("big{i}"), &big);
+    }
+    f.notify(&(0..9).map(|i| f.root.join(format!("big{i}"))).collect::<Vec<_>>());
+    until(|| project.agents.review_files().len() == 9).await;
+    assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 0);
+    fs::write(&last, format!("mine\n{}\n", "n".repeat(2 << 20))).unwrap();
+    let new = f.write("big9", &big);
+    let small = f.write("small", "agent\n");
+    f.notify(&[last.clone(), new.clone(), small.clone()]);
+    until(|| project.agents.review_files().len() == 10).await;
+    let hunks = |path: &Path| project.agents.review_hunks(path);
+    assert!(hunks(&small).is_ok());
+    assert!(hunks(&last).is_err() && hunks(&new).is_err());
+
+    // Room again: what the agent does to the file next is not all it did to it.
+    let files = project.agents.review_files();
+    let all: Vec<_> =
+        files.iter().map(|x| AgentReviewKeep { path: x.path.clone(), revision: x.revision, hunk: None }).collect();
+    assert!(project.agents.review_keep(&all).is_empty());
+    f.write("last", "mine\nagent\nagain\n");
+    // Nor under another name.
+    let moved = f.root.join("moved");
+    fs::rename(&new, &moved).unwrap();
+    project.agents.review_move(&new, &moved);
+    f.write("moved", "agent again\n");
+    f.notify(&[last.clone(), new.clone(), moved.clone()]);
+    assert!(f.finish(&id).await.is_empty());
+    assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // The next turn compares it with what it found.
+    let id = f.start().await;
+    f.write("last", "mine\nagent\nchanged\n");
+    f.notify(std::slice::from_ref(&last));
+    assert_eq!(f.finish(&id).await.len(), 1);
+    assert_eq!(hunks(&last).unwrap().hunks[0].old_text, "again\n");
+    project.agents.unsubscribe("limit");
 }

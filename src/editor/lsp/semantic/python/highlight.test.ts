@@ -590,6 +590,38 @@ describe("Python windowed parse-tree ranges", () => {
     }
   });
 
+  it("looks up the names of the whole file once for the windows of a tree", async () => {
+    const classes = Array.from({ length: 50 }, (_, i) => [
+      `class Shape${i}:`,
+      "    @property",
+      `    def area${i}(self): return self.size`,
+      `    def grow(self, by): return by.area${i} + Shape${i}.SIZE`,
+    ]);
+    const { tree, doc } = await parse(classes.flat().join("\n") + "\n");
+    const windows = Array.from({ length: 10 }, (_, i) => ({
+      from: doc.line(i * 20 + 1).from,
+      to: doc.line(i * 20 + 20).to,
+    }));
+    const name = doc.toString().indexOf("Shape0");
+    const slice = vi.spyOn(doc, "sliceString");
+    const reads = () => slice.mock.calls.filter(([from]) => from === name).length;
+    const first = pythonRangesIn(tree, doc, [windows[1]!]);
+    const once = reads();
+    expect(once).toBeGreaterThan(0);
+    const ranges = [first, ...windows.slice(2).map((w) => pythonRangesIn(tree, doc, [w]))];
+    // `Shape0` is above all these windows: only the file-wide lookup reads it.
+    expect(reads()).toBe(once);
+    slice.mockRestore();
+    const whole = pythonRangesIn(tree, doc, [{ from: windows[1]!.from, to: doc.length }]);
+    expect(ranges.flatMap((r) => r.syntax)).toEqual(whole.syntax);
+    expect(ranges.flatMap((r) => r.fallback)).toEqual(whole.fallback);
+    // The next version of the text has its own names.
+    const edited = await parse(doc.toString().replace("@property", "#roperty"));
+    const kinds = (state: typeof edited) =>
+      pythonRangesIn(state.tree, state.doc, [{ from: 0, to: state.doc.line(4).to }]).fallback.map((r) => r.className);
+    expect(kinds(edited)).not.toEqual(kinds({ tree, doc }));
+  });
+
   it("is registered with a forward reach for decorator and docstring dependencies", () => {
     const python = languageSemantics("python")!;
     expect(python.rangesIn).toBeTypeOf("function");

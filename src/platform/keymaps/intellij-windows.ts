@@ -555,6 +555,7 @@ export const intellijWindows: Record<string, string[]> = {
   "db.revertChanges": ["Ctrl+Alt+Z"],
   // Data editor (table editor / result grid), IDEA's Console.TableResult.* defaults.
   "db.reloadPage": ["Ctrl+F5"],
+  "db.autoRefresh": [],
   "db.firstPage": [],
   "db.previousPage": ["Ctrl+Alt+Up"],
   "db.nextPage": ["Ctrl+Alt+Down"],

@@ -614,6 +614,66 @@ describe("Tree horizontal scrolling", () => {
   });
 });
 
+describe("Tree wheel scrolling", () => {
+  const { os } = usePlatform.getState();
+  afterEach(() => {
+    usePlatform.setState({ os });
+    delete document.documentElement.dataset.reduceMotion;
+    vi.useRealTimers();
+  });
+
+  function scrollable() {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    usePlatform.setState({ os: "windows" });
+    const { tree } = setup();
+    Object.defineProperty(tree, "clientHeight", { value: 200 });
+    Object.defineProperty(tree, "scrollHeight", { value: 20_000 });
+    tree.scrollTo = ((to: ScrollToOptions) => void (tree.scrollTop = to.top!)) as typeof tree.scrollTo;
+    // `ticks` is 120 per mouse notch; a trackpad sends other values.
+    const wheel = (deltaY: number, ticks = -1.2 * deltaY) => {
+      const event = new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true });
+      Object.defineProperty(event, "wheelDeltaY", { value: ticks });
+      act(() => void tree.dispatchEvent(event));
+      return event;
+    };
+    return { tree, wheel, run: (ms: number) => act(() => void vi.advanceTimersByTime(ms)) };
+  }
+
+  it("animates mouse notches and covers the whole distance of a fast spin", () => {
+    const { tree, wheel, run } = scrollable();
+    expect(wheel(100).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(0);
+    run(32);
+    expect(tree.scrollTop).toBeGreaterThan(0);
+    expect(tree.scrollTop).toBeLessThan(100);
+    wheel(100);
+    // The browser joins notches it could not deliver in time.
+    wheel(400);
+    run(1000);
+    expect(tree.scrollTop).toBe(600);
+  });
+
+  it("stops when something else scrolls", () => {
+    const { tree, wheel, run } = scrollable();
+    wheel(100);
+    run(32);
+    tree.scrollTop = 5000;
+    run(1000);
+    expect(tree.scrollTop).toBe(5000);
+  });
+
+  it.each([
+    ["a trackpad", () => {}, -36],
+    ["reduced motion", () => (document.documentElement.dataset.reduceMotion = ""), -120],
+    ["other systems", () => usePlatform.setState({ os: "macos" }), -120],
+  ])("scrolls at once with %s", (_name, prepare, ticks) => {
+    const { tree, wheel } = scrollable();
+    prepare();
+    wheel(100, ticks);
+    expect(tree.scrollTop).toBe(100);
+  });
+});
+
 describe("Tree scroll following", () => {
   let scrollTo: ReturnType<typeof vi.fn>;
   let original: PropertyDescriptor | undefined;

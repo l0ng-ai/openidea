@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { usePlatform } from "@/platform/platformInfo";
 import { createXterm } from "./xterm";
 
 it("keeps the cursor, emoji and following text in the expected cells", async () => {
@@ -67,5 +68,54 @@ describe("createXterm", () => {
     term.dispose();
     host.remove();
     expect(document.querySelectorAll("canvas")).toHaveLength(0);
+  });
+});
+
+describe("wheel scrolling", () => {
+  const { os } = usePlatform.getState();
+  afterEach(() => {
+    usePlatform.setState({ os });
+    delete document.documentElement.dataset.reduceMotion;
+    vi.useRealTimers();
+  });
+
+  /** The scroll duration while xterm handles a wheel event, and after it. */
+  async function durations(sinceOutput: number) {
+    vi.useFakeTimers();
+    const term = createXterm({ smoothScrollDuration: 0 });
+    const host = document.body.appendChild(document.createElement("div"));
+    try {
+      term.open(host);
+      term.write("output");
+      await vi.advanceTimersByTimeAsync(sinceOutput);
+      let during: number | undefined;
+      const inner = term.element!.firstElementChild!;
+      inner.addEventListener("wheel", () => (during = term.options.smoothScrollDuration));
+      inner.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, bubbles: true }));
+      vi.runAllTimers();
+      return [during, term.options.smoothScrollDuration];
+    } finally {
+      term.dispose();
+      host.remove();
+    }
+  }
+
+  it("animates the wheel on Windows, and nothing else", async () => {
+    usePlatform.setState({ os: "windows" });
+    expect(await durations(2000)).toEqual([125, 0]);
+  });
+
+  it("scrolls at once while output arrives, which would stop the animation", async () => {
+    usePlatform.setState({ os: "windows" });
+    expect(await durations(100)).toEqual([0, 0]);
+  });
+
+  it.each([
+    ["other systems", () => usePlatform.setState({ os: "macos" })],
+    ["reduced motion", () => (document.documentElement.dataset.reduceMotion = "")],
+  ])("scrolls at once with %s", async (_name, prepare) => {
+    usePlatform.setState({ os: "windows" });
+    prepare();
+    expect(await durations(2000)).toEqual([0, 0]);
   });
 });
