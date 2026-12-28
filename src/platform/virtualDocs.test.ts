@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   cachedVirtualDescription,
+  effectivePomOf,
+  effectivePomUri,
   gitRevisionOf,
   invalidateVirtualDocument,
   invalidateVirtualDocuments,
@@ -205,6 +207,18 @@ describe("Git revision URIs", () => {
     expect(virtualName(uri)).toBe("app.ts");
     expect(gitRevisionOf("git-revision:zz/app.ts")).toBeNull();
     expect(gitRevisionOf("jdt://contents/x.jar/a/B.class")).toBeNull();
+  });
+});
+
+describe("Effective POM URIs", () => {
+  it("round-trips the POM path and shows the module in the container", () => {
+    const uri = effectivePomUri("app/pom.xml");
+    expect(uri.startsWith("effective-pom:")).toBe(true);
+    expect(uri.endsWith("/effective-pom.xml")).toBe(true);
+    expect(effectivePomOf(uri)).toEqual({ pom: "app/pom.xml" });
+    expect(virtualContainer(uri)).toBe("Effective POM › app/pom.xml");
+    expect(virtualName(uri)).toBe("effective-pom.xml");
+    expect(effectivePomOf("effective-pom:zz/effective-pom.xml")).toBeNull();
   });
 });
 

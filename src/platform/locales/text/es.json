@@ -29,7 +29,6 @@
   "Newer dependency version available": "Versión más reciente de la dependencia disponible",
   "Not found": "No encontrado",
   "Not found on PATH": "No encontrado en PATH",
-  "Reports newer crate versions that Cargo.toml requirements do not already allow.": "Informa sobre versiones más recientes de crates que los requisitos de Cargo.toml aún no permiten.",
   "Run `auggie login` in a terminal.": "Ejecuta `auggie login` en una terminal.",
   "Run `claude auth login` in a terminal.": "Ejecuta `claude auth login` en una terminal.",
   "Run `codex login` in a terminal.": "Ejecuta `codex login` en una terminal.",

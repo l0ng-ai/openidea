@@ -88,6 +88,7 @@ describe("build tools feature", () => {
       "maven.openSettingsXml",
       "maven.reload",
       "maven.settings",
+      "maven.showEffectivePom",
       "maven.toggleBasicPhasesOnly",
       "maven.toggleOffline",
       "maven.toggleSkipTests",

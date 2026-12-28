@@ -549,8 +549,9 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     id: DEPENDENCY_INSPECTION,
     producer: DEPENDENCY_PRODUCER,
     name: "Newer dependency version available",
-    group: "Cargo",
-    description: "Reports newer crate versions that Cargo.toml requirements do not already allow.",
+    group: "Dependencies",
+    description:
+      "Reports newer published versions that manifest requirements in Cargo.toml, Gradle version catalogs or Maven POM files do not already allow.",
     defaultLevel: "weakWarning",
   },
   {

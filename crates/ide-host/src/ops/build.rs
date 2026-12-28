@@ -1487,7 +1487,7 @@ async fn refresh_library_archives(
 
 /// The POM declaring `dependency` for the Maven module `pom` (project-relative): the
 /// module's own, else its nearest parent in the project; its path, text and declaration.
-fn declaring_pom(
+pub(super) fn declaring_pom(
     project: &Project,
     config: &Path,
     pom: &str,
@@ -1790,6 +1790,85 @@ pub async fn maven_pom_model_problems(
     .await;
     host.end_request(request);
     result
+}
+
+/// Decodes the POM path carried by an `effective-pom:<hex of its JSON>/effective-pom.xml` URI.
+pub(super) fn effective_pom_uri_pom(uri: &str) -> Option<String> {
+    let hex = uri.strip_prefix("effective-pom:")?.split('/').next()?;
+    if hex.is_empty() || hex.len() % 2 != 0 {
+        return None;
+    }
+    let bytes: Vec<u8> =
+        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect::<Option<_>>()?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    json.get("pom")?.as_str().map(str::to_owned)
+}
+
+fn contains_pom(
+    top: &ide_build::maven::MavenProject,
+    target: &str,
+    projects: &[ide_build::maven::MavenProject],
+    depth: usize,
+) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    top.pom == target
+        || top.modules.iter().any(|module| {
+            module == target
+                || projects
+                    .iter()
+                    .find(|p| p.pom == *module)
+                    .is_some_and(|p| contains_pom(p, target, projects, depth + 1))
+        })
+}
+
+/// The read-only effective POM virtual document of one Maven project, read from the last sync's
+/// cached `help:effective-pom` output. Runs on the blocking pool; no Maven invocation.
+pub(crate) async fn effective_pom_virtual_document(
+    host: &Host,
+    window: &str,
+    uri: &str,
+) -> IdeResult<ide_lsp::types::VirtualDocument> {
+    let pom = effective_pom_uri_pom(uri).ok_or_else(|| IdeError::invalid("invalid effective-pom URI"))?;
+    let uri = uri.to_owned();
+    let project = host.project(window)?;
+    blocking(move || {
+        let requested = if Path::new(&pom).is_absolute() { PathBuf::from(&pom) } else { project.root.join(&pom) };
+        let requested = ide_core::canonicalize(&requested).unwrap_or(requested);
+        let scope = workspace::scope_for(&project, &requested)?;
+        let maven = load(&scope).maven.ok_or_else(|| IdeError::not_found("no Maven project"))?;
+        let target = maven
+            .projects
+            .iter()
+            .find(|p| {
+                ide_core::canonicalize(&scope.root.join(&p.pom)).unwrap_or_else(|_| scope.root.join(&p.pom))
+                    == requested
+            })
+            .ok_or_else(|| IdeError::not_found("Maven project not found"))?;
+        let tops: Vec<&ide_build::maven::MavenProject> = maven.projects.iter().filter(|p| !p.aggregated).collect();
+        let n = tops
+            .iter()
+            .position(|top| contains_pom(top, &target.pom, &maven.projects, 0))
+            .ok_or_else(|| IdeError::not_found("no top-level Maven project"))?;
+        let cached = scope.cache.join(format!("effective-pom-{n}.xml"));
+        let text = std::fs::read_to_string(&cached)
+            .map_err(|_| IdeError::not_found("Effective POM is not available; reload Maven projects first"))?;
+        let effective = ide_build::maven::effective_pom_project(&text, &target.key())
+            .ok_or_else(|| IdeError::not_found("Effective POM is not available for this module"))?;
+        Ok(ide_lsp::types::VirtualDocument {
+            uri: uri.clone(),
+            text: effective,
+            language_id: ide_core::LanguageId::new("xml"),
+            title: format!("Effective POM ({})", target.display_name),
+            description: Some(format!("{} › effective-pom", target.pom)),
+            decompiled: false,
+            encoding: "utf-8".into(),
+            has_bom: false,
+            can_reload_encoding: false,
+        })
+    })
+    .await
 }
 
 fn gradle_modules_cache(root: &Path, settings: &Settings) -> Option<PathBuf> {
