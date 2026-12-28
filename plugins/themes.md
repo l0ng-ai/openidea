@@ -85,6 +85,12 @@ manifest fields are described in [`plugins/README.md`](README.md).
   `--agent-chat-bubble-padding-x`/`-y` and `--agent-chat-code-padding-x`/`-y`
   set the gaps and padding around and inside messages. Their values in
   `tokens.css` are the built-in layout.
+- **Selected tab underline.** The selected tab is a rounded pill by default
+  (`--bg-tab-selected`, `--border-tab-selected` and their `-inactive` variants).
+  A theme that wants only a line under the selected tab, as classic IntelliJ
+  themes draw it, sets those background and border tokens to `transparent` and
+  `--tab-underline-selected` / `--tab-underline-selected-inactive` to the line
+  colour.
 
 ### Background image and glass surfaces
 
@@ -387,7 +393,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-320 themeable tokens: 153 in the UI theme file, 167 in the editor colour scheme file.
+322 themeable tokens: 155 in the UI theme file, 167 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -742,6 +748,8 @@ a token.
 | `--border-tab-selected` | `#2e4d89` | `#a7c5ff` |
 | `--bg-tab-selected-inactive` | `#26282c` | `#e9eaee` |
 | `--border-tab-selected-inactive` | `#40434a` | `#d1d3d9` |
+| `--tab-underline-selected` | `transparent` | `transparent` |
+| `--tab-underline-selected-inactive` | `transparent` | `transparent` |
 | `--bg-tab-hover` | `#ffffff17` | `#00000012` |
 | `--border-editor-tabs` | `#26282c` | `#e9eaee` |
 | `--bg-tree-selected` | `#2a4371` | `#d0dffe` |
