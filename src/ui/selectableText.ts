@@ -5,6 +5,7 @@
  * selection, or anywhere in such content, offers Copy (`copyMenuFor`).
  */
 import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
+import { noteCopySource, type CopySource } from "@/platform/clipboardSource";
 import { isTauri } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import type { KeyboardEvent } from "react";
@@ -13,6 +14,27 @@ import type { MenuItem } from "./Menu";
 import styles from "./SelectableText.module.css";
 
 export const selectableText = styles.selectable!;
+
+const renderedSources = new WeakMap<Element, (range: Range) => CopySource | null>();
+
+export function registerRenderedCopySource(root: HTMLElement, read: (range: Range) => CopySource | null) {
+  renderedSources.set(root, read);
+  return () => {
+    renderedSources.delete(root);
+  };
+}
+
+export function renderedCopySource(target: Element, range: Range) {
+  const root = target.closest(`.${selectableText}`);
+  return root ? (renderedSources.get(root)?.(range) ?? null) : null;
+}
+
+// Opening the menu can collapse the selection before Copy runs.
+function menuCopy(text: string, target: Element) {
+  const selection = target.ownerDocument.getSelection();
+  const source = text && selection?.rangeCount ? renderedCopySource(target, selection.getRangeAt(0)) : null;
+  return () => void copyText(text, target.ownerDocument, source);
+}
 
 /** The label of the platform's clipboard shortcut for `key`: ⌘ on macOS, Ctrl elsewhere. */
 const primaryShortcut = (key: string) => formatBinding(`${isMacHost() ? "Meta" : "Ctrl"}+${key}`);
@@ -66,7 +88,7 @@ export function copyMenuFor(target: EventTarget | null): MenuItem[] | null {
       icon: "copy",
       shortcut: primaryShortcut("C"),
       disabled: !text,
-      run: () => void copyText(text, el.ownerDocument),
+      run: menuCopy(text, el),
     },
     ...linkItems(link, el.ownerDocument),
   ];
@@ -121,7 +143,7 @@ export function textFieldMenuFor(target: EventTarget | null): MenuItem[] | null 
       icon: "copy",
       shortcut: primaryShortcut("C"),
       disabled: secret || !selected,
-      run: () => void copyText(selected),
+      run: field ? () => void copyText(selected) : menuCopy(selected, el),
     },
     {
       id: "paste",
@@ -154,10 +176,15 @@ export function textFieldMenuFor(target: EventTarget | null): MenuItem[] | null 
 }
 
 /** Writes `text` to the clipboard; falls back to copying the live selection. */
-export async function copyText(text: string, doc: Document = document): Promise<void> {
+export async function copyText(
+  text: string,
+  doc: Document = document,
+  renderedSource: CopySource | null = null,
+): Promise<void> {
   try {
     if (isTauri() || typeof navigator.clipboard?.writeText === "function") {
       await writeClipboardText(text);
+      noteCopySource(text, renderedSource, true);
       return;
     }
   } catch {
