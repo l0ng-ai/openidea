@@ -706,7 +706,7 @@ function itemActions(item: ServiceTreeItem): ServiceItemAction[] {
     {
       id: "run",
       title: live ? "Rerun" : "Run",
-      icon: live ? "rerun" : "run",
+      icon: !live ? "run" : debugging ? "restart-debug" : "rerun",
       shortcut: shortcutLabel(live ? "run.rerun" : "run.run"),
       disabled: debugging ? !debugging.rerun : isDebugOnly(r.config),
       run: () => run(r),
@@ -843,7 +843,7 @@ function rowActions(item: ServiceTreeItem): ServiceItemAction[] {
       {
         id: "run",
         title: "Rerun",
-        icon: "rerun",
+        icon: debugging ? "restart-debug" : "rerun",
         shortcut: shortcutLabel("run.rerun"),
         disabled: debugging ? !debugging.rerun : isDebugOnly(r.config),
         run: () => run(r),
