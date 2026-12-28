@@ -54,8 +54,6 @@ struct SdkDetectKey {
     current: Option<PathBuf>,
     /// User-registered interpreters of `kind`, in order.
     registered: Vec<PathBuf>,
-    /// Hand-added JDK homes: JDK detection reads them from `ide_sdk::java`.
-    added_jdks: Vec<String>,
     /// Environment fingerprint (see [`sdk_detect_env_fingerprint`]).
     env: u64,
 }
@@ -186,7 +184,6 @@ pub async fn sdk_detect(host: &Host, window: &str, kind: SdkKind) -> IdeResult<V
     // Explicitly added interpreters belong to the user, not to the project being opened.
     // Include them in discovery for every selector, even after a different interpreter is chosen.
     let mut languages = host.global_settings.effective().languages;
-    let added_jdks = if kind == SdkKind::Jdk { languages.java.added_jdks.clone() } else { Vec::new() };
     let registered: Vec<String> = match kind {
         SdkKind::Python => languages.python.interpreters,
         SdkKind::Jdk => Vec::new(), // Already included via apply_added_jdks.
@@ -200,10 +197,9 @@ pub async fn sdk_detect(host: &Host, window: &str, kind: SdkKind) -> IdeResult<V
             root: root.clone(),
             current: current.clone(),
             registered: registered.clone(),
-            added_jdks,
             env: sdk_detect_env_fingerprint(),
         };
-        sdk_detect_cached(&SDK_DETECT_CACHE, key, || {
+        let detect = || {
             let mut sdks = ide_sdk::detect(kind, root.as_deref());
             for path in current.into_iter().chain(registered) {
                 if !sdks.iter().any(|s| *s.path == *path)
@@ -214,7 +210,10 @@ pub async fn sdk_detect(host: &Host, window: &str, kind: SdkKind) -> IdeResult<V
                 }
             }
             Ok(sdks)
-        })
+        };
+        // Only Python's run dialogs ask again and again. The other kinds are listed right after a
+        // toolchain was downloaded or removed, which a remembered list would not show.
+        if kind == SdkKind::Python { sdk_detect_cached(&SDK_DETECT_CACHE, key, detect) } else { detect() }
     })
     .await
 }
@@ -237,7 +236,7 @@ mod sdk_detect_cache_tests {
     }
 
     fn detect_key(kind: SdkKind, root: Option<PathBuf>, registered: Vec<PathBuf>) -> SdkDetectKey {
-        SdkDetectKey { kind, root, current: None, registered, added_jdks: Vec::new(), env: 7 }
+        SdkDetectKey { kind, root, current: None, registered, env: 7 }
     }
 
     fn sdk(path: &str) -> Sdk {
