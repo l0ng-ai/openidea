@@ -1,8 +1,8 @@
 use crate::apply::{
     apply_to_run_configs, apply_to_run_configs_in, configure_python_extra_paths, configure_server,
     configure_vue_module_resolution, jdtls_jdk, maven_command, maven_options, project_jdk, python_interpreter,
-    ruff_configuration, server_command_paths, server_protocol_overrides, terminal_activation, tool_install_environment,
-    tsdk, without_derived, without_derived_in,
+    python_path_with_roots, ruff_configuration, server_command_paths, server_protocol_overrides, terminal_activation,
+    tool_install_environment, tsdk, without_derived, without_derived_in,
 };
 use crate::python::parse_pip_list;
 use crate::{bin_dir, exe, venv_of};
@@ -40,6 +40,34 @@ fn fake_venv(root: &Path, name: &str) -> std::path::PathBuf {
     std::fs::write(&py, "").unwrap();
     std::fs::write(venv.join(bin_dir()).join("activate"), "").unwrap();
     py
+}
+
+/// A fake conda environment at `rel`: `conda-meta/` and a python executable in conda's
+/// layout for this platform (`bin/python` on Unix, `python.exe` at the prefix on Windows).
+fn fake_conda_env(root: &Path, rel: &str) -> std::path::PathBuf {
+    let env = root.join(rel);
+    std::fs::create_dir_all(env.join("conda-meta")).unwrap();
+    let py = if cfg!(windows) { env.join(exe("python")) } else { env.join("bin").join(exe("python")) };
+    std::fs::create_dir_all(py.parent().unwrap()).unwrap();
+    std::fs::write(&py, "").unwrap();
+    py
+}
+
+/// The folders `conda activate` puts on PATH, in order, for the environment at `env`.
+fn conda_path_dirs(env: &Path) -> Vec<std::path::PathBuf> {
+    if cfg!(windows) {
+        let library = env.join("Library");
+        vec![
+            env.to_path_buf(),
+            library.join("mingw-w64").join("bin"),
+            library.join("usr").join("bin"),
+            library.join("bin"),
+            env.join("Scripts"),
+            env.join("bin"),
+        ]
+    } else {
+        vec![env.join("bin")]
+    }
 }
 
 pub(crate) fn server(name: &str) -> LanguageServerConfig {
@@ -266,6 +294,10 @@ fn extra_paths(cfg: &LanguageServerConfig, section: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn joined_path(paths: &[&Path]) -> String {
+    std::env::join_paths(paths).unwrap().to_string_lossy().into_owned()
+}
+
 #[test]
 fn basedpyright_gets_dependency_roots_as_extra_paths() {
     let mut cfg = server("basedpyright");
@@ -283,6 +315,81 @@ fn pyright_gets_dependency_roots_in_the_python_section() {
     configure_python_extra_paths(&mut cfg, &[Path::new("/deps/lib").to_path_buf()]);
     assert_eq!(extra_paths(&cfg, "python"), vec!["/deps/lib"]);
     assert!(extra_paths(&cfg, "basedpyright").is_empty(), "pyright does not use the basedpyright section");
+}
+
+#[test]
+fn ty_and_pyrefly_get_dependency_roots_on_pythonpath() {
+    let roots = [Path::new("/deps/first").to_path_buf(), Path::new("/deps/second").to_path_buf()];
+    let expected = joined_path(&[Path::new("/deps/first"), Path::new("/deps/second")]);
+    for name in ["ty", "pyrefly"] {
+        let mut cfg = server(name);
+        // An empty configured value keeps the test independent of the test process's own
+        // PYTHONPATH while still emitting the roots alone.
+        cfg.env.insert("PYTHONPATH".into(), String::new());
+        configure_python_extra_paths(&mut cfg, &roots);
+        assert_eq!(cfg.env.get("PYTHONPATH"), Some(&expected));
+        assert!(cfg.initialization_options.is_none(), "{name} has no analysis.extraPaths");
+    }
+}
+
+#[test]
+fn pythonpath_roots_keep_existing_paths_and_deduplicate() {
+    let existing = joined_path(&[Path::new("/existing/a"), Path::new("/deps/first"), Path::new("/existing/b")]);
+    let roots = [
+        Path::new("/deps/first").to_path_buf(),
+        Path::new("/deps/second").to_path_buf(),
+        Path::new("/deps/first").to_path_buf(),
+    ];
+    let expected = joined_path(&[
+        Path::new("/deps/first"),
+        Path::new("/deps/second"),
+        Path::new("/existing/a"),
+        Path::new("/existing/b"),
+    ]);
+    for name in ["ty", "pyrefly"] {
+        let mut cfg = server(name);
+        cfg.env.insert("PYTHONPATH".into(), existing.clone());
+        configure_python_extra_paths(&mut cfg, &roots);
+        assert_eq!(cfg.env.get("PYTHONPATH"), Some(&expected));
+    }
+}
+
+#[test]
+fn inherited_pythonpath_follows_dependency_roots() {
+    let roots = [Path::new("/deps/first").to_path_buf(), Path::new("/deps/second").to_path_buf()];
+    let inherited =
+        std::env::join_paths([Path::new("/inherited/a"), Path::new("/deps/second"), Path::new("/inherited/b")])
+            .unwrap();
+    let expected = joined_path(&[
+        Path::new("/deps/first"),
+        Path::new("/deps/second"),
+        Path::new("/inherited/a"),
+        Path::new("/inherited/b"),
+    ]);
+    assert_eq!(python_path_with_roots(&roots, Some(inherited.clone())), Some(expected));
+    assert_eq!(
+        python_path_with_roots(&roots, None),
+        Some(joined_path(&[Path::new("/deps/first"), Path::new("/deps/second")]))
+    );
+    assert_eq!(python_path_with_roots(&[], None), None);
+    assert_eq!(python_path_with_roots(&[], Some(inherited)), None);
+}
+
+#[test]
+fn pythonpath_roots_with_the_list_separator_are_skipped() {
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    let bad = format!("/deps/bad{sep}name");
+    let roots = [Path::new(&bad).to_path_buf(), Path::new("/deps/good").to_path_buf()];
+    let expected = joined_path(&[Path::new("/deps/good")]);
+    for name in ["ty", "pyrefly"] {
+        let mut cfg = server(name);
+        cfg.env.insert("PYTHONPATH".into(), String::new());
+        configure_python_extra_paths(&mut cfg, &roots);
+        assert_eq!(cfg.env.get("PYTHONPATH"), Some(&expected));
+    }
+    let mut only_bad = server("ty");
+    configure_python_extra_paths(&mut only_bad, &[Path::new(&bad).to_path_buf()]);
+    assert!(!only_bad.env.contains_key("PYTHONPATH"));
 }
 
 #[test]
@@ -314,9 +421,31 @@ fn dependency_extra_paths_replace_a_malformed_settings_section() {
 
 #[test]
 fn non_python_servers_and_empty_roots_are_untouched() {
+    let roots = [Path::new("/deps/lib").to_path_buf()];
     let mut ruff = server("ruff");
-    configure_python_extra_paths(&mut ruff, &[Path::new("/deps/lib").to_path_buf()]);
+    configure_python_extra_paths(&mut ruff, &roots);
     assert!(ruff.initialization_options.is_none());
+    assert!(!ruff.env.contains_key("PYTHONPATH"));
+
+    let mut pylsp = server("pylsp");
+    configure_python_extra_paths(&mut pylsp, &roots);
+    assert!(pylsp.initialization_options.is_none());
+    assert!(!pylsp.env.contains_key("PYTHONPATH"));
+
+    for name in ["ty", "pyrefly"] {
+        let mut checker = server(name);
+        configure_python_extra_paths(&mut checker, &[]);
+        assert!(checker.initialization_options.is_none());
+        assert!(!checker.env.contains_key("PYTHONPATH"));
+    }
+
+    for name in ["basedpyright", "pyright"] {
+        let mut checker = server(name);
+        configure_python_extra_paths(&mut checker, &roots);
+        assert!(!checker.env.contains_key("PYTHONPATH"));
+        let section = if name == "pyright" { "python" } else { "basedpyright" };
+        assert_eq!(extra_paths(&checker, section), vec!["/deps/lib"]);
+    }
 
     let mut pyright = server("pyright");
     configure_python_extra_paths(&mut pyright, &[]);
@@ -333,6 +462,69 @@ fn pyright_gets_python_path_and_venv_env() {
     assert_eq!(opts["python"]["pythonPath"], py.to_string_lossy().as_ref());
     assert_eq!(cfg.env["VIRTUAL_ENV"], tmp.path().join(".venv").to_string_lossy());
     assert!(cfg.env["PATH"].starts_with(&*tmp.path().join(".venv").join(bin_dir()).to_string_lossy()));
+    assert!(!cfg.env.contains_key("CONDA_PREFIX"));
+    assert!(!cfg.env.contains_key("CONDA_DEFAULT_ENV"));
+}
+
+#[test]
+fn conda_interpreter_environment_reaches_python_language_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_conda_env(tmp.path(), "miniforge3/envs/ds");
+    let env = tmp.path().join("miniforge3/envs/ds");
+    let mut s = Settings::default();
+    s.languages.python.interpreter = python.to_string_lossy().into_owned();
+    for name in ["ty", "pyrefly", "ruff", "basedpyright"] {
+        let mut cfg = server(name);
+        configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+        if name == "basedpyright" {
+            let opts = serde_json::to_value(cfg.initialization_options.take().unwrap()).unwrap();
+            assert_eq!(opts["python"]["pythonPath"], python.to_string_lossy().as_ref());
+        }
+        assert_eq!(cfg.env["CONDA_PREFIX"], env.to_string_lossy(), "{name}");
+        assert_eq!(cfg.env["CONDA_DEFAULT_ENV"], "ds", "{name}");
+        assert!(!cfg.env.contains_key("VIRTUAL_ENV"), "{name}");
+        let path: Vec<_> = std::env::split_paths(&cfg.env["PATH"]).collect();
+        let expected = conda_path_dirs(&env);
+        assert_eq!(&path[..expected.len()], expected.as_slice(), "{name}: PATH");
+    }
+}
+
+#[test]
+fn conda_base_interpreter_is_named_base_for_python_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_conda_env(tmp.path(), "miniforge3");
+    let base = tmp.path().join("miniforge3");
+    std::fs::create_dir_all(base.join("condabin")).unwrap();
+    let mut s = Settings::default();
+    s.languages.python.interpreter = python.to_string_lossy().into_owned();
+    let mut cfg = server("ty");
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+    assert_eq!(cfg.env["CONDA_PREFIX"], base.to_string_lossy());
+    assert_eq!(cfg.env["CONDA_DEFAULT_ENV"], "base");
+    let path: Vec<_> = std::env::split_paths(&cfg.env["PATH"]).collect();
+    assert_eq!(path.first(), conda_path_dirs(&base).first());
+}
+
+#[test]
+fn language_server_env_settings_win_over_the_derived_conda_environment() {
+    use ide_core::settings::LanguageServerSettings;
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_conda_env(tmp.path(), "miniforge3/envs/ds");
+    let mut s = Settings::default();
+    s.languages.python.interpreter = python.to_string_lossy().into_owned();
+    s.language_servers.insert(
+        "ty".into(),
+        LanguageServerSettings {
+            env: BTreeMap::from([("CONDA_DEFAULT_ENV".into(), "mine".into()), ("PATH".into(), "/custom".into())]),
+            ..Default::default()
+        },
+    );
+    let mut cfg = server("ty");
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+    server_protocol_overrides(&mut cfg, &s);
+    assert_eq!(cfg.env["CONDA_PREFIX"], tmp.path().join("miniforge3/envs/ds").to_string_lossy());
+    assert_eq!(cfg.env["CONDA_DEFAULT_ENV"], "mine");
+    assert_eq!(cfg.env["PATH"], "/custom");
 }
 
 #[test]
@@ -361,6 +553,8 @@ fn a_run_target_interpreter_hides_local_pythons() {
     let opts = cfg.initialization_options.map(|o| serde_json::to_value(o).unwrap());
     assert!(opts.and_then(|o| o.pointer("/python/pythonPath").cloned()).is_none());
     assert!(!cfg.env.contains_key("VIRTUAL_ENV"));
+    assert!(!cfg.env.contains_key("CONDA_PREFIX"));
+    assert!(!cfg.env.contains_key("CONDA_DEFAULT_ENV"));
 }
 
 #[test]
