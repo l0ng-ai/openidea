@@ -123,10 +123,11 @@ describe("theme tokens", () => {
  * on purpose: colours the user assigns (project and data source colours), IDEA's repository colours, the
  * platform's caption close, the tint strength, and the selection and caret
  * identifier foregrounds, whose base default preserves syntax colours, their error stripe marks, and the Git log's
- * current-branch tint (mixed from the theme's own accent and background).
+ * current-branch tint (mixed from the theme's own accent and background), and the line under the
+ * selected tab, which only themes that want it set.
  */
 const INHERITED_FROM_BASE =
-  /^--(project-color-|repo-color-|db-color-|file-color-|caption-close-|fg-caption-close-|tint-strength$|file-tint-strength$|fg-editor-selection$|fg-identifier-under-caret(-write)?$|identifier-under-caret(-write)?-stripe$|bg-log-current-branch$)/;
+  /^--(project-color-|repo-color-|db-color-|file-color-|caption-close-|fg-caption-close-|tint-strength$|file-tint-strength$|fg-editor-selection$|fg-identifier-under-caret(-write)?$|identifier-under-caret(-write)?-stripe$|bg-log-current-branch$|tab-underline-selected(-inactive)?$)/;
 
 describe("palette themes", () => {
   const ISLANDS = ["light", "dark", "dark-hc"];

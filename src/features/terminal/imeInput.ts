@@ -21,7 +21,11 @@
  *   character's keydown, and the Shift keydown armed xterm's gate, so the first press was
  *   dropped. xterm 6.1 stops arming that gate for a modifier keydown, but the textarea is
  *   ours for as long as an IME key is pending on every version, so the commit is taken over
- *   either way — and still sent exactly once.
+ *   either way — and still sent exactly once;
+ * - macOS Korean 2-Set updates one syllable with `insertReplacementText` and no composition
+ *   events: each replacement erases what the previous update sent and writes the new syllable.
+ *   The IME finds the syllable by its range in the textarea, so Hangul stays there (xterm
+ *   empties the textarea on Enter).
  *
  * Everything else stays xterm's: real compositions (`compositionstart` … `compositionend`),
  * input events for keys xterm already sent, and input with no IME keydown behind it.
@@ -41,6 +45,9 @@ const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
 
 /** Commit-shaped input events that xterm's own input path ignores entirely. */
 const COMPOSITION_COMMITS = new Set(["insertFromComposition", "insertCompositionText"]);
+
+/** Hangul letters and syllables. */
+const HANGUL = /^[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3]+$/;
 
 export interface TerminalInputOptions {
   /** The xterm host; capturing here keeps xterm's textarea listeners out of our commits. */
@@ -70,6 +77,10 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
   /** Since the last keyup: a modifier went down, and any other key went down. */
   let modifierDown = false;
   let keyDown = false;
+  /** xterm got a keypress whose input event is still to come. */
+  let pressed = false;
+  /** The text the last event delivered, which an inline replacement replaces. */
+  let replaceable = "";
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (composing) {
@@ -85,6 +96,7 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
     else keyDown = true;
     imeKey = isImeKey(e);
     imeDown = imeKey;
+    if (!imeKey && !MODIFIERS.has(e.key)) replaceable = "";
     if (imeKey) {
       // The IME owns this key: xterm must not run its deferred textarea diff or send the
       // keypress, and the text it commits next is ours.
@@ -99,6 +111,7 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
     // text from `charCode`, which holds only `ô`, so the input event must deliver this one.
     if (!composing && e.key.length > 1 && e.key !== "Enter") imeKey = imeDown = true;
     if (imeKey) e.stopPropagation();
+    else pressed = true;
   };
 
   const onKeyUp = () => {
@@ -110,17 +123,33 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
 
   const onInput = (e: InputEvent) => {
     if (composing || !e.data) return;
+    if (e.inputType === "insertReplacementText") {
+      // One character only: a longer replacement (autocorrect) covers text sent earlier too.
+      if ([...e.data].length !== 1 || [...replaceable].length !== 1) return;
+      e.stopPropagation();
+      if (replaceable !== e.data) send(`\x7f${e.data}`);
+      replaceable = e.data;
+      return;
+    }
     if (e.inputType === "insertText") {
+      const typed = pressed;
+      pressed = false;
       // Without an IME keydown behind it this is xterm's: it drops the event for a key it
       // already sent (Option/AltGr, plain typing) and delivers the rest (dictation, emoji).
       // With only a modifier down, no key of xterm's is behind it: xterm would drop it too.
-      if (!imeDown && !(modifierDown && !keyDown)) return;
+      // The first letter of a macOS Korean syllable comes before its keydown: xterm would drop
+      // it while the previous key is still held.
+      if (!imeDown && !(modifierDown && !keyDown) && (typed || !HANGUL.test(e.data))) {
+        replaceable = e.data;
+        return;
+      }
     } else if (!COMPOSITION_COMMITS.has(e.inputType)) {
       return;
     }
     e.stopPropagation();
     send(e.data);
-    textarea.value = "";
+    replaceable = e.data;
+    if (!HANGUL.test(e.data)) textarea.value = "";
   };
 
   const onCompositionStart = () => {
@@ -128,6 +157,7 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
     composition = "";
     keyTyped = false;
     quoteTyped = false;
+    replaceable = "";
   };
   const onCompositionUpdate = (e: CompositionEvent) => {
     composition = e.data;
@@ -135,6 +165,7 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
   // Runs before xterm reads the commit from the textarea, which it defers by a task.
   const onCompositionEnd = (e: CompositionEvent) => {
     composing = false;
+    replaceable = "";
     const commit = typedImeCommit(e.data, composition, { keyTyped, quoteTyped });
     keyTyped = false;
     quoteTyped = false;
