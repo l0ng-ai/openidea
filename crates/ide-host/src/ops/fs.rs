@@ -910,8 +910,8 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_read_file_lines,
-        fs_replace_file_bytes, inside_any_root, window_project,
+        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_read_file_lines, fs_read_text,
+        fs_read_texts, fs_replace_file_bytes, inside_any_root, window_project,
     };
     use crate::ops::Channel;
     use crate::{Host, HostConfig};
@@ -1192,6 +1192,88 @@ mod tests {
         let files = vec![FileLinesQuery { path: file, lines: vec![0] }];
         let error = fs_read_file_lines(&host, "main", request, files).await.unwrap_err();
         assert!(matches!(error.kind, ErrorKind::Cancelled));
+    }
+
+    /// Rewrites `path` with same-length `text` and restores its old mtime, so a stat-stamped cache
+    /// still sees the old stamp and only an invalidation makes the new text visible.
+    fn rewrite_keeping_stamp(path: &Path, text: &str) {
+        let old = std::fs::metadata(path).unwrap().modified().unwrap();
+        std::fs::write(path, text).unwrap();
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fs_read_text_and_read_texts_use_the_closed_file_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        // Outside the project folder, so the project watcher does not invalidate it meanwhile.
+        let file = base.join("shared.py");
+        std::fs::write(&file, "aaaa").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+        rewrite_keeping_stamp(&file, "bbbb");
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+        assert_eq!(fs_read_texts(&host, "main", vec![file.clone()]).await.unwrap(), vec![Some("aaaa".to_owned())]);
+
+        // A change reported by the watcher (as fs_replace_file_bytes does) invalidates the cache.
+        host.project("main").unwrap().documents.on_disk_changed(std::slice::from_ref(&file));
+        assert_eq!(fs_read_texts(&host, "main", vec![file.clone()]).await.unwrap(), vec![Some("bbbb".to_owned())]);
+
+        // A changed length or mtime reloads the file.
+        std::fs::write(&file, "changed text\n").unwrap();
+        assert_eq!(fs_read_text(&host, "main", file).await.unwrap(), "changed text\n");
+    }
+
+    #[tokio::test]
+    async fn fs_read_text_prefers_an_open_buffer_over_the_closed_file_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("open.py");
+        std::fs::write(&path, "disk\n").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        assert_eq!(fs_read_text(&host, "main", path.clone()).await.unwrap(), "disk\n");
+
+        let info = crate::ops::doc::doc_open(&host, "main", path.clone()).await.unwrap();
+        project
+            .documents
+            .apply_edits(
+                info.id,
+                &[TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 4)), new_text: "unsaved".into() }],
+            )
+            .unwrap();
+        assert_eq!(fs_read_text(&host, "main", path.clone()).await.unwrap(), "unsaved\n");
+        assert_eq!(fs_read_texts(&host, "main", vec![path.clone()]).await.unwrap(), vec![Some("unsaved\n".to_owned())]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "disk\n");
+    }
+
+    #[tokio::test]
+    async fn switching_projects_starts_with_a_fresh_closed_file_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let first = base.join("first");
+        let second = base.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let file = base.join("shared.py");
+        std::fs::write(&file, "aaaa").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &first).unwrap();
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+        rewrite_keeping_stamp(&file, "bbbb");
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+
+        host.open_project("main", &second).unwrap();
+        assert_eq!(fs_read_text(&host, "main", file).await.unwrap(), "bbbb");
     }
 }
 
