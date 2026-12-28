@@ -165,14 +165,9 @@ pub fn add_exclusion(text: &str, dependency: &ArtifactKey, exclude: &ArtifactKey
 pub fn update_version(poms: &[&str], key: &ArtifactKey, version: &str) -> Option<(usize, TextEdit)> {
     let projects = poms.iter().map(|text| xml::parse(text)).collect::<Option<Vec<_>>>()?;
     let v = escape(version);
-    let versioned = |dep: &&Element| dep.child("version").is_some();
-    let direct = |project| find_dependency(project, key).filter(versioned);
-    let managed = |project: &'_ _| managed_dependency(project, key).filter(versioned);
-    let declared = projects
-        .iter()
-        .enumerate()
-        .find_map(|(i, p)| Some((i, direct(p)?.child("version")?)))
-        .or_else(|| projects.iter().enumerate().find_map(|(i, p)| Some((i, managed(p)?.child("version")?))));
+    let direct = projects.iter().map(|p| find_dependency(p, key)).enumerate();
+    let managed = projects.iter().map(|p| managed_dependency(p, key)).enumerate();
+    let declared = direct.chain(managed).find_map(|(i, dep)| Some((i, dep?.child("version")?)));
     if let Some((i, element)) = declared {
         let raw = element.text.trim();
         if !raw.contains("${") {
@@ -211,7 +206,7 @@ fn add_managed(text: &str, project: &Element, key: &ArtifactKey, v: &str) -> Tex
     };
     let compact =
         format!("<dependency><groupId>{g}</groupId><artifactId>{a}</artifactId><version>{v}</version></dependency>");
-    let unit = indent_unit(text, &project);
+    let unit = indent_unit(text, project);
     if let Some(container) = project.at("dependencyManagement/dependencies") {
         return insert_lines(text, container, &unit, 1, &dependency(0), compact);
     }
@@ -227,9 +222,9 @@ fn add_managed(text: &str, project: &Element, key: &ArtifactKey, v: &str) -> Tex
     lines.push((0, "</dependencyManagement>".to_owned()));
     insert_lines(
         text,
-        &project,
+        project,
         &unit,
-        0,
+        1,
         &lines,
         format!("<dependencyManagement><dependencies>{compact}</dependencies></dependencyManagement>"),
     )
