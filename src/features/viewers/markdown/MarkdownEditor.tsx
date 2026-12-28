@@ -508,7 +508,9 @@ function syncCodeRun(pre: HTMLElement, source: string, language: string | null, 
   button.replaceChildren(iconNode("run", 14));
   button.addEventListener("click", (event) => {
     event.stopPropagation();
-    void executeAction("run.markdownBlock", { language, source, path, x: event.clientX, y: event.clientY });
+    // Below the button, so a menu also opens in place from the keyboard.
+    const { left, bottom } = button.getBoundingClientRect();
+    void executeAction("run.markdownBlock", { language, source, path, x: left, y: bottom });
   });
   parent.append(button);
 }
