@@ -249,7 +249,7 @@ export async function pythonTypeCommentIntentions(
   if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !state.selection.main.empty) return [];
   if (!convertAt(state, state.selection.main.head, 99)) return [];
   // A stub is never run.
-  const minor = doc.path.endsWith(".pyi") ? 99 : await annotationMinor(syntaxTree(state), state.doc);
+  const minor = doc.path.endsWith(".pyi") ? 99 : await annotationMinor(syntaxTree(state), state.doc, doc.path);
   if (signal.aborted || view.state.doc !== state.doc) return [];
   if (!convertAt(state, state.selection.main.head, minor)) return [];
   return [

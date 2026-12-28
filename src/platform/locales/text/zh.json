@@ -10546,6 +10546,7 @@
   "Run Device": "运行设备",
   "Run Django tests with manage.py test": "使用 manage.py test 运行 Django 测试",
   "Run External Tool": "运行外部工具",
+  "Run File in Python Console": "在 Python 控制台中运行文件",
   "Run Git hooks": "运行 Git 钩子",
   "Run go fix": "运行 go fix",
   "Run Go Generate": "运行 Go Generate",
