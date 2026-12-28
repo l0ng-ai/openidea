@@ -579,6 +579,7 @@
   "Add to the program: {line}": "Add to the program: {line}",
   "Add type annotation '{annotation}'": "Add type annotation '{annotation}'",
   "Add type hints for function '{name}'": "Add type hints for function '{name}'",
+  "Add type hints from the docstring": "Add type hints from the docstring",
   "Add {OPTION} to {rel} yourself.": "Add {OPTION} to {rel} yourself.",
   "Add {OPTION} to {rel}? CSS Modules Kit is installed if needed.": "Add {OPTION} to {rel}? CSS Modules Kit is installed if needed.",
   "Add {name} from Disk…": "Add {name} from Disk…",

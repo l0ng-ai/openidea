@@ -192,6 +192,10 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 光标位于以类型注释结尾的赋值语句上时，`⌥⏎` / `Alt+Enter` 提供**转换为变量注解**：`x = []  # type: List[int]` 变为 `x: List[int] = []`。类型之后的注释（如 `# type: ignore`）会保留。Python 会对模块变量和类变量的注解求值，因此可能求值失败的类型会加上引号，例如用到了此处尚未定义的名称、仅在 `if TYPE_CHECKING:` 下导入的名称，或 `int | None` 这类比项目允许的最低 Python 版本（`requires-python`，或 Poetry 项目的 `python` 约束）更新的语法。以下情况不提供该操作：有多个目标（`a, b = …` 或 `a = b = …`）、名称声明为 `global`，或注解会给类增加字段（`NamedTuple`、`msgspec.Struct`，或带装饰器的类，如 dataclass）。
 
+### 从文档字符串添加类型提示
+
+将光标放在函数名上，如果函数的第一个语句是给出了类型的文档字符串，`⌥⏎` / `Alt+Enter` 会提供**从文档字符串添加类型提示**，把文档字符串中的参数类型和返回类型复制到函数签名的注解中。可读取 reStructuredText（`:type x: int`、`:param int x:`、`:rtype: int`）、Epytext（`@type x: int`、`@param int x:`、`@rtype: int`）、Google（`Args:` 中的 `x (int): …` 和 `Returns:` 中的 `int: …`）以及 NumPy（`Parameters` 和 `Returns` 中的 `x : int` 和 `int`）。已有注解的参数、`*args` 和 `**kwargs` 以及第一个 `self` 或 `cls` 参数保持不变，只补充缺少的注解，并在 `=` 两侧加空格，如 `x: int = 1`。该操作只读取语法树，无需语言服务器即可使用；函数头有语法错误或文档字符串没有可添加的类型时不提供。
+
 ### 三引号字符串
 
 将光标放在不是文档字符串的三引号字符串中，按 `⌥⏎` / `Alt+Enter` 会提供**将三引号字符串转换为单引号字符串**。单行的 `"""abc"""` 会变为 `"abc"`。多行字符串会拆分为相邻的带引号字符串，并在括号内用 `\n` 转义表示换行：`"""a\nb"""` 会变为 `("a\n"\n"b")`。原始字符串会拆分为交替使用引号字符的片段，并用非原始的 `'\n'` 连接各行；行尾有奇数个反斜杠的原始字符串不会转换。隐式拼接会转换所有部分。文档字符串不会转换，带替换字段的原始 f-string 也不会转换。模板字符串不会由该操作转换；f-string 与 t-string 之间的前缀转换见下一节。
