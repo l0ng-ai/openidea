@@ -171,6 +171,25 @@ describe("ownTerminalInput", () => {
     expect(reached).toEqual(["insertText"]);
   });
 
+  it("replaces a macOS Korean 2-Set syllable updated without composition events", () => {
+    const { textarea, sent, reached } = setup();
+    input(textarea, { inputType: "insertText", data: "ㅇ" });
+    keydown(textarea, { key: "ㅇ", keyCode: 229 });
+    input(textarea, { inputType: "insertReplacementText", data: "아" });
+    keydown(textarea, { key: "ㅏ", keyCode: 229 });
+    keyup(textarea, 229);
+    input(textarea, { inputType: "insertReplacementText", data: "안" });
+    keydown(textarea, { key: "ㄴ", keyCode: 229 });
+    keyup(textarea, 229);
+    input(textarea, { inputType: "insertReplacementText", data: "안" });
+    keydown(textarea, { key: " ", keyCode: 32 });
+    input(textarea, { inputType: "insertText", data: " " });
+    // Only the initial consonant and the space reach xterm; each replacement rewrites the syllable.
+    expect(reached).toEqual(["insertText", "keydown", "insertText"]);
+    expect(sent).toEqual(["\x7f아", "\x7f안"]);
+    expect(textarea.value).toBe("");
+  });
+
   it("keeps out of real compositions", () => {
     const { textarea, sent, reached } = setup();
     textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
