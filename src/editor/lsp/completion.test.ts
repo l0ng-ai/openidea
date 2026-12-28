@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorSelection, EditorState, StateEffect, type Extension } from "@codemirror/state";
+import { EditorSelection, EditorState, Prec, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { java } from "@codemirror/lang-java";
 import type { CompletionItem } from "@/bindings";
@@ -44,6 +44,8 @@ import {
   startCompletion,
   type CompletionResult,
   type CompletionSource,
+  selectedCompletion,
+  setSelectedCompletion,
 } from "@codemirror/autocomplete";
 import { getContext } from "@/platform/context";
 import { useKeymap } from "@/platform/keymap";
@@ -233,6 +235,15 @@ describe("completion label presentation", () => {
     ["println!", "function", "(…)", null, "std", "(…)", "std"],
     ["size", "property", "number", "(property) size: number", "number", null, "number"],
     ["value", "variable", "  ", "Order", " ", null, "Order"],
+    // rust-analyzer 1.98 names the import of an item that isn't in scope yet.
+    ["Block", "struct", "(use crate::a::Block)", null, "Block", null, "crate::a"],
+    ["HashMap<…>", "struct", "(use std::collections::HashMap)", null, "HashMap<K, V, S, A>", null, "std::collections"],
+    ["Blocky", "interface", "(use crate::b::Blocky)", null, null, null, "crate::b"],
+    ["Named", "struct", "(alias zork) (use crate::a::Named)", null, "Named", null, "crate::a"],
+    ["MAX", "constant", "(use crate::b::MAX)", null, "u8", null, "u8 (crate::b)"],
+    ["make(…)", "function", "(use crate::a::make)", null, "fn(u8) -> Block", null, "fn(u8) -> Block (crate::a)"],
+    ["shout()", "method", "(use crate::a::Shout)", null, "fn(&self)", null, "fn(&self) (crate::a::Shout)"],
+    ["count()", "method", "(as Iterator)", null, "fn(self) -> usize", "(as Iterator)", "fn(self) -> usize"],
   ] as const)(
     "renders %s (%s) as name, signature suffix and type",
     (label, kind, labelDetail, detail, labelDescription, suffix, type) => {
@@ -472,6 +483,32 @@ describe("applying completions", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       const labels = currentCompletions(view.state).map((c) => c.label);
       expect(labels).toEqual(inside ? ["users"] : ["uint", "ulong", "users"]);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it.each([true, false])("stops the keyword fallback at an explicit empty source (stopped: %s)", async (stopped) => {
+    let calls = 0;
+    setInvokeRoute((cmd) => {
+      if (cmd === "lsp_completion") {
+        calls++;
+        return Promise.reject({ kind: "unavailable", message: "no running language server" });
+      }
+      return Promise.resolve(null);
+    });
+    try {
+      const stop: CompletionSource = (ctx) => ({ from: ctx.pos, options: [], filter: false });
+      const { view } = setup("an|", "", [
+        completionExtension(),
+        lspDoc.of({ doc: 1 } as EditorDocContext),
+        EditorState.languageData.of(() => [{ autocomplete: [{ label: "and", type: "keyword" }] }]),
+        ...(stopped ? [Prec.highest(EditorState.languageData.of(() => [{ autocomplete: stop }]))] : []),
+      ]);
+      startCompletion(view);
+      await expect.poll(() => calls, { timeout: 2000 }).toBe(1);
+      await expect.poll(() => completionStatus(view.state), { timeout: 2000 }).not.toBe("pending");
+      expect(currentCompletions(view.state).map((c) => c.label)).toEqual(stopped ? [] : ["and"]);
     } finally {
       setInvokeRoute(null);
     }
@@ -1957,6 +1994,121 @@ describe("incomplete completion lists", () => {
       view.destroy();
     }
   });
+
+  /** An editor whose requests are answered by hand: `early` for the plugins' items, `answer` for the full list. */
+  function slowServer(id: number, doc: string) {
+    const requests: { col: number; early: (list: unknown) => void; answer: (list: unknown) => void }[] = [];
+    setInvokeRoute((cmd, args) => {
+      if (cmd !== "lsp_completion") return Promise.resolve(null);
+      const { pos, onEarly } = args as { pos: { col: number }; onEarly: TestChannel<unknown> };
+      return new Promise((answer) => requests.push({ col: pos.col, early: (list) => onEarly.onmessage(list), answer }));
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: doc.length },
+        extensions: [
+          lspDoc.of({ doc: id, path: "/p/App.axaml", language: "axaml", uiMode: "AXAML", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    return {
+      view,
+      requests,
+      labels: () => currentCompletions(view.state).map((c) => c.label),
+      type: (text: string) => {
+        const at = view.state.selection.main.head;
+        view.dispatch({
+          changes: { from: at, insert: text },
+          selection: { anchor: at + text.length },
+          userEvent: "input.type",
+        });
+      },
+    };
+  }
+  const answerOf = (isIncomplete: boolean, ...labels: string[]) => ({
+    isIncomplete,
+    items: labels.map((label) => item({ label, insertText: label })),
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+  it("keeps waiting for the server's items while typing on in the word after the early list", async () => {
+    const { view, requests, labels, type } = slowServer(905, "C");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      requests[0]!.early(answerOf(true, "Center", "Circle"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center", "Circle"]));
+      for (const letter of "en") {
+        type(letter);
+        // oxlint-disable-next-line no-await-in-loop -- one keystroke after the other
+        await settle();
+      }
+      expect(labels()).toEqual(["Center"]);
+      requests[0]!.answer(answerOf(false, "Center", "Circle", "Century"));
+      await vi.waitFor(() => expect(labels().toSorted()).toEqual(["Center", "Century"]));
+      expect(requests).toHaveLength(1);
+      acceptCompletion(view);
+      await vi.waitFor(() => expect(view.state.doc.toString()).toBe("Center()"));
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("asks again for the typed text when the answer after the early list is incomplete", async () => {
+    const { view, requests, labels, type } = slowServer(906, "C");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      requests[0]!.early(answerOf(true, "Center"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center"]));
+      type("e");
+      await settle();
+      requests[0]!.answer(answerOf(true, "Center", "Century"));
+      await vi.waitFor(() => expect(labels()).toContain("Century"));
+      await vi.waitFor(() => expect(requests.map((r) => r.col)).toEqual([1, 2]));
+      requests[1]!.answer(answerOf(false, "Center", "Century", "Cell"));
+      await vi.waitFor(() => expect(labels()).toContain("Cell"));
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("asks anew when a new word starts while the early list's answer is on its way", async () => {
+    const { view, requests, labels, type } = slowServer(907, "C");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      requests[0]!.early(answerOf(true, "Center"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center"]));
+      type(" ");
+      type("C");
+      await vi.waitFor(() => expect(requests.at(-1)!.col).toBe(3));
+      requests[0]!.answer(answerOf(false, "Century"));
+      await settle();
+      expect(labels()).toEqual([]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("adds the server's items around the item the user moved to in the early list", async () => {
+    const { view, requests, labels } = slowServer(908, "C");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      requests[0]!.early(answerOf(true, "Center", "Circle"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center", "Circle"]));
+      view.dispatch({ effects: setSelectedCompletion(1) });
+      requests[0]!.answer(answerOf(false, "Canvas", "Center", "Circle"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Canvas", "Center", "Circle"]));
+      expect(selectedCompletion(view.state)?.label).toBe("Circle");
+    } finally {
+      view.destroy();
+    }
+  });
 });
 
 describe("`(` completion trigger", () => {
@@ -2045,7 +2197,13 @@ describe("hyphenated completion tokens", () => {
         doc,
         selection: { anchor: caret },
         extensions: [
-          lspDoc.of({ doc: id, path: "/p/a.tsx", language, uiMode: "TypeScript React", readOnly: false }),
+          lspDoc.of({
+            doc: id,
+            path: language === "java" ? "/p/A.java" : "/p/a.tsx",
+            language,
+            uiMode: language === "java" ? "Java" : "TypeScript React",
+            readOnly: false,
+          }),
           completionExtension(),
         ],
       }),
@@ -2055,6 +2213,23 @@ describe("hyphenated completion tokens", () => {
   }
 
   const labels = () => currentCompletions(view!.state).map((c) => c.label);
+
+  it("offers Java method completions when Inheritors and both gutter groups are off", async () => {
+    const previous = useProject.getState().settings;
+    const editor = {
+      gutterIconsDisabled: ["inheritors", "supers"],
+      inlay: { codeVision: true, codeVisionInheritors: false },
+    };
+    try {
+      useProject.setState({ settings: { editor } as never });
+      const text = "result.setS";
+      mount(text, text.length, [ranged("setSuccess", text.length, 7)], "java");
+      startCompletion(view!);
+      await vi.waitFor(() => expect(labels()).toContain("setSuccess"));
+    } finally {
+      useProject.setState({ settings: previous });
+    }
+  });
 
   it("offers items-center when the caret sits after items-c", async () => {
     mount("items-c", 7, [ranged("items-baseline", 7), ranged("items-center", 7)]);

@@ -79,15 +79,14 @@ export function annotationTarget(tree: Tree, doc: Text, pos: number): Annotation
 }
 
 /** The function, class, lambda or module whose scope `node` is in. */
-function scopeOf(node: SyntaxNode): SyntaxNode | null {
+export function scopeOf(node: SyntaxNode): SyntaxNode | null {
   for (let n = node.parent; n; n = n.parent)
     if (/^(?:FunctionDefinition|ClassDefinition|LambdaExpression|Script)$/.test(n.name)) return n;
   return null;
 }
 
-/** `name` is declared `global` / `nonlocal` in function `scope` itself, where annotating it is a SyntaxError. */
-function declaredGlobal(scope: SyntaxNode, doc: Text, name: string): boolean {
-  if (scope.name !== "FunctionDefinition") return false;
+/** `name` is declared `global` / `nonlocal` in function or class `scope` itself, where annotating it is a SyntaxError. */
+export function declaredGlobal(scope: SyntaxNode, doc: Text, name: string): boolean {
   let found = false;
   scope
     .getChild("Body")
@@ -95,11 +94,7 @@ function declaredGlobal(scope: SyntaxNode, doc: Text, name: string): boolean {
     .iterate((n) => {
       if (/^(?:FunctionDefinition|ClassDefinition|LambdaExpression)$/.test(n.name)) return false;
       if (n.name !== "ScopeStatement") return;
-      const names = doc
-        .sliceString(n.from, n.to)
-        .replace(/^\s*(?:global|nonlocal)\s+/, "")
-        .split(/\s*,\s*/);
-      if (names.includes(name)) found = true;
+      if (n.node.getChildren("VariableName").some((v) => doc.sliceString(v.from, v.to) === name)) found = true;
       return false;
     });
   return found;
@@ -119,7 +114,7 @@ export function requiredMinor(pyproject: readonly string[]): number {
 }
 
 /** The newest syntax the file's evaluated annotations may use (99: anything, under the future import). */
-async function annotationMinor(tree: Tree, text: Text): Promise<number> {
+export async function annotationMinor(tree: Tree, text: Text): Promise<number> {
   const top = tree.topNode;
   const imports = [top, ...top.getChildren("StatementGroup")].flatMap((node) => node.getChildren("ImportStatement"));
   for (const statement of imports) {
@@ -143,7 +138,7 @@ async function annotationMinor(tree: Tree, text: Text): Promise<number> {
   return lines ? requiredMinor(lines) : 0;
 }
 
-const BUILTINS = new Set([
+export const BUILTINS = new Set([
   "int",
   "float",
   "complex",

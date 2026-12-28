@@ -52,12 +52,19 @@ import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, wordMoveMode, type EditorExtras } from "@/platform/editorSettings";
+import { useProject } from "@/platform/project";
 import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import { syntaxHighlightField } from "./syntaxHighlight";
 import { deleteHumpBackward, deleteHumpForward, deleteWordBackward, moveByWord } from "./editing";
 import { enterAfterDocLineComment, enterInLineComment, lineCommentStyle, type LineCommentStyle } from "./comments";
-import { closeJavadocTag, enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
+import {
+  closeJavadocTag,
+  enterInBlockComment,
+  enterInDocComment,
+  enterInDocstring,
+  spaceInPhpDocComment,
+} from "./docComment";
 import { renderDocComments } from "./renderedDocs";
 import {
   cursorLineEnd,
@@ -82,6 +89,7 @@ import { splitTag } from "./splitTag";
 import { attributeTag } from "./attributeTag";
 import { cdata } from "./cdata";
 import { injectLanguage } from "./injectLanguage";
+import { imeBrackets } from "./imeBrackets";
 import { rubyInterpolation } from "./rubyInterpolation";
 import { attributeQuotes } from "./attributeQuotes";
 import { pythonSelf } from "./pythonSelf";
@@ -112,7 +120,7 @@ import {
   type LocalAppearanceOverride,
 } from "./localAppearance";
 import { shownLineNumbers } from "./lineNumberOptions";
-import { languageInfo } from "./languages";
+import { indentationBased, languageInfo } from "./languages";
 
 // --- soft wraps ---------------------------------------------------------------
 
@@ -450,8 +458,12 @@ export function indentPastedText(
  * after nothing but whitespace starts at the line's proper indentation.
  * In YAML a paste inside an empty key stays inside it, one after a script
  * (`run: |`) stays out of it, and a pasted script keeps its own layout.
+ * In indentation-based languages (Python, GDScript) a block keeps the column
+ * it is pasted at and its own structure, in both modes; after a line that
+ * opens a block it becomes that block's body.
  */
-export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Extension {
+export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine", languageId?: string): Extension {
+  const blocksByIndent = indentationBased(languageId);
   return [
     explicitZeroIndentLine,
     EditorState.transactionFilter.of((tr: Transaction) => {
@@ -472,12 +484,21 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
       let above = line;
       while (above.number > 1 && !above.text.trim()) above = start.doc.line(above.number - 1);
       const isYaml = start.facet(language)?.name === "yaml";
+      // A language without a CodeMirror mode gets its indentation from
+      // `fallbackIndent`, which guesses from the previous line — for a pasted
+      // block that guess cannot know where the block's structure ends, so the
+      // paste column is kept and the block is not re-indented line by line.
+      const modelessIndent = start.languageDataAt<boolean>("indentFromFallback", from).some(Boolean);
+      // The body of a block that has none yet is certain: it goes one level in.
+      const emptyBlock = blocksByIndent && above !== line && /:\s*(?:#.*)?$/.test(above.text);
+      const keepColumn = (modelessIndent || blocksByIndent) && !emptyBlock;
       const scalar = isYaml ? yamlScalarAt(start, from, above) : null;
       const yaml = isYaml && scalar !== "in";
       let targetCol = leadingColumns(atIndent ? before : line.text, tabSize);
       let prefix = "";
-      if (atIndent) {
+      if (atIndent && !keepColumn) {
         let proper = getIndentation(start, line.from);
+        if (emptyBlock && !proper) proper = leadingColumns(above.text, tabSize) + unitCols;
         // With a comment after the key the language can't tell its children's column.
         const parent = yaml && above !== line && /:\s*$/.test(above.text) && YAML_KEY.exec(above.text.trimStart());
         const parentCol = parent ? leadingColumns(above.text, tabSize) + (parent.groups?.markers?.length ?? 0) : null;
@@ -508,7 +529,8 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
       };
       // The language would pull a script's lines out of it.
       const script = yaml && /\n/.test(text.trim()) && YAML_KEY.exec(text.split("\n", 1)[0]!)?.groups?.scalar;
-      if (mode !== "indentEachLine" || script) return out === text && from === changes[0]!.from ? tr : first;
+      if (mode !== "indentEachLine" || modelessIndent || blocksByIndent || script)
+        return out === text && from === changes[0]!.from ? tr : first;
       // Lines whose start lies in the pasted text, plus the paste line when it was pasted at its indentation.
       const pasted = start.update({ ...first, filter: false }).state;
       const end = from + out.length;
@@ -656,11 +678,15 @@ export function richTextCopyExtension(byDefault: boolean): Extension {
 
 // --- caret / scrolling / mouse ----------------------------------------------
 
+const SHARED_FONT_ZOOM_KEY = "openidea.editorFontZoom";
+const clampFontZoom = (zoom: number) => Math.max(-6, Math.min(36, zoom));
+
 /**
- * Font zoom new editors start from. ⌘/Ctrl+wheel keeps every open editor on the
- * same value (#2480), so editors opened afterwards match the others.
+ * Font zoom new editors start from, also after a restart. ⌘/Ctrl+wheel keeps every open editor
+ * on the same value (#2480), so editors opened afterwards match the others.
  */
-let sharedFontZoom = 0;
+let sharedFontZoom = clampFontZoom(Number(localStorage.getItem(SHARED_FONT_ZOOM_KEY)) || 0);
+let sharedFontZoomVersion = 0;
 const sharedFontZoomListeners = new Set<(zoom: number, reset: boolean) => void>();
 
 export function getSharedFontZoom(): number {
@@ -672,11 +698,27 @@ export function subscribeSharedFontZoom(listener: (zoom: number, reset: boolean)
   return () => void sharedFontZoomListeners.delete(listener);
 }
 
+function storeSharedFontZoom(zoom: number): void {
+  sharedFontZoom = zoom;
+  sharedFontZoomVersion++;
+  if (zoom) localStorage.setItem(SHARED_FONT_ZOOM_KEY, String(zoom));
+  else localStorage.removeItem(SHARED_FONT_ZOOM_KEY);
+}
+
+/** Changes whenever all editors are zoomed: a tab hidden meanwhile takes the zoom when it is shown (`showSharedFontZoom`). */
+export const fontZoomVersion = (): number => sharedFontZoomVersion;
+
+/** Gives `view`, hidden since `version`, the zoom all editors were set to meanwhile. */
+export function showSharedFontZoom(view: EditorView, version: number): void {
+  if (version === sharedFontZoomVersion || view.state.field(fontZoom, false) === undefined) return;
+  if (view.state.field(fontZoom) !== sharedFontZoom) view.dispatch({ effects: setFontZoom.of(sharedFontZoom) });
+}
+
 /** Updates the shared font zoom (for `wheelZoomScope === "all"`) across all open editors and listeners. */
 export function setSharedFontZoom(value: number): void {
-  const next = Math.max(-6, Math.min(36, value));
+  const next = clampFontZoom(value);
   const changed = next !== sharedFontZoom;
-  sharedFontZoom = next;
+  storeSharedFontZoom(next);
   for (const ed of useEditorRegistry.getState().editors) {
     if (ed.view.state.field(fontZoom, false) === undefined) continue;
     if (ed.view.state.field(fontZoom) !== next) ed.view.dispatch({ effects: setFontZoom.of(next) });
@@ -706,8 +748,15 @@ export const fontZoom = StateField.define<number>({
       EditorView.editorAttributes.compute([f], (s) => {
         const z = s.field(f);
         const attrs: Record<string, string> = {};
-        if (z)
-          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * 1.6)}px)`;
+        if (z) {
+          const prefs = editorPrefs();
+          const editor = useProject.getState().settings?.editor;
+          const baseSize = editor?.fontSize || 13;
+          const baseLine = editor?.lineHeight || 22;
+          // A line-height multiplier follows the font size; the pixel setting keeps IDEA's 1.6 step.
+          const lineStep = prefs.lineSpacing > 0 ? Math.round((baseLine / baseSize) * 100) / 100 : 1.6;
+          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * lineStep * 100) / 100}px)`;
+        }
         return attrs;
       }),
     ),
@@ -717,7 +766,7 @@ export const fontZoom = StateField.define<number>({
 export function stepFontZoom(view: EditorView, delta: number): void {
   const z = view.state.field(fontZoom, false);
   if (z === undefined) return;
-  const next = Math.max(-6, Math.min(36, z + delta));
+  const next = clampFontZoom(z + delta);
   if (next !== z) view.dispatch({ effects: setFontZoom.of(next) });
 }
 
@@ -728,7 +777,7 @@ export function stepFontZoom(view: EditorView, delta: number): void {
 export function stepAllEditorsFontZoom(origin: EditorView, delta: number): void {
   const current = origin.state.field(fontZoom, false);
   if (current === undefined) return;
-  const next = Math.max(-6, Math.min(36, current + delta));
+  const next = clampFontZoom(current + delta);
   if (next === current) return;
   setSharedFontZoom(next);
 }
@@ -750,7 +799,7 @@ export function resetEditorFontZoom(view: EditorView): void {
 
 /** Resets every open editor's font zoom, and the value new editors start from. */
 export function resetAllEditorsFontZoom(): void {
-  sharedFontZoom = 0;
+  storeSharedFontZoom(0);
   for (const ed of useEditorRegistry.getState().editors) resetEditorFontZoom(ed.view);
   for (const listener of sharedFontZoomListeners) listener(0, true);
 }
@@ -786,7 +835,7 @@ export function stepConfiguredEditorsFontZoom(
  */
 export function stepEveryEditorFontZoom(origin: EditorView | null, delta: number): void {
   const before = origin?.state.field(fontZoom, false);
-  const next = Math.max(-6, Math.min(36, (before ?? sharedFontZoom) + delta));
+  const next = clampFontZoom((before ?? sharedFontZoom) + delta);
   // A notebook cell is not in the registry.
   if (before !== undefined && before !== next) origin!.dispatch({ effects: setFontZoom.of(next) });
   setEveryEditorFontZoom(next);
@@ -959,12 +1008,12 @@ const CARET_MOVE_PROPERTIES = new Set(["left", "top", "width", "height"]);
 
 /**
  * Use smooth caret movement. The cursor layer reuses its caret elements, so a
- * CSS transition on their position animates a move (VS Code's
- * `cursorSmoothCaretAnimation: "explicit"`). Only moves of the selection
- * alone glide; typing, edits, a changed number of carets, layout changes,
- * scrolling and pointer drags put the caret in place at once (a drag moves the
- * selection end on every mousemove, so a transition would leave it trailing).
- * Clicks, double-clicks and Shift+clicks still glide.
+ * CSS transition on their position animates a move (matching VS Code's
+ * `cursorSmoothCaretAnimation: "on"`). Navigation, clicks, typing and edits
+ * glide smoothly while the caret stays on screen; a changed number of carets,
+ * scrolling, off-screen jumps, layout-only shifts and pointer drags put the
+ * caret in place at once (a drag moves the selection end on every mousemove,
+ * so a transition would leave it trailing).
  */
 const caretGlide = ViewPlugin.fromClass(
   class {
@@ -1009,24 +1058,41 @@ const caretGlide = ViewPlugin.fromClass(
       this.win.removeEventListener("blur", this.onMouseUp);
     }
     update(u: ViewUpdate) {
+      if (!u.selectionSet) {
+        if (u.docChanged || u.geometryChanged) {
+          this.measureId++;
+          this.set(false);
+        }
+        return;
+      }
       const from = u.startState.selection;
       const to = u.state.selection;
       const dragging =
         this.pointerDown && this.pointerDragged && u.transactions.some((tr) => tr.isUserEvent("select.pointer"));
-      if (!u.selectionSet || u.docChanged || u.geometryChanged || from.ranges.length !== to.ranges.length || dragging) {
+      if (from.ranges.length !== to.ranges.length || dragging) {
         // A drag can start before the click's measure runs; its write must not turn the
         // transition back on after the caret has moved (#5928).
         this.measureId++;
         this.set(false);
         return;
       }
+      // Enable glide synchronously before requestMeasure so drawSelection's LayerView.draw can
+      // never move the caret ahead of us if its measureReq was already queued earlier in the frame.
+      this.set(true);
       const measureId = ++this.measureId;
-      // Measured before the editor scrolls the new caret into view.
+      const fromPos = u.changes.mapPos(from.main.head, -1);
+      const scrollTop = u.view.scrollDOM.scrollTop;
+      const scrollLeft = u.view.scrollDOM.scrollLeft;
+      // Cancel the glide if the editor scrolled or either endpoint is off screen.
       u.view.requestMeasure({
         key: this,
-        read: (view) => caretOnScreen(view, from.main.head) && caretOnScreen(view, to.main.head),
+        read: (view) =>
+          view.scrollDOM.scrollTop === scrollTop &&
+          view.scrollDOM.scrollLeft === scrollLeft &&
+          caretOnScreen(view, fromPos) &&
+          caretOnScreen(view, to.main.head),
         write: (on) => {
-          if (measureId === this.measureId) this.set(on);
+          if (measureId === this.measureId && !on) this.set(false);
         },
       });
     }
@@ -1048,7 +1114,18 @@ const caretGlide = ViewPlugin.fromClass(
       if (on === this.on) return;
       this.on = on;
       if (!on) this.cancelMoves();
-      this.view.scrollDOM.querySelector(":scope > .cm-cursorLayer")?.classList.toggle("cm-openidea-caretGlide", on);
+      const layer = this.view.scrollDOM.querySelector(":scope > .cm-cursorLayer");
+      if (!layer) return;
+      layer.classList.toggle("cm-openidea-caretGlide", on);
+      if (on) {
+        // Commit the transition rule at each caret's current position before drawSelection writes
+        // the new coordinates, so engines like WebKit animate the first move after a drag or scroll.
+        for (const caret of layer.querySelectorAll(".cm-cursor")) {
+          const style = this.win.getComputedStyle(caret);
+          void style.left;
+          void style.top;
+        }
+      }
     }
   },
 );
@@ -1128,7 +1205,46 @@ function languageQuotes(language: string | undefined): { quotes: string[]; prefi
   return { quotes: [...quotes, ...extra], prefixes };
 }
 
-export function prefsExtension(o: PrefsOptions): Extension {
+/**
+ * The pairing of `prefsExtension` (Smart Keys brackets and quotes with their input handlers),
+ * shared with notebook code cells, which do not get the full prefs extension.
+ */
+export function pairingExtension(o: {
+  prefs: EditorExtras;
+  language: string | undefined;
+  readOnly: boolean;
+}): Extension[] {
+  const k = o.prefs.smartKeys;
+  const out: Extension[] = [];
+  // Pairing: closeBrackets() reads the brackets list from language data; ours comes first.
+  const quotes = k.pairQuotes ? languageQuotes(o.language) : null;
+  const brackets = [...(k.pairBrackets ? ["(", "[", "{"] : []), ...(quotes?.quotes ?? [])];
+  const pairing = { brackets, ...(quotes?.prefixes ? { stringPrefixes: quotes.prefixes } : {}) };
+  out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
+  // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
+  if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
+  // Before the pairing of `${`, which would keep the quotes.
+  if (k.templateStringOnBrace && !o.readOnly)
+    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
+  if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
+  // Ahead of the handlers that wrap or replace the selection.
+  if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
+    out.push(Prec.highest(replaceQuotes({ quote: k.pairQuotes, text: k.surroundSelection })));
+  if (!k.surroundSelection) out.push(Prec.highest(noSurround));
+  else if (!o.readOnly) out.push(surroundWithAngles);
+  // Before the closing quote handler, which would step over the pair's second quote.
+  if (k.pairQuotes && !o.readOnly) out.push(attributeQuotes(o.language));
+  if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
+  if (k.pairQuotes && !o.readOnly && o.language)
+    out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
+  if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
+  if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket), imeBrackets);
+  return out;
+}
+
+export function prefsExtension(o: PrefsOptions): Extension[] {
   const { prefs } = o;
   const g = prefs.general;
   const k = prefs.smartKeys;
@@ -1177,33 +1293,10 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly && k.yamlExpandKeysOnPaste && o.language === "yaml") out.push(yamlKeySequencePaste);
   if (!o.readOnly && o.language === "yaml") out.push(yamlListPaste(indentPastedText));
   if (!o.readOnly && (k.reformatOnPaste === "indentBlock" || k.reformatOnPaste === "indentEachLine"))
-    out.push(pasteReindentFilter(k.reformatOnPaste));
+    out.push(pasteReindentFilter(k.reformatOnPaste, o.language));
 
-  // Pairing: closeBrackets() reads the brackets list from language data; ours comes first.
-  const quotes = k.pairQuotes ? languageQuotes(o.language) : null;
-  const brackets = [...(k.pairBrackets ? ["(", "[", "{"] : []), ...(quotes?.quotes ?? [])];
-  const pairing = { brackets, ...(quotes?.prefixes ? { stringPrefixes: quotes.prefixes } : {}) };
-  out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
-  // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
-  if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
-  // Before the pairing of `${`, which would keep the quotes.
-  if (k.templateStringOnBrace && !o.readOnly)
-    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
-  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
-  if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
-  // Ahead of the handlers that wrap or replace the selection.
-  if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
-    out.push(Prec.highest(replaceQuotes({ quote: k.pairQuotes, text: k.surroundSelection })));
-  if (!k.surroundSelection) out.push(Prec.highest(noSurround));
-  else if (!o.readOnly) out.push(surroundWithAngles);
-  // Before the closing quote handler, which would step over the pair's second quote.
-  if (k.pairQuotes && !o.readOnly) out.push(attributeQuotes(o.language));
-  if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
-  if (k.pairQuotes && !o.readOnly && o.language)
-    out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
-  if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
-  if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
-  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
+  // Pairing and quote handling, also shared with notebook code cells.
+  out.push(...pairingExtension({ prefs, language: o.language, readOnly: o.readOnly }));
   if (k.tabOutOfPair) out.push(tabOut);
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));
   // After the input handlers that only watch typing: a macro being recorded must see the `>`.
@@ -1270,6 +1363,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
       { mac: "Mod-ArrowRight", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
     );
   if (!o.readOnly && k.insertDocStub) keys.push({ key: "Enter", run: enterInDocComment(o.language) });
+  if (!o.readOnly && k.insertDocStub && o.language === "php") keys.push({ key: "Space", run: spaceInPhpDocComment });
   if (!o.readOnly && k.insertDocStub && o.language === "python")
     keys.push({ key: "Enter", run: enterInDocstring(() => editorPrefs().docstringFormat) });
   if (!o.readOnly)

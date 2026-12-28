@@ -915,12 +915,27 @@ describe("smooth caret", () => {
     expect(plain.dom.className).not.toMatch(/smoothCaretBlink|caretMotion/);
   });
 
-  it("glides selection-only moves and puts the caret in place at once when typing", () => {
+  it("glides selection moves and typing, and snaps on non-selection document edits or off-screen jumps", () => {
     const v = smoothCaret();
     v.dispatch({ selection: { anchor: 1 } });
+    // Glide turns on synchronously before measure so drawSelection cannot beat it in the measure queue.
+    expect(glides(v)).toBe(true);
     measure(v);
     expect(glides(v)).toBe(true);
+
+    // Typing glides like VS Code's `cursorSmoothCaretAnimation: "on"`.
     v.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 2 } });
+    measure(v);
+    expect(glides(v)).toBe(true);
+
+    // A non-selection document edit (e.g. external reload/format) snaps.
+    v.dispatch({ changes: { from: 0, insert: "y" } });
+    expect(glides(v)).toBe(false);
+
+    // Off-screen moves cancel the glide on measure.
+    v.coordsAtPos = () => ({ left: 0, right: 0, top: 200, bottom: 210 });
+    v.dispatch({ selection: { anchor: 0 } });
+    measure(v);
     expect(glides(v)).toBe(false);
   });
 
@@ -1023,5 +1038,63 @@ describe("smooth caret", () => {
     expect(block.state.selection.ranges.every((r) => r.empty)).toBe(true);
     expect(glides(block)).toBe(false);
     q.release();
+  });
+
+  it("does not cancel an in-flight or pending click glide on unrelated non-selection updates", () => {
+    const v = smoothCaret();
+    const p = pointer(v);
+
+    // Pending click measure survives a non-selection update before measure runs.
+    p.press();
+    v.dispatch({ selection: { anchor: 0 }, userEvent: "select.pointer" });
+    v.dispatch({ effects: [] });
+    measure(v);
+    expect(glides(v)).toBe(true);
+    p.release();
+
+    // In-flight glide animation is not cancelled by a non-selection update (e.g. LSP/decoration refresh).
+    const caretEl = v.scrollDOM.querySelector(".cm-cursor") as HTMLElement;
+    const cancelled: string[] = [];
+    (caretEl as unknown as { getAnimations: () => Animation[] }).getAnimations = () => [
+      { transitionProperty: "left", cancel: () => cancelled.push("left") } as unknown as Animation,
+    ];
+    v.dispatch({ effects: [] });
+    expect(cancelled).toEqual([]);
+    expect(glides(v)).toBe(true);
+
+    // A non-selection document change still cancels the glide immediately.
+    v.dispatch({ changes: { from: 0, insert: "x" } });
+    expect(cancelled).toEqual(["left"]);
+    expect(glides(v)).toBe(false);
+  });
+
+  it("commits transition styles on existing carets when re-enabling glide after a drag", () => {
+    const v = smoothCaret();
+    const win = v.dom.ownerDocument.defaultView!;
+    // Ensure a cursor element exists before a drag disables glide.
+    v.dispatch({ selection: { anchor: 1 } });
+    measure(v);
+    const drag = pointer(v);
+    drag.press();
+    drag.move(40);
+    v.dispatch({ selection: { anchor: 0, head: 2 }, userEvent: "select.pointer" });
+    drag.release();
+    measure(v);
+    expect(glides(v)).toBe(false);
+
+    const spy = vi.spyOn(win, "getComputedStyle");
+    try {
+      const p = pointer(v);
+      p.press();
+      v.dispatch({ selection: { anchor: 0 }, userEvent: "select.pointer" });
+      p.release();
+      measure(v);
+      expect(glides(v)).toBe(true);
+      const caretEl = v.scrollDOM.querySelector(".cm-cursor");
+      expect(caretEl).not.toBeNull();
+      expect(spy).toHaveBeenCalledWith(caretEl);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

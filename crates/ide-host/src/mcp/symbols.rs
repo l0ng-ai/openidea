@@ -4,10 +4,12 @@ use super::tool::{Call, Output, Param, ParamType, Tool};
 use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, DocId, IdeError, IdeResult, Location, OutlineItem, Pos, Range, SymbolKind};
 use ide_lsp::types::{
-    CallHierarchy, GotoKind, HierarchyDirection, HierarchyItem, Hover, References, ReferencesIncomplete,
+    CallHierarchy, ClassifiedReference, GotoKind, HierarchyDirection, HierarchyItem, Hover, ReferenceAccess,
+    ReferenceKind, References, ReferencesIncomplete,
 };
 use serde::Serialize;
 use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -215,78 +217,10 @@ fn leads_declaration(line: &str, line_comment: Option<&str>) -> bool {
 pub fn find_references() -> Tool {
     Tool::new(
         "find_references",
-        "Find references using the language service and the IDE's project index. Positions are 1-based UTF-16.",
-        |call| async move {
-            let path = call.resolve_readable(&call.str("filePath")?).await?;
-            let page = super::page::Page::of(&call, REFERENCES_LIMIT)?;
-            let paths = super::search::PathScope::of(&call)?;
-            let declarations = call.flag("includeDeclaration", true)?;
-            let opened = open_at(&call, path).await?;
-            let (asked, at) = (&call, &opened);
-            let nothing = |found: &References| found.locations.is_empty();
-            let mut result = ask(&call, opened.doc, "referencesProvider", nothing, |stop| async move {
-                let request = super::tool::request_id();
-                let work = crate::ops::lsp::lsp_references(
-                    &asked.host,
-                    &asked.window,
-                    request,
-                    at.doc,
-                    at.pos,
-                    declarations,
-                    true,
-                    false,
-                    crate::ops::Channel::new(|_| {}),
-                );
-                stoppable(asked, &stop, request, work).await
-            })
-            .await?;
-            result.incomplete = other_than_indexing(result.incomplete);
-            let mut value = serde_json::to_value(&result).map_err(|e| IdeError::internal(e.to_string()))?;
-            // Convert every Location range at this boundary, including declarations.
-            fn positions(value: &mut serde_json::Value) {
-                match value {
-                    serde_json::Value::Object(map) => {
-                        if let (Some(line), Some(col)) =
-                            (map.get("line").and_then(|v| v.as_u64()), map.get("col").and_then(|v| v.as_u64()))
-                        {
-                            map.insert("line".into(), (line + 1).into());
-                            map.insert("col".into(), (col + 1).into());
-                        } else {
-                            for v in map.values_mut() {
-                                positions(v);
-                            }
-                        }
-                    }
-                    serde_json::Value::Array(items) => {
-                        for v in items {
-                            positions(v);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            positions(&mut value);
-            // `classified`, when there, goes with `locations` one to one.
-            if let serde_json::Value::Object(map) = &mut value {
-                let mut list = |key: &str| match map.remove(key) {
-                    Some(serde_json::Value::Array(items)) => items,
-                    _ => Vec::new(),
-                };
-                let (mut locations, mut classified) = (list("locations"), list("classified"));
-                if !paths.is_unset() {
-                    let inside = |l: &serde_json::Value| {
-                        l["path"].as_str().is_some_and(|p| paths.matches_path(std::path::Path::new(p)))
-                    };
-                    locations.retain(inside);
-                    classified.retain(|c| inside(&c["location"]));
-                }
-                let classified = page.take(classified, &mut serde_json::Map::new());
-                let locations = page.take(locations, map);
-                map.insert("locations".into(), locations.into());
-                map.insert("classified".into(), classified.into());
-            }
-            Output::json(value)
-        },
+        "Find references using the language service and the IDE's project index. Each item gives the \
+         range (1-based UTF-16, exclusive end), `lineText` when readable, and, when known, `access` \
+         (read, write or readWrite) and `kind` (getter, setter or field). Library items show a URI as filePath.",
+        references,
     )
     .param(Param::required("filePath", ParamType::String, "Path relative to the project root"))
     .param(Param::required("line", ParamType::Integer, "1-based line"))
@@ -300,6 +234,107 @@ pub fn find_references() -> Tool {
 
 /// References `find_references` lists by default.
 const REFERENCES_LIMIT: usize = 100;
+
+/// A usage, with what the language service says it does.
+#[derive(Serialize)]
+struct ReferenceItem {
+    #[serde(flatten)]
+    at: Place,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<ReferenceKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access: Option<ReferenceAccess>,
+}
+
+async fn references(call: Call) -> IdeResult<Output> {
+    let path = call.resolve_readable(&call.str("filePath")?).await?;
+    let page = super::page::Page::of(&call, REFERENCES_LIMIT)?;
+    let paths = super::search::PathScope::of(&call)?;
+    let declarations = call.flag("includeDeclaration", true)?;
+    let opened = open_at(&call, path).await?;
+    let (asked, at) = (&call, &opened);
+    let nothing = |found: &References| found.locations.is_empty();
+    let found = ask(&call, opened.doc, "referencesProvider", nothing, |stop| async move {
+        let request = super::tool::request_id();
+        let work = crate::ops::lsp::lsp_references(
+            &asked.host,
+            &asked.window,
+            request,
+            at.doc,
+            at.pos,
+            declarations,
+            true,
+            false,
+            crate::ops::Channel::new(|_| {}),
+        );
+        stoppable(asked, &stop, request, work).await
+    })
+    .await?;
+    drop(opened);
+    let incomplete = other_than_indexing(found.incomplete);
+    let libraries = [("librariesSkipped", found.libraries_skipped), ("librariesSearched", found.libraries_searched)];
+    let (call, mut items, mut out) = call
+        .host
+        .clone()
+        .blocking(move || {
+            let in_scope = |l: &Location| paths.is_unset() || paths.matches_path(&l.path.0);
+            let items = reference_items(found, in_scope, |p| call.display(p), &call.cancel)?;
+            let mut out = serde_json::Map::new();
+            Ok((call, page.take(items, &mut out), out))
+        })
+        .await?;
+    fill_snippets(&call, &mut items.iter_mut().map(|i| &mut i.at).collect::<Vec<_>>()).await?;
+    out.insert("items".into(), json!(items));
+    if let Some(reason) = incomplete {
+        out.insert("incomplete".into(), json!(reason));
+    }
+    for (key, _) in libraries.into_iter().filter(|(_, set)| *set) {
+        out.insert(key.into(), true.into());
+    }
+    Output::json(out)
+}
+
+/// The usages in scope, sorted by file and position.
+fn reference_items(
+    found: References,
+    mut in_scope: impl FnMut(&Location) -> bool,
+    display: impl Fn(&Path) -> String,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<ReferenceItem>> {
+    // Not every location is classified: those of configuration files are added afterwards.
+    let mut classified: HashMap<Location, ClassifiedReference> =
+        found.classified.into_iter().map(|c| (c.location.clone(), c)).collect();
+    let mut sorted = BTreeMap::new();
+    for location in found.locations {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if !in_scope(&location) {
+            continue;
+        }
+        let Range { start, end } = location.range;
+        if [start.line, start.col, end.line, end.col].contains(&u32::MAX) {
+            return Err(IdeError::invalid("reference position exceeds the 1-based range"));
+        }
+        let (file, shown) = target(&location.path.0, location.uri.as_ref(), &display);
+        sorted.entry((shown, location.range)).or_insert_with(|| (file, classified.remove(&location)));
+    }
+    Ok(sorted
+        .into_iter()
+        .map(|((shown, range), (file, known))| {
+            let mut at = place((file, shown), range);
+            let Some(known) = known else { return ReferenceItem { at, kind: None, access: None } };
+            // The only text there is of a library class.
+            let col = range.start.col as usize;
+            at.line_text = known.text.map(|text| super::search::snippet(&text, col, col));
+            ReferenceItem {
+                at,
+                kind: Some(known.kind).filter(|k| !matches!(k, ReferenceKind::Unknown)),
+                access: known.access.filter(|a| !matches!(a, ReferenceAccess::Unknown)),
+            }
+        })
+        .collect())
+}
 
 /// Why a final answer ([`ask`]) is incomplete: background work the server reports is no reason.
 fn other_than_indexing(incomplete: Option<ReferencesIncomplete>) -> Option<ReferencesIncomplete> {
@@ -387,12 +422,13 @@ async fn implementations(call: Call) -> IdeResult<Output> {
             Ok((call, page.take(places, &mut out), out))
         })
         .await?;
-    fill_implementation_lines(&call, &mut items).await?;
+    fill_snippets(&call, &mut items.iter_mut().collect::<Vec<_>>()).await?;
     out.insert("items".into(), json!(items));
     Output::json(out)
 }
 
-async fn fill_implementation_lines(call: &Call, items: &mut [Place]) -> IdeResult<()> {
+/// Fills `lineText` of `items`, which are sorted by file and position: each file is read once.
+async fn fill_snippets(call: &Call, items: &mut [&mut Place]) -> IdeResult<()> {
     // A provider may return a location outside the roots the client can read.
     for group in items.chunk_by_mut(|a, b| a.file == b.file) {
         if call.cancel.is_cancelled() {
@@ -434,7 +470,7 @@ fn implementation_items(
     display: impl Fn(&Path) -> String,
     cancel: &CancellationToken,
 ) -> IdeResult<Vec<Place>> {
-    let mut sorted = std::collections::BTreeMap::new();
+    let mut sorted = BTreeMap::new();
     for location in locations {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
@@ -519,7 +555,7 @@ fn type_items(
     display: impl Fn(&Path) -> String,
     cancel: &CancellationToken,
 ) -> IdeResult<Vec<TypeItem>> {
-    let mut sorted = std::collections::BTreeMap::new();
+    let mut sorted = BTreeMap::new();
     for item in items {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
@@ -822,6 +858,37 @@ mod tests {
             let result = type_items([ty], |_| true, shown, &CancellationToken::new());
             assert_eq!(result.unwrap_err().message, "type position exceeds the 1-based range");
         }
+    }
+
+    #[test]
+    fn references_carry_their_classification_without_what_is_unknown() {
+        let at = |line| Location::file("/p/App.java".into(), range(line, 4, line, 9));
+        let uri = "jdt://contents/lib.jar/Lib.class";
+        let library = Location { path: PathBuf::from(uri).into(), uri: Some(uri.into()), range: range(2, 4, 2, 9) };
+        let classified = |location, kind, access, text: Option<&str>| ClassifiedReference {
+            location,
+            kind,
+            access: Some(access),
+            text: text.map(Into::into),
+        };
+        let found = References {
+            locations: vec![at(7), at(1), library.clone()],
+            classified: vec![
+                classified(library, ReferenceKind::Unknown, ReferenceAccess::Unknown, Some("    count();")),
+                classified(at(1), ReferenceKind::Field, ReferenceAccess::ReadWrite, None),
+            ],
+            ..Default::default()
+        };
+        let items = reference_items(found, |_| true, shown, &CancellationToken::new()).unwrap();
+        assert_eq!(
+            serde_json::to_value(items).unwrap(),
+            json!([
+                {"filePath":"App.java","startLine":2,"startColumn":5,"endLine":2,"endColumn":10,
+                    "kind":"field","access":"readWrite"},
+                {"filePath":"App.java","startLine":8,"startColumn":5,"endLine":8,"endColumn":10},
+                {"filePath":uri,"startLine":3,"startColumn":5,"endLine":3,"endColumn":10,"lineText":"    count();"},
+            ])
+        );
     }
 
     #[test]

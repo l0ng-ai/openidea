@@ -22,14 +22,19 @@ function valueIn(node: SyntaxNode): SyntaxNode | null {
   return null;
 }
 
+/** Where the text of a scalar is, its quotes left out. */
+export function scalarRange(node: SyntaxNode): { from: number; to: number } {
+  if (node.name === "QuotedLiteral") return { from: node.from + 1, to: Math.max(node.from + 1, node.to - 1) };
+  if (node.name !== "BlockLiteral") return { from: node.from, to: node.to };
+  const content = node.getChild("BlockLiteralContent");
+  return content ? { from: content.from, to: content.to } : { from: node.to, to: node.to };
+}
+
 /** The text of a scalar, its quotes left out and its escapes left as they are. */
 export function scalarText(doc: Text, node: SyntaxNode | null): string {
   if (!node) return "";
-  const text = doc.sliceString(node.from, node.to);
-  if (node.name === "QuotedLiteral") return text.slice(1, -1);
-  if (node.name !== "BlockLiteral") return text;
-  const content = node.getChild("BlockLiteralContent");
-  return content ? doc.sliceString(content.from, content.to) : "";
+  const { from, to } = scalarRange(node);
+  return doc.sliceString(from, to);
 }
 
 const keyOf = (doc: Text, pair: SyntaxNode) => {
@@ -45,6 +50,14 @@ export function pairs(doc: Text, node: SyntaxNode | null): Map<string, SyntaxNod
     if (key) found.set(key, valueIn(pair));
   }
   return found;
+}
+
+/** The first key of a mapping that `matches`. */
+export function findKey(doc: Text, mapping: SyntaxNode | null, matches: (key: string) => boolean): SyntaxNode | null {
+  for (const pair of mapping?.getChildren("Pair") ?? []) {
+    if (matches(keyOf(doc, pair) ?? "")) return valueIn(pair.getChild("Key")!);
+  }
+  return null;
 }
 
 export const items = (node: SyntaxNode | null): Array<SyntaxNode | null> =>

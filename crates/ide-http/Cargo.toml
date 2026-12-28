@@ -28,6 +28,14 @@ hyper-util = { version = "0.1", default-features = false, features = ["client-pr
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 uuid.workspace = true
+# gRPC requests (`grpc.rs`): message framing and trailers over reqwest's HTTP/2, JSON ⇄ protobuf
+# against descriptors from server reflection or the project's `.proto` files.
+bytes = "1"
+http-body-util = "0.1"
+prost = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
+protox = "0.10"
+ignore.workspace = true
 tracing.workspace = true
 # Parses `Set-Cookie` for the cookie jar.
 cookie = "0.18"
@@ -46,4 +54,9 @@ objc2-cf-network = { version = "0.3", default-features = false, features = ["std
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net"] }
+# A real gRPC server (health + reflection) and a scripted HTTP/2 one for `grpc.rs`.
+tonic = { version = "0.14", default-features = false, features = ["transport", "router"] }
+tonic-health = "0.14"
+tonic-reflection = "0.14"
+h2 = "0.4"
 tempfile.workspace = true

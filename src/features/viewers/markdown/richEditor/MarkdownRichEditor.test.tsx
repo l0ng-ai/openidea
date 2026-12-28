@@ -4,6 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { Editor } from "@tiptap/react";
 import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { imageUrl } from "../../previewImages";
 import { SELECTION_MATCH_HIGHLIGHT } from "../highlight";
@@ -75,6 +76,24 @@ afterEach(() => {
 });
 
 describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
+  it("uses the editor's drawn Windows I-beam in Live Preview and keeps other platforms unchanged (#14301)", () => {
+    const doc = "# Getting started\n\nSome text.\n";
+    const os = usePlatform.getState().os;
+    usePlatform.setState({ os: "windows" });
+    try {
+      const { rendered } = mountBackedEditor(doc);
+      const prose = rendered.container.querySelector("[contenteditable='true']")!;
+      expect(getComputedStyle(prose).cursor).toContain("url(");
+      cleanup();
+      usePlatform.setState({ os: "macos" });
+      const other = mountBackedEditor(doc).rendered;
+      const proseOther = other.container.querySelector("[contenteditable='true']")!;
+      expect(proseOther.getAttribute("style")).toBeNull();
+    } finally {
+      usePlatform.setState({ os });
+    }
+  });
+
   it("renders rich Markdown without exposing raw syntax tokens and omits non-Markdown toolbar controls", () => {
     const doc = "# Getting started\n\nSome **bold** and *italic* text.\n";
     const { view, rendered } = mountBackedEditor(doc);
@@ -736,5 +755,33 @@ describe("untouched blocks in Live Preview", () => {
       });
     });
     expect(view.state.doc.toString()).toBe("1. a\n\n```\ncode\n```\n\n```\nopen\n```\n\nafter");
+  });
+
+  it("decorates short and long table cell tokens in Live Preview and updates live on edits", () => {
+    const source = [
+      "| Column | Type | Link |",
+      "| --- | --- | --- |",
+      "| `time` | `datetime` | [PR-42](https://example.com/pr/42) |",
+      "| `path` | `packages/checkout-api/src/handlers/inventory/ReservationController.ts` | [See `string` docs](https://example.com) |",
+      "| `cmd` | `git fetch origin && git rebase` | plain |",
+      "",
+    ].join("\n");
+
+    const { view, rendered } = mountBackedEditor(source);
+
+    const nowrapTexts = () => [...rendered.container.querySelectorAll("[data-md-nowrap]")].map((el) => el.textContent);
+    const breakableTexts = () =>
+      [...rendered.container.querySelectorAll("[data-md-breakable]")].map((el) => el.textContent);
+
+    expect(nowrapTexts()).toEqual(["time", "datetime", "PR-42", "path", "string", "cmd"]);
+    expect(breakableTexts()).toEqual(["packages/checkout-api/src/handlers/inventory/ReservationController.ts"]);
+    // Decorations do not mutate or dirty the backing Markdown document.
+    expect(view.state.doc.toString()).toBe(source);
+
+    // Extending `datetime` past the breakable threshold transitions its decoration live.
+    append("datetime", "_with_full_utc_offset_nanoseconds");
+    expect(nowrapTexts()).not.toContain("datetime_with_full_utc_offset_nanoseconds");
+    expect(breakableTexts()).toContain("datetime_with_full_utc_offset_nanoseconds");
+    expect(view.state.doc.toString()).toContain("`datetime_with_full_utc_offset_nanoseconds`");
   });
 });

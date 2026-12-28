@@ -44,6 +44,7 @@ pub(crate) mod singleflight;
 pub mod svn;
 pub mod swarm_machines;
 mod swiftlint;
+mod sync_output;
 pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
@@ -1082,6 +1083,11 @@ impl Host {
         self.global_settings.effective().tool_downloads.configured_registries_only
     }
 
+    /// System Settings › Block background network requests.
+    pub fn background_requests_blocked(&self) -> bool {
+        self.global_settings.read_effective(|s| s.general.block_background_requests)
+    }
+
     /// Tools › Download sources.
     pub fn tool_downloads(&self) -> ide_core::settings::ToolDownloadSettings {
         self.global_settings.effective().tool_downloads.clone()
@@ -1343,6 +1349,7 @@ mod tests {
                         port: None,
                         stderr: Arc::default(),
                         program_output: None,
+                        elevated: None,
                     })
                 })
             }
@@ -1381,6 +1388,7 @@ mod tests {
             cwd: Some(cwd.into()),
             env: Default::default(),
             extra_json: None,
+            elevated: false,
         };
 
         let other_id = ops::debug::debug_start(&host, "other", launch_cfg(&root_b)).await.unwrap();
@@ -1432,6 +1440,7 @@ mod tests {
                         port: None,
                         stderr: Arc::default(),
                         program_output: None,
+                        elevated: None,
                     })
                 })
             }
@@ -1474,6 +1483,7 @@ mod tests {
             cwd: Some(root.clone().into()),
             env: Default::default(),
             extra_json: Some(serde_json::json!({ "cargo": { "args": ["build", "--bin", "slowbuild"] } }).to_string()),
+            elevated: false,
         };
         let start = tokio::spawn({
             let host = host.clone();
@@ -1528,6 +1538,7 @@ mod tests {
                         port: None,
                         stderr: Arc::default(),
                         program_output: None,
+                        elevated: None,
                     })
                 })
             }
@@ -1553,6 +1564,7 @@ mod tests {
             cwd: Some(root.clone().into()),
             env: Default::default(),
             extra_json: None,
+            elevated: false,
         };
         let id = ops::debug::debug_start(&host, "main", cfg).await.unwrap();
         assert_eq!(

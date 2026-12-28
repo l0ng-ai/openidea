@@ -451,6 +451,8 @@ export const lspTheme = EditorView.theme({
     boxShadow: "var(--shadow-popup)",
     whiteSpace: "pre-wrap",
   },
+  ".cm-lsp-import-hint": { all: "unset", cursor: "default" },
+  ".cm-lsp-import-hint-keys": { color: "var(--fg-muted)", marginLeft: "var(--space-1)" },
   ".cm-lsp-hint-spinner": { display: "inline-flex", verticalAlign: "-2px", marginRight: "var(--space-2)" },
   // The hint is the tooltip element itself: beat the editor theme's `.cm-tooltip` width.
   ".cm-tooltip.cm-lsp-hint": { maxWidth: "min(480px, 100%)" },

@@ -27,6 +27,7 @@ import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import {
   bytecodeOf,
   bytecodePackage,
+  effectivePomOf,
   gitRevisionOf,
   isUntitledUri,
   isVirtualUri,
@@ -34,6 +35,7 @@ import {
   untitledTitle,
   virtualName,
 } from "@/platform/virtualDocs";
+import { isAbsolutePath } from "@/platform/paths";
 import { editorController, useEditorStatus, useGotoLine, useTabs, type EditorStatus } from "../controller";
 import { useBreadcrumbOverrides } from "../breadcrumbs";
 import { setLineSeparators } from "../fileAttributes";
@@ -138,6 +140,10 @@ function pathCrumbs(
       { label: file, icon: fileIconName(file), title: bytecode.classFile },
     ];
   }
+  // A Maven module's effective POM: where its POM is.
+  const effective = effectivePomOf(path);
+  if (effective && project)
+    return pathCrumbs(project, isAbsolutePath(effective.pom) ? effective.pom : `${project.root}/${effective.pom}`);
   const target = dir ? path : dirname(path);
   const segments: Crumb[] = [];
   if (project && target !== project.root && !target.startsWith(project.root + "/")) project = null;
@@ -405,6 +411,8 @@ export function CodeBreadcrumbs({
   const language = useDocMeta((s) => s[path]?.language);
   const outline = useOutline((s) => s[path]);
   const [popup, setPopup] = useState<{ nav: NavSegment; anchor: HTMLElement } | null>(null);
+  const [outlinedPath, setOutlinedPath] = useState<string | null>(null);
+  if (outline?.length && outlinedPath !== path) setOutlinedPath(path);
   const activeTab = useTabs((s) => s.panes[s.activePane]?.active);
   let chain = useCaretSymbols(activeTab && activeTab !== tabId ? null : path, outline);
   if (!chain) {
@@ -413,7 +421,8 @@ export function CodeBreadcrumbs({
     chain = outline ? symbolChain(outline, caret?.line ?? 0, caret?.col ?? 0) : NO_SYMBOLS;
   }
   const shown = forced ?? (prefs.show && (!language || !prefs.disabledLanguages.includes(language)));
-  if (!shown || prefs.placement !== position || !chain.length) return null;
+  const hasOutline = !!outline?.length || outlinedPath === path;
+  if (!shown || prefs.placement !== position || !hasOutline) return null;
   const family = editorSettings?.fontFamily;
   const fontFamily =
     (family && family !== BUNDLED_MONO_FAMILY) || fallbackFont.trim()

@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -28,6 +29,9 @@ const entries: AgentEntry[] = [
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async () => ({ status: "ok", data: entries }),
     agentChanges: async () => ({ status: "ok", data: [] }),
     agentGroupedChanges: async () => ({
@@ -275,6 +279,14 @@ describe("rolling back to a message", () => {
     expect(ipc.rollback).not.toHaveBeenCalled();
     expect(useAgents.getState().entries.get(task.id)).toEqual(transcript);
   });
+});
+
+it("quotes an own message in the composer, after what is typed there", async () => {
+  useAgents.setState({ entries: new Map([[task.id, entries]]) });
+  updateComposer(task.id, { text: "Typed" });
+  render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+  await userEvent.click(screen.getAllByRole("button", { name: "Quote" })[0]!);
+  expect(composerDraft(task.id).text.trim()).toBe("Typed\n\n> Original message");
 });
 
 it("opens the original message for editing and still confirms rollback from the phone menu", async () => {

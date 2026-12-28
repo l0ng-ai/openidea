@@ -5,7 +5,7 @@
 import type { AgentEntry, AgentTask, AgentToolDiff } from "@/bindings";
 import { writeDesktopText } from "@/platform/desktopFiles";
 import { tx } from "@/platform/i18n";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { isTauri } from "@/platform/ipc";
 import { basename } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { formatTokensShort } from "./compareModel";
@@ -15,7 +15,7 @@ import { branchLabel, subagentStatusLabel, subagentTitle } from "./model";
 import { asksInCard, type PermissionEntry } from "./permission";
 import { commandPreview, splitLeadingCd } from "./shellCommand";
 import { providerName, sameFolder, shortTitle } from "./session/shared";
-import { useAgents } from "./store";
+import { readEntries, useAgents } from "./store";
 import { swarmNotice } from "./swarm";
 import { toolRun } from "./timeline";
 
@@ -442,7 +442,7 @@ export function defaultExportFilename(title: string): string {
 }
 
 async function loadExportEntries(taskId: string): Promise<AgentEntry[]> {
-  if (isTauri()) return withHistoryTimeout(call(commands.agentEntries(taskId, null)));
+  if (isTauri()) return withHistoryTimeout(readEntries(taskId, null));
   return useAgents.getState().entries.get(taskId) ?? [];
 }
 

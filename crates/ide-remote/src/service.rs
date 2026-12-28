@@ -229,6 +229,26 @@ impl RemoteService {
         self.with_deployment(settings, root, &server, cancel, async |d| d.upload(paths, progress).await).await
     }
 
+    /// [`Self::upload`] of files whose content is read from another place: `(project file, content)`.
+    /// `report` holds what the caller already left out.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_contents(
+        &self,
+        settings: &Settings,
+        root: &Path,
+        server_id: Option<&str>,
+        files: &[(PathBuf, PathBuf)],
+        report: TransferReport,
+        cancel: CancellationToken,
+        progress: Progress<'_>,
+    ) -> IdeResult<TransferReport> {
+        let server = server(settings, server_id)?;
+        self.with_deployment(settings, root, &server, cancel, async |d| {
+            d.upload_contents(files, report, progress).await
+        })
+        .await
+    }
+
     pub async fn download(
         &self,
         settings: &Settings,

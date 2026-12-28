@@ -5,7 +5,7 @@ import { visibleColumn, visibleWidth } from "@/editor/core/cm/visibleColumn";
 import { readTable, type Table } from "./reformatTable";
 
 /** A row of blank cells as wide as the header's, with both outer pipes. */
-function emptyRow(state: EditorState, { rows }: Table): string {
+export function emptyRow(state: EditorState, { rows }: Table): string {
   const { from: start, cells, pipes } = rows[0]!;
   const header = state.doc.lineAt(start);
   const columnOf = (pos: number) => visibleColumn(header.text, pos - header.from, state.tabSize);

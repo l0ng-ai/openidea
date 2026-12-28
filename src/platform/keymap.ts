@@ -23,7 +23,13 @@ import {
   type Action,
 } from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
-import { dispatchOverrides, shortcutFamilies, shortcutOverride, shortcutParent } from "./keymaps/shortcutInheritance";
+import {
+  dispatchOverrides,
+  isShortcutGroup,
+  shortcutFamilies,
+  shortcutOverride,
+  shortcutParent,
+} from "./keymaps/shortcutInheritance";
 import { intellijMacos } from "./keymaps/intellij-macos";
 import { intellijClassicMacos } from "./keymaps/intellij-classic-macos";
 import { intellijWindows } from "./keymaps/intellij-windows";
@@ -355,7 +361,7 @@ function cachedBindings() {
   // so user overrides win over preset bindings on the same keystroke.
   const dispatch = dispatchOverrides(overrides);
   const entries: Array<[string, string[]]> = [
-    ...Object.entries(base).filter(([id]) => !shortcutFamilies.has(id) && !Object.hasOwn(dispatch, id)),
+    ...Object.entries(base).filter(([id]) => !isShortcutGroup(id) && !Object.hasOwn(dispatch, id)),
     ...Object.entries(dispatch),
   ];
   const pairs = entries.flatMap(([id, keys]) => keys.map((k) => [normalizeBinding(k), id] as [string, string]));
@@ -416,7 +422,7 @@ function usableExtensionBindings(extensions: Keymap | undefined = {}): Keymap {
   )
     return extensionCache.usable;
   const builtIn: Keymap = { ...platformPreset(preset), ...dispatchOverrides(overrides) };
-  for (const id of shortcutFamilies.keys()) delete builtIn[id];
+  for (const id of Object.keys(builtIn).filter(isShortcutGroup)) delete builtIn[id];
   const taken = new Set(Object.values(builtIn).flatMap((keys) => keys.map(normalizeBinding)));
   const usable: Keymap = {};
   for (const [id, keys] of Object.entries(extensions)) {
@@ -668,7 +674,7 @@ const DOUBLE_TAP_STEP_MS = 300;
 const DOUBLE_TAP_TYPING_GUARD_MS = 100;
 const WHEEL_GESTURE_GAP_MS = 150;
 
-function isDiscreteWheelEvent(e: WheelEvent): boolean {
+export function isDiscreteWheelEvent(e: WheelEvent): boolean {
   // WebViews also send mouse notches in pixel mode, with legacy ticks in units of 120.
   const ticks = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
   return e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || (!!ticks && ticks % 120 === 0);
@@ -871,7 +877,9 @@ function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   // keep their shortcuts.
   const editor = el?.closest(".cm-editor");
   if (editor && !editor.hasAttribute("data-editor-text-field")) return ctx;
-  if (!isPlainTextField(node) && !ctx.popupOpen && !(editor && ctx.diffEditorFocus)) return ctx;
+  // A dialog beside the workbench (`Dialog`'s `modeless="window"`) opens no popup layer.
+  const ownWindow = el?.closest("[data-modeless-window]");
+  if (!isPlainTextField(node) && !ctx.popupOpen && !ownWindow && !(editor && ctx.diffEditorFocus)) return ctx;
   return {
     ...ctx,
     editorTextFocus: false,
@@ -889,9 +897,9 @@ export function shortcutKeyWhen(
 ): string | undefined {
   if (!action.sharedKeyWhen) return action.keyWhen;
   const parent = shortcutParent(action.id);
-  if (!binding || !parent) return action.sharedKeyWhen;
+  if (!binding || !(parent || shortcutFamilies.has(action.id))) return action.sharedKeyWhen;
   const preset = PRESETS[draft.preset];
-  const shared = [preset?.[action.id], preset?.[parent], draft.overrides[parent]];
+  const shared = [preset?.[action.id], ...(parent ? [preset?.[parent], draft.overrides[parent]] : [])];
   return shared.some((keys) => keys?.some((b) => normalizeBinding(b) === binding))
     ? action.sharedKeyWhen
     : action.keyWhen;
@@ -1273,6 +1281,8 @@ export function installKeyboardDispatcher(
       reset();
       if (KEY_MODIFIER[e.key]) return;
     }
+    // While the phone app's on-screen keyboard is up, Shift only changes the letter case.
+    if (KEY_MODIFIER[e.key] && document.documentElement.hasAttribute("data-keyboard")) return;
     if (doubleModifier.keyDown(e, restricted ? undefined : heldAction)) return;
     if (isImeKey(e)) return;
     const stroke = strokeOf(e);
@@ -1459,8 +1469,8 @@ export function installKeyboardDispatcher(
     const stroke = mouseStrokeOf(e);
     if (!stroke) return;
     if (e.button === 0) {
-      // The editor sets the caret under the pointer before dispatching the action.
-      if (e.target instanceof Element && e.target.closest(".cm-content")) return;
+      // The editor sets the caret under the pointer before dispatching the action; rich text opens its own links.
+      if (e.target instanceof Element && e.target.closest(".cm-content, [contenteditable='true'] a[href]")) return;
       if (!dispatchMouseShortcut(e)) return;
       e.preventDefault();
       e.stopPropagation();

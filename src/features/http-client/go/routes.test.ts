@@ -462,6 +462,91 @@ func (a *App) routes() {
     ]);
   });
 
+  it("reads the paths a generic helper is given, at the call that gives them", () => {
+    const text = std(`func register[T any](mux *http.ServeMux, value T, paths ...string) {
+	for _, path := range paths {
+		mux.Handle("GET "+path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	}
+}
+
+func registerDomain(mux *http.ServeMux) {
+	const prefix = "/api/items"
+	register(mux, 1, prefix, prefix+"/{id}")
+	register[int](mux, 2)
+	register(mux, 3, paths...)
+	register(mux, 4, os.Args...)
+	register(mux, 5, "/known", os.Getenv("ROUTE"))
+}
+
+var paths = []string{"/a", "/b"}
+
+func main() {
+	mux := http.NewServeMux()
+	registerDomain(mux)
+}`);
+    const found = all({ "main.go": text });
+    expect(found.map((r) => `${r.method} ${r.url} ${text.split("\n")[r.line]!.trim()}`)).toEqual([
+      'GET /api/items register(mux, 1, prefix, prefix+"/{id}")',
+      'GET /api/items/{id} register(mux, 1, prefix, prefix+"/{id}")',
+      "GET /a register(mux, 3, paths...)",
+      "GET /b register(mux, 3, paths...)",
+      'GET /known register(mux, 5, "/known", os.Getenv("ROUTE"))',
+    ]);
+  });
+
+  it("follows a path through several wrappers", () => {
+    const text = std(`func handle(mux *http.ServeMux, method, path string, h http.HandlerFunc) {
+	mux.HandleFunc(method+" "+path, h)
+}
+
+func resource(mux *http.ServeMux, path string, list, get http.HandlerFunc) {
+	handle(mux, "GET", path, list)
+	handle(mux, "GET", path+"/{id}", get)
+	handle(mux, "GET", "/health", health)
+}
+
+func again(mux *http.ServeMux, path string) { again(mux, path+"/x"); resource(mux, path, nil, nil) }
+
+func main() {
+	mux := http.NewServeMux()
+	resource(mux, "/users", listUsers, getUser)
+	resource(mux, "/posts", listPosts, getPost)
+}`);
+    const found = all({ "main.go": text });
+    expect(found.map((r) => `${r.url} ${r.handler} ${text.split("\n")[r.line]!.trim().slice(0, 23)}`)).toEqual([
+      '/health health handle(mux, "GET", "/he',
+      '/users listUsers resource(mux, "/users",',
+      '/users/{id} getUser resource(mux, "/users",',
+      '/posts listPosts resource(mux, "/posts",',
+      '/posts/{id} getPost resource(mux, "/posts",',
+    ]);
+  });
+
+  it("goes through each item of a list, the same one wherever it is used", () => {
+    const text = gin(`func main() {
+	r := gin.New()
+	for _, name := range []string{"users", "posts"} {
+		for _, method := range []string{"GET", "POST"} {
+			r.Handle(method, "/"+name+"/by-"+name, h)
+		}
+	}
+	for i := range []string{"/index"} {
+		r.GET(i, h)
+	}
+	some := []string{"/x"}
+	some = append(some, os.Args...)
+	for _, path := range some {
+		r.GET(path, h)
+	}
+}`);
+    expect(urls({ "main.go": text })).toEqual([
+      "GET /users/by-users",
+      "GET /posts/by-posts",
+      "POST /users/by-users",
+      "POST /posts/by-posts",
+    ]);
+  });
+
   it("reads a prefix passed as an argument", () => {
     const text = gin(`func register(r *gin.Engine, prefix string) { r.Group(prefix).GET("/users", list) }
 func main() { r := gin.New(); register(r, "/api"); register(r, os.Getenv("PREFIX")) }`);

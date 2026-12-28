@@ -12,9 +12,10 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { call, commands, isTauri, nextRequestId, type DependencyVersions } from "@/platform/ipc";
+import { backgroundRequestsBlocked, onBackgroundRequestsChange } from "@/platform/backgroundRequests";
 import { DEPENDENCY_INSPECTION, DEPENDENCY_PRODUCER } from "@/platform/inspections";
-import { gatedGradleCatalogExtension } from "@/editor/gradleCatalogGate";
-import { isGradleVersionCatalog } from "@/platform/buildFiles";
+import { gatedGradleCatalogExtension, onGradleSettingsChange } from "@/editor/gradleCatalogGate";
+import { isGradleVersionCatalog, isMavenPom } from "@/platform/buildFiles";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { registerCargoFeatures } from "./cargoFeatures";
@@ -75,11 +76,12 @@ export function versionCompletions(item: DependencyVersions, ctx: CompletionCont
   };
 }
 
-function makeCheck(source: string): ManifestCheck<DependencyVersions[]> {
+function makeCheck(source: string, watch = onBackgroundRequestsChange): ManifestCheck<DependencyVersions[]> {
   return {
     inspection: DEPENDENCY_INSPECTION,
     producer: DEPENDENCY_PRODUCER,
-    fetch: (doc, id) => call(commands.dependencyVersions(doc.doc, null, id)),
+    fetch: async (doc, id) => (backgroundRequestsBlocked() ? [] : call(commands.dependencyVersions(doc.doc, null, id))),
+    watch,
     apply(view, items, text) {
       view.dispatch({ effects: [setVersions.of(items), intentionsChanged.of(null)] });
       return items.flatMap(({ dependency, update }) => {
@@ -100,7 +102,10 @@ function makeCheck(source: string): ManifestCheck<DependencyVersions[]> {
 }
 
 const cargoCheck = makeCheck("Cargo");
-const gradleCheck = makeCheck("Gradle");
+const gradleCheck = makeCheck("Gradle", (recheck) => {
+  const offs = [onBackgroundRequestsChange(recheck), onGradleSettingsChange(recheck)];
+  return () => offs.forEach((off) => off());
+});
 
 function extension(doc: EditorDocContext, check: ManifestCheck<DependencyVersions[]> = cargoCheck): Extension {
   const plugin = manifestCheck(doc, check);
@@ -124,7 +129,7 @@ function gradleCatalogExtension(doc: EditorDocContext): Extension {
 
 function versionCompletion(doc: EditorDocContext): Extension {
   const completion = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
-    if (!isTauri()) return null;
+    if (!isTauri() || (!ctx.explicit && backgroundRequestsBlocked())) return null;
     const id = nextRequestId();
     const text = ctx.state.doc;
     const root = useProject.getState().project?.root;
@@ -146,6 +151,8 @@ function versionCompletion(doc: EditorDocContext): Extension {
   return EditorState.languageData.of(() => [{ openideaCompletion: completion }]);
 }
 
+const isPomPath = (path: string) => isMavenPom(path) || /(?:^|[\\/])pom-[^\\/]+\.xml$/i.test(path);
+
 export function activate(): () => void {
   const offPython = registerPythonRequirements();
   const offCargoFeatures = registerCargoFeatures();
@@ -157,8 +164,8 @@ export function activate(): () => void {
         return [extension(doc), intentionProviders.of(cargoSpecificationIntentions)];
       if (/(?:^|\/)(?:go\.mod|package\.json)$/.test(doc.path)) return versionCompletion(doc);
       if (isPythonManifest(doc.path)) return pythonRequirements(doc);
+      if (isPomPath(doc.path)) return extension(doc, makeCheck("Maven"));
       return gradleCatalogExtension(doc);
-      return [];
     },
   });
   return () => {

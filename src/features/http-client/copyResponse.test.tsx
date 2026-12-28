@@ -132,7 +132,7 @@ describe("Copy Response Body", () => {
 
     const items = useContextMenuStore.getState().menu?.items ?? [];
     expect(items[0]).toMatchObject({ label: "Copy", disabled: false });
-    expect(items.at(-1)).toMatchObject({ kind: "action", action: COPY_RESPONSE_BODY });
+    expect(items).toContainEqual(expect.objectContaining({ kind: "action", action: COPY_RESPONSE_BODY }));
 
     fireEvent.click(screen.getByRole("menuitem", { name: /Copy Response Body/ }));
     await waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("hello world"));

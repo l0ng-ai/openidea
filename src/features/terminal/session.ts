@@ -5,6 +5,8 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { noteCopySource } from "@/platform/clipboardSource";
+import { recordClipboard } from "@/editor/core/clipboardHistory";
+import { openToolPasteHistory, registerToolPasteHistory } from "@/editor/core/view/PasteHistoryDialog";
 import type { Terminal, IDecoration, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { ImageAddon } from "@xterm/addon-image";
@@ -20,6 +22,7 @@ import {
   type TerminalId,
   type TerminalSessionInfo,
 } from "@/platform/ipc";
+import type { TerminalSuggestion } from "@/bindings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { tx } from "@/platform/i18n";
 import {
@@ -47,6 +50,9 @@ import {
   type PromptEnd,
   type SmartCommandController,
 } from "./smartCommands";
+import { CommandCompletion } from "./commandCompletion";
+import type { TypedWord } from "./commandLine";
+import { dialectOf } from "./quote";
 import { installTerminalPaste, pasteIntoTerminal, pasteTerminalClipboard } from "./paste";
 import { ImeCommitGate } from "./imeCommit";
 import { installImeAnchor } from "./imeAnchor";
@@ -184,6 +190,8 @@ const CLEAR_SCROLLBACK_MARKER = "\x1b]133;OpenIDEA;ClearScrollback\x07";
 const CLEAR_LINE_KEY = "\x1b[9999~";
 /** `OSC 133;OpenIDEA;Env;NAME=value` at each prompt: the shell's `PATH` and Python environment. */
 const ENV_MARK = "OpenIDEA;Env;";
+/** `OSC 133;OpenIDEA;History;<shell>;<file>` at each prompt; no file when the shell keeps no history. */
+const HISTORY_MARK = "OpenIDEA;History;";
 const REPORTED_ENV = new Set(["PATH", "VIRTUAL_ENV", "CONDA_PREFIX"]);
 
 /** A short beep for BEL (Settings › Terminal › Audible bell). */
@@ -356,10 +364,12 @@ export class TerminalSession {
   private readonly linkHighlights: LinkHighlightController;
   private readonly pathLinks: ModifierPathLinksController;
   private readonly smartCommands: SmartCommandController;
+  readonly completion: CommandCompletion;
   /** Where the command being typed starts (OSC 133 B), until it runs (C). */
   private promptEnd: PromptEnd | null = null;
   /** The shell's `PATH`, `VIRTUAL_ENV` and `CONDA_PREFIX`, as shell integration reports them. */
   private shellEnv: Record<string, string> = {};
+  private historySource = "";
   private opts: SessionOptions;
   /** The PTY was spawned by the desktop process (an SSH session): its controls bypass remote routing. */
   get desktopPty() {
@@ -537,6 +547,8 @@ export class TerminalSession {
             const value = assignment.slice(eq + 1);
             this.shellEnv = value ? { ...rest, [name]: value } : rest;
           }
+        } else if (data.startsWith(HISTORY_MARK)) {
+          this.historySource = data.slice(HISTORY_MARK.length);
         } else if (data === "B") {
           this.setPromptEnd(this.term.registerMarker(0));
         } else if (data === "C") {
@@ -619,10 +631,25 @@ export class TerminalSession {
       () => (this.snapshot.commandRunning ? null : this.promptEnd),
       () => this.commandContext(),
     );
-    this.disposables.push(this.linkHighlights, this.pathLinks, this.smartCommands, {
+    this.completion = new CommandCompletion(this.term, {
+      prompt: () => (this.snapshot.commandRunning ? null : this.promptEnd),
+      syntax: () => (dialectOf(this.snapshot.title, false) === "fish" ? "fish" : "posix"),
+      mode: () => workflowSettings().terminal.completionPopup,
+      suggest: (word, line) => this.suggestions(word, line),
+      history: (line) => this.pastCommands(line),
+      send: (data) => this.send(data),
+    });
+    this.disposables.push(this.linkHighlights, this.pathLinks, this.smartCommands, this.completion, {
       dispose: () => this.setPromptEnd(undefined),
     });
     this.disposables.push(
+      {
+        dispose: registerToolPasteHistory(
+          this.host,
+          () => this.pasteFromHistory(),
+          () => !!this.clipboardTarget() && this.host.isConnected,
+        ),
+      },
       { dispose: installTerminalPaste(this.host, (text) => this.paste(text), this.clipboardTarget) },
       { dispose: installTerminalDrop(this.host, (text) => this.paste(text), this.clipboardTarget) },
     );
@@ -665,6 +692,18 @@ export class TerminalSession {
   pasteClipboard() {
     if (this.clipboardTarget()) this.focus();
     return pasteTerminalClipboard((text) => this.paste(text), this.clipboardTarget);
+  }
+  pasteFromHistory() {
+    const target = this.clipboardTarget();
+    if (!target) return;
+    openToolPasteHistory(
+      {
+        element: this.host,
+        canPaste: () => this.host.isConnected && target.current(),
+        focus: () => this.focus(),
+      },
+      (text) => this.paste(text),
+    );
   }
   /** Applies Settings › Tools › Terminal changes to a live session. */
   applySettings(t: TerminalSettingsValid) {
@@ -914,6 +953,9 @@ export class TerminalSession {
     }
     // WebKitGTK (Linux) and WebView2 keep the fcitx5 deduplication gate.
     const onKeyDown = (e: KeyboardEvent) => {
+      // Doubao sends VK_NONAME before revising its transcript. Keep xterm from committing
+      // the draft until xtermjs/xterm.js#6398 is fixed in the bundled version.
+      if (os === "windows" && e.isComposing && e.keyCode === 252) return e.stopPropagation();
       // A voice shortcut's Meta would make xterm send the unconverted text.
       if (os === "windows" && this.ime.isComposing && e.key === "Meta") return e.stopPropagation();
       if (e.keyCode === 229) this.ime.begin();
@@ -960,7 +1002,10 @@ export class TerminalSession {
   /** xterm's data event, with one IME commit's repeated emissions collapsed. */
   private fromTerminal(data: string) {
     const text = this.ime.remaining(data);
-    if (text && this.ime.accept(text)) this.input(text);
+    if (text && this.ime.accept(text)) {
+      this.completion.input(text);
+      this.input(text);
+    }
   }
 
   private writePtyOutput(chunk: string) {
@@ -1292,6 +1337,7 @@ export class TerminalSession {
   copySelection(): boolean {
     const text = this.term.getSelection();
     if (!text) return false;
+    recordClipboard(text);
     noteCopySource(text, { kind: "terminal", title: this.snapshot.appTitle ?? this.snapshot.title });
     void writeClipboardText(text).catch(() => undefined);
     return true;
@@ -1308,11 +1354,29 @@ export class TerminalSession {
   private setPromptEnd(marker: IMarker | undefined, x = this.term.buffer.active.cursorX) {
     this.promptEnd?.marker.dispose();
     this.promptEnd = marker ? { marker, x } : null;
+    if (!marker) this.completion.close();
     this.smartCommands.refresh();
   }
 
   private commandContext(): TerminalCommandContext {
     return { cwd: this.snapshot.cwd, env: this.shellEnv };
+  }
+
+  private async pastCommands(line: string): Promise<string[] | null> {
+    const source = this.historySource;
+    return !source || source.endsWith(";") ? null : call(commands.termHistory(source, line));
+  }
+
+  private async suggestions(word: TypedWord, line: string): Promise<TerminalSuggestion[]> {
+    const remote = commandSession();
+    // An older server.
+    if (remote && !remote.commands.includes("term_completions")) return [];
+    const { value, command, directoriesOnly } = word;
+    const { cwd } = this.snapshot;
+    const path = this.shellEnv.PATH ?? null;
+    const fish =
+      this.ptyId !== null && dialectOf(this.snapshot.title, false) === "fish" ? { terminal: this.ptyId, line } : null;
+    return call(commands.termCompletions({ cwd, path, word: value, command, directoriesOnly, fish }));
   }
 
   /** The command typed at the prompt when the IDE recognises it (Run Highlighted Command). */
@@ -1375,6 +1439,13 @@ export class TerminalSession {
     }
     this.pendingFocus = false;
     this.term.focus();
+  }
+
+  /** The box on screen of a cell of the visible rows. */
+  cellRect(x: number, y: number): DOMRect {
+    const screen = this.term.element?.querySelector(".xterm-screen")?.getBoundingClientRect() ?? new DOMRect();
+    const [width, height] = [screen.width / this.term.cols, screen.height / this.term.rows];
+    return new DOMRect(screen.left + x * width, screen.top + y * height, width, height);
   }
 
   /** Fits again after the tool window is shown or its box changes. */

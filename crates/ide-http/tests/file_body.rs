@@ -141,7 +141,9 @@ fn a_saved_text_body_still_loads() {
     let json = r#"{"entry":{"id":"e1","timeMs":1.0,"name":null,"method":"POST","url":"http://x","status":200,"totalMs":3.0,"file":null,"error":null},"request":{"name":null,"method":"POST","url":"http://x","headers":[],"body":"{\"a\": 1}"},"response":null}"#;
     std::fs::write(dir.path().join("e1.json"), json).unwrap();
     let exchange = History::new(dir.path().to_path_buf()).get("e1").unwrap();
-    assert_eq!(serde_json::to_string(&exchange).unwrap(), json);
+    // Saved again, it gains the gRPC status an HTTP request does not have.
+    let saved = json.replace(r#""totalMs":3.0,"#, r#""totalMs":3.0,"grpcStatus":null,"#);
+    assert_eq!(serde_json::to_string(&exchange).unwrap(), saved);
 }
 
 fn to_curl(dir: &Path, text: &str) -> String {

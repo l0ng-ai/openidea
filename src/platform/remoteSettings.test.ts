@@ -12,6 +12,7 @@ import {
   provideRemoteRetryPrompt,
   remoteLocation,
   remoteRouting,
+  routeNewProject,
   useRemote,
   useRemoteProgress,
 } from "./remote";
@@ -443,6 +444,24 @@ describe("remote client settings", () => {
     expect(useRemote.getState().session).toBeNull();
     expect(invoke.mock.calls.filter(([cmd]) => cmd === "remote_disconnect").length).toBeGreaterThanOrEqual(1);
   });
+  it("runs the New Project window's commands in the distribution and the others here", async () => {
+    invoke.mockImplementation(async (cmd: string) => (cmd === "remote_new_project_invoke" ? "[]" : null));
+    routeNewProject("Debian");
+    try {
+      await commands.scaffoldCatalog();
+      await commands.wslResolve("C:/work");
+      routeNewProject(null);
+      await commands.scaffoldCatalog();
+    } finally {
+      routeNewProject(null);
+    }
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+      "remote_new_project_invoke",
+      "wsl_resolve",
+      "scaffold_catalog",
+    ]);
+    expect(invoke.mock.calls[0]?.[1]).toMatchObject({ distro: "Debian", cmd: "scaffold_catalog" });
+  });
   it("overlays the project snapshot used by the settings window", async () => {
     invoke.mockImplementation(async (cmd: string) =>
       cmd === "remote_invoke" ? JSON.stringify({ root: "/remote", settings: remote }) : local,
@@ -519,6 +538,24 @@ describe("remote client settings", () => {
       editor: { fontSize: 19, tabSize: 8 },
     });
   });
+  it("keeps Inheritors off for SSH projects without overwriting the host's editor preferences", async () => {
+    const key = "editor.inlay.codeVisionInheritors";
+    const inlay = { codeVision: true, codeVisionUsages: true, codeVisionAuthor: true, codeVisionInheritors: false };
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "remote_invoke" ? JSON.stringify(remote) : { ...local, editor: { ...local.editor, inlay } },
+    );
+    const settings = await call(commands.settingsSet("global", key, "false"));
+    expect(invoke).toHaveBeenCalledWith("settings_set", { scope: "global", key, value: "false" }, undefined);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "remote_invoke",
+      expect.objectContaining({ cmd: "settings_set" }),
+      undefined,
+    );
+    expect(settings).toMatchObject({ editor: { inlay, tabSize: 2 } });
+    await loadSettings();
+    expect(useProject.getState().settings?.editor?.inlay).toMatchObject(inlay);
+  });
+
   it("writes a client preference only to local global settings and returns merged settings", async () => {
     const settings = await call(commands.settingsSet("project", "editor.fontSize", "19"));
     expect(invoke).toHaveBeenCalledWith(

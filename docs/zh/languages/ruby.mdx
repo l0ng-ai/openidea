@@ -42,6 +42,10 @@ ERB 文件（`.erb`、`.html.erb` 等）只有语法高亮，没有语言服务�
 
 对于带有 `else` 的 `unless`，**将“unless”替换为“if”** 会交换两个分支，注释随分支一起移动；如果条件是否定形式，则只去掉否定。如果某个分支读取了只在另一个分支中赋值的局部变量，则不提供此操作，因为 Ruby 会根据先后顺序判断该名称是变量还是方法；条件中包含 heredoc 时也不提供。
 
+### 代码块定界符
+
+光标位于代码块的 `{`、`}`、`do`、`end` 或参数上时，按 `⌥⏎` / `Alt+Enter` 可换用另一种写法：**将“\{ \}”替换为“do end”** 把 `items.each { |i| p i }` 变为 `items.each do |i| p i end`，**将“do end”替换为“\{ \}”** 则相反。换行保持不变。如果代码块会因此归属另一个方法（例如 `puts items.map { |i| i * 2 }` 或 `it "works" do … end`），或者 `do` 代码块自带 `rescue` 或 `ensure`，则不提供此操作。
+
 ## 运行与测试
 
 项目根目录有 `Gemfile`、`Rakefile`、`.ruby-version`、`config.ru` 或 `.gemspec` 时，会自动检测：

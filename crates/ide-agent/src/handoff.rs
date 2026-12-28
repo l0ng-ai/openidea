@@ -90,6 +90,7 @@ impl Task {
         s.task.commands = commands;
         s.task.capabilities = capabilities;
         s.task.usage = None;
+        s.invalidate_context_usage();
         s.task.stats = Box::default();
         s.task.resets_ms = None;
         s.task.prompt_suggestions.clear();

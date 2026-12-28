@@ -60,14 +60,14 @@ A test run opens a tab in the **Run** tool window with the test tree next to the
 - **⋯ › Test Runner Options › Track Running Test** selects each test, with its output, as it starts while the run is in progress. It is on by default.
 - **⋯ › Test Runner Options › Navigate with Single Click** opens the source of the test you select with a click or the arrow keys, and leaves the focus in the tree. It is off by default.
 - Right-click a test or a selection for **Run '…'**, **Debug '…'** and **Jump to Source**.
-- For an assertion failure with expected and actual values, **Show Diff** opens them side by side. It reads them from the output of JUnit, TestNG, Jest, Vitest, Playwright, pytest, PHPUnit, Rust, xUnit, NUnit, MSTest, Minitest and others.
+- For an assertion failure with expected and actual values, **Show Diff** opens them side by side. It reads them from the output of JUnit, TestNG, Jest, Vitest, Playwright, pytest, PHPUnit, Rust, xUnit, NUnit, MSTest, Minitest, Zig and others.
 - For a Jest or Vitest snapshot mismatch, **Update Snapshot** (on the test or its file or suite, above the failure output, and in the gutter run menu) reruns just those tests with `-u`, so only their snapshots are rewritten.
 
 Detected test configurations show results in the tree automatically. For your own configuration, turn on **Modify options › Show results in the test runner**.
 
 ### Save and open results
 
-**⋯ › Export Test Results…** in the test tree toolbar saves the results of a finished run as an HTML report or as XML. **⋯ › Import Tests from File…** (also in **Find Action…**) opens such an XML file, or a JUnit XML report from a CI job, in a tab of its own with the same tree, output and **Show Diff**. **Jump to Source** works for tests whose file the report names, and for failed JVM tests. It also reads the XML that IntelliJ IDEA exports. Imported tests can't be rerun from that tab, and they don't change the icons in the gutter.
+**⋯ › Export Test Results…** in the test tree toolbar saves the results of a finished run as an HTML report or as XML. **⋯ › Import Tests from File…** (also in **Find Action…**) opens such an XML file, or a JUnit XML report from a CI job, in a tab of its own with the same tree, output and **Show Diff**. To see a whole build, select all the files of its report folder, such as `surefire-reports` or `build/test-results/test`: JUnit XML reports picked together share one tree. **Jump to Source** works for tests whose file the report names, and for failed JVM tests. It also reads the XML that IntelliJ IDEA exports. Imported tests can't be rerun from that tab, and they don't change the icons in the gutter.
 
 ## Rerun tests
 

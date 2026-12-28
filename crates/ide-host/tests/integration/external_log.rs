@@ -112,6 +112,52 @@ async fn external_history_is_readable_and_never_becomes_a_write_target() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_claude_worktree_external_log_is_not_shadowed_by_outer_project_repo() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let root = base.join("repo");
+    let wt = root.join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::write(root.join("tests/test_web_x.py"), "main_version\n").unwrap();
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "initial"]);
+    git(&root, &["worktree", "add", "-b", "worktree-agent-ae25bd8706bde6c50", wt.to_str().unwrap()]);
+    std::fs::write(wt.join("tests/test_web_x.py"), "wt_committed\n").unwrap();
+    std::fs::write(wt.join("tests/committed.py"), "x = 1\n").unwrap();
+    git(&wt, &["add", "."]);
+    git(&wt, &["commit", "-m", "wt commit"]);
+    let wt_head = git(&wt, &["rev-parse", "HEAD"]);
+    std::fs::write(wt.join("tests/test_web_x.py"), "wt_uncommitted\n").unwrap();
+    // Also test a file deleted in the worktree (absent on disk).
+    std::fs::remove_file(wt.join("tests/committed.py")).unwrap();
+
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, true, false).unwrap();
+    let _project = host.open_project("main", &root).unwrap();
+
+    vcs::vcs_open_external_log(&host, "main", wt.clone()).await.unwrap();
+    // Reads inside the nested `.claude/worktrees/<name>` resolve against the worktree, not outer `repo`.
+    assert_eq!(
+        vcs::vcs_file_at(&host, "main", wt.join("tests/test_web_x.py"), Some("HEAD".into())).await.unwrap().as_deref(),
+        Some("wt_committed\n")
+    );
+    assert_eq!(
+        vcs::vcs_file_at(&host, "main", wt.join("tests/committed.py"), Some(wt_head)).await.unwrap().as_deref(),
+        Some("x = 1\n")
+    );
+    // Reads in the main checkout still resolve against the outer project repo.
+    assert_eq!(
+        vcs::vcs_file_at(&host, "main", root.join("tests/test_web_x.py"), Some("HEAD".into()))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("main_version\n")
+    );
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revision_images_use_the_selected_git_blob_and_window() {
     let temp = tempfile::tempdir().unwrap();
     let base = ide_core::canonicalize(temp.path()).unwrap();

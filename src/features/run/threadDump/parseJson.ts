@@ -1,6 +1,6 @@
 // Reader for `Thread.dump_to_file -format=json`, used for virtual threads, which the text dump omits.
 
-import { threadLabel, type DeadlockLink, type DumpThread, type ThreadState } from "./parse";
+import type { DumpThread, ThreadState } from "./parse";
 
 interface JsonThread {
   tid?: unknown;
@@ -79,55 +79,4 @@ export function virtualThreads(json: string): DumpThread[] {
     }
   }
   return result;
-}
-
-/**
- * Cycles in the wait-for graph of monitor contention; each thread waits on at most one lock.
- * Only BLOCKED threads (`blockedOn`) have an edge: a thread in wait() or parked waits for a
- * notify or unpark, which is no deadlock. The same thread still lists the monitor it wait()s on
- * as owned, so that listing does not make it the owner.
- */
-export function monitorCycles(threads: DumpThread[]): DeadlockLink[][] {
-  const ownerOf = new Map<string, number>();
-  threads.forEach((t, i) => {
-    for (const lock of t.holds) {
-      if (lock === t.waitsOn && t.state !== "BLOCKED") continue;
-      if (!ownerOf.has(lock)) ownerOf.set(lock, i);
-    }
-  });
-
-  const next = threads.map((t, i) => {
-    const owner = t.state === "BLOCKED" && t.waitsOn !== null ? ownerOf.get(t.waitsOn) : undefined;
-    return owner === undefined || owner === i ? -1 : owner;
-  });
-
-  const label = (i: number) => {
-    const t = threads[i];
-    return (t && threadLabel(t)) || `#${i}`;
-  };
-
-  const done = new Set<number>();
-  const cycles: DeadlockLink[][] = [];
-  for (let start = 0; start < threads.length; start++) {
-    const path: number[] = [];
-    let at = start;
-    while (at !== -1 && !done.has(at) && !path.includes(at)) {
-      path.push(at);
-      at = next[at] ?? -1;
-    }
-    if (at !== -1 && path.includes(at)) {
-      const members = path.slice(path.indexOf(at));
-      const first = members.indexOf(Math.min(...members));
-      const ordered = [...members.slice(first), ...members.slice(0, first)];
-      cycles.push(
-        ordered.map((i) => ({
-          thread: label(i),
-          waitsFor: threads[i]?.waitsOn ?? "",
-          heldBy: label(next[i] ?? i),
-        })),
-      );
-    }
-    for (const i of path) done.add(i);
-  }
-  return cycles;
 }

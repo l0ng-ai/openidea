@@ -443,20 +443,22 @@ export interface EndpointEntry {
 
 export interface EndpointProvider {
   id: string;
+  /** Stands in until the provider of the same id loads; taking its place changes no endpoints. */
+  placeholder?: boolean;
   endpoints(root: string): Promise<EndpointEntry[]>;
 }
 
 const endpointProviders = new Map<string, EndpointProvider>();
-const endpointListeners = new Set<() => void>();
-export function onEndpointsChanged(listener: () => void): () => void {
+const endpointListeners = new Set<(providersChanged: boolean) => void>();
+export function onEndpointsChanged(listener: (providersChanged: boolean) => void): () => void {
   endpointListeners.add(listener);
   return () => {
     endpointListeners.delete(listener);
   };
 }
-/** Endpoints a provider reports may have changed: `onEndpointsChanged` listeners ask again. */
-export function endpointsChanged() {
-  notifyEach(endpointListeners, (listener) => listener(), "endpoints changed");
+/** Endpoints a provider reports, or the providers themselves, may have changed: `onEndpointsChanged` listeners ask again. */
+export function endpointsChanged(providersChanged = false) {
+  notifyEach(endpointListeners, (listener) => listener(providersChanged), "endpoints changed");
 }
 
 const runConfigurationsListeners = new Set<() => void>();
@@ -472,12 +474,13 @@ export function runConfigurationsChanged() {
 }
 
 export function registerEndpointProvider(p: EndpointProvider): () => void {
+  const replaced = endpointProviders.get(p.id);
   endpointProviders.set(p.id, p);
-  endpointsChanged();
+  if (!replaced?.placeholder) endpointsChanged(true);
   return () => {
     if (endpointProviders.get(p.id) === p) {
       endpointProviders.delete(p.id);
-      endpointsChanged();
+      endpointsChanged(true);
     }
   };
 }

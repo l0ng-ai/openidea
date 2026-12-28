@@ -4,7 +4,7 @@ import {
   fromNavigationHistory,
   isDismissed,
   recordLocation,
-  renameLocations,
+  dropLocations,
   type RecentLocation,
 } from "../common/locations";
 import { useI18n } from "@/platform/i18n";
@@ -89,7 +89,7 @@ describe("recent locations", () => {
   });
 
   it("drops removed files", () => {
-    expect(renameLocations([loc("/d/a", 1), loc("/e", 1)], "/d", null).map((l) => l.path)).toEqual(["/e"]);
+    expect(dropLocations([loc("/d/a", 1), loc("/e", 1)], ["/d"]).map((l) => l.path)).toEqual(["/e"]);
   });
 
   it("normalises editor navigation history entries", () => {

@@ -54,17 +54,49 @@ const attr = (e: Element, name: string) => {
   return value === null ? null : plain(value);
 };
 
-/** Null for a file that isn't a test report. */
-export function parseTestReport(xml: string): ImportedTests | null {
+/** One tree for the JUnit XML reports of a build: Surefire, Gradle and others write a file per test class. */
+export interface JunitTree extends ImportedTests {
+  unique: ReturnType<typeof uniquePaths>;
+  /** Keys of the paths that hold tests, and of the tests' own. No path is both: only leaves are counted. */
+  groups: Set<string>;
+  tests: Set<string>;
+}
+
+export function junitTree(): JunitTree {
+  const groups = new Set<string>();
+  return { results: new TestResults(), name: null, output: [], unique: uniquePaths(groups), groups, tests: new Set() };
+}
+
+const pathKey = (path: readonly string[]) => JSON.stringify(path);
+
+/** The path of a group of tests, numbered where a test has it already. */
+function groupPath({ groups, tests }: JunitTree, names: readonly string[]): string[] {
+  let path: string[] = [];
+  for (const name of names) {
+    let next = [...path, name];
+    for (let n = 1; tests.has(pathKey(next)); n++) next = [...path, `${name} #${n}`];
+    path = next;
+    groups.add(pathKey(path));
+  }
+  return path;
+}
+
+/** Null for a file that isn't a test report. A JUnit one is added to `junit`, which is then the result. */
+export function parseTestReport(xml: string, junit = junitTree()): ImportedTests | null {
   const doc = new DOMParser().parseFromString(parseableXml(xml), "application/xml");
   const root = doc.documentElement;
   if (!root || doc.querySelector("parsererror")) return null;
   const exported = root.localName === "testrun";
   if (!exported && !/^testsuites?$/.test(root.localName)) return null;
+  if (!exported) {
+    readJunit(root, junit);
+    junit.results.finish(null);
+    return junit;
+  }
   const results = new TestResults();
-  const output = exported ? readTestRun(root, results) : readJunit(root, results);
+  readTestRun(root, results);
   results.finish(null);
-  return { results, name: exported ? attr(root, "name") : null, output };
+  return { results, name: attr(root, "name"), output: [] };
 }
 
 const childrenNamed = (e: Element, ...names: string[]) =>
@@ -84,16 +116,15 @@ const fileLocation = (file: string, line: number | undefined): TestLocation => (
 });
 
 /** Sibling tests may share a name (repeated or parameterized ones), tree paths may not: later ones are numbered. */
-function uniquePaths(): (parent: readonly string[], name: string) => string[] {
+function uniquePaths(taken: ReadonlySet<string> = new Set()): (parent: readonly string[], name: string) => string[] {
   const used = new Map<string, number>();
-  const key = (path: readonly string[]) => JSON.stringify(path);
   return (parent, name) => {
-    const first = key([...parent, name]);
+    const first = pathKey([...parent, name]);
     let n = used.get(first) ?? 0;
     let path = [...parent, name];
-    while (used.has(key(path))) path = [...parent, `${name} #${++n}`];
+    while (used.has(pathKey(path)) || taken.has(pathKey(path))) path = [...parent, `${name} #${++n}`];
     used.set(first, Math.max(n, 1));
-    used.set(key(path), 1);
+    used.set(pathKey(path), 1);
     return path;
   };
 }
@@ -106,7 +137,7 @@ const TESTRUN_STATUS: Partial<Record<string, TestStatus>> = {
   terminated: "skipped",
 };
 
-function readTestRun(root: Element, results: TestResults): string[] {
+function readTestRun(root: Element, results: TestResults) {
   const unique = uniquePaths();
   let failedSuites = 0;
   const visit = (parent: Element, parentPath: string[]) => {
@@ -159,12 +190,10 @@ function readTestRun(root: Element, results: TestResults): string[] {
       durationMs: numberOf(root.getAttribute("duration")),
     },
   ]);
-  return [];
 }
 
-function readJunit(root: Element, results: TestResults): string[] {
-  const unique = uniquePaths();
-  const rest: string[] = [];
+function readJunit(root: Element, tree: JunitTree) {
+  const { results, output, unique, tests } = tree;
   const visit = (suite: Element, parentPath: string[]) => {
     const suiteName = (suite.localName === "testsuite" && attr(suite, "name")) || "";
     const suitePath = suiteName ? [...parentPath, suiteName] : parentPath;
@@ -179,9 +208,11 @@ function readJunit(root: Element, results: TestResults): string[] {
       // node:test writes "test" for every class, jest-junit the test's own name: the suites say more.
       const named = className && className !== "test" && className !== attr(e, "name");
       const group = named || !suitePath.length ? [className || "Tests"] : suitePath;
-      groups.set(JSON.stringify(group), group);
+      const at = groupPath(tree, group);
+      groups.set(JSON.stringify(group), at);
       const report = readCase(e, className || group.at(-1)!);
-      const path = unique(group, report.name);
+      const path = unique(at, report.name);
+      tests.add(pathKey(path));
       // `failure`: lines no cap leaves out (`addOutput`).
       results.apply(testReportEvents([report]).map((event) => ({ ...event, path, failure: true })));
       const node = results.node(path);
@@ -198,10 +229,9 @@ function readJunit(root: Element, results: TestResults): string[] {
         ? [...groups.values()][0]
         : (groups.get(JSON.stringify(suitePath)) ?? groups.get(JSON.stringify([suiteName])));
     if (group) addOutput(results.node(group), printed);
-    else for (const line of printed.split("\n")) rest.push(line);
+    else for (const line of printed.split("\n")) output.push(line);
   };
   visit(root, []);
-  return rest;
 }
 
 function readCase(e: Element, className: string): TestCaseReport {

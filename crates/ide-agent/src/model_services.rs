@@ -1,6 +1,6 @@
 //! Adapt a shared service to each supported CLI at launch time.
 use crate::{AgentManager, AgentSource, EnvSecrets, provider::ProviderSpec};
-use ide_ai::{AiCatalog, AiProtocol, AiService, ResolvedModel};
+use ide_ai::{AiCatalog, AiModel, AiProtocol, AiService, ResolvedModel};
 use ide_core::{IdeError, IdeResult};
 use serde_json::json;
 
@@ -31,6 +31,18 @@ impl AgentManager {
     pub fn resolve_model_service(&self, mut service: AiService) -> IdeResult<AiService> {
         AiCatalog::read(self.service_store()?)?.prepare(&mut service)?;
         Ok(service)
+    }
+
+    /// The saved service `id` with its key, and its enabled model; for requests the host makes itself.
+    pub fn model_of_service(&self, id: &str, model: &str, protocol: AiProtocol) -> IdeResult<(AiService, AiModel)> {
+        let catalog = AiCatalog::read(self.service_store()?)?;
+        let service = catalog.services.into_iter().find(|s| s.id == id);
+        service
+            .and_then(|s| {
+                let model = s.models.iter().find(|m| m.enabled && m.id == model && m.protocol == protocol)?.clone();
+                Some((s, model))
+            })
+            .ok_or_else(|| IdeError::not_found("This model is no longer available. Choose another one in Settings."))
     }
 
     pub fn set_model_services(&self, settings: AiCatalog) -> IdeResult<AiCatalog> {

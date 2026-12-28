@@ -33,6 +33,7 @@ function base(rc: RunConfig, adapter: string, cwd: string): LaunchConfig {
     args: [],
     cwd,
     env: { ...rc.env },
+    ...(rc.elevated ? { elevated: true } : {}),
     extraJson: null,
   };
 }

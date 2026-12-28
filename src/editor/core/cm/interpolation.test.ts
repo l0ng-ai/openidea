@@ -110,10 +110,12 @@ describe("frontend string interpolation", () => {
     ["Scala", '"""say "hi""""'],
     ["Scala", 's"""say "hi""""'],
     ["Groovy", '"""say "hi""""'],
+    ["Groovy", "'''say 'hi''''"],
+    ["Groovy", "'''$a\n${1}'''''"],
   ])("%s ends a raw string at the last of its closing quotes in %s", async (mode, literal) => {
     const out = await tokens(mode, `f(${literal}, 1)\nval after = 2`);
     const string = out.filter((t) => t.style === "tok-string");
-    const from = literal.indexOf('"');
+    const from = literal.search(/["']/);
     expect(string.map((t) => t.text).join("")).toBe(literal.slice(from).replace("\n", ""));
     expect(out.filter((t) => t.style === "tok-number").map((t) => t.text)).toEqual(["1", "2"]);
   });

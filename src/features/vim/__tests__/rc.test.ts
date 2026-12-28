@@ -37,6 +37,18 @@ describe("ideavimrc parsing", () => {
     );
   });
 
+  it("reads the search options (#13717)", () => {
+    expect(parseVimrc("set ignorecase smartcase\nset hlsearch\nset incsearch\nset noic")).toEqual({
+      commands: [
+        { kind: "set", name: "ignorecase", value: true },
+        { kind: "set", name: "smartcase", value: true },
+        { kind: "set", name: "ic", value: false },
+      ],
+      ignored: [],
+    });
+    expect(parseVimrc("set nohlsearch").ignored.map((i) => i.reason)).toEqual(["option not supported: nohlsearch"]);
+  });
+
   it("parses set with Vim's =, +=, -= and ^= forms", () => {
     expect(parseVimrc("set clipboard=unnamedplus").commands).toEqual([
       { kind: "set", name: "clipboard", value: "unnamedplus" },
@@ -424,7 +436,7 @@ describe(":action ids", () => {
 
 describe("source", () => {
   it("applies the sourced file in place, sharing the leader", () => {
-    const sources = new Map([["~/.vimrc", 'let mapleader = ","\nset textwidth=80\nset hlsearch\nnmap <leader>a b']]);
+    const sources = new Map([["~/.vimrc", 'let mapleader = ","\nset textwidth=80\nset scrolloff=5\nnmap <leader>a b']]);
     const { commands, ignored } = parseVimrc("nmap x y\nsource ~/.vimrc\nnmap <leader>c d", sources);
     expect(commands).toEqual([
       { kind: "map", mode: "normal", noremap: false, lhs: "x", rhs: "y" },
@@ -433,7 +445,7 @@ describe("source", () => {
       { kind: "map", mode: "normal", noremap: false, lhs: ",c", rhs: "d" },
     ]);
     expect(ignored).toEqual([
-      { file: "~/.vimrc", line: 3, text: "set hlsearch", reason: "option not supported: hlsearch" },
+      { file: "~/.vimrc", line: 3, text: "set scrolloff=5", reason: "option not supported: scrolloff" },
     ]);
   });
 

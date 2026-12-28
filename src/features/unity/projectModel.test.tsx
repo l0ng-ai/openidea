@@ -4,7 +4,7 @@ import type { ProjectInfo, UnityProjectModel } from "@/platform/ipc";
 
 const mocks = vi.hoisted(() => ({
   model: vi.fn(),
-  cancel: vi.fn(),
+  cancel: vi.fn(async () => {}),
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();

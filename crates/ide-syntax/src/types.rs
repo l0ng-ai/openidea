@@ -185,13 +185,13 @@ pub struct StructuralRanges {
     pub next_declaration: Option<SyntaxNode>,
 }
 
-/// A statement written with another keyword (`rewrite_at`), the meaning unchanged.
+/// Code written with other keywords (`rewrite_at`), the meaning unchanged.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SyntaxRewrite {
-    /// The keyword now, e.g. `if`.
+    /// The keyword now, e.g. `if`, or the pair of delimiters, e.g. `{ }`.
     pub from: String,
-    /// The keyword after `edits`, e.g. `unless`.
+    /// The keyword after `edits`, e.g. `unless` or `do end`.
     pub to: String,
     /// Edits of the document that do not overlap, the keyword's first.
     pub edits: Vec<TextEdit>,

@@ -2,6 +2,7 @@
  * the editor text and provider epoch; hover and click share bounded requests. */
 import type { EditorView } from "@codemirror/view";
 import type { Location } from "@/platform/ipc";
+import { editorSupportPending, editorSupportReady } from "./pendingSupport";
 
 export interface NavigationMatch {
   from: number;
@@ -51,6 +52,7 @@ const caches = new WeakMap<
   }
 >();
 export async function contributedNavigation(view: EditorView, offset: number): Promise<NavigationMatch | null> {
+  if (editorSupportPending()) await editorSupportReady();
   if (!providers.size) return null;
   const text = view.state.doc;
   let cache = caches.get(view);

@@ -29,9 +29,22 @@ export function copiedJavaType(from: string, to: string): { oldName: string; new
   return JAVA_IDENTIFIER.test(oldName) && JAVA_IDENTIFIER.test(newName) ? { oldName, newName } : null;
 }
 
+const CONSTRUCTORS = new Set(["ConstructorDeclaration", "CompactConstructorDeclaration"]);
+
+const ANNOTATIONS = new Set(["Annotation", "MarkerAnnotation"]);
+
+/** Whether `node` names the type its parent declares or constructs. */
 function isTypeDefinition(node: SyntaxNode): boolean {
-  const parent = node.parent;
-  return !!parent && (TYPE_DECLARATIONS.has(parent.name) || parent.name === "ConstructorDeclaration");
+  const parent = node.parent?.name ?? "";
+  // The grammar has the name of an `@interface` as a plain identifier.
+  if (node.name === "Identifier") return parent === "AnnotationTypeDeclaration";
+  return node.name === "Definition" && (TYPE_DECLARATIONS.has(parent) || CONSTRUCTORS.has(parent));
+}
+
+/** Whether `node` is the type name of an annotation: `Foo` in `@Foo` and `@its.package.Foo`. */
+function isAnnotationName(node: SyntaxNode): boolean {
+  const name = node.parent?.name === "ScopedIdentifier" && !node.nextSibling ? node.parent : node;
+  return ANNOTATIONS.has(name.parent?.name ?? "");
 }
 
 const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\/|\/\/.*|\s+/g, "");
@@ -41,6 +54,16 @@ function previous(node: SyntaxNode): SyntaxNode | null {
   let prev = node.prevSibling;
   while (prev && /Annotation|Comment|TypeArguments/.test(prev.name)) prev = prev.prevSibling;
   return prev;
+}
+
+/** The token after `node`, past comments. */
+function following(node: SyntaxNode): SyntaxNode | null {
+  let next: SyntaxNode | null = node;
+  do {
+    while (next && !next.nextSibling) next = next.parent;
+    next = next?.nextSibling ?? null;
+  } while (next && /Comment/.test(next.name));
+  return next;
 }
 
 /** Whether the name at `node` can mean the file's own type: `Foo` unless `hidden`, or `its.package.Foo`, not `other.Foo`. */
@@ -61,10 +84,11 @@ function namesOwnType(node: SyntaxNode, text: string, packageName: string, hidde
 }
 
 /** The definition of the type `name` declared directly in `body`. */
-function typeDefinition(body: SyntaxNode, text: string, name: string): SyntaxNode | undefined {
+function typeDefinition(body: SyntaxNode, text: string, name: string): SyntaxNode | null | undefined {
   return [...TYPE_DECLARATIONS]
-    .flatMap((type) => body.getChildren(type).flatMap((d) => d.getChildren("Definition")))
-    .find((d) => text.slice(d.from, d.to) === name);
+    .flatMap((type) => body.getChildren(type))
+    .map((d) => d.getChild("Definition") ?? d.getChild("Identifier"))
+    .find((d) => d && text.slice(d.from, d.to) === name);
 }
 
 /** Where in `node` a member or local type `name` hides the top-level one: a local type only from its declaration on. */
@@ -72,6 +96,12 @@ function hiddenRange(node: SyntaxNode, text: string, name: string): { from: numb
   if (node.name === "Block" || node.name === "ConstructorBody") {
     const local = typeDefinition(node, text, name);
     return local ? { from: local.from, to: node.to } : null;
+  }
+  if (node.name === "RecordDeclaration") {
+    // A record's members are in scope in its header too.
+    const body = node.getChild("RecordBody");
+    const header = node.getChild("RecordHeader") ?? body;
+    return body && header && typeDefinition(body, text, name) ? { from: header.from, to: body.to } : null;
   }
   if (!node.name.endsWith("Body")) return null;
   const members = node.getChild("EnumBodyDeclarations") ?? node;
@@ -99,9 +129,9 @@ export function renameJavaTypeEdits(text: string, oldName: string, newName: stri
       const node = ref.node;
       const renamed =
         ref.name === "TypeName" ||
-        (ref.name === "Definition" && isTypeDefinition(node)) ||
-        // A qualifier: `Foo.CONSTANT`, `Foo.this`, `Foo.of()`.
-        (ref.name === "Identifier" && /^\s*(\.|::)/.test(text.slice(ref.to, ref.to + 8)));
+        isTypeDefinition(node) ||
+        // `@Foo`, or a qualifier: `Foo.CONSTANT`, `Foo.this`, `Foo.of()`.
+        (ref.name === "Identifier" && (isAnnotationName(node) || /^(\.|::)$/.test(following(node)?.name ?? "")));
       if (!renamed) return;
       const isHidden = hidden.some((h) => ref.from >= h.from && ref.to <= h.to);
       if (namesOwnType(node, text, packageName, isHidden)) edits.push({ from: ref.from, to: ref.to, insert: newName });

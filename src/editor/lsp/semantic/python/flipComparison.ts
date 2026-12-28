@@ -57,16 +57,30 @@ function comparisonAround(node: SyntaxNode | null): SyntaxNode | null {
   return null;
 }
 
-/** The changes that flip the comparison at `pos`, or null when there is none to flip. */
-function flipAt(state: EditorState, pos: number): Flip | null {
+/** Whether what follows `node` is parsed: `a < b` may turn out to be the start of `a < b < c`. */
+export function isParsedPast(state: EditorState, node: SyntaxNode): boolean {
+  const parsed = syntaxTree(state).length;
+  return parsed >= state.doc.length || /\S/.test(state.sliceDoc(node.to, parsed));
+}
+
+/** The innermost `a < b` at `pos`, unless its operator can't be changed on its own. */
+export function comparisonAt(state: EditorState, pos: number): SyntaxNode | null {
   const tree = syntaxTree(state);
   const node = comparisonAround(tree.resolveInner(pos, 1)) ?? comparisonAround(tree.resolveInner(pos, -1));
-  // The rest of a long file may not be parsed yet.
-  if (!node || hasError(node) || (node.to >= tree.length && tree.length < state.doc.length)) return null;
+  if (!node || hasError(node) || !isParsedPast(state, node)) return null;
+  // The parser reads `match (a) < b:` as an annotation of `match (a) < b`.
+  if (node.parent?.name === "AssignStatement" && node.nextSibling?.name === "TypeDef") return null;
+  // `a < b < c` compares `b` twice, so neither half can be changed alone.
+  if (isComparison(node.firstChild) || isComparison(node.parent) || isPrintedAsSource(node)) return null;
+  return node;
+}
+
+/** The changes that flip the comparison at `pos`, or null when there is none to flip. */
+function flipAt(state: EditorState, pos: number): Flip | null {
+  const node = comparisonAt(state, pos);
+  if (!node) return null;
   const left = node.firstChild!;
   const right = node.lastChild!;
-  // `a < b < c` compares `b` twice, so neither half can be flipped alone.
-  if (isComparison(left) || isComparison(node.parent) || isPrintedAsSource(node)) return null;
   // The other order would read the name before it is assigned, or assign it before it is read.
   if (usesNameBoundIn(state, left, right) || usesNameBoundIn(state, right, left)) return null;
 

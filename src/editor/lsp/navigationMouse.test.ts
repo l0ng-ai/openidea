@@ -180,6 +180,46 @@ describe("mouse navigation", () => {
       expect(click({ button: 1 }).defaultPrevented).toBe(false);
     });
 
+    it("cancels a middle press inside an existing selection on Windows when rectangular selection is active (#14274)", async () => {
+      usePlatform.setState({ os: "windows" });
+      useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+      view.setState(
+        EditorState.create({
+          doc: "service.run()",
+          selection: { anchor: 8, head: 11 },
+          extensions: [
+            lspDoc.of({ doc: 1, path: "/p/Main.java", language: "java", uiMode: "Java", readOnly: false }),
+            multiCaretMouse,
+            navigationExtension(),
+          ],
+        }),
+      );
+      document.getSelection()?.removeAllRanges();
+      const event = click({ button: 1, detail: 1 });
+      expect(event.defaultPrevented).toBe(true);
+      view.contentDOM.dispatchEvent(new MouseEvent("mouseup", { button: 1, bubbles: true }));
+      await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+      expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "definition", true);
+    });
+
+    it.each(["macos", "linux"] as const)("does not cancel a middle press inside a selection on %s", (os) => {
+      usePlatform.setState({ os });
+      useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+      view.setState(
+        EditorState.create({
+          doc: "service.run()",
+          selection: { anchor: 8, head: 11 },
+          extensions: [
+            lspDoc.of({ doc: 1, path: "/p/Main.java", language: "java", uiMode: "Java", readOnly: false }),
+            multiCaretMouse,
+            navigationExtension(),
+          ],
+        }),
+      );
+      document.getSelection()?.removeAllRanges();
+      expect(click({ button: 1, detail: 1 }).defaultPrevented).toBe(false);
+    });
+
     it.each(["macos", "linux"] as const)("does not cancel a plain middle press on %s", (os) => {
       usePlatform.setState({ os });
       rebindRectangle();

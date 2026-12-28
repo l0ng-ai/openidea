@@ -28,6 +28,8 @@ export interface IdeNotification {
   balloon: boolean;
   sticky: boolean;
   suppressGroupAction?: boolean;
+  /** The answer to a command the user ran. */
+  userInitiated?: boolean;
   group: string;
   /** Listed in the Notifications tool window (the group's "Show in tool window"). */
   logged: boolean;
@@ -127,13 +129,17 @@ export function isMuted(n: Parameters<typeof notificationSuppressionId>[0]): boo
   return [...mutedNotifications(), ...projectMutedNotifications(root)].some((m) => m.id === id);
 }
 
-/** Errors always show; other notifications offer Don't Show Again, which mutes this notification only (Settings › Notifications lists muted ones). */
+/**
+ * Errors and results of the user's own commands always show; other notifications offer Don't Show Again, which
+ * mutes this notification only (Settings › Notifications lists muted ones).
+ */
 export function canSuppress(
   n: Pick<IdeNotification, "level" | "group" | "muteId" | "key" | "suppressGroupAction"> &
-    Partial<Pick<IdeNotification, "title">>,
+    Partial<Pick<IdeNotification, "title" | "userInitiated">>,
 ): boolean {
   return (
     n.suppressGroupAction !== false &&
+    !n.userInitiated &&
     n.level !== "error" &&
     notificationPrefs(n.group).display !== "none" &&
     !isMuted(n)
@@ -237,11 +243,11 @@ const SYSTEM_TOAST_QUIET_MS = 3000;
 /** A steady stream still raises a summary this often. */
 const SYSTEM_TOAST_MAX_WAIT_MS = 30_000;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-let toastBatch: Array<{ title: string; body: string }> = [];
+let toastBatch: Array<{ title: string; body: string; silent: boolean }> = [];
 let toastBatchStart = 0;
 
-function showToast(title: string, body: string) {
-  void call(commands.showSystemNotification(title, body)).catch(() => {});
+function showToast(title: string, body: string, silent: boolean) {
+  void call(commands.showSystemNotification(title, body, silent)).catch(() => {});
 }
 
 /** Ends a quiet period: the toasts held back during it, as one. */
@@ -255,19 +261,23 @@ function flushToasts() {
   const last = batch[batch.length - 1]!;
   const more = batch.length - 1;
   const count = more === 1 ? tx`${more} more notification` : tx`${more} more notifications`;
-  showToast(last.title, more === 0 ? last.body : [last.body, count].filter(Boolean).join("\n"));
+  showToast(
+    last.title,
+    more === 0 ? last.body : [last.body, count].filter(Boolean).join("\n"),
+    batch.every((toast) => toast.silent),
+  );
   // What arrives right after the summary joins the next one.
   toastTimer = setTimeout(flushToasts, SYSTEM_TOAST_QUIET_MS);
 }
 
-function systemToast(title: string, body: string) {
+function systemToast(title: string, body: string, silent: boolean) {
   if (toastTimer === undefined) {
-    showToast(title, body);
+    showToast(title, body, silent);
     toastTimer = setTimeout(flushToasts, SYSTEM_TOAST_QUIET_MS);
     return;
   }
   if (!toastBatch.length) toastBatchStart = Date.now();
-  toastBatch.push({ title, body });
+  toastBatch.push({ title, body, silent });
   clearTimeout(toastTimer);
   const waited = Date.now() - toastBatchStart;
   toastTimer = setTimeout(flushToasts, Math.max(0, Math.min(SYSTEM_TOAST_QUIET_MS, SYSTEM_TOAST_MAX_WAIT_MS - waited)));
@@ -299,6 +309,7 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
     balloon,
     sticky,
     suppressGroupAction: n.suppressGroupAction,
+    userInitiated: n.userInitiated,
     group,
     logged: prefs.log,
   };
@@ -315,7 +326,7 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
     // In the UI language, as the balloon shows it; a plugin's own text stays as written.
     const shown = (text: string) => (n.verbatim ? text : txTemplate(text));
     const plain = typeof n.body === "string" ? shown(n.body) : "";
-    systemToast(shown(n.title), plain);
+    systemToast(shown(n.title), plain, n.silent === true);
   }
   return id;
 }

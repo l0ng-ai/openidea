@@ -19,6 +19,7 @@ import {
   presetBindings,
   registerExtensionBindings,
   registerMenuShortcuts,
+  shortcutLabel,
   strokeOf,
   useKeymap,
   withBindings,
@@ -274,6 +275,55 @@ describe("keymap", () => {
       } finally {
         clearContext("projectViewFocus");
         clearContext("diffEditorFocus");
+        dispose.forEach((fn) => fn());
+        useKeymap.setState(initial);
+      }
+    });
+
+    it("moves Show Diff to its new shortcut in every view (#13633)", () => {
+      const initial = useKeymap.getState();
+      const diff = vi.fn();
+      const duplicates = vi.fn();
+      const dispose = [
+        registerAction({
+          id: "vcs.showDiff",
+          title: "Show Diff",
+          keyWhen: "!vcsLogChangesFocus",
+          sharedKeyWhen: "!editorTextFocus && !vcsLogChangesFocus",
+          run: diff,
+        }),
+        registerAction({
+          id: "analysis.duplicates.showDiff",
+          title: "Show Diff",
+          when: "activeToolWindow == 'duplicates'",
+          keyWhen: "activeToolWindow == 'duplicates'",
+          run: duplicates,
+        }),
+      ];
+      const press = (code: string) =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { code, key: code, ctrlKey: true }));
+      try {
+        useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+        uninstall = installKeyboardDispatcher(window);
+        setContext("editorTextFocus", true);
+        press("KeyD");
+        expect(diff).not.toHaveBeenCalled();
+
+        useKeymap.setState({ overrides: { "vcs.showDiff": ["Ctrl+F8"] } });
+        for (const id of ["vcs.showDiff", "vcs.log.changes.showDiff", "diff.dirs.showDiff"])
+          expect(shortcutLabel(id)).toBe(formatBinding("Ctrl+F8"));
+        press("F8");
+        expect(diff).toHaveBeenCalledOnce();
+        setContext("editorTextFocus", false);
+        setContext("activeToolWindow", "duplicates");
+        press("F8");
+        expect(duplicates).toHaveBeenCalledOnce();
+        expect(diff).toHaveBeenCalledOnce();
+        press("KeyD");
+        expect(duplicates).toHaveBeenCalledOnce();
+      } finally {
+        clearContext("editorTextFocus");
+        clearContext("activeToolWindow");
         dispose.forEach((fn) => fn());
         useKeymap.setState(initial);
       }
@@ -1091,6 +1141,20 @@ describe("keymap", () => {
       const { run, tap } = setup();
       tap(1000);
       tap(1200);
+      await Promise.resolve();
+      expect(run).toHaveBeenCalledOnce();
+    });
+
+    it("ignores the Shift of the phone's on-screen keyboard, not of a hardware one", async () => {
+      const { run, tap } = setup();
+      document.documentElement.toggleAttribute("data-keyboard", true);
+      tap(1000);
+      tap(1200);
+      await Promise.resolve();
+      document.documentElement.toggleAttribute("data-keyboard", false);
+      expect(run).not.toHaveBeenCalled();
+      tap(2000);
+      tap(2200);
       await Promise.resolve();
       expect(run).toHaveBeenCalledOnce();
     });

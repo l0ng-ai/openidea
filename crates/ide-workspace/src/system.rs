@@ -171,7 +171,7 @@ mod linux_parse {
         }
         let quota: u64 = quota_str.parse().ok()?;
         let period: u64 = parts.next()?.parse().ok()?;
-        (quota > 0 && period > 0).then(|| quota as f64 / period as f64)
+        (quota > 0 && period > 0).then_some(quota as f64 / period as f64)
     }
 
     pub fn cgroup_cpu_usage_usec(cpu_stat: &str) -> Option<u64> {

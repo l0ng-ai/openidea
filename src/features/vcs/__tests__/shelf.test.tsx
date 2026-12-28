@@ -1,6 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, afterEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
-import { afterEach } from "vitest";
 import type { ShelvedChangeList } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
@@ -38,13 +37,12 @@ import {
   ShelfPanel,
   copyShelfPatch,
   shelfDiffs,
-  shelfTarget,
   shelveSilently,
   showShelfDiff,
   unshelve,
   unshelveSilently,
-  useShelf,
 } from "../shelf";
+import { shelfTarget, useShelf } from "../shelfState";
 import { useCommit } from "../commitStore";
 import { useVcs } from "../store";
 import { useChangelists } from "../changelists";
@@ -53,6 +51,7 @@ import { ContextMenuHost } from "@/ui";
 import { registerVcsActions } from "../actions";
 import { registerHistoryActions } from "../historyActions";
 import { getAction, isActionKeyEnabled } from "@/platform/actions";
+import { actionForShortcut, primaryKeyBinding } from "@/platform/keymap";
 import { intellijWindows } from "@/platform/keymaps/intellij-windows";
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
 import { useProject } from "@/platform/project";
@@ -332,7 +331,7 @@ describe("shelf scope and diffs", () => {
   it("routes the configured Show Diff shortcut to the focused shelf selection", async () => {
     const off = registerVcsActions();
     try {
-      const action = getAction("vcs.showDiff")!;
+      const action = actionForShortcut("vcs.showDiff", primaryKeyBinding("vcs.showDiff"))!;
       expect(intellijWindows[action.id]).toEqual(["Ctrl+D"]);
       expect(intellijMacos[action.id]).toEqual(["Meta+D"]);
       expect(isActionKeyEnabled(action, { vcsAvailable: true, shelfFocus: true })).toBe(true);

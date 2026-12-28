@@ -14,6 +14,7 @@
 use super::up_to_date::restamp;
 use super::*;
 use std::fs;
+use std::time::SystemTime;
 
 /// The per-module input fingerprints of one reactor's last successful build.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -33,7 +34,11 @@ struct ModuleRecord {
 
 fn record_path(cache: &Path, top_dir: &str) -> PathBuf {
     let base = cache.join("menu-build").join("modules");
-    if top_dir.is_empty() { base.join("root.json") } else { base.join(format!("{top_dir}.json")) }
+    if top_dir.is_empty() {
+        base.join("root.json")
+    } else {
+        crate::gradle::state_path(&base, &format!("{top_dir}.json"))
+    }
 }
 
 fn load_record(cache: &Path, top_dir: &str) -> Option<ReactorRecord> {
@@ -95,65 +100,100 @@ fn selection(
 /// falls back to the unscoped build. The `step` closure builds a reactor step
 /// with the caller's goals and options.
 pub(super) fn narrowed_maven_steps(
-    cache: &Path,
+    narrowing: &mut Narrowing,
     root: &Path,
     m: &maven::MavenModel,
-    step: &impl Fn(&maven::MavenProject, &[String]) -> BuildStep,
+    step: &impl Fn(&maven::MavenProject, &[String]) -> IdeResult<BuildStep>,
     cancel: &CancellationToken,
 ) -> IdeResult<Option<Vec<BuildStep>>> {
     let mut steps = Vec::new();
+    let (mut unchanged, mut rebuilt) = (HashSet::new(), HashSet::new());
+    let paths = |inputs: &LaunchFingerprint| -> Vec<PathBuf> {
+        inputs.input_files().map(|file| normalize(&root.join(file))).collect()
+    };
     for top in m.projects.iter().filter(|p| !p.aggregated) {
-        let Some(record) = load_record(cache, &top.reactor_cache_key()) else {
-            steps.push(step(top, &[]));
+        let record = load_record(narrowing.cache, &top.reactor_cache_key());
+        let Some(record) = record.filter(|_| !super::reactor_used_open_parent(m, top)) else {
+            steps.push(step(top, &[])?);
             continue;
         };
         let reactor = reactor_projects(m, top);
-        let mut changed = HashSet::new();
+        // `built` adds the modules Maven gets although nothing changed in them.
+        let (mut changed, mut built) = (HashSet::new(), HashSet::new());
         let mut lying: Vec<PathBuf> = Vec::new();
+        let mut inputs = Vec::new();
         for project in &reactor {
             let Some(current) = fingerprint::module_fingerprint(root, project, cancel)? else {
                 return Ok(None);
             };
             let Some(recorded) = record.modules.get(&project.dir) else {
                 changed.insert(project.dir.clone());
+                inputs.push((&project.dir, current));
                 continue;
             };
             if recorded.fingerprint != current {
                 changed.insert(project.dir.clone());
                 lying.extend(recorded.fingerprint.mtime_preserved_edits(&current));
             }
+            // Maven decides about these, see `builds_outside`.
+            if Path::new(&project.dir).is_absolute() {
+                built.insert(project.dir.clone());
+            }
             if !recorded.outputs.iter().all(|out| root.join(out).is_dir()) {
                 changed.insert(project.dir.clone());
             }
-        }
-        if changed.is_empty() {
-            continue;
+            inputs.push((&project.dir, current));
         }
         let affected = affected_projects(&reactor, &changed);
+        for (dir, fingerprint) in inputs {
+            let files = if affected.contains(dir) { &mut rebuilt } else { &mut unchanged };
+            files.extend(paths(&fingerprint));
+        }
+        // What a module no longer builds may still be an input of another.
+        for (_, recorded) in record.modules.iter().filter(|(dir, _)| affected.contains(*dir)) {
+            rebuilt.extend(paths(&recorded.fingerprint));
+        }
+        built.extend(changed);
+        if built.is_empty() {
+            continue;
+        }
+        let affected = affected_projects(&reactor, &built);
         restamp(root, &lying);
         if affected.len() >= reactor.len() || affected.contains(&top.dir) {
-            steps.push(step(top, &[]));
+            steps.push(step(top, &[])?);
         } else {
             let pl = selection(root, top, &reactor, &affected);
             if pl.is_empty() {
-                steps.push(step(top, &[]));
+                steps.push(step(top, &[])?);
             } else {
-                steps.push(step(top, &["-pl".into(), pl, "-am".into()]));
+                steps.push(step(top, &["-pl".into(), pl, "-am".into()])?);
             }
         }
     }
+    // Modules may share a source folder.
+    narrowing.unchanged = &unchanged - &rebuilt;
     Ok(Some(steps))
 }
 
 /// Records the per-module inputs of every linked reactor as the baseline of the
 /// next narrowed build. Failures are swallowed: a missing record only costs one
 /// unscoped Maven run. Called after a successful project build.
-pub fn record_module_build(cache: &Path, root: &Path, model: &BuildModel, cancel: &CancellationToken) {
+pub fn record_module_build(
+    cache: &Path,
+    root: &Path,
+    model: &BuildModel,
+    started: SystemTime,
+    cancel: &CancellationToken,
+) {
     let Some(m) = &model.maven else { return };
-    for top in m.projects.iter().filter(|p| !p.aggregated) {
+    for top in m.projects.iter().filter(|p| !p.aggregated && !super::reactor_used_open_parent(m, p)) {
         let mut modules = BTreeMap::new();
         for project in reactor_projects(m, top) {
             let Ok(Some(fingerprint)) = fingerprint::module_fingerprint(root, project, cancel) else { continue };
+            // Edited while the build ran: it may not be in the outputs.
+            if fingerprint.edited_since(started) {
+                continue;
+            }
             let outputs = ["target/classes", "target/test-classes"]
                 .iter()
                 .map(|out| Path::new(&project.dir).join(out))
@@ -218,15 +258,19 @@ mod tests {
     }
 
     fn steps(cache: &Path, root: &Path, model: &BuildModel) -> Option<Vec<BuildStep>> {
+        narrow(&mut Narrowing { cache, unchanged: HashSet::new() }, root, model)
+    }
+
+    fn narrow(narrowing: &mut Narrowing, root: &Path, model: &BuildModel) -> Option<Vec<BuildStep>> {
         narrowed_maven_steps(
-            cache,
+            narrowing,
             root,
             model.maven.as_ref().unwrap(),
             &|p, extra| {
                 let mut s = BuildStep::new(&p.command, &["-B"], &subdir(root, &p.dir), Format::Maven);
                 s.args.extend(extra.iter().cloned());
                 s.args.push("test-compile".into());
-                s
+                Ok(s)
             },
             &CancellationToken::new(),
         )
@@ -244,7 +288,7 @@ mod tests {
         let root = dir.path();
         let model = fixture(root);
         let cache = root.join("cache");
-        record_module_build(&cache, root, &model, &CancellationToken::new());
+        record_module_build(&cache, root, &model, SystemTime::now(), &CancellationToken::new());
         write(root, "lib/src/main/java/t/L.java", "package t; public class L { int x; }");
         let steps = steps(&cache, root, &model).unwrap();
         assert_eq!(steps.len(), 1);
@@ -258,7 +302,7 @@ mod tests {
         let root = dir.path();
         let model = fixture(root);
         let cache = root.join("cache");
-        record_module_build(&cache, root, &model, &CancellationToken::new());
+        record_module_build(&cache, root, &model, SystemTime::now(), &CancellationToken::new());
         assert!(steps(&cache, root, &model).unwrap().is_empty());
     }
 
@@ -269,7 +313,7 @@ mod tests {
         let model = fixture(root);
         let cache = root.join("cache");
         assert_eq!(steps(&cache, root, &model).unwrap().len(), 1);
-        record_module_build(&cache, root, &model, &CancellationToken::new());
+        record_module_build(&cache, root, &model, SystemTime::now(), &CancellationToken::new());
         fs::create_dir_all(cache.join("menu-build").join("modules")).unwrap();
         fs::write(cache.join("menu-build").join("modules").join("root.json"), b"{not json").unwrap();
         assert_eq!(steps(&cache, root, &model).unwrap().len(), 1);
@@ -284,7 +328,7 @@ mod tests {
         for out in ["mid/target/classes/t", "other/target/classes"] {
             fs::create_dir_all(root.join(out)).unwrap();
         }
-        record_module_build(&cache, root, &model, &CancellationToken::new());
+        record_module_build(&cache, root, &model, SystemTime::now(), &CancellationToken::new());
         fs::remove_dir_all(root.join("mid/target")).unwrap();
         let steps = steps(&cache, root, &model).unwrap();
         assert_eq!(pl_arg(&steps[0]), "app,mid");
@@ -299,7 +343,7 @@ mod tests {
         let rel = "lib/src/main/java/t/L.java";
         write(root, rel, "package t; public class L { int x; }");
         let mtime = fs::metadata(root.join(rel)).unwrap().modified().unwrap();
-        record_module_build(&cache, root, &model, &CancellationToken::new());
+        record_module_build(&cache, root, &model, SystemTime::now(), &CancellationToken::new());
         write(root, rel, "package t; public class L { int z; }");
         fs::File::options().write(true).open(root.join(rel)).unwrap().set_modified(mtime).unwrap();
         assert!(!steps(&cache, root, &model).unwrap().is_empty());
@@ -335,7 +379,7 @@ mod tests {
         }
         let model = BuildModel { maven: Some(maven::load(root)), ..Default::default() };
         let cache = root.join("cache");
-        record_module_build(&cache, root, &model, &CancellationToken::new());
+        record_module_build(&cache, root, &model, SystemTime::now(), &CancellationToken::new());
         write(root, "lib/src/main/java/t/L.java", "package t; public class L {}");
         let steps = steps(&cache, root, &model).unwrap();
         // `tester`'s tests compile against `lib`.
@@ -348,7 +392,7 @@ mod tests {
         let root = dir.path();
         let model = fixture(root);
         let cache = root.join("cache");
-        record_module_build(&cache, root, &model, &CancellationToken::new());
+        record_module_build(&cache, root, &model, SystemTime::now(), &CancellationToken::new());
         write(
             root,
             "pom.xml",
@@ -407,11 +451,69 @@ mod tests {
         let root = dir.path();
         let model = two_reactors(root);
         let cache = root.join("cache");
-        record_module_build(&cache, root, &model, &CancellationToken::new());
+        record_module_build(&cache, root, &model, SystemTime::now(), &CancellationToken::new());
         write(root, "solo/src/main/java/t/S.java", "package t; public class S {}");
         let steps = steps(&cache, root, &model).unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].cwd, subdir(root, "solo"));
+    }
+
+    #[test]
+    fn files_of_modules_left_out_are_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = two_reactors(root);
+        let cache = root.join("cache");
+        let unchanged = || {
+            let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new() };
+            narrow(&mut narrowing, root, &model).unwrap();
+            let sources =
+                ["chain/lib/src/main/java/t/L.java", "chain/app/src/main/java/t/A.java", "solo/src/main/java/t/S.java"];
+            sources.map(|file| narrowing.unchanged.contains(&root.join(file)))
+        };
+        assert_eq!(unchanged(), [false; 3], "no build is recorded yet");
+        record_module_build(&cache, root, &model, SystemTime::now(), &CancellationToken::new());
+        assert_eq!(unchanged(), [true; 3]);
+        // `app` depends on `mid`, so it is built again too.
+        write(root, "chain/mid/src/main/java/t/M.java", "package t; public class M { int x; }");
+        assert_eq!(unchanged(), [true, false, true]);
+    }
+
+    #[test]
+    fn files_a_changed_module_no_longer_builds_are_not_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let pom = |name: &str, build: &str| {
+            format!("<project><groupId>t</groupId><artifactId>{name}</artifactId><version>1</version>{build}</project>")
+        };
+        let shared = "a/src/main/resources/X.java";
+        write(root, "a/pom.xml", &pom("a", ""));
+        write(root, shared, "class X {}");
+        let folder = "<build><sourceDirectory>../a/src/main/resources</sourceDirectory></build>";
+        write(root, "b/pom.xml", &pom("b", folder));
+        let model = || BuildModel { maven: Some(maven::load(root)), ..Default::default() };
+        let cache = root.join("cache");
+        record_module_build(&cache, root, &model(), SystemTime::now(), &CancellationToken::new());
+        write(root, "b/pom.xml", &pom("b", ""));
+        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new() };
+        assert_eq!(narrow(&mut narrowing, root, &model()).unwrap().len(), 1);
+        assert!(narrowing.unchanged.contains(&root.join("a/pom.xml")), "{:?}", narrowing.unchanged);
+        assert!(!narrowing.unchanged.contains(&root.join(shared)));
+    }
+
+    #[test]
+    fn unchanged_files_outside_the_module_folder_are_normalized() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let pom = "<project><groupId>t</groupId><artifactId>app</artifactId><version>1</version><build><sourceDirectory>../shared</sourceDirectory></build></project>";
+        write(root, "app/pom.xml", pom);
+        write(root, "shared/t/A.java", "package t; class A {}");
+        let model = BuildModel { maven: Some(maven::load(root)), ..Default::default() };
+        let cache = root.join("cache");
+        record_module_build(&cache, root, &model, SystemTime::now(), &CancellationToken::new());
+        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new() };
+        assert!(narrow(&mut narrowing, root, &model).unwrap().is_empty());
+        assert!(narrowing.unchanged.contains(&root.join("shared/t/A.java")), "{:?}", narrowing.unchanged);
     }
 
     #[test]
@@ -437,7 +539,7 @@ mod tests {
         write(root, "app/src/main/java/t/A.java", "package t; public class A {}");
         let model = BuildModel { maven: Some(maven::load(root)), ..Default::default() };
         let cache = root.join("cache");
-        record_module_build(&cache, root, &model, &CancellationToken::new());
+        record_module_build(&cache, root, &model, SystemTime::now(), &CancellationToken::new());
         write(root, "common/src/main/java/t/C.java", "package t; public class C { int x; }");
         let steps = steps(&cache, root, &model).unwrap();
         assert_eq!(steps.len(), 1);

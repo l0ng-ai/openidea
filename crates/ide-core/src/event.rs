@@ -91,6 +91,9 @@ pub enum McpUiRequest {
         #[specta(type = specta_typescript::Unknown)]
         config: serde_json::Value,
     },
+    /// The run points of a file (the gutter's Run icons), or the one at `line` (1-based), answered
+    /// with a JSON array of `{ line, elementText, config }`.
+    RunPoints { path: crate::IpcPath, text: String, line: Option<u32> },
     /// Sets one line breakpoint in the window's own list, by absolute editor path. The window
     /// applies the edit to its current list, so a user's pending edit is not overwritten.
     SetBreakpoint { path: String, breakpoint: McpBreakpoint },
@@ -345,6 +348,11 @@ pub enum IdeEvent {
         label: Option<String>,
         status: ServerStatus,
         message: Option<String>,
+    },
+    /// The desktop can inspect the current grant and offer a review if the file changed.
+    PluginServerLaunchFailed {
+        plugin_id: String,
+        program: String,
     },
     /// A running server lacks a capability; the UI offers the managed tool as a replacement.
     LanguageServerWarning {
@@ -802,6 +810,21 @@ pub enum DebugEvent {
     ProgramInput,
     BreakpointsChanged {
         path: crate::IpcPath,
+    },
+    /// The debugger set (or lost) a method breakpoint, e.g. java-debug when its class loads.
+    /// `index` is its place in the list last sent.
+    FunctionBreakpointChanged {
+        index: u32,
+        name: String,
+        verified: bool,
+        message: Option<String>,
+    },
+    /// The same for a field watchpoint.
+    DataBreakpointChanged {
+        index: u32,
+        data_id: String,
+        verified: bool,
+        message: Option<String>,
     },
     Terminated,
     Exited {

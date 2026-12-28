@@ -76,6 +76,35 @@ describe("SQL dialects in standalone editors", () => {
     }
   });
 
+  it.each([false, true])("applies the SQL query scheme for manual formatting and save (onSave=%s)", async (onSave) => {
+    const sql = {
+      indent: 2,
+      subqueryIndentation: "indent",
+      cteIndentation: "indent",
+      closingParenthesis: "parent",
+      joinIndentation: "from",
+      selectColumnsWrapping: "ifLong",
+      blankLinesAroundUnion: "preserve",
+    };
+    useProject.setState({
+      settings: { editor: { formatOnSave: true, codeStyle: { hardWrapAt: 40, languages: { sql } } } } as never,
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "with q as (select a,b from t join u on t.id=u.id) select a from q where b in (select b from t)\n\nunion all\n\nselect 1;",
+        extensions: [StandardSQL.extension, consoleExtension(ctx("/repo/test.sql"))],
+      }),
+    });
+    try {
+      await formatDocument(view, { explicit: !onSave, onSave });
+      expect(view.state.doc.toString()).toBe(
+        "WITH q AS (\n  SELECT a, b\n  FROM t\n  JOIN u ON t.id = u.id\n)\nSELECT a\nFROM q\nWHERE b IN (\n  SELECT b\n  FROM t\n)\n\nUNION ALL\n\nSELECT 1;",
+      );
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("applies explicit dialect rules to ordinary console.sql files inside the project", () => {
     const path = "/repo/consoles/db/reports/console.sql";
     useProject.setState({

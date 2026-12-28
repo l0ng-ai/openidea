@@ -548,10 +548,51 @@ pub(crate) fn unstage(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     }
 }
 
+/// Whether the index may hold files at or below `rel` that HEAD doesn't. Deleting files asks this
+/// for each of them, and most are untracked or committed: that is told without starting Git, which
+/// takes long on some Windows machines. Many tracked files at once are left to Git.
+fn may_be_added(r: &Repo, rel: &[String]) -> IdeResult<bool> {
+    const LOOKUPS: usize = 200;
+    let repo = r.gix()?;
+    if !repo.index_path().try_exists()? {
+        return Ok(true);
+    }
+    let index = repo.open_index().map_err(gx)?;
+    if index.is_sparse() {
+        return Ok(true);
+    }
+    let mut tracked = Vec::new();
+    for path in rel {
+        if path.is_empty() {
+            return Ok(true);
+        }
+        let below = format!("{}/", path.trim_end_matches('/'));
+        tracked.extend(index.entry_index_by_path(path.as_str().into()).ok().map(|i| &index.entries()[i]));
+        tracked.extend(index.prefixed_entries(below.as_str().into()).into_iter().flatten());
+        if tracked.len() > LOOKUPS {
+            return Ok(true);
+        }
+    }
+    if tracked.is_empty() {
+        return Ok(false);
+    }
+    let head = repo.head_tree().map_err(gx)?;
+    for entry in tracked {
+        let path = entry.path(&index).split(|b| *b == b'/');
+        if head.lookup_entry(path).map_err(gx)?.is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// IDEA: a deleted file that was only added (not yet committed) also leaves the index, rather
 /// than staying staged as added while gone from disk (`AD`).
 pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     let rel = r.rel_paths(paths)?;
+    if !may_be_added(r, &rel).unwrap_or(true) {
+        return Ok(());
+    }
     let args =
         ["--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z", "--"];
     let out = cli::run_paths(r.root(), &args, &rel)?;
@@ -3059,7 +3100,36 @@ fn decode_diff(bytes: &[u8], encoding: TextEncoding) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{append_revision, branch_of_other_worktree};
+    use super::{append_revision, branch_of_other_worktree, may_be_added};
+    use std::process::Command;
+
+    #[test]
+    fn only_deletions_of_added_files_need_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        let git = |args: &[&str]| {
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+            assert!(Command::new("git").current_dir(&root).args(identity).args(args).status().unwrap().success());
+        };
+        git(&["init", "-q"]);
+        std::fs::create_dir(root.join("dir")).unwrap();
+        std::fs::write(root.join("dir/committed.txt"), "a").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write(root.join("dir/added.txt"), "b").unwrap();
+        git(&["add", "-A"]);
+        std::fs::write(root.join("untracked.txt"), "c").unwrap();
+        let repo = crate::Repo::discover(&root).unwrap().unwrap();
+        for (path, expected) in [
+            ("untracked.txt", false),
+            ("dir/committed.txt", false),
+            ("dir/added.txt", true),
+            ("dir", true),
+            ("di", false),
+        ] {
+            assert_eq!(may_be_added(&repo, &[path.to_owned()]).unwrap(), expected, "{path}");
+        }
+    }
 
     #[test]
     fn the_worktree_holding_a_branch_is_read_from_each_git_wording() {

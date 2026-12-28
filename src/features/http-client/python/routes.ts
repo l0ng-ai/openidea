@@ -28,6 +28,11 @@ export interface PythonRoute {
   module: string;
   /** The view function or class. */
   handler: string;
+  /** Flask endpoint name (`index`, `admin.index`); absent for FastAPI and Django routes. */
+  endpoint?: string;
+  /** 0-based line and UTF-16 column of the handler's definition name, when it is in the same file. */
+  handlerLine?: number;
+  handlerCol?: number;
   path: string;
   rel: string;
   /** 0-based line and UTF-16 column of the decorator, or the `path()` call. */
@@ -46,6 +51,8 @@ interface WebObject {
   kind: Kind;
   /** `url_prefix=` / `prefix=` of the constructor. */
   prefix: Span | null;
+  /** A blueprint's name (its first argument), the namespace of its endpoints. */
+  nameSpan: Span | null;
 }
 
 /**
@@ -65,7 +72,11 @@ interface Decorator {
   verb: string;
   path: Span;
   methods: Span | null;
+  /** `endpoint=` of the decorator or second argument of `add_url_rule(…)`. */
+  endpoint: Span | null;
   handler: string;
+  /** Offset of the handler's `def`/`class` name when it is defined in this file. */
+  handlerOffset: number | null;
   offset: number;
 }
 
@@ -106,43 +117,44 @@ export function moduleOf(rel: string): string {
 export function maskPython(text: string): { code: string; strings: Map<number, string | null> } {
   const out: string[] = [];
   const strings = new Map<number, string | null>();
+  const special = /[#"']/g;
   let i = 0;
   while (i < text.length) {
-    const c = text[i]!;
+    special.lastIndex = i;
+    const at = special.exec(text)?.index ?? text.length;
+    if (at > i) out.push(text.slice(i, at));
+    if (at === text.length) break;
+    const c = text[at]!;
     if (c === "#") {
-      while (i < text.length && text[i] !== "\n") {
-        out.push(" ");
-        i++;
-      }
-      continue;
-    }
-    if (c !== '"' && c !== "'") {
-      out.push(c);
-      i++;
+      const newline = text.indexOf("\n", at);
+      i = newline < 0 ? text.length : newline;
+      out.push(" ".repeat(i - at));
       continue;
     }
     // A prefix (`r`, `f`, `rb`, …) right before the quote decides escapes and f-strings.
-    const prefix = /[A-Za-z]{1,2}$/.exec(text.slice(Math.max(0, i - 2), i))?.[0]?.toLowerCase() ?? "";
+    const prefix = /[A-Za-z]{1,2}$/.exec(text.slice(Math.max(0, at - 2), at))?.[0]?.toLowerCase() ?? "";
     const raw = prefix.includes("r");
-    const quote = text.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
-    const start = i;
-    i += quote.length;
-    let value = "";
+    const quote = text.startsWith(c.repeat(3), at) ? c.repeat(3) : c;
+    const inside = at + quote.length;
+    i = inside;
+    // Taken in runs: a value or text built up character by character keeps a rope of them.
+    const value: string[] = [];
+    let run = inside;
     while (i < text.length && !text.startsWith(quote, i)) {
       if (quote.length === 1 && text[i] === "\n") break;
       if (text[i] === "\\" && i + 1 < text.length) {
-        value += raw ? text.slice(i, i + 2) : text[i + 1];
+        if (!raw) {
+          value.push(text.slice(run, i));
+          run = i + 1;
+        }
         i += 2;
-        continue;
-      }
-      value += text[i];
-      i++;
+      } else i++;
     }
+    value.push(text.slice(run, i));
     const end = Math.min(text.length, i + (text.startsWith(quote, i) ? quote.length : 0));
-    strings.set(start, prefix.includes("f") ? null : value);
-    out.push(quote);
-    for (let k = start + quote.length; k < end - quote.length; k++) out.push(text[k] === "\n" ? "\n" : " ");
-    if (end - start >= 2 * quote.length) out.push(quote);
+    strings.set(at, prefix.includes("f") ? null : value.join(""));
+    out.push(quote, text.slice(inside, end - quote.length).replace(/[^\n]/g, " "));
+    if (end - at >= 2 * quote.length) out.push(quote);
     i = end;
   }
   return { code: out.join(""), strings };
@@ -278,6 +290,18 @@ function parseAssignments(file: PythonFile) {
   }
 }
 
+/** Offset of the name in a `def` or `class` definition when the file has exactly one of that name. */
+function definitionOffset(code: string, name: string): number | null {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(String.raw`(?:^|\n)[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+${escaped}\b`, "g");
+  let offset: number | null = null;
+  for (const m of code.matchAll(pattern)) {
+    if (offset !== null) return null;
+    offset = m.index + m[0].length - name.length;
+  }
+  return offset;
+}
+
 /** Parses one source for `routesOf`. */
 export function parsePython(source: PythonSource): PythonFile {
   const { code, strings } = maskPython(source.text);
@@ -298,13 +322,15 @@ export function parsePython(source: PythonSource): PythonFile {
   parseAssignments(file);
   const ctor = /^[ \t]*(\w+)[ \t]*(?::[^=\n]*)?=[ \t]*(?:\w+\.)?(Flask|FastAPI|Blueprint|APIRouter)[ \t]*\(/gm;
   for (const m of code.matchAll(ctor)) {
-    const { named } = callArgs(code, m.index + m[0].length - 1);
+    const open = m.index + m[0].length - 1;
+    const { positional, named } = callArgs(code, open);
     const kind = m[2] as Kind;
     file.objects.push({
       file,
       name: m[1]!,
       kind,
       prefix: named.get(kind === "Blueprint" ? "url_prefix" : "prefix") ?? null,
+      nameSpan: kind === "Blueprint" ? (positional[0] ?? named.get("name") ?? null) : null,
     });
   }
   const decorator = /^[ \t]*@[ \t]*([\w.]+)\.(\w+)[ \t]*\(/gm;
@@ -315,35 +341,45 @@ export function parsePython(source: PythonSource): PythonFile {
     const { positional, named } = callArgs(code, open);
     const path = positional[0] ?? named.get("rule") ?? named.get("path");
     if (!path) continue;
-    const handler = /^[\s\S]*?\b(?:async[ \t]+)?def[ \t]+(\w+)/.exec(code.slice(closing(code, open) + 1))?.[1] ?? "";
+    const after = closing(code, open) + 1;
+    const definition = /\b(?:async[ \t]+)?def[ \t]+(\w+)/.exec(code.slice(after));
+    const handler = definition?.[1] ?? "";
+    const handlerOffset = definition ? after + definition.index + definition[0].length - handler.length : null;
     file.decorators.push({
       receiver: m[1]!,
       verb,
       path,
       methods: named.get("methods") ?? null,
+      endpoint: named.get("endpoint") ?? null,
       handler,
+      handlerOffset,
       offset: m.index + m[0].indexOf("@"),
     });
   }
   // `app.add_url_rule("/", view_func=index)`: Flask's route without a decorator.
   for (const m of code.matchAll(/([\w.]+)\.add_url_rule[ \t]*\(/g)) {
-    const { positional, named } = callArgs(code, m.index + m[0].length - 1);
+    const open = m.index + m[0].length - 1;
+    const { positional, named } = callArgs(code, open);
     const path = positional[0] ?? named.get("rule");
     const view = named.get("view_func") ?? positional[2];
     if (!path) continue;
-    const handler = view
-      ? (/^([\w.]+)/
-          .exec(expression(code, view))?.[1]
-          ?.replace(/\.as_view$/, "")
-          .split(".")
-          .pop() ?? "")
-      : "";
+    const viewText = view ? expression(code, view) : "";
+    const dotted = /^([\w.]+)/.exec(viewText)?.[1] ?? "";
+    const handler =
+      dotted
+        .replace(/\.as_view$/, "")
+        .split(".")
+        .pop() ?? "";
+    // Only a view named directly here (`index`, `MyView.as_view()`), not one from another module (`views.index`).
+    const local = !!handler && (!dotted.includes(".") || /^[\w]+\.as_view$/.test(dotted));
     file.decorators.push({
       receiver: m[1]!,
       verb: "route",
       path,
       methods: named.get("methods") ?? null,
+      endpoint: positional[1] ?? named.get("endpoint") ?? null,
       handler,
+      handlerOffset: local ? definitionOffset(code, handler) : null,
       offset: m.index,
     });
   }
@@ -520,9 +556,9 @@ export function missingModules(files: readonly PythonFile[]): Missing[] {
   for (const file of files) {
     const known = (module: string) => modules(module, file).above;
     const spans = [
-      ...file.objects.map((o) => o.prefix),
+      ...file.objects.flatMap((o) => [o.prefix, o.nameSpan]),
       ...file.registrations.map((r) => r.prefix),
-      ...file.decorators.flatMap((d) => [d.path, d.methods]),
+      ...file.decorators.flatMap((d) => [d.path, d.methods, d.endpoint]),
       ...djangoPaths(file),
     ];
     for (const span of spans) {
@@ -651,6 +687,24 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
     );
   };
 
+  /** The endpoint namespaces of a Flask app or blueprint: `[""]` for an app, `["admin"]`, or `["parent.child"]`. */
+  const endpointNamespaces = (o: WebObject, seen: Set<WebObject>): string[] | null => {
+    if (o.kind === "Flask") return [""];
+    if (o.kind !== "Blueprint") return null;
+    const own = o.nameSpan ? stringOf(o.file, o.nameSpan) : null;
+    if (own === null) return null;
+    const parents = parentsOf.get(o)?.filter((p) => !seen.has(p.parent));
+    if (!parents?.length) return [own];
+    const next = new Set(seen).add(o);
+    const out: string[] = [];
+    for (const { parent } of parents) {
+      const above = endpointNamespaces(parent, next);
+      if (above === null) return null;
+      for (const prefix of above) out.push(prefix ? `${prefix}.${own}` : own);
+    }
+    return [...new Set(out)];
+  };
+
   const routes: PythonRoute[] = [];
   for (const file of files) {
     const lines = lineStarts(file.source.text);
@@ -664,6 +718,16 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
       const methods = d.methods ? valueOf(file, d.methods) : VERBS.has(d.verb) ? [d.verb] : ["GET"];
       if (!paths?.length || !methods?.length) continue;
       const at = position(lines, d.offset);
+      const handlerAt = d.handlerOffset === null || !d.handler ? null : position(lines, d.handlerOffset);
+      let endpoint: string | null = null;
+      if (!fastapi) {
+        const explicit = d.endpoint && expression(file.code, d.endpoint) !== "None" ? stringOf(file, d.endpoint) : null;
+        const base = d.endpoint && expression(file.code, d.endpoint) !== "None" ? explicit : d.handler;
+        if (base) {
+          const namespaces = endpointNamespaces(target, new Set());
+          if (namespaces?.length) endpoint = namespaces[0] ? `${namespaces[0]}.${base}` : base;
+        }
+      }
       for (const prefix of new Set(prefixes(target, new Set()))) {
         if (prefix === null) continue;
         for (const path of paths) {
@@ -674,6 +738,8 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
               url: normalizePath(joinPath(prefix, path)),
               module: file.module,
               handler: d.handler,
+              ...(endpoint ? { endpoint } : {}),
+              ...(handlerAt ? { handlerLine: handlerAt.line, handlerCol: handlerAt.col } : {}),
               path: file.source.path,
               rel: file.source.rel,
               ...at,
@@ -683,7 +749,7 @@ export function routesOf(files: readonly PythonFile[]): PythonRoute[] {
       }
     }
   }
-  return [...routes, ...djangoRoutes(files, stringOf)];
+  return [...routes, ...djangoRoutes(files, stringOf, valueOf)];
 }
 
 export function lineStarts(text: string): number[] {

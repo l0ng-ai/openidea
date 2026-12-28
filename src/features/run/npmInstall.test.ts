@@ -299,6 +299,65 @@ it("reads members from pnpm-workspace.yaml `packages` only and matches them with
   expect(isWorkspaceMember("", [])).toBe(true);
 });
 
+it("reads a pnpm-workspace.yaml `packages` list written in brackets", () => {
+  expect(pnpmWorkspacePackages("packages: ['packages/*', \"apps/web\", libs/*]\n")).toEqual([
+    "packages/*",
+    "apps/web",
+    "libs/*",
+  ]);
+  const lines = [
+    "catalog: { react: ^19.0.0 }",
+    "packages: # members",
+    "  [",
+    "    'packages/{a,b}', # one, two ]",
+    "    my apps/* # three, four",
+    "    , '!packages/#old',",
+    "  ]",
+    "onlyBuiltDependencies: ['esbuild']",
+    "",
+  ];
+  const items = ["packages/{a,b}", "my apps/*", "!packages/#old"];
+  expect(pnpmWorkspacePackages(lines.join("\n"))).toEqual(items);
+  expect(pnpmWorkspacePackages(lines.join("\r\n"))).toEqual(items);
+  expect(pnpmWorkspacePackages("packages: []\nonlyBuiltDependencies:\n  - esbuild\n")).toEqual([]);
+  // Not closed yet: the keys below are not members.
+  expect(pnpmWorkspacePackages("packages: ['apps/*'\nonlyBuiltDependencies:\n  - esbuild\n")).toEqual([]);
+  expect(pnpmWorkspacePackages("packages: # [old]\n  - 'apps/*'\n")).toEqual(["apps/*"]);
+});
+
+it("matches one character of a member folder with `?`", () => {
+  expect(isWorkspaceMember("apps/v1", ["apps/v?"])).toBe(true);
+  expect(isWorkspaceMember("apps/v", ["apps/v?"])).toBe(false);
+  expect(isWorkspaceMember("apps/v10", ["apps/v?"])).toBe(false);
+  expect(isWorkspaceMember("apps/v/", ["apps/v?"])).toBe(false);
+});
+
+it.each([
+  ["a list in brackets", "packages: ['packages/*']\n"],
+  ["a brace group", "packages:\n  - 'packages/{ui,web}'\n"],
+  ["nested brace groups", "packages:\n  - '{apps,packages/{ui,web}}'\n"],
+  ["a `!` inside a brace group", "packages: ['packages/*', '{!packages/web,apps/*}']\n"],
+])("installs a pnpm member's dependencies at the workspace root: %s", async (_, yaml) => {
+  write("/p/package.json", 1_000, pkg());
+  write("/p/pnpm-workspace.yaml", 1_000, yaml);
+  write("/p/pnpm-lock.yaml", 1_000);
+  write("/p/packages/web/package.json", 1_000, pkg({ react: "^19.0.0" }));
+  await open();
+  // Known as a member before any edit.
+  expect(notify.mock.calls.map(([n]) => n.key)).toEqual(["npm-install:/p"]);
+  await getAction("npm.install")!.run({ arg: "/p/packages/web/package.json" } as never);
+  expect(run.startRun.mock.calls[0]![0]).toMatchObject({ command: "pnpm", args: ["install"], cwd: "/p" });
+});
+
+it("keeps a member excluded by a brace group on its own, and opens a file with dozens of groups", async () => {
+  write("/p/package.json", 1_000, pkg());
+  write("/p/pnpm-workspace.yaml", 1_000, `packages: ['packages/*', '!packages/{old,web}', '${"{a,b}".repeat(40)}']\n`);
+  write("/p/packages/web/package.json", 1_000, pkg({ react: "^19.0.0" }));
+  await open();
+  await getAction("npm.install")!.run({ arg: "/p/packages/web/package.json" } as never);
+  expect(run.startRun.mock.calls[0]![0]).toMatchObject({ cwd: "/p/packages/web" });
+});
+
 it("keeps a dependency change pending when a dev server writes node_modules/.vite", async () => {
   write("/p/package.json", 1_000, pkg({ react: "^19.0.0" }));
   write("/p/package-lock.json", 1_000);

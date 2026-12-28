@@ -393,12 +393,14 @@ test("default tab shortcuts stay in results across repeated tab and grid switche
   await expect(settings).toHaveAttribute("aria-selected", "true");
   await selected(page, "Result 3", "third rows");
 
+  // A shortcut pressed in a tab's menu closes the menu and runs.
   await tab(page, "Result 1").click({ button: "right" });
+  await expect(menu(page)).toBeVisible();
   await page.keyboard.press("Meta+Shift+BracketRight");
+  await expect(menu(page)).toBeHidden();
+  await selected(page, "Output");
   await page.keyboard.press("Meta+Shift+BracketLeft");
   await selected(page, "Result 3", "third rows");
-  await expect(menu(page)).toBeVisible();
-  await page.keyboard.press("Escape");
 });
 
 test("rename owns deletion and Cmd+Enter without editing the previously focused query", async ({ workbench: page }) => {

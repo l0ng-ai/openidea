@@ -55,20 +55,27 @@ function githubUrl(value: string): string {
   return `https://github.com/${repo}/${view}/${encode(ref!)}${encode(path!)}`;
 }
 
-export async function workflowUsesReference(text: Text, offset: number, path: string): Promise<Reference | null> {
-  const uses = workflowUsesAt(text, offset, path);
-  if (!uses) return null;
-  const { value, from, to } = uses;
-  if (!value.startsWith("./")) return { kind: "url", from, to, url: githubUrl(value) };
-  if (!isTauri()) return null;
+/** The file a local `uses:` (`./path`) in `path` stands for: null when there is none, undefined outside a repository. */
+export async function localUsesFile(value: string, path: string): Promise<string | null | undefined> {
+  if (!isTauri()) return undefined;
   const root = await repositoryRoot(path);
-  if (root === null) return null;
+  if (root === null) return undefined;
   const target = join(root, value);
   const files = ["action.yml", "action.yaml", "Dockerfile"].map((name) => `${target}/${name}`);
   if (/\.ya?ml$/.test(target)) files.unshift(target);
   for (const file of onOtherShare(target, path) ? [] : files) {
     // oxlint-disable-next-line no-await-in-loop -- in the runner's order: the first one is the action
-    if ((await entryKind(file)) === "file") return { kind: "file", from, to, path: file };
+    if ((await entryKind(file)) === "file") return file;
   }
-  return { kind: "missing", from, to, value };
+  return null;
+}
+
+export async function workflowUsesReference(text: Text, offset: number, path: string): Promise<Reference | null> {
+  const uses = workflowUsesAt(text, offset, path);
+  if (!uses) return null;
+  const { value, from, to } = uses;
+  if (!value.startsWith("./")) return { kind: "url", from, to, url: githubUrl(value) };
+  const file = await localUsesFile(value, path);
+  if (file === undefined) return null;
+  return file === null ? { kind: "missing", from, to, value } : { kind: "file", from, to, path: file };
 }

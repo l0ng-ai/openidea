@@ -71,6 +71,18 @@ describe("Ruby heredocs", () => {
   });
 });
 
+describe("Ruby strings after an operator", () => {
+  it.each([
+    ["x ? 'a' : \"b\"", ["'a'", '"b"']],
+    ["x ?\n  'a' : 'b'", ["'a'", "'b'"]],
+    [`{"a":"b",'c':'d'}`, ['"a"', '"b"', "'c'", "'d'"]],
+    [`[?a, :"b", x ? :'c' : ?']`, ["?a", "?'"]],
+  ])("reads the strings of `%s`", (code, expected) => {
+    expect(strings(code)).toEqual(expected);
+    expect(leaks(code)).toBe(false);
+  });
+});
+
 describe("Ruby % literals", () => {
   it.each(['%(a (b) ")', "%q{a {b} '}", "%Q[a [b] ']", "%w[a [b'] c]", '%<a <b> ">', "%r{a{2} '}", "%(a \\) ')"])(
     "reads %s to its own closing bracket",

@@ -22,6 +22,7 @@ import {
   notifications,
   projectViewSelection,
   toolWindowService,
+  type RevisionFile,
 } from "@/workbench/contributions";
 import { chooseItem } from "@/workbench/inputDialogs";
 import { confirm } from "@/workbench/messages";
@@ -38,6 +39,7 @@ import {
   targetSecretKey,
   toRemoteHostTarget,
   type RemoteHostLike,
+  revisionsFromArg,
 } from "./model";
 import { withSsh } from "./ssh";
 import { REMOTE_HOST_WINDOW, patchSync, useDeployment } from "./store";
@@ -229,7 +231,12 @@ function showFailure(title: string, target: RemoteHostLike, e: unknown) {
   });
 }
 
-async function transfer(direction: "upload" | "download", server: DeploymentServerValid | null, paths: string[]) {
+async function transfer(
+  direction: "upload" | "download",
+  server: DeploymentServerValid | null,
+  paths: string[],
+  revisions?: readonly RevisionFile[],
+) {
   if (!server) return;
   const coverage = (await serverCoverage(paths))?.find((c) => c.server === server.id);
   if (!coverage) return;
@@ -239,7 +246,9 @@ async function transfer(direction: "upload" | "download", server: DeploymentServ
     const report = await withSsh(deploymentSecretKey(server), () =>
       call(
         direction === "upload"
-          ? commands.deployUpload(paths, server.id, request)
+          ? revisions
+            ? commands.deployUploadRevisions([...revisions], server.id, request)
+            : commands.deployUpload(paths, server.id, request)
           : commands.deployDownload(paths, server.id, request),
       ),
     );
@@ -568,11 +577,12 @@ async function setAutoUpload(value: AutoUploadValid) {
 }
 
 /** Runs `fn` with the targets, or explains how to pick some. */
-const withTargets = (fn: (paths: string[]) => unknown) => (c: { arg?: unknown }) => {
-  const paths = actionTargets(c.arg);
-  if (!paths.length) return notifyNoTargets();
-  void fn(paths);
-};
+const withTargets =
+  (fn: (paths: string[], revisions?: readonly RevisionFile[]) => unknown) => (c: { arg?: unknown }) => {
+    const paths = actionTargets(c.arg);
+    if (!paths.length) return notifyNoTargets();
+    void fn(paths, revisionsFromArg(c.arg));
+  };
 
 export function registerDeploymentActions(): () => void {
   const when = "projectOpen";
@@ -662,15 +672,15 @@ export function registerDeploymentActions(): () => void {
       icon: "export",
       when,
       keywords: ["deploy", "sftp", "upload", "remote"],
-      run: withTargets(async (paths) => {
+      run: withTargets(async (paths, revisions) => {
         // The default server group: each of its servers in turn, as Upload to… on the group does.
         const group = defaultGroup(deployment());
         if (group) {
           // oxlint-disable-next-line no-await-in-loop -- group servers upload in turn, as Upload to… does; each transfer reports its own result.
-          for (const server of group.servers) await transfer("upload", server, paths);
+          for (const server of group.servers) await transfer("upload", server, paths, revisions);
           return;
         }
-        await transfer("upload", await defaultServer("Upload to", paths), paths);
+        await transfer("upload", await defaultServer("Upload to", paths), paths, revisions);
       }),
     },
     {
@@ -681,10 +691,10 @@ export function registerDeploymentActions(): () => void {
       icon: "export",
       when,
       keywords: ["deploy", "sftp", "upload", "remote"],
-      run: withTargets(async (paths) => {
+      run: withTargets(async (paths, revisions) => {
         // A group uploads to each server in turn; each reports on its own, and a failure doesn't stop the rest.
         // oxlint-disable-next-line no-await-in-loop -- chosen servers upload in turn so each reports independently; a failure must not stop the rest.
-        for (const server of (await pickUploadTargets(paths)) ?? []) await transfer("upload", server, paths);
+        for (const server of (await pickUploadTargets(paths)) ?? []) await transfer("upload", server, paths, revisions);
       }),
     },
     {

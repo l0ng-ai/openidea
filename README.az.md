@@ -69,7 +69,7 @@ temalar, ikon temaları və dillər üçün isə ümumiyyətlə kod yazmaq lazı
 
 Plaginləri Ayarlar › Plaginlər (Settings › Plugins) bölməsindən quraşdırın və ya
 `openidea-plugin new` ilə özünüzünkünü yaratmağa başlayın. Ətraflı məlumat üçün
-[OpenIDEA plaginlərinin yazılması](https://openidea.sh/en/plugins) səhifəsinə baxın.
+[OpenIDEA plaginlərinin yazılması](https://openidea.sh/en/plugins/overview) səhifəsinə baxın.
 Plagin API-si hələ ilkin baxış (preview) mərhələsindədir.
 
 ## İcma

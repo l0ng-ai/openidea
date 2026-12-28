@@ -45,4 +45,19 @@ describe("Commit tool window badge", () => {
       dispose();
     }
   });
+
+  it("leaves out a file the change list has no row for (#13634)", () => {
+    const dispose = trackCommitWindow();
+    try {
+      const status = [row("application.yml", null, "modified"), row("application-dev2.yml", "added", "deleted")];
+      act(() => useVcs.setState({ status }));
+      render(<BadgeProbe />);
+      expect(screen.getByTestId("badge")).toHaveTextContent("1");
+      act(() => useVcs.setState({ status: status.slice(1) }));
+      expect(screen.getByTestId("badge")).toBeEmptyDOMElement();
+    } finally {
+      cleanup();
+      dispose();
+    }
+  });
 });

@@ -156,10 +156,27 @@ const COMMENTS = {
   label: "Comment Code",
   keywords: ["Line comment at first column", "Add a space at line comment start"],
 };
+const SQL_INDENTATION: SelectOption<"align" | "indent">[] = [
+  { value: "align", label: "Align after opening parenthesis" },
+  { value: "indent", label: "Indent" },
+];
+const SQL_INDENTS = {
+  ...INDENTS,
+  keywords: [
+    ...INDENTS.keywords,
+    "Indent size",
+    "Subquery indentation",
+    "CTE indentation",
+    "Closing parenthesis",
+    "JOIN indentation",
+  ],
+};
 const SQL_WRAPPING = {
   ...WRAPPING,
   keywords: [
     ...WRAPPING.keywords,
+    "SELECT columns wrapping",
+    "Blank lines around UNION",
     "Keep existing line breaks",
     "Wrap columns",
     "Wrap VALUES",
@@ -251,6 +268,7 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
   const [wrap] = useSetting<number>("editor.codeStyle.hardWrapAt");
   const own = all?.[lang.id] ?? {};
   const sql = lang.id === "sql" ? sqlStyleOf(own, wrap) : null;
+  const indentLabel = sql ? "Indent size" : "Indent";
   const marginLabel = sql ? "Maximum line length" : "Hard wrap at";
   const base = { useTab: !(lang.indent?.insertSpaces ?? spaces), tabSize: lang.indent?.tabSize ?? tabSize };
   const eff = {
@@ -272,7 +290,7 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
   };
   const tabs: CodeStyleTab[] = [
     {
-      ...INDENTS,
+      ...(sql ? SQL_INDENTS : INDENTS),
       content: (
         <FormGroup>
           <Toggle checked={eff.useTab} onChange={(v) => set({ useTab: v })} label="Use tab character" />
@@ -286,16 +304,58 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
               aria-label="Tab size"
             />
           </Row>
-          <Row label="Indent">
+          <Row label={indentLabel}>
             <NumberInput
-              value={eff.indent}
+              value={sql?.indent ?? eff.indent}
               onChange={(n) => set({ indent: n })}
               min={1}
               max={16}
               integer
-              aria-label="Indent"
+              aria-label={indentLabel}
             />
           </Row>
+          {sql && (
+            <>
+              <Row label="Subquery indentation">
+                <Select
+                  aria-label="Subquery indentation"
+                  value={sql.subqueryIndentation}
+                  options={SQL_INDENTATION}
+                  onChange={(subqueryIndentation) => set({ subqueryIndentation })}
+                />
+              </Row>
+              <Row label="CTE indentation">
+                <Select
+                  aria-label="CTE indentation"
+                  value={sql.cteIndentation}
+                  options={SQL_INDENTATION}
+                  onChange={(cteIndentation) => set({ cteIndentation })}
+                />
+              </Row>
+              <Row label="Closing parenthesis">
+                <Select
+                  aria-label="Closing parenthesis"
+                  value={sql.closingParenthesis}
+                  options={[
+                    { value: "auto", label: "Automatic" },
+                    { value: "parent", label: "Align with parent" },
+                  ]}
+                  onChange={(closingParenthesis) => set({ closingParenthesis })}
+                />
+              </Row>
+              <Row label="JOIN indentation">
+                <Select
+                  aria-label="JOIN indentation"
+                  value={sql.joinIndentation}
+                  options={[
+                    { value: "indent", label: "Indented" },
+                    { value: "from", label: "Same as FROM" },
+                  ]}
+                  onChange={(joinIndentation) => set({ joinIndentation })}
+                />
+              </Row>
+            </>
+          )}
         </FormGroup>
       ),
     },
@@ -307,7 +367,7 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
             label={marginLabel}
             hint={
               sql
-                ? "Wrap INSERT lists at this margin where possible. Also sets the editor guide."
+                ? "Wrap SELECT and INSERT lists at this margin where possible. Also sets the editor guide."
                 : "Shown as the right margin guide in the editor."
             }
           >
@@ -328,6 +388,28 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
                 checked={sql.keepExistingLineBreaks}
                 onChange={(keepExistingLineBreaks) => set({ keepExistingLineBreaks })}
               />
+              <Row label="SELECT columns wrapping">
+                <Select
+                  aria-label="SELECT columns wrapping"
+                  value={sql.selectColumnsWrapping}
+                  options={[
+                    { value: "always", label: "One column per line" },
+                    { value: "ifLong", label: "Wrap if long" },
+                  ]}
+                  onChange={(selectColumnsWrapping) => set({ selectColumnsWrapping })}
+                />
+              </Row>
+              <Row label="Blank lines around UNION">
+                <Select
+                  aria-label="Blank lines around UNION"
+                  value={sql.blankLinesAroundUnion}
+                  options={[
+                    { value: "remove", label: "Remove" },
+                    { value: "preserve", label: "Preserve" },
+                  ]}
+                  onChange={(blankLinesAroundUnion) => set({ blankLinesAroundUnion })}
+                />
+              </Row>
               <Toggle label="Wrap columns" checked={sql.wrapColumns} onChange={(wrapColumns) => set({ wrapColumns })} />
               <Toggle label="Wrap VALUES" checked={sql.wrapValues} onChange={(wrapValues) => set({ wrapValues })} />
               <Toggle
@@ -640,9 +722,11 @@ export async function codeStyleLanguagePages(): Promise<PageSpec[]> {
       ...SCHEME_SCOPE,
       keywords: [
         "Scheme",
-        ...[INDENTS, lang.id === "sql" ? SQL_WRAPPING : WRAPPING, ...(lang.lineComment ? [COMMENTS] : [])].flatMap(
-          ({ label, keywords }) => [label, ...keywords],
-        ),
+        ...[
+          lang.id === "sql" ? SQL_INDENTS : INDENTS,
+          lang.id === "sql" ? SQL_WRAPPING : WRAPPING,
+          ...(lang.lineComment ? [COMMENTS] : []),
+        ].flatMap(({ label, keywords }) => [label, ...keywords]),
         ...(lang.id === "java"
           ? [
               "Formatting profile",

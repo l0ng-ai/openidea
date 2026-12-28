@@ -8,6 +8,8 @@ mod agent_mcp;
 #[cfg(unix)]
 mod agent_model_refresh;
 #[cfg(unix)]
+mod agent_review;
+#[cfg(unix)]
 mod android_problems;
 #[cfg(unix)]
 mod android_resources;
@@ -18,6 +20,7 @@ mod close_project;
 mod container_php_real;
 #[cfg(unix)]
 mod container_python_real;
+mod copy_java_package;
 mod csharpier;
 mod data_dirs;
 mod db_consoles;
@@ -29,12 +32,14 @@ mod distribution;
 mod docker_run_targets_real;
 mod external_log;
 mod file_language;
+mod folder_moved;
 mod go_fix;
 mod gradle_linkage;
 mod groovy_excluded_classpath;
 mod ij_svn_roots;
 mod ilspy;
 mod java_analyzer_encoding;
+mod java_analyzer_exclusions;
 mod java_build;
 mod java_builds_while_open;
 mod jdtls_excluded_checkout;
@@ -50,8 +55,12 @@ mod nav_string_keys;
 #[cfg(windows)]
 mod network_images;
 mod open_project;
+mod outer_ignore;
+mod outer_ignore_random;
 mod plugin_agent_limits;
+mod plugin_apis;
 mod plugin_clipboard;
+mod plugin_code_actions;
 mod plugin_code_semantics;
 mod plugin_commit;
 mod plugin_commit_svn;
@@ -66,6 +75,7 @@ mod plugin_indexing;
 mod plugin_inlay_hints;
 mod plugin_inline_completion;
 mod plugin_input_method;
+mod plugin_install_set;
 mod plugin_language_features;
 mod plugin_merge_editor;
 mod plugin_net_start;
@@ -88,6 +98,7 @@ mod plugin_timers;
 mod plugin_view_badge;
 mod plugin_watch_paths;
 mod plugin_web_tabs;
+mod plugin_window_focus;
 mod plugin_workbench;
 mod pom_encoding;
 mod properties;
@@ -113,6 +124,7 @@ mod run_configs;
 mod sbt_linkage;
 mod search_encoding;
 mod settings_file_watch;
+mod settings_folder_events;
 mod settings_sync;
 mod shared_project;
 mod spell_check;

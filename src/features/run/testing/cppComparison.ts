@@ -35,7 +35,7 @@ function outsideLiterals(text: string): string {
 }
 
 /** Whether the brackets outside `text`'s string and character literals are paired. */
-function isBalanced(text: string): boolean {
+export function isBalanced(text: string): boolean {
   const open: string[] = [];
   for (const [c] of outsideLiterals(text).matchAll(/[()[\]{}]/g)) {
     if (c === "(") open.push(")");

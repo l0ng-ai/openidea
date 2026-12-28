@@ -26,17 +26,17 @@ test("Create Link makes a link in a Markdown file and leaves Toggle Case to othe
   await expect(line).toHaveText("word");
   await expect(page.locator(".cm-content").first()).toBeFocused();
   await page.keyboard.press("Shift+End");
-  await page.keyboard.press("ControlOrMeta+Shift+u");
+  await page.keyboard.press("Meta+Shift+u");
   await expect(line).toHaveText("[word](https://example.com/guide)");
   await page.keyboard.type("#top");
   await expect(line).toHaveText("[word](#top)");
-  await page.keyboard.press("ControlOrMeta+Shift+u");
+  await page.keyboard.press("Meta+Shift+u");
   await expect(line).toHaveText("word");
 
   await open("/dev/acme-api/link.ts", "word;\n");
   const code = page.locator('.cm-editor[data-language="TypeScript"] .cm-line').first();
   await expect(code).toHaveText("word;");
   await page.keyboard.press("Shift+End");
-  await page.keyboard.press("ControlOrMeta+Shift+u");
+  await page.keyboard.press("Meta+Shift+u");
   await expect(code).toHaveText("WORD;");
 });

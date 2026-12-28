@@ -41,7 +41,8 @@
   right: 5px;
 }
 /* Only the scrollbar lane runs alongside every wrapped source line. */
-.mode-split .editor :global(.cm-lineWrapping .cm-line) {
+.mode-split .editor :global(.cm-lineWrapping .cm-line),
+.mode-split .editor :global(.cm-lineWrapping .cm-openidea-reviewRemovedRow) {
   padding-right: var(--cm-overview-width, 0px);
 }
 .mode-preview > :global([data-group]) > :global([data-panel]:first-child),
@@ -242,8 +243,10 @@
 .preview :global(.rounded-md) {
   border-radius: 6px;
 }
+/* Not `calc(min(…) * n)`: WebKit applies the page zoom to that twice. */
 .preview :global(img[data-natural-width]) {
-  width: calc(min(var(--image-width), 100%) * var(--markdown-zoom-scale, 1));
+  width: calc(var(--image-width) * var(--markdown-zoom-scale, 1));
+  max-width: calc(100% * var(--markdown-zoom-scale, 1));
   height: auto;
 }
 /* the wrapper takes the image's size, so the image fills it */
@@ -252,7 +255,7 @@
   max-width: calc(100% * var(--markdown-zoom-scale, 1));
 }
 .preview :global(.image-zoom[data-natural-width]) {
-  width: calc(min(var(--image-width), 100%) * var(--markdown-zoom-scale, 1));
+  width: calc(var(--image-width) * var(--markdown-zoom-scale, 1));
 }
 .preview :global(.image-zoom > .pan-zoom-content > img) {
   width: 100%;

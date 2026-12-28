@@ -15,6 +15,7 @@ import {
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
+import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isCancelled, nextRequestId, onIdeEvent, type PythonRequirements } from "@/platform/ipc";
 import { PYTHON_REQUIREMENTS_INSPECTION, PYTHON_REQUIREMENTS_PRODUCER } from "@/platform/inspections";
 import { projectFolder, useProject } from "@/platform/project";
@@ -93,6 +94,7 @@ export async function installRequirements(found: PythonRequirements, lines: read
         upsertTask({ id, title, message: null, fraction: 1, done: true });
       }
     });
+    if (getAction("libraries.reload")) void executeAction("libraries.reload");
   } catch (e) {
     if (!isCancelled(e))
       notifications().notify({

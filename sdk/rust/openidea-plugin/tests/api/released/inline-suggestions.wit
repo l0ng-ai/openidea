@@ -1,0 +1,25 @@
+package openidea:plugin@1.26.0;
+
+/// Optional export (API 1.26, world `plugin-inline-suggestions`): ghost text
+/// with several variants, cycled with Show Next/Previous Inline Proposal. A
+/// plugin exporting it is called instead of `providers.inline-completion` for
+/// its `inline-completion` provider kind. The editor lists the language
+/// servers' variants first, then each plugin's in turn.
+interface inline-suggestions-provider {
+    use types.{position};
+    use providers.{document, inline-suggestion};
+
+    /// Best first. Typing on cancels the request.
+    inline-completions: func(doc: document, at: position) -> list<inline-suggestion>;
+}
+
+/// The optional export-only world the SDK merges with `plugin`.
+world inline-suggestions-exports {
+    export inline-suggestions-provider;
+}
+
+/// The host-side world used to instantiate a component that exports it.
+world plugin-inline-suggestions {
+    include plugin;
+    export inline-suggestions-provider;
+}

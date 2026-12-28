@@ -16,7 +16,7 @@
 //! `$randomInt` / `$random.integer`, `$random.integer(from, to)`, `$random.float`,
 //! `$random.float(from, to)`, `$random.alphabetic(length)`, `$random.alphanumeric(length)`,
 //! `$random.hexadecimal(length)`, `$random.email`) are cached only for requests with pre-request
-//! scripts.
+//! scripts. `$env.NAME` is a variable of the operating system.
 
 use ide_core::{IdeError, IdeResult, IpcPath};
 use serde::{Deserialize, Serialize};
@@ -722,8 +722,14 @@ fn dynamic(name: &str) -> Option<String> {
         "$random.float" | "$random.float()" => Some(random_float(0.0, 1000.0)),
         // example.com is reserved: mail to it reaches nobody.
         "$random.email" => Some(format!("{}@example.com", random_text(b"abcdefghijklmnopqrstuvwxyz0123456789", 12))),
-        _ => random_call(name),
+        _ => name.strip_prefix("$env.").map_or_else(|| random_call(name), os_variable),
     }
+}
+
+/// A variable of the operating system, as a process started from the IDE sees it: with those the
+/// login shell sets, which an app opened from the Dock lacks. `None` when unset or not UTF-8.
+pub(crate) fn os_variable(name: &str) -> Option<String> {
+    ide_core::process::host_var_os(name)?.into_string().ok()
 }
 
 /// The longest text `$random.alphabetic(length)` and the like generate. Each 10 characters or fewer
@@ -913,6 +919,15 @@ impl Resolver<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn env_reads_a_variable_of_the_operating_system() {
+        let path = std::env::var("PATH").unwrap();
+        assert_eq!(dynamic("$env.PATH").as_deref(), Some(path.as_str()));
+        for unset in ["$env.OPENIDEA_NO_SUCH_VARIABLE", "$env.", "$env", "$env.A=B"] {
+            assert_eq!(dynamic(unset), None, "{unset}");
+        }
+    }
 
     #[test]
     fn preserves_exact_numeric_environment_tokens() {
@@ -1536,7 +1551,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(prepared.body.unwrap().display(), seen);
+        assert_eq!(prepared.0.body.unwrap().display(), seen);
         assert!(seen.starts_with("id="), "{seen}");
         assert!(!seen.contains("{{"));
         assert_eq!(seen, format!("id={}", dynamic.borrow()["$uuid"]));

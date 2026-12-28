@@ -50,6 +50,7 @@ pub fn sqlserver_databases() -> &'static str {
 pub fn schemas(driver: DbDriver, system: bool) -> &'static str {
     match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
+        DbDriver::Mongodb => unreachable!("MongoDB introspection uses commands"),
         DbDriver::Sqlite => "SELECT name FROM pragma_database_list WHERE name <> 'temp' ORDER BY seq",
         DbDriver::Clickhouse if system => "SELECT name FROM system.databases ORDER BY name",
         DbDriver::Clickhouse => {
@@ -91,10 +92,12 @@ pub fn schemas(driver: DbDriver, system: bool) -> &'static str {
     }
 }
 
-/// Rows: `name, kind, comment` where kind is `table`, `view` or `materialized view`.
+/// Rows: `name, kind, comment` where kind is `table`, `view` or `materialized view`; PostgreSQL
+/// adds the parent partitioned table of a declarative partition as `schema.name` (else `NULL`).
 pub fn tables(driver: DbDriver, schema: &str) -> String {
     match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
+        DbDriver::Mongodb => unreachable!("MongoDB introspection uses commands"),
         DbDriver::Clickhouse => format!(
             "SELECT name, CASE engine WHEN 'View' THEN 'view' WHEN 'MaterializedView' THEN 'materialized view' \
              WHEN 'WindowView' THEN 'view' ELSE 'table' END, comment FROM system.tables \
@@ -118,7 +121,10 @@ pub fn tables(driver: DbDriver, schema: &str) -> String {
         ),
         DbDriver::Postgres => format!(
             "SELECT c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' ELSE 'table' END, \
-             obj_description(c.oid, 'pg_class') \
+             obj_description(c.oid, 'pg_class'), \
+             (SELECT np.nspname || '.' || pc.relname FROM pg_inherits i \
+              JOIN pg_class pc ON pc.oid = i.inhparent JOIN pg_namespace np ON np.oid = pc.relnamespace \
+              WHERE i.inhrelid = c.oid AND pc.relkind = 'p' LIMIT 1) \
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = {} AND c.relkind IN ('r', 'v', 'm', 'p', 'f') ORDER BY 1",
             quote_literal(driver, schema)
@@ -183,6 +189,7 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
+        DbDriver::Mongodb => unreachable!("MongoDB introspection uses commands"),
         DbDriver::Clickhouse => format!(
             "SELECT name, type, CASE WHEN startsWith(type, 'Nullable(') \
              OR startsWith(type, 'LowCardinality(Nullable(') THEN 'YES' ELSE 'NO' END, \
@@ -270,6 +277,10 @@ pub fn table_comment(driver: DbDriver, schema: &str, table: &str) -> Option<Stri
 /// PostgreSQL: `owner, tablespace, access method, storage options (name=value per line),
 /// partition key, persistence (p/u/t)`. MySQL: `engine, the engines to choose from, row
 /// format, create options, 1 where a tablespace can be named`; [`mysql_ddl_properties`] has the rest.
+/// SQL Server: `filegroup, partition scheme (column), the lowest and the highest data compression
+/// of the partitions`, which differ when the partitions do; no row for a memory-optimized table.
+/// Oracle: `tablespace, partition key, Y for a temporary table, pctfree, initrans, data compression`,
+/// a view and a table that can't be moved with only their comment.
 pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
@@ -296,9 +307,41 @@ pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<S
              FROM information_schema.tables \
              WHERE table_schema = {s} AND table_name = {t} AND table_type <> 'VIEW'"
         )),
+        // Index 0 is the heap and 1 the clustered index: the table's own rows.
+        DbDriver::SqlServer => Some(format!(
+            "SELECT CASE WHEN ds.type = 'FG' THEN ds.name END, \
+             CASE WHEN ds.type = 'PS' THEN ds.name + ' (' + c.name + ')' END, \
+             MIN(p.data_compression_desc), MAX(p.data_compression_desc) \
+             FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id \
+             JOIN sys.indexes i ON i.object_id = t.object_id AND i.index_id IN (0, 1) \
+             JOIN sys.data_spaces ds ON ds.data_space_id = i.data_space_id \
+             JOIN sys.partitions p ON p.object_id = i.object_id AND p.index_id = i.index_id \
+             LEFT JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
+             AND ic.partition_ordinal = 1 \
+             LEFT JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
+             WHERE s.name = {s} AND t.name = {t} GROUP BY ds.type, ds.name, c.name"
+        )),
+        // An index-organized, clustered or external table has no segment of its own to move.
+        DbDriver::Oracle => Some(format!(
+            "SELECT t.tablespace_name, (SELECT p.partitioning_type || ' (' || \
+               (SELECT LISTAGG(k.column_name, ', ') WITHIN GROUP (ORDER BY k.column_position) \
+                FROM all_part_key_columns k WHERE k.owner = p.owner AND k.name = p.table_name \
+                AND TRIM(k.object_type) = 'TABLE') || ')' \
+               FROM all_part_tables p WHERE p.owner = c.owner AND p.table_name = c.table_name), \
+             t.temporary, t.pct_free, t.ini_trans, \
+             CASE t.compression WHEN 'ENABLED' THEN LOWER(t.compress_for) ELSE 'none' END, c.comments \
+             FROM all_tab_comments c LEFT JOIN all_tables t ON t.owner = c.owner AND t.table_name = c.table_name \
+             AND t.iot_type IS NULL AND t.cluster_name IS NULL AND NOT EXISTS (SELECT 1 FROM all_external_tables e \
+               WHERE e.owner = t.owner AND e.table_name = t.table_name) \
+             WHERE c.owner = {s} AND c.table_name = {t}"
+        )),
         _ => None,
     }
 }
+
+/// The tablespaces an Oracle user can put a table in.
+pub const ORACLE_TABLESPACES: &str =
+    "SELECT tablespace_name FROM user_tablespaces WHERE contents = 'PERMANENT' ORDER BY tablespace_name";
 
 /// MySQL's `create_options` (`max_rows=10 COMPRESSION="zlib" partitioned`, MariaDB's
 /// `` `page_compressed`='1' ``) as `(name, value)`: names in lower case, values without quotes,
@@ -354,6 +397,7 @@ pub fn indexes(driver: DbDriver, schema: &str, table: &str) -> String {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
+        DbDriver::Mongodb => unreachable!("MongoDB introspection uses commands"),
         DbDriver::Clickhouse => format!(
             "SELECT * FROM (SELECT 'PRIMARY KEY' AS index_name, 0 AS is_unique, primary_key AS expression \
              FROM system.tables WHERE database = {s} AND name = {t} AND primary_key != '' \
@@ -426,6 +470,7 @@ fn schema_list(driver: DbDriver, names: &[&str]) -> String {
 pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
     let (query, schema, order) = match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
+        DbDriver::Mongodb => unreachable!("MongoDB introspection uses commands"),
         DbDriver::Clickhouse => (
             "SELECT c.database, c.table, CASE t.engine WHEN 'View' THEN 'view' \
              WHEN 'MaterializedView' THEN 'materialized view' WHEN 'WindowView' THEN 'view' ELSE 'table' END, \
@@ -539,6 +584,7 @@ pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
 pub fn foreign_keys(driver: DbDriver) -> &'static str {
     match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
+        DbDriver::Mongodb => unreachable!("MongoDB introspection uses commands"),
         DbDriver::Clickhouse => "SELECT '', '', '', '', '', '', '' WHERE 0",
         DbDriver::Snowflake => "SELECT '', '', '', '', '', '', '' WHERE 1 = 0",
         DbDriver::Sqlite => {
@@ -606,6 +652,7 @@ pub fn table_foreign_keys(driver: DbDriver, schema: &str, table: &str) -> String
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
+        DbDriver::Mongodb => unreachable!("MongoDB introspection uses commands"),
         DbDriver::Clickhouse | DbDriver::Snowflake => foreign_keys(driver).to_owned(),
         DbDriver::Sqlite => format!(
             "SELECT {s}, {t}, f.id, f.\"from\", {s}, f.\"table\", f.\"to\", f.on_delete, f.on_update \
@@ -660,7 +707,7 @@ pub fn table_foreign_keys(driver: DbDriver, schema: &str, table: &str) -> String
 pub fn current_schema(driver: DbDriver) -> Option<&'static str> {
     match driver {
         DbDriver::Clickhouse => Some("SELECT currentDatabase()"),
-        DbDriver::Sqlite | DbDriver::Jdbc => None,
+        DbDriver::Sqlite | DbDriver::Mongodb | DbDriver::Jdbc => None,
         DbDriver::Postgres => Some("SELECT current_schema()"),
         DbDriver::Mysql => Some("SELECT DATABASE()"),
         // The login's default schema; the database is the console's target (IDEA's `database.schema`).
@@ -676,7 +723,7 @@ pub fn current_schema(driver: DbDriver) -> Option<&'static str> {
 /// cannot change a session's default schema, so its console schema only scopes resolution).
 pub fn use_schema(driver: DbDriver, schema: &str) -> Option<String> {
     match driver {
-        DbDriver::Sqlite | DbDriver::Clickhouse | DbDriver::Jdbc | DbDriver::SqlServer => None,
+        DbDriver::Sqlite | DbDriver::Clickhouse | DbDriver::Mongodb | DbDriver::Jdbc | DbDriver::SqlServer => None,
         DbDriver::Postgres => Some(format!("SET search_path TO {}", quote_ident(driver, schema))),
         DbDriver::Mysql => Some(format!("USE {}", quote_ident(driver, schema))),
         DbDriver::Oracle => Some(format!("ALTER SESSION SET CURRENT_SCHEMA = {}", quote_ident(driver, schema))),
@@ -964,6 +1011,7 @@ pub fn triggers(driver: DbDriver, schema: &str, table: &str) -> String {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
+        DbDriver::Mongodb => unreachable!("MongoDB introspection uses commands"),
         DbDriver::Clickhouse => "SELECT '', '', '' WHERE 0".to_owned(),
         DbDriver::Snowflake => "SELECT '', '', '' WHERE 1 = 0".to_owned(),
         DbDriver::Sqlite => format!(
@@ -1022,7 +1070,7 @@ pub fn checks(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
             "SELECT constraint_name, search_condition FROM all_constraints \
              WHERE constraint_type = 'C' AND owner = {s} AND table_name = {t} ORDER BY 1"
         )),
-        DbDriver::Sqlite | DbDriver::Clickhouse | DbDriver::Snowflake | DbDriver::Jdbc => None,
+        DbDriver::Sqlite | DbDriver::Clickhouse | DbDriver::Snowflake | DbDriver::Mongodb | DbDriver::Jdbc => None,
     }
 }
 
@@ -1121,7 +1169,7 @@ pub fn postgres_legacy(sql: &str) -> Option<String> {
 pub fn routines(driver: DbDriver, schema: &str) -> Option<String> {
     let s = quote_literal(driver, schema);
     match driver {
-        DbDriver::Sqlite | DbDriver::Clickhouse | DbDriver::Jdbc => None,
+        DbDriver::Sqlite | DbDriver::Clickhouse | DbDriver::Mongodb | DbDriver::Jdbc => None,
         // Functions of extensions are left out, as in IDEA.
         DbDriver::Postgres => Some(format!(
             "SELECT p.proname, CASE WHEN p.prokind = 'p' THEN 'procedure' ELSE 'function' END, \
@@ -1173,7 +1221,7 @@ pub fn package_ddl(driver: DbDriver, schema: &str, name: &str, body: bool) -> Op
     match driver {
         DbDriver::Oracle => Some(format!(
             "SELECT DBMS_METADATA.GET_DDL('{}', {}, {}) FROM DUAL",
-            if body { "PACKAGE_BODY" } else { "PACKAGE" },
+            if body { "PACKAGE_BODY" } else { "PACKAGE_SPEC" },
             quote_literal(driver, name),
             quote_literal(driver, schema)
         )),
@@ -1850,7 +1898,7 @@ mod tests {
         assert!(
             package_ddl(DbDriver::Oracle, "hr", "pkg", false)
                 .unwrap()
-                .contains("DBMS_METADATA.GET_DDL('PACKAGE', 'pkg', 'hr')")
+                .contains("DBMS_METADATA.GET_DDL('PACKAGE_SPEC', 'pkg', 'hr')")
         );
         assert!(
             package_ddl(DbDriver::Oracle, "hr", "pkg", true)

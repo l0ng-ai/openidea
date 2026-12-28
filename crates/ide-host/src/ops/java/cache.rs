@@ -538,6 +538,9 @@ impl Session {
 struct BuildRecord {
     fingerprint: LaunchFingerprint,
     class_dirs: Vec<PathBuf>,
+    /// [`compile::class_files_stamp`] of `class_dirs`.
+    #[serde(default)]
+    class_files: Option<String>,
 }
 
 fn build_record_path(root: &Path, cache: &Path, module: &Path, test: bool) -> Option<PathBuf> {
@@ -546,7 +549,7 @@ fn build_record_path(root: &Path, cache: &Path, module: &Path, test: bool) -> Op
 }
 
 /// The class folders of the last successful Maven build of a launch without jdtls, when its
-/// inputs (`current`) haven't changed since and the folders still hold classes: a restart
+/// inputs (`current`) haven't changed since and the folders still hold its classes: a restart
 /// reuses them instead of running Maven again (#11389).
 pub(super) fn unchanged_build(
     root: &Path,
@@ -560,13 +563,23 @@ pub(super) fn unchanged_build(
     let filled = |dir: &PathBuf| fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
     (!record.class_dirs.is_empty()
         && record.class_dirs.iter().all(filled)
-        && record.fingerprint.same_inputs(current, root, &record.class_dirs))
+        && record.fingerprint.same_inputs(current, root, &record.class_dirs)
+        && record.class_files == Some(compile::class_files_stamp(&record.class_dirs)))
     .then_some(record.class_dirs)
 }
 
-/// Records a Maven build of a launch without jdtls for [`unchanged_build`]: `fingerprint` is
-/// that of its inputs when it succeeded and they didn't change while it ran, else `None`,
-/// which forgets the last one.
+/// Whether an input of the last Maven build of a launch without jdtls is gone from `current`:
+/// Maven never deletes the copy of a deleted resource from `target/classes`, only a clean does.
+pub(super) fn lost_input(root: &Path, cache: &Path, module: &Path, test: bool, current: &LaunchFingerprint) -> bool {
+    build_record_path(root, cache, module, test)
+        .and_then(|path| fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<BuildRecord>(&bytes).ok())
+        .is_some_and(|record| record.fingerprint.has_removed_input(current))
+}
+
+/// Records a Maven build of a launch without jdtls: `fingerprint` is that of its inputs.
+/// `class_dirs` is empty when it failed or they changed while it ran; the record then only
+/// serves [`lost_input`], not [`unchanged_build`].
 pub(super) fn record_build(
     root: &Path,
     cache: &Path,
@@ -578,7 +591,9 @@ pub(super) fn record_build(
     let Some(path) = build_record_path(root, cache, module, test) else { return };
     let written = match fingerprint {
         Some(fingerprint) => {
-            write_record(&path, &BuildRecord { fingerprint, class_dirs: class_dirs.to_vec() }).map_err(|e| e.message)
+            let class_files = Some(compile::class_files_stamp(class_dirs));
+            let record = BuildRecord { fingerprint, class_dirs: class_dirs.to_vec(), class_files };
+            write_record(&path, &record).map_err(|e| e.message)
         }
         None => match fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
@@ -932,6 +947,25 @@ mod delegation_tests {
         assert!(!needs_cleanup(root, &cache, &model, root, false));
         assert!(!needs_cleanup(root, &cache, &model, root, true));
         assert!(!root.join("target/test-classes/OldTest.class").exists());
+    }
+
+    #[test]
+    fn a_failed_build_still_tells_which_inputs_are_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let resource = root.join("src/main/resources/app.properties");
+        fs::create_dir_all(resource.parent().unwrap()).unwrap();
+        fs::write(&resource, "value=true").unwrap();
+        let model = fixture(root, false);
+        let cache = root.join("cache");
+        let inputs = || fingerprint(root, &model, root, false, &None, &CancellationToken::new()).unwrap();
+        let before = inputs().unwrap();
+
+        record_build(root, &cache, root, false, Some(before.clone()), &[]);
+        assert!(unchanged_build(root, &cache, root, false, &before).is_none());
+        assert!(!lost_input(root, &cache, root, false, &before));
+        fs::remove_file(&resource).unwrap();
+        assert!(lost_input(root, &cache, root, false, &inputs().unwrap()));
     }
 
     #[test]

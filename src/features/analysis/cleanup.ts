@@ -11,6 +11,7 @@ import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { removeTask, upsertTask } from "@/workbench/tasks";
 import { changedFiles, currentFile, type ScopeChoice } from "./scope";
+import { maskMatcher, maskRegExp } from "./mask";
 import { tx } from "@/platform/i18n";
 
 export interface CleanupOptions {
@@ -192,25 +193,6 @@ export interface ReformatTarget {
 }
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-
-function maskRegExp(glob: string): RegExp {
-  const re = glob
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, ".*")
-    .replace(/\?/g, ".");
-  return new RegExp(`^${re}$`, "i");
-}
-
-/** Whether a file name matches the comma-separated `mask` (`*.sh, *.py`, `!*.min.js`); an empty mask matches every name. */
-export function maskMatcher(mask: string): (name: string) => boolean {
-  const globs = mask
-    .split(/[,;]/)
-    .map((g) => g.trim())
-    .filter(Boolean);
-  const include = globs.filter((g) => !g.startsWith("!")).map(maskRegExp);
-  const exclude = globs.filter((g) => g.startsWith("!")).map((g) => maskRegExp(g.slice(1).trim()));
-  return (name) => (!include.length || include.some((re) => re.test(name))) && !exclude.some((re) => re.test(name));
-}
 
 /**
  * Whether a file found in a directory is text the IDE knows: an extension or file

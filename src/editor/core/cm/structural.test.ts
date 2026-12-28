@@ -229,6 +229,68 @@ describe("planMoveStatement", () => {
     expect(planMoveStatement(s, r, false, null).kind).toBe("fallback");
   });
 
+  describe("block comments above a statement", () => {
+    const swapped = (doc: string, prev: string, cur: string) => {
+      const s = state(doc.replace(cur, `${cur}|`), comments("//", ["/*", "*/"]));
+      const plan = planMoveStatement(s, ranges({ statement: node(s, cur), prevStatement: node(s, prev) }), true);
+      return apply(s, plan.kind === "move" ? plan.spec : null).text;
+    };
+    const inFunction = (body: string) => `/* License */\n\n/** Doc. */\nfun f() {\n${body}}\n`;
+
+    it("leaves a comment that ends a line of code where it is", () => {
+      expect(swapped(inFunction("  val a = 1 /* one */\n  val b = 2\n  val c = 3\n"), "val b = 2", "val c = 3")).toBe(
+        inFunction("  val a = 1 /* one */\n  val c = 3\n  val b = 2\n"),
+      );
+      expect(
+        swapped(inFunction("  val a = 1 /* one\n    more */\n  val b = 2\n  val c = 3\n"), "val b = 2", "val c = 3"),
+      ).toBe(inFunction("  val a = 1 /* one\n    more */\n  val c = 3\n  val b = 2\n"));
+      expect(
+        swapped(inFunction("  /* x */ val a = 1 /* one */\n  val b = 2\n  val c = 3\n"), "val b = 2", "val c = 3"),
+      ).toBe(inFunction("  /* x */ val a = 1 /* one */\n  val c = 3\n  val b = 2\n"));
+    });
+
+    it("leaves such a comment where it is when the statement below it moves down", () => {
+      const s = state(inFunction("  val a = 1 /* one */\n  val b| = 2\n  val c = 3\n"), comments("//", ["/*", "*/"]));
+      const plan = planMoveStatement(
+        s,
+        ranges({ statement: node(s, "val b = 2"), nextStatement: node(s, "val c = 3") }),
+        false,
+      );
+      expect(withCaret(s, plan.kind === "move" ? plan.spec : null)).toBe(
+        inFunction("  val a = 1 /* one */\n  val c = 3\n  val b| = 2\n"),
+      );
+    });
+
+    it.each([
+      ["on one line", "  /* b */\n"],
+      ["on several lines", "  /**\n   * b\n   */\n"],
+      ["with an opening token in its text", "  /**\n   * src/**b\n   */\n"],
+      ["with nested comments", "  /* b /* inner */ */\n"],
+      ["with a nested comment on a line of its own", "  /* b\n    x /* inner */\n  */\n"],
+      ["with a nested comment starting a line", "  /* b\n  /* inner */\n  */\n"],
+      ["two on a line", "  /* b */ /* more */\n"],
+      ["after a line comment", "  // b\n  /* more */\n"],
+    ])("moves a comment of its own along: %s", (_name, comment) => {
+      expect(swapped(inFunction(`  val a = 1\n${comment}  val b = 2\n  val c = 3\n`), "val b = 2", "val c = 3")).toBe(
+        inFunction(`  val a = 1\n  val c = 3\n${comment}  val b = 2\n`),
+      );
+    });
+  });
+
+  it("keeps a Lua statement whose comment goes on below in place", () => {
+    const lua = (doc: string, prev: string) => {
+      const s = state(doc.replace("local b", "local b|"), comments("--", ["--[[", "]]"]));
+      return {
+        s,
+        up: planMoveStatement(s, ranges({ statement: node(s, "local b = 2"), prevStatement: node(s, prev) }), true),
+      };
+    };
+    const header = "--[[ License ]]\n\n";
+    expect(lua(`${header}local a = 1 --[[ one\n more ]]\nlocal b = 2`, "local a = 1").up).toEqual({ kind: "noop" });
+    const { s, up } = lua(`${header}local a = 1 --[[ one ]]\nlocal b = 2`, "local a = 1");
+    expect(withCaret(s, up.kind === "move" ? up.spec : null)).toBe(`${header}local b| = 2\nlocal a = 1 --[[ one ]]`);
+  });
+
   it("does nothing when the sibling shares its lines with other code", () => {
     const s = state("  let a = 1\n      b = a|\n  in b\n", comments("--"));
     const r = ranges({ statement: node(s, "b = a"), prevStatement: node(s, "a = 1") });

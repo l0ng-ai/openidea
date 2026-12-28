@@ -2,8 +2,15 @@
 // Run tool window's tab list (`useStackTraces`), so these are plain functions over a tab.
 import { tx } from "@/platform/i18n";
 import type { DebugSessionId, JvmThreadDump, RunId, VirtualThreadsNote } from "@/platform/ipc";
-import { parseThreadDump, threadLabel, type DumpThread, type ThreadDump, type ThreadState } from "./parse";
-import { monitorCycles, virtualThreads } from "./parseJson";
+import {
+  monitorCycles,
+  parseThreadDump,
+  threadLabel,
+  type DumpThread,
+  type ThreadDump,
+  type ThreadState,
+} from "./parse";
+import { virtualThreads } from "./parseJson";
 
 /** Where the dump was taken; `null` for a pasted one, which cannot be taken again. */
 export type ThreadDumpSource = { run: RunId; token: string } | { session: DebugSessionId };

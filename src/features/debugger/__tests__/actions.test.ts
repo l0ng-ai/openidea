@@ -8,6 +8,7 @@ const ipc = vi.hoisted(() => {
   return {
     ok,
     runStop: vi.fn(() => ok(null)),
+    runList: vi.fn(async () => []),
     debugStep: vi.fn(() => ok(null)),
     debugStepInstruction: vi.fn(() => ok(null)),
     debugResume: vi.fn(() => ok(null)),
@@ -44,6 +45,8 @@ const ipc = vi.hoisted(() => {
     ),
     debugStart: vi.fn((_launch: { extraJson: string | null }) => ok(42)),
     debugStop: vi.fn((_session: number) => ok(null)),
+    fsReadDir: vi.fn(() => ok([])),
+    javaDebugAdapter: vi.fn(() => ok("java-analyzer")),
     debugSetBreakpoints: vi.fn(() => ok([])),
     debugBreakpointStates: vi.fn(() => ok([])),
     sdkPhpEffective: vi.fn(() => ok<string | null>("/opt/php81/bin/php")),
@@ -86,7 +89,7 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
   };
 });
 
-import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
+import { executeAction, executeActionOrThrow, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
 import type { DebugCapabilities, RunConfig } from "@/platform/ipc";
@@ -96,6 +99,7 @@ import {
   provideToolWindowService,
   type ToolWindowService,
 } from "@/workbench/contributions";
+import { clearNotifications, notify as showNotification } from "@/workbench/notificationStore";
 import { registerDebugActions } from "../actions";
 import { breakpointsOf, loadBreakpoints, toggleBreakpoint, updateBreakpoint } from "../breakpoints/store";
 import {
@@ -1010,6 +1014,15 @@ it("starts the PHP run after installing php-debug from the missing-adapter notif
   unregister();
 });
 
+it("keeps the module of a JVM that a build tool started, whose attach can't be rerun", async () => {
+  useProject.setState({ project: { root: "/p" } as never });
+  ipc.debugStart.mockClear();
+  ipc.debugStart.mockResolvedValueOnce({ status: "ok", data: 45 } as never);
+  const attached = () => ({ module: "/p/app", test: false, gradle: true });
+  await executeAction("debug.attach", { name: "app", module: "app", hostName: "127.0.0.1", port: 5005, attached });
+  expect(useDebug.getState().sessions[45]).toMatchObject({ launch: null, attached });
+});
+
 it("passes an attachable's extra arguments, such as Xcode's source map, to the adapter", async () => {
   useProject.setState({ project: { root: "/private/tmp/app" } as never });
   ipc.debugStart.mockClear();
@@ -1064,5 +1077,42 @@ it("reports Java Debug save failures and does not start the adapter", async () =
   });
   expect(ipc.debugStart).not.toHaveBeenCalled();
   expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "save failed" }));
+  useProject.setState({ project: null });
+});
+
+it("tells the agent at once why its debug configuration did not start", async () => {
+  provideNotificationService({ notify: showNotification });
+  useProject.setState({ project: { root: "/p" } as never });
+  setContext("projectOpen", true);
+  // Run's Debug action reaches the debugger through `debug.startConfig`, which reports to the user.
+  const unregister = registerActions([
+    {
+      id: "run.debugConfig",
+      title: "Debug",
+      run: async ({ arg }) => void (await executeAction("debug.startConfig", arg)),
+    },
+  ]);
+  const onStarted = vi.fn();
+  const config = {
+    id: "app",
+    name: "App",
+    kind: "application",
+    command: "java",
+    args: ["a.Main"],
+    cwd: null,
+    module: "",
+    env: {},
+    detected: false,
+    isTest: false,
+    debugAdapter: "java-debug",
+  };
+  saveAll.mockRejectedValueOnce(new Error("save failed"));
+  await expect(executeActionOrThrow("debug.mcpStart", { config, onStarted })).rejects.toThrow(
+    "Cannot start debugging: save failed",
+  );
+  expect(onStarted).not.toHaveBeenCalled();
+  unregister();
+  clearNotifications();
+  clearContext("projectOpen");
   useProject.setState({ project: null });
 });

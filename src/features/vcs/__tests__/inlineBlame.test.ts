@@ -208,6 +208,7 @@ describe("current line decoration", () => {
     hoverLabel(v, 3);
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.log).toHaveBeenCalledTimes(1);
+    expect(mocks.log).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ limit: 1, listOnly: true }));
     v.dispatch({ selection: { anchor: 4 } });
     expect(hasHoverTooltips(v.state)).toBe(false);
   });

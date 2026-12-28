@@ -42,6 +42,10 @@ With the caret on the keyword or the condition of a statement or modifier whose 
 
 On an `unless` that has an `else`, **Replace 'unless' with 'if'** exchanges the two branches, with their comments; if the condition is negated, it drops the negation instead. It is not offered when a branch reads a local variable that only the other branch assigns, because the order decides whether Ruby takes the name for a variable or a method, or when the condition opens a heredoc.
 
+### Block delimiters
+
+With the caret on `{`, `}`, `do`, `end` or the parameters of a block, `⌥⏎` / `Alt+Enter` writes it the other way: **Replace '\{ \}' with 'do end'** turns `items.each { |i| p i }` into `items.each do |i| p i end`, and **Replace 'do end' with '\{ \}'** does the reverse. The lines stay as they are. It is not offered where the block would go to another method, as in `puts items.map { |i| i * 2 }` or `it "works" do … end`, or where a `do` block has its own `rescue` or `ensure`.
+
 ## Run and test
 
 Detected when the project root has a `Gemfile`, `Rakefile`, `.ruby-version`, `config.ru` or a `.gemspec`:

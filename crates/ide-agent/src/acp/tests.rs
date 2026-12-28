@@ -217,6 +217,7 @@ fn the_negotiating_request_carries_both_versions() {
     expected["_meta"] = json!({
         "parameterizedModelPicker": true,
         "subagents": {},
+        "opencode/child-session-updates": true,
         "jetbrains": { "air": { "capabilities": ["modelList", "knownModels", "providerModels"] } },
     });
     expected["elicitation"] = p["clientCapabilities"]["elicitation"].clone();
@@ -814,6 +815,53 @@ fn invalid_air_subagent_updates_are_ignored() {
         }
         assert!(recorder.seen.lock().is_empty());
     }
+}
+
+#[test]
+fn opencode_children_get_cards_and_run_as_background_tasks() {
+    let recorder = Arc::new(Recorder::default());
+    let dialect = Dialect::wrap(recorder.clone());
+    dialect.generation.store(1, Ordering::Release);
+    let mut c = Conversation::default();
+    // Returns the children reported at work.
+    let mut report = |parent: &str, child: &str, event: Value| -> Vec<String> {
+        let mut params = json!({ "rootSessionId": "root", "parentSessionId": parent, "childSessionId": child });
+        params.as_object_mut().unwrap().extend(event.as_object().unwrap().clone());
+        dialect.on_notification("opencode/session/child_update", params);
+        let mut working = Vec::new();
+        for (method, params) in recorder.seen.lock().drain(..) {
+            assert_eq!(method, "session/update");
+            let update = &params["update"];
+            if update["sessionUpdate"] == crate::BACKGROUND_TASKS_UPDATE {
+                assert_eq!(params["sessionId"], "root");
+                let tasks = update["tasks"].as_array().unwrap();
+                assert!(tasks.iter().all(|t| t["task_type"] == "local_agent"));
+                working = tasks.iter().map(|t| t["task_id"].as_str().unwrap().to_owned()).collect();
+            }
+            c.apply(params["sessionId"].as_str(), update, 1.0);
+        }
+        working
+    };
+    let status = |status: &str| json!({ "type": "status", "title": "Explore", "status": status });
+    assert_eq!(report("root", "a", status("created")), ["a"]);
+    assert_eq!(report("a", "b", status("created")), ["a", "b"]);
+    let tool = json!({ "sessionUpdate": "tool_call", "toolCallId": "a:t", "title": "Explore: a.rs", "kind": "read",
+        "_meta": { "opencode/child-session": { "id": "a", "title": "Explore" } } });
+    report("root", "a", json!({ "type": "update", "update": tool }));
+    assert_eq!(report("root", "a", status("completed")), ["b"], "a nested child works on");
+    let mut failed = status("failed");
+    failed["error"] = json!({ "type": "unknown", "message": "offline" });
+    assert!(report("a", "b", failed).is_empty());
+    assert_eq!(report("root", "a", status("running")), ["a"], "a child can start again");
+    assert!(report("root", "a", status("interrupted")).is_empty());
+
+    assert!(matches!(c.main.entries.as_slice(), [AgentEntry::Subagent {
+        title: Some(title), status: AgentSubagentStatus::Cancelled, activity: Some(activity), ..
+    }] if title == "Explore" && activity == "a.rs"));
+    assert!(matches!(c.timeline(&Some("a".into())).unwrap().entries.as_slice(), [
+        AgentEntry::Subagent { status: AgentSubagentStatus::Failed, error: Some(error), .. },
+        AgentEntry::Tool { title, .. },
+    ] if title == "a.rs" && error == "offline"));
 }
 
 #[test]

@@ -2,7 +2,7 @@
  * Execution point in the editor: the suspended line (background only, as in
  * IDEA) and inline values of the frame's locals after line ends.
  */
-import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import {
@@ -17,14 +17,14 @@ import {
 } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
 import type { Variable } from "@/platform/ipc";
-import { showHint } from "@/editor/lsp/hint";
 import { executionLine } from "../inlineWatches";
 import { activeSession, rootOf, useDebug, useExecutionPoint } from "../state";
 import { isJvmDebugAdapter, markForValue, useObjectMarks } from "../objectMarks";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { tx } from "@/platform/i18n";
 import { identifierOccurrences, identifiersIn, inlineValue, shownValue } from "../values";
-import { valueHint } from "./valueTooltip";
+import { formatStringVariables } from "./rustFormat";
+import { showQuickValue } from "./valueTooltip";
 import styles from "./editor.module.css";
 
 /** How far above the execution point inline values are shown. */
@@ -66,9 +66,9 @@ function frameAt(tree: Tree, pos: number): SyntaxNode | null {
   return null;
 }
 
-function inFrame(tree: Tree, pos: number, frame: SyntaxNode | null): boolean {
+function inFrame(tree: Tree, pos: number, frame: SyntaxNode | null, captured = false): boolean {
   let node: SyntaxNode | null = tree.resolveInner(pos, 1);
-  const variable = VARIABLE.test(node.name);
+  const variable = captured || VARIABLE.test(node.name);
   for (; node; node = node.parent) {
     if (!variable && NOT_CODE.test(node.name)) return false;
     if (FRAME_SCOPES.has(node.name))
@@ -101,15 +101,28 @@ function notVariable(before: string, language: string): boolean {
   return false;
 }
 
+interface Occurrence {
+  name: string;
+  offset: number;
+  /** Named by a Rust format string, which the parser reads as plain text. */
+  captured?: boolean;
+}
+
 /** Variables the parser sees in a line, including those embedded in its string literals. */
-function parsedVariables(text: string, from: number, tree: Tree, language: string): { name: string; offset: number }[] {
-  const found: { name: string; offset: number }[] = [];
+function parsedVariables(text: string, from: number, tree: Tree, language: string, doc: Text): Occurrence[] {
+  const found: Occurrence[] = [];
   let embedded = 0;
   tree.iterate({
     from,
     to: from + text.length,
     enter: (node) => {
       const offset = node.from - from;
+      if (language === "rust") {
+        for (const variable of formatStringVariables(node.node, doc)) {
+          const at = variable.from - from;
+          if (at >= 0 && at < text.length) found.push({ name: variable.name, offset: at, captured: true });
+        }
+      }
       if (node.name === "templateDelimiter") embedded = offset;
       else if (VARIABLE.test(node.name) && !notVariable(text.slice(embedded, offset), language))
         found.push({ name: text.slice(offset, node.to - from), offset });
@@ -125,14 +138,15 @@ function frameIdentifiers(
   frame: SyntaxNode | null,
   values: Record<string, string>,
   language: string,
+  doc: Text,
 ): string[] {
   const names = new Set<string>();
   const quotes = tree ? (offset: number) => opensLiteral(tree, from + offset) : undefined;
-  const occurrences = identifierOccurrences(text, quotes);
-  if (tree) occurrences.push(...parsedVariables(text, from, tree, language));
-  for (const { name, offset } of occurrences.sort((a, b) => a.offset - b.offset)) {
+  const occurrences: Occurrence[] = identifierOccurrences(text, quotes);
+  if (tree) occurrences.push(...parsedVariables(text, from, tree, language, doc));
+  for (const { name, offset, captured } of occurrences.sort((a, b) => a.offset - b.offset)) {
     if (!Object.hasOwn(values, name) || names.has(name)) continue;
-    if (!tree || inFrame(tree, from + offset, frame)) names.add(name);
+    if (!tree || inFrame(tree, from + offset, frame, captured)) names.add(name);
   }
   return [...names];
 }
@@ -189,10 +203,7 @@ class InlineValues extends WidgetType {
         const session = activeSession();
         if (!session || session.status !== "paused") return;
         const pos = view.posAtDOM(piece);
-        showHint(view, () => valueHint(view, part.name, part.variable, session.id, null, { pos }), {
-          pos,
-          timeout: 60_000,
-        });
+        showQuickValue(view, pos, part.name, part.variable, session.id, null);
       });
       span.append(piece);
       if (part.truncated) {
@@ -206,10 +217,7 @@ class InlineValues extends WidgetType {
           const session = activeSession();
           if (!session || session.status !== "paused") return;
           const pos = view.posAtDOM(show);
-          showHint(view, () => valueHint(view, part.name, part.variable, session.id, null, { pos }), {
-            pos,
-            timeout: 60_000,
-          });
+          showQuickValue(view, pos, part.name, part.variable, session.id, null);
         });
         span.append(show);
       }
@@ -428,7 +436,7 @@ export function executionPoint(ctx: EditorDocContext): Extension {
           for (let l = startLine; l <= endLine; l++) {
             const line = doc.line(l + 1);
             const parts = inlinePartsFor(
-              frameIdentifiers(line.text, line.from, tree, frame, values, ctx.language),
+              frameIdentifiers(line.text, line.from, tree, frame, values, ctx.language, doc),
               values,
               variables,
               marks,

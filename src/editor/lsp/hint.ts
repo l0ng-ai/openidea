@@ -131,6 +131,11 @@ export function showPendingHint(view: EditorView, content: string): () => void {
   };
 }
 
+/** The hint `view` shows, to tell later whether it is still the same one. */
+export function shownHint(view: EditorView): object | null {
+  return view.state.field(hintField, false) ?? null;
+}
+
 export function hideHint(view: EditorView): boolean {
   if (!view.state.field(hintField, false)) return false;
   view.dispatch({ effects: setHint.of(null) });

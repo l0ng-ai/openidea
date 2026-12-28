@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { IpcError, type HierarchyItem, type OutlineItem, type SymbolKind } from "@/platform/ipc";
 import {
+  baseName,
   memberAt,
   methodSignature,
   methodStop,
+  methodsInType,
   methodStops,
+  overridersInType,
+  placeItem,
   superMethods,
   topLevelTypeAt,
   withdrawnLevelsEmpty,
@@ -194,5 +198,108 @@ describe("topLevelTypeAt", () => {
     expect(topLevelTypeAt(OUTLINE, { line: 23, col: 0 })).toBeNull();
     const ns = [item("App", "namespace", 0, 30, [item("Widget", "class", 1, 10), item("Helper", "class", 12, 20)])];
     expect(topLevelTypeAt(ns, { line: 15, col: 0 })?.name).toBe("Helper");
+  });
+});
+
+describe("an item jdtls gives no place in a class it decompiles", () => {
+  const at = (line: number, col: number, length: number) => ({
+    start: { line, col },
+    end: { line, col: col + length },
+  });
+  const decl = (name: string, kind: SymbolKind, from: number, to: number, children: OutlineItem[] = []) => ({
+    ...item(name, kind, from, to, children),
+    selection_range: at(from, 13, baseName(name).length),
+  });
+  // What jdtls lists for a decompiled Shape: its nested types beside it, each with its own members.
+  const SHAPE = [
+    { ...item("p", "package", 1, 1) },
+    decl("Shape", "class", 3, 57, [
+      decl("Shape(int)", "constructor", 6, 8),
+      decl("title()", "method", 14, 16),
+      decl("map(T, R)", "method", 18, 20),
+      decl("map(T, int)", "method", 22, 24),
+      decl("put(Map.Entry<String,Integer>)", "method", 25, 26),
+      decl("put(String)", "method", 27, 28),
+      decl("on(Date)", "method", 28, 28),
+      decl("on(java.sql.Date)", "method", 29, 29),
+    ]),
+    decl("Inner", "class", 30, 39, [decl("Inner()", "constructor", 31, 33)]),
+    decl("Deep", "class", 35, 38),
+    decl("Other", "class", 41, 50),
+    decl("Inner", "class", 45, 49, [decl("Inner(String)", "constructor", 46, 48)]),
+    decl("Mark", "property", 52, 53),
+    decl("Größe", "class", 55, 56),
+  ];
+  const unplaced = (type: string, method?: string, kind: SymbolKind = "class"): HierarchyItem => ({
+    name: method ?? type,
+    kind,
+    detail: method ? `p.${type}` : "p",
+    path: `jdt://contents/lib.jar/p/Shape.java?=demo/lib%5C/lib.jar%3Cp%28${type}.class`,
+    range: at(0, 0, 0),
+    selectionRange: at(0, 0, 0),
+    fromRanges: [],
+  });
+  const lineOf = async (i: HierarchyItem, outline: OutlineItem[] = SHAPE) =>
+    (await placeItem(i, async () => outline)).selectionRange.start.line;
+
+  it.each([
+    ["Shape", 3],
+    ["Shape$Inner", 30],
+    ["Shape$Inner$Deep", 35],
+    ["Shape$Other$Inner", 45],
+    ["Shape$Mark", 52],
+    ["Shape$Größe", 55],
+  ])("finds %s by its name", async (type, line) => {
+    expect(await lineOf(unplaced(type))).toBe(line);
+  });
+
+  it("finds one whose URI is that of another class of the source, open in a tab", async () => {
+    const { path } = unplaced("Shape");
+    expect(await lineOf({ ...unplaced("Shape$Other$Inner"), path })).toBe(45);
+    expect(await lineOf({ ...unplaced("Shape$Other$Inner", "Inner(String)", "constructor"), path })).toBe(46);
+    expect(await lineOf({ ...unplaced("Shape$1Loc"), path })).toBe(0);
+  });
+
+  it("finds a method by its signature, and the type for a constructor the source lacks", async () => {
+    expect(await lineOf(unplaced("Shape", "title() : String", "method"))).toBe(14);
+    expect(await lineOf(unplaced("Shape", "map(T, int) <R> : R", "method"))).toBe(22);
+    expect(await lineOf(unplaced("Shape$Other$Inner", "Inner(String)", "constructor"))).toBe(46);
+    expect(await lineOf(unplaced("Shape$Inner$Deep", "Deep()", "constructor"))).toBe(35);
+  });
+
+  it("tells overloads apart whatever the spacing and qualifiers of their types", async () => {
+    expect(await lineOf(unplaced("Shape", "on(Date) : void", "method"))).toBe(28);
+    expect(await lineOf(unplaced("Shape", "put(Entry<String, Integer>) : void", "method"))).toBe(25);
+    const entry = "put(Entry<String, Integer>)";
+    expect(methodsInType(SHAPE, unplaced("Shape"), entry).map((m) => m.range.start.line)).toEqual([25]);
+    const one = [decl("Shape", "class", 3, 57, [decl("put(Map.Entry<String,Integer>)", "method", 25, 26)])];
+    expect(overridersInType(one, unplaced("Shape"), entry)).toHaveLength(1);
+    // In a source, as before: another qualifier can be another type, which only the server can tell.
+    const source = { ...unplaced("Shape"), path: "/p/Shape.java", selectionRange: at(3, 13, 5) };
+    expect(overridersInType(one, source, entry)).toBeNull();
+  });
+
+  it("leaves one the outline lacks, or without an outline, as it was", async () => {
+    const local = unplaced("Shape$1Loc");
+    expect(await placeItem(local, async () => SHAPE)).toBe(local);
+    expect(await placeItem(unplaced("Shape"), () => Promise.reject(new Error("no server")))).toEqual(unplaced("Shape"));
+  });
+
+  it.each([
+    ["a class named at the start of the file", { selectionRange: at(0, 0, 5) }],
+    ["a file on disk", { path: "/p/Shape.java" }],
+  ])("asks for no outline of %s", async (_, placed) => {
+    const given = { ...unplaced("Shape"), ...placed };
+    expect(await placeItem(given, () => expect.unreachable("asked for an outline"))).toBe(given);
+  });
+
+  it("is a supertype whose methods Super Method and Method Hierarchy find", async () => {
+    const targets = await superMethods("/p/Mine.java", { line: 0, col: 6 }, "title()", {
+      supertypes: async () => [unplaced("Shape")],
+      outline: async () => SHAPE,
+    });
+    expect(targets).toEqual([{ path: unplaced("Shape").path, range: at(14, 13, 5) }]);
+    expect(overridersInType(SHAPE, unplaced("Shape"), "title()")).toHaveLength(1);
+    expect(overridersInType(SHAPE, unplaced("Shape$Inner"), "title()")).toEqual([]);
   });
 });

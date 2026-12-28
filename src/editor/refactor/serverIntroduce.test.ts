@@ -200,6 +200,41 @@ describe("introducedName", () => {
       "total",
     ]);
   });
+
+  it("takes the field after the receiver from pylsp-rope's convert local variable to field", () => {
+    const before = "def set_price(self):\n        price = 10\n        return price * 2\n";
+    const after = "def set_price(self):\n        self.price = 10\n        return self.price * 2\n";
+    const found = introducedName(before, after)!;
+    expect(found.name).toBe("price");
+    expect(spansText(after, found.spans)).toEqual(["price", "price"]);
+    expect(found.spans.map((s) => after.slice(s.from - 5, s.from))).toEqual(["self.", "self."]);
+  });
+
+  it("takes the field for a single converted occurrence", () => {
+    const before = "def set_price(self):\n        price = 10\n";
+    const after = "def set_price(self):\n        self.price = 10\n";
+    const found = introducedName(before, after)!;
+    expect(found.name).toBe("price");
+    expect(spansText(after, found.spans)).toEqual(["price"]);
+  });
+
+  it("takes the field after a class-method receiver too", () => {
+    const before = "class A:\n    @classmethod\n    def make(cls):\n        name = 1\n        return name\n";
+    const after = "class A:\n    @classmethod\n    def make(cls):\n        cls.name = 1\n        return cls.name\n";
+    const found = introducedName(before, after)!;
+    expect(found.name).toBe("name");
+    expect(spansText(after, found.spans)).toEqual(["name", "name"]);
+  });
+
+  it("does not rename the receiver when the properties differ", () => {
+    const before = "def f(self):\n        a = 10\n        b = 20\n        return a + b\n";
+    const after = "def f(self):\n        self.a = 10\n        self.b = 20\n        return self.a + self.b\n";
+    expect(introducedName(before, after)).toBeNull();
+    // A receiver that is not a keyword goes through `byName`; it is not renamed either.
+    const objBefore = "def f(obj):\n        a = 10\n        b = 20\n        return a + b\n";
+    const objAfter = "def f(obj):\n        obj.a = 10\n        obj.b = 20\n        return obj.a + obj.b\n";
+    expect(introducedName(objBefore, objAfter)).toBeNull();
+  });
 });
 
 describe("introducedName with imports", () => {

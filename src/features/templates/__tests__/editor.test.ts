@@ -11,13 +11,14 @@ vi.mock("@/editor/refactor/introduce", async (original) => ({
   ...(await original<typeof import("@/editor/refactor/introduce")>()),
   hoistRefusal: vi.fn(async () => null),
 }));
-vi.mock("../emmet/AbbreviationDialog", () => ({ promptAbbreviation: vi.fn() }));
+vi.mock("../emmet/abbreviationPrompt", () => ({ promptAbbreviation: vi.fn() }));
 import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { cursorCharRight, history, redo, standardKeymap, undo } from "@codemirror/commands";
 import { nextOccurrence, occurrenceSearch } from "@/editor/core/cm/editing";
 import { hasLinkedSnippetField } from "@/editor/core/cm/linkedSnippet";
+import { linkedTags } from "@/editor/core/cm/linkedTags";
 import { completedSyntaxState } from "@/test/syntax";
 import { languages } from "@codemirror/language-data";
 import {
@@ -36,11 +37,11 @@ import {
   saveAsLiveTemplate,
   surroundWith,
   templateCompletionSource,
-  templateDoc,
   templateEditorExtension,
   templatesAt,
 } from "../editor";
-import { promptAbbreviation } from "../emmet/AbbreviationDialog";
+import { templateDoc } from "../target";
+import { promptAbbreviation } from "../emmet/abbreviationPrompt";
 import { loadEmmet } from "../emmet/model";
 import { updateEmmetSettings } from "../emmet/store";
 import { userNameFromPath } from "../userName";
@@ -77,11 +78,15 @@ const MODES: Record<string, string> = {
   php: "PHP",
   ruby: "Ruby",
   html: "HTML",
+  xml: "XML",
+  typescriptreact: "TSX",
+  kotlin: "Kotlin",
 };
 
 let view: EditorView | null = null;
+const views: EditorView[] = [];
 afterEach(() => {
-  view?.destroy();
+  views.splice(0).forEach((v) => v.destroy());
   view = null;
   closeChooser();
 });
@@ -105,6 +110,7 @@ async function editor(language: string, doc: string, cursor = doc.length, extra:
     ],
   });
   view = new EditorView({ state: completedSyntaxState(state), parent: document.body });
+  views.push(view);
   return view;
 }
 
@@ -141,6 +147,41 @@ it("offers Unity messages only in Unity C# scripts, without competing abbreviati
     expect(abbreviations("java")).not.toContain("awake");
   } finally {
     useProject.setState({ project: previous });
+  }
+});
+
+it("reports Python statement and expression contexts through template language data", async () => {
+  const statementId = "user.py-context-statement";
+  const expressionId = "user.py-context-expression";
+  saveTemplate({
+    id: statementId,
+    group: "User",
+    abbrev: "pyctxstmt",
+    description: "",
+    body: "$END$",
+    contexts: ["python-statement"],
+  });
+  saveTemplate({
+    id: expressionId,
+    group: "User",
+    abbrev: "pyctxexpr",
+    description: "",
+    body: "$END$",
+    contexts: ["python-expression"],
+  });
+  try {
+    const v = await editor("python", "pyctxstmt\nx = pyctxexpr");
+    const atStatement = templatesAt(v.state, "pyctxstmt".length).map((t) => t.abbrev);
+    expect(atStatement).toContain("pyctxstmt");
+    expect(atStatement).not.toContain("pyctxexpr");
+    expect(atStatement).toContain("def");
+    const atExpression = templatesAt(v.state, v.state.doc.length).map((t) => t.abbrev);
+    expect(atExpression).toContain("pyctxexpr");
+    expect(atExpression).not.toContain("pyctxstmt");
+    expect(atExpression).toContain("def");
+  } finally {
+    removeTemplate(statementId);
+    removeTemplate(expressionId);
   }
 });
 
@@ -382,6 +423,53 @@ describe("Tab expansion", () => {
     req.onPick(req.items[1]!, "");
     await tick();
     expect(v.state.doc.toString()).toBe("class A { void f() { boolean b = !(x > y)");
+  });
+});
+
+describe("postfix templates that compare the expression", () => {
+  const BEFORE: Record<string, string> = {
+    java: "class A { void f() {\n",
+    go: "package a\nfunc f() {\n",
+    kotlin: "fun f() {\n",
+    csharp: "class A { void F() {\n",
+  };
+  /** The first line of the template expanded on the widest expression. */
+  const head = async (language: string, code: string) => {
+    const before = BEFORE[language] ?? "";
+    const v = await editor(language, before + code);
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    const req = useChooser.getState().request;
+    if (req) req.onPick(req.items.at(-1)!, "");
+    await tick();
+    return v.state.doc.toString().slice(before.length).split("\n")[0];
+  };
+
+  it.each([
+    ["typescript", "a ?? b.null", "if ((a ?? b) == null) {"],
+    ["typescript", "a || b.nn", "if ((a || b) != null) {"],
+    ["typescript", "a && b.notnull", "if ((a && b) != null) {"],
+    ["typescript", "a || b.fori", "for (let i = 0; i < (a || b); i++) {"],
+    ["typescript", "a || b.cast", "((a || b) as )"],
+    ["typescript", "a?.b.null", "if (a?.b == null) {"],
+    ["typescript", "xs.length - n.fori", "for (let i = 0; i < xs.length - n; i++) {"],
+    ["java", "c ? a : b.null", "if ((c ? a : b) == null) {"],
+    ["java", "c ? a : b.notnull", "if ((c ? a : b) != null) {"],
+    ["java", "c ? a : b.fori", "for (int i = 0; i < (c ? a : b); i++) {"],
+    ["java", "new Box<String>().nn", "if (new Box<String>() != null) {"],
+    ["python", "a or b.ifn", "if (a or b) is None:"],
+    ["python", "a if c else b.ifnn", "if (a if c else b) is not None:"],
+    ["python", "a or b.null", "if (a or b) is None:"],
+    ["python", "a or b.nn", "if (a or b) is not None:"],
+    ["python", "a + b.nn", "if a + b is not None:"],
+    ["go", "a || b.nil", "if (a || b) == nil {"],
+    ["go", "a + b.fori", "for i := 0; i < a + b; i++ {"],
+    ["kotlin", "a && b.null", "if ((a && b) == null) {"],
+    ["kotlin", "a || b.fori", "for (i in 0 until (a || b)) {"],
+    ["kotlin", "a && b.cast", "((a && b) as )"],
+    ["csharp", "a && b.null", "if ((a && b) == null)"],
+    ["csharp", "await F().null", "if (await F() == null)"],
+  ])("%s: %s", async (language, code, expected) => {
+    expect(await head(language, code)).toBe(expected);
   });
 });
 
@@ -628,6 +716,95 @@ describe("C and C++ postfix templates", () => {
     expect(await expand("cpp", 'log("ok.par', '");')).toBeNull();
     expect(await expand("cpp", "// ok.par")).toBeNull();
     expect(await expand("cpp", 'x = R"(ok.par', ')";')).toBeNull();
+  });
+});
+
+describe("PHP postfix templates", () => {
+  /** The function body after expanding `code` on Tab, or null when nothing expands. */
+  async function expand(code: string, after = "", before = "<?php\nfunction f() {\n    ") {
+    const v = await editor("php", `${before}${code}${after}\n}\n`, before.length + code.length, [
+      indentUnit.of("    "),
+    ]);
+    if (!expandPostfixAtCaret(v)) return null;
+    await tick();
+    return v.state.doc.toString().slice(before.length, -"\n}\n".length);
+  }
+
+  it.each([
+    ["$user.if", "if ($user) {\n        \n    }"],
+    ["$user->isActive().else", "if (!$user->isActive()) {\n        \n    }"],
+    ["$user?->name.nn", "if ($user?->name !== null) {\n        \n    }"],
+    ["$row['id'].null", "if ($row['id'] === null) {\n        \n    }"],
+    ["if ($row['id'].isset", "if (isset($row['id'])"],
+    ["$user->getName().var", "$name = $user->getName();"],
+    ["new \\App\\UserService($db).var", "$userService = new \\App\\UserService($db);"],
+    ["$users.foreach", "foreach ($users as $item) {\n        \n    }"],
+    ["$users.forek", "foreach ($users as $key => $item) {\n        \n    }"],
+    ["count($users).fori", "for ($i = 0; $i < count($users); $i++) {\n        \n    }"],
+    ["\\App\\Models\\User::find($id).return", "return \\App\\Models\\User::find($id);"],
+    ["'text'.echo", "echo 'text';"],
+    ['"Hi $name".echo', 'echo "Hi $name";'],
+    [
+      "$client->send().try",
+      "try {\n        $client->send();\n    } catch (\\Exception $e) {\n        throw $e;\n    }",
+    ],
+    ["return $kind.match", "return match ($kind) {\n        \n    }"],
+  ])("%s", async (code, expanded) => {
+    expect(await expand(code)).toBe(expanded);
+  });
+
+  it("does not expand in strings, comments and HTML, or statements inside an expression", async () => {
+    expect(await expand("'$user.if", "'")).toBeNull();
+    expect(await expand('"$user.if', '"')).toBeNull();
+    expect(await expand("echo <<<EOT\n$user.par", "\nEOT;")).toBeNull();
+    expect(await expand("// $user.if")).toBeNull();
+    expect(await expand("`tar $name.count", "`;")).toBeNull();
+    expect(await expand("return $user.if")).toBeNull();
+    expect(await expand("user.if", "", "<p>")).toBeNull();
+    expect(await expand("$user . if")).toBeNull();
+  });
+
+  it("names loop variables that the expression and the loops around it don't use", async () => {
+    const inItems = "<?php\nforeach ($items as $item) {\n    ";
+    const inRows = "<?php\nfor ($i = 0; $i < 9; $i++) {\n    ";
+    expect(await expand("$item->children.foreach")).toContain("foreach ($item->children as $child)");
+    expect(await expand("$rows.foreach", "", inItems)).toContain("foreach ($rows as $child)");
+    expect(await expand("$rows.forek", "", inItems)).toContain("foreach ($rows as $key => $child)");
+    expect(await expand("count($rows[$i]).fori")).toContain("for ($j = 0; $j < count($rows[$i]); $j++)");
+    expect(await expand("count($cols).fori", "", inRows)).toContain("for ($j = 0; $j < count($cols); $j++)");
+    const nested = "<?php\nforeach ($a as $item) {\n    foreach ($item->b as $child) {\n    ";
+    expect(await expand("$child->c.foreach", "", nested)).toContain("foreach ($child->c as $child2)");
+    const taken = "<?php\nfunction f($item, $rows) {\n    ";
+    expect(await expand("$rows.foreach", "", taken)).toContain("foreach ($rows as $child)");
+    const inWhile = "<?php\nwhile ($i < 3) {\n    ";
+    expect(await expand("count($rows).fori", "", inWhile)).toContain("for ($j = 0;");
+    expect(await expand("$b.foreach", "", "<?php\nforeach ($a as $item) {\n}\n")).toContain("$b as $item");
+  });
+
+  it("completes after a key is started, not on the concatenation dot", async () => {
+    const labels = async (code: string, explicit = false) => {
+      const v = await editor("php", `<?php\n${code}`);
+      const found = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, explicit));
+      return found?.options.map((o) => o.label) ?? [];
+    };
+    expect(await labels("$name.")).toEqual([]);
+    expect(await labels("$name.i")).toContain("isset");
+    expect(await labels("$name.", true)).toContain("isset");
+  });
+
+  it("puts parentheses around a compound expression", async () => {
+    const templates = async (code: string) => {
+      const doc = `<?php\n${code}`;
+      const v = await editor("php", doc, doc.length, [indentUnit.of("    ")]);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      return v;
+    };
+    const v = await templates("$a.$b.else");
+    await tick();
+    expect(v.state.doc.toString()).toBe("<?php\nif (!($a.$b)) {\n    \n}");
+    const w = await templates("$a ?? $b.nn");
+    await tick();
+    expect(w.state.doc.toString()).toBe("<?php\nif (($a ?? $b) !== null) {\n    \n}");
   });
 });
 
@@ -881,7 +1058,9 @@ describe("Java .var", () => {
       const v = await editor("java", doc, doc.indexOf(".var") + 4);
       expect(expandPostfixAtCaret(v)).toBe(true);
       await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
-      vi.mocked(activeEditor).mockReturnValueOnce({ view: new EditorView() } as ReturnType<typeof activeEditor>);
+      const other = new EditorView();
+      views.push(other);
+      vi.mocked(activeEditor).mockReturnValueOnce({ view: other } as ReturnType<typeof activeEditor>);
       answer(null);
       await new Promise((r) => setTimeout(r, 0));
       expect(run).not.toHaveBeenCalled();
@@ -1155,6 +1334,7 @@ describe("surround with emmet", () => {
       selection: { anchor: from, head: from + selected.length },
       extensions: [templateDoc.of({ path: "/p/index.html", language: "html" }), indentUnit.of("  ")],
     });
+    views.push(view);
     surroundWith(view, null, true);
     const req = useChooser.getState().request!;
     vi.mocked(promptAbbreviation).mockImplementationOnce(async () => {
@@ -1200,8 +1380,8 @@ describe("surround with emmet", () => {
 
   it("is listed after the live templates in both popups, in markup only", () => {
     const labels = (language: string, doc: string, templatesOnly: boolean) => {
-      view?.destroy();
       view = new EditorView({ doc, extensions: templateDoc.of({ path: "/p/a", language }) });
+      views.push(view);
       surroundWith(view, null, templatesOnly);
       return useChooser
         .getState()
@@ -1218,6 +1398,54 @@ describe("surround with emmet", () => {
     expect(labels("html", "  ", true).map(([, label]) => label)).not.toContain("Emmet");
     expect(labels("css", "a {}", true)).toEqual([]);
     expect(labels("java", "f();", false).map(([, label]) => label)).not.toContain("Emmet");
+  });
+});
+
+describe("surround with a tag", () => {
+  async function chooser(language: string, doc: string, selection: string, templatesOnly = false) {
+    const v = await editor(language, doc, 0, [linkedTags, history()]);
+    const from = doc.indexOf(selection);
+    v.dispatch({ selection: EditorSelection.range(from, from + selection.length) });
+    surroundWith(v, null, templatesOnly);
+    const { items, onPick } = useChooser.getState().request!;
+    return { v, tag: items.find((i) => i.label === "T"), onPick };
+  }
+
+  it.each([
+    ["html", "<p>see here now</p>", "here", '<p>see <a title="b c">here</a> now</p>'],
+    ["xml", "<r><i/></r>", "<i/>", '<r><a title="b c"><i/></a></r>'],
+    [
+      "typescriptreact",
+      "const a = <p>see here now</p>;",
+      "see here now",
+      'const a = <p><a title="b c">see here now</a></p>;',
+    ],
+    ["typescriptreact", "const a = <p>see <b/> now</p>;", "<b/>", 'const a = <p>see <a title="b c"><b/></a> now</p>;'],
+    ["typescriptreact", "f(<p/>);", "<p/>", 'f(<a title="b c"><p/></a>);'],
+  ])("types the name and attributes in %s: %s", async (language, doc, selection, expected) => {
+    const { v, tag, onPick } = await chooser(language, doc, selection);
+    onPick(tag!, "");
+    await tick();
+    for (const c of 'a title="b c"') v.dispatch({ ...v.state.replaceSelection(c), userEvent: "input.type" });
+    expect(v.state.doc.toString()).toBe(expected);
+    expect(tab(v)).toBe(true);
+    expect(v.state.sliceDoc(0, v.state.selection.main.head).endsWith("</a>")).toBe(true);
+  });
+
+  it.each([
+    ["<p>x</p>", true, true],
+    ["<p>x</p>", false, true],
+    ["f(b)", true, false],
+    ["f(b)", false, false],
+  ])("is offered in JSX without Emmet: %s, templates only %s → %s", async (selection, templatesOnly, offered) => {
+    updateEmmetSettings({ enabled: false });
+    try {
+      const doc = "const a = n < 1 ? <p>x</p> : f(b);";
+      const { tag } = await chooser("typescriptreact", doc, selection, templatesOnly);
+      expect(!!tag).toBe(offered);
+    } finally {
+      updateEmmetSettings({ enabled: true });
+    }
   });
 });
 
@@ -1301,6 +1529,7 @@ describe("Emmet expansion settings", () => {
   it("omits Emmet from Surround with while disabled", () => {
     updateEmmetSettings({ enabled: false });
     view = new EditorView({ doc: "text", extensions: templateDoc.of({ path: "/p/a", language: "html" }) });
+    views.push(view);
     surroundWith(view, null, true);
     expect(useChooser.getState().request!.items.map((i) => i.label)).not.toContain("Emmet");
   });
@@ -1571,6 +1800,42 @@ describe("completion source", () => {
     const r = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, false));
     expect(r?.from).toBe(6);
     expect(r?.options.map((o) => o.label)).toContain("for");
+  });
+
+  it("offers and expands .if on a comparison ending with a numeric literal in Python and Java (#14275)", async () => {
+    const pyPrefix = "def is_prime(origin_number):\n    origin_number < 2";
+    const pyView = await editor("python", `${pyPrefix}\n    return True`, pyPrefix.length, [completionExtension()]);
+    const typeIn = (targetView: EditorView, insert: string) =>
+      targetView.dispatch({ ...targetView.state.replaceSelection(insert), userEvent: "input.type" });
+
+    // Bare `.` after a number stays quiet so typing a decimal like `2.5` is not interrupted.
+    typeIn(pyView, ".");
+    await tick();
+    expect(currentCompletions(pyView.state)).toEqual([]);
+
+    // Typing the postfix key opens the lookup and Tab expands the whole comparison.
+    typeIn(pyView, "i");
+    await vi.waitFor(() => expect(currentCompletions(pyView.state).map((c) => c.label)).toContain("if"));
+    typeIn(pyView, "f");
+    expect(expandPostfixAtCaret(pyView)).toBe(true);
+    await vi.waitFor(() =>
+      expect(pyView.state.doc.toString()).toBe(
+        "def is_prime(origin_number):\n    if origin_number < 2:\n      \n    return True",
+      ),
+    );
+
+    const javaPrefix = "class A { void f(int x) {\n  x < 2";
+    const javaView = await editor("java", `${javaPrefix}\n} }`, javaPrefix.length, [completionExtension()]);
+    typeIn(javaView, ".");
+    await tick();
+    expect(currentCompletions(javaView.state)).toEqual([]);
+    typeIn(javaView, "i");
+    await vi.waitFor(() => expect(currentCompletions(javaView.state).map((c) => c.label)).toContain("if"));
+    typeIn(javaView, "f");
+    expect(expandPostfixAtCaret(javaView)).toBe(true);
+    await vi.waitFor(() =>
+      expect(javaView.state.doc.toString()).toBe("class A { void f(int x) {\n  if (x < 2) {\n    \n  }\n} }"),
+    );
   });
 
   it("offers live templates for a word", async () => {

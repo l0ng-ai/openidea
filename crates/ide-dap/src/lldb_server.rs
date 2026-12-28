@@ -217,6 +217,7 @@ fn io(stream: UnixStream, stderr: Arc<parking_lot::Mutex<Vec<String>>>, lease: A
         port: None,
         stderr,
         program_output: None,
+        elevated: None,
     }
 }
 
@@ -230,13 +231,17 @@ mod tests {
     /// `DEVELOPER_DIR` it was started with.
     fn fake_lldb_dap(dir: &Path) -> Option<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
-        std::process::Command::new("python3").arg("-c").arg("").status().ok()?.success().then_some(())?;
+        // The interpreter itself: macOS's `/usr/bin/python3` looks for it in `DEVELOPER_DIR`, which a test sets.
+        let found =
+            std::process::Command::new("python3").args(["-c", "import sys; print(sys.executable)"]).output().ok()?;
+        let python = String::from_utf8(found.stdout).ok().filter(|p| found.status.success() && !p.trim().is_empty())?;
+        let python = python.trim();
         let path = dir.join("lldb-dap");
         let log = dir.join("starts");
         std::fs::write(
             &path,
             format!(
-                "#!/usr/bin/env python3\nimport os, socket, sys\n\
+                "#!{python}\nimport os, socket, sys\n\
                  assert sys.argv[1] == '--connection'\n\
                  open({:?}, 'a').write('start\\n')\n\
                  path = sys.argv[2][len('accept://'):]\n\
@@ -275,6 +280,7 @@ mod tests {
             pinned: None,
             resolve_lazy_variables: false,
             shared: true,
+            elevated: false,
         }
     }
 

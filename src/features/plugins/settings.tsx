@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
+import { choosePath } from "@/platform/choosePath";
 import { executeAction } from "@/platform/actions";
 import { ask } from "@/workbench/messages";
 import {
@@ -466,6 +467,7 @@ function SettingControl({
 }) {
   const [invalid, setInvalid] = useState(false);
   const [hostInvalid, setHostInvalid] = useState(false);
+  const [folderInvalid, setFolderInvalid] = useState(false);
   const form = useSettingsForm();
   const all = form.useValue("plugins") as PluginSettings | undefined;
   const stored = all?.[pluginId]?.[s.key];
@@ -474,79 +476,130 @@ function SettingControl({
   // checked when it is staged, and its host is asked about when it is applied
   // (#3809). Only granted transports are asked about.
   const transports = netSettingTransports(pluginId, s.key);
+  const hasFsReadGrant = hasFsReadSettingGrant(pluginId, s.key);
+  const hasFsReadDeclared = hasFsReadSettingDeclared(pluginId, s.key);
+  const hasDerivedGrant = transports.length > 0 || hasFsReadGrant;
   const [initialRaw] = useState(() => (typeof stored === "string" ? stored : ""));
   const applied = form.useExternal(`net-setting:${s.key}`, initialRaw, (raw) =>
     applyNetSettingValue(pluginId, s.key, transports, raw),
   );
-  // What is typed into a host field until it is a host: `https:` on the way to
-  // `https://…` is not one, and the field must not fall back to the staged value.
+  const appliedFolder = form.useExternal(`fs-read-setting:${s.key}`, initialRaw, (raw) =>
+    applyFsReadSettingValue(pluginId, s.key, hasFsReadGrant, raw),
+  );
+  // What is typed into a host or folder field until it validates: `https:` on the
+  // way to `https://…` is not one, and the field must not fall back to the staged value.
   const [draft, setDraft] = useState<string | null>(null);
   const [shownValue, setShownValue] = useState(value);
-  if (transports.length && shownValue !== value) {
+  if (hasDerivedGrant && shownValue !== value) {
     // Staged (the draft became valid) or changed elsewhere, e.g. Reset.
     setShownValue(value);
     setDraft(null);
     setHostInvalid(false);
+    setFolderInvalid(false);
   }
   const hostCheck = useRef(0);
-  // The check whose "not a host" answer is not shown yet, and its timer.
-  const hostError = useRef<{ check: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  // The check whose validation error is not shown yet, and its timer.
+  const hostError = useRef<{ check: number; kind: "host" | "folder"; timer: ReturnType<typeof setTimeout> } | null>(
+    null,
+  );
   const cancelHostError = () => {
     if (hostError.current) clearTimeout(hostError.current.timer);
     hostError.current = null;
   };
   const showHostError = () => {
-    const check = hostError.current?.check;
+    const pending = hostError.current;
     cancelHostError();
-    if (check === hostCheck.current) setHostInvalid(true);
+    if (pending && pending.check === hostCheck.current) {
+      if (pending.kind === "host") setHostInvalid(true);
+      else setFolderInvalid(true);
+    }
   };
   useEffect(() => cancelHostError, []);
-  const control = (
-    <ValueControl
-      s={s}
-      value={draft ?? value}
-      iconOf={iconOf}
-      set={(v) => {
-        const valid = acceptsSettingValue(s, v);
-        setInvalid(!valid);
-        // Keep the chosen value even when it equals the default: false and ""
-        // are real plugin settings, not "remove the override".
-        if (!valid) return;
-        const check = ++hostCheck.current;
-        cancelHostError();
-        if (!transports.length || typeof v !== "string") {
-          setHostInvalid(false);
+  const handleChange = (v: unknown) => {
+    const valid = acceptsSettingValue(s, v);
+    setInvalid(!valid);
+    // Keep the chosen value even when it equals the default: false and ""
+    // are real plugin settings, not "remove the override".
+    if (!valid) return;
+    const check = ++hostCheck.current;
+    cancelHostError();
+    if (!hasDerivedGrant || typeof v !== "string") {
+      setHostInvalid(false);
+      setFolderInvalid(false);
+      form.setMapEntry("plugins", [pluginId, s.key], v);
+      if (transports.length && v === null) applied.set(""); // cleared: forget on apply
+      if (hasFsReadGrant && v === null) appliedFolder.set(""); // cleared: forget on apply
+      return;
+    }
+    setDraft(v);
+    if (v.trim() === "") {
+      setHostInvalid(false);
+      setFolderInvalid(false);
+      form.setMapEntry("plugins", [pluginId, s.key], v);
+      if (transports.length) applied.set(v); // cleared: forget on apply
+      if (hasFsReadGrant) appliedFolder.set(v); // cleared: forget on apply
+      return;
+    }
+    if (transports.length) {
+      // A host value is refused before it is staged; only the answer about
+      // the latest text counts. The error waits for a pause in typing.
+      void pluginsBackend()
+        .netSettingHost(pluginId, s.key, v.trim())
+        .then(
+          () => {
+            if (check !== hostCheck.current) return;
+            setHostInvalid(false);
+            form.setMapEntry("plugins", [pluginId, s.key], v);
+            applied.set(v);
+          },
+          () => {
+            if (check !== hostCheck.current) return;
+            cancelHostError();
+            hostError.current = { check, kind: "host", timer: setTimeout(showHostError, HOST_ERROR_DELAY_MS) };
+          },
+        );
+      return;
+    }
+    // A folder path value is validated before staging; invalid paths wait for a pause in typing.
+    void pluginsBackend()
+      .fsReadSettingPath(pluginId, s.key, v.trim())
+      .then(
+        () => {
+          if (check !== hostCheck.current) return;
+          setFolderInvalid(false);
           form.setMapEntry("plugins", [pluginId, s.key], v);
-          if (transports.length && v === null) applied.set(""); // cleared: forget on apply
-          return;
-        }
-        setDraft(v);
-        if (v.trim() === "") {
-          setHostInvalid(false);
-          form.setMapEntry("plugins", [pluginId, s.key], v);
-          applied.set(v); // cleared: forget on apply
-          return;
-        }
-        // A host value is refused before it is staged; only the answer about
-        // the latest text counts. The error waits for a pause in typing.
-        void pluginsBackend()
-          .netSettingHost(pluginId, s.key, v.trim())
-          .then(
-            () => {
-              if (check !== hostCheck.current) return;
-              setHostInvalid(false);
-              form.setMapEntry("plugins", [pluginId, s.key], v);
-              applied.set(v);
-            },
-            () => {
-              if (check !== hostCheck.current) return;
-              cancelHostError();
-              hostError.current = { check, timer: setTimeout(showHostError, HOST_ERROR_DELAY_MS) };
-            },
-          );
-      }}
-    />
-  );
+          appliedFolder.set(v);
+        },
+        () => {
+          if (check !== hostCheck.current) return;
+          cancelHostError();
+          hostError.current = { check, kind: "folder", timer: setTimeout(showHostError, HOST_ERROR_DELAY_MS) };
+        },
+      );
+  };
+  const control =
+    hasFsReadDeclared && s.type === "string" && !s.options?.length && !s.multiline ? (
+      <div className={styles.pathRow}>
+        <ValueControl s={s} value={draft ?? value} iconOf={iconOf} set={handleChange} />
+        <IconButton
+          icon="folder-open"
+          size="small"
+          title="Browse…"
+          onClick={() => {
+            const current = typeof (draft ?? value) === "string" ? String(draft ?? value).trim() : "";
+            void choosePath({
+              directory: true,
+              title: s.title,
+              defaultPath: current || undefined,
+            }).then((picked) => {
+              if (picked) handleChange(picked);
+            });
+          }}
+        />
+      </div>
+    ) : (
+      <ValueControl s={s} value={draft ?? value} iconOf={iconOf} set={handleChange} />
+    );
   const example = s.example ? (
     <span className={styles.example} data-style={s.example.style}>
       {s.example.text}
@@ -582,8 +635,25 @@ function SettingControl({
           <T>Enter a host (example.com) or a URL (https://example.com/).</T>
         </p>
       )}
+      {folderInvalid && (
+        <p role="alert" className={styles.error}>
+          <T>Enter an absolute folder path (or ~/…).</T>
+        </p>
+      )}
     </div>
   );
+}
+
+/** Whether the plugin declares `fs.read:setting:<key>` for this settings key. */
+function hasFsReadSettingDeclared(pluginId: string, key: string): boolean {
+  const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+  return (plugin?.capabilities ?? []).some((cap) => cap.id === `fs.read:setting:${key}`);
+}
+
+/** Whether the plugin has a granted `fs.read:setting:<key>` capability for this settings key. */
+function hasFsReadSettingGrant(pluginId: string, key: string): boolean {
+  const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+  return (plugin?.capabilities ?? []).some((cap) => cap.id === `fs.read:setting:${key}` && cap.granted);
 }
 
 /** The transports (`false`: HTTPS/loopback, `true`: plain HTTP) of the
@@ -643,7 +713,49 @@ async function applyNetSettingValue(
       icon: "question",
     });
     if (answer.button === "allow") await backend.approveNetSetting(pluginId, key, http, host);
+    // A running plugin keeps the host approved before until its approval is dropped.
+    else await backend.forgetNetSetting(pluginId, key, http);
   }
+  return value;
+}
+
+/**
+ * The folder path was applied in Settings: it is approved here or stays pending
+ * in the plugin's permissions, with Deny as the default. Clearing the setting
+ * forgets the approval (#13621).
+ */
+async function applyFsReadSettingValue(pluginId: string, key: string, granted: boolean, raw: unknown): Promise<string> {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  const backend = pluginsBackend();
+  if (!granted) return value;
+  if (!value) {
+    await backend.forgetFsReadSetting(pluginId, key);
+    return value;
+  }
+  const folderPath = await backend.fsReadSettingPath(pluginId, key, value);
+  const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+  const existing = (plugin?.fsReadSettings ?? []).find((entry) => entry.setting === key);
+  if (existing?.path === folderPath) return value;
+  const name = plugin?.name ?? pluginId;
+  const answer = await ask({
+    title: tx`Allow ${name} to read files under ${folderPath}?`,
+    body: [
+      tx`This folder comes from the plugin's “${key}” setting.`,
+      " ",
+      tx("The plugin will be able to read any file inside this folder, outside the project."),
+      " ",
+      tx("Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions."),
+    ],
+    buttons: [
+      { id: "allow", label: tx("Allow") },
+      { id: "deny", label: tx("Deny"), primary: true },
+    ],
+    cancel: false,
+    icon: "warning",
+  });
+  if (answer.button === "allow") await backend.approveFsReadSetting(pluginId, key, folderPath);
+  // A running plugin keeps the folder approved before until its approval is dropped.
+  else await backend.forgetFsReadSetting(pluginId, key);
   return value;
 }
 

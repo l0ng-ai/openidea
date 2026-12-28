@@ -1,5 +1,17 @@
-/** A quoted value, its own quote doubled inside, that ends the pair. */
-const QUOTED = /^[^\S\n]*(?:'((?:[^']|'')*)'|"((?:[^"]|"")*)")[^\S\n]*(?=[;\n]|$)/;
+import type { McpKeyValue } from "@/bindings";
+
+/** A quoted value, its own quote doubled inside, that `end` or the end of the text follows. */
+const quotedBefore = (end: string) =>
+  new RegExp(String.raw`^[^\S\n]*(?:'((?:[^']|'')*)'|"((?:[^"]|"")*)")[^\S\n]*(?=${end}|$)`);
+const QUOTED = quotedBefore("[;\\n]");
+const QUOTED_LINE = quotedBefore("\\n");
+
+const unquote = ([, single, double]: RegExpExecArray) => single?.replaceAll("''", "'") ?? double!.replaceAll('""', '"');
+
+function quote(value: string): string {
+  const mark = value.includes("'") ? '"' : "'";
+  return `${mark}${value.replaceAll(mark, mark + mark)}${mark}`;
+}
 
 /**
  * `NAME=value` pairs separated by `;` or new lines. A value in quotes may hold
@@ -17,9 +29,7 @@ export function parseAgentEnv(text: string, invalid: (pair: string) => Error): R
     if (!pair.trim()) continue;
     const key = eq < 0 ? "" : pair.slice(0, eq).trim();
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw invalid(pair.trim());
-    env[key] = quoted
-      ? (quoted[1]?.replaceAll("''", "'") ?? quoted[2]!.replaceAll('""', '"'))
-      : pair.slice(eq + 1).trim();
+    env[key] = quoted ? unquote(quoted) : pair.slice(eq + 1).trim();
   }
   return env;
 }
@@ -29,8 +39,7 @@ export function formatAgentEnv(env: Record<string, string>): string {
   return Object.entries(env)
     .map(([name, value]) => {
       if (!/[;\n]|^["']/.test(value) && value === value.trim()) return `${name}=${value}`;
-      const quote = value.includes("'") ? '"' : "'";
-      return `${name}=${quote}${value.replaceAll(quote, quote + quote)}${quote}`;
+      return `${name}=${quote(value)}`;
     })
     .join("; ");
 }
@@ -43,4 +52,31 @@ export function keepLineBreaks(old: Record<string, string>, next: Record<string,
       return [name, before?.replace(/[\r\n]/g, "") === value ? before : value];
     }),
   );
+}
+
+/**
+ * One `NAME=value` (or `NAME: value`) per line. A value in quotes may span lines
+ * and keeps the spaces around it.
+ */
+export function parseEnvLines(text: string): McpKeyValue[] {
+  const env: McpKeyValue[] = [];
+  let rest = text;
+  while (rest) {
+    let line = /^[^\n]*/.exec(rest)![0];
+    const separator = line.search(/[=:]/);
+    const quoted = separator < 0 ? null : QUOTED_LINE.exec(rest.slice(separator + 1));
+    if (quoted) line = rest.slice(0, separator + 1 + quoted[0].length);
+    rest = rest.slice(line.length + 1);
+    const name = (separator < 0 ? line : line.slice(0, separator)).trim();
+    if (!name) continue;
+    env.push({ name, value: quoted ? unquote(quoted) : separator < 0 ? "" : line.slice(separator + 1).trim() });
+  }
+  return env;
+}
+
+/** The text {@link parseEnvLines} reads back; a value is quoted only when it needs it. */
+export function formatEnvLines(env: readonly McpKeyValue[]): string {
+  return env
+    .map(({ name, value }) => `${name}=${/\n|^["']/.test(value) || value !== value.trim() ? quote(value) : value}`)
+    .join("\n");
 }

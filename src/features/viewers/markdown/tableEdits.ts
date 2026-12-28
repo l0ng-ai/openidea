@@ -1,15 +1,30 @@
-/** Insert, remove, move and align the columns of a Markdown table, and remove its rows (⌥↵ in a cell), as in IDEA. */
+/** Insert, remove, move and align the columns and rows of a Markdown table (⌥↵ in a cell), as in IDEA. */
 import { isolateHistory } from "@codemirror/commands";
-import { type ChangeSpec, type EditorState, findClusterBreak, type TransactionSpec } from "@codemirror/state";
+import {
+  type ChangeSpec,
+  type EditorState,
+  findClusterBreak,
+  type Line,
+  type TransactionSpec,
+} from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { ContributedIntention } from "@/editor/api";
 import { caretAnchor, openPopup } from "@/editor/lsp/popupStore";
 import { tx } from "@/platform/i18n";
 import { readTable, type Table } from "./reformatTable";
+import { emptyRow } from "./tableNewRow";
 
 type ColumnTable = Table & { column: number };
 type Edit = (state: EditorState) => TransactionSpec | null;
 type ColumnEdit = (state: EditorState, table: ColumnTable) => TransactionSpec | null;
+interface CaretRow {
+  table: Table;
+  line: Line;
+  /** The rows below the delimiter row, and which of them the selection is in: -1 above them. */
+  rows: Table["rows"];
+  index: number;
+}
+type RowEdit = (state: EditorState, row: CaretRow) => TransactionSpec | null;
 
 /** The table at the caret and the column the selection is in; null unless every row has both outer pipes. */
 function columnAtCaret(state: EditorState): ColumnTable | null {
@@ -111,16 +126,69 @@ const removeColumn: ColumnEdit = (_state, table) => {
   return { changes };
 };
 
-const removeRow: Edit = (state) => {
-  const { doc, selection } = state;
-  const { head, from, to } = selection.main;
-  const line = doc.lineAt(head);
+/** The table row the selection is in; null when it spans several lines. */
+function rowAtCaret(state: EditorState): CaretRow | null {
+  const { head, from, to } = state.selection.main;
+  const line = state.doc.lineAt(head);
   if (from < line.from || to > line.to) return null;
-  const rows = readTable(state, head)?.rows.slice(1);
-  const index = rows?.findIndex((row) => row.from >= line.from && row.from <= line.to) ?? -1;
+  const table = readTable(state, head);
+  if (!table) return null;
+  const rows = table.rows.slice(1);
+  return { table, line, rows, index: rows.findIndex((row) => row.from >= line.from && row.from <= line.to) };
+}
+
+/** The caret stays in its cell; Start New Line is the one that moves it to the new row. */
+const insertRow =
+  (side: "above" | "below"): RowEdit =>
+  (state, { table, rows, index }) => {
+    if (side === "above" && index < 0) return null;
+    // Below the header comes the delimiter row, so the first place for a row is after that.
+    const { from } = rows[index] ?? table.delimiter;
+    const line = state.doc.lineAt(from);
+    // The quote marks or the indent of a table in a quote or a list item come along.
+    const row = state.sliceDoc(line.from, from) + emptyRow(state, table);
+    const changes = state.changes(
+      side === "above"
+        ? { from: line.from, insert: row + state.lineBreak }
+        : { from: line.to, insert: state.lineBreak + row },
+    );
+    return { changes, selection: state.selection.map(changes, side === "above" ? 1 : -1) };
+  };
+
+/** The neighbor changes sides, so the selection stays in its row. */
+const moveRow =
+  (side: "up" | "down"): RowEdit =>
+  (state, { rows, index }) => {
+    const row = rows[index];
+    const other = rows[index + (side === "up" ? -1 : 1)];
+    if (!row || !other) return null;
+    const text = state.sliceDoc(other.from, other.to);
+    const changes = state.changes(
+      side === "up"
+        ? [
+            { from: other.from, to: row.from },
+            { from: row.to, insert: state.sliceDoc(other.to, row.from) + text },
+          ]
+        : [
+            { from: row.from, insert: text + state.sliceDoc(row.to, other.from) },
+            { from: row.to, to: other.to },
+          ],
+    );
+    // A caret before or after the row's own text goes to that end of it.
+    const moved = (pos: number) => {
+      const inRow = Math.min(Math.max(pos, row.from), row.to);
+      return changes.mapPos(inRow, side === "up" ? -1 : 1);
+    };
+    const { anchor, head } = state.selection.main;
+    return { changes, selection: { anchor: moved(anchor), head: moved(head) } };
+  };
+
+const removeRow: RowEdit = (state, { line, rows, index }) => {
+  const { doc, selection } = state;
+  const { head } = selection.main;
   if (index < 0) return null;
   // The caret goes to the next row, or to the line above from the last one.
-  const last = index === rows!.length - 1;
+  const last = index === rows.length - 1;
   const target = doc.line(line.number + (last ? -1 : 1));
   // Not inside an emoji or a combined character.
   const next = findClusterBreak(target.text, Math.min(head - line.from, target.length));
@@ -137,6 +205,14 @@ const atCaret =
   (state) => {
     const table = columnAtCaret(state);
     return table && edit(state, table);
+  };
+
+/** The edit of the row at the caret, as the table is when it runs. */
+const atCaretRow =
+  (edit: RowEdit): Edit =>
+  (state) => {
+    const row = rowAtCaret(state);
+    return row && edit(state, row);
   };
 
 function apply(view: EditorView, edit: Edit) {
@@ -186,8 +262,16 @@ export function tableEditIntentions(view: EditorView): ContributedIntention[] {
       if (edit(state, table)) intentions.push({ id, label, run: () => apply(view, atCaret(edit)) });
     }
   }
-  if (removeRow(state)) {
-    intentions.push({ id: "markdown.removeRow", label: tx`Remove row`, run: () => apply(view, removeRow) });
+  const rowEdits: [id: string, label: string, edit: RowEdit][] = [
+    ["markdown.insertRowAbove", tx`Insert row above`, insertRow("above")],
+    ["markdown.insertRowBelow", tx`Insert row below`, insertRow("below")],
+    ["markdown.moveRowUp", tx`Move row up`, moveRow("up")],
+    ["markdown.moveRowDown", tx`Move row down`, moveRow("down")],
+    ["markdown.removeRow", tx`Remove row`, removeRow],
+  ];
+  const row = rowAtCaret(state);
+  for (const [id, label, edit] of rowEdits) {
+    if (row && edit(state, row)) intentions.push({ id, label, run: () => apply(view, atCaretRow(edit)) });
   }
   return intentions;
 }

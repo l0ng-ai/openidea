@@ -1,8 +1,7 @@
 import type { EditorView } from "@codemirror/view";
-import { StateEffect } from "@codemirror/state";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { WorkbenchEvent } from "@/bindings";
-import { transientChange, transientEditorText } from "@/editor/api";
+import { transientChange } from "@/editor/api";
 import { createMemoryBackend } from "@/editor/core/backend";
 import { EditorController, useTabs } from "@/editor/core/controller";
 import { initialTabsState } from "@/editor/core/model/tabs";
@@ -126,14 +125,10 @@ it("reports typing a comment opener at the new text revision before the followin
 
 it("does not report a transient normal-mode preedit as document syntax, even on a subsequent selection", async () => {
   const { view, slot, batches } = await editorAt(code, "code");
-  let transient = false;
-  view.dispatch({ effects: StateEffect.appendConfig.of(transientEditorText.of(() => transient)) });
-  transient = true;
   view.dispatch({ ...view.state.replaceSelection("/*"), annotations: transientChange.of(true) });
   view.dispatch({ selection: { anchor: code + 3 } });
   expect(slot.model.changeCounter).toBe(0);
   expect(batches).toEqual([]);
-  transient = false;
   view.dispatch({ changes: { from: code, to: code + 2 }, annotations: transientChange.of(true) });
   expect(view.state.doc.toString()).toBe(source);
   expect(slot.model.changeCounter).toBe(0);

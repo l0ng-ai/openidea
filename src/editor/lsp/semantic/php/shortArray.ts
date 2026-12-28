@@ -13,7 +13,7 @@ import { docOf } from "../../lsp";
 const COMMENTS = new Set(["LineComment", "BlockComment"]);
 
 /** Whether the name at `from` follows `::`: `Foo::array(…)` calls a method, but the parser can read it as a literal. */
-function isMethodName(state: EditorState, from: number): boolean {
+export function isMethodName(state: EditorState, from: number): boolean {
   let at = from;
   while (at > 0) {
     if (/\s/.test(state.sliceDoc(at - 1, at))) at--;
@@ -30,7 +30,7 @@ function isMethodName(state: EditorState, from: number): boolean {
  * The keyword and parentheses of an `array(…)` literal; null for `[…]` and while the literal is
  * incomplete. Errors deeper inside don't count: the parser reports some valid code, such as `Foo::list()`.
  */
-function traditionalArray(state: EditorState, node: SyntaxNode) {
+export function traditionalArray(state: EditorState, node: SyntaxNode) {
   const keyword = node.name === "ArrayExpression" ? node.getChild("array") : null;
   const values = keyword && node.getChild("ValueList");
   const open = values?.firstChild;

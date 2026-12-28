@@ -45,8 +45,15 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { cornerInset } from "@/editor/core/cm/cornerInset";
 export { iconAreaSource, mapLineStart, type IconAreaSource } from "@/editor/core/cm/iconArea";
 export { lineNumberOption, setLineNumberOptions, type LineNumberOptions } from "@/editor/core/cm/lineNumberOptions";
-export { lineMarks } from "@/editor/core/cm/lineMarks";
+export { lineMarks, type LineMarkStore } from "@/editor/core/cm/lineMarks";
 export { gutterIconsOn } from "@/editor/core/cm/localAppearance";
+export {
+  collapseEmptyTag,
+  collapseEmptyTagChange,
+  rawEmptyElements,
+  type EmptyTagCollapse,
+  type RawEmptyElement,
+} from "@/editor/core/cm/emptyTagCollapse";
 export {
   invalidateNavigationProviders,
   navigationEpoch,
@@ -106,7 +113,9 @@ export interface EditorContribution {
    * language-server document and URI (see {@link cellEditorExtensions}).
    */
   cellExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
-  /** Extensions for the source editor in the Find in Files dialog. */
+  /** Gutter extensions shared by Find in Files, Find and Find Usages. */
+  findPreviewGutter?: Extension;
+  /** Extensions for the source editors in the Find in Files dialog and Find Usages. */
   findPreviewExtensions?: (ctx: EditorDocContext) => Extension;
   /**
    * Extensions for a diff viewer pane that shows a file's open document (the working copy,
@@ -197,17 +206,60 @@ export const useEditorRegistry = create<EditorRegistry>(() => ({
  * register at any time.
  */
 export function registerEditorContribution(c: EditorContribution): () => void {
-  useEditorRegistry.setState((s) => ({ contributions: new Map(s.contributions).set(c.id, c) }));
-  return () =>
-    useEditorRegistry.setState((s) => {
-      const contributions = new Map(s.contributions);
-      contributions.delete(c.id);
-      return { contributions };
-    });
+  updateContributions((contributions) => contributions.set(c.id, c));
+  return () => updateContributions((contributions) => contributions.delete(c.id));
+}
+
+type ContributionsUpdate = (contributions: Map<string, EditorContribution>) => void;
+let batch: ContributionsUpdate[] | null = null;
+
+function updateContributions(update: ContributionsUpdate) {
+  if (batch) return void batch.push(update);
+  useEditorRegistry.setState((s) => {
+    const contributions = new Map(s.contributions);
+    update(contributions);
+    return { contributions };
+  });
+}
+
+/** Contributions `run` registers and removes reconfigure the open editors once, after it. */
+export function batchEditorContributions<T>(run: () => T): T {
+  if (batch) return run();
+  const updates: ContributionsUpdate[] = (batch = []);
+  try {
+    return run();
+  } finally {
+    batch = null;
+    if (updates.length) updateContributions((contributions) => updates.forEach((update) => update(contributions)));
+  }
 }
 
 export function editorContributions(): EditorContribution[] {
   return [...useEditorRegistry.getState().contributions.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+}
+
+/** Keep the Find gutter live across VCS settings changes without restarting the dialog's language features. */
+export function findPreviewGutters(): Extension {
+  const compartment = new Compartment();
+  const gutters = () =>
+    editorContributions()
+      .map((c) => c.findPreviewGutter)
+      .filter((g) => g !== undefined);
+  const initial = gutters();
+  return [
+    compartment.of(initial),
+    ViewPlugin.define((view) => {
+      let current = initial;
+      const unsubscribe = useEditorRegistry.subscribe((state, previous) => {
+        if (state.contributions === previous.contributions) return;
+        const next = gutters();
+        if (next.length === current.length && next.every((g, i) => g === current[i])) return;
+        current = next;
+        view.dispatch({ effects: compartment.reconfigure(next) });
+      });
+      return { destroy: unsubscribe };
+    }),
+  ];
 }
 
 const embeddedCompartment = new Compartment();
@@ -410,9 +462,6 @@ export const mirroredChange = Annotation.define<boolean>();
  * composition ends).
  */
 export const transientChange = Annotation.define<boolean>();
-
-/** Whether this view currently contains preedit text deliberately excluded from its DocModel. */
-export const transientEditorText = Facet.define<(view: EditorView) => boolean>();
 
 /**
  * Provided by editor/core per editor: resolves once the editor's local edits
@@ -1024,6 +1073,29 @@ export function _provideOpenEditorPaths(provider: () => string[]) {
 
 const libraryRoots = new Map<string, { roots: readonly string[]; packages: readonly string[] }>();
 const libraryRootListeners = new Set<() => void>();
+let javaRuntimeMajor: number | null = null;
+let javaRuntimeForPath: ((path: string) => number | null) | null = null;
+
+/** The feature version of the JDK the project runs on, if External Libraries reports one. */
+export function javaRuntimeMajorVersion(): number | null {
+  return javaRuntimeMajor;
+}
+
+export function setJavaRuntimeMajor(version: number | null): void {
+  if (javaRuntimeMajor === version) return;
+  javaRuntimeMajor = version;
+  notifyEach(libraryRootListeners, (l) => l(), "Java runtime version");
+}
+
+/** Override the runtime JDK feature version per file path (e.g. per IDE module). */
+export function setJavaRuntimeForPath(fn: ((path: string) => number | null) | null): void {
+  javaRuntimeForPath = fn;
+}
+
+/** Feature version of the JDK the file's module runs on, falling back to the project's JDK. */
+export function javaRuntimeMajorForPath(path: string): number | null {
+  return javaRuntimeForPath?.(path) ?? javaRuntimeMajor;
+}
 
 export function onLibraryRootsChanged(listener: () => void): () => void {
   libraryRootListeners.add(listener);
@@ -1271,6 +1343,34 @@ export function codePreviewExtensions(path: string, editable = false): Promise<E
   return codePreviewProvider ? codePreviewProvider(path, editable) : Promise.resolve([]);
 }
 
+let fieldLanguageProvider: ((path: string) => Promise<Extension>) | null = null;
+
+/**
+ * The colours of the language `path` is written in, for a text field whose text is code of that
+ * file (`TextField`'s `languagePath`). Only colours: the keys do what they do in a plain field.
+ * Empty when the language is unknown, and before editor/core starts.
+ */
+export function fieldLanguageExtensions(path: string): Promise<Extension> {
+  return fieldLanguageProvider ? fieldLanguageProvider(path) : Promise.resolve([]);
+}
+
+let fieldIndentProvider: ((path: string | null) => Extension) | null = null;
+
+/** Tab and ⇧Tab that indent as in `path`'s editor (`TextField`'s `indents`). Empty before editor/core starts. */
+export function fieldIndentExtension(path: string | null): Extension {
+  return fieldIndentProvider ? fieldIndentProvider(path) : [];
+}
+
+/** @internal editor/core only. */
+export function _provideFieldIndent(provider: typeof fieldIndentProvider) {
+  fieldIndentProvider = provider;
+}
+
+/** @internal editor/core only. */
+export function _provideFieldLanguage(provider: typeof fieldLanguageProvider) {
+  fieldLanguageProvider = provider;
+}
+
 /** @internal editor/core only. */
 export function _provideCodePreview(provider: typeof codePreviewProvider) {
   codePreviewProvider = provider;
@@ -1360,3 +1460,6 @@ export const workspaceEditFollowUps = Facet.define<(state: EditorState, id: numb
 
 /** Asks an editor to finish an interactive edit (an in-place rename) before refactoring `id` is undone. */
 export const settleWorkspaceEdit = StateEffect.define<number>();
+
+/** On a gutter element whose marker is dragged itself: a press there selects no lines. */
+export const GUTTER_DRAGGABLE = "cm-openidea-gutterDraggable";

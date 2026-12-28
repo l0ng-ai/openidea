@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -62,6 +62,17 @@ describe("changes tree width (#6080)", () => {
     expect(tree.parentElement).not.toHaveAttribute("data-row-popout");
   });
 
+  it("breaks a clipped row out before the hover frame paints, so the row action never flashes", () => {
+    mockRects();
+    render(<ChangesTree mode="commit" />);
+    const row = screen.getByText(NAME).closest("[data-row]") as HTMLElement;
+    const over = createEvent.pointerOver(row, { clientX: 60, clientY: 50 });
+    act(() => {
+      row.dispatchEvent(over);
+      expect(row).toHaveAttribute("data-tree-popout");
+    });
+  });
+
   it("drops row tooltips where a clipped row breaks out on hover instead", () => {
     render(<ChangesTree mode="commit" />);
     const row = screen.getByText(NAME).closest("[data-row]") as HTMLElement;
@@ -76,6 +87,7 @@ describe("changes tree width (#6080)", () => {
     const row = screen.getByText(NAME).closest("[data-row]") as HTMLElement;
     const action = row.querySelector("[data-row-action]") as HTMLElement;
     expect(action).not.toBeNull();
+    expect(action).toHaveAttribute("data-tooltip-delay", "full");
     // Hovering the row body breaks it out.
     fireEvent.pointerEnter(row, { clientX: 60, clientY: 50 });
     expect(row).toHaveAttribute("data-tree-popout");

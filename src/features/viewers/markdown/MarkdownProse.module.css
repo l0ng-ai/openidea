@@ -94,19 +94,46 @@
   overflow-x: auto;
   border-collapse: collapse;
 }
+.prose :global(:is([data-line], [data-table-scroll], .tableWrapper):has(> table[data-col-balanced])) {
+  overflow-x: auto;
+  max-width: 100%;
+  margin-bottom: 1em;
+}
+.prose :global(:is([data-line], [data-table-scroll], .tableWrapper) > table[data-col-balanced]:last-child) {
+  margin-bottom: 0;
+}
+.prose :global(table[data-col-balanced]) {
+  display: table;
+  width: 100%;
+  table-layout: auto;
+}
+.prose :global(table[data-col-balanced] col[data-md-auto-col]) {
+  width: var(--md-auto-col-width);
+}
 .prose :global(th),
 .prose :global(td) {
   padding: 4px 10px;
   border: 1px solid var(--border-strong);
-  overflow-wrap: normal;
-}
-.prose :global(td code),
-.prose :global(td a) {
-  overflow-wrap: anywhere;
+  vertical-align: top;
+  overflow-wrap: break-word;
 }
 .prose :global(th) {
   font-weight: 700;
   background: var(--bg-editor-inline, var(--bg-elev));
+}
+.prose :global(th code),
+.prose :global(td code) {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.prose :global(:is(th, td) [data-md-nowrap]) {
+  white-space: nowrap;
+}
+.prose :global(:is(th, td) [data-md-breakable]) {
+  overflow-wrap: anywhere;
+}
+.prose :global(:is(th, td):has([data-md-breakable])) {
+  min-width: 12ch;
 }
 .prose :global(hr) {
   border: none;

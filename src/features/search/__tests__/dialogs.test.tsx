@@ -5,6 +5,7 @@ import { registerAction } from "@/platform/actions";
 import { clearContext, getContext, setContext, type ContextKeys } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { projectKey } from "@/platform/search";
+import type { SearchablePlugin } from "@/workbench/contributions";
 import type { SeDeps } from "../everywhere/controller";
 
 const defaultFindFiles: SeDeps["findFiles"] = async (q) =>
@@ -86,6 +87,7 @@ const {
   showSearchEverywhere,
   hideSearchEverywhere,
   setIncludeNonProject,
+  setSearchEverywherePreview,
   useSearchEverywhere,
   pushSearchHistory,
   searchHistory,
@@ -114,6 +116,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => {
+    contributions.provideSearchPlugins(null);
     hideSearchEverywhere();
     hideFindPopup();
     hideRecentPopup();
@@ -1101,6 +1104,28 @@ describe("Find in Files dialog", () => {
   });
 });
 
+it("answers the Actions tab immediately instead of waiting for the debounce", async () => {
+  const dispose = registerAction({
+    id: "test.immediate",
+    title: "Order Immediate",
+    category: "Test",
+    run: () => {},
+  });
+  try {
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("actions"));
+    await act(async () => {});
+    const input = screen.getByRole("combobox", { name: "Search query" });
+    fireEvent.change(input, { target: { value: "ord imm" } });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(document.getElementById("se-results")!.textContent).toContain("Order Immediate");
+  } finally {
+    act(dispose);
+  }
+});
+
 it("restarts a custom query restored before its debounce expires", async () => {
   let resolve!: (page: import("@/bindings").PluginSearchPage) => void;
   const search = vi
@@ -1230,5 +1255,238 @@ describe("Search Everywhere resize", () => {
     });
     expect(results.getByText("java.base")).toBeInTheDocument();
     act(() => setIncludeNonProject(false));
+  });
+});
+
+describe("Search Everywhere /plugins", () => {
+  const plugin = (partial: Partial<SearchablePlugin> & Pick<SearchablePlugin, "id" | "name">): SearchablePlugin => ({
+    version: "1.0.0",
+    searchText: `${partial.id}\n${partial.name}`.toLowerCase(),
+    description: `${partial.name} description`,
+    enabled: true,
+    busy: false,
+    ...partial,
+  });
+
+  const samplePlugins = () => [
+    plugin({ id: "hello", name: "Hello", version: "2.1.0", description: "Greets you" }),
+    plugin({
+      id: "toy",
+      name: "Toy Language",
+      version: "0.3.0",
+      enabled: false,
+      description: "Scripting language",
+      searchText: "toy\nscripting language\npython",
+    }),
+  ];
+
+  function registerProvider(initial: SearchablePlugin[], opts: { ready?: boolean } = {}) {
+    let plugins = initial;
+    let ready = opts.ready ?? true;
+    const listeners = new Set<() => void>();
+    const notify = () => {
+      for (const listener of listeners) listener();
+    };
+    const toggle = vi.fn(async (id: string, enabled: boolean) => {
+      plugins = plugins.map((p) => (p.id === id ? { ...p, enabled } : p));
+      notify();
+    });
+    const dispose = contributions.provideSearchPlugins({
+      list: () => plugins,
+      ready: () => ready,
+      toggle,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    });
+    return {
+      toggle,
+      dispose,
+      setPlugins(next: SearchablePlugin[]) {
+        plugins = next;
+        notify();
+      },
+      setReady(next: boolean) {
+        ready = next;
+        notify();
+      },
+    };
+  }
+
+  it("lists /plugins in the command list and enters plugin mode without switching tabs", async () => {
+    const provider = registerProvider(samplePlugins());
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "/" }));
+    await tick();
+    const input = screen.getByLabelText("Search query");
+    const results = within(document.getElementById("se-results")!);
+    expect(results.getByText("/plugins")).toBeInTheDocument();
+    expect(results.getByText("/files")).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "/p" } });
+    await tick();
+    expect(results.queryByText("/files")).toBeNull();
+    expect(results.getByText("/plugins")).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(useSearchEverywhere.getState()).toMatchObject({ tab: "all", query: "/plugins", open: true });
+    expect(screen.getByRole("switch", { name: "Disable Hello" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("switch", { name: "Enable Toy Language" })).toHaveAttribute("aria-checked", "false");
+    act(() => provider.dispose());
+  });
+
+  it("toggles a plugin from Enter, a row click and its switch without closing", async () => {
+    const provider = registerProvider(samplePlugins());
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "/plugins" }));
+    await tick();
+    const input = screen.getByLabelText("Search query");
+    expect(input).toHaveValue("/plugins");
+    expect(screen.getByText("Greets you")).toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(provider.toggle).toHaveBeenCalledWith("hello", false);
+    expect(screen.getByRole("switch", { name: "Enable Hello" })).toHaveAttribute("aria-checked", "false");
+    expect(useSearchEverywhere.getState()).toMatchObject({ open: true, tab: "all", query: "/plugins" });
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tick();
+    expect(provider.toggle).toHaveBeenLastCalledWith("hello", true);
+    expect(screen.getByRole("switch", { name: "Disable Hello" })).toHaveAttribute("aria-checked", "true");
+
+    const toy = screen.getByRole("option", { name: /Toy Language/ });
+    fireEvent.mouseDown(toy);
+    fireEvent.click(toy);
+    await tick();
+    expect(provider.toggle).toHaveBeenLastCalledWith("toy", true);
+    expect(screen.getByRole("switch", { name: "Disable Toy Language" })).toHaveAttribute("aria-checked", "true");
+    expect(useSearchEverywhere.getState().open).toBe(true);
+
+    fireEvent.click(screen.getByRole("switch", { name: "Disable Toy Language" }));
+    await tick();
+    expect(provider.toggle).toHaveBeenLastCalledWith("toy", false);
+    expect(useSearchEverywhere.getState().open).toBe(true);
+    act(() => provider.dispose());
+  });
+
+  it("filters plugin rows by name and searchText, and shows nothing found for no match", async () => {
+    const provider = registerProvider(samplePlugins());
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "/plugins toy" }));
+    await tick();
+    const input = screen.getByLabelText("Search query");
+    expect(input).toHaveValue("/plugins toy");
+    expect(screen.getByRole("option", { name: /Toy Language/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Hello/ })).toBeNull();
+
+    fireEvent.change(input, { target: { value: "/plugins python" } });
+    await tick();
+    expect(screen.getByRole("option", { name: /Toy Language/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Hello/ })).toBeNull();
+
+    fireEvent.change(input, { target: { value: "/plugins nope" } });
+    await tick();
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(screen.getByText("Nothing found")).toBeInTheDocument();
+    act(() => provider.dispose());
+  });
+
+  it("shows loading until a provider is ready, then follows its updates", async () => {
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "/plugins" }));
+    await tick();
+    expect(screen.getByText("Loading plugins")).toBeInTheDocument();
+    expect(screen.queryByRole("option")).toBeNull();
+
+    let provider!: ReturnType<typeof registerProvider>;
+    act(() => {
+      provider = registerProvider(samplePlugins(), { ready: false });
+    });
+    await tick();
+    expect(screen.getByText("Loading plugins")).toBeInTheDocument();
+    act(() => provider.setReady(true));
+    await tick();
+    expect(screen.queryByText("Loading plugins")).toBeNull();
+    expect(screen.getByRole("option", { name: /Hello/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Toy Language/ })).toBeInTheDocument();
+
+    act(() => provider.setPlugins([]));
+    await tick();
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(screen.getByText("No plugins installed.")).toBeInTheDocument();
+    act(() => provider.dispose());
+    await tick();
+    expect(screen.getByText("Loading plugins")).toBeInTheDocument();
+  });
+
+  it("does not toggle a busy plugin and ignores split, preview and context menus", async () => {
+    const toggle = vi.fn(async () => {});
+    const dispose = contributions.provideSearchPlugins({
+      list: () => [
+        plugin({ id: "hello", name: "Hello", busy: true }),
+        plugin({ id: "toy", name: "Toy Language", enabled: false }),
+      ],
+      ready: () => true,
+      toggle,
+    });
+    try {
+      render(<SearchEverywhereOverlay />);
+      act(() => {
+        setSearchEverywherePreview(true);
+        showSearchEverywhere("all", { query: "/plugins" });
+      });
+      await tick();
+      const input = screen.getByLabelText("Search query");
+      expect(screen.getByRole("switch", { name: "Disable Hello" })).toBeDisabled();
+      expect(screen.getByRole("switch", { name: "Enable Toy Language" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Open In Right Split" })).toBeNull();
+      expect(screen.queryByRole("separator", { name: "Preview" })).toBeNull();
+
+      fireEvent.click(screen.getByRole("option", { name: /Hello/ }));
+      fireEvent.keyDown(input, { key: "Enter" });
+      fireEvent.keyDown(input, { key: "Enter", altKey: true });
+      fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+      fireEvent.contextMenu(screen.getByRole("option", { name: /Hello/ }));
+      await tick();
+      expect(toggle).not.toHaveBeenCalled();
+      expect(useSearchEverywhere.getState().open).toBe(true);
+      expect(screen.queryByRole("menu")).toBeNull();
+
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await tick();
+      expect(toggle).toHaveBeenCalledWith("toy", true);
+    } finally {
+      act(() => {
+        setSearchEverywherePreview(false);
+        hideSearchEverywhere();
+      });
+      act(() => dispose());
+    }
+  });
+
+  it("does not query the search controller in plugin mode, but leaves /plugins/foo a query", async () => {
+    const findFilesSpy = vi.fn<SeDeps["findFiles"]>(async () => []);
+    findFiles = findFilesSpy;
+    const provider = registerProvider(samplePlugins());
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all", { query: "/plugins hello" }));
+    await tick();
+    expect(findFilesSpy).not.toHaveBeenCalled();
+    expect(textSearch).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Search query"), { target: { value: "/plugins order" } });
+    await tick();
+    expect(findFilesSpy).not.toHaveBeenCalled();
+    expect(textSearch).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Search query"), { target: { value: "/plugins/foo" } });
+    await tick();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(findFilesSpy).toHaveBeenCalled();
+    act(() => provider.dispose());
   });
 });

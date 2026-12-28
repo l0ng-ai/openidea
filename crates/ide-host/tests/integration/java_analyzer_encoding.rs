@@ -9,6 +9,7 @@ use ide_workspace::settings::SettingsScope;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -20,17 +21,87 @@ pub(crate) struct Analyzer {
     pub(crate) starts: Mutex<Vec<(PathBuf, Value)>>,
     /// The `workspaceFolders` of the last start.
     pub(crate) folders: Mutex<Value>,
+    /// The answer to `workspace/willRenameFiles`: an edit, "error", "late" (after the IDE gave up),
+    /// an answer in an array: withdrawn once, then given; or `{ "package", "skip" }`: that package
+    /// for the moved files, except one, where the text the server has says.
+    pub(crate) rename_edit: Mutex<Value>,
+    /// How many times it was asked.
+    pub(crate) renames: Mutex<usize>,
+    /// The text of the open documents, by URI.
+    pub(crate) texts: Mutex<BTreeMap<String, String>>,
+    /// The bodies of the notifications shown to the user.
+    pub(crate) notices: Mutex<Vec<String>>,
+}
+
+impl Analyzer {
+    /// Reads files that aren't open in an encoding the IDE doesn't know about.
+    fn package_edits(&self, moved: &Value, package: &str, skip: &str) -> Value {
+        let mut files = Vec::new();
+        for file in moved["files"].as_array().unwrap() {
+            let path = url::Url::parse(file["oldUri"].as_str().unwrap()).unwrap().to_file_path().unwrap();
+            match std::fs::read_dir(&path) {
+                Ok(entries) => files.extend(entries.map(|e| e.unwrap().path())),
+                Err(_) => files.push(path),
+            }
+        }
+        let texts = self.texts.lock();
+        let mut changes = serde_json::Map::new();
+        for file in files.iter().filter(|f| f.extension().is_some_and(|e| e == "java") && !f.ends_with(skip)) {
+            let uri = url::Url::from_file_path(file).unwrap().to_string();
+            let own = || std::fs::read(file).unwrap().iter().map(|b| char::from(*b)).collect();
+            let text = texts.get(&uri).cloned().unwrap_or_else(own);
+            let (line, first) = text.lines().enumerate().find(|(_, l)| l.contains("package ")).unwrap();
+            let column = |text: &str| first[..first.find(text).unwrap()].encode_utf16().count();
+            let (start, end) = (column("package ") + "package ".len(), column(";"));
+            let range =
+                json!({ "start": { "line": line, "character": start }, "end": { "line": line, "character": end } });
+            changes.insert(uri, json!([{ "range": range, "newText": package }]));
+        }
+        json!({ "changes": changes })
+    }
 }
 
 impl Handler for Analyzer {
-    fn on_notification(&self, _: &str, _: Value) {}
+    fn on_notification(&self, method: &str, p: Value) {
+        let uri = || p["textDocument"]["uri"].as_str().unwrap().to_owned();
+        let text = |v: &Value| v["text"].as_str().unwrap().to_owned();
+        let mut texts = self.texts.lock();
+        match method {
+            "textDocument/didOpen" => assert_eq!(texts.insert(uri(), text(&p["textDocument"])), None, "opened twice"),
+            "textDocument/didChange" => drop(texts.insert(uri(), text(&p["contentChanges"][0]))),
+            "textDocument/didClose" => assert!(texts.remove(&uri()).is_some(), "closed twice"),
+            _ => {}
+        }
+    }
     fn on_request(&self, method: &str, p: Value) -> Result<Value, (i64, String)> {
         Ok(match method {
             "initialize" => {
                 let root = p["rootPath"].as_str().unwrap().into();
                 *self.folders.lock() = p["workspaceFolders"].clone();
                 self.starts.lock().push((root, p["initializationOptions"]["encoding"].clone()));
-                json!({ "capabilities": { "textDocumentSync": 1 } })
+                let filters = json!({ "filters": [{ "pattern": { "glob": "**" } }] });
+                json!({ "capabilities": {
+                    "textDocumentSync": 1,
+                    "workspace": { "fileOperations": { "willRename": filters } },
+                } })
+            }
+            "workspace/willRenameFiles" => {
+                *self.renames.lock() += 1;
+                let mut answer = self.rename_edit.lock();
+                if let Some(edit) = answer.get(0).cloned() {
+                    *answer = edit;
+                    return Err((-32801, "content modified".into()));
+                }
+                let answer = answer.clone();
+                if let Some(package) = answer["package"].as_str() {
+                    return Ok(self.package_edits(&p, package, answer["skip"].as_str().unwrap_or("-")));
+                }
+                match answer.as_str() {
+                    Some("error") => return Err((-32603, "cannot rename".into())),
+                    Some(_) => std::thread::sleep(Duration::from_secs(12)),
+                    None => {}
+                }
+                answer
             }
             _ => Value::Null,
         })
@@ -57,14 +128,25 @@ fn java_project(dir: &Path) -> PathBuf {
 
 /// Opens `root` in window `main`, its Java files served by the returned server.
 pub(crate) async fn open(base: &Path, root: &Path, trusted: &[&Path]) -> (Arc<Host>, Arc<Analyzer>) {
-    let host = Arc::new(Host::new(common::host_config(base)));
+    let analyzer = Arc::new(Analyzer::default());
+    let shown = analyzer.clone();
+    let host = Arc::new(Host::new(HostConfig {
+        sink_for: Box::new(move |_| {
+            let shown = shown.clone();
+            Arc::new(move |e: IdeEvent| {
+                if let IdeEvent::Notify { body: Some(body), .. } = e {
+                    shown.notices.lock().push(body);
+                }
+            })
+        }),
+        ..common::host_config(base)
+    }));
     for path in trusted {
         host.set_project_trust(path, true, false).await.unwrap();
     }
     host.open_project("main", root).unwrap();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let analyzer = Arc::new(Analyzer::default());
     let state = analyzer.clone();
     tokio::spawn(async move {
         let mut peers = Vec::<Peer>::new();
@@ -77,14 +159,18 @@ pub(crate) async fn open(base: &Path, root: &Path, trusted: &[&Path]) -> (Arc<Ho
         "name='java-analyzer'\ncommand='no-process-required'\nconnect='127.0.0.1:{port}'\nroot-markers=['pom.xml','build.gradle']"
     ))
     .unwrap();
-    host.project("main").unwrap().lsp.set_servers_hook(Box::new(move |_, _| vec![cfg.clone()]));
+    host.project("main").unwrap().lsp.set_servers_hook(Box::new(move |language, _| {
+        // Another language has a server of its own, which isn't there.
+        if language.as_str() == "java" { vec![cfg.clone()] } else { Vec::new() }
+    }));
     (host, analyzer)
 }
 
 pub(crate) async fn open_file(host: &Host, file: &Path) {
     let doc = ops::doc::doc_open(host, "main", file.to_path_buf()).await.unwrap().id;
-    let text = std::fs::read_to_string(file).unwrap();
-    host.project("main").unwrap().lsp.did_open(doc, file, &ide_core::LanguageId::new("java"), 0, &text);
+    let project = host.project("main").unwrap();
+    let text = project.documents.snapshot(doc).unwrap().text;
+    project.lsp.did_open(doc, file, &ide_core::LanguageId::new("java"), 0, &text);
 }
 
 fn set(host: &Host, key: &str, value: &str) {

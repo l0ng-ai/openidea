@@ -37,7 +37,7 @@ pub use detect::cmake::{build_configs as cmake_build_configs, file_api as cmake_
 pub use process::{CondaEnvironment, DetachedProcessKills, DirectStop, ProcessManager, RunClient, StartOptions};
 pub use utf8::OutputDecoder;
 #[cfg(windows)]
-pub use windows_console::run_interrupt_helper;
+pub use windows_console::{interrupt, run_interrupt_helper};
 
 use ide_core::{IdeResult, RunId};
 use serde::{Deserialize, Serialize};
@@ -202,6 +202,10 @@ pub struct RunExtras {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub emulate_terminal: bool,
+    /// "Run with elevated privileges": start the process as administrator (UAC on Windows).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub elevated: bool,
     /// Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
     /// with the run's working directory and environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,6 +259,7 @@ impl Default for RunExtras {
             open_tool_window: None,
             focus_tool_window: false,
             emulate_terminal: false,
+            elevated: false,
             stop_command: None,
             target: None,
             compose_override: None,
@@ -356,12 +361,14 @@ pub fn detect_cmake(
     cmake: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
     skip_dir: &dyn Fn(&Path) -> bool,
+    linked: &[PathBuf],
 ) -> Vec<RunConfig> {
-    detect::detect_cmake_only(root, cmake, toolchains, skip_dir)
+    detect::detect_cmake_only(root, cmake, toolchains, &detect::Search::new(skip_dir, linked))
 }
 
 /// Like [`detect_with_cmake`], skipping subdirectories for which `skip_dir` returns `true`
 /// (user-excluded folders, Project Structure excludes, and detected linked worktrees).
+/// The projects in `linked` folders are listed too, wherever they are.
 /// Pass `None` for `excluded_poms` to skip Maven discovery entirely.
 pub fn detect_with_cmake_skipping(
     root: &Path,
@@ -369,8 +376,9 @@ pub fn detect_with_cmake_skipping(
     cmake: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
     skip_dir: &dyn Fn(&Path) -> bool,
+    linked: &[PathBuf],
 ) -> Vec<RunConfig> {
-    detect::detect_with_cmake_skipping(root, excluded_poms, cmake, toolchains, skip_dir)
+    detect::detect_with_cmake_skipping(root, excluded_poms, cmake, toolchains, &detect::Search::new(skip_dir, linked))
 }
 
 /// Saved configurations (and removed ids) of the active CMake profile that still carry the ids
@@ -416,6 +424,16 @@ pub fn refresh_saved_cmake_profiles(saved: &mut [RunConfig], detected: &[RunConf
 /// Configurations of the Maven / Gradle builds a user linked explicitly, at any depth below `root` or outside it.
 pub fn detect_builds(root: &Path, maven: &[PathBuf], gradle: &[PathBuf]) -> Vec<RunConfig> {
     detect::detect_builds(root, maven, gradle)
+}
+
+/// Configurations linking `dir` (Project Structure's `linkedProjects`) would add, whatever is linked now.
+pub fn detect_linkable(
+    root: &Path,
+    dir: &Path,
+    cmake: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+) -> Vec<RunConfig> {
+    detect::detect_linkable(root, dir, cmake, toolchains)
 }
 
 /// Reads `<root>/.openidea/run.toml`; a missing file yields no configs.
@@ -493,6 +511,11 @@ pub fn import_configs(
 /// Path of the user run configuration file for `root`.
 pub fn user_configs_path(root: &Path) -> PathBuf {
     config::config_path(root)
+}
+
+/// The project's local run configurations, which Git ignores (`run.local.toml`).
+pub fn local_configs_path(root: &Path) -> PathBuf {
+    config::local_path(root)
 }
 
 #[cfg(test)]

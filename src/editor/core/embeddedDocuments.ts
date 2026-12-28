@@ -110,7 +110,8 @@ export function activateEmbeddedDocuments() {
   });
   return {
     dirty: () => [...manager.byId.values()].some((model) => model.getMeta().dirty),
-    save: () => manager.saveAll("explicit"),
+    save: (written?: Set<string>, keepDiskChanges = false) =>
+      manager.saveAll("explicit", false, keepDiskChanges ? new Set() : undefined, written),
     savePaths: (paths: readonly string[]) =>
       Promise.all(paths.map((path) => manager.get(path)?.save("explicit"))).then(() => {}),
     /**

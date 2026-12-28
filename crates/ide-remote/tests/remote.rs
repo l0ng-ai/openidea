@@ -44,7 +44,7 @@ async fn env_throttled(
         port: Some(port),
         user: "dev".into(),
         auth: SshAuth::Password,
-        key_file: String::new(),
+        ..Default::default()
     };
     let session = match Session::connect(&target, Some("secret"), &files).await {
         Err(ide_ssh::ConnectError::UnknownHostKey(k)) => {

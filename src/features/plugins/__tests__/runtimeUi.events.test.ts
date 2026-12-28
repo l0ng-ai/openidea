@@ -109,6 +109,27 @@ describe("project tree expansion events", () => {
   });
 });
 
+it("reports the window's focus at once, for a new subscriber too", async () => {
+  setPluginsBackend({
+    ...createMemoryPluginsBackend(),
+    eventKinds: async () => ["window-focused"],
+    postEvents: async (events) => {
+      received.push(...events);
+    },
+  });
+  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  refreshEventKinds();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(received).toEqual([]);
+  window.dispatchEvent(new Event("focus"));
+  expect(received).toEqual([{ kind: "windowFocused" }]);
+  hasFocus.mockReturnValue(true);
+  refreshEventKinds();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(received).toEqual([{ kind: "windowFocused" }, { kind: "windowFocused" }]);
+  hasFocus.mockRestore();
+});
+
 describe("problems-changed-paths events", () => {
   async function withKinds(kinds: EventKind[]) {
     received = [];

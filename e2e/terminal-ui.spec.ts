@@ -25,6 +25,7 @@ test("terminal output menu groups session, clipboard and split actions and opens
     /^Copy/,
     "Copy Working Directory",
     /^Paste/,
+    /^Paste from History/,
     "Select All",
     "",
     /^Clear Buffer/,
@@ -235,7 +236,7 @@ test("Paste on right click pastes on a plain right-click and keeps the menu on S
   await expect(menu).toBeHidden();
   await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
   await output.click({ button: "right", modifiers: ["Shift"], position: { x: 25, y: 50 } });
-  await expect(menu.getByRole("menuitem", { name: /^Paste/ })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: /^Paste(?! from History)/ })).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as { __pastes: number }).__pastes)).toBe(1);
 });
 

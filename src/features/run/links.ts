@@ -26,6 +26,8 @@ export interface FileTarget {
   className?: string;
   /** A logger's class, its package maybe shortened, rather than a stack frame's file. */
   jvmClass?: boolean;
+  /** What the logger printed after the class, to find the statement that logged it. */
+  logged?: string;
   /**
    * No line: the describe chain and name of a JS test (Cypress prints no line), or the class chain
    * and name of a Python test, found in the file.
@@ -68,6 +70,12 @@ const JVM_FRAME_RE = /\(([\p{L}\p{M}\w$.-]+\.(?:java|kt|kts|scala|groovy|clj)):(
 /** `com.acme.OrderService`, `c.a.OrderService$Item`: a lower-case package, in full or shortened, and a class. */
 const LOGGER_CLASS_RE =
   /(?:^|[^\p{L}\p{M}\p{N}_$./\\-])((?:[\p{Ll}_][\p{L}\p{M}\p{N}_$]*\.)+\p{Lu}[\p{L}\p{M}\p{N}_$]*)/gu;
+/** The line a layout prints after the class: `Foo:42`, `Foo.save:42`, `Foo.save - [save,42]`. */
+const LOGGER_LINE_RE =
+  /^(?:\.[\p{L}_$<][\p{L}\p{M}\p{N}_$>]*)?(?::(\d+)(?![\d:.])|\s*(?:-\s*)?\[[\p{L}_$<][\p{L}\p{M}\p{N}_$>]*[,:]\s?(\d+)\])/u;
+/** `c.a.Foo:42`, `c.a.Foo.save:42` in a log line: a class and a line rather than a file name. */
+const LOGGER_LOCATION_RE =
+  /^(?:[\p{Ll}_][\p{L}\p{M}\p{N}_$]*\.)+\p{Lu}[\p{L}\p{M}\p{N}_$]*(?:\.(?!(?:java|kts?|scala|groovy|clj)$)[\p{L}\p{M}\p{N}_$]+)?$/u;
 const LOG_LEVEL_RE = /\b(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b/i;
 const NODE_SUFFIX_RE = /(\.[A-Za-z]\w{0,9}):(\d+):(\d+)/g;
 const GENERIC_SUFFIX_RE = /(\.[A-Za-z]\w{0,9})(?::\[?(\d+)(?::(\d+)|,(\d+)\])?|\((\d+)(?:,(\d+))?\))/g;
@@ -381,9 +389,9 @@ export function findOutputLinks(text: string): OutputLink[] {
       const dotIdx = m.index;
       const extEnd = dotIdx + m[1]!.length;
       const end = dotIdx + m[0].length;
-      const path = findPathStart(text, dotIdx, extEnd, minStart, free);
-      if (!path) continue;
-      const { start: pathStart, fallbackPath } = path;
+      const found = findPathStart(text, dotIdx, extEnd, minStart, free);
+      if (!found) continue;
+      const { start: pathStart, fallbackPath } = found;
       let start = pathStart;
       let filePathStart = pathStart;
       if (pathStart >= minStart + 7 && text.startsWith("file://", pathStart - 7)) {
@@ -425,19 +433,21 @@ export function findOutputLinks(text: string): OutputLink[] {
       const dotIdx = m.index;
       const extEnd = dotIdx + m[1]!.length;
       const end = dotIdx + m[0].length;
-      const path = findPathStart(text, dotIdx, extEnd, minStart, free);
-      if (!path) continue;
-      const { start: pathStart, fallbackPath } = path;
+      const found = findPathStart(text, dotIdx, extEnd, minStart, free);
+      if (!found) continue;
+      const { start: pathStart, fallbackPath } = found;
       const start = pathStart >= minStart + 7 && text.endsWith("file://", pathStart) ? pathStart - 7 : pathStart;
       minStart = end;
       if (start > 0 && isGenericBoundaryBlock(text.charCodeAt(start - 1))) continue;
+      const path = text.slice(pathStart, extEnd);
+      if (m[2] && LOGGER_LOCATION_RE.test(path) && LOG_LEVEL_RE.test(text)) continue;
       if (free(start, end)) {
         added.push({
           kind: "file",
           start,
           end,
           target: {
-            path: text.slice(pathStart, extEnd),
+            path,
             fallbackPath,
             line: num(m[2] ?? m[5]),
             col: num(m[3] ?? m[4] ?? m[6]),
@@ -469,16 +479,18 @@ export function findJvmLoggerLinks(text: string): OutputLink[] {
     if (!free(start, end)) continue;
     // `com.acme.Foo.bar(Foo.java:42)`: the line of its own link.
     const frame = links.find((l) => l.kind === "file" && l.target.className === className);
+    const printed = LOGGER_LINE_RE.exec(text.slice(end, end + 200));
     found.push({
       kind: "file",
       start,
       end,
       target: {
         path: className,
-        line: frame?.kind === "file" ? frame.target.line : undefined,
+        line: frame?.kind === "file" ? frame.target.line : num(printed?.[1] ?? printed?.[2]),
         resolve: "name",
         className,
         jvmClass: true,
+        logged: text.slice(end),
       },
     });
   }

@@ -2,7 +2,10 @@
 //! `OPENIDEA_TEST_MYSQL=host:port:user:password` names a throwaway server.
 
 use ide_core::{CancellationToken, IdeResult};
-use ide_db::{CellValue, DataSource, DbDriver, DbManager, DbOptions, DbProperty, DbReferentialAction, DbRowEdit};
+use ide_db::{
+    CellValue, ConsoleId, DataSource, DbDriver, DbManager, DbOptions, DbProperty, DbReferentialAction, DbRowEdit,
+    QueryResult,
+};
 
 const SCHEMAS: [&str; 2] = ["oi_bin_meta", "oi_数据"];
 
@@ -442,6 +445,78 @@ async fn later_pages_continue_the_result_where_the_previous_page_stopped() -> Id
         db.execute_from("m", query, 100, 100, &c, None).await?;
         db.release_result("m", query, None);
         assert_eq!(db.execute("m", "SELECT 1", 1, &c).await?.rows[0][0].as_deref(), Some("1"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn all_rows_cursor_smoke_reads_chunks_limit_release_and_rejects_writes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let path = format!("all-rows-mysql-{}.sql", uuid::Uuid::new_v4().simple());
+    let console = ConsoleId::new("test", &path);
+    let ids = |r: &QueryResult| r.rows.iter().map(|row| row[0].clone().unwrap()).collect::<Vec<_>>();
+
+    // A read-only query continues one cursor across chunks.
+    let query = "WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 12) \
+                 SELECT id, REPEAT('x', 8) AS pad FROM n ORDER BY id";
+    let load = format!("all-{}", uuid::Uuid::new_v4().simple());
+    let first = db.execute_in_console_cursor("m", query, 0, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3", "4", "5"]);
+    assert!(first.has_more);
+    assert_eq!(first.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["id", "pad"]);
+    let second = db.execute_in_console_cursor("m", query, 5, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&second), vec!["6", "7", "8", "9", "10"]);
+    assert!(second.has_more);
+    let third = db.execute_in_console_cursor("m", query, 10, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&third), vec!["11", "12"]);
+    assert!(!third.has_more);
+
+    // The query's LIMIT is preserved across chunks.
+    let limited = "WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 20) \
+                   SELECT id FROM n ORDER BY id LIMIT 7";
+    let load_limit = format!("limit-{}", uuid::Uuid::new_v4().simple());
+    let first =
+        db.execute_in_console_cursor("m", limited, 0, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3"]);
+    assert!(first.has_more);
+    let second =
+        db.execute_in_console_cursor("m", limited, 3, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&second), vec!["4", "5", "6"]);
+    assert!(second.has_more);
+    let third =
+        db.execute_in_console_cursor("m", limited, 6, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&third), vec!["7"]);
+    assert!(!third.has_more);
+
+    // Releasing the load closes its cursor; a later chunk fails instead of re-running.
+    let release_query = "WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 12) \
+                         SELECT id FROM n ORDER BY id";
+    let load_release = format!("release-{}", uuid::Uuid::new_v4().simple());
+    let first = db
+        .execute_in_console_cursor("m", release_query, 0, 4, &c, None, Some(console), true, Some(&load_release))
+        .await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3", "4"]);
+    assert!(first.has_more);
+    db.release_console_result("m", release_query, None, None, Some(&load_release));
+    let error = db
+        .execute_in_console_cursor("m", release_query, 4, 4, &c, None, Some(console), true, Some(&load_release))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("no longer open"), "{}", error.message);
+
+    // Writes are rejected before they reach the server.
+    for write in [
+        "INSERT INTO oi_all_rows_write_guard VALUES (1)",
+        "DELETE FROM oi_all_rows_write_guard WHERE 1 = 0",
+        "UPDATE oi_all_rows_write_guard SET id = 2",
+    ] {
+        let error = db
+            .execute_in_console_cursor("m", write, 0, 4, &c, None, Some(console), true, Some("all-write"))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("only available for read-only queries"), "{write}: {}", error.message);
     }
     Ok(())
 }

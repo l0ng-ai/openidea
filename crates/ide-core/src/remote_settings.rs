@@ -30,6 +30,31 @@ pub enum SshAuth {
     OpenSsh,
 }
 
+/// The kind of proxy an SSH connection goes through.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SshProxyKind {
+    /// A direct connection.
+    #[default]
+    None,
+    /// The `CONNECT` method of an HTTP proxy.
+    Http,
+    /// SOCKS5; the proxy resolves host names.
+    Socks,
+}
+
+/// The proxy of an SSH configuration. Its password is a saved password, never part of the settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SshProxy {
+    pub kind: SshProxyKind,
+    pub host: String,
+    /// `None`: 80 for HTTP, 1080 for SOCKS5.
+    pub port: Option<u16>,
+    /// Empty: no authentication.
+    pub login: String,
+}
+
 /// Tools › SSH Configurations.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
@@ -54,6 +79,8 @@ pub struct SshConfiguration {
     pub save_secret: bool,
     /// Folder a new SSH session's shell starts in; empty: the home directory. `~/` is the home directory.
     pub start_directory: String,
+    /// The proxy the connection is made through.
+    pub proxy: SshProxy,
 }
 
 impl SshConfiguration {

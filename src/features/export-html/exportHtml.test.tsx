@@ -4,7 +4,8 @@ import { syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { javascript } from "@codemirror/lang-javascript";
 import { EditorSelection, EditorState, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { _setActiveEditor, _setFocusedCellEditor, type TextEditorHandle } from "@/editor/api";
+import { _provideCodePreview, _setActiveEditor, _setFocusedCellEditor, type TextEditorHandle } from "@/editor/api";
+import { openideaTheme } from "@/editor/core/cm/theme";
 import { eachColoredText, prefsExtension, richTextHtml } from "@/editor/core/cm/prefs";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { setSyntaxHighlights, syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
@@ -13,6 +14,7 @@ import { setContext } from "@/platform/context";
 import { validateEditorExtras } from "@/platform/editorSettings";
 import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { menuGroupItems } from "@/workbench/contributions";
 import { ExportHtmlDialogHost } from "./ExportHtmlDialog";
 import { htmlPage, parseUpTo } from "./html";
 import { activate } from "./index";
@@ -336,5 +338,226 @@ describe("Export to HTML…", () => {
     await executeAction("file.exportToHtml");
     _setFocusedCellEditor(null);
     expect(useExportHtml.getState().editor).toBeNull();
+  });
+});
+
+describe("Export to HTML for Project view files and folders", () => {
+  const ok = { status: "ok", data: null } as const;
+  const notFound = (path: string) => ({ status: "error", error: { kind: "NotFound", message: path } }) as never;
+  let onDisk: Record<string, "file" | "dir"> = {};
+  let written: { path: string; text: string }[] = [];
+  let dirs: Record<string, unknown[]> = {};
+  let texts: Record<string, string> = {};
+  let dispose = () => {};
+
+  const entry = (
+    name: string,
+    path: string,
+    kind: "file" | "dir",
+    extra: { ignored?: boolean; excluded?: boolean } = {},
+  ) => ({
+    name,
+    path,
+    kind,
+    ignored: extra.ignored ?? false,
+    excluded: extra.excluded ?? false,
+  });
+
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+  /** The Project view item our group contributes for the selection `/p/src` (a folder). */
+  function openForProject(selection: { paths: string[]; dirs: boolean[] } = { paths: ["/p/src"], dirs: [true] }) {
+    const items = menuGroupItems("projectView", selection);
+    const item = items.find((i) => "label" in i && i.label === "Export to HTML…") as { run: () => void } | undefined;
+    expect(item).toBeTruthy();
+    act(() => item!.run());
+    render(<ExportHtmlDialogHost />);
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    notify.mockClear();
+    messages.confirm.mockReset().mockResolvedValue(true);
+    onDisk = {};
+    written = [];
+    dirs = {};
+    texts = {};
+    useProject.setState({ project: { root: "/p" } as never });
+    vi.spyOn(commands, "fsEntryKind").mockImplementation(async (path) =>
+      onDisk[path] ? { status: "ok", data: onDisk[path] } : notFound(path),
+    );
+    vi.spyOn(commands, "fsDelete").mockImplementation(async (path) => {
+      delete onDisk[path];
+      return ok;
+    });
+    vi.spyOn(commands, "fsOpenWithSystem").mockResolvedValue(ok);
+    vi.spyOn(commands, "fsCreateFileBytes").mockImplementation(async (path, data) => {
+      written.push({ path, text: new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0))) });
+      return ok;
+    });
+    vi.spyOn(commands, "fsReadDir").mockImplementation(async (path) =>
+      dirs[path] ? { status: "ok", data: dirs[path] as never } : notFound(path),
+    );
+    vi.spyOn(commands, "fsReadText").mockImplementation(async (path) =>
+      texts[path] !== undefined ? { status: "ok", data: texts[path] } : notFound(path),
+    );
+    // The editor's colours need the theme and syntax highlighting that editor/core provides at runtime.
+    _provideCodePreview(async () => [openideaTheme, syntaxHighlighting(openideaHighlightStyle), javascript()]);
+    dispose = activate();
+  });
+
+  afterEach(() => {
+    dispose();
+    _provideCodePreview(null);
+    useExportHtml.setState({ editor: null, targets: null });
+    useProject.setState({ project: null });
+  });
+
+  it("is offered in the Project view menu, and not without a selection", () => {
+    const labels = (selection: { paths: string[]; dirs: boolean[] }) =>
+      menuGroupItems("projectView", selection).map((i) => ("label" in i ? i.label : ""));
+    expect(labels({ paths: ["/p/src", "/p/README.md"], dirs: [true, false] })).toContain("Export to HTML…");
+    expect(labels({ paths: [], dirs: [] })).toEqual([]);
+  });
+
+  it("exports a selected file to the output directory", async () => {
+    texts["/p/README.md"] = "# Title\n";
+    openForProject({ paths: ["/p/README.md"], dirs: [false] });
+    press("Export");
+    await waitFor(() => expect(written).toHaveLength(1));
+    expect(written[0]!.path).toBe("/p/exportToHTML/README.md.html");
+    expect(parse(written[0]!.text).querySelector("pre")!.textContent).toBe("# Title\n");
+  });
+
+  it("walks folders and writes one coloured page per file, skipping ignored and excluded entries", async () => {
+    dirs["/p/src"] = [
+      entry("a.ts", "/p/src/a.ts", "file"),
+      entry("sub", "/p/src/sub", "dir"),
+      entry("build", "/p/src/build", "dir", { excluded: true }),
+      entry(".git", "/p/src/.git", "dir"),
+      entry("notes.md", "/p/src/notes.md", "file", { ignored: true }),
+    ];
+    dirs["/p/src/build"] = [entry("out.js", "/p/src/build/out.js", "file")];
+    dirs["/p/src/.git"] = [entry("HEAD", "/p/src/.git/HEAD", "file")];
+    dirs["/p/src/sub"] = [entry("b.ts", "/p/src/sub/b.ts", "file")];
+    texts["/p/src/a.ts"] = "const a = 1;\n";
+    texts["/p/src/sub/b.ts"] = "let b = 2;\n";
+    openForProject();
+    expect(screen.getByText(/files and folders selected in the Project view/)).toBeTruthy();
+    press("Export");
+    await waitFor(() => expect(written).toHaveLength(2));
+    expect(written.map((w) => w.path)).toEqual(["/p/exportToHTML/src/a.ts.html", "/p/exportToHTML/src/sub/b.ts.html"]);
+    const page = parse(written[0]!.text);
+    expect(page.querySelector("pre")!.textContent).toBe("const a = 1;\n");
+    expect(page.querySelectorAll("pre span[style]").length).toBeGreaterThan(0);
+    expect(parse(written[1]!.text).querySelector("pre")!.textContent).toBe("let b = 2;\n");
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Exporting to HTML",
+        body: "a.ts (1/2)",
+        actions: expect.arrayContaining([expect.objectContaining({ label: "Stop" })]),
+      }),
+    );
+    await waitFor(() =>
+      expect(notify).toHaveBeenLastCalledWith(
+        expect.objectContaining({ title: "Exported to HTML", body: "/p/exportToHTML" }),
+      ),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps existing pages until the user agrees, then replaces them from the Trash", async () => {
+    dirs["/p/src"] = [entry("a.ts", "/p/src/a.ts", "file")];
+    texts["/p/src/a.ts"] = "let a;";
+    onDisk["/p/exportToHTML/src/a.ts.html"] = "file";
+    messages.confirm.mockResolvedValueOnce(false);
+    openForProject();
+    press("Export");
+    await waitFor(() => expect(messages.confirm).toHaveBeenCalledOnce());
+    expect(messages.confirm).toHaveBeenCalledWith({
+      title: "Export to HTML",
+      message: "The output directory already has 1 of these files. Overwrite them?",
+      ok: "Overwrite",
+    });
+    expect(written).toEqual([]);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    press("Export");
+    await waitFor(() => expect(written).toHaveLength(1));
+    expect(commands.fsDelete).toHaveBeenCalledWith("/p/exportToHTML/src/a.ts.html", false);
+  });
+
+  it("stops between files from the progress notice and keeps what was written", async () => {
+    dirs["/p/src"] = [entry("a.ts", "/p/src/a.ts", "file"), entry("b.ts", "/p/src/b.ts", "file")];
+    texts["/p/src/a.ts"] = "let a;";
+    texts["/p/src/b.ts"] = "let b;";
+    const read = vi.mocked(commands.fsReadText).getMockImplementation()!;
+    vi.mocked(commands.fsReadText).mockImplementation(async (path) => {
+      if (path === "/p/src/b.ts") {
+        const progress = notify.mock.calls.find((c) => c[0].body === "b.ts (2/2)");
+        expect(progress).toBeTruthy();
+        progress![0].actions[0].run();
+      }
+      return read(path);
+    });
+    openForProject();
+    press("Export");
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Export to HTML cancelled", body: "1 of 2 files written" }),
+      ),
+    );
+    expect(written.map((w) => w.path)).toEqual(["/p/exportToHTML/src/a.ts.html"]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("reports a file it cannot read and carries on with the rest", async () => {
+    dirs["/p/src"] = [entry("a.ts", "/p/src/a.ts", "file"), entry("bad.ts", "/p/src/bad.ts", "file")];
+    texts["/p/src/a.ts"] = "let a;";
+    openForProject();
+    press("Export");
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Exported to HTML", body: "/p/exportToHTML (1 failed)" }),
+      ),
+    );
+    expect(written.map((w) => w.path)).toEqual(["/p/exportToHTML/src/a.ts.html"]);
+  });
+
+  it("leaves out binary files", async () => {
+    dirs["/p/src"] = [entry("logo.png", "/p/src/logo.png", "file"), entry("a.ts", "/p/src/a.ts", "file")];
+    texts["/p/src/logo.png"] = "PNG\0\0IHDR";
+    texts["/p/src/a.ts"] = "let a;";
+    openForProject();
+    press("Export");
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Exported to HTML", body: "/p/exportToHTML" }),
+      ),
+    );
+    expect(written.map((w) => w.path)).toEqual(["/p/exportToHTML/src/a.ts.html"]);
+  });
+
+  it("says so when the selected folder has no files", async () => {
+    dirs["/p/src"] = [entry("notes.md", "/p/src/notes.md", "file", { ignored: true })];
+    openForProject();
+    press("Export");
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Nothing to export to HTML" })),
+    );
+    expect(written).toEqual([]);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("skips the pages an earlier export wrote into a folder inside the selected one", async () => {
+    dirs["/p"] = [entry("src", "/p/src", "dir"), entry("exportToHTML", "/p/exportToHTML", "dir")];
+    dirs["/p/src"] = [entry("a.ts", "/p/src/a.ts", "file")];
+    dirs["/p/exportToHTML"] = [entry("p", "/p/exportToHTML/p", "dir")];
+    dirs["/p/exportToHTML/p"] = [entry("src", "/p/exportToHTML/p/src", "dir")];
+    dirs["/p/exportToHTML/p/src"] = [entry("a.ts.html", "/p/exportToHTML/p/src/a.ts.html", "file")];
+    texts["/p/src/a.ts"] = "let a;";
+    openForProject({ paths: ["/p"], dirs: [true] });
+    press("Export");
+    await waitFor(() => expect(written).toHaveLength(1));
+    expect(written[0]!.path).toBe("/p/exportToHTML/p/src/a.ts.html");
   });
 });

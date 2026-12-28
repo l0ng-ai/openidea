@@ -7,7 +7,7 @@ fn rewrite(src: &str) -> Option<(String, String)> {
     rewrite_at(&text, caret)
 }
 
-fn rewrite_at(text: &str, caret: usize) -> Option<(String, String)> {
+pub(super) fn rewrite_at(text: &str, caret: usize) -> Option<(String, String)> {
     let ruby = lang("ruby");
     let found = service().rewrite_at(&Snapshot::text(&ruby, text), pos_of(text, caret), &none()).unwrap()?;
     let lines = crate::lines::Lines::new(text);
@@ -28,12 +28,12 @@ fn rewrite_at(text: &str, caret: usize) -> Option<(String, String)> {
 }
 
 #[track_caller]
-fn becomes(src: &str, keywords: &str, expected: &str) {
+pub(super) fn becomes(src: &str, keywords: &str, expected: &str) {
     assert_eq!(rewrite(src), Some((keywords.to_owned(), expected.to_owned())), "{src}");
 }
 
 #[track_caller]
-fn nothing(src: &str) {
+pub(super) fn nothing(src: &str) {
     assert_eq!(rewrite(src), None, "{src}");
 }
 

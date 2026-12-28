@@ -9,9 +9,10 @@ mod ops;
 mod packages;
 mod private;
 mod rules;
+mod walk_rules;
 mod watch;
 
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -40,9 +41,10 @@ pub use encoding::{
     encode_properties_ascii, save_file, save_file_strict, save_properties_text, sync, sync_file, write_atomic,
     write_atomic_private, write_atomic_strict, write_atomic_unsynced,
 };
-pub use packages::find_package_dir;
+pub use packages::{archive_top_folders, find_package_dir};
 pub use private::create_private_dir;
 pub use rules::{ExcludeMatcher, GitignoreStack};
+pub use walk_rules::{Folder, WalkRules};
 #[cfg(windows)]
 pub use watch::RecursiveWatchSet;
 pub use watch::{WatchMode, WatchScope, Watcher};
@@ -319,6 +321,12 @@ pub fn create_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
     ops::create_file_bytes(path, data)
 }
 
+/// Writes a file in one step, replacing an existing one (or a link, not what it points to), which
+/// keeps its mode and is still there when the write fails. Creates missing parent directories.
+pub fn replace_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
+    ops::replace_file_bytes(path, data)
+}
+
 /// Creates a directory and missing parents; `AlreadyExists` if present.
 pub fn create_dir(path: &Path) -> IdeResult<()> {
     ops::create_dir(path)
@@ -360,6 +368,17 @@ pub fn delete_permanently(path: &Path) -> IdeResult<()> {
 /// Copies a file, symlink or directory tree; refuses to overwrite `to`.
 pub fn copy(from: &Path, to: &Path) -> IdeResult<()> {
     ops::copy(from, to)
+}
+
+/// [`copy`] that calls `before` with every item inside a copied folder. An error from it stops the
+/// copy; when that error is a cancellation, what was copied so far is removed again.
+pub fn copy_with(from: &Path, to: &Path, before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
+    ops::copy_with(from, to, before)
+}
+
+/// The number of items below `path`, not following links; 0 for a file.
+pub fn count_items(path: &Path, cancel: &CancellationToken) -> IdeResult<u32> {
+    ops::count_items(path, cancel)
 }
 
 /// Walks every non-ignored file of a project in parallel (ignore crate),
@@ -417,6 +436,9 @@ pub struct FsBatch {
     pub created: Vec<PathBuf>,
     pub modified: Vec<PathBuf>,
     pub removed: Vec<PathBuf>,
+    /// The paths above that nothing reported (sorted): what a renamed or moved folder brought or
+    /// took along. The folder itself is only in the lists above.
+    pub with_folder: Vec<PathBuf>,
     /// VCS metadata (`.git/HEAD`, `index`, `refs/**`): reported separately so
     /// generic `fsChanged` consumers do not treat the backend's own index
     /// refresh as a worktree edit and schedule another `vcs_status` (which

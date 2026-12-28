@@ -1,6 +1,5 @@
 /** Imperative prompt dialogs of the Services view, rendered by one overlay. */
-import { Fragment, useState, type ReactNode } from "react";
-import { create } from "zustand";
+import { Fragment, useState } from "react";
 import { SshConfigSelect } from "@/features/settings/components/SshConfigSelect";
 import { executeAction } from "@/platform/actions";
 import { parseArgs } from "@/platform/commandLine";
@@ -12,21 +11,7 @@ import { Button, Dialog, EditableCombo, Input, Select, T } from "@/ui";
 import { execHistory } from "./execHistory";
 import { errorMessage, newId, saveConnection, saveRegistry, testRegistryLogin } from "./store";
 import styles from "./Services.module.css";
-
-interface Entry {
-  id: number;
-  node: ReactNode;
-}
-
-const useDialogs = create<{ stack: Entry[] }>(() => ({ stack: [] }));
-let seq = 0;
-
-function open(render: (close: () => void) => ReactNode): void {
-  const id = ++seq;
-  const close = () => useDialogs.setState((s) => ({ stack: s.stack.filter((e) => e.id !== id) }));
-  useDialogs.setState((s) => ({ stack: [...s.stack, { id, node: render(close) }] }));
-}
-export { open as openServicesDialog };
+import { openServicesDialog as open, useDialogs } from "./dialogStack";
 
 export function ServicesDialogHost() {
   const stack = useDialogs((s) => s.stack);

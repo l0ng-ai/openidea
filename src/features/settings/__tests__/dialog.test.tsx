@@ -33,6 +33,7 @@ import { usePlatform } from "@/platform/platformInfo";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { useProject } from "@/platform/project";
 import { useKeymap } from "@/platform/keymap";
+import { abbreviationsFor } from "@/platform/actionAbbreviations";
 import { ContextMenuHost, hideContextMenu, useContextMenuStore } from "@/ui";
 import { PageContext, useSetting } from "../components/context";
 import { DEFAULT_SETTINGS, setAt, validateSettings } from "../model/schema";
@@ -302,6 +303,68 @@ describe("Settings dialog", () => {
     const option = within(dialog).getByRole("checkbox", { name: /Soft-wrap files/ });
     expect(option.closest("[data-search-match]")).not.toBeNull();
     expect(dialog.querySelectorAll("mark").length).toBeGreaterThan(0);
+  });
+
+  it("spots matching options while searching, scrolls to the first one and clears on an empty search", async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const dialog = await openDialog("appearance");
+      expect(dialog.querySelector("[data-search-scrim]")).toBeNull();
+      const search = within(dialog).getByLabelText("Search settings");
+      fireEvent.change(search, { target: { value: "soft wrap" } });
+      expect(dialog.querySelector("[data-search-scrim]")).not.toBeNull();
+      const match = within(dialog)
+        .getByRole("checkbox", { name: /Soft-wrap files/ })
+        .closest("[data-search-match]");
+      expect(match).not.toBeNull();
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest", behavior: "smooth" });
+      expect(scrollIntoView.mock.contexts.at(-1)).toBe(match);
+
+      // Editing an option re-renders the page but does not scroll again.
+      scrollIntoView.mockClear();
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: /Soft-wrap files/ }));
+      expect(scrollIntoView).not.toHaveBeenCalled();
+
+      fireEvent.change(screen.getByLabelText("Search settings"), { target: { value: "" } });
+      expect(dialog.querySelector("[data-search-scrim]")).toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("scrolls the first matching option into view again when another page is selected", async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const dialog = await openDialog("editor.general");
+      fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "line height" } });
+      scrollIntoView.mockClear();
+      await act(async () => selectPage("tools.terminal"));
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest", behavior: "smooth" });
+      const match = dialog.querySelector("[data-search-match]");
+      expect(match).not.toBeNull();
+      expect(scrollIntoView.mock.contexts.at(-1)).toBe(match);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("jumps to the match when motion is reduced", async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    document.documentElement.dataset.reduceMotion = "";
+    try {
+      const dialog = await openDialog("appearance");
+      fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "soft wrap" } });
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest", behavior: "auto" });
+    } finally {
+      delete document.documentElement.dataset.reduceMotion;
+      Element.prototype.scrollIntoView = original;
+    }
   });
 
   it("Esc in the search field clears the filter first; ↓ selects the next page keeping the focus", async () => {
@@ -637,6 +700,67 @@ describe("Settings dialog", () => {
       rect.mockRestore();
     },
   );
+
+  it("adds, lists and removes action abbreviations and applies them on OK", async () => {
+    registerAction({ id: "t.abbr", title: "Abbreviated Action", category: "Code", run: () => {} });
+    render(<ContextMenuHost />);
+    const dialog = await openDialog("keymap");
+    const actionRow = () => within(dialog).getByText("Abbreviated Action").closest<HTMLElement>('[role="treeitem"]')!;
+    const stagedAbbreviations = () =>
+      useSettingsDialog.getState().staged["global|actionAbbreviations"]?.value as Record<string, string[]> | undefined;
+
+    fireEvent.doubleClick(actionRow());
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .slice(0, 3)
+        .map((item) => item.textContent),
+    ).toEqual(["Add Keyboard Shortcut", "Add Mouse Shortcut", "Add Abbreviation"]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Add Abbreviation" }));
+    const first = await screen.findByRole("dialog", { name: "Abbreviation" });
+    expect(within(first).getByText("Enter new abbreviation:")).toBeInTheDocument();
+    const firstInput = within(first).getByRole("textbox");
+    expect(within(first).getByRole("button", { name: "OK" })).toBeDisabled();
+    fireEvent.change(firstInput, { target: { value: "  aa  " } });
+    expect(within(first).getByRole("button", { name: "OK" })).toBeEnabled();
+    fireEvent.click(within(first).getByRole("button", { name: "OK" }));
+    expect(stagedAbbreviations()).toEqual({ "t.abbr": ["aa"] });
+    expect(within(actionRow()).getByText("aa")).toBeInTheDocument();
+
+    fireEvent.doubleClick(actionRow());
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add Abbreviation" }));
+    const second = await screen.findByRole("dialog", { name: "Abbreviation" });
+    const secondInput = within(second).getByRole("textbox");
+    fireEvent.change(secondInput, { target: { value: "cp" } });
+    fireEvent.keyDown(secondInput, { key: "Enter" });
+    expect(stagedAbbreviations()).toEqual({ "t.abbr": ["aa", "cp"] });
+    expect(within(actionRow()).getByText("cp")).toBeInTheDocument();
+
+    fireEvent.doubleClick(actionRow());
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add Abbreviation" }));
+    const duplicate = await screen.findByRole("dialog", { name: "Abbreviation" });
+    const duplicateInput = within(duplicate).getByRole("textbox");
+    fireEvent.change(duplicateInput, { target: { value: "cp" } });
+    expect(within(duplicate).getByText("The action already has this abbreviation")).toBeInTheDocument();
+    expect(within(duplicate).getByRole("button", { name: "OK" })).toBeDisabled();
+    fireEvent.keyDown(duplicateInput, { key: "Enter" });
+    expect(stagedAbbreviations()).toEqual({ "t.abbr": ["aa", "cp"] });
+    fireEvent.click(within(duplicate).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Abbreviation" })).not.toBeInTheDocument();
+
+    fireEvent.doubleClick(actionRow());
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Remove Abbreviation 'aa'" }));
+    expect(stagedAbbreviations()).toEqual({ "t.abbr": ["cp"] });
+    expect(within(actionRow()).queryByText("aa")).not.toBeInTheDocument();
+    expect(within(actionRow()).getByText("cp")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "OK" }));
+    });
+    expect(settingsSet).toHaveBeenCalledWith("global", "actionAbbreviations", '{"t.abbr":["cp"]}');
+    expect(abbreviationsFor("t.abbr")).toEqual(["cp"]);
+  });
 
   it("duplicates the keymap from the gear menu and edits the copy", async () => {
     render(<ContextMenuHost />);

@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::conversation::Conversation;
-use crate::model::AgentSubagentStatus;
+use crate::model::{AgentSubagentContext, AgentSubagentStatus};
 use crate::{AgentEntry, AgentTokens, AgentToolStatus, timeline::Timeline};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -2144,7 +2144,9 @@ fn background_tasks_are_announced_wholesale() {
     let out = t.on_message(&json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks}));
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].session, "s");
-    assert_eq!(out[0].update, json!({"sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": tasks}));
+    let mut reported = tasks;
+    reported[0][crate::OUTPUT_PATH] = Value::Null;
+    assert_eq!(out[0].update, json!({"sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": reported}));
     // The list is replaced with every report: an empty one says every task is done.
     let out = t.on_message(&json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []}));
     assert_eq!(out[0].update, json!({"sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": []}));
@@ -2531,6 +2533,34 @@ fn a_resumed_subagent_waits_for_permission() {
     }
 }
 
+/// Claude Code lists a background command before the tool result that names its output file.
+#[test]
+fn a_background_command_gets_its_output_file_from_the_tool_result() {
+    let mut t = Translator::new("root", PathBuf::from("/w"), true);
+    let listed = |updates: Vec<Update>| {
+        let update = updates.into_iter().find(|u| u.update["sessionUpdate"] == crate::BACKGROUND_TASKS_UPDATE);
+        update.map(|u| {
+            u.update["tasks"].as_array().unwrap().iter().map(|t| t[crate::OUTPUT_PATH].clone()).collect::<Vec<_>>()
+        })
+    };
+    let list = json!({"type": "system", "subtype": "background_tasks_changed", "tasks": [
+        {"task_id": "b1", "task_type": "local_bash", "description": "sleep 900"},
+        {"task_id": "a1", "task_type": "local_agent", "description": "Look around"},
+    ]});
+    let result = |structured: Value| {
+        json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "Running in the background"}
+        ]}, "tool_use_result": structured})
+    };
+    assert_eq!(listed(t.on_message(&list)), Some(vec![Value::Null, Value::Null]));
+    assert_eq!(listed(t.on_message(&result(json!({"backgroundTaskId": "b1"})))), None, "an older Claude Code");
+    let relative = json!({"backgroundTaskId": "b1", "backgroundOutputPath": "b1.output"});
+    assert_eq!(listed(t.on_message(&result(relative))), None);
+    let named = json!({"backgroundTaskId": "b1", "backgroundOutputPath": "/tmp/b1.output"});
+    assert_eq!(listed(t.on_message(&result(named))), Some(vec![json!("/tmp/b1.output"), Value::Null]));
+    assert_eq!(listed(t.on_message(&list)), Some(vec![json!("/tmp/b1.output"), Value::Null]));
+}
+
 #[test]
 fn an_agent_result_reports_only_new_links() {
     for status in ["completed", "async_launched"] {
@@ -2622,6 +2652,35 @@ fn tool_calls_plans_and_subagents() {
     assert_eq!(finished[0].update["state"], json!({"state": "idle", "stopReason": "end_turn"}));
     assert_eq!(finished[1].update["content"][0]["text"], "It is x");
     assert_eq!(finished[1].update["senderSessionId"], "ag");
+}
+
+fn subagent_context(c: &Conversation) -> Option<AgentSubagentContext> {
+    c.main.entries.iter().find_map(|e| match e {
+        AgentEntry::Subagent { context, .. } => *context,
+        _ => None,
+    })
+}
+
+#[test]
+fn a_claude_subagent_reports_its_model_and_context_use_without_the_main_window() {
+    let mut t = Translator::new("root", PathBuf::from("/w"), true);
+    let mut c = Conversation::default();
+    apply_updates(&mut c, t.on_message(&agent_launch()));
+    let child = json!({"type": "assistant", "parent_tool_use_id": "child",
+        "message": {"id": "m1", "model": "claude-haiku-5-5", "content": [{"type": "text", "text": "hi"}],
+            "usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "output_tokens": 5}}});
+    apply_updates(&mut c, t.on_message(&child));
+    let AgentEntry::Subagent { model, .. } = &c.main.entries[0] else { panic!("{:?}", c.main.entries[0]) };
+    assert_eq!(model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(subagent_context(&c), Some(AgentSubagentContext { used: 105, size: None }));
+
+    // A result that reports only the main session's model learns no window for the subagent's model.
+    apply_updates(&mut c, t.on_result(&json!({"modelUsage": {"claude-sonnet-5-5": {"contextWindow": 1_000_000}}})));
+    assert_eq!(subagent_context(&c), Some(AgentSubagentContext { used: 105, size: None }));
+
+    // Its own model's window is reported once a result names it.
+    apply_updates(&mut c, t.on_result(&json!({"modelUsage": {"claude-haiku-5-5": {"contextWindow": 200_000}}})));
+    assert_eq!(subagent_context(&c), Some(AgentSubagentContext { used: 105, size: Some(200_000) }));
 }
 
 #[tokio::test]
@@ -3293,4 +3352,152 @@ async fn task_started_reports_the_agent_id() {
     for run in [&updates[..done], &updates[done + 1..]] {
         assert!(run.iter().any(|u| u["sessionId"] == "child" && u["_meta"]["openidea"]["agentId"] == "a1"));
     }
+}
+
+/// `path` with the platform's separators, as a resolved relative tool path is reported.
+fn native_path(path: impl AsRef<Path>) -> String {
+    path.as_ref().components().collect::<PathBuf>().to_string_lossy().into_owned()
+}
+
+#[test]
+fn translator_resolves_tool_paths_after_enter_and_exit_worktree() {
+    let mut tr = Translator::new("s", PathBuf::from("/repo"), true);
+    let wt = "/repo/.claude/worktrees/agent-ae25bd8706bde6c50";
+
+    // EnterWorktree emits a clean title, then its structured result switches active_cwd and emits locations.
+    let enter = tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m1", "content": [{
+            "type": "tool_use", "id": "t-enter", "name": "EnterWorktree", "input": {"name": "fix-tests"}
+        }] }
+    }));
+    assert_eq!(enter[0].update["title"], "Enter worktree fix-tests");
+    let entered = tr.on_message(&json!({
+        "type": "user",
+        "tool_use_result": { "worktreePath": wt, "worktreeBranch": "worktree-fix-tests" },
+        "message": { "content": [{
+            "type": "tool_result", "tool_use_id": "t-enter", "content": "Entered worktree"
+        }] }
+    }));
+    assert_eq!(entered[0].update["locations"], json!([{"path": wt}]));
+
+    // Subsequent relative Read and Edit paths resolve against the entered worktree without doubling.
+    let read = tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m2", "content": [{
+            "type": "tool_use", "id": "t-read", "name": "Read", "input": {"file_path": "tests/test_web_x.py"}
+        }] }
+    }));
+    assert_eq!(
+        read[0].update["locations"],
+        json!([{"path": native_path(format!("{wt}/tests/test_web_x.py")), "line": 1}])
+    );
+    assert_eq!(
+        read[0].update["title"],
+        format!("Read {}", native_path(".claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py"))
+    );
+
+    // Unscoped Grep after EnterWorktree emits the worktree as its location so relative hits open in the worktree.
+    let grep = tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m2b", "content": [{
+            "type": "tool_use", "id": "t-grep", "name": "Grep", "input": {"pattern": "test_a"}
+        }] }
+    }));
+    assert_eq!(grep[0].update["locations"], json!([{"path": wt}]));
+
+    let edit = tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m3", "content": [{
+            "type": "tool_use", "id": "t-edit", "name": "Edit",
+            "input": {"file_path": "tests/test_web_x.py", "old_string": "a", "new_string": "b"}
+        }] }
+    }));
+    assert_eq!(edit[0].update["content"][0]["path"], native_path(format!("{wt}/tests/test_web_x.py")));
+    let edit_done = tr.on_message(&json!({
+        "type": "user",
+        "message": { "content": [{ "type": "tool_result", "tool_use_id": "t-edit", "content": "ok" }] }
+    }));
+    assert_eq!(edit_done[0].update["content"][0]["path"], native_path(format!("{wt}/tests/test_web_x.py")));
+
+    // A subagent spawned while the parent is inside EnterWorktree inherits the parent's worktree
+    // cwd even if child messages omit `cwd`.
+    tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m3b", "content": [{
+            "type": "tool_use", "id": "child-inherited", "name": "Agent",
+            "input": {"description": "Inherit worktree", "prompt": "read"}
+        }] }
+    }));
+    let inherited_read = tr.on_message(&json!({
+        "type": "assistant",
+        "parent_tool_use_id": "child-inherited",
+        "message": { "id": "m3c", "content": [{
+            "type": "tool_use", "id": "t-inh", "name": "Read", "input": {"file_path": "tests/inherited.py"}
+        }] }
+    }));
+    assert_eq!(
+        inherited_read[0].update["locations"],
+        json!([{"path": native_path(format!("{wt}/tests/inherited.py")), "line": 1}])
+    );
+
+    // ExitWorktree restores relative path resolution to the session root.
+    tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m4", "content": [{
+            "type": "tool_use", "id": "t-exit", "name": "ExitWorktree", "input": {"action": "keep"}
+        }] }
+    }));
+    tr.on_message(&json!({
+        "type": "user",
+        "message": { "content": [{ "type": "tool_result", "tool_use_id": "t-exit", "content": "exited" }] }
+    }));
+    let read_root = tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m5", "content": [{
+            "type": "tool_use", "id": "t-read-root", "name": "Read", "input": {"file_path": "README.md"}
+        }] }
+    }));
+    assert_eq!(read_root[0].update["locations"], json!([{"path": "README.md", "line": 1}]));
+
+    // A subagent running in its own worktree resolves permission `tool_call_in(&child, ...)` against
+    // the subagent's active_cwd rather than the root session's cwd.
+    tr.on_message(&json!({
+        "type": "assistant",
+        "message": { "id": "m6", "content": [{
+            "type": "tool_use", "id": "child-1", "name": "Agent",
+            "input": {"description": "Run in worktree", "prompt": "edit"}
+        }] }
+    }));
+    tr.on_message(&json!({
+        "type": "assistant",
+        "parent_tool_use_id": "child-1",
+        "cwd": wt,
+        "message": { "id": "m7", "content": [] }
+    }));
+    let perm_call = tr.tool_call_in("child-1", "t-sub-read", "Read", &json!({"file_path": "tests/sub.py"}));
+    assert_eq!(perm_call["locations"], json!([{"path": native_path(format!("{wt}/tests/sub.py")), "line": 1}]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_forwards_message_cwd_for_relative_worktree_tool_paths() {
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let wt = cwd.path().join(".claude/worktrees/agent-ae25bd8706bde6c50");
+    let transcript = [
+        json!({
+            "type": "user", "uuid": "u1", "parentUuid": null, "cwd": cwd.path(),
+            "message": { "role": "user", "content": "Inspect test" }
+        }),
+        json!({
+            "type": "assistant", "uuid": "a1", "parentUuid": "u1", "cwd": wt,
+            "message": { "id": "m1", "content": [{
+                "type": "tool_use", "id": "t1", "name": "Read",
+                "input": { "file_path": "tests/test_web_x.py" }
+            }] }
+        }),
+    ];
+    let h = load_with_links(config.path(), cwd.path(), &transcript, json!([]), vec![resumed_process(vec![])]).await;
+    let calls = h.updates("root", "tool_call");
+    let read = calls.iter().find(|u| u["toolCallId"] == "t1").expect("replayed Read tool_call");
+    assert_eq!(read["locations"], json!([{"path": native_path(wt.join("tests/test_web_x.py")), "line": 1}]));
 }

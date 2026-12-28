@@ -196,10 +196,20 @@ fn string_parts(grammar: &str, node: Node<'_>, text: &str, r: SpellingRegion, ou
         return;
     }
     let mut cursor = node.walk();
+    // Grammars like tree-sitter-python wrap the prefix and the quotes in `string_start` /
+    // `string_end` children; they are not prose, so carve them out like any other hole.
     let holes = node
         .named_children(&mut cursor)
         .filter(|c| {
-            matches!(c.kind(), "template_substitution" | "interpolation" | "string_interpolation" | "escape_sequence")
+            matches!(
+                c.kind(),
+                "template_substitution"
+                    | "interpolation"
+                    | "string_interpolation"
+                    | "escape_sequence"
+                    | "string_start"
+                    | "string_end"
+            )
         })
         .map(|c| c.byte_range());
     without(r, holes, out);

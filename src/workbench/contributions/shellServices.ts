@@ -54,7 +54,7 @@ export interface NotificationService {
      * silence what the IDE reports on its own, not the answer to a request.
      */
     userInitiated?: boolean;
-    /** Skip the chime even when "Play sound" is on (e.g. native OS sound already played). */
+    /** Skip the chime, and the OS notification's sound, even when "Play sound" is on (another sound was played). */
     silent?: boolean;
     /**
      * Set to false to keep it inside the IDE: no OS notification (or the dock badge that comes

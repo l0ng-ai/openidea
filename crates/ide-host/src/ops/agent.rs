@@ -6,24 +6,27 @@ use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::statusline::{input, run};
 use ide_agent::{
-    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBatchCreated, AgentChange, AgentChanges,
-    AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage,
-    AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
-    AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
-    AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecordedChange, AgentRecoveryReport,
-    AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun,
-    AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus,
-    CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession,
-    InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource,
-    McpImportSelection, McpProbeResult, McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport,
-    NewAgentBatch, NewAgentBatchTarget, NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult,
-    PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
+    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBackgroundOutput, AgentBatchCreated, AgentChange,
+    AgentChanges, AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand,
+    AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog,
+    AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview,
+    AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued,
+    AgentRecordedChange, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentStagedAttachment,
+    AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot, AutomationTrigger,
+    AutomationWorkspace, ClaudeAuthStatus, CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput,
+    CustomAgentInput, ExternalSession, InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch,
+    McpExternalSource, McpImportSelection, McpProbeResult, McpRegistryPage, McpScope, McpServer, McpServerInput,
+    McpTransport, NewAgentBatch, NewAgentBatchTarget, NewAgentTask, ObservabilityCatalog, ObservabilityScope,
+    OtelExportResult, PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
     SessionObservabilityReport, SessionSchedule, SessionScope, SkillsPolicy, WorkspaceObservabilityFilter,
     WorkspaceObservabilityReport,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
-use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
+use ide_core::{
+    CancellationToken, FileEdit, IdeError, IdeEvent, IdeResult, IpcPath, Pos, Range, RequestId, SharedSink, TaskId,
+    TextEdit, WorkspaceEdit,
+};
 use ide_tools::InstallEvent;
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -196,6 +199,22 @@ pub async fn agent_test_model(
     let agents = host.project(window)?.agents.clone();
     let resolved = host.blocking(move || agents.resolve_model_service(service)).await?;
     resolved.test_model(&model).await
+}
+
+/// Sends one prompt to a model of a saved provider and returns its reply: no agent, tools or session.
+#[command(trust = trusted)]
+pub async fn agent_complete_prompt(
+    host: &Host,
+    window: &str,
+    service: String,
+    model: String,
+    protocol: ide_ai::AiProtocol,
+    prompt: String,
+) -> IdeResult<String> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    let (service, model) = host.blocking(move || agents.model_of_service(&service, &model, protocol)).await?;
+    service.complete(&model, &prompt).await
 }
 
 /// Hermes Agent profiles on this machine (`default` first); empty without Hermes.
@@ -400,14 +419,17 @@ async fn resolve_login_launch(
     host: &Host,
     window: &str,
     id: &str,
+    enterprise_host: Option<&str>,
 ) -> IdeResult<(std::path::PathBuf, LoginLaunch, String)> {
     let agent = id.to_owned();
+    let enterprise_host = enterprise_host.map(str::to_owned);
     match host.project(window) {
         Ok(project) => {
             let root = project.root.clone();
             let agents = project.agents.clone();
             let base = agents.base_provider_id(&agent);
-            let launch = host.blocking(move || agents.login_launch(&agent)).await?;
+            let launch =
+                host.blocking(move || agents.login_launch_with_host(&agent, enterprise_host.as_deref())).await?;
             Ok((root, launch, base))
         }
         Err(_) => {
@@ -418,11 +440,12 @@ async fn resolve_login_launch(
             let (launch, base) = host
                 .blocking(move || {
                     let base = ide_agent::base_provider_id_without_project(Some(&custom_dir), &agent);
-                    ide_agent::login_launch_without_project(
+                    ide_agent::login_launch_without_project_and_host(
                         Some(&custom_dir),
                         Some(secrets.as_ref()),
                         &cwd_for_lookup,
                         &agent,
+                        enterprise_host.as_deref(),
                     )
                     .map(|launch| (launch, base))
                 })
@@ -440,10 +463,11 @@ pub async fn agent_login_spawn(
     id: String,
     cols: u16,
     rows: u16,
+    enterprise_host: Option<String>,
     on_event: Channel<AgentLoginEvent>,
 ) -> IdeResult<ide_terminal::TerminalInfo> {
     host.require_trust_if_project(window)?;
-    let (cwd, mut launch, base) = resolve_login_launch(host, window, &id).await?;
+    let (cwd, mut launch, base) = resolve_login_launch(host, window, &id, enterprise_host.as_deref()).await?;
     clear_provider_limits_across_projects(host, &id);
     apply_remote_login_env(host, &cwd, false, &mut launch);
     use_device_auth(host.environment.is_remote(), &base, &mut launch.args);
@@ -660,6 +684,75 @@ pub async fn agent_entries(
     host.automations.route_entries(host, window, task, subagent, <[AgentEntry]>::to_vec).await
 }
 
+/// Image data (base64) a conversation is sent with; one with more sends references instead. The
+/// web view holds the whole response as one string, which must stay far below its limits.
+const INLINE_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(serde::Serialize, specta::Type)]
+pub struct Conversation {
+    entries: Vec<AgentEntry>,
+    /// The images left out of `entries` (their `data` is empty), to read with `agent_entry_image`.
+    images: Vec<MobileImageRef>,
+}
+
+impl Conversation {
+    fn select(entries: &[AgentEntry], inline: usize) -> Self {
+        let total: usize = entries.iter().flat_map(entry_images).map(|image| image.data.len()).sum();
+        if total <= inline {
+            return Self { entries: entries.to_vec(), images: Vec::new() };
+        }
+        let mut images = Vec::new();
+        // One entry at a time: a copy of the whole conversation would double its images.
+        let entries = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let mut entry = entry.clone();
+                detach_images(&mut entry, i as u32, &mut images);
+                entry
+            })
+            .collect();
+        Self { entries, images }
+    }
+}
+
+/// [`agent_entries`] for showing the conversation: its images come as references when there are
+/// too many of them for one response.
+#[command(trust = always)]
+pub async fn agent_conversation(
+    host: &Host,
+    window: &str,
+    task: String,
+    subagent: Option<String>,
+) -> IdeResult<Conversation> {
+    host.automations
+        .route_entries(host, window, task, subagent, |entries| Conversation::select(entries, INLINE_IMAGE_BYTES))
+        .await
+}
+
+fn entry_images(entry: &AgentEntry) -> &[ide_agent::AgentImage] {
+    match entry {
+        AgentEntry::User { images, .. } | AgentEntry::Tool { images, .. } => images,
+        _ => &[],
+    }
+}
+
+/// Takes the image data out of the entry at `index` of its conversation.
+fn detach_images(entry: &mut AgentEntry, index: u32, refs: &mut Vec<MobileImageRef>) {
+    let (AgentEntry::User { images, .. } | AgentEntry::Tool { images, .. }) = entry else { return };
+    for (i, image) in images.iter_mut().enumerate() {
+        let data = std::mem::take(&mut image.data);
+        let (width, height) = mobile_images::dimensions(&data).unwrap_or_default();
+        refs.push(MobileImageRef {
+            entry: index,
+            index: i as u32,
+            hash: blake3::hash(data.as_bytes()).to_hex().to_string(),
+            width,
+            height,
+        });
+    }
+}
+
 #[derive(serde::Serialize, specta::Type)]
 pub struct MobileConversation {
     /// Absolute index of the first entry in the compressed page.
@@ -698,6 +791,62 @@ pub async fn agent_entries_mobile(
     blocking(move || page.encode()).await
 }
 
+/// Uncompressed text budget for one paged history response (before gzip/base64), keeping even
+/// explicit `from` range reads far below the JSON-RPC outbound queue and per-call write timeout.
+const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
+
+fn diffs_wire_bytes(diffs: &[ide_agent::AgentToolDiff]) -> usize {
+    diffs.iter().map(|d| 64 + d.path.0.as_os_str().len() + d.preview.as_ref().map_or(0, |p| p.patch.len())).sum()
+}
+
+/// Fast estimate of one entry's serialized wire bytes (excluding image data detached by `encode`).
+fn entry_wire_bytes(entry: &AgentEntry) -> usize {
+    const BASE: usize = 128;
+    match entry {
+        AgentEntry::User { text, attachments, turn_diffs, .. } => {
+            BASE + text.len() + attachments.iter().map(String::len).sum::<usize>() + diffs_wire_bytes(turn_diffs)
+        }
+        AgentEntry::Agent { text, .. } | AgentEntry::Thought { text, .. } | AgentEntry::Message { text, .. } => {
+            BASE + text.len()
+        }
+        AgentEntry::Tool { title, kind, locations, output, diffs, command, raw_command, description, .. } => {
+            BASE + title.len()
+                + kind.len()
+                + locations.iter().map(|p| p.0.as_os_str().len()).sum::<usize>()
+                + output.as_ref().map_or(0, String::len)
+                + diffs_wire_bytes(diffs)
+                + command.as_ref().map_or(0, String::len)
+                + raw_command.as_ref().map_or(0, |s| s.len())
+                + description.as_ref().map_or(0, String::len)
+        }
+        AgentEntry::Subagent { title, description, error, prompt, reply, activity, .. } => {
+            BASE + title.as_ref().map_or(0, String::len)
+                + description.as_ref().map_or(0, String::len)
+                + error.as_ref().map_or(0, String::len)
+                + prompt.as_ref().map_or(0, String::len)
+                + reply.as_ref().map_or(0, String::len)
+                + activity.as_ref().map_or(0, String::len)
+        }
+        AgentEntry::Plan { items, explanation } => {
+            BASE + explanation.as_ref().map_or(0, String::len)
+                + items.iter().map(|item| 32 + item.content.len()).sum::<usize>()
+        }
+        AgentEntry::Question { title, questions, chosen, .. } => {
+            BASE + title.len()
+                + chosen.as_ref().map_or(0, String::len)
+                + questions.iter().map(|q| 64 + q.question.len()).sum::<usize>()
+        }
+        AgentEntry::Permission { title, command, reason, chosen, .. } => {
+            BASE + title.len()
+                + command.as_ref().map_or(0, String::len)
+                + reason.as_ref().map_or(0, String::len)
+                + chosen.as_ref().map_or(0, String::len)
+        }
+        AgentEntry::Notice { title, description, .. } => BASE + title.len() + description.len(),
+        AgentEntry::Error { message, .. } => BASE + message.len(),
+    }
+}
+
 struct HistoryPage {
     start: usize,
     entries: Vec<AgentEntry>,
@@ -706,6 +855,15 @@ struct HistoryPage {
 
 impl HistoryPage {
     fn select(entries: &[AgentEntry], before: Option<u32>, from: Option<u32>) -> IdeResult<Self> {
+        Self::select_with_budget(entries, before, from, MAX_PAGE_BYTES)
+    }
+
+    fn select_with_budget(
+        entries: &[AgentEntry],
+        before: Option<u32>,
+        from: Option<u32>,
+        max_bytes: usize,
+    ) -> IdeResult<Self> {
         let end = before.map_or(entries.len(), |i| i as usize);
         let Some(history) = entries.get(..end) else {
             return Err(IdeError::invalid("Conversation changed"));
@@ -720,24 +878,39 @@ impl HistoryPage {
                 start = i;
             }
         }
+        if before.is_none() {
+            // A pending interaction must still reach the composer when it fits within the page budget.
+            if let Some(i) = history[..start].iter().position(|entry| {
+                matches!(
+                    entry,
+                    AgentEntry::Permission { chosen: None, .. }
+                        | AgentEntry::Question { chosen: None, .. }
+                        | AgentEntry::Subagent {
+                            status: ide_agent::AgentSubagentStatus::Running
+                                | ide_agent::AgentSubagentStatus::NeedsInput,
+                            ..
+                        }
+                )
+            }) {
+                start = i;
+            }
+        }
+        // Always include at least the last entry in `start..end` so oversized entries still make progress.
+        if start < end {
+            let mut bytes = 0usize;
+            for i in (start..end).rev() {
+                bytes = bytes.saturating_add(entry_wire_bytes(&history[i]));
+                if i < end - 1 && bytes > max_bytes {
+                    start = i + 1;
+                    break;
+                }
+            }
+        }
         let mut earlier = Vec::new();
         if before.is_none() {
             for (i, entry) in history[..start].iter().enumerate() {
-                match entry {
-                    AgentEntry::User { steered: false, text, .. } => {
-                        earlier.push((i as u32, text.chars().take(80).collect()))
-                    }
-                    // A pending interaction must still reach the composer.
-                    AgentEntry::Permission { chosen: None, .. }
-                    | AgentEntry::Question { chosen: None, .. }
-                    | AgentEntry::Subagent {
-                        status: ide_agent::AgentSubagentStatus::Running | ide_agent::AgentSubagentStatus::NeedsInput,
-                        ..
-                    } => {
-                        start = i;
-                        break;
-                    }
-                    _ => {}
+                if let AgentEntry::User { steered: false, text, .. } = entry {
+                    earlier.push((i as u32, text.chars().take(80).collect()));
                 }
             }
         }
@@ -746,22 +919,8 @@ impl HistoryPage {
 
     fn encode(mut self) -> IdeResult<MobileConversation> {
         let mut images = Vec::new();
-        for (entry, item) in self.entries.iter_mut().enumerate() {
-            let (AgentEntry::User { images: attachments, .. } | AgentEntry::Tool { images: attachments, .. }) = item
-            else {
-                continue;
-            };
-            for (index, attachment) in attachments.iter_mut().enumerate() {
-                let data = std::mem::take(&mut attachment.data);
-                let (width, height) = mobile_images::dimensions(&data).unwrap_or_default();
-                images.push(MobileImageRef {
-                    entry: (self.start + entry) as u32,
-                    index: index as u32,
-                    hash: blake3::hash(data.as_bytes()).to_hex().to_string(),
-                    width,
-                    height,
-                });
-            }
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            detach_images(entry, (self.start + i) as u32, &mut images);
         }
         Ok(MobileConversation {
             start: self.start as u32,
@@ -842,6 +1001,13 @@ pub async fn agent_import_session(
     host.require_trust(window)?;
     let agents = host.project(window)?.agents.clone();
     blocking(move || agents.import_session(&provider, &session_id)).await
+}
+
+/// Re-read the agent's recording of an imported task.
+#[command(trust = trusted)]
+pub async fn agent_refresh_session(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.refresh_session(&task).await
 }
 
 /// Forks a recorded external session into a new task: its first turn continues the recording
@@ -972,6 +1138,87 @@ pub fn agent_unqueue(host: &Host, window: &str, task: String, queued: String) ->
 pub async fn agent_send_queued_now(host: &Host, window: &str, task: String, queued: String) -> IdeResult<()> {
     host.require_trust(window)?;
     host.project(window)?.agents.send_queued_now(&task, &queued).await
+}
+
+#[command(trust = trusted)]
+pub async fn agent_review_files(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::review::AgentReviewFile>> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.review_files())).await
+}
+
+#[command(trust = trusted)]
+pub async fn agent_review_hunks(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<ide_agent::review::AgentReviewHunks> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.review_hunks(&path)).await
+}
+
+/// The range of all of `text`.
+fn whole(text: &str) -> Range {
+    let last = text.rsplit('\n').next().unwrap_or_default();
+    let line = text.matches('\n').count();
+    Range::new(Pos::new(0, 0), Pos::new(line as u32, last.encode_utf16().count() as u32))
+}
+
+/// Accepts pending hunks as they are shown; returns the files that had changed since.
+#[command(trust = trusted)]
+pub async fn agent_review_keep(
+    host: &Host,
+    window: &str,
+    targets: Vec<ide_agent::review::AgentReviewKeep>,
+) -> IdeResult<Vec<IpcPath>> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.review_keep(&targets))).await
+}
+
+/// Returns the files' pending hunks to the text before the agent, as one undoable edit: all
+/// of the files or none.
+#[command(trust = trusted)]
+pub async fn agent_review_undo_files(
+    host: &Host,
+    window: &str,
+    targets: Vec<ide_agent::review::AgentReviewTarget>,
+) -> IdeResult<Option<u32>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    host.blocking(move || {
+        let plan = project.agents.review_undo_plan(&targets)?;
+        let mut edit = WorkspaceEdit {
+            files: plan
+                .iter()
+                .map(|file| match &file.base {
+                    Some(base) => FileEdit::Edit {
+                        path: file.path.clone().into(),
+                        version: None,
+                        edits: vec![TextEdit { range: whole(&file.text), new_text: base.clone() }],
+                    },
+                    None => FileEdit::Delete { path: file.path.clone().into(), recursive: false },
+                })
+                .collect(),
+            ..Default::default()
+        };
+        // Fingerprinted before the comparison, so that a write in between fails the edit.
+        project.documents.prepare_workspace_edit(&mut edit)?;
+        for file in &plan {
+            if project.documents.current_text(&file.path)? != file.text {
+                let message = format!("{} has changed; review it again", file.path.display());
+                return Err(IdeError::new(ErrorKind::OutOfSync, message));
+            }
+        }
+        let paths: Vec<&std::path::Path> = plan.iter().map(|file| file.path.as_path()).collect();
+        project.record_before_refactoring(&paths, "Undo agent changes");
+        project.agents.review_check_paths(&plan)?;
+        let id = project.documents.apply_workspace_edit_quietly(&edit)?;
+        project.agents.review_undone(&plan);
+        Ok(id)
+    })
+    .await
 }
 
 /// Changes a session setting (model, mode, thinking effort…).
@@ -1351,6 +1598,18 @@ pub async fn agent_reconcile_interrupted(host: &Host, window: &str) -> IdeResult
 #[command(trust = always)]
 pub async fn agent_stop_background(host: &Host, window: &str, task: String, background: String) -> IdeResult<()> {
     host.automations.route_stop_background(host, window, task, background).await
+}
+
+/// What one of the task's background tasks printed after byte `from`; `null`: its last part.
+#[command(trust = always)]
+pub async fn agent_background_output(
+    host: &Host,
+    window: &str,
+    task: String,
+    background: String,
+    from: Option<f64>,
+) -> IdeResult<AgentBackgroundOutput> {
+    host.automations.route_background_output(host, window, task, background, from.map(|from| from as u64)).await
 }
 
 /// Answers a permission request; `option: null` cancels it.
@@ -3363,6 +3622,61 @@ mod tests {
     }
 
     #[test]
+    fn mobile_pages_bound_explicit_ranges_by_byte_budget() {
+        let big = "x".repeat(4_000);
+        let entries: Vec<_> =
+            (0..10).map(|i| AgentEntry::Agent { text: format!("{i}:{big}"), sent_ms: None }).collect();
+        let mut before = Some(entries.len() as u32);
+        let mut chunks = 0;
+        let mut full = Vec::new();
+        while let Some(end) = before {
+            let page = HistoryPage::select_with_budget(&entries, Some(end), Some(0), 10_000).unwrap();
+            assert!(!page.entries.is_empty());
+            assert_eq!(page.start + page.entries.len(), end as usize);
+            chunks += 1;
+            let mut rows = page.entries;
+            rows.append(&mut full);
+            full = rows;
+            before = (page.start > 0).then_some(page.start as u32);
+        }
+        assert!(chunks > 1, "expected large explicit range to split across multiple bounded pages");
+        assert_eq!(full, entries);
+
+        // A single entry larger than the budget still makes forward progress.
+        let single = HistoryPage::select_with_budget(&entries, Some(1), Some(0), 100).unwrap();
+        assert_eq!((single.start, single.entries.len()), (0, 1));
+    }
+
+    #[test]
+    fn mobile_pages_preserve_earlier_turn_markers_when_budget_trims_initial_page() {
+        let big = "y".repeat(4_000);
+        let mut entries: Vec<_> = (0..8)
+            .map(|i| AgentEntry::User {
+                text: format!("prompt {i} {big}"),
+                attachments: vec![],
+                images: vec![],
+                sent_ms: None,
+                done_ms: None,
+                steered: false,
+                recovery: None,
+                retry_attempt: None,
+                turn_tokens: None,
+                turn_diffs: vec![],
+                turn_summary: None,
+            })
+            .collect();
+        entries[1] = AgentEntry::Question { id: "q".into(), title: "ask".into(), questions: vec![], chosen: None };
+        let page = HistoryPage::select_with_budget(&entries, None, None, 10_000).unwrap();
+        assert_eq!(page.start, 6);
+        assert_eq!(page.entries.len(), 2);
+        let expected_earlier: Vec<_> = [0usize, 2, 3, 4, 5]
+            .into_iter()
+            .map(|i| (i as u32, format!("prompt {i} {big}").chars().take(80).collect::<String>()))
+            .collect();
+        assert_eq!(page.earlier, expected_earlier);
+    }
+
+    #[test]
     fn mobile_attachments_keep_absolute_indices_and_leave_originals_on_the_host() {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         use flate2::read::GzDecoder;
@@ -3390,6 +3704,28 @@ mod tests {
         assert_eq!(mobile_images::dimensions(&thumb), Some((480, 240)));
         assert_eq!(mobile_images::resolve(Some(data.clone()), &image.hash, false).unwrap(), data);
         assert!(mobile_images::resolve(Some("replaced".into()), &image.hash, false).is_err());
+    }
+
+    #[test]
+    fn a_conversation_with_too_many_images_sends_references() {
+        let entry = |data: &str| -> AgentEntry {
+            serde_json::from_value(serde_json::json!({
+                "type": "user", "text": "look", "attachments": [], "images": [{"data": data, "mimeType": "image/png"}]
+            }))
+            .unwrap()
+        };
+        let entries = [entry("aaaa"), AgentEntry::Agent { text: "reply".into(), sent_ms: None }, entry("bbbb")];
+
+        let inline = Conversation::select(&entries, 8);
+        assert_eq!(inline.entries, entries);
+        assert!(inline.images.is_empty());
+
+        let detached = Conversation::select(&entries, 7);
+        assert_eq!(detached.entries, [entry(""), entries[1].clone(), entry("")]);
+        let refs: Vec<_> = detached.images.iter().map(|i| (i.entry, i.index)).collect();
+        assert_eq!(refs, [(0, 0), (2, 0)]);
+        let last = &detached.images[1];
+        assert_eq!(mobile_images::resolve(Some("bbbb".into()), &last.hash, false).unwrap(), "bbbb");
     }
 
     #[tokio::test]
@@ -3665,7 +4001,7 @@ mod tests {
             .unwrap();
         host.agent_secrets.set("agent/claude-work/env/CLAUDE_CONFIG_DIR", "/home/me/.claude-work").unwrap();
 
-        let (_, launch, base) = resolve_login_launch(&host, "no-project", "claude-work").await.unwrap();
+        let (_, launch, base) = resolve_login_launch(&host, "no-project", "claude-work", None).await.unwrap();
         assert_eq!(base, "claude");
         assert_eq!(launch.program, bin);
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
@@ -4209,6 +4545,7 @@ ide_command::domain!(
     agent_cancel,
     agent_refresh_usage_limits,
     agent_context_usage,
+    agent_conversation,
     agent_changes,
     agent_recorded_changes,
     agent_cli_install,
@@ -4229,6 +4566,7 @@ ide_command::domain!(
     agent_claude_auth_status,
     agent_cli_update_check,
     agent_commands,
+    agent_complete_prompt,
     agent_copilot_auth_status,
     agent_create,
     agent_create_batch,
@@ -4249,6 +4587,7 @@ ide_command::domain!(
     agent_grouped_changes,
     agent_hermes_profiles,
     agent_import_session,
+    agent_refresh_session,
     agent_judge_batch,
     agent_login_spawn,
     agent_mark_read,
@@ -4310,6 +4649,10 @@ ide_command::domain!(
     agent_set_auto_resume_once,
     agent_set_command,
     agent_shell,
+    agent_review_files,
+    agent_review_hunks,
+    agent_review_undo_files,
+    agent_review_keep,
     agent_set_config,
     agent_set_env,
     agent_set_mcp_overrides,
@@ -4323,6 +4666,7 @@ ide_command::domain!(
     agent_skills_set_mode,
     agent_statusline,
     agent_stop_background,
+    agent_background_output,
     agent_subscribe,
     agent_subscribe_mobile,
     agent_swarm_available,

@@ -1,7 +1,7 @@
 //! Run points inside a file (the editor's gutter ▶ icons) and the run configuration of
 //! one: a port of the frontend's `features/run/targets.ts` and `context.ts` for Rust,
 //! JavaScript/TypeScript, Python, Go and PHP (PHPUnit and Pest). JVM files are not covered
-//! (the editor scans them with a parser of its own).
+//! here: the editor scans them with a parser of its own, asked through the project window.
 
 use super::js_calls::{js_call_end, js_targets};
 use ide_run::RunConfig;
@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 /// Above this size files are not scanned (generated / minified files).
-const MAX_SCAN: usize = 400_000;
+pub const MAX_SCAN: usize = 400_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

@@ -8,7 +8,7 @@ vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 
 const mocks = vi.hoisted(() => ({ reload: vi.fn(async () => {}), pick: vi.fn(), notify: vi.fn() }));
 vi.mock("./store", async (orig) => ({ ...(await orig<typeof import("./store")>()), reloadDotnet: mocks.reload }));
-vi.mock("@/platform/choosePath", () => ({ choosePaths: mocks.pick }));
+vi.mock("@/platform/choosePath", () => ({ choosePaths: mocks.pick, registerHostPathChooser: () => {} }));
 // The real `dotnet` CLI stands in for the Tauri process host: the arguments under test run unchanged.
 vi.mock("@/platform/dotnet", async (orig) => ({
   ...(await orig<typeof import("@/platform/dotnet")>()),
@@ -438,7 +438,7 @@ describe("Project view menu items", () => {
 
   it("a solution offers Add New Project above Add Existing Project", () => {
     const actions = editItems("/s/One.sln").flatMap((i) => ("action" in i ? [i.action] : []));
-    expect(actions).toEqual(["dotnet.solution.newProject", "dotnet.solution.addProject"]);
+    expect(actions).toEqual(["dotnet.solution.newProject", "dotnet.solution.addProject", "dotnet.solution.newFolder"]);
   });
 
   it("a project offers add / remove reference and one removal per owning solution", () => {

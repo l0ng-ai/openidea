@@ -120,8 +120,21 @@ const listDir = async (dir: string) =>
 const newest = (times: Array<number | null | undefined>) =>
   times.reduce<number | null>((max, t) => (typeof t === "number" && (max === null || t > max) ? t : max), null);
 
+/** The items of the flow list (`[a, 'b']`) whose `[` ends right before `from`, `[]` while it is unclosed. */
+function flowListItems(yaml: string, from: number): string[] {
+  const items: string[] = [];
+  for (const m of yaml.slice(from).matchAll(/#.*|"([^"]*)"|'([^']*)'|\]|[^\s,[\]]+(?: +[^\s,[\]#][^\s,[\]]*)*/g)) {
+    if (m[0] === "]") return items;
+    const item = m[1] ?? m[2] ?? (m[0].startsWith("#") ? "" : m[0]);
+    if (item) items.push(item);
+  }
+  return [];
+}
+
 /** The `packages` items of `pnpm-workspace.yaml` (pnpm also keeps its settings there). */
 export function pnpmWorkspacePackages(yaml: string): string[] {
+  const flow = /^packages:(?:\s|#[^\n]*\n)*\[/m.exec(yaml);
+  if (flow) return flowListItems(yaml, flow.index + flow[0].length);
   const items: string[] = [];
   let inPackages = false;
   for (const line of yaml.split("\n")) {
@@ -137,6 +150,22 @@ export function pnpmWorkspacePackages(yaml: string): string[] {
   return items;
 }
 
+/** `glob` with its `{a,b}` groups written out, nested ones included. */
+function expandBraces(glob: string): string[] {
+  let globs = [glob];
+  for (;;) {
+    const next = globs.flatMap((g) => {
+      const group = /\{([^{},]*(?:,[^{},]*)+)\}/.exec(g);
+      if (!group) return [g];
+      const [before, after] = [g.slice(0, group.index), g.slice(group.index + group[0].length)];
+      return group[1]!.split(",").map((part) => before + part + after);
+    });
+    // Each group multiplies the globs: a file with dozens of them must not hang the check.
+    if (next.length === globs.length || next.length > 1_000) return globs;
+    globs = next;
+  }
+}
+
 /** The member patterns `dir` declares (`workspaces` in `package.json` or `pnpm-workspace.yaml` `packages`), `[]` when it is no workspace root. */
 async function workspacePatterns(dir: string): Promise<string[]> {
   const [pkg, yaml] = await Promise.all([
@@ -145,15 +174,19 @@ async function workspacePatterns(dir: string): Promise<string[]> {
   ]);
   const ws = pkg?.workspaces as { packages?: unknown } | unknown[] | undefined;
   const listed = Array.isArray(ws) ? ws : Array.isArray(ws?.packages) ? ws.packages : [];
-  return [...listed, ...pnpmWorkspacePackages(yaml ?? "")]
-    .filter((p): p is string => typeof p === "string")
-    .map((p) => p.replace(/^(!?)\.\//, "$1").replace(/\/+$/, ""));
+  return (
+    [...listed, ...pnpmWorkspacePackages(yaml ?? "")]
+      .filter((p): p is string => typeof p === "string")
+      // Only a `!` before the whole pattern excludes: `{!a,b}` takes `b` alone.
+      .flatMap((p) => expandBraces(p).filter((g) => g.startsWith("!") === p.startsWith("!")))
+      .map((p) => p.replace(/^(!?)\.\//, "$1").replace(/\/+$/, ""))
+  );
 }
 
 const globRegex = (glob: string) =>
   new RegExp(
     `^${glob
-      .split(/(\*\*\/?|\*)/)
+      .split(/(\*\*\/?|[*?])/)
       .map((part) =>
         part === "**/"
           ? "(.*/)?"
@@ -161,7 +194,9 @@ const globRegex = (glob: string) =>
             ? ".*"
             : part === "*"
               ? "[^/]*"
-              : part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"),
+              : part === "?"
+                ? "[^/]"
+                : part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"),
       )
       .join("")}$`,
   );

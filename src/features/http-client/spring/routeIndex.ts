@@ -24,6 +24,7 @@ import {
   type MappingInterface,
 } from "./feign";
 import { parseSource, type SourceFile } from "./source";
+import { readRouteSources } from "../routeSources";
 
 interface ControllerTarget extends HttpShape {
   path: string;
@@ -326,7 +327,7 @@ export function scanJavaRouteSources(key: string): Promise<RouteSource[]> {
   if (inflightJavaScan && inflightJavaScan.key === key && inflightJavaScan.epoch === epoch) {
     return inflightJavaScan.promise;
   }
-  const promise = call(commands.springRouteSources()).finally(() => {
+  const promise = readRouteSources("springRouteSources").finally(() => {
     if (inflightJavaScan?.promise === promise) inflightJavaScan = null;
   });
   inflightJavaScan = { key, epoch, promise };
@@ -445,7 +446,7 @@ async function collect(sources: Map<string, Source>): Promise<RouteIndex> {
   const files = [...sources.values()].flatMap((s) => (s.file ? [s.file] : []));
   // Mapping paths built from other classes' constants need those classes first.
   const pool = constantPool();
-  await pool.load(files);
+  await pool.loadAll(files);
   const interfaces = mappedInterfaces(files, (file) => pool.resolverFor(file));
   const routes: EndpointEntry[] = [];
   const controllers: ControllerTarget[] = [];

@@ -3,10 +3,12 @@
  * type hierarchies, and language server status. Editor-side LSP features live
  * in `editor/lsp`; the two talk only through actions.
  */
+import { lazyWhen, lazyComponent } from "@/ui";
 import { alsoInDiff } from "@/editor/lsp/lsp";
+import { forgetInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
 import { registerActions } from "@/platform/actions";
-import { useProject } from "@/platform/project";
-import { useRemote } from "@/platform/remote";
+import { useProject, basename } from "@/platform/project";
+import { isSwitchingTransport, projectLocation, useRemote } from "@/platform/remote";
 import {
   registerAgentContextSource,
   registerMenuGroup,
@@ -16,13 +18,12 @@ import {
 } from "@/workbench/contributions";
 import { getContext } from "@/platform/context";
 import { formatMessage, tx } from "@/platform/i18n";
-import { basename } from "@/platform/project";
 import { showContextMenu } from "@/ui/Menu";
 import { clearProblems, installProblemsEvents, problemsReport, useProblems } from "./problemsStore";
 import { installProblemDecorations } from "./decorations";
-import { ProblemsTabs, ProblemsView, useProblemsHeaderMenu } from "./ProblemsView";
-import { UsagesTabs, UsagesView, canExportUsages, exportUsagesToTextFile, useUsagesHeaderMenu } from "./UsagesView";
-import { UsagesPopup } from "./UsagesPopup";
+import { useProblemsHeaderMenu } from "./problemsViewState";
+import { canExportUsages, exportUsagesToTextFile } from "./usagesExport";
+import { FindUsagesSettingsOverlay, openFindUsagesSettings } from "./FindUsagesDialog";
 import {
   findUsages,
   recentUsageSearches,
@@ -31,9 +32,9 @@ import {
   resetUsages,
   showUsageResults,
   showUsagesPopup,
+  useUsagesPopup,
 } from "./usages";
 import { viewContext, type CaretContext } from "./ipc";
-import { HierarchyTabs, HierarchyView } from "./HierarchyView";
 import { showBytecode } from "./bytecode";
 import { resetHierarchy, showHierarchy } from "./hierarchy";
 import { installServerEvents, linterCovers } from "./servers";
@@ -41,6 +42,21 @@ import { ServerStatus } from "./ServerStatus";
 import { reportProblems } from "./problemsReport";
 import { showTargetFiles } from "./targetFiles";
 import { installWorkspaceEditUndo } from "./workspaceUndo";
+import { useUsagesHeaderMenu } from "./usagesOptionsMenu";
+
+const UsagesTabs = lazyComponent(() => import("./UsagesView").then((m) => m.UsagesTabs));
+const UsagesView = lazyComponent(() => import("./UsagesView").then((m) => m.UsagesView));
+
+const ProblemsTabs = lazyComponent(() => import("./ProblemsView").then((m) => m.ProblemsTabs));
+const ProblemsView = lazyComponent(() => import("./ProblemsView").then((m) => m.ProblemsView));
+
+const UsagesPopup = lazyWhen(
+  () => useUsagesPopup((s) => s.open),
+  () => import("./UsagesPopup").then((m) => m.UsagesPopup),
+);
+
+const HierarchyTabs = lazyComponent(() => import("./HierarchyView").then((m) => m.HierarchyTabs));
+const HierarchyView = lazyComponent(() => import("./HierarchyView").then((m) => m.HierarchyView));
 
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
@@ -60,18 +76,19 @@ function useErrorBadge(): number | null {
 }
 
 export function activate(): () => void {
-  let root = useProject.getState().project?.root ?? null;
+  let location = projectLocation(useProject.getState().project?.root);
   const resetProject = () => {
+    forgetInheritanceGraph();
     clearProblems();
     resetUsages();
     resetHierarchy();
   };
-  const unsubProject = useProject.subscribe((s) => {
-    const r = s.project?.root ?? null;
-    if (r !== root) {
-      root = r;
-      resetProject();
-    }
+  const unsubProject = useProject.subscribe((s, prev) => {
+    const from = location;
+    location = projectLocation(s.project?.root);
+    // Another host can have a project at the same path.
+    if (s.project?.root === prev.project?.root && (location === from || isSwitchingTransport())) return;
+    resetProject();
   });
   const unsubRemote = useRemote.subscribe((s, prev) => {
     if (!prev.session) return;
@@ -154,6 +171,7 @@ export function activate(): () => void {
       title: "Language Services",
     }),
     registerOverlay({ id: "code-insight.usagesPopup", component: UsagesPopup }),
+    registerOverlay({ id: "code-insight.findUsagesSettings", component: FindUsagesSettingsOverlay }),
     registerActions([
       alsoInDiff(
         {
@@ -183,6 +201,18 @@ export function activate(): () => void {
         enabled: () => recentUsageSearches().length > 0,
         run: showRecentUsages,
       },
+      alsoInDiff(
+        {
+          id: "find.usagesSettings",
+          title: "Find Usages Settings…",
+          category: "Find",
+          icon: "settings",
+          keywords: ["find usages", "options", "skip one usage", "scope", "text occurrences"],
+          when: EDITOR_WHEN,
+          run: () => openFindUsagesSettings(),
+        },
+        (view) => openFindUsagesSettings(viewContext(view)),
+      ),
       {
         // ⌘R in the Find Usages tool window, as in IDEA.
         id: "usages.rerun",

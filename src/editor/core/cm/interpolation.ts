@@ -79,7 +79,8 @@ export function interpolationParser<S>(base: StreamParser<S>, dialect: Interpola
           if (literal.verbatim && stream.match('""')) continue;
           if (stream.match(literal.quote)) {
             // The last three quotes close a raw string, any before them are its text: `"""say "hi""""`.
-            if (literal.quote.length === 3 && dialect !== "C#" && dialect !== "Dart") stream.eatWhile('"');
+            if (literal.quote.length === 3 && dialect !== "C#" && dialect !== "Dart")
+              stream.eatWhile(literal.quote[0]!);
             frame.literal = undefined;
             break;
           }
@@ -113,11 +114,17 @@ export function interpolationParser<S>(base: StreamParser<S>, dialect: Interpola
           marks = raw[1]!.length;
         }
         verbatim = !!opening?.includes("@");
-      } else if (style === "string" && (text[0] === '"' || (dialect === "Dart" && text[0] === "'"))) {
+      } else if (
+        style === "string" &&
+        (text[0] === '"' || (dialect === "Dart" && text[0] === "'") || (dialect === "Groovy" && text.startsWith("'''")))
+      ) {
         quote = text.startsWith(text[0]!.repeat(3)) ? text[0]!.repeat(3) : text[0]!;
         opening = quote;
         const prefix = stream.string.slice(0, from).match(/[\p{L}_][\p{L}\p{N}_]*$/u)?.[0];
-        interpolate = dialect === "Scala" ? !!prefix : !(dialect === "Dart" && prefix === "r");
+        interpolate =
+          dialect === "Scala"
+            ? !!prefix
+            : !(dialect === "Dart" && prefix === "r") && !(dialect === "Groovy" && quote === "'''");
         if (dialect === "Kotlin") marks = Math.max(1, /\$*$/.exec(stream.string.slice(0, from))![0].length);
       }
       if (opening && style !== "comment" && style !== "string.special") {

@@ -4,12 +4,13 @@
  * another file.
  */
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
-import { ipcPath, isSameOrInside } from "@/platform/paths";
+import { insideAnyOf, ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { fileChanges, type FileChange } from "../fileChanges";
 import { mentionsGoRoutes, routesOf, type GoRoute } from "./routes";
 import { parseGo, type GoFile } from "./source";
+import { readRouteSources } from "../routeSources";
 
 export const GO_ENDPOINTS = "http.go";
 
@@ -51,11 +52,15 @@ export function registerGoEndpointProvider(): () => void {
     const changes = fileChanges(e, (path) => sourcePath(index.root, path) !== null);
     const created = new Set([...e.created, ...e.modified].map(ipcPath));
     const folders = e.removed.map(ipcPath).filter((path) => !/\.go$/i.test(path) && !created.has(path));
-    const gone = folders.filter((folder) => !index.paths || index.paths().some((path) => isSameOrInside(path, folder)));
-    const added = e.created.map(ipcPath).filter((path) => mayBeFolder(index.root, path));
+    const gone = folders.length && (!index.paths || index.paths().some(insideAnyOf(folders))) ? folders : [];
+    const maybeFolders = e.created.map(ipcPath).filter((path) => mayBeFolder(index.root, path));
+    // Looking at the topmost ones is enough.
+    const inNewPath = insideAnyOf(maybeFolders);
+    const added = maybeFolders.filter((path) => !inNewPath(path.slice(0, path.lastIndexOf("/"))));
     if (!changes.size && !gone.length && !added.length) return;
-    index.goneFolders.push(...gone);
-    index.newPaths.push(...added);
+    // One by one: a call takes a limited number of arguments.
+    for (const path of gone) index.goneFolders.push(path);
+    for (const path of added) index.newPaths.push(path);
     for (const [path, change] of changes) index.pending.set(path, change);
     index.edited = null;
     if (index.pending.size > MAX_FILE_UPDATES) reset();
@@ -109,9 +114,8 @@ async function settled(index: Index): Promise<Map<string, GoFile>> {
   const files = await index.files;
   const { goneFolders, newPaths, pending, reading } = index;
   while (cached === index && (goneFolders.length || newPaths.length || pending.size || reading.size)) {
-    for (const folder of goneFolders.splice(0))
-      for (const known of [files, reading])
-        for (const path of known.keys()) if (isSameOrInside(path, folder)) known.delete(path);
+    const isGone = insideAnyOf(goneFolders.splice(0));
+    for (const known of [files, reading]) for (const path of known.keys()) if (isGone(path)) known.delete(path);
     // oxlint-disable-next-line no-await-in-loop -- each round looks at the changes that arrived during the last one.
     const kinds = await Promise.all(
       newPaths.splice(0).map((path) => call(commands.fsEntryKind(path)).catch(() => null)),
@@ -194,7 +198,7 @@ const mayBeFolder = (root: string, path: string) =>
 async function scan(root: string): Promise<Map<string, GoFile>> {
   const files = new Map<string, GoFile>();
   let paused = performance.now();
-  for (const source of await call(commands.goRouteSources())) {
+  for (const source of await readRouteSources("goRouteSources")) {
     const path = ipcPath(source.path);
     const rel = sourcePath(root, path);
     if (rel !== null) files.set(path, parseGo({ path, rel, text: source.text }));

@@ -8,7 +8,7 @@ import { EditorState, Facet, RangeSetBuilder, type Extension } from "@codemirror
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import { codeLenses, type CodeLens } from "@/editor/api";
 import { foldChipWidth } from "./folding";
-import { showContextMenu } from "@/ui";
+import { showContextMenu, tooltipAttrs } from "@/ui";
 import { codeVisionMenuItems } from "../codeVision";
 import { LINE_INSET } from "./lineInset";
 
@@ -176,7 +176,10 @@ class LensWidget extends WidgetType {
       el.className = lens.run ? "cm-openidea-lensItem cm-openidea-lensAction" : "cm-openidea-lensItem";
       // Laid out with its text, so the held row is as tall as the one that replaces it.
       if (lens.placeholder) el.classList.add("cm-openidea-lensPlaceholder");
-      if (lens.tooltip) el.title = lens.tooltip;
+      // Lens tooltips are already translated (or come from a plugin): show them verbatim
+      // through the global TooltipHost (`data-tooltip`) instead of a native `title`.
+      for (const [name, value] of Object.entries(tooltipAttrs(lens.tooltip, undefined, true)))
+        el.setAttribute(name, value);
       if (lens.kind) el.dataset.kind = lens.kind;
       if (lens.icon && ICONS[lens.icon]) {
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");

@@ -14,6 +14,8 @@ import {
   ACTION_PREFIX,
   editableToolbar,
   isActionEntry,
+  isSeparatorEntry,
+  newSeparator,
   NO_ICON,
   readIconFile,
   saveToolbar,
@@ -65,7 +67,8 @@ function remove(layout: ToolbarLayout, side: Side, index: number): ToolbarLayout
   return {
     ...layout,
     [side]: layout[side].filter((_, i) => i !== index),
-    hidden: isActionEntry(id) || layout.hidden.includes(id) ? layout.hidden : [...layout.hidden, id],
+    hidden:
+      isActionEntry(id) || isSeparatorEntry(id) || layout.hidden.includes(id) ? layout.hidden : [...layout.hidden, id],
   };
 }
 
@@ -185,6 +188,10 @@ function CustomizeDialog({ onClose }: { onClose: () => void }) {
               setSel({ side: "left", index: 0 });
             }}
           />
+          <span className={styles.toolbarSpacer} />
+          <Button size="small" variant="ghost" onClick={() => add(newSeparator(layout))}>
+            <T>Add Separator</T>
+          </Button>
         </div>
         {adding && (
           <AddPicker hidden={layout.hidden} present={TOOLBAR_SIDES.flatMap((side) => layout[side])} onPick={add} />
@@ -208,12 +215,21 @@ function CustomizeDialog({ onClose }: { onClose: () => void }) {
                     <T>Empty</T>
                   </div>
                 }
-                renderItem={(id) => (
-                  <div className={styles.row}>
-                    <EntryIcon choice={icons[id]} fallback={isActionEntry(id) ? ownIcon(id) : widgetIcon(id, items)} />
-                    <span className={styles.rowLabel}>{widgetTitle(id, items)}</span>
-                  </div>
-                )}
+                renderItem={(id) =>
+                  isSeparatorEntry(id) ? (
+                    <div className={styles.row}>
+                      <span className={styles.listSeparator} role="img" aria-label={tx("Separator")} />
+                    </div>
+                  ) : (
+                    <div className={styles.row}>
+                      <EntryIcon
+                        choice={icons[id]}
+                        fallback={isActionEntry(id) ? ownIcon(id) : widgetIcon(id, items)}
+                      />
+                      <span className={styles.rowLabel}>{widgetTitle(id, items)}</span>
+                    </div>
+                  )
+                }
               />
             </section>
           ))}

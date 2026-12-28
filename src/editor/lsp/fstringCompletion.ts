@@ -4,11 +4,20 @@
  * literal into `f"hello {name}"`). Detection and virtual-document coordinates
  * are pure so they can be tested without an editor server.
  */
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import type { EditorState, Text } from "@codemirror/state";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import type { CompletionItem, Pos, Range } from "@/bindings";
 import { escapeLength, fStringPrefix } from "./semantic/python/stringFormat";
 
 /** Prefixes Python accepts before a string quote (lowercase). */
 const VALID_PREFIXES = new Set(["r", "u", "b", "f", "t", "br", "rb", "fr", "rf", "tr", "rt", "ur", "ru"]);
+
+/** Characters `occurrenceIn` reads after a literal to spot a `.format(...)` call. */
+const FORMAT_LOOKAHEAD = 200;
+
+/** How long completion waits for syntax parsing to reach the caret before scanning the document. */
+const TREE_PARSE_TIMEOUT_MS = 50;
 
 interface ScannedLiteral {
   start: number;
@@ -257,7 +266,10 @@ export interface PythonFStringOccurrence {
 function occurrenceIn(literal: ScannedLiteral, text: string, pos: number): PythonFStringOccurrence | null {
   if (literal.fstring || literal.bytes) return null;
   // The fields of `"{name}".format(name=x)` are the call's arguments, not names in scope.
-  if (literal.closed && /^[\s)]*\.\s*format(?:_map)?\s*\(/.test(text.slice(literal.end, literal.end + 200)))
+  if (
+    literal.closed &&
+    /^[\s)]*\.\s*format(?:_map)?\s*\(/.test(text.slice(literal.end, literal.end + FORMAT_LOOKAHEAD))
+  )
     return null;
   const fPrefix = fStringPrefix(literal.prefix);
   if (!fPrefix) return null;
@@ -302,6 +314,135 @@ export function pythonFStringOccurrence(text: string, pos: number): PythonFStrin
     i = literal.end > next ? literal.end : next + 1;
   }
   return null;
+}
+
+const docTextCache = new WeakMap<Text, string>();
+const docLineStartsCache = new WeakMap<Text, readonly number[]>();
+
+/** The text of an immutable document snapshot, converted once per snapshot. */
+export function documentText(doc: Text): string {
+  let text = docTextCache.get(doc);
+  if (text === undefined) {
+    text = doc.toString();
+    docTextCache.set(doc, text);
+  }
+  return text;
+}
+
+/** Offsets where each line of an immutable document snapshot starts, computed once per snapshot. */
+export function documentLineStarts(doc: Text): readonly number[] {
+  let starts = docLineStartsCache.get(doc);
+  if (starts === undefined) {
+    starts = lineStartsOf(documentText(doc));
+    docLineStartsCache.set(doc, starts);
+  }
+  return starts;
+}
+
+/** The syntax tree covering `pos`, or null when parsing has not reached it. */
+function syntaxTreeAt(state: EditorState, pos: number): Tree | null {
+  if (state.doc.length === 0) return null;
+  const target = Math.min(state.doc.length, pos + 1);
+  const current = syntaxTree(state);
+  if (current.length >= target) return current;
+  const parsed = ensureSyntaxTree(state, target, TREE_PARSE_TIMEOUT_MS);
+  return parsed && parsed.length >= target ? parsed : null;
+}
+
+interface PlainStringNode {
+  node: SyntaxNode | null;
+  /** The tree could not decide at `pos` (parse error or no covering node), so the document scan must. */
+  fallback: boolean;
+}
+
+/** The innermost plain `String` node at `pos`; f-strings and comments do not qualify. */
+function plainStringNodeAt(tree: Tree, pos: number): PlainStringNode {
+  let sawError = false;
+  for (const side of [-1, 1] as const) {
+    let node: SyntaxNode | null = tree.resolveInner(pos, side);
+    let plain: SyntaxNode | null = null;
+    let failed = false;
+    for (; node; node = node.parent) {
+      if (node.name === "FormatString") return { node: null, fallback: false };
+      if (node.type.isError) {
+        failed = true;
+        break;
+      }
+      if (node.name === "String" && !plain) plain = node;
+    }
+    if (failed) {
+      sawError = true;
+      continue;
+    }
+    if (plain) return { node: plain, fallback: false };
+  }
+  return { node: null, fallback: sawError };
+}
+
+/** The string prefix ending at `quotePos` in `doc`, if any. */
+function prefixAtDoc(doc: Text, quotePos: number): { start: number; prefix: string } {
+  const from = Math.max(0, quotePos - 3);
+  const before = doc.sliceString(from, quotePos);
+  const found = prefixAt(before, before.length);
+  return { start: from + found.start, prefix: found.prefix };
+}
+
+function quoteAtDoc(doc: Text, at: number): string {
+  const next = doc.sliceString(at, Math.min(doc.length, at + 3));
+  if (next.startsWith('"""')) return '"""';
+  if (next.startsWith("'''")) return "'''";
+  return next[0] === '"' ? '"' : "'";
+}
+
+/**
+ * The occurrence found through the syntax tree at `pos`: `null` when the tree shows the caret is
+ * not inside a convertible plain string, or `undefined` when the tree cannot decide and the
+ * document-wide scan must.
+ */
+function occurrenceByTree(state: EditorState, pos: number): PythonFStringOccurrence | null | undefined {
+  const tree = syntaxTreeAt(state, pos);
+  if (!tree) return undefined;
+  const candidate = plainStringNodeAt(tree, pos);
+  if (candidate.fallback) return undefined;
+  if (!candidate.node) return null;
+  const node = candidate.node;
+  const doc = state.doc;
+  const raw = doc.sliceString(node.from, node.to);
+  const quoteOffset = raw.search(/['"]/);
+  if (quoteOffset < 0) return undefined;
+  const quotePos = node.from + quoteOffset;
+  const { start, prefix } = prefixAtDoc(doc, quotePos);
+  const quote = quoteAtDoc(doc, quotePos);
+  const text = doc.sliceString(start, Math.min(doc.length, node.to + FORMAT_LOOKAHEAD));
+  const literal = scanStringLiteral(text, 0, prefix, quote);
+  // The node and the old scan must describe the same literal; if parsing recovered differently
+  // (or the scan found a longer literal than the parser did), let the document scan decide.
+  if (start + literal.end !== node.to) return undefined;
+  const localCaret = pos - start;
+  if (localCaret < literal.bodyStart || localCaret > literal.bodyEnd) return null;
+  const local = occurrenceIn(literal, text, localCaret);
+  if (!local) return null;
+  return {
+    ...local,
+    literalStart: start + local.literalStart,
+    quoteStart: start + local.quoteStart,
+    bodyStart: start + local.bodyStart,
+    bodyEnd: start + local.bodyEnd,
+    caret: pos,
+    exprStart: start + local.exprStart,
+  };
+}
+
+/**
+ * The plain Python string expression at `pos` in `state` that f-string completion can turn into
+ * an f-string. Uses the syntax tree at the caret when it has parsed there and falls back to the
+ * document-wide scan when the tree is unavailable or incomplete.
+ */
+export function pythonFStringOccurrenceInState(state: EditorState, pos: number): PythonFStringOccurrence | null {
+  if (pos < 0 || pos > state.doc.length) return null;
+  const found = occurrenceByTree(state, pos);
+  if (found !== undefined) return found;
+  return pythonFStringOccurrence(documentText(state.doc), pos);
 }
 
 /** The real-document changes that turn the plain literal into an f-string when accepting. */
@@ -350,8 +491,9 @@ function offsetToLineCol(starts: readonly number[], offset: number): Pos {
  * item ranges map back to the real document. The closing `}` is added to the virtual literal
  * when the real one lacks it, so the server sees a complete field.
  */
-export function buildFStringVirtualRequest(
+function buildFStringVirtualRequestFor(
   docText: string,
+  realStarts: readonly number[],
   occurrence: PythonFStringOccurrence,
 ): FStringVirtualRequest {
   const { literalStart, quoteStart, prefix, fPrefix, bodyEnd, caret } = occurrence;
@@ -365,7 +507,6 @@ export function buildFStringVirtualRequest(
     docText.slice(bodyEnd);
   const virtualPos = caret + delta;
   const virtualStarts = lineStartsOf(text);
-  const realStarts = lineStartsOf(docText);
 
   const toReal = (value: number): number => {
     const v = Math.max(0, Math.min(value, text.length));
@@ -394,4 +535,19 @@ export function buildFStringVirtualRequest(
       additionalEdits: item.additionalEdits.map((edit) => ({ ...edit, range: mapRange(edit.range) })),
     }),
   };
+}
+
+export function buildFStringVirtualRequest(
+  docText: string,
+  occurrence: PythonFStringOccurrence,
+): FStringVirtualRequest {
+  return buildFStringVirtualRequestFor(docText, lineStartsOf(docText), occurrence);
+}
+
+/** The virtual request for `occurrence` in `doc`, reusing the snapshot's cached text and line starts. */
+export function buildFStringVirtualRequestFromDoc(
+  doc: Text,
+  occurrence: PythonFStringOccurrence,
+): FStringVirtualRequest {
+  return buildFStringVirtualRequestFor(documentText(doc), documentLineStarts(doc), occurrence);
 }

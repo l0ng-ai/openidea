@@ -1,7 +1,8 @@
 /**
  * Twig templates (Symfony, Drupal, Craft): `twig.grammar` parses the template layer (tags,
  * expressions, comments), and the text between its elements is one HTML document, an overlay
- * as in Django templates. Block tags fold, indent their content and match their end tags.
+ * as in Django templates. Block tags fold, indent their content and match their end tags;
+ * finishing a block tag adds its end tag.
  * No completion: the PHP language server completes Twig's names.
  */
 import {
@@ -14,7 +15,8 @@ import {
 } from "@codemirror/language";
 import { closePercentBrace } from "@codemirror/lang-jinja";
 import { html } from "@codemirror/lang-html";
-import type { EditorState } from "@codemirror/state";
+import { EditorSelection, Prec, type EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { styleTags, tags as t } from "@lezer/highlight";
 import { NodeProp, parseMixed, type SyntaxNode, type SyntaxNodeRef } from "@lezer/common";
 import { parser } from "./parser";
@@ -125,11 +127,99 @@ const twigLanguage = LRLanguage.define({
   languageData: { indentOnInput: /^\s*\{%[-~]?\s*(?:end\w+|elseif|else|plural)$/ },
 });
 
+interface TemplateTag {
+  from: number;
+  to: number;
+  name: string;
+  /** It starts a block: `{% set a %}`, not `{% set a = 1 %}`. */
+  opens: boolean;
+}
+
+/** The tags of `text`, but for those in comments and in `verbatim`. */
+function templateTags(text: string): TemplateTag[] {
+  const tags: TemplateTag[] = [];
+  templateParser.parse(text).iterate({
+    enter({ name: type, node, from, to }) {
+      if (!/^(?:Open|Verbatim|Mid|End)?Tag$/.test(type)) return;
+      const name = node.getChild("TagName");
+      if (name) tags.push({ from, to, name: text.slice(name.from, name.to), opens: OPENERS.includes(type) });
+    },
+  });
+  return tags;
+}
+
+const VERBATIM_START = /\{%[-~]?\s*verbatim\b/;
+
+const isEnd = (name: string) => name == "endverbatim" || (name.startsWith("end") && BLOCK_TAGS.has(name.slice(3)));
+
+/** How many of `tags` Twig would reject: blocks with no end tag, and middle and end tags with no block. */
+function countErrors(tags: readonly TemplateTag[]): number {
+  let errors = 0;
+  const open: string[] = [];
+  for (const { name, opens } of tags) {
+    if (opens) open.push(name);
+    else if (isEnd(name)) {
+      const start = open.lastIndexOf(name.slice(3));
+      // The blocks inside the one that ends here have no end tag.
+      errors += start < 0 ? 1 : open.length - start - 1;
+      if (start >= 0) open.length = start;
+    } else if (name == "else" || name == "elseif") {
+      if (!BLOCK_TAGS.get(open.at(-1) ?? "")?.includes(name)) errors++;
+    }
+  }
+  return errors + open.length;
+}
+
+/**
+ * Typing the `}` of a tag's `%}` replaces the `%}` that was paired with its `{%`. A block tag gets its end
+ * tag after the caret when it has none, and an end tag typed right before a spare one replaces it.
+ */
+const closeTag = EditorView.inputHandler.of((view, from, to, text) => {
+  const { state } = view;
+  if (text != "}" || from != to || state.selection.ranges.length > 1 || state.readOnly) return false;
+  if (state.sliceDoc(from - 1, from) != "%") return false;
+  const paired = state.sliceDoc(from, from + 2) == "%}" ? 2 : 0;
+  const caret = from + 1;
+  const doc = `${state.sliceDoc(0, from)}}${state.sliceDoc(from + paired)}`;
+  const tags = templateTags(doc);
+  const index = tags.findIndex((tag) => tag.to == caret);
+  const tag = tags[index];
+  if (!tag) return false;
+
+  let end = "";
+  let spare = 0;
+  const next = tags[index + 1];
+  if (tag.opens) {
+    const name = `end${tag.name}`;
+    const added = { from: caret, to: caret, name, opens: false };
+    const closed = [...tags.slice(0, index + 1), added, ...tags.slice(index + 1)];
+    // `verbatim` doesn't nest: with another start before the end tag, that one is the other block's.
+    const taken = tag.name == "verbatim" && VERBATIM_START.test(doc.slice(caret, next?.from));
+    if (taken || countErrors(closed) < countErrors(tags)) {
+      // Written as the start tag is: `{%if` or `{% if`, and `{%-` that trims the text before it.
+      const [start] = /^\{%[-~]?\s?/.exec(doc.slice(tag.from))!;
+      end = /\s$/.test(start) ? `${start.trimEnd()} ${name} %}` : `${start}${name}%}`;
+    }
+  } else if (isEnd(tag.name) && next?.from == caret && next.name == tag.name) {
+    if (countErrors(tags.filter((other) => other != next)) < countErrors(tags)) spare = next.to - next.from;
+  }
+  if (!end && !spare && !paired) return false;
+  view.dispatch({
+    changes: { from, to: from + paired + spare, insert: `}${end}` },
+    selection: EditorSelection.cursor(caret),
+    scrollIntoView: true,
+    userEvent: "input.type",
+  });
+  return true;
+});
+
 export function twig(): LanguageSupport {
   return new LanguageSupport(twigLanguage, [
     baseHTML.support,
     baseHTML.language.data.of({ commentTokens: TWIG_COMMENT, closeBrackets: { brackets: ["{"] } }),
     twigLanguage.data.of({ commentTokens: TWIG_COMMENT }),
     closePercentBrace,
+    // Before the handler that steps over a closing bracket.
+    Prec.high(closeTag),
   ]);
 }

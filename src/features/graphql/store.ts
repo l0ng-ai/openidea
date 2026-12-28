@@ -16,6 +16,7 @@ import { confirm, showError } from "@/workbench/messages";
 import {
   CONFIG_NAMES,
   CONFIG_TEMPLATE,
+  DIAGNOSTICS_SOURCE,
   GENERATED_HEADER,
   INTROSPECTION_QUERY,
   analyzeSchema,
@@ -29,6 +30,7 @@ import {
   isSchemaFile,
   parseConfig,
   parseVariables,
+  projectForFile,
   unresolvedTypes,
   type Endpoint,
   type SchemaFile,
@@ -70,8 +72,8 @@ interface GraphQLState {
   variablesShown: ReadonlySet<string>;
   /** Variables editor text (JSON), by file. */
   variables: Record<string, string>;
-  /** The last introspection, for "Rerun Introspection Query". */
-  lastIntrospection: { path: string; endpoint: string } | null;
+  /** The last introspection (its schema's key), for "Rerun Introspection Query". */
+  lastIntrospection: { schema: string; endpoint: string } | null;
   /** The open GraphQL Environment Variables dialog; `done` hears whether it was confirmed. */
   envDialog: { configPath: string; variables: string[]; done?: (ok: boolean) => void } | null;
 }
@@ -105,7 +107,6 @@ export function resetGraphQL() {
 
 // --- schema errors in editors ------------------------------------------------------------------
 
-const DIAGNOSTICS_SOURCE = "graphql-schema";
 let published = new Set<string>();
 
 /** Shows discovery's schema errors (unresolved types) in editors and Problems, as IDEA does. */
@@ -114,6 +115,9 @@ function publishSchemaDiagnostics(projects: readonly SchemaProject[]) {
   for (const p of projects)
     for (const { path, diagnostic } of unresolvedTypes(p)) {
       const list = byPath.get(path) ?? [];
+      // Schemas can share a file.
+      const { line, col } = diagnostic.range.start;
+      if (list.some((d) => d.range.start.line === line && d.range.start.col === col)) continue;
       list.push(diagnostic);
       byPath.set(path, list);
     }
@@ -275,7 +279,9 @@ async function ensureDiscovered(): Promise<SchemaProject[]> {
 /** The configuration a toolbar or tool window acts on: the file's schema's, else the first one. */
 export function configurationFor(projects: readonly SchemaProject[] | null, path?: string): string | null {
   if (!projects) return null;
-  return (path ? schemaOf(projects, path)?.configPath : null) ?? projects.find((p) => p.configPath)?.configPath ?? null;
+  return (
+    (path ? schemasNear(projects, path)[0]?.configPath : null) ?? projects.find((p) => p.configPath)?.configPath ?? null
+  );
 }
 
 /** "Edit GraphQL Configuration": opens the configuration `path` (or the project) uses. */
@@ -306,22 +312,29 @@ export function showGraphQL(tab: GraphQLTab) {
   toolWindowService().show(TOOL_WINDOW, true);
 }
 
-/** The schema `path` belongs to: one listing it, else the closest config folder above it. */
-export function schemaOf(projects: readonly SchemaProject[], path: string): SchemaProject | null {
-  const listed = projects.find((p) => p.files.some((f) => f.path === path));
-  if (listed) return listed;
+/** The schemas of the config `path` belongs to: one listing it, else the closest one above it. */
+function schemasNear(projects: readonly SchemaProject[], path: string): SchemaProject[] {
   const dir = dirname(path);
-  return (
+  const near =
+    projects.find((p) => p.files.some((f) => f.path === path)) ??
     projects
       .filter((p) => p.configPath && (dir === p.root || dir.startsWith(p.root + "/")))
-      .sort((a, b) => b.root.length - a.root.length)[0] ?? null
-  );
+      .sort((a, b) => b.root.length - a.root.length)[0];
+  return near ? projects.filter((p) => p.configPath === near.configPath) : [];
+}
+
+/** The schema `path` belongs to; null when its config has several and it is in none of them. */
+export function schemaOf(projects: readonly SchemaProject[], path: string): SchemaProject | null {
+  return projectForFile(schemasNear(projects, path), path);
 }
 
 /** The endpoint the toolbar of `path` runs against: the chosen one, else the schema's first. */
 export function endpointFor(state: Pick<GraphQLState, "projects" | "endpointBySchema">, path: string) {
   const schema = state.projects ? schemaOf(state.projects, path) : null;
-  if (!schema) return null;
+  return schema && chosenEndpoint(state, schema);
+}
+
+function chosenEndpoint(state: Pick<GraphQLState, "endpointBySchema">, schema: SchemaProject): Endpoint | null {
   const chosen = state.endpointBySchema[schema.key];
   return schema.endpoints.find((e) => e.name === chosen) ?? schema.endpoints[0] ?? null;
 }
@@ -434,17 +447,28 @@ export async function runQuery(path: string, query: string): Promise<void> {
 
 /**
  * "Get GraphQL Schema from Endpoint": introspects an endpoint (`name`, else the one chosen for
- * `path`) and writes the schema as SDL to the config's schema file. An existing file's text is
+ * `path`; with `project`, `path` is the config and it names one of its projects, null its only one) and writes the schema as SDL to the config's schema file. An existing file's text is
  * replaced in its editor (undoable); one not written this way is only replaced once confirmed.
  */
-export async function introspectEndpoint(path: string, name?: string): Promise<void> {
-  const projects = await ensureDiscovered();
-  const schema = schemaOf(projects, path);
+export async function introspectEndpoint(path: string, name?: string, project?: string | null): Promise<void> {
+  await ensureDiscovered();
+  const find = () => {
+    const projects = useGraphQL.getState().projects ?? [];
+    return project === undefined
+      ? schemaOf(projects, path)
+      : projects.find((p) => p.configPath === path && p.name === project);
+  };
+  let schema = find();
+  // The gutter follows the editor's text: the config may have changed since the last discovery.
+  if (project !== undefined && !schema?.endpoints.some((e) => e.name === name)) {
+    await discoverSchemasNow(true);
+    schema = find();
+  }
   const endpoint =
-    (name ? schema?.endpoints.find((e) => e.name === name) : null) ?? endpointFor(useGraphQL.getState(), path);
+    schema && (schema.endpoints.find((e) => e.name === name) ?? chosenEndpoint(useGraphQL.getState(), schema));
   if (!schema || !endpoint) return noEndpoint();
   if (!(await ensureEnvironment(endpoint))) return;
-  useGraphQL.setState({ lastIntrospection: { path, endpoint: endpoint.name } });
+  useGraphQL.setState({ lastIntrospection: { schema: schema.key, endpoint: endpoint.name } });
   const target = introspectionTarget(schema);
   let sdl: string;
   try {
@@ -456,7 +480,7 @@ export async function introspectEndpoint(path: string, name?: string): Promise<v
       notifyRequestFailed(
         endpoint,
         e instanceof Error ? e.message : String(e),
-        () => void introspectEndpoint(path, name),
+        () => void introspectEndpoint(path, name, project),
       );
     return;
   }
@@ -526,7 +550,7 @@ export async function replaceFileText(path: string, text: string, timeoutMs = 50
 export async function rerunIntrospection(path: string): Promise<void> {
   const projects = await ensureDiscovered();
   const last = useGraphQL.getState().lastIntrospection;
-  const same = last && schemaOf(projects, last.path) === schemaOf(projects, path);
+  const same = last && last.schema === schemaOf(projects, path)?.key;
   await introspectEndpoint(path, same ? last.endpoint : undefined);
 }
 

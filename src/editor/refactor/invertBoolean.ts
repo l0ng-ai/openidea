@@ -15,7 +15,7 @@ import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { docOf } from "@/editor/lsp/lsp";
 import { showHint } from "@/editor/lsp/hint";
-import { negatePythonCondition } from "@/editor/lsp/semantic/python/invertIf";
+import { breaksLine, negatedCondition, negatePythonCondition } from "@/editor/lsp/semantic/python/invertIf";
 import { tx } from "@/platform/i18n";
 import { nextRequestId, type SearchQuery } from "@/platform/ipc";
 import { samePath, useProject } from "@/platform/project";
@@ -214,7 +214,12 @@ interface DecoratorMemberTarget {
   root: SyntaxNode;
 }
 
-type InvertBooleanRefusal = "unresolved-member" | "decorator-member";
+type InvertBooleanRefusal =
+  | "unresolved-member"
+  | "decorator-member"
+  | "none-value"
+  | "constructor-field"
+  | "function-value";
 
 interface PlanContext {
   refusal: InvertBooleanRefusal | null;
@@ -1491,13 +1496,16 @@ function comprehensionRole(analysis: Analysis, occurrence: SyntaxNode): Comprehe
   return "none";
 }
 
+/** The expression between the parentheses, which are nodes of their own. */
+function parenContent(node: SyntaxNode): SyntaxNode | null {
+  if (node.name !== "ParenthesizedExpression") return null;
+  const content = directChildren(node).filter((child) => child.name !== "(" && child.name !== ")");
+  return content.length === 1 ? content[0]! : null;
+}
+
 function unwrapParenNode(node: SyntaxNode): SyntaxNode {
   let current = node;
-  while (current.name === "ParenthesizedExpression") {
-    const children = directChildren(current);
-    if (children.length !== 1) break;
-    current = children[0]!;
-  }
+  for (let inner = parenContent(current); inner; inner = parenContent(current)) current = inner;
   return current;
 }
 
@@ -1548,11 +1556,7 @@ function isWholeParen(text: string): boolean {
 
 function climbParens(node: SyntaxNode): SyntaxNode {
   let current = node;
-  while (current.parent?.name === "ParenthesizedExpression") {
-    const children = directChildren(current.parent);
-    if (children.length !== 1 || children[0]!.from !== current.from || children[0]!.to !== current.to) break;
-    current = current.parent;
-  }
+  while (current.parent && parenContent(current.parent)) current = current.parent;
   return current;
 }
 
@@ -1861,6 +1865,68 @@ function parseReturnValue(
   };
 }
 
+/** The block of the `word:` clause of a compound statement. */
+function blockAfter(statement: SyntaxNode, word: string): SyntaxNode | null {
+  const block = statement.getChild(word)?.nextSibling;
+  return block?.name === "Body" ? block : null;
+}
+
+/** Whether `block` has a `break` for the loop around it; one in the `else` of a nested loop counts. */
+function breaksOut(block: SyntaxNode): boolean {
+  for (let node = block.firstChild; node; node = node.nextSibling) {
+    if (node.name === "BreakStatement") return true;
+    if (/^(?:Function|Class)Definition$/.test(node.name)) continue;
+    const inner = /^(?:For|While)Statement$/.test(node.name) ? blockAfter(node, "else") : node;
+    if (inner && breaksOut(inner)) return true;
+  }
+  return false;
+}
+
+/** Whether control can run past the end of `body`, where a function returns `None`. An unfinished statement can. */
+function fallsThrough(state: EditorState, body: SyntaxNode | null): boolean {
+  let last = body?.lastChild;
+  while (last && (last.name === "Comment" || last.name === ";" || last.name === "StatementGroup"))
+    last = last.name === "StatementGroup" ? last.lastChild : last.prevSibling;
+  if (!last) return true;
+  const bodies = last.getChildren("Body");
+  const main = bodies[0];
+  const past = (block: SyntaxNode | null) => fallsThrough(state, block);
+  switch (last.name) {
+    case "ReturnStatement":
+    case "RaiseStatement":
+      return false;
+    case "AssertStatement":
+    case "ExpressionStatement":
+      return !/^(?:assert\s+False\b|(?:sys\.)?exit\(|(?:typing\.)?assert_never\()/.test(tokenText(state, last));
+    case "IfStatement":
+      return !blockAfter(last, "else") || bodies.some(past);
+    case "WithStatement":
+      // These managers end the block at an exception and go on after it.
+      return !main || /\b(?:suppress|raises)\b/.test(state.sliceDoc(last.from, main.from)) || past(main);
+    case "ForStatement":
+    case "WhileStatement": {
+      if (!main || breaksOut(main)) return true;
+      const test = last.getChild("while")?.nextSibling;
+      return !(test && tokenText(state, test) === "True") && past(blockAfter(last, "else"));
+    }
+    case "TryStatement": {
+      if (!main) return true;
+      const [otherwise, final] = [blockAfter(last, "else"), blockAfter(last, "finally")];
+      if (final && !past(final)) return false;
+      const handlers = bodies.filter((b) => ![main, otherwise, final].some((x) => x?.from === b.from));
+      return (past(main) && (!otherwise || past(otherwise))) || handlers.some(past);
+    }
+    case "MatchStatement": {
+      const clauses = last.getChild("MatchBody")?.getChildren("MatchClause") ?? [];
+      const catchAll = clauses.at(-1);
+      if (!catchAll || !/^case\s+(?!(?:True|False|None)\b)[^\W\d]\w*\s*:/.test(tokenText(state, catchAll))) return true;
+      return clauses.some((clause) => past(clause.getChild("Body")));
+    }
+    default:
+      return true;
+  }
+}
+
 function resolveBareFunction(analysis: Analysis, callee: SyntaxNode): FunctionInfo | null {
   const state = analysis.state;
   const name = state.sliceDoc(callee.from, callee.to);
@@ -2041,16 +2107,40 @@ function resolveCallTarget(analysis: Analysis, call: SyntaxNode): FunctionInfo |
   return null;
 }
 
+/**
+ * The operands whose values `and`, `or` and `not` pass on or negate. The grammar reads `not a or b` as
+ * `not (a or b)`, so a `not` counts for the first operand only unless the parentheses are written.
+ */
+function logicalOperands(
+  analysis: Analysis,
+  node: SyntaxNode,
+  negated = false,
+): { node: SyntaxNode; negated: boolean }[] {
+  const inner = negated ? node : unwrapParenNode(node);
+  if (inner.name === "BinaryExpression") {
+    const { op, operands } = binaryParts(analysis, inner);
+    if (op === "and" || op === "or")
+      return operands.flatMap((operand, i) => logicalOperands(analysis, operand, negated && i === 0));
+  }
+  if (inner.name === "UnaryExpression") {
+    const { text, operand } = unaryParts(analysis, inner);
+    if (text === "not" && operand) return logicalOperands(analysis, operand, true);
+  }
+  return [{ node: inner, negated }];
+}
+
 function isBooleanExpr(analysis: Analysis, node: SyntaxNode, ctx: BooleanContext = { seen: new Set() }): boolean {
   const state = analysis.state;
   if (node.name === "Boolean") return true;
   if (node.name === "ParenthesizedExpression") {
-    const children = directChildren(node);
-    return children.length === 1 && isBooleanExpr(analysis, children[0]!, ctx);
+    const inner = parenContent(node);
+    return !!inner && isBooleanExpr(analysis, inner, ctx);
   }
   if (node.name === "UnaryExpression") {
-    const parts = unaryParts(analysis, node);
-    return parts.text === "not";
+    if (unaryParts(analysis, node).text !== "not") return false;
+    return logicalOperands(analysis, node).every(
+      (part) => part.negated || isBoolMethodCall(analysis, part.node) || isBooleanExpr(analysis, part.node, ctx),
+    );
   }
   if (node.name === "BinaryExpression") {
     const parts = binaryParts(analysis, node);
@@ -2101,7 +2191,7 @@ function isBooleanExpr(analysis: Analysis, node: SyntaxNode, ctx: BooleanContext
     return memberBoolEvidence(analysis, node, ctx);
   }
   if (node.name === "CallExpression") {
-    if (isBuiltinBoolCall(analysis, node)) return true;
+    if (isBuiltinBoolCall(analysis, node) || isBoolFunctionCall(analysis, node)) return true;
     const fn = resolveCallTarget(analysis, node);
     if (!fn) return false;
     return functionReturnsBool(analysis, fn, ctx);
@@ -2117,6 +2207,26 @@ function isBooleanExpr(analysis: Analysis, node: SyntaxNode, ctx: BooleanContext
     return false;
   }
   return false;
+}
+
+/** Builtin functions that always give `True` or `False`. */
+const BOOL_FUNCTION = /^(?:isinstance|issubclass|callable|hasattr|any|all)$/;
+/** Methods of strings, sets and paths that do. */
+const BOOL_METHOD =
+  /\.(?:startswith|endswith|is(?:alnum|alpha|ascii|decimal|digit|identifier|lower|numeric|space|title|upper|disjoint|subset|superset)|is_(?:file|dir|symlink|absolute))$|^(?:os\.)?path\.(?:exists|is(?:file|dir|link|abs))$/;
+
+function isBoolFunctionCall(analysis: Analysis, call: SyntaxNode): boolean {
+  const callee = callCallee(call);
+  if (callee?.name !== "VariableName") return false;
+  const name = tokenText(analysis.state, callee);
+  return BOOL_FUNCTION.test(name) && !lookupBinding(analysis, callee, name);
+}
+
+/** Good only beside a `not`: a SQLAlchemy column or a pandas `.str` has these methods too, but no truth value. */
+function isBoolMethodCall(analysis: Analysis, node: SyntaxNode): boolean {
+  const callee = node.name === "CallExpression" ? callCallee(node) : null;
+  if (callee?.name !== "MemberExpression" || !BOOL_METHOD.test(tokenText(analysis.state, callee))) return false;
+  return !resolveCallTarget(analysis, node);
 }
 
 function isBuiltinBoolCall(analysis: Analysis, call: SyntaxNode): boolean {
@@ -2181,25 +2291,19 @@ function functionHasBooleanEvidence(analysis: Analysis, fn: FunctionInfo): boole
   }
   if (isPropertyFunction(fn)) {
     const accesses = propertyAccessOccurrences(analysis, fn);
-    return !!accesses && accesses.length > 0 && accesses.every((access) => isBooleanUse(analysis, access));
+    return !!accesses && accesses.length > 0 && accesses.every((access) => isTruthTest(analysis, access));
   }
   const calls = analysis.calls.filter((call) => resolveCallTarget(analysis, call) === fn);
   if (!calls.length) return false;
   return calls.every((call) => {
     const occurrence = fn.isAsync ? liftAwaited(analysis, call) : call;
-    return isBooleanUse(analysis, occurrence);
+    return isTruthTest(analysis, occurrence);
   });
 }
 
 function liftAwaited(analysis: Analysis, call: SyntaxNode): SyntaxNode {
-  let operand: SyntaxNode = call;
-  let parent = call.parent;
-  while (parent?.name === "ParenthesizedExpression") {
-    const children = directChildren(parent);
-    if (children.length !== 1 || children[0]!.from !== operand.from || children[0]!.to !== operand.to) break;
-    operand = parent;
-    parent = parent.parent;
-  }
+  const operand = climbParens(call);
+  const parent = operand.parent;
   if (parent?.name === "AwaitExpression") {
     const children = directChildren(parent).filter((child) => tokenText(analysis.state, child) !== "await");
     if (children.length === 1 && children[0]!.from === operand.from && children[0]!.to === operand.to) return parent;
@@ -2252,11 +2356,78 @@ function isBooleanUse(analysis: Analysis, occurrence: SyntaxNode): boolean {
   return false;
 }
 
+/** Whether only the truth of the expression matters where it stands, so `[1]` and `True` do the same there. */
+function isTruthTest(analysis: Analysis, node: SyntaxNode): boolean {
+  const side = climbParens(node);
+  const isLogical = (n: SyntaxNode | null) =>
+    n?.name === "BinaryExpression" && /^(?:and|or)$/.test(binaryParts(analysis, n).op);
+  if (side.parent?.name === "ReturnStatement") return false;
+  if (side.parent?.name !== "BinaryExpression") return isBooleanUse(analysis, node);
+  if (!isLogical(side.parent)) return false;
+  // `and` and `or` pass on the operand itself, except the one a `not` before them applies to.
+  let whole = side.parent;
+  for (let outer = whole.parent; outer; outer = whole.parent) {
+    if (outer.name === "UnaryExpression") {
+      if (side.from === whole.from) return true;
+    } else if (!isLogical(outer)) break;
+    whole = outer;
+  }
+  return isTruthTest(analysis, whole);
+}
+
+/** The comparison with `True` or `False` that inverting `occurrence` flips; in a chain one operator is not enough. */
+function flippableComparison(analysis: Analysis, occurrence: SyntaxNode): InvertBooleanEdit | null {
+  const state = analysis.state;
+  const comparison = comparisonSide(analysis, occurrence);
+  if (!comparison || booleanLiteralText(state, comparison.other) === null) return null;
+  const outer = comparison.binary.parent;
+  if (outer?.name === "BinaryExpression" && COMPARE_OPS.has(binaryParts(analysis, outer).op)) return null;
+  const insert = FLIPPED_COMPARE[comparison.op];
+  if (!insert || containsComment(state.sliceDoc(comparison.opFrom, comparison.opTo))) return null;
+  return { from: comparison.opFrom, to: comparison.opTo, insert };
+}
+
+/**
+ * Whether the inverted values must be `True` or `False`: the type is declared, or a use that loses its `not`
+ * or compares with `True` would tell `[1]` from `True`. Without uses in the file nothing is known.
+ */
+function needsBool(analysis: Analysis, occurrences: SyntaxNode[], annotated: boolean): boolean {
+  if (annotated || !occurrences.length) return true;
+  return occurrences.some((occurrence) => {
+    const notInfo = directNotInfo(analysis, occurrence);
+    return notInfo ? !isTruthTest(analysis, notInfo.unary) : flippableComparison(analysis, occurrence) !== null;
+  });
+}
+
+function givesBool(analysis: Analysis, node: SyntaxNode): boolean {
+  return logicalOperands(analysis, node).every(
+    (part) => part.negated || isBoolMethodCall(analysis, part.node) || isBooleanExpr(analysis, part.node),
+  );
+}
+
+/** Whether `node` still gives `True` or `False` once negated: `not items` becomes `items`, which does not. */
+function negationGivesBool(analysis: Analysis, node: SyntaxNode, occurrences: SyntaxNode[]): boolean {
+  return logicalOperands(analysis, node).every((part) => {
+    const value = unwrapParenNode(part.node);
+    // A use of the inverted name gets a `not` of its own.
+    const inverted = occurrences.some((o) => o.from === value.from && o.to === value.to);
+    return !part.negated || inverted || givesBool(analysis, value);
+  });
+}
+
+/** The outermost expression inside `range`. */
+function expressionIn(analysis: Analysis, range: Range): SyntaxNode {
+  let node = analysis.tree.resolveInner(range.from, 1);
+  while (node.parent && rangeInside(node.parent, range)) node = node.parent;
+  return node;
+}
+
 function negateValueExpression(text: string): string | null {
   if (!text.trim() || containsComment(text)) return null;
   const literal = booleanLiteralFromText(text);
   if (literal) return literal === "True" ? "False" : "True";
-  const negated = negatePythonCondition(text);
+  // A text that already breaks its line stands inside brackets and needs none of its own.
+  const negated = breaksLine(text) ? negatePythonCondition(text) : negatedCondition(text);
   return negated.trim() ? negated : null;
 }
 
@@ -2278,12 +2449,51 @@ function substituteOccurrences(analysis: Analysis, range: Range, occurrences: Sy
   return out;
 }
 
-function negateRange(analysis: Analysis, range: Range, occurrences: SyntaxNode[]): string | null {
+/** Whether the expression in `range` can give a `None` written in it: `None`, `True if x else None`, `x or None`. */
+function givesNone(analysis: Analysis, range: Range): boolean {
+  let found = false;
+  analysis.tree.iterate({
+    ...range,
+    enter: ({ name, node }) => {
+      if (name !== "None" || !rangeInside(node, range)) return;
+      let parent = node.parent;
+      while (
+        parent &&
+        rangeInside(parent, range) &&
+        (/^(?:Parenthesized|Conditional)Expression$/.test(parent.name) ||
+          (parent.name === "BinaryExpression" && !!(parent.getChild("and") ?? parent.getChild("or"))))
+      )
+        parent = parent.parent;
+      if (!parent || !rangeInside(parent, range)) found = true;
+    },
+  });
+  return found;
+}
+
+function negateRange(
+  analysis: Analysis,
+  range: Range,
+  occurrences: SyntaxNode[],
+  strict: boolean,
+  planCtx: PlanContext,
+): string | null {
   const raw = analysis.state.sliceDoc(range.from, range.to);
+  // `not None` is `True`: code that tells `None` from `False` would no longer see it.
+  if (givesNone(analysis, range)) return refuse(planCtx, "none-value");
   if (containsComment(raw)) return null;
   const substituted = substituteOccurrences(analysis, range, occurrences);
   if (substituted === null) return null;
-  return negateValueExpression(substituted);
+  let negated = negateValueExpression(substituted);
+  if (negated === null) return null;
+  const expression = expressionIn(analysis, range);
+  if (strict && !negationGivesBool(analysis, expression, occurrences)) {
+    // Parentheses around a tuple or a `yield` are its own.
+    const ownParens = isWholeParen(negated) && !/^\(\s*yield\b|,/.test(negated);
+    const toBool = lookupBinding(analysis, expression, "bool") ? "not not " : "bool";
+    negated = ownParens ? `${toBool}${negated}` : `${toBool}(${negated})`;
+  }
+  // `return(not a)`
+  return isIdentifierChar(analysis.state.sliceDoc(range.from - 1, range.from)) ? ` ${negated}` : negated;
 }
 
 function canPrefixNot(analysis: Analysis, occurrence: SyntaxNode): boolean {
@@ -2335,7 +2545,8 @@ function negateOccurrenceEdits(analysis: Analysis, occurrence: SyntaxNode): Inve
     const gap = state.sliceDoc(notInfo.unary.from, notInfo.side.from);
     if (!/^not\s*$/.test(gap)) return null;
     const whole = state.sliceDoc(notInfo.unary.from, notInfo.unary.to);
-    if (occurrence.name === "VariableName" && !containsComment(whole)) {
+    const joinsNext = isIdentifierChar(state.sliceDoc(notInfo.unary.to, notInfo.unary.to + 1));
+    if (occurrence.name === "VariableName" && !joinsNext && !containsComment(whole)) {
       return [
         {
           from: notInfo.unary.from,
@@ -2346,13 +2557,8 @@ function negateOccurrenceEdits(analysis: Analysis, occurrence: SyntaxNode): Inve
     }
     return [{ from: notInfo.unary.from, to: notInfo.side.from, insert: "" }];
   }
-  const comparison = comparisonSide(analysis, occurrence);
-  if (comparison && booleanLiteralText(state, comparison.other) !== null) {
-    const flipped = FLIPPED_COMPARE[comparison.op];
-    if (flipped && !containsComment(state.sliceDoc(comparison.opFrom, comparison.opTo))) {
-      return [{ from: comparison.opFrom, to: comparison.opTo, insert: flipped }];
-    }
-  }
+  const flipped = flippableComparison(analysis, occurrence);
+  if (flipped) return [flipped];
   if (canPrefixNot(analysis, occurrence)) {
     return [{ from: occurrence.from, to: occurrence.from, insert: "not " }];
   }
@@ -2713,7 +2919,7 @@ function hasUnresolvedSubclassConstructorCalls(analysis: Analysis, classNode: Sy
   return false;
 }
 
-function planVariableTarget(analysis: Analysis, binding: Binding): InvertBooleanPlan | null {
+function planVariableTarget(analysis: Analysis, binding: Binding, planCtx: PlanContext): InvertBooleanPlan | null {
   const state = analysis.state;
   if (binding.kind !== "variable" || binding.unsupported) return null;
   if (analysis.scopeDeclaredNames.has(binding.name)) return null;
@@ -2733,9 +2939,10 @@ function planVariableTarget(analysis: Analysis, binding: Binding): InvertBoolean
     if (containsComment(state.sliceDoc(ranges[i]!.from, ranges[i]!.to))) return null;
     for (let j = i + 1; j < ranges.length; j++) if (rangesOverlap(ranges[i]!, ranges[j]!)) return null;
   }
+  const strict = needsBool(analysis, occurrences, binding.annotationBool);
   const edits: InvertBooleanEdit[] = [];
   for (const range of ranges) {
-    const replacement = negateRange(analysis, range, occurrences);
+    const replacement = negateRange(analysis, range, occurrences, strict, planCtx);
     if (replacement === null) return null;
     edits.push({ from: range.from, to: range.to, insert: replacement });
   }
@@ -2828,6 +3035,7 @@ function planParameterTarget(
     evidence = typedSource && defaultProven && writesProven && argumentsProven;
   }
   if (!evidence) return null;
+  if (hasUnsupportedNonCallReference(analysis, fn)) return refuse(planCtx, "function-value");
   if (fn.classNode) {
     if (hasDottedDecoratorTarget(analysis, fn.name, fn.classNode)) return refuse(planCtx, "decorator-member");
     if (hasUnresolvedMemberUses(analysis, fn.name, fn.classNode)) return refuse(planCtx, "unresolved-member");
@@ -2846,9 +3054,10 @@ function planParameterTarget(
     if (containsComment(state.sliceDoc(ranges[i]!.from, ranges[i]!.to))) return null;
     for (let j = i + 1; j < ranges.length; j++) if (rangesOverlap(ranges[i]!, ranges[j]!)) return null;
   }
+  const strict = needsBool(analysis, occurrences, binding.annotationBool || param.annotationBool);
   const edits: InvertBooleanEdit[] = [];
   for (const range of ranges) {
-    const replacement = negateRange(analysis, range, occurrences);
+    const replacement = negateRange(analysis, range, occurrences, strict, planCtx);
     if (replacement === null) return null;
     edits.push({ from: range.from, to: range.to, insert: replacement });
   }
@@ -2860,6 +3069,41 @@ function planParameterTarget(
     edits.push(...occurrenceEdits);
   }
   return finalizePlan(state, { kind: "parameter", name: binding.name }, edits, sharedFunctionName(analysis, fn));
+}
+
+/** Bases and decorators that give a class no constructor made from its annotated attributes. */
+const PLAIN_BASE =
+  /^(?:object|ABC|ABCMeta|Protocol|Generic|dict|list|set|str|int|Thread)$|(?:Exception|Error|Warning|Enum|TestCase)$/;
+const PLAIN_DECORATOR = /^(?:\w+\.)*(?:final|runtime_checkable|total_ordering|unique)$/;
+
+/** Whether `cls` has a base or metaclass from another module, which may make a constructor as pydantic's `BaseModel` does. */
+function hasForeignBase(analysis: Analysis, cls: ClassInfo, seen = new Set<string>()): boolean {
+  if (seen.has(cls.key)) return false;
+  seen.add(cls.key);
+  const argList = directChild(cls.node, "ArgList");
+  if (!argList) return false;
+  return parseArgList(analysis, argList).some((segment) => {
+    if (!segment.valueNode || (segment.keywordName !== null && segment.keywordName !== "metaclass")) return false;
+    const name = classNameFromBaseNode(analysis, segment.valueNode);
+    const base = name ? classByName(analysis, name) : null;
+    return base ? hasForeignBase(analysis, base, seen) : !name || !PLAIN_BASE.test(name);
+  });
+}
+
+/** Whether a constructor nobody wrote (`@dataclass`, `NamedTuple`, pydantic) may take the attribute as an argument. */
+function isConstructorField(analysis: Analysis, spec: AttributeSpec): boolean {
+  const cls = spec.classNode && classInfoForNode(analysis, spec.classNode);
+  const annotated = spec.classBinding?.declarations.some((node) => {
+    const type = node.parent?.getChild("TypeDef");
+    return !!type && !/\bClassVar\b/.test(tokenText(analysis.state, type));
+  });
+  if (!cls || !annotated) return false;
+  // A constructor of its own takes the field only if it passes arguments on to the generated one.
+  const init = cls.methods.find((fn) => fn.name === "__init__")?.body;
+  if (init && !/\.__init__\(\s*(?!\)|self\s*\))\S/.test(tokenText(analysis.state, init))) return false;
+  return (
+    decoratorNames(analysis, cls.node).some((name) => !PLAIN_DECORATOR.test(name)) || hasForeignBase(analysis, cls)
+  );
 }
 
 function planAttributeTarget(analysis: Analysis, spec: AttributeSpec, planCtx: PlanContext): InvertBooleanPlan | null {
@@ -2878,6 +3122,7 @@ function planAttributeTarget(analysis: Analysis, spec: AttributeSpec, planCtx: P
     if (write.kind === "assign" && (write.chained || write.tupleRhs)) return null;
   }
   if (!attributeEvidence(analysis, spec)) return null;
+  if (isConstructorField(analysis, spec)) return refuse(planCtx, "constructor-field");
   if (hasDottedDecoratorTarget(analysis, spec.name, spec.classNode)) return refuse(planCtx, "decorator-member");
   if (hasUnresolvedAttributeUses(analysis, spec)) return refuse(planCtx, "unresolved-member");
 
@@ -2922,9 +3167,14 @@ function planAttributeTarget(analysis: Analysis, spec: AttributeSpec, planCtx: P
     if (containsComment(state.sliceDoc(ranges[i]!.from, ranges[i]!.to))) return null;
     for (let j = i + 1; j < ranges.length; j++) if (rangesOverlap(ranges[i]!, ranges[j]!)) return null;
   }
+  const strict = needsBool(
+    analysis,
+    occurrences,
+    !!classBinding?.annotationBool || matchingWrites.some((write) => write.annotationBool),
+  );
   const edits: InvertBooleanEdit[] = [];
   for (const range of ranges) {
-    const replacement = negateRange(analysis, range, occurrences);
+    const replacement = negateRange(analysis, range, occurrences, strict, planCtx);
     if (replacement === null) return null;
     edits.push({ from: range.from, to: range.to, insert: replacement });
   }
@@ -2961,6 +3211,17 @@ function propertyAccessOccurrences(analysis: Analysis, fn: FunctionInfo): Syntax
   return out;
 }
 
+/** Whether `ref` to a function only reads its name or docs, or sets an attribute on it (`f.short_description = "…"`). */
+function onlyDescribes(analysis: Analysis, ref: SyntaxNode): boolean {
+  const member = ref.parent;
+  if (member?.name !== "MemberExpression" || member.firstChild?.from !== ref.from || member.firstChild.to !== ref.to)
+    return false;
+  return (
+    /^__(?:name|qualname|doc|module)__$/.test(memberName(analysis.state, member)) ||
+    (member.parent?.name === "AssignStatement" && isInAssignTarget(analysis, member))
+  );
+}
+
 function hasUnsupportedNonCallReference(analysis: Analysis, fn: FunctionInfo): boolean {
   const state = analysis.state;
   if (fn.classNode && hasDottedDecoratorTarget(analysis, fn.name, fn.classNode)) return true;
@@ -2978,6 +3239,7 @@ function hasUnsupportedNonCallReference(analysis: Analysis, fn: FunctionInfo): b
         if (resolveBareFunction(analysis, node) === fn) continue;
       }
     }
+    if (onlyDescribes(analysis, node)) continue;
     const binding = lookupBinding(analysis, node, fn.name);
     if (binding?.functionNode && key(binding.functionNode) === fn.key) return true;
   }
@@ -2990,6 +3252,7 @@ function hasUnsupportedNonCallReference(analysis: Analysis, fn: FunctionInfo): b
         const callee = callCallee(parent);
         if (callee && callee.from === member.from && callee.to === member.to) continue;
       }
+      if (onlyDescribes(analysis, member)) continue;
       return true;
     }
   }
@@ -3005,7 +3268,9 @@ function planFunctionTarget(analysis: Analysis, fn: FunctionInfo, planCtx: PlanC
     if (hasDottedDecoratorTarget(analysis, fn.name, fn.classNode)) return refuse(planCtx, "decorator-member");
     if (hasUnresolvedMemberUses(analysis, fn.name, fn.classNode)) return refuse(planCtx, "unresolved-member");
   }
-  if (!property && hasUnsupportedNonCallReference(analysis, fn)) return null;
+  if (!property && hasUnsupportedNonCallReference(analysis, fn)) return refuse(planCtx, "function-value");
+  // The `None` returned at the end is false before and after, so it would change sides.
+  if (fn.body && fallsThrough(state, fn.body)) return refuse(planCtx, "none-value");
 
   let occurrences: SyntaxNode[];
   if (property) {
@@ -3028,6 +3293,7 @@ function planFunctionTarget(analysis: Analysis, fn: FunctionInfo, planCtx: PlanC
   }
 
   const returns = functionReturns(analysis, fn);
+  const strict = needsBool(analysis, occurrences, fn.returnAnnotationBool);
   const consumed: Range[] = [];
   const edits: InvertBooleanEdit[] = [];
   for (const ret of returns) {
@@ -3044,7 +3310,7 @@ function planFunctionTarget(analysis: Analysis, fn: FunctionInfo, planCtx: PlanC
     }
     const raw = state.sliceDoc(parsed.from, parsed.to);
     if (containsComment(raw)) return null;
-    const replacement = negateRange(analysis, { from: parsed.from, to: parsed.to }, occurrences);
+    const replacement = negateRange(analysis, { from: parsed.from, to: parsed.to }, occurrences, strict, planCtx);
     if (replacement === null) return null;
     consumed.push({ from: parsed.from, to: parsed.to });
     edits.push({ from: parsed.from, to: parsed.to, insert: replacement });
@@ -3070,7 +3336,7 @@ function planFunctionTarget(analysis: Analysis, fn: FunctionInfo, planCtx: PlanC
 function planTarget(analysis: Analysis, spec: TargetSpec, planCtx: PlanContext): InvertBooleanPlan | null {
   switch (spec.kind) {
     case "variable":
-      return planVariableTarget(analysis, spec.binding);
+      return planVariableTarget(analysis, spec.binding, planCtx);
     case "parameter":
       return planParameterTarget(analysis, spec, planCtx);
     case "attribute":
@@ -3324,9 +3590,18 @@ export function invertBooleanPlan(state: EditorState, from?: number, to?: number
 }
 
 function refusalText(refusal: InvertBooleanRefusal): string {
-  return refusal === "decorator-member"
-    ? tx("A decorator target may refer to this boolean")
-    : tx("A use through an unresolved receiver may refer to this boolean");
+  switch (refusal) {
+    case "decorator-member":
+      return tx("A decorator target may refer to this boolean");
+    case "unresolved-member":
+      return tx("A use through an unresolved receiver may refer to this boolean");
+    case "none-value":
+      return tx("The value can also be None");
+    case "constructor-field":
+      return tx("A generated constructor may take this attribute as an argument");
+    case "function-value":
+      return tx("The function is also used without a call");
+  }
 }
 
 function pythonContext(ctx: NonNullable<ReturnType<typeof docOf>>): boolean {

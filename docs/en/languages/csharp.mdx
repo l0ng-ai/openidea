@@ -91,6 +91,8 @@ Right-click a solution (`.sln`, `.slnx`) or a project (`.csproj`, `.fsproj`, `.v
 
 **Add New Project…** in the context menu of a solution or a solution folder creates a project from an installed `dotnet new` template and adds it there. The form is the one of **File › New Project › .NET** without the solution options; **Location** starts at the solution's folder. **Add Existing Project…** on a solution adds project files you already have. In a solution with central package management (`Directory.Packages.props`), move the package versions a template writes into the new project to that file, or its restore fails with NU1008.
 
+**New Solution Folder…** on a solution or a solution folder adds an empty solution folder there. **Rename…** and **Remove** on a solution folder change only the solution file, never files on disk. Removing a folder moves its content up a level; a top-level folder's solution items leave the solution, because only folders can hold them.
+
 Project evaluation uses MSBuild, so the target frameworks, output paths and packages come from what MSBuild computes, including imported properties. Builds use the `Debug` configuration.
 
 ## Assemblies

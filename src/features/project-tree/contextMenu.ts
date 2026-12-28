@@ -39,6 +39,7 @@ import {
   deleteSelection,
   findFileUsages,
   folderOf,
+  jumpFile,
   openCopyDialog,
   openFile,
   openMoveDialog,
@@ -276,6 +277,9 @@ export function contextMenuItems(
   const nonRoot = nodes.filter((n) => !n.root);
   const folder = folderOf(lead);
   const files = nodes.filter((n) => !n.dir);
+  // Files Jump to Source opens: selected files, and the project / solution file of a generated
+  // project or solution node (or of a project reference).
+  const jump = nodes.map(jumpFile).filter((p): p is string => !!p);
   const singleFile = single && !single.dir ? single : null;
   const project = useProject.getState().project;
   // Scratches and other contributed roots live outside the project: no VCS, roots or LSP usages.
@@ -309,7 +313,7 @@ export function contextMenuItems(
       icon: "cut",
       shortcut: keyLabel("project.cut"),
       disabled: !nonRoot.length,
-      run: () => copySelection(true),
+      run: () => copySelection(true, nodes),
     },
     {
       id: "copy",
@@ -317,7 +321,7 @@ export function contextMenuItems(
       icon: "copy",
       shortcut: keyLabel("project.copy"),
       disabled: !nonRoot.length,
-      run: () => copySelection(false),
+      run: () => copySelection(false, nodes),
     },
     copyPathItem(nodes, at, false),
     {
@@ -328,12 +332,12 @@ export function contextMenuItems(
       disabled: !canPaste(),
       run: () => void paste(folder),
     },
-    files.length > 0 && {
+    jump.length > 0 && {
       id: "jumpToSource",
       label: "Jump to Source",
       icon: "edit",
       shortcut: shortcutLabel("project.open", "F4"),
-      run: () => files.forEach((f) => void openFile(f.path)),
+      run: () => jump.forEach((f) => void openFile(f)),
     },
     { kind: "separator" },
   );
@@ -559,7 +563,13 @@ function libraryMenuItems(nodes: ProjectNode[], at: MenuPoint): MenuItem[] {
   const single = nodes.length === 1 ? nodes[0]! : null;
   const folder = single?.dir ? single.path : null;
   const items: Entry[] = [
-    { id: "copy", label: "Copy", icon: "copy", shortcut: keyLabel("project.copy"), run: () => copySelection(false) },
+    {
+      id: "copy",
+      label: "Copy",
+      icon: "copy",
+      shortcut: keyLabel("project.copy"),
+      run: () => copySelection(false, nodes),
+    },
     copyPathItem(nodes, at, true),
     { kind: "separator" },
     !!folder && delegated("find.inPath", { directory: folder }, "Find in Files…", { icon: "search" }),

@@ -3,6 +3,7 @@ import type { AgentTask } from "@/bindings";
 import {
   EMPTY_ORGANIZE,
   PINNED_SECTION,
+  clearSortAffectedOrder,
   customSection,
   groupMembers,
   groupNameError,
@@ -292,5 +293,66 @@ describe("grouping by project", () => {
       ["/other", ["e"]],
     ]);
     expect(split.rest.map((g) => [g.status, g.tasks.map((t) => t.id)])).toEqual([["archived", ["d"]]]);
+  });
+
+  it("sorts active status groups, custom groups, project groups, and drag-reorders by updated time when requested", () => {
+    const a = task("a", "ready", 900, 10);
+    const b = task("b", "ready", 500, 20);
+    const c = task("c", "ready", 30, 30);
+    const urgent = task("u", "needsInput", 1, 1);
+    const tasks = [a, b, c, urgent];
+
+    // Default (created): newest createdMs first inside each status/custom group.
+    expect(
+      statusGroups(tasks, EMPTY_ORGANIZE)
+        .find((g) => g.status === "ready")
+        ?.tasks.map((t) => t.id),
+    ).toEqual(["c", "b", "a"]);
+
+    // Updated: newest updatedMs first, while attention rank still puts urgent tasks first in custom groups.
+    expect(
+      statusGroups(tasks, EMPTY_ORGANIZE, "updated")
+        .find((g) => g.status === "ready")
+        ?.tasks.map((t) => t.id),
+    ).toEqual(["a", "b", "c"]);
+
+    const customOrg = {
+      groups: [{ id: "g1", name: "Work" }],
+      groupOf: { a: "g1", b: "g1", c: "g1", u: "g1" },
+      pinned: [],
+    };
+    expect(groupMembers(tasks, customOrg, "g1", "created").map((t) => t.id)).toEqual(["u", "c", "b", "a"]);
+    expect(groupMembers(tasks, customOrg, "g1", "updated").map((t) => t.id)).toEqual(["u", "a", "b", "c"]);
+
+    // Multi-root project groups inherit the active sortBy inside each attention tier.
+    const split = projectGroups(statusGroups(tasks, EMPTY_ORGANIZE, "updated"), ["/w/api"], () => "/w/api");
+    expect(split.projects[0]?.tasks.map((t) => t.id)).toEqual(["u", "a", "b", "c"]);
+
+    // Dragging `c` before `b` while sorted by updated snapshots `[a, c, b]` (not created's `[c, b, a]`).
+    const reordered = reorderTaskInOrganize(EMPTY_ORGANIZE, tasks, "c", "b", "before", "updated");
+    expect(reordered.order?.["g:ready"]).toEqual(["a", "c", "b"]);
+
+    // clearSortAffectedOrder drops active status & custom group manual orders while keeping pinned/archived/automated.
+    const mixed = {
+      groups: [{ id: "g1", name: "Work" }],
+      groupOf: {},
+      pinned: ["p1", "p2"],
+      order: {
+        [PINNED_SECTION]: ["p2", "p1"],
+        [customSection("g1")]: ["a", "b"],
+        [statusSection("ready")]: ["a", "c", "b"],
+        [statusSection("archived")]: ["z1", "z2"],
+        [statusSection("automated")]: ["r1", "r2"],
+      },
+    };
+    const cleared = clearSortAffectedOrder(mixed);
+    expect(cleared.order).toEqual({
+      [PINNED_SECTION]: ["p2", "p1"],
+      [statusSection("archived")]: ["z1", "z2"],
+      [statusSection("automated")]: ["r1", "r2"],
+    });
+    // No-op returns the identical reference so organizationSync skips IPC.
+    expect(clearSortAffectedOrder(cleared)).toBe(cleared);
+    expect(clearSortAffectedOrder(EMPTY_ORGANIZE)).toBe(EMPTY_ORGANIZE);
   });
 });

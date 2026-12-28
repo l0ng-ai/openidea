@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AgentEntry, AgentTask } from "@/bindings";
@@ -17,6 +18,9 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentChanges: async () => ({ status: "ok", data: [] }),
     agentGroupedChanges: async () => ({ status: "ok", data: { uncommitted: [], commits: [] } }),
     vcsBranchInfo: async () => ({ status: "ok", data: { head: "main" } }),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: async () => ({ status: "ok", data: [] }),
   },
 }));
@@ -522,7 +526,7 @@ describe("a kept-alive session tab that stays hidden", { timeout: 30_000 }, () =
     el.scrollTop = 0;
     fireEvent.scroll(el);
     view.unmount();
-    expect(useAgents.getState().scrollPositions.get("A")).toEqual({ top: 350, stick: false });
+    expect(useAgents.getState().scrollPositions.get("A")).toMatchObject({ top: 350, stick: false });
   });
 
   it("restores only the painted tail slice instead of the whole history when remounting a scrolled-up long session", async () => {

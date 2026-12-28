@@ -4,14 +4,23 @@
  * Behaviour lives in the vcs feature, which reads `vcs.*` through
  * `platform/workflowSettings`.
  */
-import { useCallback, useEffect, useId, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import clsx from "clsx";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { WORKFLOW_LIMITS, type IssueLinkValid, type VcsSettingsValid } from "@/platform/workflowSettings";
+import {
+  WORKFLOW_LIMITS,
+  commitModelOf,
+  commitModelValue,
+  commitProviderOf,
+  commitProviderValue,
+  type IssueLinkValid,
+  type VcsSettingsValid,
+} from "@/platform/workflowSettings";
 import { showInFileManagerLabel } from "@/platform/fileManager";
 import {
   Button,
+  HighlightedText,
   Icon,
   IconButton,
   Input,
@@ -22,11 +31,13 @@ import {
   type SelectOption,
   T,
 } from "@/ui";
+import { TableSpeedSearch, useTableSpeedSearch } from "@/ui/TableSpeedSearch";
 import { choosePath } from "@/platform/choosePath";
 import { useMergeEditors } from "@/workbench/contributions";
+import { modelServices, protocolLabels } from "@/workbench/modelServices";
 import { Row, SearchLabel, SettingSelect } from "../components/Form";
-import { useSetting } from "../components/context";
-import type { AgentModelCatalog, AgentProvider, FetchTagsMode, VcsKind } from "@/bindings";
+import { useBackgroundOption, useSetting } from "../components/context";
+import type { AgentModelCatalog, AgentProvider, AiModel, AiService, FetchTagsMode, VcsKind } from "@/bindings";
 import type { PageSpec } from "./spec";
 import { BoundToggle, Grid, Indented, RadioRow, TableEditor, ToggleNumber } from "./workflowControls";
 import styles from "./Workflow.module.css";
@@ -185,7 +196,11 @@ function MappingsTable() {
 
   const activeRows = rows.filter((row) => !row.unregistered);
   const unregisteredRows = rows.filter((row) => row.unregistered);
-  const displayedRows = [...activeRows, ...unregisteredRows];
+  const displayedRows = [...activeRows, ...unregisteredRows].map((row) => {
+    const directory = mappingKey(root!.replaceAll("\\", "/"), row.path.replaceAll("\\", "/"));
+    return { ...row, name: directory === "." ? tx("<Project>") : directory };
+  });
+  const search = useTableSpeedSearch(displayedRows.map((row) => row.name));
   const selected = displayedRows.filter((row) => selection.keys.has(row.key));
   const selectedUnregistered = selected.filter((row) => row.unregistered);
   const canAdd = !selectedUnregistered.length || selectedUnregistered.length === selected.length;
@@ -234,16 +249,31 @@ function MappingsTable() {
   const revealRow = useCallback((row: HTMLTableRowElement | null) => {
     row?.scrollIntoView({ block: "nearest" });
   }, []);
-
   return (
     <div className={clsx(styles.tableBox, styles.mappingsTable)}>
       {root && (
         <div className={styles.toolbar} role="toolbar" aria-label={tx("Directory mappings actions")}>
           <IconButton icon="plus" title="Add" size="small" disabled={!canAdd} onClick={() => void add()} />
           <IconButton icon="minus" title="Remove" size="small" disabled={!canRemove} onClick={remove} />
+          <TableSpeedSearch search={search} />
         </div>
       )}
-      <div className={styles.mappingRows}>
+      <div
+        className={styles.mappingRows}
+        tabIndex={root ? 0 : undefined}
+        role="group"
+        aria-label={tx("Directory mappings")}
+        onKeyDown={(e) => {
+          const active = displayedRows.findIndex((row) => row.key === selection.anchor);
+          search.onKeyDown(e, active, (index, extend) => selectMapping(index, extend ? "range" : "single"));
+        }}
+        onBlur={search.clear}
+        onClick={(event) => {
+          if (root && event.target instanceof Element && !event.target.closest("button")) {
+            event.currentTarget.focus({ preventScroll: true });
+          }
+        }}
+      >
         <table className={styles.table} aria-label={tx("Directory mappings")}>
           <colgroup>
             <col />
@@ -261,7 +291,7 @@ function MappingsTable() {
           </thead>
           <tbody>
             {root ? (
-              activeRows.map(renderRow)
+              activeRows.map((_, index) => renderRow(index))
             ) : (
               <tr>
                 <td colSpan={2} className={styles.empty}>
@@ -277,7 +307,7 @@ function MappingsTable() {
                   <T>Unregistered roots</T>
                 </td>
               </tr>
-              {unregisteredRows.map(renderRow)}
+              {unregisteredRows.map((_, index) => renderRow(activeRows.length + index))}
             </tbody>
           )}
         </table>
@@ -285,9 +315,10 @@ function MappingsTable() {
     </div>
   );
 
-  function renderRow(row: (typeof rows)[number]) {
-    const directory = mappingKey(root!.replaceAll("\\", "/"), row.path.replaceAll("\\", "/"));
-    const name = directory === "." ? tx("<Project>") : directory;
+  function renderRow(index: number) {
+    const row = displayedRows[index]!;
+    const { name } = row;
+    const hit = search.matches[index];
     const leaf = name.lastIndexOf("/") + 1;
     const isSelected = selection.keys.has(row.key);
     return (
@@ -296,14 +327,29 @@ function MappingsTable() {
         ref={isSelected && selection.anchor === row.key ? revealRow : undefined}
         aria-selected={isSelected}
         className={clsx(isSelected && styles.selectedRow)}
-        onClick={(event) => selectMapping(event, row)}
+        onClick={(event) => {
+          if (event.currentTarget.contains(event.target as Node)) {
+            search.clear();
+            selectMapping(index, rowSelectionMode(event));
+          }
+        }}
       >
         <td title={row.path}>
           <span className={styles.mappingDirectory}>
             <Icon name="folder" size={16} className={styles.mappingIcon} />
             <span className={styles.mappingPath}>
-              {leaf > 0 && <span className={styles.mappingParent}>{name.slice(0, leaf)}</span>}
-              <span className={styles.mappingName}>{name.slice(leaf)}</span>
+              {leaf > 0 && (
+                <HighlightedText
+                  className={styles.mappingParent}
+                  text={name.slice(0, leaf)}
+                  indices={hit?.filter((i) => i < leaf)}
+                />
+              )}
+              <HighlightedText
+                className={styles.mappingName}
+                text={name.slice(leaf)}
+                indices={hit?.filter((i) => i >= leaf).map((i) => i - leaf)}
+              />
             </span>
           </span>
         </td>
@@ -339,14 +385,12 @@ function MappingsTable() {
     );
   }
 
-  function selectMapping(event: MouseEvent<HTMLTableRowElement>, row: (typeof rows)[number]) {
-    if (!event.currentTarget.contains(event.target as Node)) return;
-    const mode = rowSelectionMode(event);
+  function selectMapping(index: number, mode: ReturnType<typeof rowSelectionMode>) {
+    const row = displayedRows[index]!;
     setSelection(({ keys, anchor }) => {
       if (mode === "toggle" && keys.size === 1 && keys.has(row.key)) {
         return { keys: new Set(), anchor: null };
       }
-      const index = displayedRows.indexOf(row);
       const anchorIndex = displayedRows.findIndex((entry) => entry.key === anchor);
       const next = selectRow(
         displayedRows,
@@ -677,12 +721,49 @@ const PATCH_CREATED: SelectOption[] = [
   { value: "reveal", label: showInFileManagerLabel() },
 ];
 
+const ON_CREATE: SelectOption[] = [
+  { value: "ask", label: "Ask" },
+  { value: "silently", label: "Add silently" },
+  { value: "never", label: "Do not add" },
+];
+
+function CreationConfirmationRows() {
+  const [onCreate] = useSetting<"ask" | "silently" | "never">("vcs.confirmation.onCreate");
+  return (
+    <>
+      <SettingSelect k="vcs.confirmation.onCreate" label="When files are created" options={ON_CREATE} />
+      <Indented>
+        <BoundToggle
+          k="vcs.confirmation.applyToExternalFiles"
+          label="Apply to files created outside OpenIDEA"
+          hint="Automatically add files created by other programs inside the project to Git. Ignored files and files that were already unversioned when this option was enabled or the project opened are left alone. Only available when Add silently is selected."
+          disabled={onCreate !== "silently"}
+        />
+      </Indented>
+    </>
+  );
+}
+
 const INCOMING: SelectOption[] = [
   { value: "auto", label: "Auto" },
   { value: "always", label: "Always" },
   { value: "check", label: "Check without fetching" },
   { value: "never", label: "Never" },
 ];
+
+function IncomingCheckRow() {
+  const background = useBackgroundOption(
+    "Check without fetching looks up remote branch tips. Auto and Always fetch in the background. Auto skips a failing remote for one check before retrying.",
+  );
+  return (
+    <SettingSelect
+      k="vcs.git.incomingCheck"
+      label="Explicitly check for incoming commits on remotes"
+      options={INCOMING}
+      {...background}
+    />
+  );
+}
 
 const FETCH_TAGS: SelectOption<FetchTagsMode>[] = [
   { value: "auto", label: "Auto", detail: "Follow Git config" },
@@ -722,6 +803,23 @@ function MessageLimits() {
 
 const AUTOMATIC = "";
 
+/** The providers with an enabled model; `null` until they are loaded. */
+function useModelProviders(): AiService[] | null {
+  const [services, setServices] = useState<AiService[] | null>(null);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let live = true;
+    modelServices
+      .load()
+      .then((catalog) => live && setServices(catalog.services.filter((s) => s.models.some((m) => m.enabled))))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  return services;
+}
+
 /** The installed coding agents, as the agents feature reports them; empty where agents can't run. */
 function useInstalledAgents(): AgentProvider[] {
   const [agents, setAgents] = useState<AgentProvider[]>([]);
@@ -740,32 +838,51 @@ function useInstalledAgents(): AgentProvider[] {
 
 type ModelCatalog = Pick<AgentModelCatalog, "config" | "thoughtLevels">;
 
-/** The models `agent` offers, from its catalog; asks the agent for it once when it hasn't reported one. */
+/** Reports the model catalog of agent `id`, asking the agent for it once when it hasn't reported one; returns the stop. */
+function watchCatalog(id: string, report: (catalog: AgentModelCatalog) => void): () => void {
+  let live = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let polls = 0;
+  const load = () =>
+    call(commands.agentRefreshModels(id, false, null))
+      .then((c) => {
+        if (!live) return;
+        report(c);
+        if (c.refreshing && ++polls < CATALOG_POLLS) timer = setTimeout(load, CATALOG_POLL_MS);
+      })
+      .catch(() => {});
+  void load();
+  return () => {
+    live = false;
+    clearTimeout(timer);
+  };
+}
+
+/** `catalog` once it lists models, else what `agent` itself reports. */
+const catalogOf = (agent: AgentProvider, catalog: ModelCatalog | undefined): ModelCatalog =>
+  catalog?.config.some((o) => o.category === "model")
+    ? catalog
+    : { config: agent.config, thoughtLevels: agent.thoughtLevels ?? {} };
+
+const modelsOf = (catalog: ModelCatalog | undefined) => catalog?.config.find((o) => o.category === "model");
+
+/** The models `agent` offers, from its catalog. */
 export function useModelCatalog(agent: AgentProvider | undefined): ModelCatalog | undefined {
-  const [catalog, setCatalog] = useState<{ provider: string } & ModelCatalog>();
+  const [catalog, setCatalog] = useState<AgentModelCatalog>();
   const id = agent?.id;
+  useEffect(() => (id ? watchCatalog(id, setCatalog) : undefined), [id]);
+  return agent && catalogOf(agent, catalog?.provider === agent.id ? catalog : undefined);
+}
+
+/** The models of every one of `agents`; their catalogs are only asked for once `wanted`. */
+function useModelCatalogs(agents: readonly AgentProvider[], wanted: boolean) {
+  const [catalogs, setCatalogs] = useState<ReadonlyMap<string, ModelCatalog>>(new Map());
   useEffect(() => {
-    if (!id) return;
-    let live = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let polls = 0;
-    const load = () =>
-      call(commands.agentRefreshModels(id, false, null))
-        .then((c) => {
-          if (!live) return;
-          setCatalog(c);
-          if (c.refreshing && ++polls < CATALOG_POLLS) timer = setTimeout(load, CATALOG_POLL_MS);
-        })
-        .catch(() => {});
-    void load();
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [id]);
-  if (!agent) return undefined;
-  const fresh = catalog?.provider === agent.id && catalog.config.some((o) => o.category === "model");
-  return fresh ? catalog : { config: agent.config, thoughtLevels: agent.thoughtLevels ?? {} };
+    if (!wanted) return;
+    const stops = agents.map((p) => watchCatalog(p.id, (c) => setCatalogs((all) => new Map(all).set(p.id, c))));
+    return () => stops.forEach((stop) => stop());
+  }, [agents, wanted]);
+  return agents.map((agent) => ({ agent, models: modelsOf(catalogOf(agent, catalogs.get(agent.id)))?.values ?? [] }));
 }
 
 const CATALOG_POLL_MS = 1_500;
@@ -791,49 +908,115 @@ function CommitAgentRows() {
   const [agent, setAgent] = useSetting<string>("vcs.commit.agent");
   const [model, setModel] = useSetting<string>("vcs.commit.agentModel");
   const [effort, setEffort] = useSetting<string>("vcs.commit.agentEffort");
+  const services = useModelProviders();
+  const providerId = commitProviderOf(agent);
+  const provider = services?.find((s) => s.id === providerId);
+  const [browsing, setBrowsing] = useState(false);
   const catalog = useModelCatalog(agents.find((p) => p.id === agent));
-  const models = catalog?.config.find((o) => o.category === "model");
+  const models = modelsOf(catalog);
+  const offered = useModelCatalogs(agents, browsing && !agent).filter((o) => o.models.length > 0);
   const shown = model || models?.current;
   const levels = (shown ? catalog?.thoughtLevels[shown] : undefined)?.find((o) => o.category === "thought_level");
   const agentOptions = choiceOptions(
     tx("Automatic (the agent of the latest task)"),
     agents.map((p) => ({ value: p.id, name: p.name })),
-    agent,
+    providerId === null ? agent : AUTOMATIC,
   );
+  if (services?.length || providerId !== null) {
+    agentOptions.push({ value: "providers", label: "Providers", section: true });
+    agentOptions.push(
+      ...(services ?? []).map((s) => ({ value: commitProviderValue(s.id), verbatim: true, label: s.name })),
+    );
+    if (providerId !== null && !provider) {
+      agentOptions.push({ value: agent, label: services ? "Unavailable provider" : "Loading…" });
+    }
+  }
   const pick = (next: string) => {
     if (next === agent) return;
     setAgent(next);
-    setModel(AUTOMATIC);
+    const first = services?.find((s) => s.id === commitProviderOf(next))?.models.find((m) => m.enabled);
+    setModel(first ? commitModelValue(first) : AUTOMATIC);
+    setEffort(AUTOMATIC);
+  };
+  // Without a chosen agent the list has every agent's and provider's models, and choosing one chooses its agent too.
+  const modelOptions =
+    providerId === null
+      ? choiceOptions(tx("The agent's current model"), models?.values ?? [], model)
+      : providerModelOptions(provider?.models ?? [], model);
+  const owners = new Map<string, { agent: string; model: string }>();
+  if (!agent) {
+    for (const { agent: owner, models: values } of offered) {
+      modelOptions.push({ value: owner.id, verbatim: true, label: owner.name, section: true });
+      for (const v of values) {
+        const value = JSON.stringify([owner.id, v.value]);
+        owners.set(value, { agent: owner.id, model: v.value });
+        modelOptions.push({ value, verbatim: true, label: v.name, keywords: owner.name });
+      }
+    }
+    for (const service of services ?? []) {
+      const owner = commitProviderValue(service.id);
+      modelOptions.push({ value: owner, verbatim: true, label: service.name, section: true });
+      for (const option of providerModelOptions(service.models, AUTOMATIC)) {
+        const value = JSON.stringify([owner, option.value]);
+        owners.set(value, { agent: owner, model: option.value });
+        modelOptions.push({ ...option, value, keywords: service.name });
+      }
+    }
+  }
+  const pickModel = (next: string) => {
+    const owner = owners.get(next);
+    if (owner) setAgent(owner.agent);
+    setModel(owner?.model ?? next);
     setEffort(AUTOMATIC);
   };
   return (
     <>
-      <Row label="Agent" hint="Commit messages are short: a fast model with low effort is usually enough.">
+      <Row
+        label="Agent"
+        hint={
+          providerId === null
+            ? "Commit messages are short: a fast model with low effort is usually enough."
+            : "The changes are sent straight to the provider's model, without starting an agent."
+        }
+      >
         <Select value={agent} options={agentOptions} onChange={pick} aria-label={tx("Agent")} />
       </Row>
-      <Row label="Model" disabled={!agent}>
+      <Row label="Model" hint={agent ? undefined : "Choosing a model also chooses its agent."}>
         <Select
           value={model}
-          options={choiceOptions(tx("The agent's current model"), models?.values ?? [], model)}
-          onChange={(next) => {
-            setModel(next);
-            setEffort(AUTOMATIC);
-          }}
-          disabled={!agent}
+          options={modelOptions}
+          onChange={pickModel}
+          onOpen={() => setBrowsing(true)}
+          searchable
+          searchPlaceholder="Search models"
           aria-label={tx("Model")}
         />
       </Row>
-      <Row label="Effort" disabled={!agent}>
+      <Row label="Effort" disabled={!agent || providerId !== null}>
         <Select
           value={effort}
           options={choiceOptions(tx("The agent's default"), levels?.values ?? [], effort)}
           onChange={setEffort}
-          disabled={!agent}
+          disabled={!agent || providerId !== null}
           aria-label={tx("Effort")}
         />
       </Row>
     </>
   );
+}
+
+/** A provider's enabled models, naming the protocol of those it offers over several, and keeping a saved one it dropped. */
+function providerModelOptions(models: readonly AiModel[], saved: string): SelectOption<string>[] {
+  const enabled = models.filter((m) => m.enabled);
+  const options: SelectOption<string>[] = enabled.map((m) => ({
+    value: commitModelValue(m),
+    label: m.id,
+    verbatim: true,
+    detail: enabled.some((o) => o !== m && o.id === m.id) ? protocolLabels[m.protocol] : undefined,
+  }));
+  return saved && !options.some((o) => o.value === saved)
+    ? [...options, { value: saved, verbatim: true, label: commitModelOf(saved).id }]
+    : options;
 }
 
 function AgentInstructionsRow() {
@@ -1078,14 +1261,10 @@ export const VCS_PAGES: PageSpec[] = [
         title: "Confirmation",
         options: [
           {
-            kind: "select",
-            key: "vcs.confirmation.onCreate",
+            kind: "custom",
             label: "When files are created",
-            options: [
-              { value: "ask", label: "Ask" },
-              { value: "silently", label: "Add silently" },
-              { value: "never", label: "Do not add" },
-            ],
+            keywords: ["Add silently", "Apply to files created outside OpenIDEA", "external", "unversioned"],
+            component: CreationConfirmationRows,
           },
           {
             kind: "select",
@@ -1356,14 +1535,7 @@ export const VCS_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Explicitly check for incoming commits on remotes",
             keywords: ["Auto", "Always", "Never", "fetch", "check remote refs"],
-            component: () => (
-              <SettingSelect
-                k="vcs.git.incomingCheck"
-                label="Explicitly check for incoming commits on remotes"
-                options={INCOMING}
-                hint="Check without fetching looks up remote branch tips. Auto and Always fetch in the background. Auto skips a failing remote for one check before retrying."
-              />
-            ),
+            component: IncomingCheckRow,
           },
           {
             kind: "number",

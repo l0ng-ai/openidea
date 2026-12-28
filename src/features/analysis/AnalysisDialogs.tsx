@@ -23,7 +23,8 @@ import {
 } from "@/platform/inspections";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { Button, Checkbox, Dialog, Input, List, listNavigate, Select, Spinner, T } from "@/ui";
-import { ScopeFields, openDialog } from "./dialogs";
+import { openDialog } from "./dialogStack";
+import { ScopeFields } from "./dialogs";
 import { locateDuplicates, loadDuplicateOptions } from "./duplicates";
 import { runInspection, type InspectionTarget } from "./inspect";
 import { runCodeCleanup, runReformat, type CleanupOptions, type ReformatOptions, type ReformatTarget } from "./cleanup";
@@ -135,6 +136,8 @@ function RunInspectionByNameDialog({ onClose }: { onClose: () => void }) {
   const [profile, setProfile] = useState<ProfileId>(activeProfileId);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const [useMask, setUseMask] = useState(false);
+  const [mask, setMask] = useState("");
   const listId = useId();
   const choices = useMemo(() => inspectionChoices(), []);
   const q = query.trim().toLowerCase();
@@ -142,7 +145,7 @@ function RunInspectionByNameDialog({ onClose }: { onClose: () => void }) {
   const run = (choice: InspectionChoice | undefined) => {
     if (!choice) return;
     onClose();
-    void runInspection(scope, profile, choice.target);
+    void runInspection(scope, profile, choice.target, useMask ? mask : "");
   };
   return (
     <Dialog
@@ -203,6 +206,17 @@ function RunInspectionByNameDialog({ onClose }: { onClose: () => void }) {
         />
         <ScopeFields name="inspection-by-name-scope" value={scope} onChange={setScope} />
         <ProfileField value={profile} onChange={setProfile} />
+        <div className={styles.reformatMask}>
+          <Checkbox checked={useMask} onChange={setUseMask} label="File mask:" />
+          <Input
+            className={styles.reformatMaskInput}
+            value={mask}
+            disabled={!useMask}
+            placeholder="*.py, *.ts"
+            onChange={(e) => setMask(e.target.value)}
+            aria-label="File mask"
+          />
+        </div>
         <div className={styles.hint}>
           <T>An inspection that the profile turns off runs too. The profile sets its severity.</T>
         </div>

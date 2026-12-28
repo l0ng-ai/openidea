@@ -1,6 +1,7 @@
 /** Tells signed-in users about new reviews of their plugins and replies to their reviews. */
 import type { ReviewNews } from "@/bindings";
 import { executeAction } from "@/platform/actions";
+import { backgroundRequestsBlocked, onBackgroundRequestsChange } from "@/platform/backgroundRequests";
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { accountAvailable } from "@/workbench/account";
@@ -59,17 +60,20 @@ export function startReviewNews(): () => void {
   };
   const schedule = (delay: number) => {
     clearTimeout(timer);
-    timer = setTimeout(() => void check(), delay);
+    if (!backgroundRequestsBlocked()) timer = setTimeout(() => void check(), delay);
   };
-  let unlisten: (() => void) | undefined;
+  const unlisten: Array<() => void> = [];
   void accountAvailable().then((available) => {
     if (!available || !live) return;
     schedule(FIRST_CHECK);
-    unlisten = onIdeEvent("accountChanged", () => schedule(SIGN_IN_CHECK));
+    unlisten.push(
+      onIdeEvent("accountChanged", () => schedule(SIGN_IN_CHECK)),
+      onBackgroundRequestsChange(() => schedule(FIRST_CHECK)),
+    );
   });
   return () => {
     live = false;
     clearTimeout(timer);
-    unlisten?.();
+    unlisten.forEach((off) => off());
   };
 }

@@ -23,6 +23,9 @@ The `src/ui/openidea/agents/` logos of agents listed in the
 moved onto a group. The registry is licensed under Apache-2.0; the logos remain trademarks of
 their owners.
 
+The `trae` logo is the unmodified path from [Lobe Icons](https://github.com/lobehub/lobe-icons), licensed
+under MIT. TRAE is a trademark of its owner.
+
 ## Microsoft ConPTY
 
 `crates/ide-core/resources/conpty/` contains the unmodified Microsoft Windows Console
@@ -149,7 +152,7 @@ Copyright 2000-2026 JetBrains s.r.o. and contributors. Apache License 2.0 (below
 
 ## JetBrains IntelliJ Platform diff algorithm
 
-`src/features/vcs/comparison/**` is a TypeScript port of the text comparison of
+`src/editor/comparison/**` is a TypeScript port of the text comparison of
 [intellij-community](https://github.com/JetBrains/intellij-community) (Apache-2.0):
 `platform/util/diff` (`com.intellij.util.diff`: Diff, Reindexer, MyersLCS,
 PatienceIntLCS, UniqueLCS; `com.intellij.diff.comparison`: ByLineRt, ByWordRt,

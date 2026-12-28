@@ -4,6 +4,7 @@
  * `ide-core::workflow_settings` defaults). Normalisation never throws.
  */
 import type {
+  AiModel,
   EmptyCherryPickAction,
   FetchTagsMode,
   GitAnnotateMovement,
@@ -21,6 +22,8 @@ export type IncomingCheck = "auto" | "always" | "check" | "never";
 export type BuildToolWindowWhen = "always" | "onError" | "never";
 export type VcsConfirm = "ask" | "silently" | "never";
 export type PatchCreated = "ask" | "no" | "reveal";
+/** When the terminal's completion popup opens by itself. */
+export type CompletionPopupMode = "parameters" | "always" | "never";
 export type CursorShape = "block" | "underline" | "bar";
 
 export interface IssueLinkValid {
@@ -92,9 +95,12 @@ export interface CommitSettingsValid {
   doubleClickOpensDiff: boolean | null;
   /** Team conventions for Generate Commit Message with Agent, added to its prompt. */
   agentInstructions: string;
-  /** The agent Generate Commit Message with Agent uses; empty follows the latest task's agent. */
+  /**
+   * The agent Generate Commit Message with Agent uses; empty follows the latest task's agent.
+   * `service:<id>` asks a model of that provider directly, without an agent (`commitProviderOf`).
+   */
   agent: string;
-  /** That agent's model for commit messages; empty keeps the model the agent would use. */
+  /** That agent's model for commit messages; empty keeps the model the agent would use. `<protocol>:<model>` for a provider. */
   agentModel: string;
   /** That model's thinking level for commit messages; empty keeps the agent's. */
   agentEffort: string;
@@ -115,6 +121,7 @@ export interface VcsSettingsValid {
   commit: CommitSettingsValid;
   confirmation: {
     onCreate: VcsConfirm;
+    applyToExternalFiles: boolean;
     onDelete: VcsConfirm;
     showUpdateOptions: boolean;
     confirmDropCommits: boolean;
@@ -245,6 +252,7 @@ export interface TerminalSettingsValid {
   useProjectSdks: boolean;
   highlightHyperlinks: boolean;
   runCommandsUsingIde: boolean;
+  completionPopup: CompletionPopupMode;
   optionAsMeta: boolean;
   escapeToEditor: boolean;
   cursorShape: CursorShape;
@@ -362,7 +370,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       autoUpdateOnPushRejected: false,
       warnCrlf: true,
       warnDetachedHead: true,
-      incomingCheck: "auto",
+      incomingCheck: "check",
       incomingCheckInterval: 15,
       fetchTagsMode: "auto",
       protectedBranches: "master; main",
@@ -409,6 +417,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     },
     confirmation: {
       onCreate: "ask",
+      applyToExternalFiles: false,
       onDelete: "ask",
       showUpdateOptions: true,
       confirmDropCommits: true,
@@ -495,6 +504,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     useProjectSdks: false,
     highlightHyperlinks: true,
     runCommandsUsingIde: true,
+    completionPopup: "parameters",
     optionAsMeta: false,
     escapeToEditor: false,
     cursorShape: "block",
@@ -615,6 +625,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
     },
     confirmation: {
       onCreate: oneOf(conf.onCreate, confirm, d.confirmation.onCreate),
+      applyToExternalFiles: bool(conf.applyToExternalFiles, d.confirmation.applyToExternalFiles),
       onDelete: oneOf(conf.onDelete, confirm, d.confirmation.onDelete),
       showUpdateOptions: bool(conf.showUpdateOptions, d.confirmation.showUpdateOptions),
       confirmDropCommits: bool(conf.confirmDropCommits, d.confirmation.confirmDropCommits),
@@ -782,6 +793,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     useProjectSdks: bool(v.useProjectSdks, d.useProjectSdks),
     highlightHyperlinks: bool(v.highlightHyperlinks, d.highlightHyperlinks),
     runCommandsUsingIde: bool(v.runCommandsUsingIde, d.runCommandsUsingIde),
+    completionPopup: oneOf(v.completionPopup, ["parameters", "always", "never"] as const, d.completionPopup),
     optionAsMeta: bool(v.optionAsMeta, d.optionAsMeta),
     escapeToEditor: bool(v.escapeToEditor, d.escapeToEditor),
     cursorShape: oneOf(v.cursorShape, ["block", "underline", "bar"] as const, d.cursorShape),
@@ -1018,4 +1030,21 @@ export function agentRunSettings(): AgentRunSettingsValid {
 export function useAgentRunSettings(): AgentRunSettingsValid {
   const raw = useProject((p) => obj(p.settings).mcpServer);
   return validateAgentRuns(raw);
+}
+
+const PROVIDER_PREFIX = "service:";
+
+/** The `vcs.commit.agent` value that asks the provider `service` directly. */
+export const commitProviderValue = (service: string) => `${PROVIDER_PREFIX}${service}`;
+
+/** The provider a `vcs.commit.agent` value names; `null` for an agent. */
+export const commitProviderOf = (agent: string): string | null =>
+  agent.startsWith(PROVIDER_PREFIX) ? agent.slice(PROVIDER_PREFIX.length) : null;
+
+/** The `vcs.commit.agentModel` value of a provider's model: the same name can be offered over several protocols. */
+export const commitModelValue = (model: Pick<AiModel, "id" | "protocol">) => `${model.protocol}:${model.id}`;
+
+export function commitModelOf(value: string): Pick<AiModel, "id" | "protocol"> {
+  const colon = value.indexOf(":");
+  return { protocol: value.slice(0, colon) as AiModel["protocol"], id: value.slice(colon + 1) };
 }

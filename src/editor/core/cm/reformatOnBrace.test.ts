@@ -604,4 +604,66 @@ describe("Smart Keys: Reformat block on typing '}'", () => {
     await flush();
     expect(view.state.doc.toString()).toBe("if (ok) {\ndoIt();\n}\nnext();");
   });
+
+  describe("templates that mix code and markup", () => {
+    const load = async (mode: string) => (await loadSupport(findLanguageDescription(mode, "")!))!;
+
+    it.each([
+      ["php", "PHP", "<ul>\n  <?php if ($a) { ?>\n    <li>x</li>\n    <pre>\n  a\n     b</pre>\n  <?php | ?>\n</ul>"],
+      ["php", "PHP", "<?php if ($a) { ?>\n  <p>x</p>\n<?php } else { ?>\n    <p>\n y</p>\n<?php | ?>"],
+      ["php", "PHP", "<?php\nfunction render() {\n  $b = 1;\n  ?>\n  <pre>\n a</pre>\n  <?php\n|"],
+      ["jsp", "JSP", "<ul>\n  <% if (a) { %>\n    <li>x</li>\n    <pre>\n  a\n     b</pre>\n  <% | %>\n</ul>"],
+      ["gsp", "GSP", "<ul>\n  <% if (a) { %>\n    <li>x</li>\n    <pre>\n  a\n     b</pre>\n  <% | %>\n</ul>"],
+      ["gsp", "GSP", "<div>{ ${a}\n<pre>\n  a\n     b</pre>\n|</div>"],
+    ])("leaves the markup between the tags alone in %s (%#)", async (language, mode, doc) => {
+      const view = make(doc, { support: await load(mode), language, path: `/p/a.${language}` });
+      type(view, "}");
+      await flush();
+      expect(show(view)).toBe(doc.replace("|", "}|"));
+    });
+
+    it.each([
+      [
+        "php",
+        "PHP",
+        "<ul>\n    <?php if ($a) {\n  foo();\n       bar();\n  | ?>\n</ul>",
+        "<ul>\n    <?php if ($a) {\n        foo();\n        bar();\n    }| ?>\n</ul>",
+      ],
+      [
+        "php",
+        "PHP",
+        "<p>\n x</p>\n<?php if ($a) {\n  foo(); ?><b>x</b><?php bar();\n       baz();\n|",
+        "<p>\n x</p>\n<?php if ($a) {\n    foo(); ?><b>x</b><?php bar();\n    baz();\n}|",
+      ],
+      [
+        "jsp",
+        "JSP",
+        "<%\n    if (a) {\n  x();\n       y();\n  |\n%>",
+        "<%\n    if (a) {\n        x();\n        y();\n    }|\n%>",
+      ],
+      [
+        "jsp",
+        "JSP",
+        "<script>\n    if (a) {\n  x(<%= b %>);\n       y();\n  |\n</script>",
+        "<script>\n    if (a) {\n        x(<%= b %>);\n        y();\n    }|\n</script>",
+      ],
+      [
+        "php",
+        "PHP",
+        "<?php $x = 1; ?>\n<script>\n    if (a) {\n  x();\n       y();\n  |\n</script>",
+        "<?php $x = 1; ?>\n<script>\n    if (a) {\n        x();\n        y();\n    }|\n</script>",
+      ],
+      [
+        "php",
+        "PHP",
+        "<p>\n x</p>\n<script>\n    if (a) {\n  x(<?= $b ?>);\n       y();\n  |\n</script>\n<?php f(); ?>",
+        "<p>\n x</p>\n<script>\n    if (a) {\n        x(<?= $b ?>);\n        y();\n    }|\n</script>\n<?php f(); ?>",
+      ],
+    ])("still reformats a block of code in %s (%#)", async (language, mode, doc, expected) => {
+      const view = make(doc, { support: await load(mode), language, path: `/p/a.${language}` });
+      type(view, "}");
+      await flush();
+      expect(show(view)).toBe(expected);
+    });
+  });
 });

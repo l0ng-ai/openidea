@@ -3,12 +3,14 @@
  * IDEA a new search replaces the selected tab unless that tab is pinned.
  */
 import { create } from "zustand";
+import { whenAllSynced } from "@/editor/api";
 import { call, commands, nextRequestId, type SearchQuery } from "@/platform/ipc";
 import type { FindResultsSource } from "@/workbench/contributions";
 import type { MenuItem } from "@/ui";
 import { loadJson, saveJson } from "../common/open";
 import { maybeToolWindowService } from "../common/services";
 import { cancelRequest, streamSearch } from "@/platform/textSearch";
+import { NO_MARKS, excludedIn, excludedStarts, renewedKeys, type ReplaceMarks } from "./replaceFlow";
 import { FindSession, IDLE, countFileMatches, type FindDeps, type FindState } from "./session";
 
 export interface FindTab {
@@ -32,6 +34,12 @@ interface FindWindowState {
 
 export const useFindWindow = create<FindWindowState>(() => ({ tabs: [], active: null }));
 
+/** Excluded (⌫) / replaced usages per Find tab, shared by the view and the export action. */
+export const useFindMarks = create<{ byTab: Record<number, ReplaceMarks> }>(() => ({ byTab: {} }));
+export const setFindMarks = (tab: number, marks: ReplaceMarks) =>
+  useFindMarks.setState((s) => ({ byTab: { ...s.byTab, [tab]: marks } }));
+const marksOf = (tab: number) => useFindMarks.getState().byTab[tab] ?? NO_MARKS;
+
 export function ipcFindDeps(): FindDeps {
   return {
     validate: (q) => call(commands.searchValidate(q, null)).then(() => undefined),
@@ -42,11 +50,21 @@ export function ipcFindDeps(): FindDeps {
 }
 
 const sessions = new Map<number, FindSession>();
+/** Per tab, the keys excluded usages have in new results, until those are shown. */
+const renewed = new Map<number, Map<string, readonly string[]>>();
 let nextTab = 1;
 const MAX_TABS = 8;
 
 function patchTab(id: number, patch: Partial<FindTab>) {
   useFindWindow.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
+}
+
+function renewMarks(id: number) {
+  const keys = renewed.get(id);
+  renewed.delete(id);
+  if (!keys?.size) return;
+  const marks = marksOf(id);
+  setFindMarks(id, { ...marks, excluded: new Set([...marks.excluded].flatMap((key) => keys.get(key) ?? [key])) });
 }
 
 export interface OpenInFindWindowOptions {
@@ -63,7 +81,10 @@ export function openInFindWindow(
   { replacement = null, preserveCase = false, newTab = false, deps = ipcFindDeps() }: OpenInFindWindowOptions = {},
 ) {
   const id = nextTab++;
-  const session = new FindSession(deps, (state) => patchTab(id, { state }));
+  const session = new FindSession(deps, (state) => {
+    renewMarks(id);
+    patchTab(id, { state });
+  });
   sessions.set(id, session);
   useFindWindow.setState((s) => {
     const tab: FindTab = { id, title, query, replacement, preserveCase, state: IDLE };
@@ -122,9 +143,25 @@ export function rerunActiveFindTab() {
   if (id != null) rerunFindTab(id);
 }
 
-export function rerunFindTab(id: number) {
+/** Usages stay excluded where their code is now; those in `replaced` files have been moved already. */
+export function rerunFindTab(id: number, replaced: readonly string[] = []) {
   const tab = useFindWindow.getState().tabs.find((t) => t.id === id);
-  if (tab) void sessions.get(id)?.search(tab.query);
+  const session = sessions.get(id);
+  if (!tab || !session) return;
+  renewMarks(id);
+  session.forget(replaced);
+  void session.search(tab.query, async () => {
+    // The search reads the backend's text: with edits still to be sent, its lines are others than here.
+    if (marksOf(id).excluded.size) await whenAllSynced();
+    const started = excludedStarts(marksOf(id), (path) => session.fileOf(path));
+    return (path, old, now) => {
+      for (const key of excludedIn(marksOf(id), path)) {
+        let keys = renewed.get(id);
+        if (!keys) renewed.set(id, (keys = new Map()));
+        keys.set(key, renewedKeys(key, started.get(key), old, now));
+      }
+    };
+  });
 }
 
 export function stopFindTab(id: number) {

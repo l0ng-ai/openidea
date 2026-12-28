@@ -27,7 +27,12 @@ import { executeAction, registerActions, type Action, type ActionContext } from 
 import { getContext, type ContextKeys } from "@/platform/context";
 import { activeEditor, focusedCellEditor, focusedDiffPane } from "@/editor/api";
 import { focusedSoftWrapSurface } from "@/workbench/softWrap";
-import { resetSurfaceFontZoom, stepFocusedSurfaceFontZoom, stepSurfaceFontZoomIn } from "@/workbench/contributions";
+import {
+  resetSurfaceFontZoom,
+  stepFocusedSurfaceFontZoom,
+  stepSurfaceFontZoomIn,
+  notifications,
+} from "@/workbench/contributions";
 import { editorController, useGotoLine, useTabs } from "./controller";
 import {
   addCaretsToLineEnds,
@@ -96,8 +101,8 @@ import {
   unfoldAtCaret,
 } from "./cm/folding";
 import { fillParagraph } from "./cm/fillParagraph";
-import { markdownLinkChange, toggleMarkdownLink } from "./cm/markdownLink";
-import { markdownStyleChange, toggleMarkdownStyle, type MarkdownStyle } from "./cm/markdownStyle";
+import { markdownEditing } from "./cm/markdownEditing";
+import type { MarkdownStyle } from "./cm/markdownStyle";
 import { cursorLineEnd } from "./cm/smartKeys";
 import { convertIndentsToSpaces, convertIndentsToTabs, reverseLines, sortLines, uniqueLines } from "./cm/lines";
 import { canEscapeEntities, escapeEntities } from "./cm/escapeEntities";
@@ -177,7 +182,6 @@ import {
 import { useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
 import { editorPrefs, wordMoveMode } from "@/platform/editorSettings";
-import { notifications } from "@/workbench/contributions";
 import {
   canSelectAdjacentContent,
   selectAdjacentContent,
@@ -999,6 +1003,30 @@ const schemeSwitch = (id: string, title: string, key: SchemeSwitch, keywords: st
 
 // ---------------------------------------------------------------------------------
 
+/**
+ * Opens the menu a right-click opens: at the caret of the focused editor, on the selected row of a
+ * list or tree, else on the focused element.
+ */
+function showContextMenuAtFocus() {
+  const active = document.activeElement;
+  if (!active) return;
+  const at = (target: Element, x: number, y: number) =>
+    target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+  const view = active instanceof HTMLElement ? EditorView.findFromDOM(active) : null;
+  if (view) {
+    const caret = view.state.selection.main.head;
+    view.dispatch({ effects: EditorView.scrollIntoView(caret) });
+    const box = view.coordsAtPos(caret) ?? view.dom.getBoundingClientRect();
+    at(view.contentDOM, box.left, (box.top + box.bottom) / 2);
+    return;
+  }
+  // Lists and trees keep the focus on the container and name the current row.
+  const row = active.getAttribute("aria-activedescendant");
+  const target = (row && document.getElementById(row)) || active;
+  const box = target.getBoundingClientRect();
+  at(target, (box.left + box.right) / 2, (box.top + box.bottom) / 2);
+}
+
 export function registerEditorActions(): () => void {
   const ctrl = editorController();
   const cycleTabs = (delta: 1 | -1) => {
@@ -1071,8 +1099,8 @@ export function registerEditorActions(): () => void {
     markdownAction(
       id,
       title,
-      (view) => toggleMarkdownStyle(view, style),
-      (state) => markdownStyleChange(state, style) !== null,
+      (view) => markdownEditing()?.toggleMarkdownStyle(view, style),
+      (state) => !!markdownEditing()?.markdownStyleChange(state, style),
       keywords,
     );
   const completionOpen = (view: EditorView) => completionStatus(view.state) === "active";
@@ -1754,8 +1782,8 @@ export function registerEditorActions(): () => void {
     markdownAction(
       "markdown.createLink",
       "Create Link",
-      toggleMarkdownLink,
-      (state) => markdownLinkChange(state) !== null,
+      (view) => markdownEditing()?.toggleMarkdownLink(view),
+      (state) => !!markdownEditing()?.markdownLinkChange(state),
       ["remove link", "insert link", "url"],
     ),
     edit("code.convertIndentsToSpaces", "Convert Indents to Spaces", (v) => convertIndentsToSpaces(v), {
@@ -2462,15 +2490,24 @@ export function registerEditorActions(): () => void {
       },
     },
     {
+      // No default shortcut: Shift+F10 is Run in several keymaps, and the browser and the views
+      // handle the Menu key.
+      id: "edit.showContextMenu",
+      title: "Show Context Menu",
+      category: "Edit",
+      keywords: ["context menu", "right click", "popup menu"],
+      run: showContextMenuAtFocus,
+    },
+    {
       id: "file.save",
       title: "Save All",
       category: "File",
       keywords: ["save"],
-      // `{ skipUntitled: true }`: an automatic save, which leaves untitled buffers alone.
+      // `{ skipUntitled: true }`: an automatic save, which leaves untitled buffers and files changed on disk alone.
       run: ({ arg }) =>
         ctrl.saveAll(
           typeof arg === "object" && arg !== null && (arg as { skipUntitled?: unknown }).skipUntitled === true
-            ? { skipUntitled: true }
+            ? { skipUntitled: true, keepDiskChanges: true }
             : undefined,
         ),
     },

@@ -372,7 +372,7 @@ pub fn encode(text: &str, encoding: &str, has_bom: bool) -> IdeResult<Vec<u8>> {
 static TMP_COUNTER: AtomicU32 = AtomicU32::new(0);
 const TMP_MARKER: &str = ".openidea-tmp-";
 
-fn temp_path_for(target: &Path) -> PathBuf {
+pub(crate) fn temp_path_for(target: &Path) -> PathBuf {
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     target.with_file_name(format!(".{name}{TMP_MARKER}{}-{n}", std::process::id()))

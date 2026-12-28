@@ -244,6 +244,7 @@ struct State {
     font_decorations: BTreeMap<(String, String), Vec<FontDecoration>>,
     font_labels: BTreeMap<(String, String), Vec<FontInlineLabel>>,
     file_decorations: BTreeMap<(String, String), FileDecoration>,
+    editor_notices: BTreeMap<(String, String), EditorNotice>,
     file_notes: BTreeMap<(String, String), (String, Option<String>)>,
     file_icons: BTreeMap<(String, String), (String, Option<String>)>,
     revealed_ranges: Vec<Range>,
@@ -261,6 +262,7 @@ struct State {
     refreshed: Vec<String>,
     line_marker_refreshes: Vec<(String, Option<String>)>,
     tab_title_refreshes: Vec<(String, Option<String>)>,
+    inlay_hint_refreshes: Vec<(String, Option<String>)>,
     rendered_doc_refreshes: Vec<(String, Option<String>)>,
     project_view_refreshes: Vec<(String, Option<String>)>,
     project_view_selections: Vec<(String, String, bool)>,
@@ -306,6 +308,8 @@ struct State {
     lsp_document_symbols: BTreeMap<(String, String), Vec<SymbolInfo>>,
     mcp_stdio: Option<Vec<String>>,
     extension_points: BTreeMap<String, Vec<crate::Contribution>>,
+    plugin_apis: BTreeMap<(String, String), Result<String, Error>>,
+    plugin_api_calls: Vec<MockApiCall>,
     run_targets: BTreeMap<(String, String), crate::PluginRunTargetWithOverrides>,
     run_configurations: BTreeMap<String, crate::PluginRunConfiguration>,
     execution_configurations: BTreeMap<String, crate::PluginExecutionConfiguration>,
@@ -330,6 +334,15 @@ struct State {
     locale: Option<String>,
     appearance: Appearance,
     http_environments: BTreeMap<String, String>,
+}
+
+/// A call the plugin made to another plugin's API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MockApiCall {
+    pub api: String,
+    pub method: String,
+    /// JSON, as the plugin passed it.
+    pub params: Option<String>,
 }
 
 /// What the plugin sent a language server.
@@ -559,6 +572,10 @@ impl MockHost {
     /// Tree decoration snapshots keyed by (set id, absolute path).
     pub fn file_decorations(&self) -> BTreeMap<(String, String), FileDecoration> {
         self.state.borrow().file_decorations.clone()
+    }
+    /// Current editor notices by (notice id, absolute path).
+    pub fn editor_notices(&self) -> BTreeMap<(String, String), EditorNotice> {
+        self.state.borrow().editor_notices.clone()
     }
     /// `(set, path)` → `(note, tooltip)` set with `set_file_note`.
     pub fn file_notes(&self) -> BTreeMap<(String, String), (String, Option<String>)> {
@@ -938,6 +955,11 @@ impl MockHost {
         self.state.borrow().line_marker_refreshes.clone()
     }
 
+    /// Project roots and optional paths passed to [`crate::Project::refresh_inlay_hints`], in order.
+    pub fn inlay_hint_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().inlay_hint_refreshes.clone()
+    }
+
     /// Refresh requests recorded for editor tab titles.
     pub fn tab_title_refreshes(&self) -> Vec<(String, Option<String>)> {
         self.state.borrow().tab_title_refreshes.clone()
@@ -1228,6 +1250,19 @@ impl MockHost {
     /// The notifications the plugin sent to language servers, in order.
     pub fn language_server_notifications(&self) -> Vec<MockServerMessage> {
         self.state.borrow().lsp_notifications.clone()
+    }
+    /// Makes another plugin answer `method` of its `api` with `answer` (JSON, or its error).
+    /// An API with no answer set is not installed: calls to it are not-found.
+    pub fn set_plugin_api(&self, api: &str, method: &str, answer: Result<&str, Error>) {
+        self.state.borrow_mut().plugin_apis.insert((api.into(), method.into()), answer.map(str::to_owned));
+    }
+    /// The calls the plugin made to other plugins' APIs, in order.
+    pub fn plugin_api_calls(&self) -> Vec<MockApiCall> {
+        self.state.borrow().plugin_api_calls.clone()
+    }
+    /// The open project, to call an [`ApiProvider`](crate::ApiProvider) as the IDE does.
+    pub fn project(&self) -> crate::Project {
+        self.invocation().project().expect("the mock has a project")
     }
     /// Configures only argv discovery; the mock has no token or URL.
     pub fn set_mcp_stdio_command(&self, command: Option<Vec<String>>) {
@@ -2405,6 +2440,11 @@ pub mod current {
         Ok(())
     }
 
+    pub fn project_refresh_inlay_hints(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.inlay_hint_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
+    }
+
     pub fn project_apply_document_edits(
         project: &ProjectRes,
         path: &str,
@@ -2841,6 +2881,45 @@ pub mod current {
             s.file_decorations.retain(|(id, _), _| id != set);
             s.file_notes.retain(|(id, _), _| id != set);
             s.file_icons.retain(|(id, _), _| id != set);
+            Ok(())
+        })
+    }
+    fn check_notice_id(s: &State, id: &str) -> Result<(), Error> {
+        require(s, "project.read")?;
+        if id.is_empty() || id.len() > 128 {
+            return Err(Error::Invalid("notice id must be 1-128 bytes".into()));
+        }
+        Ok(())
+    }
+    pub fn set_editor_notice(path: &str, id: &str, notice: &EditorNotice) -> Result<(), Error> {
+        with(|s| {
+            check_notice_id(s, id)?;
+            let path = decoration_path(s, path)?;
+            if notice.text.trim().is_empty()
+                || notice.text.chars().count() > 256
+                || notice.text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            {
+                return Err(Error::Invalid("a notice is one non-empty line of at most 256 characters".into()));
+            }
+            check_card_actions(&notice.actions)?;
+            if notice.actions.len() > 3 || notice.actions.iter().any(|a| !s.declared_commands.contains(&a.command)) {
+                return Err(Error::Invalid("at most 3 actions with declared commands per notice".into()));
+            }
+            let key = (id.to_owned(), path);
+            let keys = s.editor_notices.keys().filter(|k| **k != key);
+            let ids: BTreeSet<_> = keys.clone().map(|(i, _)| i.as_str()).chain([id]).collect();
+            if ids.len() > 16 || keys.filter(|(_, p)| *p == key.1).count() >= 3 {
+                return Err(Error::Invalid("at most 16 notice ids and 3 notices per file".into()));
+            }
+            s.editor_notices.insert(key, notice.clone());
+            Ok(())
+        })
+    }
+    pub fn clear_editor_notice(path: Option<&str>, id: &str) -> Result<(), Error> {
+        with(|s| {
+            check_notice_id(s, id)?;
+            let path = path.map(|p| decoration_path(s, p)).transpose()?;
+            s.editor_notices.retain(|(i, p), _| i != id || path.as_ref().is_some_and(|file| p != file));
             Ok(())
         })
     }
@@ -3981,6 +4060,33 @@ pub mod current {
             let answer = s.lsp_responses.get(&(server.to_owned(), method.to_owned())).cloned();
             s.lsp_requests.push(message);
             answer.ok_or_else(|| Error::Failed(format!("{server}: method not found: {method}")))
+        })
+    }
+    pub fn plugin_api_call(
+        _project: &ProjectRes,
+        api: &str,
+        method: &str,
+        params: Option<&str>,
+    ) -> Result<String, Error> {
+        with(|s| {
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            if !s.plugin_apis.keys().any(|(known, _)| known == api) {
+                return Err(Error::NotFound(format!("{api} is not available")));
+            }
+            require(s, &format!("plugin:{api}"))?;
+            let answer = s
+                .plugin_apis
+                .get(&(api.to_owned(), method.to_owned()))
+                .cloned()
+                .ok_or_else(|| Error::NotFound(format!("{api} has no method {method}")))?;
+            s.plugin_api_calls.push(MockApiCall {
+                api: api.into(),
+                method: method.into(),
+                params: params.map(str::to_owned),
+            });
+            answer
         })
     }
     pub fn lsp_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {

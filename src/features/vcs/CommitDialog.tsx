@@ -110,6 +110,10 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
   const runner = useCommitRunner(included, onClose);
   const diff = useCommit((s) => s.dialogDiffPreview);
   const [initialSize] = useState(loadCommitDialogSize);
+  // Not cleared in the store: Local Changes shares it, and its Commit… starts from it.
+  const list = useCommit((s) => s.dialogList);
+  const [left, setLeft] = useState({ list, selection: null as readonly string[] | null });
+  if (left.list !== list) setLeft({ list, selection: useCommit.getState().selection });
   return (
     <Dialog
       open
@@ -194,7 +198,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
               <SplitHandle />
               <SplitPanel id="diff" defaultSize="40%" minSize="120px">
                 <div className={styles.diff} role="region" aria-label={tx("Diff")}>
-                  <DialogDiffPreview />
+                  <DialogDiffPreview left={left.selection} />
                 </div>
               </SplitPanel>
             </>

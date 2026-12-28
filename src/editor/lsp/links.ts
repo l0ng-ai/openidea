@@ -131,36 +131,53 @@ export function looksLikePath(value: string): boolean {
   return /\//.test(bare) || /^\.{0,2}[\w@~-][\w.@~-]*\.[A-Za-z0-9]{1,8}$/.test(bare);
 }
 
+/** Longest `href = ` looked for before a quoted string. */
+const MAX_ATTRIBUTE = 200;
+
+interface TargetText {
+  value: string;
+  from: number;
+  /** It may be a bare `#fragment`. */
+  fragment: boolean;
+}
+
+/** The quoted strings and unquoted targets of `line` with `col` in them; a line can hold a whole minified file. */
+function* stringsAround(line: string, col: number): Generator<TargetText> {
+  for (const m of line.matchAll(QUOTED_RE)) {
+    const from = m.index + 1;
+    if (from > col) break;
+    const value = m[1] ?? m[2] ?? m[3] ?? "";
+    if (col > from + value.length) continue;
+    const before = line.slice(Math.max(0, m.index - MAX_ATTRIBUTE), m.index);
+    yield { value, from, fragment: /\bhref\s*=\s*$/i.test(before) };
+  }
+  for (const m of line.matchAll(BARE_RE)) {
+    if (m.index > col) break;
+    const value = m[1] ?? m[2] ?? "";
+    const from = m.index + m[0].indexOf(value);
+    if (from <= col && col <= from + value.length) yield { value, from, fragment: m[1] !== undefined };
+  }
+}
+
 /** A URL or path-like quoted string at `offset`, found on its line. */
 export function textReference(text: Text, offset: number): Reference | null {
   const line = text.lineAt(offset);
   const col = offset - line.from;
   for (const m of line.text.matchAll(URL_RE)) {
-    if (col >= m.index && col <= m.index + m[0].length)
+    if (m.index > col) break;
+    if (col <= m.index + m[0].length)
       return { kind: "url", from: line.from + m.index, to: line.from + m.index + m[0].length, url: m[0] };
   }
   const module = modulePath(line.text, col);
   if (module) return { kind: "path", from: line.from + module.from, to: line.from + module.to, value: module.value };
-  const strings = [
-    ...[...line.text.matchAll(QUOTED_RE)].map((m) => ({
-      value: m[1] ?? m[2] ?? m[3] ?? "",
-      from: m.index + 1,
-      fragment: /\bhref\s*=\s*$/i.test(line.text.slice(0, m.index)),
-    })),
-    ...[...line.text.matchAll(BARE_RE)].map((m) => {
-      const value = m[1] ?? m[2] ?? "";
-      return { value, from: m.index + m[0].indexOf(value), fragment: m[1] !== undefined };
-    }),
-  ];
-  for (const { value, from, fragment } of strings) {
+  for (const { value, from, fragment } of stringsAround(line.text, col)) {
     const rooted = contextRooted(value);
     if (rooted) {
       const start = from + rooted.offset;
       if (col < start || col > start + rooted.path.length) continue;
       return { kind: "path", from: line.from + start, to: line.from + start + rooted.path.length, value: rooted.path };
     }
-    if (col < from || col > from + value.length || (!looksLikePath(value) && !(fragment && /^#[^\s]+$/.test(value))))
-      continue;
+    if (!looksLikePath(value) && !(fragment && /^#[^\s]+$/.test(value))) continue;
     return { kind: "path", from: line.from + from, to: line.from + from + value.length, value };
   }
   return null;

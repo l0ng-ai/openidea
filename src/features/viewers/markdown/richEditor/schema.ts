@@ -15,9 +15,13 @@ import {
   type Editor,
   type Extensions,
 } from "@tiptap/react";
+import type { Mark as ProseMirrorMark, Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
+import { classifyTableToken } from "../render";
 import { CodeBlockNodeView, ImageNodeView, MathNodeView, RawBlockNodeView } from "./NodeViews";
 import type { TableAlign } from "./markdownCodec";
 
@@ -308,6 +312,123 @@ const MarkdownSourceAttributes = Extension.create({
   },
 });
 
+const tableTokenWrappingKey = new PluginKey<DecorationSet>("markdownTableTokenWrapping");
+
+function pushTokenDecoration(out: Decoration[], from: number, to: number, text: string, onlyBreakable = false): void {
+  const kind = classifyTableToken(text);
+  if (kind === "breakable") out.push(Decoration.inline(from, to, { "data-md-breakable": "" }));
+  else if (!onlyBreakable && kind === "nowrap") out.push(Decoration.inline(from, to, { "data-md-nowrap": "" }));
+}
+
+function collectCellParagraphDecorations(para: ProseMirrorNode, contentStart: number, out: Decoration[]): void {
+  let codeRun: { from: number; to: number; text: string } | null = null;
+  let linkRun: {
+    mark: ProseMirrorMark;
+    from: number;
+    to: number;
+    hasCode: boolean;
+    fullText: string;
+    nonCode: Array<{ from: number; to: number; text: string }>;
+  } | null = null;
+
+  const flushCode = () => {
+    if (!codeRun) return;
+    pushTokenDecoration(out, codeRun.from, codeRun.to, codeRun.text);
+    codeRun = null;
+  };
+  const flushLink = () => {
+    if (!linkRun) return;
+    if (!linkRun.hasCode) {
+      pushTokenDecoration(out, linkRun.from, linkRun.to, linkRun.fullText);
+    } else {
+      for (const seg of linkRun.nonCode) {
+        pushTokenDecoration(out, seg.from, seg.to, seg.text, true);
+      }
+    }
+    linkRun = null;
+  };
+
+  para.forEach((child, offset) => {
+    const from = contentStart + offset;
+    const to = from + child.nodeSize;
+    const hasCodeMark = child.marks.some((m) => m.type.name === "code");
+    const linkMark = child.marks.find((m) => m.type.name === "link") ?? null;
+
+    if (hasCodeMark && child.isText && child.text) {
+      if (codeRun && codeRun.to === from) {
+        codeRun.to = to;
+        codeRun.text += child.text;
+      } else {
+        flushCode();
+        codeRun = { from, to, text: child.text };
+      }
+    } else {
+      flushCode();
+    }
+
+    if (linkMark) {
+      const piece = child.isText ? (child.text ?? "") : " ";
+      if (linkRun && linkRun.mark.eq(linkMark) && linkRun.to === from) {
+        linkRun.to = to;
+        linkRun.hasCode ||= hasCodeMark;
+        linkRun.fullText += piece;
+      } else {
+        flushLink();
+        linkRun = { mark: linkMark, from, to, hasCode: hasCodeMark, fullText: piece, nonCode: [] };
+      }
+      if (!hasCodeMark && child.isText && child.text) {
+        const last = linkRun.nonCode.at(-1);
+        if (last && last.to === from) {
+          last.to = to;
+          last.text += child.text;
+        } else {
+          linkRun.nonCode.push({ from, to, text: child.text });
+        }
+      }
+    } else {
+      flushLink();
+    }
+  });
+
+  flushCode();
+  flushLink();
+}
+
+function buildTableTokenDecorations(doc: ProseMirrorNode): DecorationSet {
+  const out: Decoration[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === "tableCell" || node.type.name === "tableHeader") {
+      node.forEach((child, offset) => {
+        if (child.isTextblock) collectCellParagraphDecorations(child, pos + 1 + offset + 1, out);
+      });
+      return false;
+    }
+    return !node.isTextblock && !node.isLeaf;
+  });
+  return out.length ? DecorationSet.create(doc, out) : DecorationSet.empty;
+}
+
+/** Applies the same short-nowrap / long-breakable wrapping hints to Live Preview table cells as Preview Only. */
+const MarkdownTableTokenWrapping = Extension.create({
+  name: "markdownTableTokenWrapping",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: tableTokenWrappingKey,
+        state: {
+          init: (_, state) => buildTableTokenDecorations(state.doc),
+          apply: (tr, value, _oldState, newState) => (tr.docChanged ? buildTableTokenDecorations(newState.doc) : value),
+        },
+        props: {
+          decorations(state) {
+            return tableTokenWrappingKey.getState(state) ?? DecorationSet.empty;
+          },
+        },
+      }),
+    ];
+  },
+});
+
 function stripControlAndSpace(value: string): string {
   let out = "";
   for (const ch of value) {
@@ -379,6 +500,7 @@ export function createMarkdownTipTapExtensions(): Extensions {
     MarkdownRawBlock,
     MarkdownLiteral,
     MarkdownSourceAttributes,
+    MarkdownTableTokenWrapping,
   ];
 }
 

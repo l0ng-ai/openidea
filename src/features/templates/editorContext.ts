@@ -145,29 +145,36 @@ function usesName(expr: string, name: string, language: string): boolean {
 export function suggestVariableName(expr: string, language: string, fallback = "value"): string {
   const snake = language === "rust" || language === "python";
   const cFamily = C_LANGS.includes(language);
+  const php = language === "php";
   // An initializer (C# `new Person { Name = n }`, C++ `Point{x, y}`) doesn't name the value.
   let source = language === "csharp" || cFamily ? expr.replace(/\{[^]*\}/, "") : expr;
   // `std::map<int, std::vector<int>>`
   if (cFamily) while (/<[^<>]*>/.test(source)) source = source.replace(/<[^<>]*>/g, "");
+  if (php) source = source.replace(STRING, "").replace(/\$/g, "");
   const cleaned = source
     .replace(/<[^<>()]*>/g, "")
     .replace(/\((?:[^()]|\([^()]*\))*\)|\[(?:[^[\]])*\]/g, "")
     .replace(/[?!&*]/g, "");
-  const parts = cleaned.split(/\.|::|->|\s+/).filter((p) => /^[A-Za-z_$][\w$]*$/.test(p));
+  const parts = cleaned.split(php ? /\.|::|->|\\|\s+/ : /\.|::|->|\s+/).filter((p) => /^[A-Za-z_$][\w$]*$/.test(p));
   let word = parts[parts.length - 1] ?? "";
   if (word === "new" || !word) word = parts[parts.length - 2] ?? "";
   const m = /^(get|is|has|to|as)([A-Z_].*)$/.exec(word);
   if (m) word = m[2]!.replace(/^_/, "");
   if (STOP_WORDS.has(word)) word = parts[parts.length - 2] ?? "";
-  // C and C++ code uses either style: `get_name()` → `name`, `make_unique()` stays as it is.
-  const asSnake = snake || (cFamily && word.includes("_"));
+  // C, C++ and PHP code uses either style: `get_name()` → `name`, `make_unique()` stays as it is.
+  const asSnake = snake || ((cFamily || php) && word.includes("_"));
   const name = asSnake ? snakeCase(word) : decapitalize(/^[A-Z]/.test(word) ? word : camelCase(word) || word);
   // `const user = user(id)`: the new name hides the function in its own initializer.
-  const taken = (n: string) =>
-    KEYWORDS.has(n) ||
-    LANGUAGE_KEYWORDS[language]?.has(n) ||
-    (language === "zig" && /^[iuf]\d+$/.test(n)) ||
-    (HIDES_ITSELF.has(language) && usesName(expr, n, language));
+  const taken = (n: string) => {
+    // `$class` is a name like any other; `$user = $user["id"]` loses the variable it reads.
+    if (php) return n === "this" || new RegExp(`\\$${n}(?!\\w)`).test(expr);
+    return (
+      KEYWORDS.has(n) ||
+      LANGUAGE_KEYWORDS[language]?.has(n) ||
+      (language === "zig" && /^[iuf]\d+$/.test(n)) ||
+      (HIDES_ITSELF.has(language) && usesName(expr, n, language))
+    );
+  };
   let free = name;
   if (!name || /^\d/.test(name)) {
     if (!taken("value")) return fallback;
@@ -295,6 +302,23 @@ export interface TemplateEnvInput {
   expression?: string;
 }
 
+/** The first of `names` not used as a variable (`$item`) by `expr`, the loops around `pos` or the function's parameters. */
+function unusedVariable(state: EditorState, pos: number, expr: string, names: string[]): string {
+  let used = expr;
+  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
+    const head = /^(?:For|Foreach|While)Statement$/.test(n.name)
+      ? (n.getChild("ForSpec") ?? n.getChild("ParenthesizedExpression"))
+      : n.getChild("ParamList");
+    if (head && head.from < pos) used += ` ${state.sliceDoc(head.from, head.to)}`;
+  }
+  const free = (n: string) => !new RegExp(`\\$${n}(?!\\w)`).test(used);
+  const found = names.find(free);
+  if (found) return found;
+  let i = 2;
+  while (!free(`${names.at(-1)}${i}`)) i++;
+  return `${names.at(-1)}${i}`;
+}
+
 /** Variable functions bound to an editor position. */
 export function templateFunctions(input: TemplateEnvInput): TemplateFunctions {
   const { state, pos, path, language } = input;
@@ -311,6 +335,7 @@ export function templateFunctions(input: TemplateEnvInput): TemplateFunctions {
     user: () => input.user ?? "",
     clipboard: () => input.clipboard ?? "",
     suggestVariableName: () => suggestVariableName(input.expression ?? "", language, ""),
+    unusedVariable: (...names) => unusedVariable(state, pos, input.expression ?? "", names),
     expressionText: () => input.expression ?? "",
     commentStart: () => {
       if (inComment(state, pos)) return "";

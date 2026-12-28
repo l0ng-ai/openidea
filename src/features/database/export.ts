@@ -6,6 +6,7 @@
  */
 import type { DbCompletion, DbDriver } from "@/platform/ipc";
 import { jsonNumber } from "@/platform/losslessJson";
+import { displayedBoolean } from "./cellEditors";
 import { isNumericColumn } from "./Grid";
 import { toCsv, toOneRow, toTsv, type Cell } from "./model";
 import { analyze } from "./sql/analyze";
@@ -95,10 +96,14 @@ export interface ExportOptions {
 
 export const DEFAULT_EXPORT_OPTIONS: ExportOptions = { columnHeader: true, rowHeader: false, transpose: false };
 
+/** The rows as the grid shows them, for the formats read as data; the SQL formats and One-Row write the stored values. */
+const shownRows = (d: ExportData): Cell[][] =>
+  d.rows.map((r) => r.map((v, i) => displayedBoolean(v, d.columns[i]?.type ?? "", d.driver)));
+
 /** Header and rows of a delimited export after the row header / transpose options. */
 function laidOut(d: ExportData, o: ExportOptions): { head: string[] | null; rows: Cell[][] } {
   let head = d.columns.map((c) => c.name);
-  let rows = d.rows.map((r) => [...r]);
+  let rows = shownRows(d);
   if (o.rowHeader) {
     head = ["#", ...head];
     rows = rows.map((r, i) => [String(i + 1), ...r]);
@@ -139,7 +144,7 @@ export function exportData(
       return toTsv(t.head, t.rows);
     }
     case "json": {
-      const rows = d.rows.map((r) => {
+      const rows = shownRows(d).map((r) => {
         const cells = Object.fromEntries(names.map((n, i) => [n, jsonCell(r[i] ?? null, numeric[i]!)]));
         const members = Object.entries(cells).map(([name, value]) => `    ${JSON.stringify(name)}: ${value}`);
         return members.length ? `  {\n${members.join(",\n")}\n  }` : "  {}";

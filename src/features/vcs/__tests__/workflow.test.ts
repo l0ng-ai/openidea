@@ -219,7 +219,10 @@ describe("pushRepoCommits", () => {
   it("passes the upstream range through when it resolves", async () => {
     vcsLog.mockReset().mockResolvedValue({ status: "ok", data: [] });
     await pushRepoCommits("/p", branch("main", "origin/main"));
-    expect(vcsLog).toHaveBeenCalledWith("/p", expect.objectContaining({ range: "@{u}..HEAD", limit: 1000 }));
+    expect(vcsLog).toHaveBeenCalledWith(
+      "/p",
+      expect.objectContaining({ range: "@{u}..HEAD", limit: 1000, listOnly: true }),
+    );
   });
 
   it("lists unpublished commits relative to the captured detached HEAD", async () => {

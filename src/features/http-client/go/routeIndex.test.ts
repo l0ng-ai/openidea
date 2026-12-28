@@ -109,6 +109,23 @@ describe("the Go endpoint provider", () => {
     expect(entryKind.mock.calls.map(([path]) => path)).toEqual(["/p/LICENSE", "/p/accounts"].map(ipcPath));
   });
 
+  it("takes a moved folder together with the files that were in it", async () => {
+    useProject.setState({ project: { root: "/p", trusted: true } as ProjectInfo });
+    start();
+    await urls();
+    const moved = (kind: "created" | "removed", paths: string[]) =>
+      emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [], [kind]: paths.map(ipcPath) });
+    moved("removed", ["/p/user", "/p/user/LICENSE", "/p/users/LICENSE"]);
+    expect(await urls()).toEqual(["Gin GET /api/users"]);
+    moved("removed", ["/p/users", "/p/users/LICENSE", "/p/users/users.go"]);
+    expect(await urls()).toEqual([]);
+
+    entryKind.mockResolvedValue({ status: "ok", data: "dir" });
+    moved("created", ["/p/users", "/p/users/LICENSE", "/p/users/sub/Makefile", "/p/users2"]);
+    expect(await urls()).toEqual(["Gin GET /api/users"]);
+    expect(entryKind.mock.calls.map(([path]) => path)).toEqual(["/p/users", "/p/users2"].map(ipcPath));
+  });
+
   it("ignores tests, vendored packages and other files", async () => {
     start();
     await urls();

@@ -18,7 +18,7 @@ import type {
 import type { DbObjectRef } from "./objects";
 import type { TableRef } from "./tableInput";
 
-export type Group = "columns" | "keys" | "foreignKeys" | "indexes" | "checks" | "triggers";
+export type Group = "columns" | "partitions" | "keys" | "foreignKeys" | "indexes" | "checks" | "triggers";
 
 /** Schema folders; routines can optionally be separated into procedures and functions. */
 export type Folder =
@@ -135,7 +135,13 @@ export function objectOf(n: DbNode): DbObjectRef | null {
     case "table":
       return { kind: n.table.kind, schema: n.schema, name: n.table.name };
     case "column":
-      return { kind: "column", schema: n.schema, name: n.table, column: n.column.name };
+      return {
+        kind: "column",
+        schema: n.schema,
+        name: n.table,
+        column: n.column.name,
+        ...(n.column.defaultConstraint ? { defaultConstraint: n.column.defaultConstraint } : {}),
+      };
     case "index":
       return { kind: "index", schema: n.schema, name: n.index.name, table: n.table };
     case "routine":

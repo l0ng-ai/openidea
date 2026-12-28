@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAgentEnv, keepLineBreaks, parseAgentEnv } from "./agentEnv";
+import { formatAgentEnv, formatEnvLines, keepLineBreaks, parseAgentEnv, parseEnvLines } from "./agentEnv";
 
 const parse = (text: string) => parseAgentEnv(text, (pair) => new Error(pair));
 
@@ -59,5 +59,44 @@ describe("agent environment field", () => {
       OTHER: "cde",
       NEW: "1",
     });
+  });
+});
+
+describe("environment field with a variable per line", () => {
+  it.each([
+    ["line breaks", "-----BEGIN-----\nkey=\n-----END-----\n"],
+    ["Windows line breaks", "a\r\nb\r\n"],
+    ["what reads as another variable", "a\nSECOND=c"],
+    ["spaces around", " x "],
+    ["single quotes", "'x'"],
+    ["double quotes", '"x"'],
+    ["both quotes and a line break", `it's\n"a"`],
+    ["an opening quote only", "'x"],
+    ["nothing", ""],
+  ])("reads back a value with %s", (_, value) => {
+    const env = [
+      { name: "FIRST", value },
+      { name: "SECOND", value: "2" },
+    ];
+    expect(parseEnvLines(formatEnvLines(env))).toEqual(env);
+  });
+
+  it("leaves other values unquoted", () => {
+    const env = [
+      { name: "DIR", value: "C:\\a;D:\\b" },
+      { name: "JSON", value: '{"a": "b"}' },
+    ];
+    expect(formatEnvLines(env)).toBe('DIR=C:\\a;D:\\b\nJSON={"a": "b"}');
+  });
+
+  it.each([
+    ["A=1\r\n\r\n B : x=y \nC", ["A", "1", "B", "x=y", "C", ""]],
+    [`A="x y"\nB=1`, ["A", "x y", "B", "1"]],
+    // Not a quoted value: text follows the closing quote, or there is none.
+    [`A="x";y\nB="z" w`, ["A", '"x";y', "B", '"z" w']],
+    ["A='x\nB=1", ["A", "'x", "B", "1"]],
+    ["=x\nB=1", ["B", "1"]],
+  ])("reads %j", (text, pairs) => {
+    expect(parseEnvLines(text).flatMap(({ name, value }) => [name, value])).toEqual(pairs);
   });
 });

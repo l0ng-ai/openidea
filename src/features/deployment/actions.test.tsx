@@ -4,7 +4,7 @@ import type { SyncEntry } from "@/platform/ipc";
 import { hasIcon } from "@/ui/icons";
 
 const mocks = vi.hoisted(() => ({
-  actions: [] as { id: string; icon?: string; hidden?: boolean; run: (context: { arg: string[] }) => unknown }[],
+  actions: [] as { id: string; icon?: string; hidden?: boolean; run: (context: { arg: unknown }) => unknown }[],
   servers: [] as DeploymentServerValid[],
   groups: [] as { id: string; name: string; servers: string[] }[],
   defaultServer: "one",
@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   choose: vi.fn(),
   notify: vi.fn(),
   upload: vi.fn(),
+  uploadRevisions: vi.fn(),
   compare: vi.fn(),
   probe: vi.fn(),
   entryKind: vi.fn(),
@@ -73,6 +74,7 @@ vi.mock("@/platform/ipc", () => ({
   commands: {
     deployCoverage: async () => mocks.coverage,
     deployUpload: mocks.upload,
+    deployUploadRevisions: mocks.uploadRevisions,
     deployCompare: mocks.compare,
     fsProbe: mocks.probe,
     fsEntryKind: mocks.entryKind,
@@ -158,6 +160,26 @@ describe("server groups", () => {
     await vi.waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(2));
     expect(mocks.upload.mock.calls.map((c) => c[1])).toEqual(["two", "one"]);
   });
+});
+describe("files of a commit", () => {
+  const arg = {
+    paths: ["/project/a"],
+    revisions: [
+      { path: "/project/a", revision: "c1" },
+      { path: "/project/gone", revision: null },
+    ],
+  };
+  it.each(["deployment.uploadToDefault", "deployment.uploadTo"])(
+    "%s uploads their content in the commit",
+    async (id) => {
+      mocks.uploadRevisions.mockResolvedValue({ files: 1, skipped: 1, errors: [] });
+      mocks.choose.mockResolvedValue("one");
+      mocks.actions.find((action) => action.id === id)!.run({ arg });
+      await vi.waitFor(() => expect(mocks.uploadRevisions).toHaveBeenCalledExactlyOnceWith(arg.revisions, "one", 1));
+      expect(mocks.upload).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ level: "info" })));
+    },
+  );
 });
 describe("no default server", () => {
   const start = (id: string) => mocks.actions.find((action) => action.id === id)!.run({ arg: ["/project/a"] });

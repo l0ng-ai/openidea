@@ -1,5 +1,8 @@
 /** `zig test` (the runner's progress lines) and `zig build test` (failure blocks from the build runner). */
+import { MAX_LINE_LENGTH } from "../console";
+import type { Comparison } from "./comparison";
 import type { TestEvent, TestOutputParser } from "./types";
+import { MAX_LINES, zigComparison } from "./zigComparison";
 
 // `1/3 tally.test.total adds the prices...OK` — the status lands here when the test printed nothing.
 const PROGRESS_RE = /^(\d+)\/(\d+)\s+(.+?)\.\.\.(.*)$/;
@@ -9,6 +12,10 @@ const FRAME_RE = /^\s*(.+\.zig):(\d+):(\d+): 0x[0-9a-fA-F]+ in /;
 const POSITION_RE = /^\s*.+:\d+:\d+: 0x[0-9a-fA-F]+ in /;
 const SUMMARY_RE = /^(\d+) passed(?:; (\d+) skipped)?(?:; (\d+) failed)?\.?$/;
 const BUILD_SUMMARY_RE = /^Build Summary: .*?(\d+)\/\d+ tests passed(?: \((\d+) failed\))?/;
+// The frame of a test itself, a doctest or an unnamed one too.
+const TEST_FRAME_RE = / in (decltest\..+|test\..+|test_\d+) \([^()]*\)$/;
+// The build runner's indent of a failed test's output.
+const BLOCK_INDENT_RE = /^ {7}/;
 const STEP_RE = /^\s*\+- run [^()]*?(\d+) pass(?:, (\d+) skip)?(?:, (\d+) fail)? \(\d+ total\)/;
 // The runner's last line, after the last test's status.
 const END_RE = /^(?:All (\d+) tests passed|(\d+) passed; (\d+) skipped; (\d+) failed)\.$/;
@@ -28,6 +35,16 @@ interface Frame {
 interface Awaiting {
   path: string[];
   frames: Frame[];
+  /** The lines as printed, for the assertion's values. */
+  printed: string[];
+}
+
+/** A `zig build` failure block. */
+interface Block extends Awaiting {
+  fullName: string;
+  /** The previous line was a stack frame, so this one is its source line. */
+  afterFrame: boolean;
+  comparison: Comparison | null;
 }
 
 interface Status {
@@ -41,6 +58,8 @@ interface Running extends Awaiting {
   total: number;
   /** The last line that ended like a status: the test's own print, unless the runner moves on after it. */
   status: Status | null;
+  /** That line's index in `printed`. */
+  statusAt: number;
   /** That line, until it is known whether it belongs to the output. */
   held: string | null;
   /** A stack trace followed the status. */
@@ -74,7 +93,9 @@ function statusOf(text: string): Status | null {
 
 export function zigParser(): TestOutputParser {
   let pending: Running | null = null;
-  let block: Awaiting | null = null;
+  let block: Block | null = null;
+  // The console cut this line, so the values in it and before it can't be put together.
+  let longLine = false;
 
   const pathOf = (stem: string | null, name: string) => (stem ? [stem, name] : [name]);
   const location = (events: TestEvent[], path: string[], frames: Frame[]) => {
@@ -86,6 +107,15 @@ export function zigParser(): TestOutputParser {
         path,
         location: { path: frame.path, line: frame.line, col: frame.col, resolve: "path" },
       });
+  };
+  const failed = (events: TestEvent[], path: string[], comparison: Comparison | null) =>
+    events.push({ type: "result", path, status: "failed", ...(comparison ? { comparison } : {}) });
+  /** Keeps `line` for the assertion's values; returns how many lines before it were dropped. */
+  const remember = (test: Awaiting, line: string): number => {
+    const dropped = longLine ? test.printed.length : test.printed.length < 2 * MAX_LINES ? 0 : MAX_LINES;
+    if (dropped) test.printed.splice(0, dropped);
+    if (!longLine) test.printed.push(line);
+    return dropped;
   };
   const print = (events: TestEvent[], path: string[], line: string) => {
     if (line) events.push({ type: "output", path, line });
@@ -105,6 +135,7 @@ export function zigParser(): TestOutputParser {
     if (leak) test.leaked = true;
     if (status) {
       test.status = status;
+      test.statusAt = test.printed.length;
       test.held = line;
       test.tracing = false;
       test.leaked = false;
@@ -118,13 +149,18 @@ export function zigParser(): TestOutputParser {
     } else {
       events.push({ type: "output", path: test.path, line });
     }
+    test.statusAt = Math.max(0, test.statusAt - remember(test, line));
   };
   /** The runner has moved on: the last status was the test's result. */
   const settle = (events: TestEvent[], test: Running) => {
     if (!test.status) return;
     if (test.held !== null) print(events, test.path, test.status.output);
-    events.push({ type: "result", path: test.path, status: test.status.status });
-    if (test.status.status === "failed") location(events, test.path, test.frames);
+    if (test.status.status !== "failed") {
+      events.push({ type: "result", path: test.path, status: test.status.status });
+      return;
+    }
+    failed(events, test.path, zigComparison(test.printed.slice(0, test.statusAt), test.printed[test.statusAt] ?? ""));
+    location(events, test.path, test.frames);
   };
   /** The output ended or another test binary began: a printed `OK` is no result, as when the test panics after it. */
   const cutShort = (events: TestEvent[], test: Running) => {
@@ -135,18 +171,39 @@ export function zigParser(): TestOutputParser {
     const m = test.index === test.total ? END_RE.exec(line) : null;
     return !!m && Number(m[1] ?? Number(m[2]) + Number(m[3]) + Number(m[4])) === test.total;
   };
-  /** A failed test's error-return trace: indented source lines and frames, up to the next unindented line. */
-  const traced = (events: TestEvent[], text: Awaiting, line: string): boolean => {
+  /** The block has ended: its assertion's values and where it failed. */
+  const closeBlock = (events: TestEvent[], test: Block) => {
+    if (test.comparison) failed(events, test.path, test.comparison);
+    location(events, test.path, test.frames);
+  };
+  /** A failed test's output and error-return trace: indented source lines and frames, up to the next unindented line. */
+  const traced = (events: TestEvent[], test: Block, line: string): boolean => {
+    const source = test.afterFrame;
+    test.afterFrame = false;
     const m = FRAME_RE.exec(line);
     if (m) {
-      text.frames.push({ path: m[1]!, line: Number(m[2]), col: Number(m[3]) });
+      test.frames.push({ path: m[1]!, line: Number(m[2]), col: Number(m[3]) });
+      test.afterFrame = true;
+      // The build runner may put the end of one test's output into the next test's block.
+      const name = TEST_FRAME_RE.exec(line)?.[1];
+      if (name !== undefined && test.fullName !== name && !test.fullName.endsWith(`.${name}`)) {
+        test.comparison = null;
+        test.printed = [];
+      }
       return true;
     }
     if (line === "" || /^\s/.test(line)) {
-      if (line.trim()) events.push({ type: "output", path: text.path, line: line.trim() });
+      if (source) {
+        // Under the first frame: `return error.TestExpectedEqual;`.
+        test.comparison = zigComparison(test.printed, line) ?? test.comparison;
+        test.printed = [];
+      } else {
+        remember(test, line.replace(BLOCK_INDENT_RE, ""));
+      }
+      if (line.trim()) events.push({ type: "output", path: test.path, line: line.trim() });
       return true;
     }
-    location(events, text.path, text.frames);
+    closeBlock(events, test);
     return false;
   };
 
@@ -154,6 +211,7 @@ export function zigParser(): TestOutputParser {
     feed(line) {
       const events: TestEvent[] = [];
       let m: RegExpExecArray | null;
+      longLine = line.length >= MAX_LINE_LENGTH;
       // Inside a `zig build` failure block: indented (or blank) lines are the test's captured output.
       if (block) {
         if (traced(events, block, line)) return events;
@@ -169,7 +227,9 @@ export function zigParser(): TestOutputParser {
           frames: [],
           index,
           total,
+          printed: [],
           status: null,
+          statusAt: 0,
           held: null,
           tracing: false,
           afterFrame: false,
@@ -182,8 +242,15 @@ export function zigParser(): TestOutputParser {
       }
       if ((m = FAILED_RE.exec(line))) {
         const { stem, name } = splitName(m[1]!);
-        block = { path: pathOf(stem, name), frames: [] };
-        events.push({ type: "result", path: block.path, status: "failed" });
+        block = {
+          path: pathOf(stem, name),
+          fullName: m[1]!,
+          frames: [],
+          printed: [],
+          afterFrame: false,
+          comparison: null,
+        };
+        failed(events, block.path, null);
         return events;
       }
       if (pending?.status && isEnd(pending, line)) {
@@ -213,7 +280,7 @@ export function zigParser(): TestOutputParser {
         pending = null;
       }
       if (block) {
-        location(events, block.path, block.frames);
+        closeBlock(events, block);
         block = null;
       }
       return events;

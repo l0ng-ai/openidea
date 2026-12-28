@@ -105,6 +105,7 @@ pub(crate) fn bare_session_of(name: &str, request: &str) -> BareSession {
         pinned: None,
         resolve_lazy_variables: false,
         shared: false,
+        elevated: false,
     };
     let session = Session::new(
         DebugSessionId(1),
@@ -115,6 +116,7 @@ pub(crate) fn bare_session_of(name: &str, request: &str) -> BareSession {
         request.into(),
         conn,
         spec,
+        None,
         None,
         None,
     );

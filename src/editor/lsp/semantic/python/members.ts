@@ -13,7 +13,7 @@ import { docOf, lspRequest, reportLspError } from "../../lsp";
 import { readFileLines, withDocument } from "../../files";
 import { showHint } from "../../hint";
 import { chooseMembers } from "../../memberChooser";
-import { importChanges, importedFrom, neededImports, topLevelBindings } from "./imports";
+import { PYTHON_TOKEN, importChanges, importedFrom, neededImports, topLevelBindings } from "./imports";
 
 /** A Python identifier (letters of any script). */
 export const ID = "[\\p{L}_][\\p{L}\\p{N}_]*";
@@ -62,45 +62,95 @@ export function classHeader(lines: readonly string[], header: number): { text: s
   return { text: lines[header - 1]!, end: header, colon: -1 };
 }
 
-/** Body lines of the class headed at `header` (1-based) outside triple-quoted strings, with their numbers. */
-export function codeLines(lines: readonly string[], header: number): Array<{ n: number; text: string }> {
-  const out: Array<{ n: number; text: string }> = [];
-  let quote: string | null = null;
-  for (let n = classHeader(lines, header).end + 1; n <= bodyEnd(lines, header); n++) {
-    const text = lines[n - 1]!;
-    const inString = quote !== null;
-    for (const q of text.match(/"""|'''/g) ?? []) {
-      if (quote === null) quote = q;
-      else if (q === quote) quote = null;
-    }
-    if (!inString && text.trim()) out.push({ n, text });
+interface BodyLine {
+  /** 1-based. */
+  n: number;
+  text: string;
+  /** The rest of a string, bracket or `\` line above. */
+  continued: boolean;
+  /** Starts a statement: neither blank nor a comment nor `continued`. */
+  code: boolean;
+}
+
+/** Each file's text and where its lines start: looking for a class reads the bodies of all those above. */
+const sources = new WeakMap<readonly string[], { text: string; starts: number[] }>();
+
+function sourceOf(lines: readonly string[]) {
+  let source = sources.get(lines);
+  if (!source) {
+    let at = 0;
+    const starts = lines.map((line) => (at += line.length + 1) - line.length - 1);
+    sources.set(lines, (source = { text: lines.join("\n"), starts }));
   }
-  return out;
+  return source;
+}
+
+/** A line that never stands inside brackets: the bracket above it isn't closed yet. */
+const BLOCK = /[ \t]*(?:(?:async\s+)?def\s|class\s|@\w)/y;
+const CLOSING: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+
+function startsBlock(source: string, at: number): boolean {
+  BLOCK.lastIndex = at;
+  return BLOCK.test(source);
+}
+
+/** The end of the bracket `open` whose content starts at `from`, or null when it isn't closed. */
+function bracketEnd(source: string, open: string, from: number): number | null {
+  const closing = [CLOSING[open]!];
+  const tokens = new RegExp(PYTHON_TOKEN);
+  tokens.lastIndex = from;
+  for (let match = tokens.exec(source); match; match = tokens.exec(source)) {
+    const token = match[0];
+    if (CLOSING[token]) closing.push(CLOSING[token]);
+    else if (/^[)\]}]$/.test(token)) {
+      if (closing.pop() !== token) return null;
+      if (!closing.length) return tokens.lastIndex;
+    } else if (token.endsWith("\n") && startsBlock(source, tokens.lastIndex)) return null;
+  }
+  return null;
+}
+
+/** The lines below the header of the class headed at `header` (1-based) up to the last one of its body. */
+function classBody(lines: readonly string[], header: number): BodyLine[] {
+  const indent = indentOf(lines[header - 1]!);
+  const { end } = classHeader(lines, header);
+  const body: BodyLine[] = [];
+  let length = 0;
+  const { text: source, starts } = sourceOf(lines);
+  const tokens = new RegExp(PYTHON_TOKEN);
+  tokens.lastIndex = starts[end - 1]! + lines[end - 1]!.length;
+  for (let match = tokens.exec(source); match; match = tokens.exec(source)) {
+    let token = match[0];
+    if (CLOSING[token]) {
+      const to = bracketEnd(source, token, tokens.lastIndex);
+      if (to === null) continue;
+      tokens.lastIndex = to;
+      token = source.slice(match.index, to);
+    }
+    const separate = token === "\n" || (token === "\\\n" && startsBlock(source, tokens.lastIndex));
+    for (let breaks = token.split("\n").length - 1; breaks > 0; breaks--) {
+      const n = end + body.length + 1;
+      const text = lines[n - 1]!;
+      const continued = !separate;
+      const code = separate && /^\s*[^\s#]/.test(text);
+      const inside = !!text.trim() && indentOf(text) > indent;
+      if (code && !inside) return body.slice(0, length);
+      body.push({ n, text, continued, code });
+      // A comment may stand left of the body: it is part of the class only when more of the body follows.
+      if (continued || inside) length = body.length;
+    }
+  }
+  return body.slice(0, length);
+}
+
+/** Body lines of the class headed at `header` (1-based) that start a statement, with their numbers. */
+export function codeLines(lines: readonly string[], header: number): Array<{ n: number; text: string }> {
+  return classBody(lines, header).filter((line) => line.code);
 }
 
 /** Last 1-based line of the body of the class headed at `header`. */
 export function bodyEnd(lines: readonly string[], header: number): number {
-  const indent = indentOf(lines[header - 1]!);
-  const start = classHeader(lines, header).end;
-  let last = start;
-  let quote: string | null = null;
-  for (let n = start + 1; n <= lines.length; n++) {
-    const text = lines[n - 1]!;
-    // Lines inside a triple-quoted string belong to it, however indented.
-    const inString = quote !== null;
-    for (const q of text.match(/"""|'''/g) ?? []) {
-      if (quote === null) quote = q;
-      else if (q === quote) quote = null;
-    }
-    if (inString) {
-      last = n;
-      continue;
-    }
-    if (!text.trim()) continue;
-    if (indentOf(text) <= indent) break;
-    last = n;
-  }
-  return last;
+  return classBody(lines, header).at(-1)?.n ?? classHeader(lines, header).end;
 }
 
 export interface PythonMember {
@@ -118,15 +168,18 @@ export function classMembers(lines: readonly string[], header: number): PythonMe
   const out: PythonMember[] = [];
   let memberIndent = -1;
   let decorators: string[] = [];
-  for (let n = classHeader(lines, header).end + 1; n <= end; n++) {
-    const text = lines[n - 1]!;
-    if (!text.trim()) continue;
+  let decorated = 0;
+  for (const { n, text, continued, code } of classBody(lines, header)) {
+    // A decorator spanning lines is left out rather than copied in part.
+    if (continued && n === decorated + 1) decorators.pop();
+    if (!code) continue;
     const indent = indentOf(text);
     if (memberIndent < 0) memberIndent = indent;
     if (indent !== memberIndent) continue;
     const trimmed = text.trim();
     if (trimmed.startsWith("@")) {
       decorators.push(trimmed);
+      decorated = n;
       continue;
     }
     const def = DEF.exec(text);
@@ -256,7 +309,9 @@ export function insertMembers(
   const head = classHeader(lines, header);
   const bodyLines = [];
   for (let n = head.end + 1; n <= end; n++) if (lines[n - 1]!.trim()) bodyLines.push(n);
-  const first = bodyLines[0] ? lines[bodyLines[0] - 1]! : null;
+  const code = codeLines(lines, header);
+  // A body without statements is comments, the last of which is indented.
+  const first = code[0]?.text ?? (bodyLines.length ? lines[end - 1]! : null);
   const indent = first
     ? first.slice(0, indentOf(first))
     : lines[header - 1]!.slice(0, indentOf(lines[header - 1]!)) + unit;
@@ -268,8 +323,7 @@ export function insertMembers(
   // A body that is only `pass` / `...` is replaced.
   const placeholder = bodyLines.length === 1 && /^\s*(pass|\.\.\.)\s*$/.test(first!);
   // The first method outside the docstring (whose Epytext `@ivar` lines look like decorators).
-  const code = beforeMethods ? codeLines(lines, header) : [];
-  const method = code.find(
+  const method = (beforeMethods ? code : []).find(
     ({ text }) => indentOf(text) === indentOf(code[0]!.text) && /^\s*(@|(async\s+)?def\s)/.test(text),
   )?.n;
   const changes = method

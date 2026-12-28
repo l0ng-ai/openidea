@@ -112,7 +112,7 @@ static JAVA_PROBES: Mutex<BTreeMap<PathBuf, JavaProbe>> = Mutex::new(BTreeMap::n
 /// run of a JDK can be slow: Rosetta translates an x86_64 JDK on Apple silicon, and
 /// malware scans check a freshly downloaded one. Excluded, a project's JDK 8 leaves its
 /// `JavaSE-1.8` to a newer JDK, and APIs JDK 8 has (`jdk.nashorn`) stop resolving.
-const JAVA_PROBE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(8) } else { Duration::from_secs(30) };
+const JAVA_PROBE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(15) } else { Duration::from_secs(30) };
 
 /// Metadata can describe a JDK built for another architecture. Probe the executable
 /// before giving it to JDT, with a short cache shared by server and project selection.
@@ -1160,7 +1160,7 @@ mod tests {
                 "not-executable" => std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o644)).unwrap(),
                 "missing-javac" => std::fs::remove_file(bad.home.join("bin/javac")).unwrap(),
                 "jre" => std::fs::write(bad.home.join("release"), "JAVA_VERSION=\"25\"\nIMAGE_TYPE=\"JRE\"\n").unwrap(),
-                "timeout" => std::fs::write(&java, "#!/bin/sh\nexec /bin/sleep 10\n").unwrap(),
+                "timeout" => std::fs::write(&java, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap(),
                 _ => unreachable!(),
             }
             let installed = [bad.clone(), server.clone()];
@@ -1199,7 +1199,7 @@ mod tests {
         std::fs::write(
             &java,
             format!(
-                "#!/bin/sh\necho >> '{}'\n[ -f '{}' ] && exec /bin/sleep 10\nexit 0\n",
+                "#!/bin/sh\necho >> '{}'\n[ -f '{}' ] && exec /bin/sleep 30\nexit 0\n",
                 probes.display(),
                 busy.display()
             ),

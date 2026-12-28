@@ -93,14 +93,6 @@
 .entrySelected:hover {
   background: var(--bg-tree-selected);
 }
-.runningRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  height: var(--h-list-row);
-  padding: 0 8px;
-  color: var(--fg-secondary);
-}
 .status {
   font-family: var(--font-mono);
   font-size: var(--fs-small);
@@ -151,6 +143,10 @@
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
+.metaError {
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
 .requestLine {
   flex: 1;
   min-width: 0;
@@ -176,6 +172,42 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.savedTo {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+  min-width: 0;
+}
+.savedToLabel {
+  flex: none;
+}
+.savedToLink {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--link);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  cursor: pointer;
+  text-align: left;
+}
+.savedToLink:hover {
+  color: var(--link-hover);
+  text-decoration: underline;
+}
+.savedToLink:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-small);
 }
 .tabBody {
   flex: 1;

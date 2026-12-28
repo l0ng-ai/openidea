@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentEvent, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
@@ -36,6 +37,9 @@ vi.mock("@/platform/ipc", async (original) => {
         for (const event of backend.during) channel.onmessage(event);
         if (backend.fail) throw new Error(backend.fail);
         return { status: "ok" as const, data: backend.tasks };
+      },
+      get agentConversation(): ReturnType<typeof conversationOf> {
+        return conversationOf(this.agentEntries);
       },
       agentEntries: async () => {
         backend.entriesCalls += 1;
@@ -195,6 +199,17 @@ it("replays a task event that is older than the snapshot", async () => {
   await connect();
   expect(useAgents.getState().tasks.get("one")?.status).toBe("running");
   expect(useAgents.getState().tasks.get("one")?.updatedMs).toBe(1_000);
+});
+
+it("ignores a late imported task update after removal", async () => {
+  const imported = task("one", { imported: true });
+  backend.tasks = [imported];
+  backend.during = [
+    { type: "removed", id: "one" },
+    { type: "task", task: imported },
+  ];
+  await connect();
+  expect(useAgents.getState().tasks.has("one")).toBe(false);
 });
 
 it("applies a repeated removal without restoring the task", async () => {

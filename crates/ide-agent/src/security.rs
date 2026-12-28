@@ -76,6 +76,15 @@ fn unwrap_shell_script<'a>(words: &[&'a str]) -> Option<(&'a str, bool)> {
                 i += 2;
                 continue;
             }
+            // Bash's long options come before the short ones; these two take a file.
+            if matches!(w, "--rcfile" | "--init-file") {
+                i += 2;
+                continue;
+            }
+            if w.len() > 2 && w.starts_with("--") {
+                i += 1;
+                continue;
+            }
             if is_posix_short_flag(w) {
                 if w.starts_with('-') && w[1..].contains('c') {
                     let script = rest.get(i + 1)?;
@@ -822,6 +831,7 @@ mod tests {
         for arr in [
             json!(["/bin/sh", "-e", "-c", "rm -rf /"]),
             json!(["/bin/bash", "-l", "-c", "rm -rf /"]),
+            json!(["bash", "--norc", "--rcfile", "/dev/null", "-c", "rm -rf /"]),
             json!(["/bin/sh", "-c", "rm -rf /", "arg0"]),
             json!(["cmd.exe", "/c", "rm -rf /"]),
         ] {

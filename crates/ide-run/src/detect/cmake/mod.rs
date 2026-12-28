@@ -181,6 +181,9 @@ fn detect_configs(root: &Path, profiles: Option<&[CMakeProfile]>, out: &mut Vec<
     }
 }
 
+/// Configure parameter: the generator the profile's preset names.
+const PRESET_GENERATOR: &str = "presetGenerator";
+
 /// Configurations of the active profile; ids start with [`ACTIVE`].
 fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>, names: &mut Names) {
     let dir = if profile.build_dir.trim().is_empty() {
@@ -212,6 +215,9 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     configure.args.extend_from_slice(&profile.cmake_args);
     configure.args.extend_from_slice(&build_defines);
     configure.extras.params.insert("buildDir".into(), dir.clone());
+    if preset.is_some() && !profile.generator.trim().is_empty() {
+        configure.extras.params.insert(PRESET_GENERATOR.into(), profile.generator.clone());
+    }
     let configured = !needs_configure(&build, root) && cache_holds_defines(&build, &build_defines);
     if !configured {
         configure.extras.params.insert(NEEDS_CONFIGURE.into(), "true".into());
@@ -551,11 +557,18 @@ pub fn prepare(config: &RunConfig, cwd: &Path) -> crate::IdeResult<()> {
     {
         let build = cwd.join(dir);
         let generator = config.args.windows(2).find(|a| a[0] == "-G").map(|a| a[1].as_str());
-        if let Some(generator) = generator
-            && let Ok(cache) = fs::read_to_string(build.join("CMakeCache.txt"))
-            && let Some(cached) = cache.lines().find_map(|l| l.strip_prefix("CMAKE_GENERATOR:INTERNAL="))
-            && cached != generator
-        {
+        let cache = fs::read_to_string(build.join("CMakeCache.txt")).unwrap_or_default();
+        let cached = cache.lines().find_map(|l| l.strip_prefix("CMAKE_GENERATOR:INTERNAL="));
+        let another_generator = cached.is_some_and(|cached| generator.is_some_and(|g| g != cached));
+        // A Visual Studio generator named by the profile or its preset, or a compiler path, already
+        // says which installation to use.
+        let picks_visual_studio = generator
+            .or(config.extras.params.get(PRESET_GENERATOR).map(String::as_str))
+            .is_some_and(|g| g.starts_with("Visual Studio"))
+            || config.args.iter().any(|a| a.starts_with("-DCMAKE_C_COMPILER") || a.starts_with("-DCMAKE_CXX_COMPILER"));
+        let another_installation = !picks_visual_studio
+            && config.env.get("VSINSTALLDIR").is_some_and(|dir| toolchain::another_visual_studio(&cache, dir));
+        if another_generator || another_installation {
             fs::remove_file(build.join("CMakeCache.txt"))?;
             let files = build.join("CMakeFiles");
             if files.is_dir() {
@@ -720,6 +733,29 @@ mod tests {
         for query in file_api::QUERIES {
             assert!(build.join(".cmake/api/v1/query/client-openidea").join(query).exists(), "{query}");
         }
+    }
+
+    #[test]
+    fn choosing_another_visual_studio_configures_from_scratch() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
+        let build = root.path().join("cmake-build-debug");
+        let cache = "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_CXX_COMPILER:FILEPATH=C:/VS/18/VC/Tools/MSVC/14.50/cl.exe\n";
+        let mut configs = Vec::new();
+        detect(root.path(), Some(&[CMakeProfile { generator: "Ninja".into(), ..Default::default() }]), &mut configs);
+        let reset = |env: Option<&str>, arg: Option<&str>| {
+            fs::create_dir_all(&build).unwrap();
+            fs::write(build.join("CMakeCache.txt"), cache).unwrap();
+            let mut config = configs[0].clone();
+            config.env.extend(env.map(|dir| ("VSINSTALLDIR".to_owned(), dir.to_owned())));
+            config.args.extend(arg.map(str::to_owned));
+            prepare(&config, root.path()).unwrap();
+            !build.join("CMakeCache.txt").exists()
+        };
+        assert!(reset(Some("C:\\VS\\2022\\"), None));
+        assert!(!reset(Some("C:\\VS\\18\\"), None));
+        assert!(!reset(None, None));
+        assert!(!reset(Some("C:\\VS\\2022\\"), Some("-DCMAKE_CXX_COMPILER=C:/VS/18/VC/Tools/MSVC/14.50/cl.exe")));
     }
 
     #[test]

@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   /** The file index's answers, by query. */
   findFiles: vi.fn<(query: string, limit: number) => Promise<{ status: "ok"; data: FileMatch[] }>>(),
   indexStatus: vi.fn<() => Promise<{ status: "ok"; data: { indexing: boolean; files: number; symbols: number } }>>(),
+  readText: vi.fn<(path: string) => Promise<{ status: "ok"; data: string }>>(),
   /** `onIdeEvent` subscriptions, to fire backend events from the tests. */
   events: new Map<string, (event: unknown) => void>(),
 }));
@@ -19,7 +20,12 @@ vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   return {
     ...real,
-    commands: { ...real.commands, findFiles: mocks.findFiles, indexStatus: mocks.indexStatus },
+    commands: {
+      ...real.commands,
+      findFiles: mocks.findFiles,
+      indexStatus: mocks.indexStatus,
+      fsReadText: mocks.readText,
+    },
     onIdeEvent: (type: string, callback: (event: unknown) => void) => {
       mocks.events.set(type, callback);
       return () => mocks.events.delete(type);
@@ -279,11 +285,13 @@ describe("the .NET solution tree", () => {
     ]);
     expect(solution.detail).toBe("2 projects");
     // Add New Project… of a nested folder names the folder by its whole path (#11989).
+    const arg = { solution: "/repo/App.sln", folder: ["src", "libs"] };
     expect(src!.children![0]!.menuItems).toEqual([
-      expect.objectContaining({
-        action: "dotnet.solution.newProject",
-        arg: { solution: "/repo/App.sln", folder: ["src", "libs"] },
-      }),
+      expect.objectContaining({ action: "dotnet.solution.newProject", arg }),
+      expect.objectContaining({ action: "dotnet.solution.newFolder", arg }),
+      { kind: "separator" },
+      expect.objectContaining({ action: "dotnet.solution.renameFolder", arg }),
+      expect.objectContaining({ action: "dotnet.solution.removeFolder", arg }),
     ]);
   });
 
@@ -326,6 +334,29 @@ describe("the .NET solution tree", () => {
     });
     dispose = activateTree();
     await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
+  });
+
+  it("follows the solution folders of a file that changes on disk", async () => {
+    indexed(["/repo/App.slnx"]);
+    const solution = platform.parseSolution("/repo/App.slnx", '<Solution><Folder Name="/a/" /></Solution>');
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({ projects: [], solutions: [solution] });
+    dispose = activateTree();
+    const folders = () => [...useProjectViewRoots.getState().roots.values()][0]?.children?.map((c) => c.label);
+    await vi.waitFor(() => expect(folders()).toEqual(["a"]));
+
+    let text = '<Solution><Folder Name="/b/" /></Solution>';
+    mocks.readText.mockImplementation(async () => ({ status: "ok", data: text }));
+    const changed = () =>
+      mocks.events.get("fsChanged")!({ type: "fsChanged", created: [], modified: ["/repo/App.slnx"], removed: [] });
+    changed();
+    await vi.waitFor(() => expect(folders()).toEqual(["b"]));
+
+    // Another project needs MSBuild: the model stays whole until the next scan.
+    text = '<Solution><Folder Name="/c/" /><Project Path="New.csproj" /></Solution>';
+    changed();
+    await vi.waitFor(() => expect(mocks.readText).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(folders()).toEqual(["b"]);
   });
 
   it("names the solution as Rider does, its project count translated", async () => {

@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { executeAction } from "@/platform/actions";
 import { usePairedHost } from "@/platform/hostCommands";
 import { provideLeaveProjectGuard, useProject } from "@/platform/project";
-import { projectLocation } from "@/platform/remote";
+import { projectLocation, remoteIconKey } from "@/platform/remote";
 import { bootPhone } from "./boot";
 import {
   canonicalizeWorkspaces,
@@ -78,18 +78,26 @@ afterEach(() => {
   usePairedHost.setState(null, true);
 });
 
-async function launch() {
+async function launch(images?: (cmd: string, args: { path: string }) => Promise<string | undefined>) {
   const catalog = rememberOpen(emptyCatalog(), projectAt(studio, path));
   catalog.entries.push(projectAt(orbit, path));
+  if (images) {
+    catalog.entries.push(projectAt(studio, "/work/gone"));
+    localStorage.setItem(remoteIconKey("iroh://one/work/gone"), "data:image/png;base64,AA==");
+  }
   saveCatalog(catalog);
   vi.mocked(phoneStatus).mockResolvedValue({ desktops: [studio], hosts: [orbit], connected: false });
-  vi.mocked(phoneConnect).mockImplementation(async (id) => session(id));
+  vi.mocked(phoneConnect).mockImplementation(async (id) => {
+    const connected = session(id);
+    return images
+      ? { ...connected, commands: [...connected.commands, "fs_read_image", "mobile_host_names"] }
+      : connected;
+  });
   vi.mocked(reopenOnPhone).mockResolvedValue(data);
-  vi.mocked(invokeOn).mockImplementation((_session, cmd) =>
-    cmd === "recent_projects"
-      ? Promise.resolve([{ name: "app", path, openedAtMs: 1, branch: null }])
-      : Promise.resolve(data),
-  );
+  vi.mocked(invokeOn).mockImplementation(async (_session, cmd, args) => {
+    if (cmd === "recent_projects") return [{ name: "app", path, openedAtMs: 1, branch: null }];
+    return (await images?.(cmd, args as { path: string })) ?? data;
+  });
   bootPhone();
   const App = vi.mocked(mountWindowRoot).mock.lastCall![0];
   render(<App />);
@@ -140,6 +148,19 @@ it("keeps the current project on failure, cancellation, late success and a decli
   } finally {
     dispose();
   }
+});
+
+it("shows a project's icon from its computer and forgets the icon of a project that is gone", async () => {
+  const icon = "data:image/svg+xml;base64,PHN2Zy8+";
+  const draft = await launch(async (cmd, args) => {
+    if (cmd !== "fs_read_image") return undefined;
+    if (args.path === `${path}/.idea/icon.svg`) return icon;
+    throw { kind: "notFound", message: "missing", data: null };
+  });
+  await waitFor(() => expect(document.querySelector(`img[src="${icon}"]`)).not.toBeNull());
+  expect(draft).toHaveValue("Not sent");
+  expect(localStorage.getItem(remoteIconKey(`iroh://one${path}`))).toBe(icon);
+  expect(localStorage.getItem(remoteIconKey("iroh://one/work/gone"))).toBeNull();
 });
 
 it("shows cached destinations during refresh and separates identical paths before switching back", async () => {

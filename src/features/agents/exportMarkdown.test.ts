@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentTask } from "@/bindings";
 
@@ -22,6 +23,9 @@ vi.mock(import("@/platform/ipc"), async (importOriginal) => {
     isTauri: () => tauriState.active,
     commands: {
       ...original.commands,
+      get agentConversation() {
+        return conversationOf(agentEntries);
+      },
       agentEntries: (...args: [string, string | null]) => agentEntries(...args),
     },
   };

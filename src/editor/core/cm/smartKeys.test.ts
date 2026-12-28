@@ -367,6 +367,23 @@ describe("Enter in a string literal", () => {
     expect(enter('return "-|=" * 20', "groovy", gr)).toBe('return ("-" +\n        "|=") * 20');
   });
 
+  it("does not split a triple-quoted Groovy string, on one line or on many", () => {
+    const gr = StreamLanguage.define(interpolationParser(groovy, "Groovy"));
+    for (const text of [
+      "def s = '''a|b'''",
+      "def s = '''a|b'''.trim()",
+      "def s = '''it's |on'''",
+      "def s = '''|'''",
+      "def s = ''|'a'''",
+      "sh '''\n  'foo |bar'\n'''",
+      "sh '''\n  x\n'foo |bar''''",
+      'sh """\n  "foo |bar"\n"""',
+    ])
+      expect(enter(text, "groovy", gr), text).toBeNull();
+    expect(enter("f('''a''', 'c|d')", "groovy", gr)).toBe("f('''a''', 'c' +\n        '|d')");
+    expect(enter("def s = '''\n'''\nx = 'a|b'", "groovy", gr)).toBe("def s = '''\n'''\nx = 'a' +\n        '|b'");
+  });
+
   it("leaves text blocks, escapes, other languages and positions outside the literal alone", () => {
     expect(enter('String t = """\n  a|b\n  """;', "java", java())).toBeNull();
     expect(enter('String t = "a\\|nb";', "java", java())).toBeNull();

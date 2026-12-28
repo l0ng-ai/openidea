@@ -11,9 +11,9 @@ import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 
 /** The light bulb asks after each pause in typing, on the UI thread. */
-const PARSE_MS = 50;
+export const PARSE_MS = 50;
 
-const TAB = 4;
+export const TAB = 4;
 
 interface Item {
   from: number;
@@ -43,7 +43,7 @@ function startNumber(list: SyntaxNode, first: number, state: EditorState): numbe
 }
 
 /** The column that indentation counts from, on a line whose block quote marks end at `start`. */
-const baseColumn = (text: string, start: number) =>
+export const baseColumn = (text: string, start: number) =>
   countColumn(text, TAB, start) + (start > 0 && /[ \t]/.test(text.charAt(start)) ? 1 : 0);
 
 /** The column where the text of an item starts, whose number is at `at` in `line`. */

@@ -142,6 +142,27 @@ async fn an_answer_applies_only_to_the_repository_it_was_asked_about() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_overwrite_names_the_repository_configured_now() {
+    use_memory_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tmp.path().join("settings.git");
+    assert!(std::process::Command::new("git").args(["init", "--bare", "-q"]).arg(&remote).status().unwrap().success());
+    let a = machine(&tmp.path().join("a"), &remote, "[editor]\nfontSize = 15\n");
+    sync_now(&a, &Storage::new(), None, false).unwrap();
+    let b = machine(&tmp.path().join("b"), &remote, "[editor]\nfontSize = 22\n");
+    let overwrite = |mode| Some(SettingsSyncAnswer { mode, target: String::new() });
+
+    // No merge base yet: an overwrite skips the first-sync question, in both directions.
+    let pulled = sync_now(&b, &Storage::new(), overwrite(SettingsSyncMode::ReplaceLocal), false).unwrap();
+    assert!(!pulled.needs_choice);
+    assert_eq!(b.global_settings.effective().editor.font_size, 15.0);
+    b.global_settings.set(ide_workspace::settings::SettingsScope::Global, "editor.fontSize", 33.into()).unwrap();
+    sync_now(&b, &Storage::new(), overwrite(SettingsSyncMode::ReplaceRemote), false).unwrap();
+    sync_now(&a, &Storage::new(), None, false).unwrap();
+    assert_eq!(a.global_settings.effective().editor.font_size, 33.0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_folder_of_the_repository_holds_the_settings() {
     use_memory_store();
     let tmp = tempfile::tempdir().unwrap();

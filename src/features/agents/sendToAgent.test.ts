@@ -133,16 +133,25 @@ describe("Send to Agent from the Project view", () => {
     expect(sent("t").text).toBe("");
   });
 
-  it("a path outside every project shows the notice instead of doing nothing", () => {
+  it("a folder outside every project shows the notice instead of doing nothing", () => {
     setup({ members: [BACK, FRONT], homeRoot: BACK });
-    expect(sendPaths(["/etc/hosts"])).toBe(false);
+    expect(sendPaths(["/etc/ssl/"])).toBe(false);
     expect(sent().files).toEqual([]);
     expect(mocks.notify).toHaveBeenCalledWith({ level: "info", title: NOTICE });
 
     mocks.notify.mockReset();
-    expect(sendPaths(["/etc/hosts", `${FRONT}/package.json`])).toBe(true);
+    expect(sendPaths(["/etc/ssl/", `${FRONT}/package.json`])).toBe(true);
     expect(sent().text).toBe("@frontend/package.json");
     expect(mocks.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("a library's file is attached (#13609)", () => {
+    setup({ members: [BACK, FRONT], homeRoot: BACK });
+    const lib = "/m2/lib-1.0-sources.jar!/org/lib/Client.java";
+    expect(sendPaths([lib, `${FRONT}/package.json`])).toBe(true);
+    expect(sent().text).toBe("@frontend/package.json");
+    expect(composerDraft(HOME).files).toContainEqual({ path: lib, rel: "Client.java", attached: true });
+    expect(mocks.notify).not.toHaveBeenCalled();
   });
 });
 
@@ -202,6 +211,13 @@ describe("Send to Agent from the editor", () => {
     expect(sendSelection()).toBe(true);
     expect(sent()).toEqual({ text: `${lib}:2-3\n\`\`\`\nb\nc\n\`\`\``, files: [] });
     expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
+  it("selected code of a decompiled class goes into the message, named by its library", () => {
+    setup({});
+    openEditor("jdt://contents/lib-1.0.jar/org.lib/Client.class?=app", 2, 3);
+    expect(sendSelection()).toBe(true);
+    expect(sent()).toEqual({ text: "lib-1.0.jar › org.lib › Client.class:2\n```\nb\n```", files: [] });
   });
 
   it("a snippet's fence is longer than any backtick run in it", () => {

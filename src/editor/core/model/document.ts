@@ -40,6 +40,8 @@ import { onPhoneReconnect, usePhoneRecovery } from "@/phone/session";
 import { isCustomFileType, onCustomFileTypesChange } from "@/platform/customFileTypes";
 import { inLinkedModule, useProjectRoots } from "@/platform/projectRoots";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
+import { moveResults } from "@/editor/resultPositions";
+import { markedFileChanged, markedFileClosed, markedFileOpened } from "../markedFiles";
 import { DocSync, type Scheduler, frameScheduler } from "../sync/DocSync";
 import type { DocBackend, DocDirtyEvent, LanguageInfo } from "../backend";
 import {
@@ -79,6 +81,7 @@ import type { EditorSlot } from "./slot";
 import { tx } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
 import { WorkspaceHistory } from "./workspaceHistory";
+import { saveCleanupTransactionOptions } from "../cm/saveCleanupHistory";
 import { useDocMeta, useOutline, type Banner, type DocMeta } from "./docMeta";
 
 export type { DocMeta } from "./docMeta";
@@ -327,6 +330,8 @@ export class DocModel {
   readonly paths = new Set<string>();
   readonly virtual: boolean;
   readonly sync: DocSync;
+  /** `sync.localText` as search results last followed it. */
+  private resultsText: Text;
   readonly slots = new Set<EditorSlot>();
   /** Views outside the tab system sharing this document (e.g. the editable side of a diff). */
   readonly attachments = new Set<DocAttachmentTarget>();
@@ -450,6 +455,7 @@ export class DocModel {
       },
       manager.scheduler,
     );
+    this.resultsText = this.sync.localText;
   }
 
   getMeta(): DocMeta {
@@ -469,6 +475,8 @@ export class DocModel {
   addPath(path: string) {
     if (this.paths.has(path)) return;
     this.paths.add(path);
+    // These have no text, or not the file's.
+    if (this.meta.banner !== "binary" && this.meta.banner !== "tooLarge") markedFileOpened(path, this.sync.localText);
     useDocMeta.setState({ [path]: this.meta });
     if (path === this.path) return;
     const outline = useOutline.getState()[this.path];
@@ -628,8 +636,11 @@ export class DocModel {
     return this.slots.values().next().value ?? null;
   }
 
-  /** `restored`: the changes put back text from the VCS version ([`restoresVcsText`]). */
-  onLocal(changes: ChangeSet, origin: EditorSlot | DocAttachmentTarget, restored = false) {
+  /**
+   * `restored`: the changes put back text from the VCS version ([`restoresVcsText`]). `ofReload`: they undo or redo a
+   * reload from disk.
+   */
+  onLocal(changes: ChangeSet, origin: EditorSlot | DocAttachmentTarget, restored = false, ofReload = false) {
     // Dirty first: whatever fails below (stale touched-range coordinates, a reused model whose
     // transport disagrees), the edit must still be saveable — a false `dirty` turns save(),
     // Save All, the autosave on close and the close prompt into silent no-ops.
@@ -646,6 +657,8 @@ export class DocModel {
       if (s !== origin) s.applyExternal(changes, [mirroredChange.of(true), Transaction.addToHistory.of(false)]);
     for (const a of this.attachments)
       if (a !== origin) a.applyExternal(changes, [mirroredChange.of(true), Transaction.addToHistory.of(false)]);
+    this.moveResults(changes);
+    markedFileChanged(this.paths, changes, this.resultsText, ofReload);
     this.syncSizeLimits(prevOverLimit);
     try {
       if (restored) this.modified.restore(changes);
@@ -657,6 +670,13 @@ export class DocModel {
       this.modified.all = true;
     }
     this.scheduleRefresh();
+  }
+
+  private moveResults(changes: ChangeSet, reloaded = false) {
+    const before = this.resultsText;
+    this.resultsText = this.sync.localText;
+    const read = { id: this.doc, version: this.sync.changedFrom };
+    moveResults(this.paths, before, changes, this.resultsText, read, reloaded);
   }
 
   private applyRemote(cs: ChangeSet, grouped = false) {
@@ -677,6 +697,8 @@ export class DocModel {
       a.applyExternal(cs, annotations(first));
       first = false;
     }
+    this.moveResults(cs, true);
+    markedFileChanged(this.paths, cs, this.resultsText, true);
     this.syncSizeLimits(prevOverLimit);
     this.scheduleRefresh();
   }
@@ -802,7 +824,7 @@ export class DocModel {
   applySettings() {
     const editor = this.settings();
     const indent = this.effectiveIndent();
-    this.setMeta({ indent: { tabSize: indent.tabSize, insertSpaces: indent.insertSpaces } });
+    this.setMeta({ indent });
     const effects = [
       compartments.indent.reconfigure(indentExtension(indent, this.formatIndent())),
       compartments.wrap.reconfigure(wrapExtension(editor, this.path, this.softWrapOverride)),
@@ -1058,9 +1080,13 @@ export class DocModel {
    * and resolve `false` instead of writing it.
    */
   save(reason: "explicit", opts: { keepDiskChanges: true }): Promise<boolean>;
-  save(reason: "explicit" | "auto" | "exact"): Promise<void>;
-  save(reason: "explicit" | "auto" | "exact", opts?: { keepDiskChanges?: boolean }): Promise<boolean | void> {
-    const run = async (): Promise<boolean | void> => {
+  /** Resolves with the path written, or nothing when nothing was written (a no-op or a failure). */
+  save(reason: "explicit" | "auto" | "exact"): Promise<string | undefined>;
+  save(
+    reason: "explicit" | "auto" | "exact",
+    opts?: { keepDiskChanges?: boolean },
+  ): Promise<boolean | string | undefined> {
+    const run = async (): Promise<string | undefined | false> => {
       // `dirty` can lag behind the buffer: a dropped backend event or a reused model. Only a buffer
       // with nothing left to send is a real no-op — otherwise Ctrl+S would silently write nothing.
       if (this.closed || this.meta.readOnly || (!this.meta.dirty && this.sync.idle)) return;
@@ -1099,7 +1125,7 @@ export class DocModel {
           trailingBlankLines: g.removeTrailingBlankLines,
           keepEnd: this.endRestored,
         });
-        if (changes.length) slot.dispatchLocal({ changes, userEvent: "input.save" });
+        if (changes.length) slot.dispatchLocal({ changes, ...saveCleanupTransactionOptions(state) });
       }
       const draft = isUntitledUri(this.path);
       const synced = draft ? await this.sync.flushDraft() : await this.sync.whenIdle();
@@ -1111,7 +1137,7 @@ export class DocModel {
         if (reason === "auto") return;
         if (!synced) throw new Error(tx("Untitled files were not saved"));
         await this.manager.saveAs(this);
-        return;
+        return isUntitledUri(this.path) ? undefined : this.path;
       }
       if (usePhoneRecovery.getState().current) {
         if (reason === "auto") return;
@@ -1129,13 +1155,15 @@ export class DocModel {
       if (this.backendDirty === observedDirty && (!observedDirty || observedDirty.version <= version))
         this.markClean(version);
       _emitEditorEvent({ type: "docSaved", doc: this.doc, path: this.path });
+      return this.path;
     };
     const saved = this.saving.then(run, run);
     this.saving = saved.then(
       () => {},
       () => {},
     );
-    return saved.then((written) => written !== false);
+    if (opts?.keepDiskChanges) return saved.then((written) => written !== false) as Promise<boolean>;
+    return saved as Promise<string | undefined>;
   }
 
   /** Save As turned this untitled buffer into the file `info` points at. */
@@ -1146,6 +1174,8 @@ export class DocModel {
     this.path = info.path;
     this.paths.clear();
     this.paths.add(info.path);
+    for (const path of old) markedFileClosed(path);
+    markedFileOpened(info.path, this.sync.localText);
     this.info = languageInfo(info.language);
     this.editorconfig = info.editorconfig ?? null;
     this.meta = {
@@ -1565,7 +1595,11 @@ export class DocumentManager {
 
   /** Unregisters `paths` of `model`, with their per-path state. */
   private dropPaths(model: DocModel, paths: string[]) {
-    for (const path of paths) if (this.byPath.get(path) === model) this.byPath.delete(path);
+    for (const path of paths) {
+      if (this.byPath.get(path) !== model) continue;
+      this.byPath.delete(path);
+      markedFileClosed(path);
+    }
     const without = <T>(s: Record<string, T>) => {
       const next = { ...s };
       for (const path of paths) delete next[path];
@@ -1591,17 +1625,19 @@ export class DocumentManager {
    * With `refused`, an explicit save leaves a file changed on disk since it was edited alone and adds
    * its document there.
    */
-  async saveAll(reason: "explicit" | "auto", skipUntitled = false, refused?: Set<DocModel>) {
+  async saveAll(reason: "explicit" | "auto", skipUntitled = false, refused?: Set<DocModel>, written?: Set<string>) {
     const errors: unknown[] = [];
     await Promise.all(
       [...this.byId.values()]
         .filter((m) => !(skipUntitled && isUntitledUri(m.path)))
         .map((m) =>
           (reason === "explicit" && refused
-            ? m.save(reason, { keepDiskChanges: true }).then((written) => {
-                if (!written) refused.add(m);
+            ? m.save(reason, { keepDiskChanges: true }).then((saved) => {
+                if (!saved) refused.add(m);
               })
-            : m.save(reason)
+            : m.save(reason).then((saved) => {
+                if (written && typeof saved === "string") written.add(saved);
+              })
           ).catch((e) => {
             // The notification shows the message only; the log keeps the stack for reports.
             logError(`saving ${m.path} failed`, e);

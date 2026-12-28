@@ -17,7 +17,7 @@ import {
 } from "@/ui";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { MAX_COMPARE_ATTEMPTS, type CompareAttemptTarget, type CompareJudgeTarget } from "./compareModel";
-import { agentIcon, draftConfig, refreshModelsForProvider, useAgents } from "./store";
+import { agentIcon, draftConfig, refreshModelsForProvider, useAgents, useVisibleProviders } from "./store";
 import styles from "./CompareModelsPopup.module.css";
 
 interface CatalogModelEntry {
@@ -51,7 +51,7 @@ export function CompareModelsPopup({
   onClose: () => void;
 }) {
   const tx = useTx();
-  const providers = useAgents((s) => s.providers);
+  const providers = useVisibleProviders();
   const catalogs = useAgents((s) => s.modelCatalogs);
   const draft = useAgents((s) => s.draft);
   const { defaults, newTaskApprovals } = useAgentSettings();

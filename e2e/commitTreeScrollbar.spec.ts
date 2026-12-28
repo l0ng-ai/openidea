@@ -73,3 +73,63 @@ test("content taller than the changes panel never narrows the commit tree (#7433
   expect(result.scrollbar).toBe(0);
   expect(result.narrowed).toBe(0);
 });
+
+test("a clipped change stays under the pointer when the tool window has glass surfaces", async ({
+  workbench: page,
+}) => {
+  await stubChanges(page);
+  await page.keyboard.press("Meta+k");
+  const tree = page.getByRole("region", { name: "Commit", exact: true }).getByRole("tree", { name: "Changes" });
+  const row = tree.getByRole("treeitem", { name: /AccountSettlement/ });
+  await expect(row).toBeVisible();
+  await page.evaluate(() => document.documentElement.setAttribute("data-glass", ""));
+
+  const before = (await row.boundingBox())!;
+  const pane = (await tree.boundingBox())!;
+  expect(before.x + before.width).toBeGreaterThan(pane.x + pane.width);
+  await page.mouse.move(before.x + 60, before.y + before.height / 2);
+  await expect(row).toHaveAttribute("data-tree-popout", "");
+  const after = (await row.boundingBox())!;
+  expect(after.y).toBeCloseTo(before.y, 0);
+  expect(after.x).toBeCloseTo(before.x, 0);
+  await page.mouse.move(pane.x + pane.width + 8, before.y + before.height / 2);
+  await expect(row).toHaveAttribute("data-tree-popout", "");
+  await page.mouse.move(before.x + 60, before.y + before.height * 1.5);
+  await expect(row).not.toHaveAttribute("data-tree-popout");
+  await page.mouse.move(before.x + 60, before.y + before.height / 2);
+  await expect(row).toHaveAttribute("data-tree-popout", "");
+  await page.mouse.click(before.x + 60, before.y + before.height / 2, { button: "right" });
+  await expect(row).not.toHaveAttribute("data-tree-popout");
+});
+
+test("a vertical scrollbar never makes the rows fit and disappear again", async ({ workbench: page }) => {
+  await stubChanges(page);
+  await page.keyboard.press("Meta+k");
+  const tree = page.getByRole("region", { name: "Commit", exact: true }).getByRole("tree", { name: "Changes" });
+  await expect(tree.getByRole("treeitem", { name: /AccountSettlement/ })).toBeVisible();
+
+  const flips = await tree.evaluate(async (el) => {
+    const frames = async (n: number) => {
+      for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
+    };
+    const wrap = el.parentElement!;
+    const sizer = el.querySelector<HTMLElement>("[data-content-width]")!.parentElement!;
+    // Tall enough for every row, but not for a horizontal scrollbar as well.
+    wrap.style.height = `${sizer.offsetHeight + 4}px`;
+    await frames(4);
+    const content = el.querySelector<HTMLElement>("[data-content-width]")!.offsetWidth;
+    let most = 0;
+    for (let extra = 0; extra <= 40; extra += 2) {
+      wrap.style.width = `${content + extra}px`;
+      await frames(4);
+      let count = 0;
+      const observer = new MutationObserver((records) => (count += records.length));
+      observer.observe(el, { attributes: true, attributeFilter: ["data-scrollbar-shown"] });
+      await frames(12);
+      observer.disconnect();
+      most = Math.max(most, count);
+    }
+    return most;
+  });
+  expect(flips).toBe(0);
+});

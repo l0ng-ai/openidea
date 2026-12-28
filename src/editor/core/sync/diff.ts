@@ -51,33 +51,80 @@ function matchLines(a: readonly string[], b: readonly string[]): (number | null)
   return found;
 }
 
+/** Lines `[fromA, toA)` (0-based) became the lines `[fromB, toB)`. */
+export interface ChangedLines {
+  fromA: number;
+  toA: number;
+  fromB: number;
+  toB: number;
+}
+
+/** The lines that `changes` touched. `splits`: only where line breaks changed, as typing within a line leaves it that line. */
+export function changedLines(before: Text, changes: ChangeDesc, after: Text, splits = false): ChangedLines[] {
+  const regions: ChangedLines[] = [];
+  changes.iterChangedRanges((a, endA, b, endB) => {
+    const [firstA, lastA] = [before.lineAt(a), before.lineAt(endA)];
+    const [firstB, lastB] = [after.lineAt(b), after.lineAt(endB)];
+    if (splits && firstA.number === lastA.number && firstB.number === lastB.number) return;
+    // A line that the change only borders on stays as it is.
+    const head = a === firstA.to && b === firstB.to ? 1 : 0;
+    const [fromA, fromB] = [firstA.number - 1 + head, firstB.number - 1 + head];
+    const tail = endA === lastA.from && endB === lastB.from && lastA.number > fromA && lastB.number > fromB ? 1 : 0;
+    const [toA, toB] = [lastA.number - tail, lastB.number - tail];
+    const last = regions.at(-1);
+    if (last && fromA <= last.toA) Object.assign(last, { toA, toB });
+    else regions.push({ fromA, toA, fromB, toB });
+  });
+  return regions;
+}
+
+/** Where the lines of `before` are after `regions` changed, in the text `after` gives. A region is compared once asked for. */
+export function linesAfter(before: Text, regions: readonly ChangedLines[], after: () => Text) {
+  const compared = new Map<ChangedLines, { found: (number | null)[]; texts: Set<string> }>();
+  /** The last region that starts at or before the line. By halves: one edit can change thousands of lines. */
+  const regionAt = (line: number, side: "fromA" | "fromB") => {
+    let lo = 0;
+    let hi = regions.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (regions[mid]![side] <= line) lo = mid + 1;
+      else hi = mid;
+    }
+    return regions[lo - 1];
+  };
+  return {
+    /** Null for a line that is gone or can't be told. */
+    at(line: number): number | null {
+      const region = regionAt(line, "fromA");
+      if (!region) return line;
+      const { fromA, toA, fromB, toB } = region;
+      if (line >= toA) return line + toB - toA;
+      let known = compared.get(region);
+      if (!known) {
+        const olds = lineTexts(before, fromA + 1, toA);
+        known = { found: matchLines(olds, lineTexts(after(), fromB + 1, toB)), texts: new Set(olds) };
+        compared.set(region, known);
+      }
+      const at = known.found[line - fromA]!;
+      return at === null ? null : fromB + at;
+    },
+    /**
+     * Line `line` of the text after reads `now`, not `was`. Its region is compared again if that can matter to
+     * `matchLines`, which only tells whether a line is blank and which of the old ones it equals.
+     */
+    edited(line: number, was: string, now: string) {
+      const region = regionAt(line, "fromB");
+      const known = region && line < region.toB && compared.get(region);
+      if (known && (!was.trim() || !now.trim() || known.texts.has(was) || known.texts.has(now)))
+        compared.delete(region);
+    },
+  };
+}
+
 /**
  * Where the lines of `before` are in `after` (0-based), null for those that are gone or can't be told. A changed region
  * is compared by whole lines: removing `log1()` above `log2()` arrives as a deletion from inside the first line.
  */
 export function carriedLines(before: Text, changes: ChangeDesc, after: Text): (line: number) => number | null {
-  /** Line numbers (1-based, both ends included) of the changed regions. */
-  const regions: { fromA: number; toA: number; fromB: number; toB: number; found?: (number | null)[] }[] = [];
-  changes.iterChangedRanges((a, endA, b, endB) => {
-    const [firstA, lastA] = [before.lineAt(a), before.lineAt(endA)];
-    const [firstB, lastB] = [after.lineAt(b), after.lineAt(endB)];
-    // A line that the change only borders on stays as it is.
-    const head = a === firstA.to && b === firstB.to ? 1 : 0;
-    const [fromA, fromB] = [firstA.number + head, firstB.number + head];
-    const tail = endA === lastA.from && endB === lastB.from && lastA.number >= fromA && lastB.number >= fromB ? 1 : 0;
-    const [toA, toB] = [lastA.number - tail, lastB.number - tail];
-    const last = regions.at(-1);
-    if (last && fromA <= last.toA + 1) Object.assign(last, { toA, toB });
-    else regions.push({ fromA, toA, fromB, toB });
-  });
-  return (line) => {
-    const number = line + 1;
-    const region = regions.findLast((r) => r.fromA <= number);
-    if (!region) return line;
-    if (number > region.toA) return line + region.toB - region.toA;
-    const { fromA, toA, fromB, toB } = region;
-    region.found ??= matchLines(lineTexts(before, fromA, toA), lineTexts(after, fromB, toB));
-    const at = region.found[number - fromA]!;
-    return at === null ? null : fromB - 1 + at;
-  };
+  return linesAfter(before, changedLines(before, changes, after), () => after).at;
 }

@@ -19,6 +19,7 @@ import clsx from "clsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useRowHeight } from "./density";
 import { rowSelectionMode } from "./rowSelection";
+import { pointerRests } from "./pointerRests";
 import styles from "./List.module.css";
 
 export interface ListRowState {
@@ -290,7 +291,7 @@ export function List<T>({
                 aria-rowindex={tableBody ? tableBody.headerRows + optionIndex.idx[v.index]! : undefined}
                 className={clsx(styles.row, tint && styles.tinted, selected && styles.active)}
                 style={tint ? ({ ...style, "--row-tint": tint } as CSSProperties) : style}
-                onPointerMove={hoverSelects && !isActive ? () => setActive(v.index) : undefined}
+                onPointerMove={hoverSelects && !isActive ? (e) => !pointerRests(e) && setActive(v.index) : undefined}
                 onMouseDown={(e) => {
                   if (e.button !== 0) return;
                   if (!focusable) e.preventDefault();

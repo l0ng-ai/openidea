@@ -126,6 +126,7 @@ describe("Flip comparison in Python", () => {
     "x ¦= a < b",
     "a ¦< ",
     "a ¦== *b",
+    "match (a) ¦< b:\n    case True: pass",
     "a ¦<¦ b",
     "s = 'a ¦< b'",
     "# a ¦< b",

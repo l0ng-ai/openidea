@@ -105,7 +105,7 @@ impl Launcher for ProcessLauncher {
         let mut config = std::borrow::Cow::Borrowed(config);
         let binary = match &config.pinned {
             // A plugin's server: the approved program, unchanged since.
-            Some(pin) => Some(pin.verify().map_err(LaunchError::Failed)?.to_path_buf()),
+            Some(pin) => Some(pin.binary.verify().map_err(LaunchError::Failed)?.to_path_buf()),
             None => {
                 let mut remaining = search.clone();
                 let is_explicit = Path::new(&config.command).parent().is_some_and(|p| !p.as_os_str().is_empty());
@@ -185,7 +185,7 @@ impl Launcher for ProcessLauncher {
             return false;
         }
         if let Some(pin) = &config.pinned {
-            return pin.path.is_file();
+            return pin.binary.path.is_file();
         }
         ide_core::tool_path::find_command(&config.command, &server_search_path(config, root), root).is_some()
     }

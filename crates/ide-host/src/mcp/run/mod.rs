@@ -7,6 +7,7 @@ pub(crate) mod configs;
 mod js_calls;
 mod output;
 mod process;
+mod program_args;
 mod targets;
 
 use crate::mcp::tool::{Call, Tool};

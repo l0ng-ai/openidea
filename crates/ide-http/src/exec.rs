@@ -8,7 +8,7 @@ use crate::env::{Environments, Resolver};
 use crate::parse::{BodyPart, RawRequest};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ide_core::{CancellationToken, IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::cell::RefCell;
@@ -16,9 +16,20 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncWriteExt, BufWriter};
 
 /// Bodies above this are cut (the full size is still reported).
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
+
+/// Maximum size of an ad-hoc raw response body kept alongside history (`<id>.bin`) when no
+/// explicit `>>` / `>>!` redirect was written. Explicit redirects write straight to disk without
+/// this cap.
+pub const MAX_RAW_HISTORY_BODY: usize = 256 * 1024 * 1024;
+/// Coalescing window for rapid body chunks so fast streams do not flood IPC while sparse SSE
+/// chunks still flush immediately.
+const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(25);
+/// Flush immediately once buffered streamed text reaches this size.
+const STREAM_FLUSH_BYTES: usize = 16 * 1024;
 
 /// Redirects followed per request; beyond this the redirect response itself is
 /// returned (IntelliJ's HTTP Client follows the same number).
@@ -86,6 +97,22 @@ fn tag_duration(value: &str) -> Option<Duration> {
     Some(if duration.is_zero() { Duration::MAX } else { duration })
 }
 
+/// Resolved `>>` / `>>!` response redirect target and overwrite policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedRedirect {
+    pub path: PathBuf,
+    pub overwrite: bool,
+}
+
+/// Optional persistence destinations for raw response bytes during execution.
+#[derive(Default)]
+pub(crate) struct ResponseSink<'a> {
+    /// Explicit `>>` / `>>!` redirect target (written directly to disk without `MAX_BODY` cap).
+    pub redirect: Option<&'a PreparedRedirect>,
+    /// History directory and entry id for spooling binary / truncated bodies (`<id>.bin`).
+    pub history_raw: Option<(&'a Path, &'a str)>,
+}
+
 /// One followed redirect: the response and the `Location` it pointed to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -112,10 +139,64 @@ pub struct HttpResponse {
     /// Size in bytes as received (after decompression).
     pub size: f64,
     pub truncated: bool,
+    /// File written by a `>>` / `>>!` response redirect directive, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_to: Option<IpcPath>,
+    /// True when full raw response bytes are stored alongside this history entry (`<id>.bin`) so
+    /// the viewer can save binary or truncated responses without re-sending the request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raw_body_saved: bool,
+    /// True when the user stopped a streaming response after headers arrived; `body` holds what
+    /// had been received before stopping.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// Request start → response headers.
     pub ttfb_ms: f64,
     /// Request start → body fully read.
     pub total_ms: f64,
+    /// How a gRPC call ended; `None` for HTTP requests.
+    #[serde(default)]
+    pub grpc: Option<crate::grpc::GrpcStatus>,
+}
+
+/// Live progress of a single HTTP request, emitted as response headers and body chunks arrive.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum HttpStreamEvent {
+    /// Response headers arrived (after any followed redirects).
+    #[serde(rename_all = "camelCase")]
+    Head {
+        request: Box<PreparedRequest>,
+        status: u16,
+        status_text: String,
+        version: String,
+        headers: Vec<(String, String)>,
+        content_type: Option<String>,
+        redirects: Vec<RedirectHop>,
+        ttfb_ms: f64,
+        /// True when the response `Content-Type` identifies a binary payload.
+        binary: bool,
+    },
+    /// One or more body bytes arrived.
+    #[serde(rename_all = "camelCase")]
+    Chunk {
+        /// Incrementally decoded text received since the last chunk event; `None` when the
+        /// response is binary or once `MAX_BODY` has been reached.
+        text: Option<String>,
+        /// Total decompressed bytes received so far.
+        size: f64,
+        /// True once received bytes exceed `MAX_BODY`.
+        truncated: bool,
+        /// Milliseconds elapsed since the request started.
+        elapsed_ms: f64,
+    },
+}
+
+/// Outcome of a streamed HTTP execution after headers have arrived.
+pub struct StreamedResponse {
+    pub response: HttpResponse,
+    /// Mid-body transport or timeout error after headers arrived, if the stream terminated early.
+    pub error: Option<String>,
 }
 
 /// Variable layers for one request run, including the dynamic-variable cache shared
@@ -144,7 +225,7 @@ pub fn prepare(
 ) -> IdeResult<PreparedRequest> {
     let request_vars = HashMap::new();
     let dynamic = Rc::new(RefCell::new(HashMap::new()));
-    prepare_with(
+    Ok(prepare_with(
         raw,
         &Substitution {
             budget: Default::default(),
@@ -157,16 +238,21 @@ pub fn prepare(
             dynamic: &dynamic,
             overrides: &[],
         },
-    )
+    )?
+    .0)
 }
 
-pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> IdeResult<PreparedRequest> {
+pub(crate) fn prepare_with(
+    raw: &RawRequest,
+    sub: &Substitution<'_>,
+) -> IdeResult<(PreparedRequest, Option<(String, bool)>)> {
     let resolver = resolver_for(sub, raw);
     let mut missing = BTreeSet::new();
     let url = resolver.substitute(&raw.block.url, &mut missing);
     let mut headers = substituted_headers(raw, &resolver, &mut missing);
     resolver.budget.check()?;
     let body = fill_body(&raw.body, &headers, &resolver, sub.base_dir, &mut missing, false)?;
+    let redirect = raw.response_redirect.as_ref().map(|r| (resolver.substitute(&r.path, &mut missing), r.overwrite));
     resolver.budget.check()?;
     if !missing.is_empty() {
         let names: Vec<_> = missing.into_iter().collect();
@@ -174,16 +260,20 @@ pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> IdeResul
         return Err(IdeError::invalid(format!("unresolved variable(s): {}{hint}", names.join(", "))));
     }
     let url = finalize_url(&url, &headers)?;
-    if !raw.body.is_empty() {
+    // A gRPC body is the message as JSON, not what goes on the wire.
+    if !raw.body.is_empty() && raw.block.method != crate::grpc::METHOD {
         infer_json_content_type(raw, &mut headers, &body);
     }
-    Ok(PreparedRequest {
-        name: raw.block.name.clone(),
-        method: raw.block.method.clone(),
-        url,
-        headers,
-        body: (!raw.body.is_empty()).then_some(body),
-    })
+    Ok((
+        PreparedRequest {
+            name: raw.block.name.clone(),
+            method: raw.block.method.clone(),
+            url,
+            headers,
+            body: (!raw.body.is_empty()).then_some(body),
+        },
+        redirect,
+    ))
 }
 
 /// Infers `Content-Type: application/json` for a headerless inline JSON object or array body
@@ -437,27 +527,212 @@ fn form_parts(parts: &[BodyPart], budget: &crate::budget::Budget) -> IdeResult<V
     Ok(runs)
 }
 
+/// Header-only content-type classification: `Some(true)` for text, `Some(false)` for known
+/// binary, `None` when the first body bytes decide.
+fn classify_content_type(content_type: Option<&str>) -> Option<bool> {
+    let ct = content_type?.to_ascii_lowercase();
+    if ct.starts_with("text/")
+        || ["json", "xml", "html", "javascript", "x-www-form-urlencoded", "yaml", "csv", "graphql"]
+            .iter()
+            .any(|k| ct.contains(k))
+    {
+        return Some(true);
+    }
+    if ct.starts_with("image/")
+        || ct.starts_with("audio/")
+        || ct.starts_with("video/")
+        || ct.starts_with("font/")
+        || ct.contains("octet-stream")
+        || [
+            "application/pdf",
+            "application/zip",
+            "application/gzip",
+            "application/x-gzip",
+            "application/x-tar",
+            "application/x-7z-compressed",
+            "application/x-rar-compressed",
+            "application/wasm",
+            "application/msword",
+            "application/vnd.",
+        ]
+        .iter()
+        .any(|k| ct.starts_with(k))
+    {
+        return Some(false);
+    }
+    None
+}
+
 fn looks_textual(content_type: Option<&str>, bytes: &[u8]) -> bool {
-    if let Some(ct) = content_type {
-        let ct = ct.to_ascii_lowercase();
-        if ct.starts_with("text/")
-            || ["json", "xml", "html", "javascript", "x-www-form-urlencoded", "yaml", "csv", "graphql"]
-                .iter()
-                .any(|k| ct.contains(k))
-        {
-            return true;
-        }
-        if ct.starts_with("image/")
-            || ct.starts_with("audio/")
-            || ct.starts_with("video/")
-            || ct.contains("octet-stream")
-        {
-            return false;
-        }
+    if let Some(textual) = classify_content_type(content_type) {
+        return textual;
     }
     // Valid text in the declared encoding (UTF-8 when none) up to a possibly cut last character.
     let encoding = content_type.and_then(charset::from_content_type).unwrap_or(encoding_rs::UTF_8);
     charset::starts_as_text(encoding, &bytes[..bytes.len().min(4096)])
+}
+
+fn has_attachment_disposition(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("content-disposition")
+            && v.split(';').next().is_some_and(|head| head.trim().eq_ignore_ascii_case("attachment"))
+    })
+}
+
+/// Deletes an incomplete output or temp file when a download errors out or is cancelled.
+struct TempCleanup {
+    path: Option<PathBuf>,
+}
+
+impl TempCleanup {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Candidate path for `>>` without overwrite: `n == 0` is `path` itself; `n >= 1` inserts `-n`
+/// before the extension (`out.pdf` → `out-1.pdf`).
+fn numbered_path(path: &Path, n: u32) -> PathBuf {
+    if n == 0 {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("response");
+    let file_name = match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) => format!("{stem}-{n}.{ext}"),
+        None => format!("{stem}-{n}"),
+    };
+    path.with_file_name(file_name)
+}
+
+/// Streams a `>>` / `>>!` response body directly to disk, avoiding partial/corrupt files on error.
+struct RedirectWriter {
+    writer: BufWriter<tokio::fs::File>,
+    temp_path: Option<PathBuf>,
+    final_path: PathBuf,
+    cleanup: TempCleanup,
+}
+
+impl RedirectWriter {
+    async fn open(redirect: &PreparedRedirect) -> IdeResult<Self> {
+        let target = redirect.path.clone();
+        let overwrite = redirect.overwrite;
+        tokio::task::spawn_blocking(move || {
+            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            if overwrite {
+                let name = format!(".openidea-http-{}.tmp", uuid::Uuid::new_v4().simple());
+                let temp = target.with_file_name(name);
+                let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+                let cleanup = TempCleanup::new(temp.clone());
+                Ok(Self {
+                    writer: BufWriter::new(tokio::fs::File::from_std(file)),
+                    temp_path: Some(temp),
+                    final_path: target,
+                    cleanup,
+                })
+            } else {
+                for n in 0..10_000u32 {
+                    let candidate = numbered_path(&target, n);
+                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+                        Ok(file) => {
+                            let cleanup = TempCleanup::new(candidate.clone());
+                            return Ok(Self {
+                                writer: BufWriter::new(tokio::fs::File::from_std(file)),
+                                temp_path: None,
+                                final_path: candidate,
+                                cleanup,
+                            });
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(IdeError::from(e)),
+                    }
+                }
+                Err(IdeError::new(
+                    ide_core::error::ErrorKind::Io,
+                    format!("too many existing files matching `{}`", target.display()),
+                ))
+            }
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+    }
+
+    async fn write_chunk(&mut self, chunk: &[u8]) -> IdeResult<()> {
+        self.writer.write_all(chunk).await.map_err(IdeError::from)
+    }
+
+    async fn finish(mut self) -> IdeResult<PathBuf> {
+        self.writer.flush().await.map_err(IdeError::from)?;
+        drop(self.writer);
+        if let Some(temp) = self.temp_path.take() {
+            tokio::fs::rename(&temp, &self.final_path).await.map_err(IdeError::from)?;
+        }
+        self.cleanup.disarm();
+        Ok(self.final_path)
+    }
+}
+
+/// Writes a response body received in full to its `>>` / `>>!` target.
+pub(crate) async fn save_body(redirect: &PreparedRedirect, body: &str) -> IdeResult<IpcPath> {
+    let mut writer = RedirectWriter::open(redirect).await?;
+    writer.write_chunk(body.as_bytes()).await?;
+    writer.finish().await.map(IpcPath::from)
+}
+
+/// Streams binary or truncated raw response bytes to a private `<history_dir>/<id>.bin` sidecar
+/// so the user can download/save the exact file after the request completes.
+struct RawHistoryWriter {
+    writer: BufWriter<tokio::fs::File>,
+    temp_path: PathBuf,
+    final_path: PathBuf,
+    cleanup: TempCleanup,
+}
+
+impl RawHistoryWriter {
+    async fn open(dir: PathBuf, id: String) -> IdeResult<Self> {
+        tokio::task::spawn_blocking(move || {
+            crate::history::create_private_dir(&dir)?;
+            let final_path = dir.join(format!("{id}.bin"));
+            let temp_path = dir.join(format!("{id}.bin.tmp"));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let file = opts.open(&temp_path)?;
+            let cleanup = TempCleanup::new(temp_path.clone());
+            Ok(Self { writer: BufWriter::new(tokio::fs::File::from_std(file)), temp_path, final_path, cleanup })
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+    }
+
+    async fn write_chunk(&mut self, chunk: &[u8]) -> IdeResult<()> {
+        self.writer.write_all(chunk).await.map_err(IdeError::from)
+    }
+
+    async fn finish(mut self) -> IdeResult<()> {
+        self.writer.flush().await.map_err(IdeError::from)?;
+        drop(self.writer);
+        tokio::fs::rename(&self.temp_path, &self.final_path).await.map_err(IdeError::from)?;
+        self.cleanup.disarm();
+        Ok(())
+    }
 }
 
 /// Whether `url` has the same origin (scheme, host, and port) as `original`.
@@ -547,6 +822,24 @@ async fn receive<T>(
     }
 }
 
+/// Computes the next chunk read deadline, ignoring `Duration::MAX` (no timeout).
+fn next_deadline(timeout: Option<Duration>) -> Option<tokio::time::Instant> {
+    timeout.filter(|&d| d != Duration::MAX).and_then(|d| tokio::time::Instant::now().checked_add(d))
+}
+
+async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+enum StreamBodyKind {
+    Text(charset::StreamDecoder),
+    Binary,
+    Pending,
+}
+
 /// Sends `req`, following redirects the way IntelliJ's HTTP Client does:
 /// 301, 302, 303, 307 and 308 up to [`MAX_REDIRECTS`] times, `303` continuing
 /// as `GET` without the body, the other statuses keeping the method and body —
@@ -563,6 +856,25 @@ pub async fn execute(
     tags: &RequestTags,
     cancel: &CancellationToken,
 ) -> IdeResult<HttpResponse> {
+    let outcome =
+        execute_with_sink(req, cookies, verify_certificate, tags, cancel, ResponseSink::default(), None).await?;
+    Ok(outcome.response)
+}
+
+/// Like [`execute`], also writing the body where `sink` says. With `stream` (the request as sent
+/// and the receiver) it emits [`HttpStreamEvent::Head`] once response headers arrive and
+/// [`HttpStreamEvent::Chunk`] as body bytes arrive, and cancelling or a mid-body error after the
+/// headers preserves the partial response received so far instead of discarding it.
+pub(crate) async fn execute_with_sink(
+    req: &PreparedRequest,
+    cookies: &mut RequestCookies,
+    verify_certificate: bool,
+    tags: &RequestTags,
+    cancel: &CancellationToken,
+    sink: ResponseSink<'_>,
+    stream: Option<(&PreparedRequest, &(dyn Fn(HttpStreamEvent) + Send + Sync))>,
+) -> IdeResult<StreamedResponse> {
+    let on_event = stream.map(|(_, emit)| emit);
     let client = if let Some(timeout) = tags.connection_timeout {
         crate::client::with_connect_timeout(timeout, verify_certificate)?
     } else if verify_certificate {
@@ -611,6 +923,7 @@ pub async fn execute(
     }
     let ttfb = started.elapsed();
     let status = response.status();
+    let status_text = status.canonical_reason().unwrap_or("").to_owned();
     let version = format!("{:?}", response.version());
     let headers: Vec<(String, String)> = response
         .headers()
@@ -619,30 +932,282 @@ pub async fn execute(
         .collect();
     let content_type =
         response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let ct_class = classify_content_type(content_type.as_deref());
+    let known_binary = ct_class == Some(false);
+    let attachment = has_attachment_disposition(&headers);
+
+    let mut redirect_writer = match sink.redirect {
+        Some(target) => Some(RedirectWriter::open(target).await?),
+        None => None,
+    };
+    let mut raw_writer = if redirect_writer.is_none()
+        && (known_binary || attachment)
+        && let Some((dir, id)) = sink.history_raw
+    {
+        match RawHistoryWriter::open(dir.to_path_buf(), id.to_owned()).await {
+            Ok(w) => Some(w),
+            Err(e) => {
+                tracing::warn!("http raw history: {}", e.message);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut raw_disabled = false;
+
+    let streaming = on_event.is_some();
+    if let Some((sent_request, emit)) = stream {
+        emit(HttpStreamEvent::Head {
+            request: Box::new(sent_request.clone()),
+            status: status.as_u16(),
+            status_text: status_text.clone(),
+            version: version.clone(),
+            headers: headers.clone(),
+            content_type: content_type.clone(),
+            redirects: redirects.clone(),
+            ttfb_ms: ttfb.as_secs_f64() * 1000.0,
+            binary: ct_class == Some(false),
+        });
+    }
+
+    let mut body_kind = match ct_class {
+        Some(true) => StreamBodyKind::Text(charset::StreamDecoder::new(content_type.as_deref())),
+        Some(false) => StreamBodyKind::Binary,
+        None => StreamBodyKind::Pending,
+    };
     let mut bytes = Vec::new();
     let mut size = 0usize;
+    let mut pending_text = String::new();
+    let mut pending_dirty = false;
+    let mut last_emit: Option<Instant> = None;
+    let mut stopped = false;
+    let mut stream_error: Option<String> = None;
+    let mut chunk_deadline = next_deadline(tags.timeout);
+
+    // Known binary bodies are never kept for the viewer, so nothing of them is cut.
+    let kept = |size: usize, len: usize| if known_binary { size } else { len };
+
+    let emit_chunk = |emit: &(dyn Fn(HttpStreamEvent) + Send + Sync),
+                      pending_text: &mut String,
+                      pending_dirty: &mut bool,
+                      last_emit: &mut Option<Instant>,
+                      size: usize,
+                      kept: usize| {
+        let text = (!pending_text.is_empty()).then(|| std::mem::take(pending_text));
+        *pending_dirty = false;
+        *last_emit = Some(Instant::now());
+        emit(HttpStreamEvent::Chunk {
+            text,
+            size: size as f64,
+            truncated: size > kept,
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+        });
+    };
+
     loop {
-        let Some(chunk) = receive(response.chunk(), tags.timeout, cancel).await? else { break };
+        let flush_at = if streaming && pending_dirty {
+            Some(tokio::time::Instant::from_std(last_emit.unwrap_or(started) + STREAM_FLUSH_INTERVAL))
+        } else {
+            None
+        };
+        let chunk_res = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                if !streaming {
+                    return Err(IdeError::cancelled());
+                }
+                stopped = true;
+                break;
+            }
+            r = response.chunk() => r,
+            () = sleep_until_opt(flush_at), if flush_at.is_some() => {
+                if let Some(emit) = on_event {
+                    emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, kept(size, bytes.len()));
+                }
+                continue;
+            }
+            () = sleep_until_opt(chunk_deadline), if chunk_deadline.is_some() => {
+                let message = format!("no data from the server for {:?} (@timeout)", tags.timeout.unwrap());
+                if !streaming {
+                    return Err(IdeError::new(ide_core::error::ErrorKind::Io, message));
+                }
+                stream_error = Some(message);
+                break;
+            }
+        };
+        let chunk = match chunk_res {
+            Err(e) => {
+                let message = describe(&e);
+                if !streaming {
+                    return Err(IdeError::new(ide_core::error::ErrorKind::Io, message));
+                }
+                stream_error = Some(message);
+                break;
+            }
+            Ok(None) => break,
+            Ok(Some(chunk)) => chunk,
+        };
+        chunk_deadline = next_deadline(tags.timeout);
+        if chunk.is_empty() {
+            continue;
+        }
         size += chunk.len();
-        if bytes.len() < MAX_BODY {
+        if let Some(writer) = redirect_writer.as_mut() {
+            writer.write_chunk(&chunk).await?;
+        } else if !raw_disabled && sink.history_raw.is_some() {
+            if size > MAX_RAW_HISTORY_BODY {
+                raw_writer = None;
+                raw_disabled = true;
+            } else {
+                if let Some(writer) = raw_writer.as_mut() {
+                    if let Err(e) = writer.write_chunk(&chunk).await {
+                        tracing::warn!("http raw history: {}", e.message);
+                        raw_writer = None;
+                        raw_disabled = true;
+                    }
+                } else {
+                    let crossed_cap = size > MAX_BODY;
+                    let sniffed_binary = ct_class.is_none() && bytes.is_empty() && !chunk.is_empty() && {
+                        let encoding =
+                            content_type.as_deref().and_then(charset::from_content_type).unwrap_or(encoding_rs::UTF_8);
+                        !charset::starts_as_text(encoding, &chunk[..chunk.len().min(4096)])
+                    };
+                    if (crossed_cap || sniffed_binary)
+                        && let Some((dir, id)) = sink.history_raw
+                    {
+                        match RawHistoryWriter::open(dir.to_path_buf(), id.to_owned()).await {
+                            Ok(mut writer) => {
+                                let write_res = async {
+                                    if !bytes.is_empty() {
+                                        writer.write_chunk(&bytes).await?;
+                                    }
+                                    writer.write_chunk(&chunk).await
+                                }
+                                .await;
+                                match write_res {
+                                    Ok(()) => raw_writer = Some(writer),
+                                    Err(e) => {
+                                        tracing::warn!("http raw history: {}", e.message);
+                                        raw_disabled = true;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!("http raw history: {}", e.message);
+                                raw_disabled = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let take = if !known_binary && bytes.len() < MAX_BODY {
             let take = chunk.len().min(MAX_BODY - bytes.len());
             bytes.extend_from_slice(&chunk[..take]);
+            take
+        } else {
+            0
+        };
+        if let Some(emit) = on_event {
+            if take > 0 {
+                let slice = &chunk[..take];
+                if matches!(body_kind, StreamBodyKind::Pending) {
+                    let encoding =
+                        content_type.as_deref().and_then(charset::from_content_type).unwrap_or(encoding_rs::UTF_8);
+                    body_kind = if charset::starts_as_text(encoding, &slice[..slice.len().min(4096)]) {
+                        StreamBodyKind::Text(charset::StreamDecoder::new(content_type.as_deref()))
+                    } else {
+                        StreamBodyKind::Binary
+                    };
+                }
+                if let StreamBodyKind::Text(decoder) = &mut body_kind {
+                    pending_text.push_str(&decoder.push(slice));
+                }
+            }
+            pending_dirty = true;
+            let due = last_emit.is_none_or(|at| at.elapsed() >= STREAM_FLUSH_INTERVAL)
+                || pending_text.len() >= STREAM_FLUSH_BYTES;
+            if due {
+                emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, kept(size, bytes.len()));
+            }
         }
     }
+
+    if let Some(emit) = on_event {
+        if let StreamBodyKind::Text(decoder) = &mut body_kind {
+            let tail = decoder.finish();
+            if !tail.is_empty() {
+                pending_text.push_str(&tail);
+                pending_dirty = true;
+            }
+        }
+        if pending_dirty {
+            emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, kept(size, bytes.len()));
+        }
+    }
+
+    // Only a response received in full is kept on disk; the writers delete their files when dropped.
+    let complete = !stopped && stream_error.is_none();
+    if !complete {
+        redirect_writer = None;
+        raw_writer = None;
+        raw_disabled = true;
+    }
+    let saved_to = match redirect_writer {
+        Some(writer) => Some(IpcPath::from(writer.finish().await?)),
+        None => None,
+    };
+    let is_textual = !known_binary && looks_textual(content_type.as_deref(), &bytes);
+    // Catch an unknown-Content-Type binary body whose non-text bytes appeared after the first chunk.
+    if saved_to.is_none()
+        && raw_writer.is_none()
+        && !raw_disabled
+        && !is_textual
+        && size <= MAX_RAW_HISTORY_BODY
+        && let Some((dir, id)) = sink.history_raw
+    {
+        match RawHistoryWriter::open(dir.to_path_buf(), id.to_owned()).await {
+            Ok(mut writer) => {
+                if writer.write_chunk(&bytes).await.is_ok() {
+                    raw_writer = Some(writer);
+                }
+            }
+            Err(e) => tracing::warn!("http raw history: {}", e.message),
+        }
+    }
+    let raw_body_saved = match raw_writer {
+        Some(writer) => match writer.finish().await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("http raw history: {}", e.message);
+                false
+            }
+        },
+        None => false,
+    };
+
     let total = started.elapsed();
-    let body = looks_textual(content_type.as_deref(), &bytes).then(|| charset::decode(content_type.as_deref(), &bytes));
-    Ok(HttpResponse {
-        status: status.as_u16(),
-        status_text: status.canonical_reason().unwrap_or("").to_owned(),
-        version,
-        headers,
-        content_type,
-        redirects,
-        body,
-        size: size as f64,
-        truncated: size > bytes.len(),
-        ttfb_ms: ttfb.as_secs_f64() * 1000.0,
-        total_ms: total.as_secs_f64() * 1000.0,
+    let body = is_textual.then(|| charset::decode(content_type.as_deref(), &bytes));
+    Ok(StreamedResponse {
+        response: HttpResponse {
+            status: status.as_u16(),
+            status_text,
+            version,
+            headers,
+            content_type,
+            redirects,
+            body,
+            size: size as f64,
+            truncated: is_textual && size > bytes.len(),
+            saved_to,
+            raw_body_saved,
+            stopped,
+            ttfb_ms: ttfb.as_secs_f64() * 1000.0,
+            total_ms: total.as_secs_f64() * 1000.0,
+            grpc: None,
+        },
+        error: stream_error,
     })
 }
 

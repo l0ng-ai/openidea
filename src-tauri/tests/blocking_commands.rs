@@ -37,6 +37,7 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "run_import_sources",
     "run_import_configs",
     "run_env_files",
+    "agent_conversation",
     "agent_custom_import",
     "agent_custom_remove",
     "agent_custom_save",

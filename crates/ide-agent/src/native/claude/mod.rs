@@ -1245,12 +1245,13 @@ impl Session {
                 match e.get("type").and_then(Value::as_str) {
                     Some("user") if history::is_turn_start(e) || e.pointer("/message/content").is_some() => {
                         let is_prompt = history::is_turn_start(e);
-                        let msg = json!({ "type": "user", "message": e.get("message"),
+                        let msg = json!({ "type": "user", "message": e.get("message"), "cwd": e.get("cwd"),
                             "parent_tool_use_id": Value::Null, "tool_use_result": e.get("toolUseResult") });
                         updates.extend(if is_prompt { st.tr.on_history_user(&msg) } else { st.tr.on_message(&msg) });
                     }
                     Some("assistant") => {
-                        let msg = json!({ "type": "assistant", "message": e.get("message"), "parent_tool_use_id": Value::Null });
+                        let msg = json!({ "type": "assistant", "message": e.get("message"), "cwd": e.get("cwd"),
+                            "parent_tool_use_id": Value::Null });
                         updates.extend(st.tr.on_message(&msg));
                     }
                     Some("system") if e.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
@@ -1759,7 +1760,7 @@ impl Session {
             updates.extend(st.tr.child_state(&session, true));
             (session, updates)
         };
-        let call = self.st.lock().tr.tool_call(&tool_use, &name, &input);
+        let call = self.st.lock().tr.tool_call_in(&session, &tool_use, &name, &input);
         shim.notify(std::mem::take(&mut updates));
         let token = CancellationToken::new();
         proc.asks.lock().insert(request_id.to_owned(), token.clone());

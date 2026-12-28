@@ -16,6 +16,27 @@ struct Decorations {
 impl Plugin for Decorations {
     fn run_command(&mut self, id: &str, _ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
         match id {
+            "notice" => {
+                let path = arg.ok_or_else(|| Error::Invalid("a project file path is required".into()))?;
+                host::set_editor_notice(
+                    path,
+                    "example",
+                    &openidea_plugin::EditorNotice {
+                        text: "This file is outside the sync scope".into(),
+                        level: "warning".into(),
+                        icon: None,
+                        actions: vec![CardAction {
+                            icon: None,
+                            label: "Continue".into(),
+                            tooltip: None,
+                            command: "continue".into(),
+                            argument: Some(path.into()),
+                        }],
+                    },
+                )?;
+                Ok(None)
+            }
+            "clear-notice" => host::clear_editor_notice(arg, "example").map(|()| None),
             "publish" => {
                 let path = arg.ok_or_else(|| Error::Invalid("a project file path is required".into()))?;
                 host::set_markdown_decorations(

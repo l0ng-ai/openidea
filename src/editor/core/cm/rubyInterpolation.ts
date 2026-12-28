@@ -46,8 +46,8 @@ function endsHeredoc(text: string, from: number, tag: string): boolean {
   return false;
 }
 
-/** Where a caret is: in a literal that interpolates, or in a `#{…}` whose next `}` ends it. */
-type Place = "interpolates" | "interpolation";
+/** Where a caret is: in a literal that interpolates, in a `#{…}` whose next `}` ends it, or in any code. */
+type Place = "interpolates" | "interpolation" | "code";
 
 /**
  * Whether each of `positions` (ascending) is in a `place`. `#{` interpolates in `"…"`, `` `…` ``,
@@ -97,7 +97,7 @@ export function rubyPlaces(text: string, positions: readonly number[], place: Pl
         frame.kind === "literal"
           ? frame.interpolates && "interpolates"
           : stack.length > 1 && !frame.depth && "interpolation";
-      if (here !== place) return false;
+      if (place === "code" ? frame.kind !== "code" : here !== place) return false;
       next++;
       continue;
     }

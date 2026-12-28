@@ -290,6 +290,10 @@ fn is_definition(g: &Grammar, node: Node) -> bool {
     !matches!(node.kind(), "declaration" | "field_declaration")
 }
 
+/// Items nested deeper than this are listed beside each other at the last level. Everything that walks
+/// an outline recurses, so an unlimited depth lets one file overflow the stack.
+const MAX_DEPTH: usize = 200;
+
 fn build_tree(g: &Grammar, raws: Vec<Raw>) -> Vec<Built> {
     // Stack of open items; an item is closed once a raw starts beyond its end.
     let mut roots: Vec<Built> = Vec::new();
@@ -300,6 +304,11 @@ fn build_tree(g: &Grammar, raws: Vec<Raw>) -> Vec<Built> {
                 break;
             }
             let done = stack.pop().unwrap();
+            push_child(&mut stack, &mut roots, done);
+        }
+        if stack.len() == MAX_DEPTH
+            && let Some(done) = stack.pop()
+        {
             push_child(&mut stack, &mut roots, done);
         }
         let parent_kind = stack.last().map(|p| p.raw.kind);

@@ -670,6 +670,39 @@ test("test report export separates the format and destination in a narrow window
   expect(write).toMatchObject({ path: "/dev/acme-api/reports/receipts.xml" });
 });
 
+test("Import Tests from File joins the reports picked together", async ({ workbench: page }) => {
+  await stubRun(page, [{ kind: "stdout", text: '{"Action":"pass","Test":"TestReceipt","Elapsed":0.1}\n' }], null, {
+    id: "go:report-tests",
+    name: "Checkout tests",
+    kind: "go",
+    command: "go",
+    args: ["test", "-json"],
+    isTest: true,
+  });
+  await page.evaluate(() => {
+    const h = window.__ipc.handlers;
+    const read = h.fs_read_text;
+    const reports: Record<string, string> = {
+      "/ci/surefire-reports/TEST-Cart.xml": `<testsuite name="Cart"><testcase classname="Cart" name="sums"/></testsuite>`,
+      "/ci/surefire-reports/TEST-Pay.xml": `<testsuite name="Pay"><testcase classname="Pay" name="pays"><failure message="declined"/></testcase></testsuite>`,
+      "/ci/surefire-reports/testng-failed.xml": "<suite/>",
+    };
+    h["plugin:dialog|open"] = () => Object.keys(reports);
+    h.fs_read_text = (args) => reports[args.path as string] ?? read?.(args);
+  });
+  await page.keyboard.press("Control+r");
+  const run = page.getByRole("region", { name: "Run", exact: true });
+  await run.getByRole("toolbar", { name: "Test results" }).getByRole("button", { name: "More Actions" }).click();
+  await page.getByRole("menuitem", { name: "Import Tests from File…" }).click();
+
+  await expect(run.getByRole("tab", { name: "surefire-reports" })).toHaveAttribute("aria-selected", "true");
+  await expect(run.getByRole("status").filter({ hasText: "1 failing" })).toContainText("1 passed");
+  await expect(run.getByRole("treeitem", { name: /pays/ })).toBeVisible();
+  await expect(page.getByText("testng-failed.xml: The file is not a JUnit XML report")).toBeVisible();
+  const [open] = await ipcCalls(page, "plugin:dialog|open");
+  expect(open).toMatchObject({ options: { multiple: true, directory: false } });
+});
+
 test("Import Tests from File opens a JUnit XML report beside the run, which goes on", async ({ workbench: page }) => {
   await stubRun(page, [{ kind: "stdout", text: '{"Action":"pass","Test":"TestReceipt","Elapsed":0.1}\n' }], null, {
     id: "go:report-tests",

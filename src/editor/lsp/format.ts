@@ -59,11 +59,16 @@ const NOTHING: FormatResult = { applied: false, changes: 0, lines: 0 };
  */
 export const formatAsFile = Facet.define<string, string | null>({ combine: (paths) => paths[0] ?? null });
 
-/**
- * Local clean-ups Optimize Imports runs on a `formatAsFile` text after the server's edits, or in
- * their place when the server cannot organize it.
- */
-export const snapshotImportsCleanup = Facet.define<(state: EditorState) => TransactionSpec | null>();
+/** How Optimize Imports treats a `formatAsFile` text beyond the server's edits. */
+export interface SnapshotImports {
+  /** While it returns a reason, the text is incomplete: the server is not asked, and the reason is shown. */
+  incomplete?: (state: EditorState) => string | null;
+  /** Local clean-up of what the server organized. */
+  cleanUp?: (state: EditorState) => TransactionSpec | null;
+  /** Local organizing in place of the server, when it is not asked or cannot do it. */
+  organize?: (state: EditorState) => TransactionSpec | null;
+}
+export const snapshotImports = Facet.define<SnapshotImports>();
 
 /** Lines of the new document touched by `changes` (given against `doc`), as IDEA counts "Formatted N lines". */
 export function formattedLines(doc: Text, changes: readonly { from: number; to: number; insert: string }[]): number {

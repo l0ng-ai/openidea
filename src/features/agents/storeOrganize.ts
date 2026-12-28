@@ -2,6 +2,7 @@
 import {
   PINNED_SECTION,
   canReorderTask,
+  clearSortAffectedOrder,
   compactOrder,
   customSection,
   removeFromOrder,
@@ -13,6 +14,7 @@ import {
 import { changeOrganize } from "./organizationSync";
 import { useAgents } from "./storeState";
 import { swarmListTasks, useSwarms } from "./swarm";
+import { setTaskListOptions, useTaskListOptions, type TaskSortBy } from "./taskListOptions";
 
 function withOrder(base: Omit<TaskOrganize, "order">, order: Record<string, string[]> | undefined): TaskOrganize {
   return order ? { ...base, order } : base;
@@ -132,6 +134,7 @@ export function moveTasksToStatusGroup(tasks: readonly string[]) {
  */
 export function reorderTasks(sourceIds: readonly string[], targetId: string, position: "before" | "after") {
   const tasks = [...swarmListTasks(useAgents.getState().tasks, useSwarms.getState().swarms).values()];
+  const sortBy = useTaskListOptions.getState().sortBy;
   changeOrganize((organize) => {
     let next = organize;
     // Before: each goes right before the target. After: each goes after the one placed last.
@@ -142,11 +145,17 @@ export function reorderTasks(sourceIds: readonly string[], targetId: string, pos
       const source = byId.get(id);
       const target = byId.get(anchor);
       if (!source || !target || !canReorderTask(source, target, next)) continue;
-      next = reorderTaskInOrganize(next, tasks, id, anchor, position);
+      next = reorderTaskInOrganize(next, tasks, id, anchor, position, sortBy);
       if (position === "after") anchor = id;
     }
     return next;
   });
+}
+
+/** Sets the active task sort order and clears manual drag orders in sort-governed sections. */
+export function sortTasksBy(sortBy: TaskSortBy) {
+  setTaskListOptions({ sortBy });
+  changeOrganize(clearSortAffectedOrder);
 }
 
 /** Reorders a custom group before or after another custom group. */

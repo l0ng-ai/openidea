@@ -35,6 +35,18 @@ test("Alt+Enter edits the columns and rows of a Markdown table", async ({ workbe
   await expect(lines).toHaveText(["|     | b   |", "| --- | --- |", "|     | 4   |", ""]);
   await page.keyboard.press("Meta+z");
   await expect(lines).toHaveText(["|     | b   |", "| --- | --- |", "|     | 2   |", "|     | 4   |", ""]);
+  // The caret is in the row of 2.
+  await run("Move row down");
+  await expect(lines).toHaveText(["|     | b   |", "| --- | --- |", "|     | 4   |", "|     | 2   |", ""]);
+  await run("Insert row above");
+  const empty = "|     |     |";
+  await expect(lines).toHaveText(["|     | b   |", "| --- | --- |", "|     | 4   |", empty, "|     | 2   |", ""]);
+  await run("Move row up");
+  await expect(lines).toHaveText(["|     | b   |", "| --- | --- |", "|     | 4   |", "|     | 2   |", empty, ""]);
+  await page.keyboard.press("Meta+z");
+  await page.keyboard.press("Meta+z");
+  await page.keyboard.press("Meta+z");
+  await expect(lines).toHaveText(["|     | b   |", "| --- | --- |", "|     | 2   |", "|     | 4   |", ""]);
   await run("Move column right");
   await expect(lines).toHaveText(["| b   |     |", "| --- | --- |", "| 2   |     |", "| 4   |     |", ""]);
   await page.keyboard.press("Home");

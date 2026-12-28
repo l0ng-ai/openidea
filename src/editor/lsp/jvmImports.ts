@@ -8,15 +8,15 @@ const JVM_LANGUAGES = new Set(["java", "kotlin", "groovy", "scala"]);
 
 export const isJvmLanguage = (language: string) => JVM_LANGUAGES.has(language);
 
-const PACKAGE = /^\s*package\s+([\w.]+)/m;
+const PACKAGE = /^\s*package\s+([\p{L}\p{M}\p{N}_$.]+)/mu;
 /** An import's clauses; Scala's `{…}` selectors may span lines. */
 const IMPORT = /^[ \t]*import[ \t]+(?!static\b)((?:[^\n;{]|\{[^{}]*\})+)/gm;
 const CLAUSES = /(?:[^,{]|\{[^{}]*\})+/g;
 /** Strings are matched too, so that `"libs/*.jar"` doesn't open a comment. */
 const COMMENT_OR_STRING = /"(?:[^"\\\n]|\\.)*"|\/\/.*|\/\*[^]*?\*\//g;
 /** `a.b.C`, `a.b.C as D`, `a.b.*`, `a.b._` or `a.b.{…}`. */
-const CLAUSE = /^([\w.]+?)(?:\.([*_])|\.\{([^}]*)\}|\s+as\s+(\w+))?$/;
-const SELECTOR = /^(\w+)(?:\s*(?:=>|\bas\b)\s*(\w+))?$/;
+const CLAUSE = /^([\p{L}\p{M}\p{N}_$.]+?)(?:\.([*_])|\.\{([^}]*)\}|\s+as\s+([\p{L}\p{M}\p{N}_$]+))?$/u;
+const SELECTOR = /^([\p{L}\p{M}\p{N}_$]+)(?:\s*(?:=>|\bas\b)\s*([\p{L}\p{M}\p{N}_$]+))?$/u;
 
 /** The package a JVM source file declares, or "" (the default package). */
 export function packageOf(text: string): string {

@@ -6,6 +6,7 @@ import { addThreadDump, updateThreadDump, useStackTraces } from "../../stackTrac
 import { ThreadDumpPanel } from "../ThreadDumpPanel";
 import { withDumpText, type ThreadDumpTab, type VirtualSource } from "../store";
 import jdk17Juc from "../__fixtures__/jdk17-juc.txt?raw";
+import jdk25Clinit from "../__fixtures__/jdk25-clinit.txt?raw";
 import jdk25Sync from "../__fixtures__/jdk25-sync.txt?raw";
 import jdk25None from "../__fixtures__/jdk25-none.txt?raw";
 import jdk21Mixed from "../__fixtures__/jdk21-mixed.txt?raw";
@@ -138,6 +139,17 @@ describe("ThreadDumpPanel", () => {
     open(jdk25Sync);
     const marked = rows().filter((r) => within(r).queryByLabelText("Deadlocked"));
     expect(marked.map((r) => r.textContent)).toEqual(["sync-1", "sync-2"]);
+  });
+
+  it("names a static-initializer deadlock in the banner and says which class each thread waits for", () => {
+    open(jdk25Clinit);
+    const banner = screen.getByRole("alert");
+    expect(banner.textContent).toContain("init-config → init-registry → init-config");
+    expect(within(banner).getByRole("button", { name: "init-registry" }).title).toBe(
+      "Waits for Class initialization monitor for ClassInit$Config, held by init-config",
+    );
+    const marked = rows().filter((r) => within(r).queryByLabelText("Deadlocked"));
+    expect(marked.map((r) => r.textContent)).toEqual(["init-config", "init-registry"]);
   });
 
   it("filters the list by thread name", () => {
@@ -518,24 +530,12 @@ describe("Merge identical stack traces", () => {
 
 describe("Save As…", () => {
   const ok = { status: "ok", data: null } as const;
-  let onDisk: Record<string, "file" | "dir">;
   let written: { path: string; text: string }[];
 
   beforeEach(() => {
-    onDisk = {};
     written = [];
     dialog.save.mockResolvedValue("/out/dump.txt");
-    vi.spyOn(commands, "fsEntryKind").mockImplementation(async (path) =>
-      onDisk[path]
-        ? { status: "ok", data: onDisk[path] }
-        : { status: "error", error: { kind: "NotFound", message: path } as never },
-    );
-    vi.spyOn(commands, "fsDelete").mockImplementation(async (path) => {
-      delete onDisk[path];
-      return ok;
-    });
-    vi.spyOn(commands, "fsCreateFileBytes").mockImplementation(async (path, data) => {
-      if (onDisk[path]) return { status: "error", error: { kind: "AlreadyExists", message: path } as never };
+    vi.spyOn(commands, "fsReplaceFileBytes").mockImplementation(async (path, data) => {
       written.push({ path, text: new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0))) });
       return ok;
     });
@@ -550,32 +550,11 @@ describe("Save As…", () => {
     await waitFor(() => expect(written).toHaveLength(1));
     expect(dialog.save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "Threads- App.txt" }));
     expect(written[0]).toEqual({ path: "/out/dump.txt", text: threadsTab(id).text });
-    expect(commands.fsDelete).not.toHaveBeenCalled();
   });
 
-  it("replaces an existing file", async () => {
-    onDisk["/out/dump.txt"] = "file";
-    open(jdk25Sync);
-    save();
-    await waitFor(() => expect(written).toHaveLength(1));
-    expect(commands.fsDelete).toHaveBeenCalledWith("/out/dump.txt", true);
-  });
-
-  it("refuses to replace a directory", async () => {
-    onDisk["/out/dump.txt"] = "dir";
-    open(jdk25Sync);
-    save();
-    await waitFor(() =>
-      expect(notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Cannot save the thread dump", body: "/out/dump.txt is a directory" }),
-      ),
-    );
-    expect(commands.fsDelete).not.toHaveBeenCalled();
-    expect(written).toEqual([]);
-  });
-
-  it("reports a failed write", async () => {
-    vi.mocked(commands.fsCreateFileBytes).mockResolvedValue({
+  it("reports a failed write and deletes nothing", async () => {
+    const deleted = vi.spyOn(commands, "fsDelete");
+    vi.mocked(commands.fsReplaceFileBytes).mockResolvedValue({
       status: "error",
       error: { kind: "PermissionDenied", message: "read-only volume" } as never,
     });
@@ -584,6 +563,7 @@ describe("Save As…", () => {
     await waitFor(() =>
       expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Cannot save the thread dump" })),
     );
+    expect(deleted).not.toHaveBeenCalled();
   });
 
   it("is not offered in a remote window", () => {

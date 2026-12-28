@@ -1,4 +1,4 @@
-package openidea:plugin@1.25.0;
+package openidea:plugin@1.26.0;
 
 /// Project Structure a plugin contributes (API 1.24), for a build tool that knows the
 /// project model (Bazel, Buck, Pants): roots, excluded folders, libraries and module JDKs.
@@ -61,4 +61,30 @@ interface project-structure {
     /// `structure` clears it. A folder leaving the project, a duplicate library name,
     /// an unknown scope or JDK is `invalid` and changes nothing.
     set: func(project: borrow<project>, structure: structure) -> result<_, error>;
+
+    /// Script libraries (API 1.26): what JavaScript and TypeScript code without a
+    /// `tsconfig.json` / `jsconfig.json` knows beyond its own files.
+    record script-libraries {
+        /// Absolute paths of `.d.ts` / `.js` files, at most 1,000, that this plugin may read:
+        /// in `fs.plugin-dir`, its install directory or an `fs.read` grant, or in `project`
+        /// with `project.read`.
+        files: list<string>,
+        /// TypeScript's own libraries as in `compilerOptions.lib` (`ES2020`, `DOM`). Empty
+        /// keeps the default, which includes the DOM.
+        lib: list<string>,
+        /// Files without `import` / `export` share one global scope, as scripts loaded one
+        /// after another do.
+        shared-globals: bool,
+    }
+
+    /// Replaces this plugin's script libraries for `project` and applies them to the running
+    /// language server (API 1.26); an empty `libraries` clears them. Several plugins' are merged:
+    /// all files, all `lib` names, and one global scope if any asks for it. A later edit of a
+    /// file is picked up without another call. Trees with their own `tsconfig.json` /
+    /// `jsconfig.json` are left alone. Kept in memory while the project is open, also when the
+    /// idle plugin is unloaded, until the plugin is disabled or uninstalled; set them again when
+    /// a project opens. A path that is no such file or an unknown `lib` name is `invalid`, a
+    /// missing file `not-found`, one the plugin may not read `denied`; nothing changes then.
+    /// Requires `project.structure`; trusted projects only.
+    set-script-libraries: func(project: borrow<project>, libraries: script-libraries) -> result<_, error>;
 }

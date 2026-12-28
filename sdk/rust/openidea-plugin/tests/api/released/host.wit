@@ -1,4 +1,4 @@
-package openidea:plugin@1.25.0;
+package openidea:plugin@1.26.0;
 
 /// Writes to the IDE log, tagged with the plugin id.
 interface log {
@@ -203,6 +203,26 @@ interface ui {
     pick-file: func(title: string, dialog: file-dialog) -> result<option<string>, error>;
     /// Like `pick`, with any number of items chosen.
     pick-many: func(title: string, items: list<pick-item>) -> result<option<list<string>>, error>;
+    /// A search is scoped to one interactive call. The guest answers on the
+    /// same instance, without a second invocation while the picker is open.
+    record pick-query {
+        text: string,
+        cursor: option<string>,
+    }
+    record pick-page {
+        items: list<pick-item>,
+        next: option<string>,
+    }
+    variant pick-step {
+        search(pick-query),
+        finished(option<list<string>>),
+    }
+    /// Opens a filtered picker and waits for a lookup or the final answer.
+    /// Only one search picker may be open per call. No new permissions.
+    pick-search: func(title: string, initial: list<pick-item>, multiple: bool) -> result<pick-step, error>;
+    /// Reply to the last lookup with a page or a retryable message, then
+    /// wait again. Superseded replies are ignored. Dismissal finishes with none.
+    pick-reply: func(page: result<pick-page, string>) -> result<pick-step, error>;
     /// Asks for a line of text, pre-filled with `value`; `none` when dismissed.
     /// Same rules as `pick`.
     input: func(prompt: string, value: option<string>) -> result<option<string>, error>;
@@ -221,6 +241,15 @@ interface ui {
     /// the strings of its manifest and views are translated from
     /// `locales/<tag>.json`.
     locale: func() -> string;
+    /// Whether the IDE window is light or dark (API 1.26).
+    enum color-scheme {
+        light,
+        dark,
+    }
+    /// The active theme's appearance, as HTML views see it in `data-theme`:
+    /// it follows a theme change and the OS light/dark setting. High
+    /// Contrast is `dark`. Read it when the colours are chosen.
+    appearance: func() -> color-scheme;
     /// Returns the HTTP Client environment selected in the calling window for
     /// `path`, or the one selected there last when `path` is none.
     http-environment: func(path: option<string>) -> option<string>;
@@ -248,6 +277,8 @@ interface command-runner {
     use types.{error};
     /// Only in commands/events of a window. Returns a plugin command's value,
     /// or none for IDE actions; unknown ids are not-found. Nested calls are bounded.
+    /// A confirmed `destructive` MCP tool call in a window may also run this plugin's
+    /// own `pluginExecutor.<plugin-id>.run` and `.debug` (OpenIDEA with API 1.26).
     /// Requires high-risk `ide.commands`, except for this plugin's own commands.
     execute: func(id: string, arg: option<string>) -> result<option<string>, error>;
 }

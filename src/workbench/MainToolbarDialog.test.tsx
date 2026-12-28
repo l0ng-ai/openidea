@@ -181,4 +181,20 @@ describe("Customize Main Toolbar", () => {
     dispose = undefined;
     expect(screen.getByRole("button", { name: "Edit Icon…" }).hasAttribute("disabled")).toBe(true);
   });
+
+  it("adds a separator after the selected entry and removes it again", () => {
+    const { left } = open();
+    const separators = () => within(left).queryAllByRole("img", { name: "Separator" });
+    fireEvent.click(screen.getByRole("button", { name: "Add Separator" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Separator" }));
+    expect(separators()).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Edit Icon…" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(separators()).toHaveLength(1);
+    // A removed separator is gone, not a widget to add back.
+    fireEvent.click(screen.getByRole("button", { name: "Add…" }));
+    expect(
+      within(screen.getByRole("listbox", { name: "Actions and widgets to add" })).queryByText("Separator"),
+    ).toBeNull();
+  });
 });

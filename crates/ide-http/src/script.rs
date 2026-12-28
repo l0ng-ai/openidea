@@ -139,13 +139,23 @@ fn load_handler(handler: &Script, base_dir: Option<&Path>) -> Result<String, Str
     }
 }
 
+/// `$env.NAME`, a variable of the operating system, over the native `__osEnv`.
+pub(crate) const ENV_JS: &str = r#"
+var $env = new Proxy(Object.freeze({}), {
+  get: function(_, name) {
+    var v = typeof name === "string" ? __osEnv(name) : null;
+    return v == null ? undefined : v;
+  }
+});
+"#;
+
 fn eval_handler(
     source: &str,
     response: &HttpResponse,
     url: &str,
     globals: &mut HashMap<String, String>,
 ) -> Result<HttpScriptResult, String> {
-    use rquickjs::{Context, Runtime};
+    use rquickjs::{Context, Function, Runtime};
 
     let runtime = Runtime::new().map_err(|e| format!("javascript runtime: {e}"))?;
     // A handler that allocates without bound fails with an out-of-memory error instead.
@@ -166,11 +176,14 @@ fn eval_handler(
 
     let prelude = prelude_js(response, url, globals)?;
     let program = format!(
-        "{prelude}\nvar __scriptError = null;\ntry {{\n{source}\n}} catch (e) {{\n  if (!__exited) __scriptError = String(e && e.message ? e.message : e);\n}}\n__finish();\n"
+        "{prelude}\n{ENV_JS}\nvar __scriptError = null;\ntry {{\n{source}\n}} catch (e) {{\n  if (!__exited) __scriptError = String(e && e.message ? e.message : e);\n}}\n__finish();\n"
     );
 
     context.with(|ctx| {
         let timed_out_error = || "handler timed out".to_string();
+        Function::new(ctx.clone(), |name: String| crate::env::os_variable(&name))
+            .and_then(|read| ctx.globals().set("__osEnv", read))
+            .map_err(|e| format!("javascript context: {e}"))?;
         ctx.eval::<(), _>(program.as_bytes())
             .map_err(|e| if timed_out.load(Ordering::Relaxed) { timed_out_error() } else { format!("handler: {e}") })?;
         let finish: String = ctx.eval("__result").map_err(|e| format!("handler result: {e}"))?;
@@ -374,6 +387,16 @@ mod tests {
     const URL: &str = "https://app.example.com/login";
 
     #[test]
+    fn handlers_read_a_variable_of_the_operating_system() {
+        let script = "client.log($env.PATH); client.log(typeof $env.OPENIDEA_NO_SUCH_VARIABLE);";
+        let response = json_response("{}");
+        let result =
+            run_handlers(&[Script::Inline(script.into())], Some(&response), URL, &mut HashMap::new(), None).unwrap();
+        assert_eq!(result.error, None);
+        assert_eq!(result.logs, [std::env::var("PATH").unwrap().as_str(), "undefined"]);
+    }
+
+    #[test]
     fn handlers_read_the_cookies_of_the_response() {
         let mut globals = HashMap::new();
         let mut response = json_response("{}");
@@ -417,8 +440,12 @@ mod tests {
             body: Some(body.into()),
             size: body.len() as f64,
             truncated: false,
+            saved_to: None,
+            raw_body_saved: false,
+            stopped: false,
             ttfb_ms: 1.0,
             total_ms: 2.0,
+            grpc: None,
         }
     }
 
@@ -933,9 +960,14 @@ GET https://{{host}}/{{filevar}}
     }
 
     #[test]
-    fn env_user_names_env() {
-        let err = run_js("var x = $env.USER;").unwrap_err();
-        assert!(err.contains("$env is not supported in pre-request scripts"), "{err}");
+    fn env_reads_a_variable_of_the_operating_system() {
+        let out = run_js(
+            r#"request.variables.set("path", $env.PATH);
+request.variables.set("unset", typeof $env.OPENIDEA_NO_SUCH_VARIABLE);"#,
+        )
+        .unwrap();
+        assert_eq!(out.request_vars["path"], std::env::var("PATH").unwrap());
+        assert_eq!(out.request_vars["unset"], "undefined");
     }
 
     #[test]

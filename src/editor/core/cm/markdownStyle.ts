@@ -7,6 +7,7 @@ import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState, type ChangeSpec, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { IterMode, type SyntaxNode, type Tree } from "@lezer/common";
+import { frontMatterEnd } from "./markdownFrontMatter";
 
 export type MarkdownStyle = "bold" | "italic" | "strikethrough" | "code";
 
@@ -357,17 +358,6 @@ export function pairPosition(state: EditorState, tree: Tree, head: number, marke
   // `**|**` alone on its line is read as a rule.
   const pair = /^\*+$/.test(line.text) && head - line.from === line.to - head ? line.from : -1;
   return fits && !beside && canStyleAt(tree, pos, pair) ? pos : null;
-}
-
-/** The end of the YAML between `---` lines at the start of the file, which the parser reads as Markdown. */
-export function frontMatterEnd(state: EditorState): number {
-  const { doc } = state;
-  if (doc.line(1).text.trimEnd() !== "---") return -1;
-  for (let n = 2; n <= doc.lines; n++) {
-    const line = doc.line(n);
-    if (/^(---|\.\.\.)\s*$/.test(line.text)) return line.to;
-  }
-  return -1;
 }
 
 /**

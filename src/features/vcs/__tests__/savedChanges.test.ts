@@ -16,7 +16,8 @@ vi.mock("@/platform/ipc", async (original) => {
 });
 
 import { savedChangesActions } from "../ops";
-import { syncShelves, useShelf } from "../shelf";
+import { syncShelves } from "../shelfLoading";
+import { useShelf } from "../shelfState";
 
 const shelf = (id: string): ShelvedChangeList => ({ id, name: id, timeMs: 0, branch: null, repo: null, files: [] });
 

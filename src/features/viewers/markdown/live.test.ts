@@ -1,8 +1,8 @@
-import { EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState } from "@codemirror/state";
 import { BlockType, EditorView, type BlockInfo } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _emitEditorEvent, editorContributions, type EditorDocContext } from "@/editor/api";
-import { installMarkdownSourceScroll, registerMarkdownLiveSource, useLiveMarkdown } from "./live";
+import { installMarkdownSourceScroll, registerMarkdownLiveSource, scrollMarkdownSource, useLiveMarkdown } from "./live";
 
 const ctx: EditorDocContext = { doc: 1, path: "/p/README.md", language: "markdown", uiMode: null, readOnly: false };
 
@@ -50,6 +50,43 @@ describe("Markdown source scroll", () => {
     expect(useLiveMarkdown.getState()["/p/none.md"]).toBeUndefined();
   });
 
+  describe("dragging a selection", () => {
+    const state = () => useLiveMarkdown.getState()[ctx.path]!;
+    const pointer = (anchor: number, head = anchor) =>
+      view.dispatch({ selection: EditorSelection.single(anchor, head), userEvent: "select.pointer" });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("tells the preview once it pauses", () => {
+      pointer(0);
+      const before = state();
+      for (const head of [2, 3, 4]) pointer(0, head);
+      expect(state()).toBe(before);
+      vi.advanceTimersByTime(500);
+      expect(state().caretSeq).toBe(before.caretSeq + 1);
+      expect(state().editorSelection).toBe(view.state.sliceDoc(0, 4));
+    });
+
+    it("tells the preview of a click at once", () => {
+      const before = state().caretSeq;
+      pointer(3);
+      expect(state().caretSeq).toBe(before + 1);
+    });
+
+    it("keeps the last position when the editor closes", () => {
+      pointer(0);
+      const before = state().caretSeq;
+      pointer(0, 4);
+      view.destroy();
+      expect(state().caretSeq).toBe(before + 1);
+    });
+  });
+
   function sourceBlock(lineNumber: number, top: number, height: number): BlockInfo {
     const { from, to, length } = view.state.doc.line(lineNumber);
     return {
@@ -86,6 +123,37 @@ describe("Markdown source scroll", () => {
     scroller.scrollTop = 75;
     scroller.dispatchEvent(new Event("scroll"));
     expect(position()).toMatchObject({ topLine: 1.5, sourceAtEnd: false, scrollSeq: 3 });
+  });
+
+  it("follows the preview's position, correcting estimated heights, until the user turns to the source", () => {
+    vi.spyOn(view, "requestMeasure").mockImplementation((request) => {
+      if (request) request.write?.(request.read(view), view);
+    });
+    vi.spyOn(view, "inView", "get").mockReturnValue(true);
+    const scroller = view.scrollDOM;
+    vi.spyOn(view, "documentTop", "get").mockImplementation(() => 100 - scroller.scrollTop);
+    vi.spyOn(view, "lineBlockAtHeight").mockReturnValue(sourceBlock(2, 50, 40));
+    // The line's estimated offset grows once the lines above it are measured.
+    vi.spyOn(view, "lineBlockAt")
+      .mockReturnValueOnce(sourceBlock(2, 50, 40))
+      .mockReturnValue(sourceBlock(2, 90, 40));
+    const state = () => useLiveMarkdown.getState()[ctx.path];
+
+    scrollMarkdownSource(view, 1.5, false);
+    expect(scroller.scrollTop).toBe(110);
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(state()?.scrollFromPreview).toBe(true);
+    const { scrollSeq } = state()!;
+
+    // Late measuring moves the source's position; that is still no scroll of the user's.
+    vi.spyOn(view, "lineBlockAtHeight").mockReturnValue(sourceBlock(3, 90, 40));
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(state()).toMatchObject({ topLine: 2.5, scrollFromPreview: true });
+
+    view.dom.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(state()?.scrollFromPreview).toBe(false);
+    expect(state()!.scrollSeq).toBeGreaterThan(scrollSeq);
   });
 
   it("weights the top visual row by the source characters in that wrap", () => {

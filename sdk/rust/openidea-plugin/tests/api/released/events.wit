@@ -1,8 +1,24 @@
-package openidea:plugin@1.25.0;
+package openidea:plugin@1.26.0;
 
 /// Workbench events, delivered in batches to `event-handler.handle`.
 interface events {
     use types.{error, extension};
+
+    /// Current native source of this invocation's focused IDE window. This is
+    /// an on-demand sample, independent of input-method-changed subscriptions.
+    record input-method-snapshot {
+        /// Opaque native identifier (for example a Windows HKL or macOS TIS id).
+        source-id: string,
+        /// A language tag for the source when the platform supplies one.
+        language: option<string>,
+        /// An explicit OS-reported IME open status, not inferred from language.
+        ime-open: option<bool>,
+    }
+
+    /// Requires events.input. None when there is no invoking window, that
+    /// window is not foreground, the platform provides no native reader, or the
+    /// plugin runs on a remote host (it does not see the desktop's keyboard).
+    current-input-method: func() -> result<option<input-method-snapshot>, error>;
 
     record action-performed {
         /// Action id (`editor.duplicate-line`).
@@ -61,6 +77,12 @@ interface events {
     /// API 1.25 also delivers `input-method-changed` (JSON {language, hkl, imeOpen}) through
     /// `other` when the OS keyboard layout or IME open state changes on Windows, and once with
     /// the current state when a plugin subscribes; it requires `events.input`.
+    /// API 1.26 also delivers `problems-changed-paths` (JSON {paths, full}) through `other`
+    /// when problems of specific files change: `paths` are bounded, deduplicated workspace
+    /// paths for `problems(Some(path))`; `full` is true when the host cannot name the files
+    /// (for example a burst above the bound or a local diagnostics change), in which case
+    /// read everything with `problems(None)`. The payload-less `problems-changed` remains
+    /// available for plugins that do not opt into paths.
     /// Kinds: `file-opened`, `file-saved`, `document-changed` (versioned UTF-16
     /// replacements from explicit path subscriptions), `websocket-ready`
     /// (a host-owned connection has messages to drain), `caret-moved`, `files-changed` (batched disk changes
@@ -70,7 +92,9 @@ interface events {
     /// `project-closed` (a project closed), `project-tree-expanded` (Project tree folders expanded),
     /// `run-started`, `run-exited`, `java-classes-redefined` (Java HotSwap reloaded classes),
     /// `agent-limits-changed` (an agent provider's usage limits changed or were cleared),
-    /// `input-method-changed` (the OS keyboard layout or IME state changed), and
+    /// `input-method-changed` (the OS keyboard layout or IME state changed),
+    /// `problems-changed` (problems changed; re-read all problems), `problems-changed-paths`
+    /// (problems of named files changed, API 1.26), and
     /// `scheduled` (the `on-schedule` period elapsed); later IDEs add more,
     /// and an IDE that doesn't know one fails with `invalid`.
     /// Requires `events` (`events.input` for `action-performed` and `input-method-changed`,
@@ -131,11 +155,29 @@ interface events {
     cancel-schedule: func(id: string);
 }
 
-/// Long-running work with a progress indicator. While a task is open, the
+/// Time left in the running call (API 1.26). No capability required.
+interface call-budget {
+    record budget {
+        /// Time until the caller drops the answer, including time already spent
+        /// in the queue. None when the caller waits for the whole call.
+        answer-ms: option<u32>,
+        /// Time until interruption, including task renewals and prompt waits
+        /// so far, capped by any hard deadline imposed by the caller.
+        interrupt-ms: u32,
+    }
+
+    /// Whole milliseconds on the host's monotonic clock, clamped to 0..u32-max.
+    /// Reading the snapshot never renews a deadline.
+    remaining: func() -> budget;
+}
+
+/// Long-running work with a progress indicator. With `begin`, the
 /// call that began it may run for the background budget (60 s) instead of 5 s,
 /// and each `report` or `is-cancelled` renews that budget: work that keeps
 /// saying it is alive is not cut off, while work that goes quiet is.
 interface tasks {
+    use types.{error};
+
     resource task {
         /// `done` of `total` units (`none`: indeterminate), with a short status.
         report: func(done: u32, total: option<u32>, message: option<string>);
@@ -145,4 +187,12 @@ interface tasks {
 
     /// Starts a task shown in the status bar; dropping it ends it.
     begin: func(title: string, cancellable: bool) -> task;
+
+    /// Starts a cancellable task in the calling window (API 1.26). Keep the
+    /// handle across calls and drop it to finish. No call budget is extended.
+    /// While open and not cancelled it prevents idle reclaim. Cancel sends
+    /// `other` kind `task-cancelled` with the id as a JSON string. Closing the
+    /// window or stopping the plugin ends it. At most four open per plugin,
+    /// each with a unique id of 1–128 bytes. No capability required.
+    begin-detached: func(id: string, title: string) -> result<task, error>;
 }

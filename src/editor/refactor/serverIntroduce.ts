@@ -322,6 +322,11 @@ function withoutLines(text: string, lines: readonly { from: number; text: string
  * appears only in the declaration (`HashMap<Object, Object> map = new …;`).
  * Type arguments such as `Object` must not be mistaken for it — they are
  * inside `<...>` and the real name sits immediately before `=`.
+ *
+ * A server may instead rename a local to a receiver's property, as pylsp-rope's
+ * "Convert local variable to field" does (`price` → `self.price`): the inserted
+ * receiver is not the introduced name, the field after the dot is, and one
+ * occurrence is enough.
  */
 export function introducedName(before: string, after: string): { name: string; spans: Span[] } | null {
   // A server may also import the declared type (`import java.util.Set;` + `Set entrySet = …`).
@@ -369,11 +374,37 @@ function introducedNameIn(before: string, after: string): { name: string; spans:
     if (!list) byName.set(t.text, (list = []));
     list.push({ from: t.from, to: t.from + t.text.length });
   }
+  // pylsp-rope's "Convert local variable to field" renames a local to `receiver.name`
+  // (`price` → `self.price`): the receiver (`self`, `cls`, …) is what the edit inserts,
+  // the field is the property after the dot. Name the field, never the receiver
+  // (renaming `self` would give `price.price`); differing properties are ambiguous, so refuse.
+  const receiverProperty = (to: number) => {
+    if (after[to] !== ".") return null;
+    const match = /^([\p{L}_$][\p{L}\p{N}_$]*)/u.exec(after.slice(to + 1));
+    return match ? { name: match[1]!, from: to + 1, to: to + 1 + match[1]!.length } : null;
+  };
+  const receiverFields = (spans: readonly Span[]): { name: string; spans: Span[] } | null => {
+    const props = spans.map((s) => receiverProperty(s.to));
+    const name = props[0]?.name;
+    if (!name || props.some((p) => p?.name !== name)) return null;
+    return { name, spans: props.map((p) => ({ from: p!.from, to: p!.to })) };
+  };
   let best: { name: string; spans: Span[] } | null = null;
   const score = (name: string, spans: Span[]) => (SERVER_DEFAULT.test(name) ? 1000 : 0) + spans.length;
   for (const [name, spans] of byName) {
     if (spans.length < 2) continue;
     if (!best || score(name, spans) > score(best.name, best.spans)) best = { name, spans };
+  }
+  // The inserted name is only ever a receiver qualifier (`cls.name`).
+  if (best && best.spans.every((s) => after[s.to] === ".")) return receiverFields(best.spans);
+  if (!best) {
+    // `self` and `this` are keywords and never enter `byName`; the inserted identifiers
+    // are only receivers, once (or several times for the same field).
+    const receivers = inserted
+      .filter((t) => WORD.test(t.text[0]!) && isIdentifier(t.text))
+      .map((t) => ({ from: t.from, to: t.from + t.text.length }))
+      .filter((s) => receiverProperty(s.to) !== null);
+    if (receivers.length) return receiverFields(receivers);
   }
   // A whole-statement `.var` writes the new name once, in its declaration (`T name = …;`).
   if (!best)

@@ -219,7 +219,7 @@ export function PostfixPage() {
       id,
       group,
       ...fields,
-      ...(selected.wrapCompound ? { wrapCompound: true } : {}),
+      ...(selected.wrapCompound ? { wrapCompound: selected.wrapCompound } : {}),
       ...(selected.action ? { action: selected.action } : {}),
       ...(sourceId ? { sourceId } : {}),
       variables: fields.variables?.map((v) => ({ ...v })),

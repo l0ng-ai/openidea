@@ -7,16 +7,20 @@ const ipc = vi.hoisted(() => ({
   commands: { fsReadText: vi.fn(), fsReadDir: vi.fn(), gradlePublishedCatalog: vi.fn() },
   onIdeEvent: vi.fn(),
 }));
-vi.mock("@/platform/ipc", async (original) => ({
-  ...(await original<typeof import("@/platform/ipc")>()),
-  call: async (p: Promise<{ status: string; data?: unknown; error?: unknown }>) => {
-    const r = await p;
-    if (r.status !== "ok") throw r.error;
-    return r.data;
-  },
-  commands: ipc.commands,
-  onIdeEvent: ipc.onIdeEvent,
-}));
+vi.mock("@/platform/ipc", async (original) => {
+  const actual = await original<typeof import("@/platform/ipc")>();
+  ipc.onIdeEvent.mockImplementation(actual.onIdeEvent);
+  return {
+    ...actual,
+    call: async (p: Promise<{ status: string; data?: unknown; error?: unknown }>) => {
+      const r = await p;
+      if (r.status !== "ok") throw r.error;
+      return r.data;
+    },
+    commands: ipc.commands,
+    onIdeEvent: ipc.onIdeEvent,
+  };
+});
 
 import {
   _emitEditorEvent,
@@ -27,6 +31,7 @@ import {
   type ContributedHover,
   type EditorDocContext,
 } from "@/editor/api";
+import { emitLocalIdeEvent, type IdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import {
@@ -359,6 +364,49 @@ describe("catalogs declared in settings", () => {
     ]);
   });
 
+  // Gradle 9.9.4 creates the catalog for each of these.
+  it.each([
+    ["register", 'versionCatalogs.register("tools") { from(files("deps.toml")) }'],
+    ["maybeCreate", 'versionCatalogs.maybeCreate("tools").from(files("deps.toml"))'],
+    ["a lambda argument", 'versionCatalogs.create("tools", { from(files("deps.toml")) })'],
+    ["a lambda argument in the block", 'versionCatalogs { create("tools", { from(files("deps.toml")) }) }'],
+    ["a Groovy command", "versionCatalogs.create 'tools', { from files('deps.toml') }"],
+    ["a Groovy command in the block", "versionCatalogs { register 'tools', { from files('deps.toml') } }"],
+    ["a chained from", 'versionCatalogs.create("tools").from(files("deps.toml"))'],
+    ["a chained from in the block", 'versionCatalogs { create("tools").from(files("deps.toml")) }'],
+    ["a delegate", 'val tools by versionCatalogs.creating { from(files("deps.toml")) }'],
+    ["a typed delegate", 'val tools: VersionCatalogBuilder by versionCatalogs.creating { from(files("deps.toml")) }'],
+  ])("reads a catalog declared with %s", (_, declaration) => {
+    const settings = `dependencyResolutionManagement {
+      ${declaration}
+      versionCatalogs { create("next") { from(files("next.toml")) } }
+    }`;
+    expect(declaredCatalogs(settings)).toEqual([
+      { name: "tools", file: "deps.toml" },
+      { name: "next", file: "next.toml" },
+    ]);
+  });
+
+  it("keeps a chained computed import apart from the catalog after it", () => {
+    const settings = `versionCatalogs {
+      create("computed").from(files(path))
+      create("tools").from(files("deps.toml"))
+    }
+    val other by configurations.creating { from(files("bad.toml")) }`;
+    expect(declaredCatalogs(settings)).toEqual([{ name: "tools", file: "deps.toml" }]);
+  });
+
+  it("reads the catalog after a chained from that isn't closed yet", () => {
+    const next = 'create("next") { from(files("next.toml")) }';
+    expect(declaredCatalogs(`versionCatalogs { create("tools").from(files("deps.toml")\n${next} }`)).toEqual([
+      { name: "tools", file: "deps.toml" },
+      { name: "next", file: "next.toml" },
+    ]);
+    expect(declaredCatalogs(`versionCatalogs.create("tools").from(\nversionCatalogs { ${next} }`)).toEqual([
+      { name: "next", file: "next.toml" },
+    ]);
+  });
+
   it("ignores direct imports in strings, comments and unrelated containers", () => {
     const settings = `
       println("""versionCatalogs.create("fake") { from(files("bad.toml")) }""")
@@ -451,6 +499,22 @@ describe("the catalogs of a build script", () => {
     expect(aliasOf(catalogs[0]!, "spring.core")).toBe("spring-core");
     // `later` isn't downloaded yet: read again next time.
     expect(complete).toBe(false);
+  });
+
+  it("asks for a published catalog with the build that imports it", async () => {
+    const settings = 'versionCatalogs { create("shared") { from("com.acme:shared:1") } }';
+    files = {
+      "/a/settings.gradle": settings,
+      "/b/settings.gradle": settings,
+      "/home-a/shared.toml": library("g:a:1"),
+      "/home-b/shared.toml": library("g:b:1"),
+    };
+    ipc.commands.gradlePublishedCatalog.mockImplementation(async (_: string, dir: string) => ({
+      status: "ok",
+      data: `/home-${dir === "/a" ? "a" : dir === "/b" ? "b" : "window"}/shared.toml`,
+    }));
+    expect(await found("/a/build.gradle", "/window")).toEqual([["shared", "/home-a/shared.toml"]]);
+    expect(await found("/b/build.gradle", "/window")).toEqual([["shared", "/home-b/shared.toml"]]);
   });
 
   it("finds none in a build without catalogs", async () => {
@@ -663,6 +727,23 @@ describe("in the editor", () => {
     } finally {
       unregister();
     }
+  });
+
+  it.each<[string, IdeEvent]>([
+    ["projects are attached or removed", { type: "projectRootsChanged", root: "/p" }],
+    ["the Gradle home changes", { type: "settingsChanged", key: "languages.java.gradle.userHome" }],
+    ["a settings file is edited", { type: "settingsChanged", key: "languages" }],
+  ])("looks a published catalog up again when %s", async (_, event) => {
+    files["/p/settings.gradle.kts"] = 'versionCatalogs { create("libs") { from("com.acme:shared:1") } }';
+    files["/member/shared.toml"] = toml;
+    files["/window/shared.toml"] = toml.replace("3.5.16", "4.0.0");
+    let home = "/member";
+    ipc.commands.gradlePublishedCatalog.mockImplementation(async () => ({ status: "ok", data: `${home}/shared.toml` }));
+    const view = editor("/p/build.gradle.kts", "libs.spring.boot.starter");
+    await vi.waitFor(() => expect(hoverAt(view, 8)?.markdown).toContain("3.5.16"));
+    home = "/window";
+    emitLocalIdeEvent(event);
+    await vi.waitFor(() => expect(hoverAt(view, 8)?.markdown).toContain("4.0.0"));
   });
 
   it("reads a burst of edits once, and nothing for other documents", async () => {

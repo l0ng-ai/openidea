@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type {
@@ -76,6 +77,9 @@ vi.mock("@/platform/ipc", async (original) => {
       agentJudgeBatch: (batchId: string, target: unknown) => ipcMocks.judge(batchId, target),
       agentRenameBatch: (batchId: string, title: string) => ipcMocks.renameBatch(batchId, title),
       agentDelete: (task: string, removeWorktree: boolean) => ipcMocks.deleteTask(task, removeWorktree),
+      get agentConversation(): ReturnType<typeof conversationOf> {
+        return conversationOf(this.agentEntries);
+      },
       agentEntries: () => ok([]),
       agentChanges: (task: string) => ok((ipcMocks.changesByTask[task] ?? []) as never),
     },

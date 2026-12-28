@@ -122,9 +122,9 @@ export function activateDiffWindow(parent: string): () => void {
     pending = next.catch(() => {});
     return next;
   };
-  const save = async () => {
-    await saveStagedDocuments();
-    await documents.save();
+  const save = async (written?: Set<string>, keepDiskChanges = false) => {
+    await saveStagedDocuments(written);
+    await documents.save(written, keepDiskChanges);
   };
   const showDiff = async (data: DiffData) => {
     try {
@@ -148,15 +148,15 @@ export function activateDiffWindow(parent: string): () => void {
     },
     activePath: () => null,
     activeCursor: () => null,
-    saveAll: save,
+    saveAll: (opts) => save(opts?.written),
   });
   const unregisterSave = registerAction({
     id: "file.save",
     title: "Save All",
     category: "File",
-    run: async () => {
+    run: async ({ arg }) => {
       try {
-        await save();
+        await save(undefined, (arg as { skipUntitled?: unknown } | undefined)?.skipUntitled === true);
       } catch (error) {
         showError(tx("Could not save diff"), error instanceof Error ? error.message : String(error));
       }
@@ -377,8 +377,8 @@ export async function showDiffWindow(data: DiffData, fallback: () => void): Prom
     fallback();
     return true;
   }
-  const launch = await toDiffLaunch(data);
-  return call(commands.windowOpenDiff(launch, windowBackgroundHex()))
+  return toDiffLaunch(data)
+    .then((launch) => call(commands.windowOpenDiff(launch, windowBackgroundHex())))
     .then(() => true)
     .catch((error) => {
       showError(tx("Cannot show diff in a new window"), error instanceof Error ? error.message : String(error));
@@ -389,12 +389,15 @@ export async function showDiffWindow(data: DiffData, fallback: () => void): Prom
 async function toDiffLaunch(data: DiffData): Promise<DiffLaunch> {
   // Standalone windows receive self-contained text for agent snapshots.
   const snapshot = async (side: DiffSide): Promise<DiffLaunch["left"]> =>
-    side.type === "agentBase" ? { type: "text", label: side.label, text: await loadSide(data.path, side) } : side;
+    side.type === "agentBase" || (side.type === "text" && side.error)
+      ? { type: "text", label: side.label, text: await loadSide(data.path, side) }
+      : side;
   const [left, middle, right, chain] = await Promise.all([
     snapshot(data.left),
     data.middle && snapshot(data.middle),
     snapshot(data.right),
-    data.chain && Promise.all(data.chain.map(toDiffLaunch)),
+    // A file whose snapshot can't be read is left out of the chain, not the others with it.
+    data.chain && Promise.all(data.chain.map((next) => toDiffLaunch(next).catch(() => null))),
   ]);
   return {
     path: data.path,
@@ -404,7 +407,7 @@ async function toDiffLaunch(data: DiffData): Promise<DiffLaunch> {
     line: data.line,
     lineSide: data.lineSide,
     col: data.col,
-    chain,
+    chain: chain?.filter((next) => next !== null),
   };
 }
 

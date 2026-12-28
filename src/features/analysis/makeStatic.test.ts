@@ -25,12 +25,14 @@ const SRC = "class C:\n    # note\n    def helper(self, x):\n        return x * 
 const pos = (line: number, col: number) => ({ line, col });
 const FACTS: PythonFacts = {
   suppressions: [],
+  shadowings: [],
   classes: [
     {
       name: "C",
       selection: { start: pos(0, 6), end: pos(0, 7) },
       definitionLine: 0,
       bases: [],
+      attributes: [],
       methods: [
         {
           name: "helper",
