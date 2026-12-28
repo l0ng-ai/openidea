@@ -8,6 +8,7 @@ use super::lines::LineIndex;
 use crate::{LanguageId, Syntax};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::HashMap;
 use tree_sitter::{Node, Tree};
 
 /// One Python module's classes, in source order.
@@ -570,15 +571,64 @@ impl Scopes {
             }
         }
     }
+
+    /// Each scope's bindings keyed by name. A class scope resolves any non-definition binding
+    /// of a name, whichever binding appears first.
+    fn binding_indexes(&self) -> Vec<HashMap<&str, BindingKind>> {
+        self.scopes
+            .iter()
+            .map(|scope| {
+                let mut index: HashMap<&str, BindingKind> = HashMap::with_capacity(scope.bindings.len());
+                for binding in &scope.bindings {
+                    index
+                        .entry(binding.name.as_str())
+                        .and_modify(|kind| {
+                            if *kind == BindingKind::Definition && binding.kind != BindingKind::Definition {
+                                *kind = binding.kind;
+                            }
+                        })
+                        .or_insert(binding.kind);
+                }
+                index
+            })
+            .collect()
+    }
 }
 
 fn is_name_node(node: Node) -> bool {
     matches!(node.kind(), "identifier" | "keyword_identifier")
 }
 
-fn child_nodes(node: Node) -> Vec<Node> {
+struct NamedChildren<'tree> {
+    cursor: tree_sitter::TreeCursor<'tree>,
+    done: bool,
+}
+
+impl<'tree> Iterator for NamedChildren<'tree> {
+    type Item = Node<'tree>;
+
+    fn next(&mut self) -> Option<Node<'tree>> {
+        if self.done {
+            return None;
+        }
+        while !self.cursor.node().is_named() {
+            if !self.cursor.goto_next_sibling() {
+                self.done = true;
+                return None;
+            }
+        }
+        let node = self.cursor.node();
+        if !self.cursor.goto_next_sibling() {
+            self.done = true;
+        }
+        Some(node)
+    }
+}
+
+fn child_nodes(node: Node<'_>) -> NamedChildren<'_> {
     let mut cursor = node.walk();
-    node.named_children(&mut cursor).collect()
+    let done = !cursor.goto_first_child();
+    NamedChildren { cursor, done }
 }
 
 /// The outermost node before the enclosing block: the statement a warning is attached to.
@@ -595,6 +645,7 @@ fn enclosing_statement(mut node: Node) -> Node {
 fn collect_shadowings(tree: &Tree, text: &str, idx: &LineIndex) -> Vec<PythonShadowing> {
     let mut scopes = Scopes::new();
     walk(tree.root_node(), 0, text, &mut scopes);
+    let binding_indexes = scopes.binding_indexes();
     let mut found = Vec::new();
     for scope in &scopes.scopes {
         if matches!(scope.kind, ScopeKind::Class | ScopeKind::Comprehension) {
@@ -606,7 +657,7 @@ fn collect_shadowings(tree: &Tree, text: &str, idx: &LineIndex) -> Vec<PythonSha
             }
             let declared =
                 scope.globals.iter().any(|n| n == &binding.name) || scope.nonlocals.iter().any(|n| n == &binding.name);
-            if declared || !shadows_outer(&scopes.scopes, scope.parent, &binding.name) {
+            if declared || !shadows_outer(&scopes.scopes, &binding_indexes, scope.parent, &binding.name) {
                 continue;
             }
             found.push((
@@ -623,23 +674,28 @@ fn collect_shadowings(tree: &Tree, text: &str, idx: &LineIndex) -> Vec<PythonSha
     found.into_iter().map(|(_, shadowing)| shadowing).collect()
 }
 
-fn shadows_outer(scopes: &[Scope], mut scope: Option<usize>, name: &str) -> bool {
+fn shadows_outer(
+    scopes: &[Scope],
+    binding_indexes: &[HashMap<&str, BindingKind>],
+    mut scope: Option<usize>,
+    name: &str,
+) -> bool {
     while let Some(id) = scope {
         let current = &scopes[id];
         match current.kind {
             // PyCharm resolves a name to the comprehension's own variable and stops there.
             ScopeKind::Comprehension => {
-                if current.bindings.iter().any(|b| b.name.as_str() == name) {
+                if binding_indexes[id].contains_key(name) {
                     return false;
                 }
             }
             ScopeKind::Class => {
-                if current.bindings.iter().any(|b| b.name.as_str() == name && b.kind != BindingKind::Definition) {
+                if binding_indexes[id].get(name).is_some_and(|kind| *kind != BindingKind::Definition) {
                     return true;
                 }
             }
             ScopeKind::Module | ScopeKind::Function | ScopeKind::Lambda => {
-                if current.bindings.iter().any(|b| b.name.as_str() == name) {
+                if binding_indexes[id].contains_key(name) {
                     return true;
                 }
             }
@@ -785,14 +841,12 @@ fn walk(node: Node, scope: usize, text: &str, scopes: &mut Scopes) {
             return;
         }
         "global_statement" => {
-            let names: Vec<String> =
-                child_nodes(node).into_iter().filter(|n| is_name_node(*n)).map(|n| text_of(n, text)).collect();
+            let names: Vec<String> = child_nodes(node).filter(|n| is_name_node(*n)).map(|n| text_of(n, text)).collect();
             scopes.scopes[scope].globals.extend(names);
             return;
         }
         "nonlocal_statement" => {
-            let names: Vec<String> =
-                child_nodes(node).into_iter().filter(|n| is_name_node(*n)).map(|n| text_of(n, text)).collect();
+            let names: Vec<String> = child_nodes(node).filter(|n| is_name_node(*n)).map(|n| text_of(n, text)).collect();
             scopes.scopes[scope].nonlocals.extend(names);
             return;
         }
@@ -916,12 +970,12 @@ fn match_captures<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
             }
         }
         "keyword_pattern" => {
-            for child in child_nodes(node).into_iter().skip(1) {
+            for child in child_nodes(node).skip(1) {
                 match_captures(child, out);
             }
         }
         "class_pattern" => {
-            for child in child_nodes(node).into_iter().skip(1) {
+            for child in child_nodes(node).skip(1) {
                 match_captures(child, out);
             }
         }
@@ -1293,6 +1347,20 @@ mod tests {
             "def test_outer_comprehensions():\n    print(x for x in range(10))\n    print([y for y in range(10)])\n    def f(x, y):\n        pass\n",
         );
         assert!(f.shadowings.is_empty());
+    }
+
+    #[test]
+    fn comprehension_own_variable_hides_outer_bindings() {
+        let f = facts("value = 1\ndef f():\n    print([(lambda value: value) for value in range(3)])\n");
+        assert!(f.shadowings.is_empty());
+    }
+
+    #[test]
+    fn class_scope_shadows_on_any_value_binding_of_the_name() {
+        let f = facts(
+            "def outer():\n    class DefThenValue:\n        def value(self):\n            pass\n        value = 1\n        def m(self):\n            value = 2\n\nclass ValueThenDef:\n    value = 1\n    def value(self):\n        pass\n    def m(self):\n        value = 2\n\nclass DefOnly:\n    def value(self):\n        pass\n    def m(self):\n        value = 2\n",
+        );
+        assert_eq!(shadowed(&f), [("value".to_string(), 6, 12), ("value".to_string(), 13, 8)]);
     }
 
     #[test]

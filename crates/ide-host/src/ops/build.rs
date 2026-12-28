@@ -1198,6 +1198,7 @@ pub async fn build_sync(
         if selected.is_empty() {
             return Err(IdeError::not_found("Build project is no longer linked"));
         }
+        let roots: Vec<PathBuf> = selected.iter().map(|scope| scope.root.clone()).collect();
         for scope in selected {
             if token.is_cancelled() {
                 return Err(IdeError::cancelled());
@@ -1255,6 +1256,9 @@ pub async fn build_sync(
                 }
             }
         }
+        // The last build may have used other dependencies (another branch's): what it reported on
+        // unchanged files can no longer hold.
+        p.reported_files.clear_under(&roots, compile::DIAGNOSTICS_SOURCE, &p.sink);
         let load = p.maven_dirs.write().begin();
         let scopes = workspace::scopes(&p, &config)?;
         let model = published_model(&p.root, &scopes, tool, build_dir.as_deref(), offline, skip_model);

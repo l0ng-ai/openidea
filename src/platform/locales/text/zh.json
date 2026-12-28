@@ -4,6 +4,8 @@
   "Change return type from 'void' to '{0}'": "将返回类型从 'void' 改为 '{0}'",
   "Delete return argument": "删除返回参数",
   "Value returned from a 'void' function": "从 'void' 函数返回值",
+  "Add PHPDoc": "添加 PHPDoc",
+  "Update PHPDoc": "更新 PHPDoc",
   "Resolve using Left": "使用左侧解决",
   "Resolve using Right": "使用右侧解决",
   "Discard changes made in Result and reload the conflict from disk?": "放弃在“结果”中所做的更改并从磁盘重新加载冲突？",

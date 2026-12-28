@@ -4,6 +4,8 @@
   "Change return type from 'void' to '{0}'": "Change return type from 'void' to '{0}'",
   "Delete return argument": "Delete return argument",
   "Value returned from a 'void' function": "Value returned from a 'void' function",
+  "Add PHPDoc": "Add PHPDoc",
+  "Update PHPDoc": "Update PHPDoc",
   "Resolve using Left": "Resolve using Left",
   "Resolve using Right": "Resolve using Right",
   "Discard changes made in Result and reload the conflict from disk?": "Discard changes made in Result and reload the conflict from disk?",
