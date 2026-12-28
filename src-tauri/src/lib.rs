@@ -360,6 +360,9 @@ pub fn run() {
                 let _ = window.destroy();
                 return;
             }
+            // A page that stopped running cannot finish the close handshake either.
+            #[cfg(windows)]
+            windows_webview_recovery::watch_close(window.app_handle(), window.label());
             #[cfg(target_os = "linux")]
             linux_window_state::save_before_close(window.app_handle());
             if let Some(w) = window.try_state::<WindowsState>() {
@@ -390,6 +393,8 @@ pub fn run() {
             }
         }
         tauri::WindowEvent::Destroyed => {
+            #[cfg(windows)]
+            windows_webview_recovery::window_destroyed(window.app_handle(), window.label());
             // Also release a view that failed during startup, before the parent could watch it.
             if let Some(state) = window.try_state::<AppState>() {
                 if let Ok(project) = state.host.project(window.label()) {
