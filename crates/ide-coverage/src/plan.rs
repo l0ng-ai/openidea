@@ -469,6 +469,18 @@ fn python(config: &RunConfig, dir: &Path, out: &Path, py: wrap::PythonCommand) -
             Some((install, dir)),
         );
     }
+    // `coverage lcov` arrived in coverage.py 6.3; older ones would only fail after the tests ran.
+    if !wrap::probe(&with(&["-m", "coverage", "lcov", "--help"]), dir, &config) {
+        let install = match py.manager.as_deref() {
+            Some("uv") => vec![s("uv"), s("add"), s("--upgrade"), s("--dev"), s("coverage")],
+            _ => with(&["-m", "pip", "install", "--upgrade", "coverage"]),
+        };
+        return missing(
+            "coverage",
+            "Python coverage needs coverage.py 6.3 or newer for the lcov report. Upgrade coverage.py to enable it.",
+            Some((install, dir)),
+        );
+    }
     let lcov = out.join("lcov.info");
     let mut argv = with(&["-m", "coverage", "run", "--branch"]);
     argv.extend(py.target.iter().cloned());
@@ -525,6 +537,28 @@ mod tests {
             CoveragePrepared::Ready { launch, report, .. } => (launch, report),
             other => panic!("not ready: {other:?}"),
         }
+    }
+
+    /// A fake Python interpreter answering coverage.py's probes with exit status 0 (`version`,
+    /// `lcov` say whether that probe succeeds).
+    fn fake_python(dir: &Path, version: bool, lcov: bool) -> String {
+        let file = dir.join(if cfg!(windows) { "python.cmd" } else { "python" });
+        let script = if cfg!(windows) {
+            let version_fail = if version { "" } else { "if \"%~3\"==\"--version\" exit /b 1\r\n" };
+            let lcov_fail = if lcov { "" } else { "if \"%~3\"==\"lcov\" exit /b 1\r\n" };
+            format!("@echo off\r\n{version_fail}{lcov_fail}exit /b 0\r\n")
+        } else {
+            let version_fail = if version { "" } else { "[ \"$3\" = --version ] && exit 1\n" };
+            let lcov_fail = if lcov { "" } else { "[ \"$3\" = lcov ] && exit 1\n" };
+            format!("#!/bin/sh\n{version_fail}{lcov_fail}exit 0\n")
+        };
+        std::fs::write(&file, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path(&file)
     }
 
     #[test]
@@ -864,6 +898,82 @@ mod tests {
             prepare(dir.path(), &cfg("cargo", "cargo", &["build"]), dir.path()),
             CoveragePrepared::Unsupported { .. }
         ));
+    }
+
+    #[test]
+    fn python_without_lcov_exporter_suggests_upgrading_coverage() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let out = root.join("out");
+        let python = fake_python(root, true, false);
+        let config = cfg("pytest", &python, &["-m", "pytest"]);
+        match prepare(root, &config, &out) {
+            CoveragePrepared::MissingTool { tool, message, install: Some(i) } => {
+                assert_eq!(tool, "coverage");
+                assert!(message.contains("coverage.py 6.3 or newer for the lcov report"), "{message}");
+                assert!(message.contains("Upgrade coverage.py to enable it"), "{message}");
+                assert_eq!(i.command, python);
+                assert_eq!(i.args, ["-m", "pip", "install", "--upgrade", "coverage"]);
+                assert_eq!(i.cwd.unwrap().0, root.to_path_buf());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn python_with_lcov_exporter_plans_the_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let out = root.join("out dir");
+        let lcov = out.join("lcov.info");
+        let python = fake_python(root, true, true);
+        let config = cfg("pytest", &python, &["-m", "pytest", "tests"]);
+        match prepare(root, &config, &out) {
+            CoveragePrepared::Ready { runner, launch, report } => {
+                assert_eq!(runner, "coverage.py");
+                assert_eq!(launch.command, python);
+                assert_eq!(launch.args, ["-m", "coverage", "run", "--branch", "-m", "pytest", "tests"]);
+                assert_eq!(launch.env["COVERAGE_FILE"], path(&out.join(".coverage")));
+                match report {
+                    CoverageReportSpec::Exported { runner, argv, cwd, env, lcov: report_path } => {
+                        assert_eq!(runner, "coverage.py");
+                        assert_eq!(
+                            argv,
+                            [
+                                python.clone(),
+                                s("-m"),
+                                s("coverage"),
+                                s("lcov"),
+                                s("--fail-under=0"),
+                                s("-o"),
+                                path(&lcov),
+                            ]
+                        );
+                        assert_eq!(cwd.0, root.to_path_buf());
+                        assert_eq!(env["COVERAGE_FILE"], path(&out.join(".coverage")));
+                        assert_eq!(report_path.0, lcov);
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn python_without_coverage_keeps_its_install_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let python = fake_python(root, false, false);
+        match prepare(root, &cfg("pytest", &python, &["-m", "pytest"]), root) {
+            CoveragePrepared::MissingTool { tool, message, install: Some(i) } => {
+                assert_eq!(tool, "coverage");
+                assert_eq!(message, "Python coverage needs coverage.py in the project's interpreter.");
+                assert_eq!(i.command, python);
+                assert_eq!(i.args, ["-m", "pip", "install", "coverage"]);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// `bundle exec` loads the preload before Bundler sets up the project's gems: without SimpleCov
