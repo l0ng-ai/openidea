@@ -73,6 +73,20 @@ describe("inheritanceGraphPaths", () => {
     expect(paths ? [...paths].sort() : []).toEqual(["/p/a.py", "/p/base.py"]);
   });
 
+  it("lists a module without classes a base was resolved through, also after that file was saved", async () => {
+    const pkg = "/p/pkg.py";
+    openPaths.push(pkg);
+    disk = [cls("/p/base.py", "Base"), cls("/p/other.py", "Base"), cls("/p/a.py", "Child", ["Base"])];
+    readFiles.mockImplementation(
+      async (paths) =>
+        new Map(paths.map((path) => [path, [path === pkg ? "from base import Base" : "from pkg import Base"]])),
+    );
+    const { index } = await projectPythonIndex();
+    expect((await index.resolve("Base", "/p/a.py")).map((c) => c.path)).toEqual(["/p/base.py"]);
+    updateInheritanceGraphForChanged([pkg]);
+    expect((await inheritanceGraphPaths())?.has(pkg)).toBe(true);
+  });
+
   it("follows a patched graph and becomes null again when forgotten", async () => {
     openPaths.push("/p/a.py");
     await pythonInheritanceGraph();
