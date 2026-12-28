@@ -133,6 +133,7 @@ import {
   setCommands,
   setComposerImages,
   setReferences,
+  touchSuggestion,
 } from "./composerEditor";
 import {
   composerImageFiles,
@@ -501,6 +502,22 @@ export function Composer(props: ComposerProps) {
     if (view) replace(0, view.state.doc.length, value, caret);
   };
 
+  /** Fills in the suggestion. Leaves the focus alone, so a tap doesn't raise the on-screen keyboard. */
+  const acceptSuggestion = () => {
+    const view = viewRef.current;
+    if (!view || !activeSuggestion || view.state.readOnly) return;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: activeSuggestion },
+      selection: { anchor: activeSuggestion.length },
+      userEvent: "input.complete",
+    });
+  };
+  const cycleSuggestion = (delta: 1 | -1) =>
+    setSuggestionCycle({
+      key: suggestionsKey,
+      index: (suggestionIndex + delta + suggestions.length) % suggestions.length,
+    });
+
   // Late-bound handlers: the editor is created once per draft, the props change every render.
   const onKeyDownRef = useRef<(e: KeyboardEvent, view: EditorView) => boolean>(() => false);
   const pasteHistoryRef = useRef<(view: EditorView) => void>(() => {});
@@ -590,6 +607,22 @@ export function Composer(props: ComposerProps) {
 
   useLayoutEffect(() => {
     let content: string | HTMLElement = tx(props.placeholder);
+    if (activeSuggestion && touch) {
+      viewRef.current?.dispatch({
+        effects: placeholderSlot.current.reconfigure(
+          touchSuggestion({
+            text: activeSuggestion,
+            useLabel: tx("Use"),
+            useHint: tx("Use suggestion"),
+            onUse: acceptSuggestion,
+            count: suggestions.length > 1 ? `${suggestionIndex + 1}/${suggestions.length}` : null,
+            nextHint: tx("Next suggestion"),
+            onNext: () => cycleSuggestion(1),
+          }),
+        ),
+      });
+      return;
+    }
     if (activeSuggestion) {
       const wrap = document.createElement("span");
       wrap.className = styles.ghostWrap ?? "";
@@ -610,7 +643,8 @@ export function Composer(props: ComposerProps) {
     viewRef.current?.dispatch({
       effects: placeholderSlot.current.reconfigure(placeholderText(content)),
     });
-  }, [props.placeholder, activeSuggestion, suggestions.length, suggestionIndex, tx, id]);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the callbacks only read what is listed
+  }, [props.placeholder, activeSuggestion, suggestionsKey, suggestionIndex, touch, tx, id]);
 
   useLayoutEffect(() => {
     viewRef.current?.dispatch({
@@ -2000,7 +2034,7 @@ export function Composer(props: ComposerProps) {
       !e.ctrlKey &&
       !e.altKey
     ) {
-      setText(activeSuggestion, activeSuggestion.length);
+      acceptSuggestion();
       return handled();
     }
     const isNextSuggestion = e.key === "]" || e.code === "BracketRight";
@@ -2014,9 +2048,7 @@ export function Composer(props: ComposerProps) {
       !e.ctrlKey &&
       (isNextSuggestion || isPrevSuggestion)
     ) {
-      const delta = isNextSuggestion ? 1 : -1;
-      const nextIndex = (suggestionIndex + delta + suggestions.length) % suggestions.length;
-      setSuggestionCycle({ key: suggestionsKey, index: nextIndex });
+      cycleSuggestion(isNextSuggestion ? 1 : -1);
       return handled();
     }
     // Inside a fenced code block or list item, Tab / Shift+Tab indents instead of cycling mode.
