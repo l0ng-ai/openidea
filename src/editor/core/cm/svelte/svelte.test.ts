@@ -254,6 +254,10 @@ describe("Svelte components", () => {
     expect(names("<script>this.a</script>{this.a}")).toEqual(["this:keyword", "this:keyword"]);
   });
 
+  it("highlights CSS properties in PostCSS styles", () => {
+    expect(tokens(`<style lang="postcss">.example { display: flex; }</style>`)).toContain("display:attr");
+  });
+
   it.each(["scss", "less"])("parses %s styles", (lang) => {
     expect(tokens(`<style lang="${lang}">a { // note\n}</style>`)).toContain("// note:comment");
   });

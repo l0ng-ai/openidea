@@ -17,7 +17,7 @@ import {
 } from "@lezer/common";
 import { lessLanguage } from "@codemirror/lang-less";
 import { componentTagNames } from "../customTags";
-import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "../htmlScripts";
+import { cssParser, HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "../htmlScripts";
 import { sassParser } from "../sassParser";
 import { blockFoldAt, blockIndent } from "./blocks";
 import { svelteCloseBlock } from "./closeBlock";
@@ -34,6 +34,7 @@ const markup = html({
       parser: tsParser,
     },
     ...HTML_SCRIPT_TYPES,
+    { tag: "style", attrs: (a) => a.lang === "postcss", parser: cssParser },
     { tag: "style", attrs: (a) => a.lang === "scss" || a.lang === "sass", parser: sassParser },
     { tag: "style", attrs: (a) => a.lang === "less", parser: lessLanguage.parser },
   ],
