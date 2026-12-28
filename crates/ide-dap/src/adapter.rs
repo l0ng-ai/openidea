@@ -45,6 +45,9 @@ pub struct AdapterSpec {
     pub cwd: PathBuf,
     /// Extra environment of the adapter process (debugpy's private copy on `PYTHONPATH`).
     pub env: Vec<(String, String)>,
+    /// Names the launch request's `env` sets for the program, which most adapters start with
+    /// their own environment underneath.
+    pub launch_env: Vec<String>,
     /// Host of an adapter that is already running (`debugServer`); `None` is the loopback interface.
     pub server_host: Option<String>,
     /// What a connection to that running adapter sends before its first message (java-debug
@@ -199,6 +202,7 @@ pub fn resolve(config: &DebuggerConfig, cwd: PathBuf) -> AdapterSpec {
         install_hint: config.install_hint.clone(),
         cwd,
         env: Vec::new(),
+        launch_env: Vec::new(),
         server_host: None,
         server_preamble: None,
         connect: config.connect.clone(),
@@ -866,6 +870,20 @@ impl AdapterLauncher for ProcessLauncher {
     }
 }
 
+impl AdapterSpec {
+    /// Names of the variables the program gets on top of the inherited ones.
+    pub(crate) fn program_env(&self) -> impl Iterator<Item = &str> {
+        self.env.iter().map(|(name, _)| name).chain(&self.launch_env).map(String::as_str)
+    }
+}
+
+/// Gives `cmd` the working directory (it picks the project's environment) and the variables of
+/// an adapter, whose own environment most adapters hand to the program they start.
+pub(crate) fn prepare_adapter(cmd: &mut std::process::Command, spec: &AdapterSpec) {
+    cmd.current_dir(&spec.cwd).envs(spec.env.iter().map(|(k, v)| (k, v)));
+    ide_core::process::prepare_with(cmd, spec.program_env());
+}
+
 /// Starts `binary` with `args`, then connects to it when `port` is set (a TCP adapter)
 /// or hands back its stdio when it is not. The child is stopped if it never accepts.
 async fn spawn_adapter(
@@ -883,9 +901,7 @@ async fn spawn_adapter(
     if let Some(path) = adapter_path(&spec.env, &spec.cwd) {
         cmd.env("PATH", path);
     }
-    // The working directory first: it picks the project's environment.
-    cmd.current_dir(&spec.cwd).envs(spec.env.iter().map(|(k, v)| (k, v)));
-    ide_core::process::prepare(cmd.as_std_mut());
+    prepare_adapter(cmd.as_std_mut(), spec);
     // Every adapter leads its own process group: the program an adapter launches itself
     // (java-debug's JVM) joins the group, so a forced stop reaches the whole tree with
     // one `kill(-pgid)`. On Windows the same coverage comes from the session's job object.
@@ -972,14 +988,15 @@ fn set_env_var(vars: &mut BTreeMap<String, String>, key: String, value: String) 
 /// adapter's own, because the helper clears its inherited environment.
 fn elevated_adapter_env(spec: &AdapterSpec) -> Vec<(String, String)> {
     let mut vars = BTreeMap::new();
-    for (key, value) in ide_core::process::host_vars_in(&spec.cwd) {
+    let shell: Vec<_> = ide_core::process::shell_env_in(&spec.cwd).collect();
+    for (key, value) in ide_core::process::launch_vars_in(&spec.cwd, spec.program_env()) {
         if ide_core::process::is_spawnable_env_pair(&key, &value)
             && let (Ok(key), Ok(value)) = (key.into_string(), value.into_string())
         {
             set_env_var(&mut vars, key, value);
         }
     }
-    for (key, value) in ide_core::process::shell_env_in(&spec.cwd) {
+    for (key, value) in shell {
         if ide_core::process::is_spawnable_env_pair(&key, &value)
             && let (Ok(key), Ok(value)) = (key.into_string(), value.into_string())
             && !vars.keys().any(|k| same_env_key(k, &key))

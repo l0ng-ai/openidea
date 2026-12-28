@@ -124,6 +124,16 @@ fn chunk_len(chunk: &OutputChunk) -> usize {
 struct LaunchEnv {
     clear: bool,
     vars: BTreeMap<String, String>,
+    /// Never the Auto mode's proxy: for a container tool, started through a shell or not
+    /// ([`ide_core::process::is_container_cli`]), or text that is kept.
+    no_auto_proxy: bool,
+}
+
+impl LaunchEnv {
+    /// The names that decide whether the program gets the Auto mode's proxy.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.vars.keys().map(String::as_str).chain(self.no_auto_proxy.then_some("HTTPS_PROXY"))
+    }
 }
 
 /// A shell-free stop command (executable + argv) authorized by the host.
@@ -696,7 +706,10 @@ impl ProcessManager {
             extras.stop_command.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(|line| StopCommand {
                 kind: StopKind::Shell(line.to_owned()),
                 cwd: cwd.clone(),
-                env: env.clone(),
+                env: LaunchEnv {
+                    no_auto_proxy: ide_core::process::is_container_cli(ide_core::output_encoding::first_word(line)),
+                    ..env.clone()
+                },
             })
         };
         // A terminal re-encodes output itself; pipes carry the process's bytes as they are.
@@ -905,10 +918,11 @@ impl ProcessManager {
         // See #6806: do not inherit portable-pty's registry-built Windows env block.
         cmd.env_clear();
         if !env.clear {
-            for (k, v) in ide_core::process::spawnable_host_vars_in(cwd) {
+            let shell: Vec<_> = ide_core::process::shell_env_in(cwd).collect();
+            for (k, v) in ide_core::process::spawnable_launch_vars_in(cwd, env.names()) {
                 cmd.env(k, v);
             }
-            for (k, v) in ide_core::process::shell_env_in(cwd) {
+            for (k, v) in shell {
                 if ide_core::process::is_spawnable_env_pair(&k, &v) {
                     cmd.env(k, v);
                 }
@@ -1594,7 +1608,7 @@ fn launch_env(root: &Path, config: &RunConfig) -> IdeResult<LaunchEnv> {
         }
     }
     vars.extend(config.env.iter().map(|(k, v)| (crate::envfile::path_key(k).to_owned(), v.clone())));
-    let mut env = LaunchEnv { clear: !extras.include_system_env, vars };
+    let mut env = LaunchEnv { clear: !extras.include_system_env, vars, no_auto_proxy: false };
     // `npm.cmd` is found on the login-shell and Windows user PATH, then started by its
     // full path. The script it runs (`node …`) only sees this process's PATH, which
     // does not include that directory, so `node` is not recognized.
@@ -1607,6 +1621,7 @@ fn launch_env(root: &Path, config: &RunConfig) -> IdeResult<LaunchEnv> {
     }
     let command = config.command.trim();
     let program = if is_shell_line(config, &cwd) { ide_core::output_encoding::first_word(command) } else { command };
+    env.no_auto_proxy = ide_core::process::is_container_cli(program);
     let var = |key: &str| match env.vars.get(key) {
         Some(value) => Some(value.into()),
         None if env.clear => None,
@@ -1636,13 +1651,28 @@ pub(crate) fn configured_env(root: &Path, config: &RunConfig) -> IdeResult<BTree
 }
 
 pub(crate) fn resolved_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
-    let env = launch_env(root, config)?;
-    let mut vars = if env.clear { BTreeMap::new() } else { inherited_env(root) };
+    Ok(resolve_env(root, launch_env(root, config)?))
+}
+
+/// [`resolved_env`] for expanding a configuration's text, which is kept.
+pub(crate) fn expansion_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
+    Ok(resolve_env(root, LaunchEnv { no_auto_proxy: true, ..launch_env(root, config)? }))
+}
+
+fn resolve_env(root: &Path, env: LaunchEnv) -> BTreeMap<String, String> {
+    let mut vars = if env.clear {
+        BTreeMap::new()
+    } else {
+        let shell: Vec<_> = ide_core::process::shell_env_in(root).collect();
+        let mut vars = crate::strings(ide_core::process::launch_vars_in(root, env.names()));
+        vars.extend(crate::strings(shell.into_iter()));
+        vars
+    };
     if cfg!(windows) && env.vars.contains_key("PATH") {
         vars.retain(|key, _| !key.eq_ignore_ascii_case("PATH"));
     }
     vars.extend(env.vars);
-    Ok(vars)
+    vars
 }
 
 fn apply_env(cmd: &mut Command, env: &LaunchEnv) {
@@ -1654,7 +1684,7 @@ fn apply_env(cmd: &mut Command, env: &LaunchEnv) {
             Some(dir) => ide_core::process::shell_env_in(dir).collect(),
             None => ide_core::process::shell_env().collect(),
         };
-        ide_core::process::host_env(cmd).envs(shell);
+        ide_core::process::host_env_with(cmd, env.names()).envs(shell);
     }
     cmd.envs(&env.vars);
     #[cfg(windows)]
@@ -1677,14 +1707,15 @@ fn insert_env_var(vars: &mut BTreeMap<String, String>, key: String, value: Strin
 fn elevated_env(cwd: &Path, env: &LaunchEnv) -> Vec<(String, String)> {
     let mut vars: BTreeMap<String, String> = BTreeMap::new();
     if !env.clear {
-        for (key, value) in ide_core::process::host_vars_in(cwd) {
+        let shell: Vec<_> = ide_core::process::shell_env_in(cwd).collect();
+        for (key, value) in ide_core::process::launch_vars_in(cwd, env.names()) {
             if ide_core::process::is_spawnable_env_pair(&key, &value)
                 && let (Ok(key), Ok(value)) = (key.into_string(), value.into_string())
             {
                 insert_env_var(&mut vars, key, value);
             }
         }
-        for (key, value) in ide_core::process::shell_env_in(cwd) {
+        for (key, value) in shell {
             if ide_core::process::is_spawnable_env_pair(&key, &value)
                 && let (Ok(key), Ok(value)) = (key.into_string(), value.into_string())
                 && !vars.keys().any(|k| same_env_key(k, &key))

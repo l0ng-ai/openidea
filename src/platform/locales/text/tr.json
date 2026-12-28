@@ -5773,7 +5773,6 @@
   "docker.io, ghcr.io, registry.example.com:5000": "docker.io, ghcr.io, registry.example.com:5000",
   "Unchanged": "Değişmedi",
   "Password or access token": "Parola veya erişim token'ı",
-  "Images from this registry are pulled with these credentials.": "Bu depodan imajlar belirtilen kimlik bilgileriyle çekilir.",
   "not running": "çalışmıyor",
   "Remove Docker Connection": "Docker Bağlantısını Kaldır",
   "Remove Docker Registry": "Docker Kayıt Deposunu Kaldır",
