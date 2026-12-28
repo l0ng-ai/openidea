@@ -1328,6 +1328,16 @@ fn use_forwarder() {
     FORWARDER.set(true);
 }
 
+#[cfg(unix)]
+fn set_manual_proxy() {
+    use ide_core::proxy_settings::{ProxyMode, ProxySettings, set_proxy};
+    set_proxy(ProxySettings { mode: ProxyMode::Manual, host: "manual".into(), port: 3128, ..Default::default() });
+}
+
+/// Held by tests that depend on the process-wide proxy settings.
+#[cfg(unix)]
+static PROXY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// A machine whose environment names a proxy never gets the forwarder: nothing to test there.
 #[cfg(unix)]
 fn environment_names_proxy() -> bool {
@@ -1336,10 +1346,8 @@ fn environment_names_proxy() -> bool {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_launch_proxy_replaces_the_forwarder_in_run_in_terminal() {
-    if environment_names_proxy() {
-        return;
-    }
+async fn a_launch_proxy_replaces_the_ides_in_run_in_terminal() {
+    let _alone = PROXY.lock().await;
     use_forwarder();
     let mine = || BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://mine:1".to_owned())]);
     for (launch_env, env, expected) in [
@@ -1349,24 +1357,39 @@ async fn a_launch_proxy_replaces_the_forwarder_in_run_in_terminal() {
         // debugpy starts its launcher without the launch's variables; the launcher adds them.
         (mine(), json!({}), "<|>"),
     ] {
-        let script = "echo \"<$HTTPS_PROXY|$https_proxy>\"";
-        let h = harness(Script {
-            run_in_terminal: Some(vec!["sh".into(), "-c".into(), script.into()]),
-            run_in_terminal_env: env,
-            ..Script::default()
-        });
-        h.start(LaunchConfig { env: launch_env, ..config() }).await.unwrap();
-        h.wait_event(|e| matches!(e, DebugEvent::Output { output, .. } if output.contains(expected))).await;
+        if !environment_names_proxy() {
+            run_in_terminal_prints(launch_env, env, expected).await;
+        }
     }
+    set_manual_proxy();
+    for (launch_env, env, expected) in [
+        (BTreeMap::new(), json!({}), "<http://manual:3128|http://manual:3128>"),
+        (BTreeMap::new(), json!({"HTTPS_PROXY": "http://mine:1"}), "<http://mine:1|>"),
+        (BTreeMap::new(), json!({"https_proxy": "http://mine:1"}), "<|http://mine:1>"),
+        (mine(), json!({}), "<|>"),
+    ] {
+        run_in_terminal_prints(launch_env, env, expected).await;
+    }
+    ide_core::proxy_settings::set_proxy(Default::default());
+}
+
+#[cfg(unix)]
+async fn run_in_terminal_prints(launch_env: BTreeMap<String, String>, env: Value, expected: &str) {
+    let script = "echo \"<$HTTPS_PROXY|$https_proxy>\"";
+    let h = harness(Script {
+        run_in_terminal: Some(vec!["sh".into(), "-c".into(), script.into()]),
+        run_in_terminal_env: env,
+        ..Script::default()
+    });
+    h.start(LaunchConfig { env: launch_env, ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Output { output, .. } if output.contains(expected))).await;
 }
 
 /// Most adapters start the program with their own environment under the launch request's `env`.
 #[cfg(unix)]
 #[test]
-fn a_launch_proxy_keeps_the_forwarder_out_of_the_adapter() {
-    if environment_names_proxy() {
-        return;
-    }
+fn a_launch_proxy_keeps_the_ides_out_of_the_adapter() {
+    let _alone = PROXY.blocking_lock();
     use_forwarder();
     let mut spec = adapter::resolve(
         &adapter::find_config(&LanguageRegistry::from_configs(Vec::new()), "debugpy").unwrap(),
@@ -1378,6 +1401,16 @@ fn a_launch_proxy_keeps_the_forwarder_out_of_the_adapter() {
         let set = cmd.get_envs().filter(|(_, v)| v.is_some()).map(|(k, _)| k.to_string_lossy().into_owned());
         set.filter(|k| ide_core::proxy_settings::PROXY_ENV.contains(&k.as_str())).collect::<Vec<_>>()
     };
+    let auto = spec.clone();
+    spec.env = vec![("HTTPS_PROXY".into(), "http://mine:1".into())];
+    set_manual_proxy();
+    let manual = proxies(&spec);
+    ide_core::proxy_settings::set_proxy(Default::default());
+    assert_eq!(manual, ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "all_proxy", "http_proxy"]);
+    if environment_names_proxy() {
+        return;
+    }
+    let mut spec = auto;
     assert_eq!(proxies(&spec), ["HTTPS_PROXY", "HTTP_PROXY", "http_proxy", "https_proxy"]);
     spec.launch_env = session::launch_env_names(&json!({"env": {"PORT": "1"}}));
     assert_eq!(proxies(&spec).len(), 4);

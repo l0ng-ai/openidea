@@ -160,6 +160,14 @@ function owningProjectViewContext(ctx: Record<string, unknown>): boolean {
   return !ctx.toolWindowFocus || ctx.activeToolWindow === "project";
 }
 
+/**
+ * `contextTarget` for the copy actions. They also keep the tree's selection while the navigation bar
+ * still shows it, e.g. when Search Everywhere was opened from the tree with its toolbar button.
+ */
+function copyTarget(arg: unknown): unknown {
+  return owningProjectViewContext(getContext()) && projectViewContextLead() ? arg : contextTarget(arg);
+}
+
 /** Filesystem target of a selected Project view key for Select In (excludes placeholders, virtual folders and bare groups). */
 function projectViewTargetForKey(key: string): { path: string; dir: boolean; anchorKey: string } | null {
   const raw = currentModel().byKey.get(key);
@@ -313,7 +321,7 @@ export function registerProjectActions(): () => void {
     when: "projectOpen || textEditorActive",
     keyWhen: FOCUS,
     keywords: ["path", "clipboard"],
-    run: ({ arg }) => copyPaths(kind, nodesFrom(arg)),
+    run: ({ arg }) => copyPaths(kind, nodesFrom(copyTarget(arg))),
   });
 
   const toggles: Action[] = OPTION_LABELS.map(([key, label]) => ({
@@ -664,7 +672,7 @@ export function registerProjectActions(): () => void {
       when: OPEN,
       keyWhen: FOCUS,
       keywords: ["fqn", "qualified name", "clipboard"],
-      run: ({ arg }) => copyReferences(nodesFrom(arg)),
+      run: ({ arg }) => copyReferences(nodesFrom(copyTarget(arg))),
     },
     {
       id: "project.revealInFinder",

@@ -593,6 +593,21 @@ describe("unresolved name diagnostics", () => {
       expect(importPopupAllowedAt(state, pos)).toBe(false);
     }
   });
+
+  it("checks a large document only up to the caret", () => {
+    const filler = Array.from({ length: 3000 }, (_, index) => `value_${index} = ${index}`).join("\n");
+    const doc = `text = """\nfirst line\nPath\n"""\n${filler}\n`;
+    const insideString = doc.indexOf("Path") + 1;
+    expect(importPopupAllowedAt(EditorState.create({ doc, extensions: [python!] }), insideString)).toBe(false);
+    const code = doc.indexOf("value_10") + 2;
+    expect(importPopupAllowedAt(EditorState.create({ doc, extensions: [python!] }), code)).toBe(true);
+    const comment = `${doc}# Path\n`;
+    const commentAt = comment.lastIndexOf("Path") + 1;
+    expect(importPopupAllowedAt(EditorState.create({ doc: comment, extensions: [python!] }), commentAt)).toBe(false);
+    const imported = `${doc}from pathlib import Path\n`;
+    const importAt = imported.lastIndexOf("Path") + 1;
+    expect(importPopupAllowedAt(EditorState.create({ doc: imported, extensions: [python!] }), importAt)).toBe(false);
+  });
 });
 
 describe("import style and source", () => {
