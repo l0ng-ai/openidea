@@ -24,11 +24,13 @@ import {
 import type { FileTreeNode } from "./fileTree";
 import { baseName } from "./model";
 import { errorMessage, readWorkingText, runOp, saveAll, writeFileText } from "./ops";
-import { reportApply } from "./shelf";
 import { currentRepoRoot, useVcs, vcsKindOf } from "./store";
 import { commitRepo } from "./multiRoot";
 import { repositoryPath } from "./repositoryPaths";
 import { confirmDialog } from "./dialogs";
+import { lazyFunction } from "@/platform/lazyFunction";
+
+const reportApply = lazyFunction(() => import("./shelf"), "reportApply");
 
 /** Git's empty tree: a file added in a root commit is diffed against this. */
 export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";

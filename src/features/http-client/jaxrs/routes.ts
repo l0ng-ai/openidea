@@ -425,7 +425,7 @@ interface CustomHttpMethod {
   verb: string;
 }
 
-interface ClassRecord {
+export interface ClassRecord {
   key: string;
   fqn: string;
   cls: ClassDecl;
@@ -433,7 +433,7 @@ interface ClassRecord {
   constants: Constants;
 }
 
-interface BuiltWorld {
+export interface BuiltWorld {
   classes: ClassRecord[];
   byFqn: Map<string, ClassRecord[]>;
   bySimple: Map<string, ClassRecord[]>;
@@ -463,7 +463,7 @@ function collectClassRecords(
   }
 }
 
-function buildWorld(sources: readonly JaxrsSource[], options: JaxrsIndexOptions = {}): BuiltWorld {
+export function buildWorld(sources: readonly JaxrsSource[], options: JaxrsIndexOptions = {}): BuiltWorld {
   const classes: ClassRecord[] = [];
   const byFqn = new Map<string, ClassRecord[]>();
   const bySimple = new Map<string, ClassRecord[]>();
@@ -672,7 +672,7 @@ function directSupertypes(rec: ClassRecord, world: BuiltWorld): ClassRecord[] {
 }
 
 /** Walks the supertype hierarchy (BFS) to inherit class-level annotations (`@Path`, `@Consumes`, `@Produces`). */
-function supertypeChain(rec: ClassRecord, world: BuiltWorld): ClassRecord[] {
+export function supertypeChain(rec: ClassRecord, world: BuiltWorld): ClassRecord[] {
   const result: ClassRecord[] = [];
   const seen = new Set<string>([rec.key]);
   const queue: { node: ClassRecord; depth: number }[] = [{ node: rec, depth: 0 }];
@@ -788,7 +788,7 @@ function classPathAnnotation(
   return null;
 }
 
-function simpleTypeName(type: string): string {
+export function simpleTypeName(type: string): string {
   const clean = type
     .replace(/<[\s\S]*$/, "")
     .replace(/\?$/, "")
@@ -1104,13 +1104,13 @@ export function jaxrsControllers(text: string, external?: (file: SourceFile) => 
   return jaxrsControllersInSources(path, [{ path, rel: path, module: "", isTest: false, text, file }], { external });
 }
 
-function lineStarts(text: string): number[] {
+export function lineStarts(text: string): number[] {
   const starts = [0];
   for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
   return starts;
 }
 
-function lineCol(starts: number[], offset: number): { line: number; col: number } {
+export function lineCol(starts: number[], offset: number): { line: number; col: number } {
   let lo = 0;
   let hi = starts.length - 1;
   while (lo < hi) {

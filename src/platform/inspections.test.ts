@@ -10,6 +10,7 @@ import {
   listProfiles,
   newProfileKey,
   overridesOf,
+  profileDescription,
   profileLabel,
   validateProfileName,
   inspectionProfile,
@@ -36,12 +37,16 @@ describe("inspection profiles", () => {
       validateInspections({
         profile: "project",
         default: { "lsp:ruff": { enabled: false, severity: "loud" }, empty: {}, x: { severity: "typo" } },
+        defaultDescription: " Team rules ",
         project: 3,
+        projectDescription: "Project rules",
       }),
     ).toEqual({
       profile: "project",
       default: { "lsp:ruff": { enabled: false }, x: { severity: "typo" } },
       project: {},
+      defaultDescription: "Team rules",
+      projectDescription: "Project rules",
       ideProfiles: {},
       projectProfiles: {},
     });
@@ -137,10 +142,14 @@ describe("inspection profiles", () => {
     const s = validateInspections({
       profile: "ide:strict",
       default: { a: { enabled: false } },
-      ideProfiles: { strict: { name: "Strict", overrides: { b: { severity: "error" } } }, bad: 3 },
+      ideProfiles: {
+        strict: { name: "Strict", description: " Team rules ", overrides: { b: { severity: "error" } } },
+        bad: 3,
+      },
       projectProfiles: { team: { name: "Team", overrides: {} } },
     });
     expect(s.ideProfiles.bad).toEqual({ name: "bad", overrides: {} });
+    expect(s.ideProfiles.strict!.description).toBe("Team rules");
     expect(listProfiles(s, true).map((p) => [p.id, p.label, p.level])).toEqual([
       ["project", "Project Default", "project"],
       ["project:team", "Team", "project"],
@@ -154,6 +163,9 @@ describe("inspection profiles", () => {
     expect(effectiveProfileId({ ...s, profile: "ide:gone" }, true)).toBe("default");
     expect(overridesOf(s, "ide:strict")).toEqual({ b: { severity: "error" } });
     expect(profileLabel(s, "project")).toBe("Project Default");
+    expect(profileDescription(s, "ide:strict")).toBe("Team rules");
+    expect(profileDescription(s, "project:team")).toBe("");
+    expect(profileDescription(s, "default")).toBe("");
     expect(validateProfileName("Strict", "ide", s)).toMatch(/already exists/);
     expect(validateProfileName("Strict", "project", s)).toBeNull();
     expect(validateProfileName("Strict", "ide", s, "ide:strict")).toBeNull();

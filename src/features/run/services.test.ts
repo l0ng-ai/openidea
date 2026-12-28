@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "@/test/deferred";
 import type { MenuItem } from "@/ui";
 import { shortcutLabel } from "@/platform/keymap";
 import { pickServices } from "./serviceImport";
@@ -403,16 +404,31 @@ describe("hidden configurations", () => {
     expect(readHidden(null)).toEqual({});
   });
 
-  it("does not duplicate docker-compose, docker-dockerfile or docker-image runs in the run configurations provider", () => {
-    const compose = config("docker:compose:docker/playground-compose.yml:postgres", "docker-compose");
+  describe("Docker run configurations", () => {
+    const compose = config("docker:compose:compose.yml", "docker-compose");
     const dockerfile = config("docker:dockerfile:Dockerfile", "docker-dockerfile");
     const image = config("docker:image:postgres", "docker-image");
-    const items = runServiceItems(
-      [compose, dockerfile, image],
-      [session("s1", compose, "running", 1), session("s2", dockerfile, "finished", 2)],
-      ["docker-compose", "docker-dockerfile", "docker-image"],
-    );
-    expect(items).toEqual([]);
+    const all = [compose, dockerfile, image];
+    const kinds = all.map((c) => c.kind);
+
+    it("lists the configurations of each added Docker type", () => {
+      const items = runServiceItems(
+        all,
+        [session("s1", compose, "running", 1), session("s2", dockerfile, "finished", 2)],
+        kinds,
+      );
+      expect(items.map((i) => [i.key, i.children!.map((c) => c.key)])).toEqual(
+        all.map((c) => [`run:type:${c.kind}`, [`run:config:${c.id}`]]),
+      );
+      // The state is the docker command's: a detached one is finished once the container started.
+      expect(items.map((i) => i.children![0]!.detail)).toEqual(["Running", "Finished", undefined]);
+    });
+
+    it("adds no group when one runs without its type being added", () => {
+      const sessions = all.map((c, i) => session(`s${i}`, c, "running", i));
+      expect(runServiceItems(all, sessions, [])).toEqual([]);
+      expect(runServiceItems(all, sessions, ["docker-image"]).map((i) => i.key)).toEqual(["run:type:docker-image"]);
+    });
   });
 });
 
@@ -439,16 +455,25 @@ describe("running service count (the Services badge)", () => {
     expect(runningServiceCount()).toBeNull();
   });
 
-  it("leaves out removed types and Docker kinds, and counts a live debugger", () => {
-    removeType("spring-boot");
+  it("counts a Docker run once, only while its type is added", () => {
     const compose = config("compose", "docker-compose");
+    useRun.setState({ configs: [compose], sessions: [session("s1", compose, "running", 1)] });
+    expect(runningServiceCount()).toBeNull();
+    addType("docker-compose");
+    expect(runningServiceCount()).toBe(1);
+    // `docker compose up -d` returned: the containers are the Docker connection's.
+    useRun.setState({ sessions: [session("s1", compose, "finished", 1)] });
+    expect(runningServiceCount()).toBeNull();
+    useRun.setState({ sessions: [session("s1", compose, "running", 1)] });
+    removeType("docker-compose");
+    expect(runningServiceCount()).toBeNull();
+  });
+
+  it("leaves out removed types, and counts a live debugger", () => {
+    removeType("spring-boot");
     useRun.setState({
-      configs: [dev, app, compose],
-      sessions: [
-        session("s1", dev, "running", 1),
-        session("s2", app, "running", 2),
-        session("s3", compose, "running", 3),
-      ],
+      configs: [dev, app],
+      sessions: [session("s1", dev, "running", 1), session("s2", app, "running", 2)],
     });
     expect(runningServiceCount()).toBe(1);
     const debugged: DebugServiceSession = {
@@ -697,6 +722,37 @@ describe("group batch actions", () => {
     ]);
   });
 
+  it("overlaps up to five launches and refills a slot while the first is still pending", async () => {
+    const configs = ["a", "b", "c", "d", "e", "f"].map((id) => config(id, "spring-boot"));
+    useRun.setState({ configs });
+    const first = deferred<void>();
+    const second = deferred<void>();
+    startRun.mockImplementation((c: RunConfig) => (c.id === "b" ? second.promise : first.promise));
+    const pending = action("run-all").run();
+    const started = () => startRun.mock.calls.map(([c]) => c.id);
+    expect(started()).toEqual(["a", "b", "c", "d", "e"]);
+    second.resolve();
+    await vi.waitFor(() => expect(started()).toEqual(["a", "b", "c", "d", "e", "f"]));
+    first.resolve();
+    await pending;
+  });
+
+  it("rechecks live sessions and the project before dispatching queued launches", async () => {
+    const configs = ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => config(id, "spring-boot"));
+    useRun.setState({ configs });
+    const first = deferred<void>();
+    const rest = deferred<void>();
+    startRun.mockReturnValueOnce(first.promise).mockReturnValue(rest.promise);
+    const pending = action("run-all").run();
+    useRun.setState({ sessions: [session("s1", configs[5]!, "starting", 1)] });
+    first.resolve();
+    await vi.waitFor(() => expect(startRun).toHaveBeenCalledTimes(6));
+    useProject.setState({ project: { root: "/elsewhere" } as never });
+    rest.resolve();
+    await pending;
+    expect(startRun.mock.calls.map(([c]) => c.id)).toEqual(["a", "b", "c", "d", "e", "g"]);
+  });
+
   it("restarts: stops the running ones, then starts every configuration in order", async () => {
     const a = config("a", "spring-boot");
     const b = config("b", "spring-boot");
@@ -848,6 +904,23 @@ describe("group batch actions", () => {
       });
       await action("debug-all").run();
       expect(debugged()).toEqual([["a", false]]);
+    });
+
+    it("serializes shared before-launch tasks while independent debuggers start", async () => {
+      const task = { kind: "maven", target: "generate-sources", projectDir: "api" };
+      const configs = [
+        { ...config("a", "spring-boot"), beforeLaunch: [task] },
+        { ...config("b", "spring-boot"), beforeLaunch: [{ kind: "build" }, { ...task }] },
+        { ...config("c", "spring-boot"), beforeLaunch: [{ ...task, projectDir: "other" }] },
+      ];
+      useRun.setState({ configs });
+      const first = deferred<void>();
+      debugConfig.mockReturnValueOnce(first.promise);
+      const pending = action("debug-all").run();
+      await vi.waitFor(() => expect(debugged().map(([id]) => id)).toEqual(["a", "c"]));
+      first.resolve();
+      await pending;
+      expect(debugged().map(([id]) => id)).toEqual(["a", "c", "b"]);
     });
 
     it("keeps going after a launch fails and stops when the project changes", async () => {
@@ -1028,6 +1101,27 @@ describe("service selection", () => {
     await Promise.resolve();
     expect(readHidden("/other-selection")).toEqual({});
     expect(readTypes("/other-selection")).toEqual(["spring-boot", "tomcat"]);
+  });
+
+  it("offers the Docker types in Add Service until they are added, and again once removed", async () => {
+    const types = [
+      ["docker-compose", "Docker Compose"],
+      ["docker-dockerfile", "Dockerfile"],
+      ["docker-image", "Docker Image"],
+    ] as const;
+    const disposers = types.map(([id, label]) =>
+      registerRunConfigType({ id, label, icon: "file-docker", group: "Docker", fields: [], commandLine: () => null }),
+    );
+    for (const [kind, label] of types) {
+      // oxlint-disable-next-line no-await-in-loop -- each type is added, then removed, before the next
+      await leaf(runServiceProvider.addMenu!(), label).run!();
+      expect(readTypes("/selection")).toContain(kind);
+      expect(leaf(runServiceProvider.addMenu!(), label)).toBeUndefined();
+      leaf(runServiceProvider.menu!({ key: `run:type:${kind}`, label, icon: "" }), "Remove from Services").run!();
+      expect(readTypes("/selection")).not.toContain(kind);
+      expect(leaf(runServiceProvider.addMenu!(), label)).toBeDefined();
+    }
+    disposers.forEach((dispose) => dispose());
   });
 });
 

@@ -75,7 +75,22 @@ public final class ResourceSystem {
     private static final ILogger LOGGER = NullLogger.getLogger();
 
     private final Path frameworkResDir;
-    private final Map<String, ResourceTable> frameworkCacheByLang = new HashMap<>();
+    /** Parsed framework tables per language; bounded so switching locales cannot grow it forever. */
+    private static final int FRAMEWORK_CACHE_LIMIT = 2;
+    private final Map<String, ResourceTable> frameworkCacheByLang = new java.util.LinkedHashMap<>(4, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, ResourceTable> eldest) {
+            return size() > FRAMEWORK_CACHE_LIMIT;
+        }
+    };
+    /** Parsed merged AAR + project resource tables keyed by locale and file mtime/size fingerprint. */
+    private static final int PROJECT_CACHE_LIMIT = 2;
+    private final Map<String, ResourceTable> projectCacheByKey = new java.util.LinkedHashMap<>(4, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, ResourceTable> eldest) {
+            return size() > PROJECT_CACHE_LIMIT;
+        }
+    };
     private Map<String, Map<String, Integer>> enumValueMap;
 
     public ResourceSystem(Path frameworkResJar, Path unpackRoot) throws IOException {
@@ -298,10 +313,11 @@ public final class ResourceSystem {
         frameworkSet.addSource(frameworkResDir.toFile());
         frameworkSet.loadFromFiles(LOGGER);
 
+        // The merger and resource set are the heavy intermediate objects: they are kept in local
+        // variables so only the resulting ResourceTable outlives this method.
+        ResourceTable table = new ResourceTable();
         ResourceMerger merger = new ResourceMerger(0);
         merger.addDataSet(frameworkSet);
-
-        ResourceTable table = new ResourceTable();
         ResourceRepositories.updateTableFromMerger(merger, table);
         frameworkCacheByLang.put(langKey, table);
         System.err.println("[preview] Loaded framework resources for lang=" + langKey
@@ -309,22 +325,31 @@ public final class ResourceSystem {
         return table;
     }
 
-    public ResourceResolver buildResolver(
-            List<Path> aarResDirs,
-            List<Path> projectResDirs,
-            FolderConfiguration config,
-            String themeName,
-            String language) throws MergingException {
-        ResourceTable frameworkTable = loadFrameworkTable(language);
+    private synchronized ResourceTable loadProjectTable(
+            List<Path> aarResDirs, List<Path> projectResDirs, String language) throws MergingException {
+        String langKey = (language == null || language.isEmpty()) ? "en" : language.toLowerCase(Locale.ROOT);
+        String cacheKey = computeProjectResourcesFingerprint(aarResDirs, projectResDirs, langKey);
+        ResourceTable cached = projectCacheByKey.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        long start = System.currentTimeMillis();
+        Set<String> allowedLangs = new HashSet<>();
+        allowedLangs.add("en");
+        allowedLangs.add(langKey);
 
+        // Heavy ResourceSet/ResourceMerger instances stay local so only the compact ResourceTable
+        // is retained in the bounded LRU cache across renders.
         ResourceTable projectTable = new ResourceTable();
         ResourceMerger projectMerger = new ResourceMerger(0);
         int idx = 0;
         if (aarResDirs != null) {
             for (Path dir : aarResDirs) {
                 if (dir != null && Files.isDirectory(dir)) {
-                    ResourceSet set = new ResourceSet(
-                            "aar-" + (idx++), ResourceNamespace.RES_AUTO, null, false, null);
+                    // Filter unrelated locales out of exploded AARs (often 70+ languages each)
+                    // just like framework resources, cutting XML parsing time and heap churn.
+                    ResourceSet set = new LocaleFilteredResourceSet(
+                            "aar-" + (idx++), ResourceNamespace.RES_AUTO, allowedLangs);
                     set.setCheckDuplicates(false);
                     set.addSource(dir.toFile());
                     set.loadFromFiles(LOGGER);
@@ -347,6 +372,73 @@ public final class ResourceSystem {
         if (projectMerger.size() > 0) {
             ResourceRepositories.updateTableFromMerger(projectMerger, projectTable);
         }
+        projectCacheByKey.put(cacheKey, projectTable);
+        System.err.println("[preview] Loaded AAR+project resources for lang=" + langKey
+                + " (" + idx + " dirs) in " + (System.currentTimeMillis() - start) + "ms");
+        return projectTable;
+    }
+
+    private static String computeProjectResourcesFingerprint(
+            List<Path> aarResDirs, List<Path> projectResDirs, String langKey) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            md.update(langKey.getBytes(StandardCharsets.UTF_8));
+            md.update((byte) '|');
+            if (aarResDirs != null) {
+                for (Path dir : aarResDirs) {
+                    if (dir != null && Files.isDirectory(dir)) {
+                        md.update(dir.toAbsolutePath().toString().getBytes(StandardCharsets.UTF_8));
+                        md.update((byte) ':');
+                        long mtime = Files.getLastModifiedTime(dir).toMillis();
+                        md.update(Long.toString(mtime).getBytes(StandardCharsets.UTF_8));
+                        md.update((byte) ';');
+                    }
+                }
+            }
+            md.update((byte) '|');
+            if (projectResDirs != null) {
+                for (Path dir : projectResDirs) {
+                    if (dir != null && Files.isDirectory(dir)) {
+                        hashDirectoryTree(dir, md);
+                    }
+                }
+            }
+            byte[] digest = md.digest();
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {                hex.append(Character.forDigit((b >>> 4) & 0xF, 16));
+                hex.append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            // Fall back to a unique key so we never serve stale resources on hashing failure.
+            return "nocache-" + System.nanoTime();
+        }
+    }
+
+    private static void hashDirectoryTree(Path root, MessageDigest md) throws IOException {
+        try (var stream = Files.walk(root)) {
+            List<Path> files = stream.filter(Files::isRegularFile).sorted().toList();
+            md.update(root.toAbsolutePath().toString().getBytes(StandardCharsets.UTF_8));
+            md.update((byte) ':');
+            for (Path file : files) {
+                md.update(root.relativize(file).toString().getBytes(StandardCharsets.UTF_8));
+                md.update((byte) '=');
+                md.update(Long.toString(Files.size(file)).getBytes(StandardCharsets.UTF_8));
+                md.update((byte) '@');
+                md.update(Long.toString(Files.getLastModifiedTime(file).toMillis()).getBytes(StandardCharsets.UTF_8));
+                md.update((byte) ';');
+            }
+        }
+    }
+
+    public ResourceResolver buildResolver(
+            List<Path> aarResDirs,
+            List<Path> projectResDirs,
+            FolderConfiguration config,
+            String themeName,
+            String language) throws MergingException {
+        ResourceTable frameworkTable = loadFrameworkTable(language);
+        ResourceTable projectTable = loadProjectTable(aarResDirs, projectResDirs, language);
 
         TableResourceRepository frameworkRepo = new TableResourceRepository(frameworkTable, ResourceNamespace.ANDROID);
         TableResourceRepository projectRepo = new TableResourceRepository(projectTable, ResourceNamespace.RES_AUTO);

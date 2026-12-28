@@ -66,6 +66,41 @@ export function filterRecentFiles(
   return out;
 }
 
+/**
+ * Recent Files (⌘E) rows for open editors that are not files (agent sessions), placed among
+ * the files by when each was last active this session: before the first file that was active
+ * less recently, else at the end.
+ */
+export function withListedEditors(
+  files: readonly RecentFileItem[],
+  tabs: readonly OpenEditorTab[],
+  listedKinds: ReadonlySet<string>,
+  query: string,
+): RecentFileItem[] {
+  const activity = new Map<string, number>(tabs.filter(isFileTab).map((t) => [t.input.path!, t.lastActive]));
+  const out = [...files];
+  const rows = tabs.filter((t) => listedKinds.has(t.input.kind)).sort((a, b) => b.lastActive - a.lastActive);
+  for (const t of rows) {
+    let indices: number[] = [];
+    if (query.trim()) {
+      const hit = matchText(t.title, query);
+      if (!hit) continue;
+      indices = hit.indices;
+    }
+    activity.set(t.input.key, t.lastActive);
+    const at = out.findIndex((f) => (activity.get(f.path) ?? 0) < t.lastActive);
+    out.splice(at < 0 ? out.length : at, 0, {
+      path: t.input.key,
+      rel: t.title,
+      name: t.title,
+      dir: "",
+      indices,
+      editor: { input: t.input, icon: t.icon },
+    });
+  }
+  return out;
+}
+
 /** Names that more than one listed file has; IDEA shows the directory only to tell those apart. */
 export function sharedFileNames(items: readonly RecentFileItem[]): Set<string> {
   const seen = new Set<string>();
@@ -95,6 +130,11 @@ export function switcherPaths(recent: readonly string[], open: readonly string[]
 }
 
 const isFileTab = (t: OpenEditorTab) => !!t.input.path && (t.input.kind === "file" || t.input.kind === "virtual");
+
+/** Switcher rows only consult recent files to order open editors not active this session. */
+export function switcherNeedsRecent(tabs: readonly OpenEditorTab[]): boolean {
+  return tabs.some((t) => t.lastActive === 0 && isFileTab(t));
+}
 
 /**
  * Switcher (⌃⇥) rows: every open editor, like IDEA (whose editors are all files). Tabs active

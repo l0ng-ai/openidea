@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
+import { shortcutLabel } from "@/platform/keymap";
 import { writeClipboardText } from "@/platform/clipboard";
 import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
@@ -60,6 +61,8 @@ import {
 } from "./store";
 import { TERMINAL_TAB_MIME, cliEditorPayload, moveEditorToTerminal } from "./cli";
 import { openTerminalFind, TerminalFindBar, useTerminalFind } from "./FindBar";
+import { TerminalFontZoomIndicator } from "./TerminalFontZoomIndicator";
+import { CompletionPopup } from "./CompletionPopup";
 import styles from "./Terminal.module.css";
 
 const TAB_PREFIX = "openidea-terminal";
@@ -89,17 +92,21 @@ function TerminalPane({ sessionKey, active, autofocus }: { sessionKey: string; a
   }, [sessionKey, active]);
 
   return (
-    <div
-      ref={ref}
-      className={clsx(styles.pane, (status === "exited" || status === "error") && styles.exited)}
-      tabIndex={-1}
-      data-autofocus={autofocus ? "" : undefined}
-      onFocus={(e) => {
-        // The tool window focuses the pane; hand focus on to xterm's textarea.
-        if (e.target === e.currentTarget) getSession(sessionKey)?.focus();
-      }}
-      onContextMenu={(e) => paneMenu(e, sessionKey)}
-    />
+    <>
+      <div
+        ref={ref}
+        className={clsx(styles.pane, (status === "exited" || status === "error") && styles.exited)}
+        tabIndex={-1}
+        data-autofocus={autofocus ? "" : undefined}
+        onFocus={(e) => {
+          // The tool window focuses the pane; hand focus on to xterm's textarea.
+          if (e.target === e.currentTarget) getSession(sessionKey)?.focus();
+        }}
+        onContextMenu={(e) => paneMenu(e, sessionKey)}
+      />
+      {active && <TerminalFontZoomIndicator session={getSession(sessionKey)} />}
+      {active && <CompletionPopup session={getSession(sessionKey)} />}
+    </>
   );
 }
 
@@ -117,7 +124,7 @@ function paneMenu(e: MouseEvent, key: string) {
   const exited = session.state.status === "exited" || session.state.status === "error";
   const mac = usePlatform.getState().os === "macos";
   const items: MenuItem[] = [
-    { label: "Find in Terminal", icon: "search", shortcut: mac ? "⌘F" : undefined, run: openTerminalFind },
+    { label: "Find in Terminal", icon: "search", shortcut: mac ? "⌘F" : undefined, run: () => openTerminalFind() },
     { kind: "action", action: "terminal.new" },
     ...(exited ? [{ label: "Restart Session", icon: "rerun", run: () => session.restart() }] : []),
     {
@@ -148,6 +155,12 @@ function paneMenu(e: MouseEvent, key: string) {
       label: "Paste",
       shortcut: mac ? "⌘V" : "Ctrl+Shift+V",
       run: () => void session.pasteClipboard(),
+    },
+    {
+      label: "Paste from History…",
+      shortcut: shortcutLabel("tool.pasteFromHistory"),
+      disabled: exited,
+      run: () => session.pasteFromHistory(),
     },
     { label: "Select All", run: () => session.term.selectAll() },
     { kind: "separator" },
@@ -479,7 +492,7 @@ function GroupTabs({ group }: { group: string }) {
     // by its own progress report (OSC 9;4), else by whether it keeps drawing.
     const busy = !!session?.working || status === "starting";
     const mark = busy ? (
-      <Spinner size={10} variant="spokes" label="Running" />
+      <Spinner size={10} variant="spokes" label={tx("Running")} />
     ) : dead ? (
       <Badge dot tone={status === "error" ? "danger" : "neutral"}>
         {status === "error" ? "Failed" : "Exited"}

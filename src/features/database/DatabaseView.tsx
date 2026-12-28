@@ -1,8 +1,8 @@
 /**
  * Database tool window (IDEA's layout): data source → database (PostgreSQL) → schema → `tables` /
  * `views` / `materialized views` / `routines` (optionally `procedures` / `functions`) / `packages` /
- * `sequences` folders → table → `columns` / `keys` / `foreign keys` / `indexes` / `triggers`,
- * with counts and column types, loaded lazily. Double-click a table to open its data, a data
+ * `sequences` folders → table → `columns` / `keys` / `foreign keys` / `indexes` / `checks` /
+ * `triggers`, with counts and column types, loaded lazily. Double-click a table to open its data, a data
  * source to open its query console.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -35,6 +35,7 @@ import {
   targetOf,
   treeIdentifier,
 } from "./model";
+import { runsSql } from "./objects";
 import { IntrospectionPicker } from "./IntrospectionPicker";
 import {
   nodeTarget,
@@ -69,6 +70,7 @@ import {
   type Loaded,
 } from "./store";
 import { DB_COLUMNS_DRAG } from "./columnDrop";
+import { partitionsOf, topLevelTables } from "./partitions";
 import { DB_VIEW_FOCUS, databaseTree, openTableData } from "./treeActions";
 import { newMenu, nodeMenu } from "./treeMenu";
 import styles from "./Database.module.css";
@@ -77,9 +79,11 @@ import { databaseRequest } from "./requests";
 
 const GROUP_LABELS: Record<Group, string> = {
   columns: "columns",
+  partitions: "partitions",
   keys: "keys",
   foreignKeys: "foreign keys",
   indexes: "indexes",
+  checks: "checks",
   triggers: "triggers",
 };
 
@@ -146,20 +150,25 @@ function status<T>(key: string, l: Loaded<T> | undefined, map: (v: T) => Node[])
 
 const primaryKey = (d: DbTableDetails) => d.columns.filter((c) => c.primaryKey).map((c) => c.name);
 
-/** Rows under a table: IDEA's columns / keys / foreign keys / indexes folders (empty ones left out). */
-function groupsOf(d: DbTableDetails): Group[] {
+/** Rows under a table: IDEA's columns / keys / foreign keys / indexes / checks folders (empty ones left out). */
+function groupsOf(d: DbTableDetails, partitions: number): Group[] {
   const g: Group[] = ["columns"];
+  // A partitioned table's partitions sit with its columns and indexes (issue #13735).
+  if (partitions) g.push("partitions");
   if (primaryKey(d).length) g.push("keys");
   if (d.foreignKeys.length) g.push("foreignKeys");
   if (d.indexes.length) g.push("indexes");
+  if (d.checks?.length) g.push("checks");
   if (d.triggers.length) g.push("triggers");
   return g;
 }
 
 function groupSize(d: DbTableDetails, g: Group): number {
   if (g === "columns") return d.columns.length;
+  if (g === "partitions") return 0; // counted from the schema's table list, not the details
   if (g === "keys") return primaryKey(d).length ? 1 : 0;
   if (g === "foreignKeys") return d.foreignKeys.length;
+  if (g === "checks") return d.checks?.length ?? 0;
   if (g === "triggers") return d.triggers.length;
   return d.indexes.length;
 }
@@ -173,6 +182,11 @@ function sizeText(bytes: number, format: Intl.NumberFormat): string {
     unit++;
   }
   return `${format.format(bytes)} ${SIZE_UNITS[unit]}`;
+}
+
+/** Keeps inline column comments short; the row tooltip carries the full text. */
+function clipComment(comment: string, max: number): string {
+  return comment.length <= max ? comment : `${comment.slice(0, max - 1).trimEnd()}…`;
 }
 
 export function DatabaseView() {
@@ -291,7 +305,9 @@ export function DatabaseView() {
       ).length;
     if (folder === "packages") return packagesOf(id, schema).length;
     if (folder === "sequences") return sequencesOf(id, schema).length;
-    return (tablesOf(id, schema) ?? []).filter((t) => tableFolder(t.kind) === folder).length;
+    const tables = (tablesOf(id, schema) ?? []).filter((t) => tableFolder(t.kind) === folder);
+    // A partition whose parent is shown counts under that parent's partitions group, not here.
+    return folder === "tables" ? topLevelTables(schema, tables).length : tables.length;
   };
   const detailsOf = (id: string, schema: string, table: string, catalog?: string) => {
     const d = st.details[detailsKey(id, schema, table, catalog)];
@@ -406,15 +422,21 @@ export function DatabaseView() {
             sequence,
             ...at,
           }));
-        return (tablesOf(n.id, n.schema, n.catalog) ?? [])
-          .filter((t) => tableFolder(t.kind) === n.folder)
-          .map((table) => ({ kind: "table", key: `${n.key}/${treeIdentifier(table.name, n.catalog)}`, table, ...at }));
+        const tables = (tablesOf(n.id, n.schema, n.catalog) ?? []).filter((t) => tableFolder(t.kind) === n.folder);
+        return (n.folder === "tables" ? topLevelTables(n.schema, tables) : tables).map((table) => ({
+          kind: "table",
+          key: `${n.key}/${treeIdentifier(table.name, n.catalog)}`,
+          table,
+          ...at,
+        }));
       }
       case "table": {
         const d = st.details[detailsKey(n.id, n.schema, n.table.name, n.catalog)];
         if (!d || d.status === "loading") return undefined;
         if (d.status === "error") return [{ kind: "message", key: `${n.key}/err`, text: d.message, error: true }];
-        return groupsOf(d.value).map((group) => ({
+        const parentTables = tablesOf(n.id, n.schema, n.catalog) ?? [];
+        const partitions = partitionsOf(`${n.schema}.${n.table.name}`, parentTables).length;
+        return groupsOf(d.value, partitions).map((group) => ({
           kind: "group",
           key: `${n.key}/${group}`,
           id: n.id,
@@ -430,6 +452,15 @@ export function DatabaseView() {
         const fkCols = new Set(d.foreignKeys.flatMap((k) => k.columns));
         const at = { id: n.id, schema: n.schema, table: n.table, catalog: n.catalog };
         switch (n.group) {
+          case "partitions":
+            return partitionsOf(`${n.schema}.${n.table}`, tablesOf(n.id, n.schema, n.catalog) ?? []).map((table) => ({
+              kind: "table" as const,
+              key: `${n.key}/${treeIdentifier(table.name, n.catalog)}`,
+              id: n.id,
+              schema: n.schema,
+              catalog: n.catalog,
+              table,
+            }));
           case "columns":
             return d.columns.map((column) => ({
               kind: "column",
@@ -444,6 +475,8 @@ export function DatabaseView() {
             return d.foreignKeys.map((fk, i) => ({ kind: "foreignKey", key: `${n.key}/${i}`, fk, ...at }));
           case "indexes":
             return d.indexes.map((index) => ({ kind: "index", key: `${n.key}/${index.name}`, index, ...at }));
+          case "checks":
+            return (d.checks ?? []).map((check) => ({ kind: "check", key: `${n.key}/${check.name}`, check, ...at }));
           case "triggers":
             return d.triggers.map((trigger) => ({ kind: "trigger", key: `${n.key}/${trigger.name}`, trigger, ...at }));
         }
@@ -498,7 +531,9 @@ export function DatabaseView() {
     const intro = source.introspection;
     const name = label(n);
     const kind =
-      listDatabases || source.driver === "clickhouse" || source.vendor === "clickhouse" ? "databases" : "schemas";
+      listDatabases || source.driver === "clickhouse" || source.vendor === "clickhouse" || source.driver === "mongodb"
+        ? "databases"
+        : "schemas";
     const title = kind === "databases" ? tx("Choose databases for {name}") : tx("Choose schemas for {name}");
     const override = schemaOverride(target, database);
     const hasPattern = (value: string) => /[*?]/.test(value);
@@ -625,8 +660,17 @@ export function DatabaseView() {
     return sizes?.status === "ok" ? sizes.value.get(n.table.name) : undefined;
   };
 
+  const columnType = (n: Extract<Node, { kind: "column" }>) =>
+    n.column.default ? `${n.column.dataType} = ${n.column.default}` : n.column.dataType;
+  const columnComment = (n: Extract<Node, { kind: "column" }>) =>
+    st.showTableComments ? n.column.comment?.replace(/\s+/g, " ").trim() || undefined : undefined;
+
   const tooltip = (n: Node): string | undefined => {
     if (n.kind === "source") return n.source.comment || undefined;
+    if (n.kind === "column") {
+      const comment = columnComment(n);
+      return comment ? `${columnType(n)} · ${comment}` : undefined;
+    }
     if (n.kind !== "table") return undefined;
     const comment = st.showTableComments ? n.table.comment?.trim() : undefined;
     const size = tableSize(n);
@@ -644,6 +688,8 @@ export function DatabaseView() {
     return [comment, breakdown].filter(Boolean).join("\n") || undefined;
   };
 
+  const isMongo = (target: string) => !runsSql(sourceOf(target)?.driver);
+
   const label = (n: Node): string => {
     switch (n.kind) {
       case "workspace":
@@ -657,7 +703,7 @@ export function DatabaseView() {
       case "schema":
         return n.schema;
       case "folder":
-        return t(FOLDER_LABELS[n.folder]);
+        return n.folder === "tables" && isMongo(n.id) ? t("collections") : t(FOLDER_LABELS[n.folder]);
       case "routine":
         return n.routine.name;
       case "package":
@@ -671,7 +717,7 @@ export function DatabaseView() {
       case "table":
         return n.table.name;
       case "group":
-        return t(GROUP_LABELS[n.group]);
+        return n.group === "columns" && isMongo(n.id) ? t("fields") : t(GROUP_LABELS[n.group]);
       case "column":
         return n.column.name;
       // Unnamed (SQLite) keys are numbered like IDEA's `key #1` / `foreign-key #1`.
@@ -681,6 +727,8 @@ export function DatabaseView() {
         return `foreign-key #${Number(n.key.slice(n.key.lastIndexOf("/") + 1)) + 1}`;
       case "index":
         return n.index.name;
+      case "check":
+        return n.check.name;
       case "message":
         return n.text;
     }
@@ -708,17 +756,26 @@ export function DatabaseView() {
       case "trigger":
         return `${n.trigger.timing} ${n.trigger.events}`.trim();
       case "group": {
+        if (n.group === "partitions")
+          return String(partitionsOf(`${n.schema}.${n.table}`, tablesOf(n.id, n.schema, n.catalog) ?? []).length);
         const d = detailsOf(n.id, n.schema, n.table, n.catalog);
-        return d ? String(groupSize(d, n.group)) : undefined;
+        if (!d) return undefined;
+        const size = groupSize(d, n.group);
+        // Collections have no schema: the backend reads the fields off a sample of documents.
+        return n.group === "columns" && isMongo(n.id) ? tx`${size} inferred` : String(size);
       }
-      case "column":
-        return n.column.default ? `${n.column.dataType} = ${n.column.default}` : n.column.dataType;
+      case "column": {
+        const comment = columnComment(n);
+        return comment ? `${columnType(n)} · ${clipComment(comment, 40)}` : columnType(n);
+      }
       case "key":
         return `(${n.columns.join(", ")})`;
       case "foreignKey":
         return `(${n.fk.columns.join(", ")}) → ${n.fk.refTable} (${n.fk.refColumns.join(", ")})`;
       case "index":
         return `${n.index.unique ? "unique " : ""}(${n.index.columns.join(", ")})`;
+      case "check":
+        return n.check.expression;
       case "table": {
         const comment = st.showTableComments ? n.table.comment?.replace(/\s+/g, " ").trim() : undefined;
         const size = tableSize(n);
@@ -764,6 +821,8 @@ export function DatabaseView() {
         return "db-foreign-key";
       case "index":
         return "db-index";
+      case "check":
+        return "db-check";
       case "message":
         return n.error ? "error" : undefined;
     }
@@ -864,6 +923,7 @@ export function DatabaseView() {
           }
           onActivate={(n) => {
             if (n.kind === "workspace") void executeAction("db.queryWorkspace");
+            else if (isMongo(nodeTarget(n) ?? "")) return;
             else if (n.kind === "table") openTableData(n.id, n.schema, n.table.name, n.catalog);
             else if (n.kind === "column") openTableData(n.id, n.schema, n.table, n.catalog, n.column.name);
             else if (n.kind === "source") void openConsole(n.source.id ?? "");
@@ -873,7 +933,7 @@ export function DatabaseView() {
               if (o) void openObjectDdl(o.id, o.schema, o.kind, o.name);
             }
           }}
-          activateExpandable={(n) => n.kind === "table"}
+          activateExpandable={(n) => n.kind === "table" && !isMongo(n.id)}
           onContextMenu={(n, selection, e) => {
             const items = nodeMenu(n, shownNodes(selection));
             if (items.length) showContextMenu(e, items);
@@ -917,6 +977,7 @@ function DatabaseToolbar() {
         [...connected].some((connectedTarget) => splitTarget(connectedTarget).id === selected.source.id),
       )
     : !!target && [...connected].some((t) => splitTarget(t).id === splitTarget(target).id);
+  const sql = runsSql(sources.find((s) => !!target && s.id === splitTarget(target).id)?.driver);
   const button = { size: "small", iconSize: 16 } as const;
   return (
     <Toolbar className={styles.dbToolbar} aria-label="Database actions">
@@ -953,14 +1014,14 @@ function DatabaseToolbar() {
         disabled={multiSource ? !active : node ? !active : !connected.size}
       />
       <span className={styles.dbToolbarSep} />
-      <IconButton {...button} icon="db-console" action="db.jumpToConsole" disabled={!target} />
-      <IconButton {...button} icon="db-table" action="db.editData" disabled={!table} />
+      <IconButton {...button} icon="db-console" action="db.jumpToConsole" disabled={!target || !sql} />
+      <IconButton {...button} icon="db-table" action="db.editData" disabled={!table || !sql} />
       {/* IDEA labels this one with text. */}
       <button
         type="button"
         className={styles.textTool}
         aria-label={tx("Go to DDL")}
-        disabled={!table}
+        disabled={!table || !sql}
         onClick={() => void executeAction("db.goToDdl")}
         {...tooltipAttrs("Go to DDL", shortcutLabel("db.goToDdl"))}
       >

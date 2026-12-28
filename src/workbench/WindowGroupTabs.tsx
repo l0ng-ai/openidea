@@ -3,7 +3,7 @@ import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import type { RemoteTarget } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { parseRemoteLocation, recentRemotes, sameTarget, targetName } from "@/platform/remote";
+import { parseRemoteLocation, recentRemotes, sameTarget, targetName, useRemote } from "@/platform/remote";
 import { refreshWindowGroup, reorderedTabs, useWindowGroup } from "@/platform/windowGroups";
 import { dropIndex, Icon, IconButton, registerDropTarget, showContextMenu, startPointerDrag } from "@/ui";
 import { notifications } from "./contributions";
@@ -25,6 +25,7 @@ function resolveTabRemote(root: string | null, remoteHost: string | null | undef
     targetName(parsed.target);
   return {
     kind: parsed.target.kind,
+    hostId: parsed.target.kind === "iroh" ? parsed.target.host : null,
     kindLabel: REMOTE_KIND_LABEL[parsed.target.kind],
     host,
     path: parsed.path,
@@ -32,6 +33,14 @@ function resolveTabRemote(root: string | null, remoteHost: string | null | undef
 }
 
 const PROJECT_TAB_DRAG = "application/x-openidea-project-tab";
+
+function directChildWithAttr(parent: Element, attr: string, value?: string): Element | null {
+  for (const child of parent.children) {
+    const actual = child.getAttribute(attr);
+    if (actual !== null && (value === undefined || actual === value)) return child;
+  }
+  return null;
+}
 
 /**
  * Resolves an insertion slot (`0..count`) into a tab index to move `fromIndex`
@@ -55,6 +64,7 @@ function run(work: Promise<unknown>) {
 export function WindowGroupTabs() {
   const tabs = useWindowGroup((state) => state.tabs);
   const hidden = useProject((s) => s.settings?.appearance?.showProjectTabs === false);
+  const irohLink = useRemote((s) => (s.lost === null ? s.irohLink : null));
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<number | null>(null);
   const tx = useTx();
@@ -67,6 +77,7 @@ export function WindowGroupTabs() {
     latestTabs.current = tabs;
   });
   const grouped = tabs.length > 1;
+  const visible = !hidden && grouped;
 
   useEffect(() => () => cancelDrag.current?.(), [grouped]);
 
@@ -116,29 +127,63 @@ export function WindowGroupTabs() {
     if (!element) return;
     const frame = element.parentElement;
     if (!frame) return;
+    let host: Element | null = null;
+    let observedLeft: Element | null = null;
+    let observedRight: Element | null = null;
+    let writtenLeft = "";
+    let writtenRight = "";
+    const stripeFor = (side: "left" | "right") =>
+      (host ? directChildWithAttr(host, "data-stripe-side", side) : null) ??
+      directChildWithAttr(frame, "data-stripe-side", side);
     const update = () => {
-      for (const side of ["left", "right"]) {
-        const stripe = frame.querySelector(`[data-stripe-side="${side}"]`);
-        element.style.setProperty(
-          `--window-tabs-${side}`,
-          stripe ? `${stripe.getBoundingClientRect().width}px` : "var(--island-gap)",
-        );
+      for (const side of ["left", "right"] as const) {
+        const stripe = side === "left" ? observedLeft : observedRight;
+        const next = stripe ? `${stripe.getBoundingClientRect().width}px` : "var(--island-gap)";
+        if (side === "left") {
+          if (next === writtenLeft) continue;
+          writtenLeft = next;
+        } else {
+          if (next === writtenRight) continue;
+          writtenRight = next;
+        }
+        element.style.setProperty(`--window-tabs-${side}`, next);
       }
     };
     const resize = new ResizeObserver(update);
-    const observe = () => {
-      resize.disconnect();
-      frame.querySelectorAll("[data-stripe-side]").forEach((stripe) => resize.observe(stripe));
+    const syncStripes = () => {
+      const nextLeft = stripeFor("left");
+      const nextRight = stripeFor("right");
+      if (nextLeft !== observedLeft) {
+        if (observedLeft) resize.unobserve(observedLeft);
+        if (nextLeft) resize.observe(nextLeft);
+        observedLeft = nextLeft;
+      }
+      if (nextRight !== observedRight) {
+        if (observedRight) resize.unobserve(observedRight);
+        if (nextRight) resize.observe(nextRight);
+        observedRight = nextRight;
+      }
       update();
     };
-    const children = new MutationObserver(observe);
-    children.observe(frame, { childList: true, subtree: true });
-    observe();
+    const hostObserver = new MutationObserver(syncStripes);
+    const syncHost = () => {
+      const nextHost = directChildWithAttr(frame, "data-toolwindow-frame");
+      if (nextHost !== host) {
+        hostObserver.disconnect();
+        host = nextHost;
+        if (host) hostObserver.observe(host, { childList: true });
+      }
+      syncStripes();
+    };
+    const frameObserver = new MutationObserver(syncHost);
+    frameObserver.observe(frame, { childList: true });
+    syncHost();
     return () => {
       resize.disconnect();
-      children.disconnect();
+      hostObserver.disconnect();
+      frameObserver.disconnect();
     };
-  }, [grouped]);
+  }, [visible]);
 
   if (hidden || tabs.length < 2) return null;
   return (
@@ -151,7 +196,27 @@ export function WindowGroupTabs() {
       >
         {tabs.map((tab, index) => {
           const remote = resolveTabRemote(tab.root, tab.remoteHost);
-          const baseTitle = remote ? `${remote.kindLabel}: ${remote.host} — ${remote.path}` : (tab.root ?? tab.name);
+          const activeIrohLink =
+            !tab.dormant && remote?.kind === "iroh" && irohLink?.hostId === remote.hostId ? irohLink : null;
+          const relayed = Boolean(activeIrohLink && !activeIrohLink.direct);
+          const kindLabel = remote ? (relayed ? tx("P2P (Relay)") : remote.kindLabel) : null;
+          const rttMs = activeIrohLink?.rttMs;
+          const linkDetail = activeIrohLink
+            ? activeIrohLink.direct
+              ? rttMs != null
+                ? tx`Direct P2P, ${rttMs} ms`
+                : tx("Direct P2P")
+              : activeIrohLink.customRelay
+                ? rttMs != null
+                  ? tx`Custom iroh relay, ${rttMs} ms`
+                  : tx("Custom iroh relay")
+                : rttMs != null
+                  ? tx`Public iroh relay, ${rttMs} ms`
+                  : tx("Public iroh relay")
+            : null;
+          const baseTitle = remote
+            ? `${kindLabel}: ${remote.host} — ${remote.path}${linkDetail ? ` (${linkDetail})` : ""}`
+            : (tab.root ?? tab.name);
           const tabTitle = tab.dormant ? `${baseTitle} (${tx("Sleeping")})` : baseTitle;
           return (
             <div
@@ -253,10 +318,14 @@ export function WindowGroupTabs() {
                 {tab.dormant && <Icon name="moon" size={12} className={styles.dormantIcon} />}
                 <span className={styles.name}>{tab.name}</span>
                 {remote && (
-                  <span className={styles.remoteChip} data-remote-kind={remote.kind}>
+                  <span
+                    className={`${styles.remoteChip} ${relayed ? styles.remoteChipRelayed : ""}`}
+                    data-remote-kind={remote.kind}
+                    data-remote-relayed={relayed ? "" : undefined}
+                  >
                     <Icon name={remote.kind === "iroh" ? "p2p" : "remote"} size={12} />
                     <span className={styles.remoteHost}>
-                      {remote.kindLabel} · {remote.host}
+                      {kindLabel} · {remote.host}
                     </span>
                   </span>
                 )}

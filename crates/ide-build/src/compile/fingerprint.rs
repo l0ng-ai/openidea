@@ -1,5 +1,7 @@
 //! Metadata fingerprints for successful Maven launch builds.
 use super::*;
+use ide_core::maven_config::MavenConfig;
+use std::ffi::OsString;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -41,6 +43,25 @@ fn content_hash(path: &Path) -> IdeResult<String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
+/// Whether an output folder holds the resource `path` (relative to the project) with the bytes of
+/// `hash`. The resource folder is a prefix of `path`: the longest rest found in an output is its copy.
+/// Several modules may hold that path; all must have these bytes, or the copy isn't known.
+fn copied_as_is(root: &Path, path: &Path, hash: &str, class_dirs: &[PathBuf]) -> bool {
+    let source = path.extension().is_some_and(|e| ["java", "kt", "groovy", "scala"].iter().any(|s| e == *s));
+    if source || path.is_absolute() {
+        return false;
+    }
+    let mut rest = path.components();
+    while rest.next().is_some() && !rest.as_path().as_os_str().is_empty() {
+        let mut copies =
+            class_dirs.iter().map(|dir| root.join(dir).join(rest.as_path())).filter(|copy| copy.is_file()).peekable();
+        if copies.peek().is_some() {
+            return copies.all(|copy| content_hash(&copy).is_ok_and(|copied| copied == hash));
+        }
+    }
+    false
+}
+
 fn scan(
     root: &Path,
     path: &Path,
@@ -60,7 +81,7 @@ fn scan(
         Err(e) => return Err(e.into()),
     };
     if meta.is_dir() {
-        let canonical = dunce::canonicalize(path)?;
+        let canonical = ide_core::canonicalize(path)?;
         if !ancestors.insert(canonical.clone()) {
             return Err(IdeError::internal("cyclic launch input directory"));
         }
@@ -98,6 +119,10 @@ fn collect(
     plan: &BuildPlan,
     local_repo: Option<PathBuf>,
 ) -> IdeResult<Option<Collected>> {
+    let local_repo = plan.steps.first().and_then(named_repository).or(local_repo);
+    if plan.steps.iter().any(super::used_open_parent) {
+        return Ok(None);
+    }
     let Some(mut inputs) = maven::launch_inputs(root, projects, local_repo) else { return Ok(None) };
     let mut environment: BTreeMap<String, String> = std::env::vars()
         .map(|(key, value)| (key.to_ascii_uppercase(), value))
@@ -115,7 +140,7 @@ fn collect(
     for step in &plan.steps {
         environment.extend(step.env.iter().map(|(key, value)| (key.to_ascii_uppercase(), value.clone())));
         for dir in step.cwd.ancestors() {
-            inputs.extend([dir.join(".mvn"), dir.join("mvnw"), dir.join("mvnw.cmd")]);
+            inputs.extend(launcher_inputs(dir));
             if dir == root {
                 break;
             }
@@ -123,7 +148,7 @@ fn collect(
         let program = process::program_path(&step.program, &step.env, &step.cwd);
         inputs.push(program.clone());
         // Maven installed via a symlink still reads conf from its distribution.
-        if let Ok(program) = dunce::canonicalize(program)
+        if let Ok(program) = ide_core::canonicalize(program)
             && let Some(home) = program.parent().and_then(Path::parent)
         {
             for conf in ["conf", "libexec/conf"] {
@@ -133,24 +158,13 @@ fn collect(
         if !environment.contains_key("JAVA_HOME") {
             let java = process::program_path(if cfg!(windows) { "java.exe" } else { "java" }, &step.env, &step.cwd);
             inputs.push(java.clone());
-            if let Ok(java) = dunce::canonicalize(java)
+            if let Ok(java) = ide_core::canonicalize(java)
                 && let Some(home) = java.parent().and_then(Path::parent)
             {
                 inputs.push(home.join("release"));
             }
         }
-        for (i, arg) in step.args.iter().enumerate() {
-            if matches!(arg.as_str(), "-s" | "--settings" | "-gs" | "--global-settings" | "-t" | "--toolchains")
-                && let Some(file) = step.args.get(i + 1)
-            {
-                inputs.push(step.cwd.join(file));
-            }
-            for prefix in ["--settings=", "--global-settings=", "--toolchains="] {
-                if let Some(file) = arg.strip_prefix(prefix) {
-                    inputs.push(step.cwd.join(file));
-                }
-            }
-        }
+        inputs.extend(named_settings(step));
     }
     if let Some(home) = dirs::home_dir() {
         inputs.extend([home.join(".m2/settings.xml"), home.join(".m2/toolchains.xml")]);
@@ -178,7 +192,19 @@ fn collect(
     let inherited: BTreeMap<_, _> = std::env::vars_os().collect();
     let mut inherited_hash = std::hash::DefaultHasher::new();
     inherited.hash(&mut inherited_hash);
+    // The project's own environment is not in it.
+    plan.steps.iter().for_each(|step| option_vars(step).hash(&mut inherited_hash));
     Ok(Some(Collected { inputs, environment, steps, inherited_hash: inherited_hash.finish() }))
+}
+
+/// What Maven started in or below `dir` reads there, without what the Develocity extension writes
+/// to `.mvn` while it runs.
+pub(crate) fn launcher_inputs(dir: &Path) -> Vec<PathBuf> {
+    let settings = fs::read_dir(dir.join(".mvn")).into_iter().flatten().flatten();
+    let mut inputs: Vec<_> =
+        settings.filter(|entry| entry.file_name() != ".develocity").map(|entry| entry.path()).collect();
+    inputs.extend([dir.join("mvnw"), dir.join("mvnw.cmd")]);
+    inputs
 }
 
 /// Scans every input, storing project inputs relative to the project.
@@ -193,6 +219,47 @@ pub(crate) fn scan_all(
     }
     // Store project inputs relative to the project, including each file's relative path.
     Ok(files.into_iter().map(|(p, stamp)| (p.strip_prefix(root).unwrap_or(&p).to_path_buf(), stamp)).collect())
+}
+
+/// The repository Maven takes from `.mvn` or `MAVEN_OPTS`, unless the step or `MAVEN_ARGS` names one.
+pub(crate) fn named_repository(step: &BuildStep) -> Option<PathBuf> {
+    if step.args.iter().any(|arg| arg.contains("maven.repo.local")) {
+        return None;
+    }
+    // A variable only Maven knows or a second option on the line leaves no such folder.
+    let home = dirs::home_dir()?;
+    MavenConfig::local_repository_in(&step.cwd, &home, |name| option_var(step, name)).filter(|repo| repo.is_dir())
+}
+
+/// `MAVEN_OPTS` and `MAVEN_ARGS` as the step gets them.
+pub(crate) fn option_vars(step: &BuildStep) -> [Option<OsString>; 2] {
+    ["MAVEN_OPTS", "MAVEN_ARGS"].map(|name| option_var(step, name))
+}
+
+fn option_var(step: &BuildStep, name: &str) -> Option<OsString> {
+    step.env.get(name).map(Into::into).or_else(|| ide_core::process::host_var_os_in(&step.cwd, name))
+}
+
+/// The option files a Maven step reads, also above the project, and the settings and toolchains
+/// files its options or `.mvn/maven.config` name.
+pub(crate) fn named_settings(step: &BuildStep) -> Vec<PathBuf> {
+    let config = MavenConfig::file(&step.cwd);
+    let mut files = ["jvm.config", "extensions.xml"].map(|name| config.with_file_name(name)).to_vec();
+    files.push(config);
+    files.extend(MavenConfig::user_settings_in(&step.cwd));
+    for (i, arg) in step.args.iter().enumerate() {
+        if matches!(arg.as_str(), "-s" | "--settings" | "-gs" | "--global-settings" | "-t" | "--toolchains")
+            && let Some(file) = step.args.get(i + 1)
+        {
+            files.push(step.cwd.join(file));
+        }
+        for prefix in ["--settings=", "--global-settings=", "--toolchains="] {
+            if let Some(file) = arg.strip_prefix(prefix) {
+                files.push(step.cwd.join(file));
+            }
+        }
+    }
+    files
 }
 
 /// `None` means an input cannot be resolved safely: build normally without reuse.
@@ -230,38 +297,58 @@ pub fn menu_fingerprint(
     cancel: &CancellationToken,
 ) -> IdeResult<Option<LaunchFingerprint>> {
     let plan = plan(root, model, BuildKind::Build, file, None, None, cancel)?;
+    menu_fingerprint_for_plan(root, model, file, &plan, cancel)
+}
+
+/// [`menu_fingerprint`] for a menu build whose [`BuildPlan`] is already known: `None` when it
+/// is not a Maven build (other build systems use their own up-to-date checks).
+pub(crate) fn menu_fingerprint_for_plan(
+    root: &Path,
+    model: &BuildModel,
+    file: Option<&Path>,
+    plan: &BuildPlan,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<LaunchFingerprint>> {
     if plan.system != BuildSystem::Maven {
         return Ok(None);
     }
     let Some(m) = &model.maven else { return Ok(None) };
-    let projects: Vec<&maven::MavenProject> = match file {
-        Some(file) => {
-            // The innermost linked project owning the file, as in single-file compilation.
-            let rel = rel_str(root, file);
-            let module = m
-                .projects
-                .iter()
-                .filter(|p| rel == p.dir || rel.starts_with(&format!("{}/", p.dir)) || p.dir.is_empty())
-                .max_by_key(|p| p.dir.len());
-            match module {
-                Some(project) if project.packaging != "pom" => {
-                    maven_launch_projects(root, m, &subdir(root, &project.dir), true)
-                }
-                _ => return Ok(None),
-            }
-        }
-        // A project build walks every linked project.
-        None => m.projects.iter().collect(),
-    };
+    let projects = menu_projects(root, m, file);
     if projects.is_empty() {
         return Ok(None);
     }
-    let Some(collected) = collect(root, &projects, &plan, None)? else { return Ok(None) };
+    let Some(collected) = collect(root, &projects, plan, None)? else { return Ok(None) };
     let Collected { inputs, environment, steps, inherited_hash } = collected;
     let scope = file.map(|f| rel_str(root, f));
     let parameters = serde_json::to_string(&("menu-build", scope, steps, environment, inherited_hash))
         .map_err(|e| IdeError::internal(e.to_string()))?;
     Ok(Some(LaunchFingerprint { version: 2, parameters, files: scan_all(root, inputs, cancel)? }))
+}
+
+/// The Maven projects a menu build of `file` covers.
+fn menu_projects<'a>(root: &Path, m: &'a maven::MavenModel, file: Option<&Path>) -> Vec<&'a maven::MavenProject> {
+    // A project build walks every linked project.
+    let Some(file) = file else { return m.projects.iter().collect() };
+    // The innermost linked project owning the file, as in single-file compilation.
+    let rel = rel_str(root, file);
+    let module = m
+        .projects
+        .iter()
+        .filter(|p| rel == p.dir || rel.starts_with(&format!("{}/", p.dir)) || p.dir.is_empty())
+        .max_by_key(|p| p.dir.len());
+    match module {
+        Some(project) if project.packaging != "pom" => {
+            maven_launch_projects(root, m, &subdir(root, &project.dir), true)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a menu build of `file` covers a Maven project outside the root. Maven decides about
+/// these: their files aren't hashed and their class files aren't compared.
+pub fn builds_outside(root: &Path, model: &BuildModel, file: Option<&Path>) -> bool {
+    let projects = model.maven.as_ref().map(|m| menu_projects(root, m, file));
+    projects.unwrap_or_default().iter().any(|p| Path::new(&p.dir).is_absolute())
 }
 
 /// Input fingerprint of one Maven module's menu build (#4078): its POM chain,
@@ -282,17 +369,63 @@ pub(super) fn module_fingerprint(
 }
 
 impl LaunchFingerprint {
+    /// Whether an input inside the project was written after `since`: a build that started then may
+    /// have read it before. What the build itself writes, below `target`, doesn't count.
+    pub(crate) fn edited_since(&self, since: SystemTime) -> bool {
+        self.files.iter().any(|(path, stamp)| {
+            matches!(stamp, Some((_, modified, Some(_))) if *modified > since)
+                && !path.components().any(|c| c.as_os_str() == "target")
+        })
+    }
+
+    /// Whether any input was written after `since`, wherever it lives: unlike [`Self::edited_since`],
+    /// no folder is assumed to hold only build outputs.
+    pub(crate) fn any_edited_since(&self, since: SystemTime) -> bool {
+        self.files.values().any(|stamp| matches!(stamp, Some((_, modified, _)) if *modified > since))
+    }
+
     /// The fingerprint of `parameters` and the files under `inputs` (see [`scan_all`]).
     pub(crate) fn new(parameters: String, files: BTreeMap<PathBuf, Option<Stamp>>) -> Self {
         LaunchFingerprint { version: 2, parameters, files }
+    }
+
+    /// Whether an input path present in the previous fingerprint disappeared from the current one.
+    pub fn has_removed_input(&self, current: &Self) -> bool {
+        self.files.keys().any(|path| !current.files.contains_key(path))
+    }
+
+    /// The input files that exist; those inside the project are relative to it.
+    pub(super) fn input_files(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().filter(|(_, stamp)| stamp.is_some()).map(|(path, _)| path.as_path())
     }
 
     /// Folders (relative to the project) of the Maven projects whose POM is an input.
     pub(super) fn project_dirs(&self) -> impl Iterator<Item = &Path> {
         self.files
             .keys()
-            .filter(|p| p.is_relative() && p.file_name().is_some_and(|n| n == "pom.xml"))
+            .filter(|p| p.is_relative() && p.file_name().and_then(|n| n.to_str()).is_some_and(maven::pom_name_ok))
             .map(|pom| pom.parent().unwrap_or(Path::new("")))
+    }
+
+    /// Whether `current` holds the inputs of a build made from `self` whose classes are in
+    /// `class_dirs`. A plugin that writes a resource again with the same bytes (Sass into
+    /// `src/main/resources`) only advances its mtime, in the build and in the classpath probe
+    /// after it. An edit undone while Maven ran looks the same, so the outputs must hold those
+    /// bytes too; a source file has no such copy and always counts as changed.
+    pub fn same_inputs(&self, current: &Self, root: &Path, class_dirs: &[PathBuf]) -> bool {
+        self.version == current.version
+            && self.parameters == current.parameters
+            && self.files.len() == current.files.len()
+            && self.files.iter().zip(&current.files).all(|((path, old), (current_path, new))| {
+                path == current_path
+                    && (old == new
+                        || match (old, new) {
+                            (Some((old_len, _, Some(old_hash))), Some((len, _, Some(hash)))) => {
+                                old_len == len && old_hash == hash && copied_as_is(root, path, hash, class_dirs)
+                            }
+                            _ => false,
+                        })
+            })
     }
 
     /// Relative paths whose content changed while `(length, mtime)` stayed the same
@@ -395,6 +528,45 @@ mod tests {
             fs::remove_file(root.join(rel)).unwrap();
             assert_ne!(touched, fingerprint(root, &model), "deleted {rel}");
         }
+    }
+
+    #[test]
+    fn what_the_develocity_extension_writes_does_not_invalidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root);
+        let before = fingerprint(root, &model);
+        write(root, ".mvn/.develocity/develocity-workspace-id", "id");
+        assert_eq!(before, fingerprint(root, &model));
+    }
+
+    #[test]
+    fn a_resource_written_again_with_the_bytes_of_its_output_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root);
+        let classes = [root.join("app/target/classes"), root.join("lib/target/classes")];
+        write(root, "app/src/main/resources/static/site.css", "a {}");
+        let before = fingerprint(root, &model).unwrap();
+        let touch = |rel: &str, secs| {
+            let file = fs::File::options().write(true).open(root.join(rel)).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        };
+        let same = || before.same_inputs(&fingerprint(root, &model).unwrap(), root, &classes);
+        assert!(same(), "nothing changed");
+
+        touch("app/src/main/resources/static/site.css", 42);
+        assert!(!same(), "no copy in the outputs");
+        write(root, "app/target/classes/static/site.css", "b {}");
+        assert!(!same(), "the outputs hold what an edit undone meanwhile left");
+        write(root, "app/target/classes/static/site.css", "a {}");
+        assert!(same());
+
+        write(root, "app/target/classes/Custom.java", "class Custom {}");
+        touch("lib/code/Custom.java", 42);
+        assert!(!same(), "a source file was written again");
+        write(root, "app/src/main/resources/static/site.css", "c {}");
+        assert!(!same(), "a resource changed");
     }
 
     /// An external tool that keeps the byte length and the mtime (timestamp-preserving
@@ -541,7 +713,11 @@ mod tests {
         let mut model = crate::load(&root, &root.join("cache"), Some(repo.clone()));
         let settings = dir.path().join("custom-settings.xml");
         fs::write(&settings, "<settings/>").unwrap();
-        model.maven.as_mut().unwrap().projects[0].options = vec!["-s".into(), settings.to_string_lossy().into_owned()];
+        model.maven.as_mut().unwrap().projects[0].options = vec![
+            "-s".into(),
+            settings.to_string_lossy().into_owned(),
+            format!("-Dmaven.repo.local={}", repo.display()),
+        ];
         let get =
             || launch_fingerprint(&root, &model, &root, false, Some(repo.clone()), &CancellationToken::new()).unwrap();
         let before = get();

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import type { UnityConsoleEntry } from "@/platform/ipc";
 import type { LogLevel } from "@/ui/logColors";
-import { ConsoleModel } from "./console";
+import { ConsoleModel, MAX_LINE_LENGTH } from "./console";
 import { ConsoleView } from "./ConsoleView";
 import { unityConsoleLines } from "./unityConsole";
 
@@ -76,6 +76,60 @@ describe("console level filters", () => {
     expect(log().textContent).toContain("Player.Update ()");
     expect(log().textContent).toContain("Ready");
     expect(log().textContent).not.toContain("NullReferenceException");
+  });
+
+  it("hides a .NET entry together with its message lines", () => {
+    const m = new ConsoleModel();
+    const text = [
+      "info: Shop.Api[0]",
+      "      Now listening",
+      "      after an ERROR",
+      "fail: Shop.Api[0]",
+      "      Boom",
+      "plain output",
+      "      indented output",
+      "info: Shop.Api[0] single line",
+      "      a table row",
+    ];
+    m.append({ kind: "stdout", text: `${text.join("\n")}\n` });
+    const view = (levels: LogLevel[]) => (
+      <ConsoleView
+        model={m}
+        version={1}
+        softWrap={false}
+        follow={false}
+        onFollowChange={() => {}}
+        cwd="/"
+        levels={new Set(levels)}
+      />
+    );
+    const { rerender } = render(view(["error"]));
+    const shown = () =>
+      Array.from(screen.getByRole("log").querySelectorAll("[data-index]"), (row) => row.textContent!.trimEnd()).filter(
+        Boolean,
+      );
+    expect(shown()).toEqual([...text.slice(3, 7), text[8]]);
+    rerender(view(["info"]));
+    expect(shown()).toEqual([...text.slice(0, 3), ...text.slice(5)]);
+  });
+
+  it("keeps a .NET entry whole across stderr output and a cut line", () => {
+    const m = new ConsoleModel();
+    m.append({ kind: "stdout", text: "info: Shop.Api[0]\n      first\n" });
+    m.append({ kind: "stderr", text: "from stderr\n" });
+    m.append({ kind: "stdout", text: `      ${"x".repeat(MAX_LINE_LENGTH)} ERROR\n      last\ndone\n` });
+    render(
+      <ConsoleView
+        model={m}
+        version={1}
+        softWrap={false}
+        follow={false}
+        onFollowChange={() => {}}
+        cwd="/"
+        levels={new Set<LogLevel>(["error"])}
+      />,
+    );
+    expect(screen.getByRole("log").textContent!.trim()).toBe("from stderr\ndone");
   });
 
   it("colours Unity warning and error lines by their level", () => {

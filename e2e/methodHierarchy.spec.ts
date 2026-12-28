@@ -67,11 +67,11 @@ test("Method Hierarchy marks the classes that define the method and those that i
       fromRanges: [],
     });
     window.__ipc.handlers.doc_outline = () => outline;
-    window.__ipc.handlers.lsp_type_hierarchy = ({ pos, direction }) => {
-      if (direction !== "outgoing") return [];
-      const line = (pos as { line: number }).line;
-      return line === 0 ? [type("Dog", 3)] : line === 3 ? [type("Puppy", 6)] : [];
-    };
+    window.__ipc.handlers.lsp_rooted_type_hierarchy = ({ direction }) => ({
+      items: direction === "outgoing" ? [type("Dog", 3)] : [],
+    });
+    window.__ipc.handlers.lsp_type_hierarchy = ({ pos, direction }) =>
+      direction === "outgoing" && (pos as { line: number }).line === 3 ? [type("Puppy", 6)] : [];
     const actions = "/src/platform/actions.ts";
     await (await import(/* @vite-ignore */ actions)).executeAction("navigate.methodHierarchy");
   }, path);

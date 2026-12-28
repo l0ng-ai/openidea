@@ -1,6 +1,5 @@
 import {
   createContext,
-  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -20,8 +19,11 @@ import { call, commands } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import {
+  preloadLazy,
   beginDrag,
+  Button,
   dragRequiresAlt,
+  EmptyState,
   Icon,
   IconButton,
   lockDragCursor,
@@ -34,13 +36,10 @@ import {
 import { useChromeIconSize } from "@/ui/density";
 import { FOCUSABLE } from "@/ui/popupState";
 import { TabStripRegistry } from "@/ui/Tabs";
-import {
-  ToolWindowShownProvider,
-  useContributions,
-  type ToolWindowAnchor,
-  type ToolWindowContribution,
-} from "../contributions";
+import { ToolWindowShownProvider, type ToolWindowAnchor, type ToolWindowContribution } from "../contributions";
 import { useDistractionFree } from "../distractionFree";
+import { usePresentationMode } from "../presentationMode";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { ProjectWindowRail } from "../ProjectWindowRail";
 import {
   hideToolWindow,
@@ -50,8 +49,6 @@ import {
   moveToolWindow,
   openInActionId,
   openInEnabled,
-  panelSlotOf,
-  placed,
   resetToolWindowPlacements,
   hasStripeButton,
   removeFromStripe,
@@ -73,70 +70,9 @@ import { ToolWindowSurface } from "./DetachedToolWindow";
 import { contentTabRegistry } from "./content";
 import { resetStripeNames, setStripe, STRIPE_MAX, STRIPE_MIN, useStripes, type StripeSide } from "./stripes";
 import { toolWindowTitle } from "./title";
+import { useToolWindows, usePanelSlot, useEffectiveMaximized, useEffectiveVisible } from "./visible";
 import styles from "./ToolWindows.module.css";
 import { tx, useI18n } from "@/platform/i18n";
-
-function byOrder(a: ToolWindowContribution, b: ToolWindowContribution) {
-  return (a.order ?? 100) - (b.order ?? 100) || a.title.localeCompare(b.title);
-}
-
-/** Registered tool windows available in the current state (project open or not). */
-export function useToolWindows(): ToolWindowContribution[] {
-  const map = useContributions((s) => s.toolWindows);
-  const placements = useToolWindowLayout((s) => s.placements);
-  const hasProject = useProject((s) => !!s.project);
-  return useMemo(
-    () =>
-      [...map.values()]
-        .filter((t) => hasProject || t.requiresProject === false)
-        .map((t) => placed(t, placements))
-        .sort(byOrder),
-    [map, hasProject, placements],
-  );
-}
-
-/** The area a window (placements applied) opens in: its "Open In" area while that setting is on, else its button's. */
-export function usePanelSlot(): (w: ToolWindowContribution) => ToolWindowSlot {
-  const placements = useToolWindowLayout((s) => s.placements);
-  const enabled = useProject((s) => s.settings?.appearance?.toolWindowOpenIn === true);
-  return useCallback((w) => panelSlotOf(w, placements, enabled), [placements, enabled]);
-}
-
-/** Visible window per area, ignoring ids that aren't registered (yet) or don't dock there. */
-export function useEffectiveMaximized(windows: ToolWindowContribution[]): ToolWindowAnchor | null {
-  const visible = useToolWindowLayout((s) => s.visible);
-  const maximized = useToolWindowLayout((s) => s.maximized);
-  const panelSlot = usePanelSlot();
-  return useMemo(() => {
-    if (!maximized) return null;
-    const hasVisible = ([maximized, `${maximized}-split`] as const).some((slot) => {
-      const id = visible[slot];
-      return !!id && windows.some((w) => w.id === id && panelSlot(w) === slot);
-    });
-    return hasVisible ? maximized : null;
-  }, [visible, windows, maximized, panelSlot]);
-}
-
-export function useEffectiveVisible(windows: ToolWindowContribution[]): SlotRecord {
-  const visible = useToolWindowLayout((s) => s.visible);
-  const effectiveMaximized = useEffectiveMaximized(windows);
-  const panelSlot = usePanelSlot();
-  return useMemo(() => {
-    const out = {} as SlotRecord;
-    for (const slot of SLOTS) {
-      const id = visible[slot];
-      out[slot] =
-        id &&
-        windows.some(
-          (w) =>
-            w.id === id && panelSlot(w) === slot && (!effectiveMaximized || slotAnchor(slot) === effectiveMaximized),
-        )
-          ? id
-          : null;
-    }
-    return out;
-  }, [visible, windows, effectiveMaximized, panelSlot]);
-}
 
 // ---------------------------------------------------------------------------
 // Stripes
@@ -301,7 +237,7 @@ function StripeHandle({
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label={side === "left" ? "Resize tool window bar" : "Resize right tool window bar"}
+      aria-label={side === "left" ? tx("Resize tool window bar") : tx("Resize right tool window bar")}
       tabIndex={0}
       className={clsx(styles.stripeHandle, side === "right" && styles.stripeHandleRight)}
       onPointerDown={onPointerDown}
@@ -470,6 +406,7 @@ function StripeButton({
       aria-pressed={active}
       aria-keyshortcuts={shortcut}
       data-stripe-button={tw.id}
+      onPointerEnter={() => preloadLazy(tw.component)}
       onPointerDown={(e) => startStripeDrag(e, tw.id)}
       onClick={() => {
         if (!dragEnded) toggleToolWindow(tw.id);
@@ -552,7 +489,7 @@ function StripeMore({ side, windows }: { side: StripeSide; windows: ToolWindowCo
         anchor={ref}
         items={items}
         placement={side === "left" ? "right-start" : "left-start"}
-        aria-label="Tool windows"
+        aria-label={tx("Tool windows")}
       />
     </>
   );
@@ -619,7 +556,7 @@ export function ToolWindowStripe({
 
   return (
     <nav
-      aria-label={side === "left" ? "Tool windows" : "Right tool windows"}
+      aria-label={side === "left" ? tx("Tool windows") : tx("Right tool windows")}
       role="toolbar"
       aria-orientation="vertical"
       data-stripe-side={side}
@@ -916,6 +853,16 @@ function HeaderRow({
 const LATE_FOCUS_MS = 5000;
 
 /** One tool window: header and content. The phone shell shows it as a page. */
+/** Takes the place of a tool window's content that failed to render; the window around it stays usable. */
+const toolWindowFailure = (error: Error, retry: () => void) => (
+  <EmptyState
+    title="This tool window could not be displayed"
+    actions={<Button onClick={retry}>{tx("Try Again")}</Button>}
+  >
+    {error.message}
+  </EmptyState>
+);
+
 export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hidden: boolean }) {
   const ref = useRef<HTMLElement>(null);
   const asPage = useContext(ToolWindowAsPage);
@@ -1010,15 +957,19 @@ export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hid
       {!ownHeader && (
         <HeaderRow tw={tw} title actions>
           {Tabs && (
-            <TabStripRegistry.Provider value={tabRegistry}>
-              <Tabs id={tw.id} />
-            </TabStripRegistry.Provider>
+            <ErrorBoundary name={`tool window header ${tw.id}`}>
+              <TabStripRegistry.Provider value={tabRegistry}>
+                <Tabs id={tw.id} />
+              </TabStripRegistry.Provider>
+            </ErrorBoundary>
           )}
         </HeaderRow>
       )}
       <div className={styles.body} data-toolwindow-body="">
         <ToolWindowFrame.Provider value={frame}>
-          <ToolWindowShownProvider value={!hidden}>{content}</ToolWindowShownProvider>
+          <ErrorBoundary name={`tool window ${tw.id}`} fallback={toolWindowFailure}>
+            <ToolWindowShownProvider value={!hidden}>{content}</ToolWindowShownProvider>
+          </ErrorBoundary>
         </ToolWindowFrame.Provider>
       </div>
     </section>
@@ -1384,8 +1335,9 @@ function GapHandle({
 function useToolWindowAppearance() {
   const a = useProject((s) => s.settings?.appearance);
   const distractionFree = useDistractionFree((s) => s.active);
+  const presentation = usePresentationMode((s) => s.active);
   return {
-    bars: a?.showToolWindowBars !== false && !distractionFree,
+    bars: a?.showToolWindowBars !== false && !distractionFree && !presentation,
     names: a?.showToolWindowNames === true,
     widescreen: a?.widescreenToolWindows === true,
   };
@@ -1484,6 +1436,7 @@ export function ToolWindowLayout({ editor }: { editor: ReactNode }) {
   return (
     <div
       ref={frameRef}
+      data-toolwindow-frame=""
       className={clsx(styles.frame, !rightStripe && styles.frameNoRight, !leftStripe && styles.frameNoLeft)}
     >
       {leftStripe && stripe("left")}

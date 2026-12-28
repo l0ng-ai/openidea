@@ -12,7 +12,8 @@
 //!   with an `idle` `state_update`; [`Conn::request`] resolves `session/prompt` there,
 //!   with the v1 response (`stopReason`) or the turn's error.
 //! - Agent → client ([`Dialect`]): `session/update`s are normalized ([`normalize`]) and
-//!   permission requests get the v1 `toolCall`.
+//!   permission requests get the v1 `toolCall`. OpenCode's child updates become subagent and
+//!   background task updates.
 
 pub(crate) mod discover;
 mod normalize;
@@ -25,7 +26,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use tokio::sync::oneshot;
@@ -91,6 +92,9 @@ fn client_capabilities() -> Value {
         // the client advertises JetBrains Air model-list capabilities.
         "_meta": {
             "parameterizedModelPicker": true,
+            // Cursor's initialize schema drops the top-level subagents capability.
+            "subagents": {},
+            "opencode/child-session-updates": true,
             "jetbrains": {
                 "air": {
                     "capabilities": ["modelList", "knownModels", "providerModels"],
@@ -186,6 +190,7 @@ impl Negotiated {
             "promptCapabilities": {
                 "image": has(prompt, "image"),
                 "audio": has(prompt, "audio"),
+                "documents": has(prompt, "documents"),
                 "embeddedContext": has(prompt, "embeddedContext"),
             },
             "mcpCapabilities": { "http": has(mcp, "http"), "sse": false, "stdio": has(mcp, "stdio") },
@@ -261,8 +266,7 @@ impl Negotiated {
     }
 }
 
-/// The client side of one agent connection: wraps the task's [`Handler`] and, once
-/// `initialize` has chosen v2, translates what the agent sends.
+/// Wraps the task's [`Handler`] to translate AIR and OpenCode subagent events and ACP v2 messages.
 pub(crate) struct Dialect {
     inner: Arc<dyn Handler>,
     /// 0 until `initialize` answers; then 1 or 2.
@@ -272,6 +276,8 @@ pub(crate) struct Dialect {
     normalizer: Mutex<Normalizer>,
     /// Running v2 prompts, by session id.
     turns: Mutex<HashMap<String, Turn>>,
+    /// The last status of each OpenCode child at work, by its session id; `None` once they were ended.
+    children: Mutex<Option<BTreeMap<String, Value>>>,
 }
 
 struct Turn {
@@ -289,6 +295,7 @@ impl Dialect {
             resume_load: AtomicBool::new(false),
             normalizer: Mutex::new(Normalizer::default()),
             turns: Mutex::new(HashMap::new()),
+            children: Mutex::new(Some(BTreeMap::new())),
         })
     }
 
@@ -366,11 +373,132 @@ impl Dialect {
             self.deliver(session, u);
         }
     }
+
+    /// OpenCode's `opencode/session/child_update`: a child's status, or an update of its session.
+    /// Children outlive the turn, so those at work are also reported as background tasks.
+    fn on_opencode_child(&self, children: &mut BTreeMap<String, Value>, mut params: Value) {
+        let [Some(root), Some(parent), Some(child)] =
+            ["rootSessionId", "parentSessionId", "childSessionId"].map(|id| params[id].as_str().map(str::to_owned))
+        else {
+            return;
+        };
+        if params["type"] == "update" {
+            let mut update = params["update"].take();
+            strip_child_title(&mut update);
+            return self.deliver(&child, update);
+        }
+        let state = match params["status"].as_str() {
+            Some("created" | "running") => json!({ "state": "running" }),
+            Some("completed") => json!({ "state": "idle", "stopReason": "end_turn" }),
+            Some("failed") => json!({ "state": "idle", "stopReason": "error", "error": params["error"] }),
+            Some("interrupted") => json!({ "state": "idle", "stopReason": "cancelled" }),
+            _ => return,
+        };
+        let running = state["state"] == "running";
+        self.deliver(
+            &parent,
+            json!({ "sessionUpdate": "subagent_update", "sessionId": child, "title": params["title"], "state": state }),
+        );
+        if running {
+            children.insert(child, params);
+        } else {
+            children.remove(&child);
+        }
+        let tasks: Vec<Value> = children
+            .keys()
+            .map(|id| json!({ "task_id": id, "task_type": "local_agent", (crate::CHILD_SESSION): true }))
+            .collect();
+        self.deliver(&root, json!({ "sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": tasks }));
+    }
+
+    /// The children at work end with their agent. What it still reports of them is ignored:
+    /// another connection may have taken over the session.
+    fn end_children(&self) {
+        let mut lock = self.children.lock();
+        let Some(children) = lock.take() else { return };
+        for mut child in children.into_values() {
+            child["status"] = json!("interrupted");
+            // Each as the last one: those left would look like new work of a task that was just stopped.
+            self.on_opencode_child(&mut BTreeMap::new(), child);
+        }
+    }
+
+    fn permission_request(&self, params: Value) -> Value {
+        let mut params = if self.v2() { v1_permission_request(params) } else { params };
+        // OpenCode asks for a child in the root session, where the request would end with the root's turn.
+        let child = params["toolCall"]["_meta"]["opencode/child-session"]["id"].clone();
+        if child.is_string() {
+            strip_child_title(&mut params["toolCall"]);
+            params["sessionId"] = child;
+        }
+        params
+    }
+}
+
+/// OpenCode puts a child's title before (or in place of) its tools' titles; the task shows it already.
+fn strip_child_title(tool: &mut Value) {
+    let child = tool["_meta"]["opencode/child-session"]["title"].as_str().unwrap_or_default();
+    let Some(title) = tool["title"].as_str().and_then(|t| t.strip_prefix(child)) else { return };
+    tool["title"] = if title.is_empty() { tool["name"].clone() } else { json!(title.trim_start_matches(": ")) };
+}
+
+// Cursor can send AIR events even on v1 connections, which bypass the v2 normalizer.
+fn translate_air_subagent(mut params: Value) -> Option<Value> {
+    let update = &params["update"];
+    let spawn = match update["sessionUpdate"].as_str() {
+        Some("subagent_spawned") => true,
+        Some("subagent_state_update") => false,
+        _ => return Some(params),
+    };
+    let child = update["subagentSessionId"].as_str()?;
+    if child.trim().is_empty() || params["sessionId"] == child {
+        return None;
+    }
+    let mut out = json!({ "sessionUpdate": "subagent_update", "sessionId": child });
+    if update["_meta"].is_object() {
+        out["_meta"] = update["_meta"].clone();
+    }
+    if spawn {
+        for (source, target) in [("name", "title"), ("task", "description"), ("capabilities", "capabilities")] {
+            if let Some(value) = update.get(source) {
+                out[target] = value.clone();
+            }
+        }
+        out["state"] = json!({ "state": "running" });
+        if !out["_meta"]["openidea"].is_object() {
+            out["_meta"]["openidea"] = json!({});
+        }
+        out["_meta"]["openidea"]["announce"] = json!(true);
+    } else {
+        let reason = match update["state"].as_str()? {
+            "completed" => "end_turn",
+            "failed" => "error",
+            "cancelled" | "disconnected" => "cancelled",
+            _ => return None,
+        };
+        // Omitted fields leave the card's title and description intact.
+        out["state"] = json!({ "state": "idle", "stopReason": reason });
+        if let Some(meta) = out.pointer_mut("/_meta/openidea").and_then(Value::as_object_mut) {
+            meta.remove("announce");
+        }
+    }
+    params["update"] = out;
+    Some(params)
 }
 
 impl Handler for Dialect {
     fn on_notification(&self, method: &str, params: Value) {
-        if !self.v2() || method != "session/update" {
+        if method == "opencode/session/child_update" {
+            if let Some(children) = self.children.lock().as_mut() {
+                self.on_opencode_child(children, params);
+            }
+            return;
+        }
+        if method != "session/update" {
+            return self.inner.on_notification(method, params);
+        }
+        let Some(params) = translate_air_subagent(params) else { return };
+        if !self.v2() {
             return self.inner.on_notification(method, params);
         }
         let (Some(session), Some(update)) = (params.get("sessionId").and_then(Value::as_str), params.get("update"))
@@ -395,17 +523,21 @@ impl Handler for Dialect {
     }
 
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
-        if self.v2() && method == "session/request_permission" {
-            return self.inner.on_request(method, v1_permission_request(params));
+        if method == "session/request_permission" {
+            return self.inner.on_request(method, self.permission_request(params));
         }
         self.inner.on_request(method, params)
     }
 
     fn on_request_raw(&self, method: &str, params: Value, raw: &[u8]) -> Result<Value, (i64, String, Option<Value>)> {
-        if self.v2() && method == "session/request_permission" {
-            return self.inner.on_request_raw(method, v1_permission_request(params), raw);
+        if method == "session/request_permission" {
+            return self.inner.on_request_raw(method, self.permission_request(params), raw);
         }
         self.inner.on_request_raw(method, params, raw)
+    }
+
+    fn on_closed(&self) {
+        self.end_children();
     }
 }
 
@@ -449,6 +581,11 @@ impl Conn {
     #[allow(dead_code)]
     pub fn generation(&self) -> u8 {
         self.dialect.generation()
+    }
+
+    /// Call with none of the task's locks held.
+    pub fn end_children(&self) {
+        self.dialect.end_children();
     }
 
     /// Sends the negotiating `initialize` and settles the dialect.

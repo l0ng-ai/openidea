@@ -61,6 +61,12 @@ describe("remote project locations", () => {
     expect(parseRemoteLocation("/Users/me/repo")).toBeNull();
   });
 
+  it("round-trip the folder of a Windows host", () => {
+    const loc = remoteLocation(ssh("win"), "C:/src/app");
+    expect(loc).toBe("ssh://win/C:/src/app");
+    expect(parseRemoteLocation(loc)).toEqual({ target: ssh("win"), path: "C:/src/app" });
+  });
+
   it("round-trip a WSL distribution and the path", () => {
     const loc = remoteLocation(wsl("Ubuntu-24.04"), "/home/me/app");
     expect(loc).toBe("wsl://Ubuntu-24.04/home/me/app");

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { resetMermaidForTests } from "../viewers/markdown/mermaid";
 import { hostedSvg } from "../viewers/markdown/diagramHost";
 import { StrictMode } from "react";
@@ -8,7 +8,7 @@ import { registerAction } from "@/platform/actions";
 import * as themeWatch from "@/platform/themeWatch";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
-import type { SymbolMatch } from "@/platform/ipc";
+import { emitLocalIdeEvent, type SymbolMatch } from "@/platform/ipc";
 import { Markdown, markdownBlocks, markdownHtml } from "./Markdown";
 import { useAgents } from "./store";
 import { resetSymbolLinksForTests } from "./symbolLinks";
@@ -135,6 +135,8 @@ it.each([
   ["/tmp/截图%20one.jpg", "/tmp/截图 one.jpg", undefined],
   ["/repo/main.rs:12:5", "/repo/main.rs", { line: 11, col: 4 }],
   ["/repo/main.rs#L7", "/repo/main.rs", { line: 6, col: 0 }],
+  ["/repo/main.rs#L7-L12", "/repo/main.rs", { line: 6, col: 0 }],
+  ["src/main.rs:7-12", "/repo/src/main.rs", { line: 6, col: 0 }],
   ["E:/work/notes.md:773", "E:/work/notes.md", { line: 772, col: 0 }],
   ["E:/work/my%20notes.md#L7", "E:/work/my notes.md", { line: 6, col: 0 }],
   ["E:%5Cwork%5Cnotes.md:3:5", "E:/work/notes.md", { line: 2, col: 4 }],
@@ -150,10 +152,39 @@ it.each([
   expect(openExternalUrl).not.toHaveBeenCalled();
 });
 
+it("gives each text block the direction of its first letter outside code, keeping code blocks left to right", () => {
+  const { container } = render(
+    <Markdown
+      text={[
+        "سلام، این یک پیام است.",
+        "",
+        "- `run()` مورد اول",
+        "- second",
+        "",
+        "> نقل قول",
+        "",
+        "```ts",
+        "const a = 1;",
+        "```",
+        "",
+        "English paragraph.",
+      ].join("\n")}
+      cwd="/repo"
+    />,
+  );
+  const dir = (selector: string) => [...container.querySelectorAll(selector)].map((el) => el.getAttribute("dir"));
+  expect(dir("p")).toEqual(["rtl", "rtl", "ltr"]);
+  expect(dir("ul")).toEqual(["rtl"]);
+  expect(dir("li")).toEqual(["rtl", "ltr"]);
+  expect(dir("blockquote")).toEqual(["rtl"]);
+  expect(dir("li > code")).toEqual(["auto"]);
+  expect(dir("pre")).toEqual(["ltr"]);
+});
+
 it("keeps web links external", () => {
   render(<Markdown text="[Website](https://example.com/image.jpg)" cwd="/repo" />);
   fireEvent.click(screen.getByRole("link"));
-  expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/image.jpg");
+  expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/image.jpg", { allowHandlers: true });
   expect(openFile).not.toHaveBeenCalled();
 });
 
@@ -186,7 +217,7 @@ it("turns inline-code http(s) URLs into external links and leaves commands, temp
   expect(container.querySelector("pre a")).toBeNull();
 
   fireEvent.click(links[0]!);
-  expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://status.example.org");
+  expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://status.example.org", { allowHandlers: true });
   expect(openFile).not.toHaveBeenCalled();
 
   const innerNode = links[1]!.querySelector("code")!.firstChild!;
@@ -204,12 +235,16 @@ it("turns inline-code http(s) URLs into external links and leaves commands, temp
     expect(openExternalUrl).toHaveBeenCalledTimes(1);
     fireEvent.click(links[1]!, { detail: 0 });
     expect(openExternalUrl).toHaveBeenCalledTimes(2);
-    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links");
+    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links", {
+      allowHandlers: true,
+    });
 
     selectNode(outerNode);
     fireEvent.click(links[1]!, { detail: 1 });
     expect(openExternalUrl).toHaveBeenCalledTimes(3);
-    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links");
+    expect(openExternalUrl).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=api#links", {
+      allowHandlers: true,
+    });
   } finally {
     window.getSelection()?.removeAllRanges();
   }
@@ -231,12 +266,24 @@ it("keeps an explicit Markdown link title beside its target", () => {
 });
 
 it.each([
+  ["file:///Users/alice/src/App.java#L10-L20", "/Users/alice/src/App.java", { line: 9, col: 0 }],
+  ["file://localhost/Users/alice/my%20file.java:3:5", "/Users/alice/my file.java", { line: 2, col: 4 }],
+  ["file:///E:/work/notes.md", "E:/work/notes.md", undefined],
+])("opens local file:// links in the editor: %s", (href, path, selection) => {
+  const { container } = render(<Markdown text={`[App.java](${href})`} cwd="/repo" />);
+  fireEvent.click(container.querySelector("a")!);
+  expect(openFile).toHaveBeenCalledWith(path, selection ? { selection, focus: true } : { focus: true });
+  expect(openExternalUrl).not.toHaveBeenCalled();
+});
+
+it.each([
   "#section",
   "//example.com/image.jpg",
   "javascript:alert(1)",
   "/tmp/%ZZ.jpg",
   "E:relative.md",
-  "file:///E:/work/notes.md",
+  "file://evil/share/notes.md",
+  "file:////evil/share/notes.md",
   "%5C%5Cevil%5Cshare%5Cx.md",
 ])("does not open unsupported links as files: %s", (href) => {
   const { container } = render(<Markdown text={`[Link](${href})`} cwd="/repo" />);
@@ -245,14 +292,16 @@ it.each([
   expect(openExternalUrl).not.toHaveBeenCalled();
 });
 
-it("does not preserve drive-letter URLs on elements other than file links", () => {
+it("does not preserve drive-letter or file:// URLs on elements other than file links", () => {
   const { container } = render(
     <Markdown
-      text={'<video src="E:/work/movie.mp4"></video><a href="javascript:alert(1)">Bad link</a>'}
+      text={
+        '<video src="E:/work/movie.mp4"></video><video src="file:///Users/alice/movie.mp4"></video><a href="javascript:alert(1)">Bad link</a>'
+      }
       cwd="C:/repo"
     />,
   );
-  expect(container.querySelector("video")).not.toHaveAttribute("src");
+  for (const video of container.querySelectorAll("video")) expect(video).not.toHaveAttribute("src");
   expect(container.querySelector("a")).not.toHaveAttribute("href");
 });
 
@@ -588,7 +637,49 @@ describe("symbol links", () => {
     expect(code(container, "Missing").dataset.path).toBeUndefined();
     expect(lookups).toEqual([["FooView", "Missing"]]);
     fireEvent.click(code(container, "FooView"));
-    expect(openFile).toHaveBeenCalledWith("/repo/src/view.ts", { focus: true, selection: { line: 4, col: 6 } });
+    await waitFor(() =>
+      expect(openFile).toHaveBeenCalledWith("/repo/src/view.ts", { focus: true, selection: { line: 4, col: 6 } }),
+    );
+  });
+
+  it("follows a definition that moved after the reply was linked, and links names written since", async () => {
+    const func = (name: string, line: number): SymbolMatch => ({
+      ...symbol(name, "/repo/src/state.gd", line),
+      kind: "function",
+    });
+    let known = [func("on_exit", 137)];
+    // Index events reach a window only.
+    mockWindows("main");
+    mockIPC((cmd, args) => {
+      if (cmd === "fs_probe") throw new Error("missing");
+      if (cmd !== "find_symbols_named") return null;
+      const { names } = args as { names: string[] };
+      return known.filter((found) => names.includes(found.name));
+    });
+    const reply = "`on_exit()` calls `move_to()`.";
+    const first = render(<Markdown text={reply} cwd="/repo" />);
+    await waitFor(() => expect(code(first.container, "on_exit()").dataset.line).toBe("137"));
+    expect(code(first.container, "move_to()").dataset.path).toBeUndefined();
+
+    known = [func("on_exit", 260), func("move_to", 67)];
+    act(() => emitLocalIdeEvent({ type: "indexState", scan: null, indexing: false, files: 1, symbols: 2 }));
+    fireEvent.click(code(first.container, "on_exit()"));
+    await waitFor(() =>
+      expect(openFile).toHaveBeenCalledWith("/repo/src/state.gd", { focus: true, selection: { line: 260, col: 6 } }),
+    );
+    expect(code(first.container, "on_exit()").dataset.refLines).toBe("261");
+
+    const later = render(<Markdown text={reply} cwd="/repo" />);
+    await waitFor(() => expect(code(later.container, "move_to()").dataset.line).toBe("67"));
+    expect(code(later.container, "on_exit()").dataset.line).toBe("260");
+
+    // Gone from the index: the link still opens where the name was last seen.
+    known = [];
+    act(() => emitLocalIdeEvent({ type: "indexState", scan: null, indexing: false, files: 1, symbols: 0 }));
+    openFile.mockClear();
+    fireEvent.click(code(later.container, "on_exit()"));
+    await waitFor(() => expect(openFile).toHaveBeenCalledTimes(1));
+    expect(openFile.mock.lastCall![1]).toMatchObject({ selection: { line: 260 } });
   });
 
   it("looks a streamed reply's names up once, after its text settles", async () => {
@@ -608,6 +699,7 @@ describe("symbol links", () => {
     await waitFor(() => expect(code(container, "BarView").className).not.toBe(""));
     expect(code(container, "BarView").dataset.path).toBeUndefined();
     fireEvent.click(code(container, "BarView"));
+    await waitFor(() => expect(chooseDeclaration).toHaveBeenCalled());
     expect(openFile).not.toHaveBeenCalled();
     expect(chooseDeclaration).toHaveBeenCalledWith(
       [expect.objectContaining({ path: "/repo/src/bar.ts" }), expect.objectContaining({ path: "/repo/web/bar.ts" })],
@@ -752,11 +844,13 @@ describe("symbol links", () => {
     );
     expect(askedWithin).toEqual(["/all/openidea-iroh-p2p"]);
     fireEvent.click(code(container, "sync_plugin_packages"));
+    await waitFor(() =>
+      expect(openFile).toHaveBeenCalledWith("/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs", {
+        focus: true,
+        selection: { line: 1242, col: 0 },
+      }),
+    );
     expect(chooseDeclaration).not.toHaveBeenCalled();
-    expect(openFile).toHaveBeenCalledWith("/all/openidea-iroh-p2p/src-tauri/src/remote_dev.rs", {
-      focus: true,
-      selection: { line: 1242, col: 0 },
-    });
   });
 
   it("remaps worktree tasks inside projectRoot and in multi-project workspaces to task.cwd", async () => {

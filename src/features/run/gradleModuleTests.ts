@@ -81,12 +81,6 @@ export function gradleTestFolder(path: string): { folder: string; packagePath: s
   return null;
 }
 
-/** Whether `task` (`integrationTest`, `:app:integrationTest`) is `test` or another `Test` task Gradle reported. */
-export function isGradleTestTask(task: string): boolean {
-  const name = task.slice(task.lastIndexOf(":") + 1);
-  return name === "test" || gradleProjects().some((p) => p.testTasks?.some((t) => t.name === name));
-}
-
 /**
  * The Gradle build and project path a module directory belongs to. `null` for non-Gradle
  * bases and modules the base configuration already runs. Without a loaded model, the Gradle

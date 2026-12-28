@@ -63,6 +63,13 @@ Every cell has a small toolbar:
 - **Run Cell** (code cells), or **Edit Markdown** / **Preview Markdown** (Markdown cells). Double-click a rendered Markdown cell to edit it.
 - **Move Cell Up**, **Move Cell Down**, **Insert Code Cell Below**, **Delete Cell**.
 
+Right-click a cell, or use Find Action, to divide or join cells:
+
+- **Split Cell** divides the cell at the caret. The text before the caret moves to a new cell above; the outputs stay with the text after it. Both cells keep the metadata and attachments.
+- **Merge Cell Above** and **Merge Cell Below** join the selected cell with its neighbour of the same type, with a blank line between the two texts. A merged code cell has no outputs until you run it.
+
+Undo reverts a split or a merge in one step. The commands have no shortcut by default; assign one in **Settings › Keymap**.
+
 Use **Add Code Cell** and **Add Markdown Cell** at the end of the notebook to append cells.
 
 Code cells show the execution count (`[3]`) next to the cell toolbar. Raw cells and cell types OpenIDEA doesn't know are shown read-only; their content is kept as it is.
@@ -82,12 +89,16 @@ This needs a language server that supports notebooks: **basedpyright** (the defa
 | Run Cell                  | `⌘Enter` or `⌃Enter` (macOS), `Ctrl+Enter` (Windows/Linux)    |
 | Run Cell and Select Below | `⇧Enter` / `Shift+Enter`                                      |
 | Run Cell and Insert Below | None by default; `⌥Enter` / `Alt+Enter` in the VS Code keymap |
+| Run Above Cells           | None by default                                               |
+| Run Cell and Below        | None by default                                               |
 | Edit the selected cell    | `Enter`                                                       |
 | Save                      | `⌘S` / `Ctrl+S`                                               |
 | Undo                      | `⌘Z` / `Ctrl+Z`                                               |
 | Redo                      | `⌘⇧Z` / `Ctrl+Shift+Z` or `Ctrl+Y`                            |
 
 **Run Cell** keeps the caret where it is. **Run Cell and Select Below** selects the next cell without editing it, so you can press it again to step through the notebook; at the last cell it adds a new code cell and starts editing it. **Run Cell and Insert Below** always adds a code cell. On a Markdown cell the three actions render its text instead of running it. While a cell is running, a code cell can't be run again.
+
+**Run Above Cells** runs every code cell above the selected one, and **Run Cell and Below** runs the selected cell and every code cell below it. Like **Run All**, they skip Markdown cells and stop at the first cell that fails. With a Markdown cell selected, they run the code cells before or after it.
 
 You can change the keys of the run actions in **Settings › Keymap** (search for _Run Cell_), and run them from Find Action. The other keys are handled by the notebook editor itself.
 
@@ -119,11 +130,11 @@ Right-click a `.ipynb` file in the Project tool window and choose **Convert to P
 
 The script uses `# %%` cell markers, the format VS Code and Jupytext read:
 
-- Code cells are copied as they are. IPython magics and shell lines (`%matplotlib inline`, `!pip list`) are commented out, and so is a whole cell that starts with a cell magic such as `%%bash`, so the script runs with plain `python`.
+- Code cells are copied as they are. IPython magics, shell lines and help requests (`%matplotlib inline`, `!pip list`, `files = !ls`, `df?`) are commented out, and so is a whole cell that starts with a cell magic such as `%%bash`, so the script runs with plain `python`.
 - Markdown cells become `# %% [markdown]` followed by commented lines; raw cells become `# %% [raw]`.
 - Outputs are not written to the script.
 
-**Convert to Jupyter Notebook** on a `.py` file does the reverse: it writes `<name>.ipynb` with a Python 3 kernel and opens it. Each `# %%` (or `#%%`) line starts a cell, `[markdown]` and `[raw]` cells lose their `# ` prefix, and a file without markers becomes a single code cell. Lines commented out on export stay comments.
+**Convert to Jupyter Notebook** on a `.py` file does the reverse: it writes `<name>.ipynb` with a Python 3 kernel and opens it. Each `# %%` (or `#%%`) line outside a string starts a cell, `[markdown]` and `[raw]` cells lose their `# ` prefix or the triple quotes (`"""` or `'''`) around their whole text, and a file without markers becomes a single code cell. Lines commented out on export stay comments.
 
 ## Jupyter Variables
 
@@ -147,4 +158,4 @@ A breakpoint goes to the cell's current code. In a cell edited since it last ran
 
 - Local kernels are Python only. A Jupyter server's other kernels can run cells, but code intelligence is for Python.
 - Interactive widgets (ipywidgets) and JavaScript outputs do not run.
-- Undo and redo are not available while cells are running.
+- Undo, redo, Split Cell and Merge Cell are not available while cells are running.

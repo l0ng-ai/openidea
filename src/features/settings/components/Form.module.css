@@ -123,6 +123,8 @@
   color: var(--fg-subtle);
   font-size: var(--fs-small);
   line-height: 1.4;
+  /* An option or a path in a hint must not widen a narrow page. */
+  overflow-wrap: anywhere;
   padding-bottom: 2px;
 }
 .toggleRow {

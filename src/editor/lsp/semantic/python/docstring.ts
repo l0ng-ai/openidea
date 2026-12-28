@@ -22,7 +22,7 @@ function firstBodyStatement(body: SyntaxNode): SyntaxNode | null {
 }
 
 /** Whether an expression is a string literal (including parentheses and implicit concatenation). */
-function stringExpression(node: SyntaxNode, text: Text): boolean {
+export function stringExpression(node: SyntaxNode, text: Text): boolean {
   if (node.name === "String") {
     const prefix = /^[A-Za-z]*(?=["'])/.exec(text.sliceString(node.from, node.to))?.[0] ?? "";
     // Bytes and template strings are expressions, but not Python docstrings.

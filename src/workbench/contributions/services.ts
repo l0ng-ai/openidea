@@ -69,6 +69,13 @@ export interface ServiceProviderContribution {
   /** Inline quick-action buttons shown directly on a tree row. */
   rowActions?(item: ServiceTreeItem): ServiceItemAction[];
   menu?(item: ServiceTreeItem): MenuItem[];
+  /**
+   * Several selected nodes, all of this provider: toolbar buttons and menu entries that
+   * replace the same-keyed ones merged from each node's own, so that one dialog covers
+   * them all (a merged entry would open one per node, and a merged `…` entry is disabled).
+   */
+  batchActions?(items: ServiceTreeItem[]): ServiceItemAction[];
+  batchMenu?(items: ServiceTreeItem[]): MenuItem[];
   /** The service a node stands for, as other contributors see it (plugins' Services menus); null for groups. */
   context?(item: ServiceTreeItem): ServiceContext | null;
   /** Double click / Enter. */
@@ -167,7 +174,8 @@ export interface DatabaseSearchObject {
 }
 
 export interface DatabaseSearchIndex {
-  objects: DatabaseSearchObject[];
+  /** Reads the tables of connected sources first; never connects one. */
+  objects(): Promise<DatabaseSearchObject[]>;
   consoleFolderLabel(folder: string): string | undefined;
 }
 
@@ -366,6 +374,54 @@ export function databaseColumnMenuItems(columns: readonly DatabaseColumnContext[
   return [...databaseColumnMenuProviders].flatMap((provider) => provider(columns));
 }
 
+/** A node of the Maven or Gradle tool window that belongs to a project, as contributors see it. */
+export interface BuildNodeContext {
+  tool: "maven" | "gradle";
+  /** `project`, `phase`, `goal`, `task`, `dependency`, or a folder of the tree (`lifecycle`, `plugins`, …). */
+  kind: string;
+  name: string;
+  /** Absolute path of the folder of the node's project. */
+  projectDir: string;
+  /** Absolute path of the project's `pom.xml` or build script, if any. */
+  projectFile: string | null;
+  /** Gradle path of the project (`:app`); null for Maven. */
+  projectPath: string | null;
+}
+
+export type BuildNodeMenuProvider = (tool: BuildNodeContext["tool"], nodes: readonly BuildNodeContext[]) => MenuItem[];
+const buildNodeMenuProviders = new Set<BuildNodeMenuProvider>();
+
+export function registerBuildNodeMenuProvider(provider: BuildNodeMenuProvider): () => void {
+  buildNodeMenuProviders.add(provider);
+  return () => void buildNodeMenuProviders.delete(provider);
+}
+
+/** The contributed context menu entries for the selected `nodes` of the Maven or Gradle tool window. */
+export function buildNodeMenuItems(tool: BuildNodeContext["tool"], nodes: readonly BuildNodeContext[]): MenuItem[] {
+  return [...buildNodeMenuProviders].flatMap((provider) => provider(tool, nodes));
+}
+
+/** The `when` keys of `node`, one of `count` selected; of the empty selection without it. */
+export const buildNodeWhenContext = (node: BuildNodeContext | undefined, count: number) => ({
+  buildNodeKind: node?.kind ?? "",
+  buildNodeName: node?.name ?? "",
+  buildProjectPath: node?.projectPath ?? "",
+  buildSelectionCount: count,
+});
+
+/** The argument (JSON text) of a command run on `nodes`. */
+export const buildNodesArg = (nodes: readonly BuildNodeContext[]) =>
+  JSON.stringify({
+    nodes: nodes.map(({ tool, kind, name, projectDir, projectFile, projectPath }) => ({
+      tool,
+      kind,
+      name,
+      projectDir,
+      projectFile,
+      projectPath,
+    })),
+  });
+
 // ---------------------------------------------------------------------------
 // Project endpoints supplied by framework features for request-path search.
 
@@ -387,20 +443,22 @@ export interface EndpointEntry {
 
 export interface EndpointProvider {
   id: string;
+  /** Stands in until the provider of the same id loads; taking its place changes no endpoints. */
+  placeholder?: boolean;
   endpoints(root: string): Promise<EndpointEntry[]>;
 }
 
 const endpointProviders = new Map<string, EndpointProvider>();
-const endpointListeners = new Set<() => void>();
-export function onEndpointsChanged(listener: () => void): () => void {
+const endpointListeners = new Set<(providersChanged: boolean) => void>();
+export function onEndpointsChanged(listener: (providersChanged: boolean) => void): () => void {
   endpointListeners.add(listener);
   return () => {
     endpointListeners.delete(listener);
   };
 }
-/** Endpoints a provider reports may have changed: `onEndpointsChanged` listeners ask again. */
-export function endpointsChanged() {
-  notifyEach(endpointListeners, (listener) => listener(), "endpoints changed");
+/** Endpoints a provider reports, or the providers themselves, may have changed: `onEndpointsChanged` listeners ask again. */
+export function endpointsChanged(providersChanged = false) {
+  notifyEach(endpointListeners, (listener) => listener(providersChanged), "endpoints changed");
 }
 
 const runConfigurationsListeners = new Set<() => void>();
@@ -416,12 +474,13 @@ export function runConfigurationsChanged() {
 }
 
 export function registerEndpointProvider(p: EndpointProvider): () => void {
+  const replaced = endpointProviders.get(p.id);
   endpointProviders.set(p.id, p);
-  endpointsChanged();
+  if (!replaced?.placeholder) endpointsChanged(true);
   return () => {
     if (endpointProviders.get(p.id) === p) {
       endpointProviders.delete(p.id);
-      endpointsChanged();
+      endpointsChanged(true);
     }
   };
 }

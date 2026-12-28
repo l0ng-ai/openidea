@@ -1,7 +1,7 @@
 //! Content-addressed PNG render cache keyed by `sha256(resources + config + engine version)`.
 
 use crate::compose::ComposeRenderConfig;
-use crate::worker::{PreviewDiagnostic, RenderConfig};
+use crate::worker::{PreviewDiagnostic, PreviewViewInfo, RenderConfig};
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -11,9 +11,6 @@ use std::time::UNIX_EPOCH;
 
 /// Files up to this size are hashed by full byte content; larger binary assets hash by metadata.
 const INLINE_HASH_LIMIT_BYTES: u64 = 256 * 1024;
-
-/// Default maximum number of cached PNG files retained per project.
-pub const DEFAULT_MAX_CACHED_PNGS: usize = 128;
 
 /// Summary of disk space held by the Android preview PNG cache.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -31,6 +28,8 @@ pub struct CacheMeta {
     pub height: u32,
     #[serde(default)]
     pub diagnostics: Vec<PreviewDiagnostic>,
+    #[serde(default)]
+    pub view_infos: Vec<PreviewViewInfo>,
 }
 
 /// Resolved cache hit containing the PNG path and its sidecar metadata.
@@ -54,7 +53,7 @@ impl PreviewCache {
 
     /// Project-scoped cache folder derived from `project_root`.
     pub fn for_project(data_dir: &Path, project_root: &Path) -> Self {
-        let canonical = dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+        let canonical = ide_core::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
         let mut hasher = Sha256::new();
         hasher.update(canonical.to_string_lossy().as_bytes());
         let project_hash = hex::encode(hasher.finalize());
@@ -130,7 +129,7 @@ impl PreviewCache {
         let cfg_json = serde_json::to_string(config).map_err(|e| IdeError::internal(e.to_string()))?;
         hash_str(&mut hasher, "config", &cfg_json);
 
-        let norm_layout = dunce::canonicalize(layout_file).unwrap_or_else(|_| layout_file.to_path_buf());
+        let norm_layout = ide_core::canonicalize(layout_file).unwrap_or_else(|_| layout_file.to_path_buf());
         hash_str(&mut hasher, "layout-path", &norm_layout.to_string_lossy());
         let layout_bytes = std::fs::read(&norm_layout)?;
         hash_bytes(&mut hasher, "layout-bytes", &layout_bytes);
@@ -202,26 +201,28 @@ impl PreviewCache {
         Ok(())
     }
 
-    /// Evicts the oldest `.png` files (and their `.json` sidecars) when this project's cache exceeds `max_files`.
-    pub fn prune(&self, max_files: usize) {
+    /// Evicts all but `keep` and the `max_others` newest other `.png` files (and their `.json` sidecars).
+    /// `keep` is named because it can look older than the rest after the clock is set back.
+    pub fn prune(&self, keep: &Path, max_others: usize) {
         let Ok(entries) = std::fs::read_dir(&self.root) else { return };
         let mut pngs: Vec<(PathBuf, std::time::SystemTime)> = entries
             .flatten()
             .filter_map(|e| {
                 let path = e.path();
-                if path.extension().and_then(|x| x.to_str()) != Some("png") {
+                if path == keep || path.extension().and_then(|x| x.to_str()) != Some("png") {
                     return None;
                 }
                 let mtime = e.metadata().ok()?.modified().unwrap_or(UNIX_EPOCH);
                 Some((path, mtime))
             })
             .collect();
-        if pngs.len() <= max_files {
+        if pngs.len() <= max_others {
             return;
         }
         pngs.sort_by_key(|a| std::cmp::Reverse(a.1));
-        for (path, _) in pngs.into_iter().skip(max_files) {
+        for (path, _) in pngs.into_iter().skip(max_others) {
             let _ = std::fs::remove_file(&path);
+            // Older versions wrote a `.json` next to each PNG.
             let _ = std::fs::remove_file(path.with_extension("json"));
         }
     }
@@ -437,17 +438,22 @@ mod tests {
                 code: "MISSING_CLASS".into(),
                 message: "Missing view class com.example.CustomView".into(),
             }],
+            view_infos: vec![],
         };
-        for key in ["k1", "k2", "k3"] {
+        for (key, age_secs) in [("k1", 20), ("k2", 30), ("k3", 10)] {
             std::fs::write(cache.path_for(key), b"\x89PNG\r\n\x1a\nfake").unwrap();
+            let file = std::fs::File::options().write(true).open(cache.path_for(key)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs)).unwrap();
             cache.write_meta(key, &meta).unwrap();
         }
         let hit = cache.lookup("k1").unwrap();
         assert_eq!(hit.meta, meta);
         assert_eq!(PreviewCache::stats(&data_dir).files, 6);
 
-        cache.prune(2);
+        cache.prune(&cache.path_for("k2"), 1);
         assert_eq!(PreviewCache::stats(&data_dir).files, 4);
+        assert!(cache.lookup("k2").is_some());
+        assert!(cache.lookup("k3").is_some());
 
         let cleared = PreviewCache::clear_all(&data_dir).unwrap();
         assert_eq!(cleared.files, 4);

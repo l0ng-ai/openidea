@@ -6,7 +6,11 @@ use ide_plugin::{
     DiffReview, DiffReviewAction, DiffReviewEvent, FileDiff, HostError, ReviewSide, WorkbenchEvent, validate_file_diff,
     validate_label,
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    time::Duration,
+};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -20,6 +24,9 @@ pub(super) struct Session {
     lines: [u32; 2],
     permissions: Permissions,
     pending: Option<(String, Reply)>,
+    /// Opened by `open-review-diff` rather than a review view's activation, with this diff:
+    /// opening the same key, path and diff again reuses the session and so its tab.
+    standalone: Option<u64>,
 }
 
 impl Session {
@@ -102,11 +109,20 @@ impl Permissions {
     }
 }
 
+fn diff_hash(diff: &FileDiff) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (&diff.left, &diff.right, &diff.left_label, &diff.right_label, &diff.title).hash(&mut hasher);
+    hasher.finish()
+}
+
 pub(super) fn valid_forwarded_review(session: &str, diff: &FileDiff, path: &str, review: &DiffReview) -> bool {
     Uuid::try_parse(session).is_ok() && Permissions::for_diff(diff, path, review).is_ok()
 }
 
 impl Shared {
+    /// A standalone review (`open-review-diff`) of a key, path and diff already open in
+    /// this window keeps its session: the tab is reused and shows the new snapshot.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn register_diff_review(
         &self,
         plugin: &str,
@@ -115,17 +131,27 @@ impl Shared {
         key: String,
         path: &str,
         review: &DiffReview,
+        standalone: bool,
     ) -> Result<String, HostError> {
         validate_label(&key, 256)?;
         let (lines, permissions) = Permissions::for_diff(diff, path, review)?;
-        let session = Uuid::new_v4().to_string();
+        let standalone = standalone.then(|| diff_hash(diff));
         let mut sessions = self.diff_reviews.lock();
         if self.client_closed(client) {
             return Err(HostError::Cancelled);
         }
+        if standalone.is_some()
+            && let Some((id, session)) = sessions.iter_mut().find(|(_, s)| {
+                s.plugin == plugin && s.client == client && s.standalone == standalone && s.key == key && s.path == path
+            })
+        {
+            session.permissions = permissions;
+            return Ok(id.clone());
+        }
         if sessions.values().filter(|s| s.plugin == plugin && s.client == client).count() >= 32 {
             return Err(HostError::Invalid("at most 32 open review diffs".into()));
         }
+        let session = Uuid::new_v4().to_string();
         sessions.insert(
             session.clone(),
             Session {
@@ -136,6 +162,7 @@ impl Shared {
                 lines,
                 permissions,
                 pending: None,
+                standalone,
             },
         );
         Ok(session)

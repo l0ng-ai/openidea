@@ -46,6 +46,7 @@ impl Plugin for MyPlugin {
 | `watched-files-changed`                               | `events`       | 用 `host::watch_paths` 监听的项目外路径有变化（API 1.18）                                                  |
 | `project-tree-expanded`                               | `events`       | 项目视图中展开的文件夹，以及插件订阅时已展开的文件夹（API 1.21）                                           |
 | `editor-focused`                                      | `events`       | 焦点编辑器变化                                                                                             |
+| `window-focused`                                      | `events`       | 焦点切换到另一个窗口、窗口打开或切换项目时，以及插件订阅时发送一次（API 1.26）                             |
 | `vcs-changed`                                         | `events`       | 仓库状态变化（提交、检出、fetch 等）                                                                       |
 | `settings-changed`                                    | `events`       | 本插件的某些设置变化（API 1.4）                                                                            |
 | `action-performed`                                    | `events.input` | 执行了某个 IDE 操作：id、标题、来源（键盘、菜单、工具栏等）、快捷键                                        |
@@ -109,6 +110,8 @@ schema = "settings.schema.json"
 类型有 `boolean`、`string`（可带 `enum` 或 `multiline`）、`number` 和 `integer`，每个都要有 `default`。用 `host::setting`、`setting_bool`、`setting_string` 或 `setting_number` 读取：得到的是用户设置的值（项目优先于全局）或 schema 中的默认值；存储的值类型不对时回退到默认值。订阅 `settings-changed`（API 1.4）可以响应设置变化。要引导用户去改某项设置，可以在命令或事件中调用 `host::open_settings(page)`（API 1.19），打开设置并定位到插件的节点（`None`）或它的某个子页。
 
 API 1.3 增加了多页设置（`[[contributes.settings.pages]]`）、分组、字符串列表、表格，以及运行插件命令的操作按钮。见 [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#multiple-pages-groups-lists-and-tables-api-13) 和 [`settings-pages` fixture](https://github.com/l0ng-ai/openidea/tree/main/crates/ide-plugin/tests/fixtures/settings-pages)。
+
+API 1.26 为 `[contributes.settings]` 增加了 `group`（可选 `"plugins"`、`"languages"` 或 `"tools"`，需要 `engines.openidea = "^1.26"`），可将插件的设置节点放到 **设置 › 语言和框架** 或 **设置 › 工具** 下，而不仅限于 **设置 › 插件**。子页面 `pages`、已保存的值（`plugins.<id>.*`）、项目级覆盖、搜索以及 `host::open_settings` 都会按新位置正常工作。
 
 密钥不属于设置，用 `[[contributes.secrets]]` 声明（见 [权限与能力](/zh/plugins/capabilities)）。
 
@@ -177,7 +180,7 @@ API 1.3 增加了多页设置（`[[contributes.settings.pages]]`）、分组、�
 ## 重新加载、更新与回滚
 
 - **开发时重新加载：** 在 **设置 › 插件** 中选中插件并点击 **从磁盘重新加载**，或运行 **重新加载插件** 操作。链接的插件从其文件夹读取，所以重新构建后再加载就能用上新的代码和清单。链接的插件还会在其文件夹中的任何文件变化后不久自动重新加载（重新构建的 `dist/plugin.wasm`、重新生成的主题），`.git`、`target`、`node_modules` 和编辑器临时文件除外。插件无法加载时，**设置 › 插件** 会显示错误，下一次有效保存后会重新加载。已安装的插件和项目插件不会被监视，需要手动重新加载。
-- **更新：** IDE 每天检查一次插件市场。发现已安装插件有新版本时会提示一次，并提供 **全部更新**；齿轮菜单里也有 **更新全部插件**。不要求新能力的更新沿用已有授权。
+- **更新：** IDE 每天检查一次插件市场。发现已安装插件有新版本时会提示一次，并提供 **全部更新**；齿轮菜单里也有 **更新全部插件**。不要求新能力的更新沿用已有授权。**系统设置 › 更新 › 插件** 可以关闭提示，或自动下载更新并在下次启动时安装。
 - **磁盘上的版本：** 已安装的插件位于 `<app-data>/plugins/<id>/<version>/`，有一个 `active` 指针，只有新版本完全就位后才会切换。更新后的代码第一次启动就失败时，IDE 会自动回滚到之前的版本并告诉你原因。插件详情中的 **回滚到 `<version>`** 可以手动回滚。
 - **禁用与卸载：** 禁用会停止代码并撤回其贡献，存储保留。卸载会删除插件、它的存储和私有目录。
 

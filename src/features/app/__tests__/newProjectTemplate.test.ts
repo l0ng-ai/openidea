@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { Field } from "@/platform/ipc";
 import { effectiveValues, fieldError, isVisible, projectFolder, render } from "../newProjectTemplate";
 
@@ -60,5 +62,48 @@ describe("new project field templates", () => {
     expect(folder({ "solution-name": "Store", solution: "false" })).toBe("Shop");
     expect(folder({ "solution-name": "  " })).toBe("Shop");
     expect(projectFolder(null, fields, " Shop ", { "solution-name": "Store" })).toBe("Shop");
+  });
+});
+
+describe("Android generator", () => {
+  const source = readFileSync(resolve(import.meta.dirname, "../../../../generators/android.toml"), "utf8");
+  const packageField = text("package", "", /^pattern = '(.+)'$/m.exec(source)?.[1] ?? null);
+  const namePattern = /^name-pattern = '(.+)'$/m.exec(source)?.[1] ?? "";
+
+  it.each([
+    ["com.example.myapplication", true],
+    ["org.acme.game2", true],
+    ["com.Example.App_1", true],
+    ["myapplication", false], // one segment: not an application ID
+    ["com.example.", false],
+    ["com..example", false],
+    [".com.example", false],
+    ["com.example.1app", false], // a segment starts with a digit
+    ["com.example._app", false],
+    ["com.example.my-app", false],
+    ["com.example.my app", false],
+    ["com.example.café", false],
+    ["com.example.object", false], // Kotlin keyword
+    ["com.example.fun.app", false],
+    ["int.example.app", false], // Java keyword
+    ["com.example.objects", true], // a keyword prefix is fine
+    ["com.example.interfacekit", true],
+    ["", false],
+  ])("package name %j valid: %s", (value, valid) => {
+    expect(fieldError(packageField, value) === null).toBe(valid);
+  });
+
+  it.each([
+    ["My Application", true],
+    ["2048 game", true],
+    ["my-app_2", true],
+    ["Café", true],
+    [" leading space", false],
+    ["-dash", false],
+    ["a/b", false],
+    ['quote"s', false],
+    ["amp&", false],
+  ])("project name %j valid: %s", (value, valid) => {
+    expect(new RegExp(namePattern, "u").test(value)).toBe(valid);
   });
 });

@@ -100,6 +100,13 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         config = host
             .blocking(move || {
                 apply_cmake_toolchain_env(&mut config, &settings, name.as_deref())?;
+                // A Docker toolchain builds binaries this machine has no debugger for: the
+                // program runs in the container, where nothing is attached to it yet.
+                if super::build::cmake_container(&settings, name.as_deref())?.is_some() {
+                    return Err(ide_core::IdeError::unavailable(
+                        "Debugging a CMake configuration built by a Docker toolchain is not supported yet: run it, or choose a toolchain on this machine",
+                    ));
+                }
                 Ok(config)
             })
             .await?;
@@ -117,6 +124,7 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
                     &mut config.args,
                     &mut config.extra_json,
                     &settings.languages.go.build_tags,
+                    config.elevated,
                 )?;
                 Ok(config)
             })
@@ -386,6 +394,10 @@ fn attach_jvm_inspector(host: &Host, window: &str, session: DebugSessionId, port
         tracing::debug!("jvm inspector for session {session:?}: {e}");
         return;
     }
+    let redefiner = std::sync::Arc::new(ide_lsp::JdtClassRedefiner::new(project.lsp.clone(), module.clone()));
+    if let Err(e) = host.debugger.set_class_redefiner(session, redefiner) {
+        tracing::debug!("class redefiner for session {session:?}: {e}");
+    }
     let tracer = std::sync::Arc::new(ide_lsp::JdtStreamTracer::new(project.lsp.clone(), module));
     if let Err(e) = host.debugger.set_stream_tracer(session, tracer) {
         tracing::debug!("stream tracer for session {session:?}: {e}");
@@ -541,7 +553,7 @@ fn keep_vm_argfiles_on_command_line(mut config: LaunchConfig) -> LaunchConfig {
 }
 
 /// The project's source and test roots, as the IDE detects them (no Maven / Gradle import needed).
-fn java_source_roots(project: &crate::project::Project) -> Vec<PathBuf> {
+pub(super) fn java_source_roots(project: &crate::project::Project) -> Vec<PathBuf> {
     use ide_workspace::roots::RootKind;
     project
         .roots()
@@ -787,10 +799,12 @@ pub async fn debug_send_input(host: &Host, session: DebugSessionId, text: String
     host.debugger.send_input(session, &text)
 }
 
+#[command(trust = trusted)]
 pub async fn debug_hot_reload(host: &Host, session: DebugSessionId, reason: HotReloadReason) -> IdeResult<()> {
     host.debugger.hot_reload(session, reason).await
 }
 
+#[command(trust = trusted)]
 pub async fn debug_hot_restart(host: &Host, session: DebugSessionId) -> IdeResult<()> {
     host.debugger.hot_restart(session).await
 }
@@ -900,6 +914,16 @@ pub fn debug_session_suspended(host: &Host, session: DebugSessionId) -> Option<b
     host.debugger.session_suspended(session)
 }
 
+/// The last console output of one of this window's sessions, also for a while after it ended.
+pub fn debug_console(host: &Host, window: &str, session: DebugSessionId) -> Option<ide_dap::SessionConsole> {
+    host.debugger.console(host.owner_window(window), session)
+}
+
+/// Id and name of this window's sessions whose console output is kept, oldest first.
+pub fn debug_consoles(host: &Host, window: &str) -> Vec<(DebugSessionId, String)> {
+    host.debugger.consoles(host.owner_window(window))
+}
+
 /// The thread the session last stopped in, when the adapter named one. Frame tools default to it.
 pub fn debug_stopped_thread(host: &Host, session: DebugSessionId) -> Option<i64> {
     host.debugger.stopped_thread(session)
@@ -979,6 +1003,18 @@ pub async fn debug_step_in_target(
 #[command(trust = trusted)]
 pub async fn debug_restart_frame(host: &Host, session: DebugSessionId, frame_id: i64) -> IdeResult<()> {
     host.debugger.restart_frame(session, frame_id).await
+}
+
+/// Set Next Statement: `thread_id` continues from `line` (0-based) of `path`.
+#[command(trust = trusted)]
+pub async fn debug_set_next_statement(
+    host: &Host,
+    session: DebugSessionId,
+    thread_id: i64,
+    path: PathBuf,
+    line: u32,
+) -> IdeResult<()> {
+    host.debugger.set_next_statement(session, thread_id, path, line).await
 }
 
 /// Breakpoints of a debugged page on DOM events and on requests (js-debug).
@@ -1205,6 +1241,7 @@ mod tests {
             cwd: None,
             env: [("JDK_JAVA_OPTIONS".into(), "".into()), ("JAVA_TOOL_OPTIONS".into(), "".into())].into(),
             extra_json: Some(extra.to_string()),
+            elevated: false,
         }
     }
 
@@ -1598,6 +1635,8 @@ ide_command::domain!(
     debug_fetch_source,
     debug_force_step_over,
     debug_free_port,
+    debug_hot_reload,
+    debug_hot_restart,
     debug_js_custom_breakpoints,
     debug_js_response_body,
     debug_js_response_overrides,
@@ -1615,6 +1654,7 @@ ide_command::domain!(
     debug_replace_breakpoints,
     debug_resolve_variable,
     debug_restart_frame,
+    debug_set_next_statement,
     debug_resume,
     debug_run_to,
     debug_scopes,

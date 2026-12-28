@@ -8,6 +8,7 @@ import { useSyncExternalStore } from "react";
 import type { DbQueryResult } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import type { Cell } from "./model";
+import { ALL_ROWS } from "./resultView";
 import { readResultPage, readResultRow, type ResultTab } from "./store";
 
 /** Rows with cut cells beyond which the page is read once instead of row by row. */
@@ -118,7 +119,9 @@ export async function loadCells(tab: ResultTab, cells: ReadonlyArray<{ row: numb
   const r = tab.outcome.result!;
   const cut = cells.filter((c) => cutLength(r, c.row, c.col) !== null);
   const rows = [...new Set(cut.map((c) => c.row))].sort((a, b) => a - b);
-  if (rows.length > ROWWISE_LIMIT) adopt(r, 0, r.rows.length, await readResultPage(tab));
+  // An All result has many chunks, not one page; read only the cut cells' rows instead of
+  // replacing the whole page with one refetched chunk.
+  if (rows.length > ROWWISE_LIMIT && tab.pageSize !== ALL_ROWS) adopt(r, 0, r.rows.length, await readResultPage(tab));
   // oxlint-disable-next-line no-await-in-loop -- readResultRow goes through withConnection, which can prompt for credentials; parallel reads could raise several prompts
   else for (const row of rows) adopt(r, row, 1, await readResultRow(tab, firstRow(tab) + row));
   return cells.map((c) => cellOf(r, c.row, c.col));

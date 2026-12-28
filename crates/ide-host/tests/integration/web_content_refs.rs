@@ -22,7 +22,7 @@ struct Opened {
 /// Opens a project whose web content folder holds files the root does not.
 async fn open(web_root: &str, with_descriptor: bool) -> Opened {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("proj");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("proj");
     let web = root.join(web_root);
     std::fs::create_dir_all(web.join("jsp")).unwrap();
     if with_descriptor {

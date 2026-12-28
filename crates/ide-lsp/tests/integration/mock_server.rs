@@ -220,6 +220,10 @@ impl Launcher for MockLauncher {
     ) -> Result<Peer, LaunchError> {
         let state = self.state(&config.name);
         if state.missing.load(Ordering::SeqCst) {
+            let gate = state.launch_gate.lock().take();
+            if let Some(gate) = gate {
+                gate.hold();
+            }
             return Err(LaunchError::Missing);
         }
         let launch = state.launches.fetch_add(1, Ordering::SeqCst) + 1;
@@ -238,6 +242,10 @@ impl Launcher for MockLauncher {
             gate.hold();
         }
         Ok(client)
+    }
+
+    fn available(&self, config: &LanguageServerConfig, _root: &Path) -> bool {
+        !self.state(&config.name).missing.load(Ordering::SeqCst)
     }
 }
 
@@ -339,7 +347,7 @@ fn harness_languages_in(
     adjust: impl Fn(&mut LanguageServerConfig),
 ) -> Harness {
     // Edits and references report canonical paths.
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let configs = languages
         .iter()
         .map(|(lang_id, ext, servers)| LanguageConfig {
@@ -356,6 +364,7 @@ fn harness_languages_in(
             framework_files: Vec::new(),
             formatter: None,
             scratch_template: None,
+            injections: false,
             rainbow_brackets: Default::default(),
             editing: Default::default(),
             tree_sitter: None,
@@ -586,6 +595,38 @@ async fn project_reload_reimports_on_jdtls_and_java_analyzer() {
     }
 }
 
+/// A server that announces `java-analyzer/gradleReload` runs Gradle once for a build, however
+/// many modules it has; a Maven build is still re-imported through its changed files.
+#[tokio::test(flavor = "multi_thread")]
+async fn project_reload_reruns_gradle_on_a_server_that_announces_the_reload() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "java-analyzer/gradleReload": true });
+    let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+    let file = |path: &str| {
+        let path = h.root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        path
+    };
+    file("settings.gradle.kts");
+    let modules = [file("build.gradle.kts"), file("app/build.gradle.kts"), file("lib/build.gradle")];
+    let pom = file("tool/pom.xml");
+    h.open("Main.java", "class Main {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("java-analyzer");
+
+    h.mgr.java_analyzer_reimport(&modules);
+    let reloads = || s.requested("java-analyzer/gradleReload");
+    eventually(|| reloads().len() == 1).await;
+    assert_eq!(reloads()[0]["roots"], json!([h.root.to_string_lossy()]));
+    assert!(s.notified("workspace/didChangeWatchedFiles").is_empty());
+
+    h.mgr.java_analyzer_reimport(std::slice::from_ref(&pom));
+    eventually(|| s.notified("workspace/didChangeWatchedFiles").len() == 1).await;
+    assert_eq!(reloads().len(), 1);
+    h.mgr.shutdown_all().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn generated_maven_sources_reach_a_java_server_that_does_not_import_them() {
     let h = harness_for("java", "java", &[("java-analyzer", incremental_caps())], &[]);
@@ -634,6 +675,33 @@ async fn generated_maven_sources_reach_a_java_server_that_does_not_import_them()
 }
 
 // ------------------------------------------------------------------ tests
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_analyzer_counts_nothing_code_vision_counts_itself() {
+    let caps = json!({ "textDocumentSync": 2, "codeLensProvider": { "resolveProvider": true } });
+    let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+    let (doc, _) = h.open("A.java", "interface A {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("java-analyzer");
+    let range = json!({ "start": { "line": 0, "character": 10 }, "end": { "line": 0, "character": 11 } });
+    s.respond(
+        "textDocument/codeLens",
+        json!([
+            { "range": range, "data": { "implementations": false, "uri": "file:///A.java" } },
+            { "range": range, "data": { "implementations": true, "uri": "file:///A.java" } },
+        ]),
+    );
+    s.respond(
+        "codeLens/resolve",
+        json!({ "range": range, "command": { "title": "2 implementation(s)", "command": "" } }),
+    );
+    assert!(h.mgr.code_lens(doc, false).await.unwrap().is_empty());
+    assert!(s.requested("codeLens/resolve").is_empty());
+    let lenses = h.mgr.code_lens(doc, true).await.unwrap();
+    assert_eq!(lenses.len(), 1);
+    assert_eq!(s.requested("codeLens/resolve").len(), 1);
+    assert_eq!(s.requested("codeLens/resolve")[0]["data"]["implementations"], true);
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn servers_start_once_the_project_environment_has_loaded() {
@@ -810,7 +878,7 @@ async fn shared_java_waits_for_an_abandoned_launcher_before_replacing_the_worksp
     let old = state.peer();
     let id = h.mgr.servers()[0].id;
     let external = tempfile::tempdir().unwrap();
-    h.mgr.set_content_roots(vec![dunce::canonicalize(external.path()).unwrap()]);
+    h.mgr.set_content_roots(vec![ide_core::canonicalize(external.path()).unwrap()]);
     eventually(|| h.mgr.servers().iter().all(|s| s.id != id)).await;
     h.open("Another.java", "class Another {}");
     let mut transition = tokio::spawn({
@@ -955,7 +1023,7 @@ async fn java_classpath_does_not_retry_permanently_unavailable_servers() {
 async fn external_maven_import_joins_the_opened_root_without_replacing_discovery() {
     let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
     let external = tempfile::tempdir().unwrap();
-    let external = dunce::canonicalize(external.path()).unwrap();
+    let external = ide_core::canonicalize(external.path()).unwrap();
     std::fs::write(external.join("pom.xml"), "<project><artifactId>b</artifactId></project>").unwrap();
     let outside = external.join("src/Main.java");
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
@@ -990,7 +1058,7 @@ async fn shared_java_external_roots_reach_initialization_queries_and_watches() {
     let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
     h.mgr.set_jdtls_shared_hook(Box::new(|| true));
     let external = tempfile::tempdir().unwrap();
-    let external = dunce::canonicalize(external.path()).unwrap();
+    let external = ide_core::canonicalize(external.path()).unwrap();
     h.mgr.set_content_roots(vec![external.clone(), external.clone(), h.root.clone()]);
     let file = external.join("External.java");
     std::fs::write(&file, "class External {}").unwrap();
@@ -1081,10 +1149,14 @@ async fn virtual_java_documents_opened_during_a_toggle_attach_to_the_successor()
     );
     h.mgr.goto(doc, Pos::default(), GotoKind::Definition).await.unwrap();
     shared.store(true, Ordering::SeqCst);
+    // Hold the successor's launch: the old instance is retired and the new one not up yet.
+    let gate = Arc::new(Gate::default());
+    *state.launch_gate.lock() = Some(gate.clone());
     let toggle = tokio::spawn({
         let manager = h.mgr.clone();
         async move { manager.reconfigure().await }
     });
+    eventually(|| gate.entered()).await;
     let mut opened = Vec::new();
     for uri in uris {
         let manager = h.mgr.clone();
@@ -1102,6 +1174,7 @@ async fn virtual_java_documents_opened_during_a_toggle_attach_to_the_successor()
             doc
         })
         .collect();
+    gate.open();
     toggle.await.unwrap();
     eventually(|| state.docs.lock().len() == docs.len() + 1).await;
     assert_eq!(h.mgr.servers().len(), 1);
@@ -1208,6 +1281,54 @@ async fn documents_open_on_a_server_are_left_out_of_watched_file_changes() {
     h.mgr.shutdown_all().await;
 }
 
+/// While a VCS command rewrites the working tree, rust-analyzer hears of watched files only once
+/// it ends (#11730); other servers at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_analyzer_hears_of_watched_files_once_the_vcs_command_ends() {
+    for (server, held_back) in [("rust-analyzer", true), ("mock", false)] {
+        let h = harness(&[(server, incremental_caps())]);
+        h.open("a.mk", "a");
+        h.wait_status(server, ServerStatus::Ready).await;
+        let s = h.launcher.state(server);
+        watch_all(&s).await;
+        let held = h.mgr.hold_watched_files();
+        let lock = h.root.join("Cargo.lock");
+        h.mgr.watched_files_changed(&[], std::slice::from_ref(&lock), &[], &[]);
+        if held_back {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(s.notified("workspace/didChangeWatchedFiles").is_empty());
+            drop(held);
+        }
+        eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+        assert_eq!(
+            s.notified("workspace/didChangeWatchedFiles")[0]["changes"],
+            json!([{ "uri": uri_of(&lock), "type": 2 }])
+        );
+        h.mgr.shutdown_all().await;
+    }
+
+    // A server restarted meanwhile doesn't hear of what its previous run was to be told.
+    let h = harness(&[("rust-analyzer", incremental_caps())]);
+    h.open("a.mk", "a");
+    h.wait_status("rust-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("rust-analyzer");
+    watch_all(&s).await;
+    let held = h.mgr.hold_watched_files();
+    let (stale, fresh) = (h.root.join("stale.mk"), h.root.join("fresh.mk"));
+    h.mgr.watched_files_changed(&[], std::slice::from_ref(&stale), &[], &[]);
+    let id = h.mgr.servers()[0].id;
+    h.mgr.restart(id).await.unwrap();
+    drop(held);
+    watch_all(&s).await;
+    h.mgr.watched_files_changed(&[], std::slice::from_ref(&fresh), &[], &[]);
+    eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+    assert_eq!(
+        s.notified("workspace/didChangeWatchedFiles"),
+        [json!({ "changes": [{ "uri": uri_of(&fresh), "type": 2 }] })]
+    );
+    h.mgr.shutdown_all().await;
+}
+
 async fn watch_all(s: &MockState) {
     s.peer()
         .request::<_, Value>(
@@ -1266,7 +1387,7 @@ async fn open_document_watches_resolve_path_aliases() {
         }
         let mut aliases = vec![path.clone()];
         let case_alias = h.root.join("mixed.mk");
-        if dunce::canonicalize(&case_alias).ok() == Some(path.clone()) {
+        if ide_core::canonicalize(&case_alias).ok() == Some(path.clone()) {
             aliases.push(case_alias);
         }
         #[cfg(unix)]
@@ -1556,7 +1677,7 @@ async fn registered_file_watchers_choose_the_changes_a_server_hears_of() {
     h.wait_status("mock", ServerStatus::Ready).await;
     let s = h.launcher.state("mock");
     let outside = tempfile::tempdir().unwrap();
-    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
     let external = outside.join("venv/lib/site-packages");
     s.peer()
         .request::<_, Value>(
@@ -1695,6 +1816,23 @@ async fn initialize_and_incremental_sync() {
     assert_eq!(infos[0].status, ServerStatus::Ready);
 }
 
+/// java-analyzer imports right after `initialize`, so what the import depends on (the selected
+/// Maven profiles) is there already.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_analyzer_initializes_with_its_settings() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.initialization_options = Some(toml::Value::try_from(json!({ "maven": { "useCli": false } })).unwrap());
+        cfg.settings = Some(json!({ "maven": { "profiles": ["test"] } }));
+    });
+    h.open("Main.java", "class Main {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("java-analyzer");
+    let expected = json!({ "maven": { "useCli": false, "profiles": ["test"] } });
+    assert_eq!(s.requested("initialize")[0]["initializationOptions"], expected);
+    eventually(|| !s.notified("workspace/didChangeConfiguration").is_empty()).await;
+    assert_eq!(s.notified("workspace/didChangeConfiguration"), vec![json!({ "settings": expected })]);
+}
+
 /// Pyright, told the client has workspace folders, asks for its configuration and loads the
 /// workspace only after a `workspace/didChangeConfiguration`: every server gets one at startup.
 #[tokio::test(flavor = "multi_thread")]
@@ -1743,6 +1881,41 @@ async fn full_sync_and_desync_recovery() {
     // A change that does not fit the tracked text forces a full resync from the source of truth.
     h.mgr.did_change(doc, 3, &[change(rng(7, 0, 7, 0), "zz")], &|| "truth".to_owned());
     eventually(|| full.docs.lock()[&uri] == "truth" && inc.docs.lock()[&uri] == "truth").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_static_methods_supplement_only_missing_method_proposals() {
+    let mut caps = incremental_caps();
+    caps["completionProvider"] = json!({});
+    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.staticMethods"]});
+    let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
+    let (doc, _) = h.open("A.java", "Collectors.to");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let server = h.launcher.state("jdtls");
+    server.respond("textDocument/completion", json!([{"label":"var","kind":15}]));
+    server.respond(
+        "workspace/executeCommand",
+        json!([{
+            "label":"toList", "kind":2,
+            "additionalTextEdits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},
+                                    "newText":"import java.util.stream.Collectors;\n"}]
+        }]),
+    );
+    let list = h.mgr.completion(doc, Pos::new(0, 13), None, Default::default()).await.unwrap();
+    assert!(list.items.iter().any(|i| i.label == "var"));
+    assert!(list.items.iter().any(|i| i.label == "toList" && i.additional_edits.len() == 1));
+    server.respond("textDocument/completion", json!([{"label":"toSet","kind":2}]));
+    let list = h.mgr.completion(doc, Pos::new(0, 11), None, Default::default()).await.unwrap();
+    assert_eq!(list.items.len(), 1);
+    assert_eq!(list.items[0].label, "toSet");
+    assert_eq!(
+        server
+            .requested("workspace/executeCommand")
+            .iter()
+            .filter(|p| p["command"] == "openidea.java.staticMethods")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1856,8 +2029,11 @@ async fn unsupported_feature_names_the_running_servers_that_lack_it() {
     let e = h.mgr.inline_completion(doc, Pos::new(0, 10), false, Default::default()).await.unwrap_err();
     assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
     assert_eq!(e.message, "plain, other doesn't support inline completion");
-    let e =
-        h.mgr.type_hierarchy(doc, Pos::new(0, 4), HierarchyDirection::Incoming, Default::default()).await.unwrap_err();
+    let e = h
+        .mgr
+        .type_hierarchy(doc, Pos::new(0, 4), HierarchyDirection::Incoming, true, Default::default())
+        .await
+        .unwrap_err();
     assert_eq!(e.message, "plain, other doesn't support type hierarchy");
 }
 
@@ -3156,6 +3332,27 @@ async fn gives_up_after_repeated_crashes_and_manual_restart_works() {
     assert_eq!(h.mgr.servers()[0].status, ServerStatus::Ready);
 }
 
+/// Asking for a file's running server registers one without starting it (#13637).
+#[tokio::test(flavor = "multi_thread")]
+async fn restarting_a_server_nothing_has_needed_starts_no_process() {
+    let h = harness_for("java", "java", &[("mock", incremental_caps())], &[]);
+    assert!(!h.mgr.has_java_server(&[h.root.join("A.java")]));
+    let id = h.mgr.servers()[0].id;
+    assert_eq!(h.mgr.used_servers().len(), 0);
+    h.mgr.restart(id).await.unwrap();
+    let s = h.launcher.state("mock");
+    assert_eq!(s.launches.load(Ordering::SeqCst), 0);
+
+    h.open("A.java", "x");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    assert_eq!(h.mgr.used_servers().len(), 1);
+    // Stopped by the user it stays listed, and a restart starts it.
+    h.mgr.stop(id).await.unwrap();
+    assert_eq!(h.mgr.used_servers()[0].status, ServerStatus::Stopped);
+    h.mgr.restart(id).await.unwrap();
+    assert_eq!(s.launches.load(Ordering::SeqCst), 2);
+}
+
 /// One malformed diagnostic costs only itself, not the file's other problems.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_malformed_diagnostic_does_not_drop_the_others() {
@@ -3239,7 +3436,7 @@ async fn withdrawn_editor_decoration_requests_are_asked_again() {
                 "textDocument/inlayHint" => {
                     mgr.inlay_hints(doc, Range::new(Pos::new(0, 0), Pos::new(0, 9))).await.map(|v| v.len() == 1)
                 }
-                _ => mgr.code_lens(doc).await.map(|v| v.len() == 1),
+                _ => mgr.code_lens(doc, true).await.map(|v| v.len() == 1),
             }
         });
         eventually(|| !s.requested(method).is_empty()).await;
@@ -3298,6 +3495,52 @@ async fn semantic_tokens_are_updated_with_deltas() {
     h.mgr.semantic_tokens(doc).await.unwrap();
     assert_eq!(s.requested(DELTA).len(), deltas);
     assert_eq!(s.requested(FULL).len(), 4);
+}
+
+/// A server that can't send a whole file's tokens (gopls refuses files over 100 KB) but answers
+/// ranges: the document is asked by range from then on, without a whole-file request each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_tokens_fall_back_to_ranges_when_the_whole_file_fails() {
+    let mut caps = incremental_caps();
+    caps["semanticTokensProvider"]["range"] = json!(true);
+    let h = harness(&[("mock", caps)]);
+    let (doc, _) = h.open("a.mk", "let x = 1\nlet y = 2\nlet z = 3");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    const FULL: &str = "textDocument/semanticTokens/full";
+    const RANGE: &str = "textDocument/semanticTokens/range";
+
+    s.errors.lock().insert(FULL.into(), (0, "semantic tokens: range a.mk too large (258839 > 100000)".into()));
+    let answer = h.mgr.semantic_tokens(doc).await.unwrap().unwrap();
+    assert!(answer.by_range && answer.data.is_empty());
+    assert_eq!(answer.token_types, ["function", "variable"]);
+
+    // Range answers are relative to the start of the file, like whole-file ones.
+    s.respond(RANGE, json!({ "data": [1, 4, 1, 1, 1, 1, 4, 1, 0, 0] }));
+    let lines = Range::new(Pos::new(1, 0), Pos::new(2, 9));
+    let tokens = h.mgr.semantic_tokens_range(doc, lines, CancellationToken::new()).await.unwrap().unwrap();
+    assert_eq!(tokens.data, [1, 4, 1, 1, 1, 2, 4, 1, 0, 0]);
+    assert_eq!(
+        s.requested(RANGE)[0]["range"],
+        json!({"start":{"line":1,"character":0},"end":{"line":2,"character":9}})
+    );
+
+    // The whole file is not asked again for this server instance.
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().unwrap().by_range);
+    assert_eq!(s.requested(FULL).len(), 1);
+}
+
+/// Without range support a failed whole-file request stays an error: there is nothing to fall back to.
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_tokens_without_range_support_report_the_failure() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "let x = 1");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    s.errors.lock().insert("textDocument/semanticTokens/full".into(), (0, "too large".into()));
+    assert!(h.mgr.semantic_tokens(doc).await.is_err());
+    let lines = Range::new(Pos::new(0, 0), Pos::new(0, 9));
+    assert!(h.mgr.semantic_tokens_range(doc, lines, CancellationToken::new()).await.unwrap().is_none());
 }
 
 /// A server disabled in settings while its crash backoff is still sleeping stays gone: the
@@ -3622,6 +3865,27 @@ async fn eslint_configuration_includes_workspace_folder() {
     );
     let other: Value = h.launcher.state("mock").peer().request("workspace/configuration", items, None).await.unwrap();
     assert_eq!(other, json!([{ "flag": true, "nested": { "deep": 1 } }]));
+}
+
+/// Pyright asks only for `python`: the interpreter is at the top of the options, the analysis
+/// settings are under `settings` (#11280).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_section_kept_in_both_places_is_answered_whole() {
+    let h = harness_configured("mock", "mk", &[("mock", incremental_caps())], |cfg| {
+        cfg.initialization_options = Some(
+            toml::Value::try_from(json!({
+                "python": { "pythonPath": "/env/python", "analysis": { "logLevel": "Trace" } },
+                "settings": { "python": { "analysis": { "extraPaths": ["/deps/lib"], "logLevel": "Error" } } },
+            }))
+            .unwrap(),
+        );
+    });
+    h.open("a.mk", "x");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let items = json!({ "items": [{ "section": "python" }, { "section": "python.analysis" }] });
+    let answer: Value = h.launcher.state("mock").peer().request("workspace/configuration", items, None).await.unwrap();
+    let analysis = json!({ "extraPaths": ["/deps/lib"], "logLevel": "Trace" });
+    assert_eq!(answer, json!([{ "pythonPath": "/env/python", "analysis": analysis }, analysis]));
 }
 
 /// The server's own section is answered with its own settings block, not with the whole
@@ -4332,7 +4596,7 @@ async fn library_classes_in_jars_open_as_their_source_or_decompiled() {
 async fn library_classes_without_sources_open_decompiled_by_a_running_jdtls() {
     use std::io::Write;
     let repo = tempfile::tempdir().unwrap();
-    let jar = dunce::canonicalize(repo.path()).unwrap().join("acme/lib/1.0/lib-1.0.jar");
+    let jar = ide_core::canonicalize(repo.path()).unwrap().join("acme/lib/1.0/lib-1.0.jar");
     std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
     zip.start_file("acme/Thing.class", zip::write::SimpleFileOptions::default()).unwrap();
@@ -4816,6 +5080,29 @@ async fn exception_breakpoints_send_the_whole_list_and_decode_states() {
         client.set(&stream_launch_target(), &specs).await.unwrap_err(),
         ide_jvm_inspect::InspectError::NoSession
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn class_redefiner_sends_the_files_and_decodes_the_refusal() {
+    use ide_jvm_inspect::{ClassRedefiner, RedefinedClasses};
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    let (_, path) = h.open("Sample.java", "class Sample {}");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let client = ide_lsp::JdtClassRedefiner::new(h.mgr.clone(), path);
+    let files = [PathBuf::from("/out/A.class")];
+    s.respond("workspace/executeCommand", json!({"ok": {"classes": ["a.A"]}}));
+    let reloaded = client.redefine(&stream_launch_target(), &files).await.unwrap();
+    assert_eq!(reloaded, RedefinedClasses { classes: vec!["a.A".into()], error: None });
+    let asked = s.requested("workspace/executeCommand");
+    assert_eq!(asked[0]["command"], "openidea.jvm.redefine");
+    assert_eq!(
+        asked[0]["arguments"],
+        json!([{"pid": 42, "host": null, "port": null, "generation": 3}, {"files": ["/out/A.class"]}])
+    );
+    s.respond("workspace/executeCommand", json!({"ok": {"classes": ["a.A"], "error": "Add method not implemented"}}));
+    let refused = client.redefine(&stream_launch_target(), &files).await.unwrap();
+    assert_eq!(refused.error.as_deref(), Some("Add method not implemented"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5375,6 +5662,51 @@ async fn java_implementations_come_from_sources_first() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn java_library_class_markers_take_one_request() {
+    const MARKERS: &str = "openidea.java.implementationMarkers";
+    let library = "jdt://contents/lib.jar/zoo/Repo.class?=p/lib.jar%3Czoo%28Repo.class";
+    let text = "package zoo;\ninterface Repo {\n    void save();\n}\n";
+    let own = "jdt://contents/lib.jar/zoo/RepoImpl.class?=p/lib.jar%3Czoo%28RepoImpl.class";
+    for commands in [json!([MARKERS]), json!([])] {
+        let supported = commands != json!([]);
+        let caps = json!({
+            "textDocumentSync": 1,
+            "implementationProvider": true,
+            "executeCommandProvider": { "commands": commands },
+        });
+        let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
+        h.open("App.java", "class App {}\n");
+        h.wait_status("jdtls", ServerStatus::Ready).await;
+        let s = h.launcher.state("jdtls");
+        *s.responder.lock() = Some(Arc::new(move |_, method, params| match method {
+            "java/classFileContents" => Some(json!(text)),
+            "workspace/executeCommand" if params["command"] == MARKERS => {
+                let zero = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } });
+                Some(json!([[{ "uri": own, "range": zero }], []]))
+            }
+            _ => None,
+        }));
+        h.mgr.virtual_document(library).await.unwrap();
+        let doc = DocId::next();
+        h.mgr.did_open_virtual(doc, library, &h.lang, 1, text);
+        let at = [Pos::new(1, 10), Pos::new(2, 9)];
+        let found = h.mgr.goto_each(GotoKind::Implementation, doc, &at, Default::default()).await;
+        if supported {
+            let found = found.unwrap();
+            assert_eq!(found[0].iter().map(|l| l.uri.as_deref()).collect::<Vec<_>>(), [Some(own)]);
+            assert!(found[1].is_empty());
+            let asked: Vec<_> =
+                s.requested("workspace/executeCommand").into_iter().filter(|r| r["command"] == MARKERS).collect();
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0]["arguments"], json!([library, [[1, 10], [2, 9]]]));
+        } else {
+            assert_eq!(found.unwrap_err().kind, ide_core::error::ErrorKind::Unavailable);
+        }
+        assert!(s.requested("textDocument/implementation").is_empty(), "no search through the JDK");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn java_dependency_implementations_point_at_the_method() {
     let caps = json!({
         "textDocumentSync": 1,
@@ -5435,7 +5767,7 @@ async fn formatting_a_snapshot_never_changes_an_open_document() {
         "textDocument/formatting",
         json!([{ "range": { "start": { "line": 0, "character": 4 }, "end": { "line": 0, "character": 5 } }, "newText": "X" }]),
     );
-    let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None };
+    let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
     let edits = h.mgr.format_text(&path, &LanguageId("mock".into()), "🙂b\n", options).await.unwrap();
     assert_eq!(edits, vec![ide_core::TextEdit { range: rng(0, 2, 0, 3), new_text: "X".into() }]);
 
@@ -5464,7 +5796,7 @@ async fn snapshot_diagnostics_retries_when_the_server_withdraws_a_pull() {
         std::fs::write(&path, "clean disk\n").unwrap();
         let (mgr, request_path, language) = (h.mgr.clone(), path.clone(), h.lang.clone());
         let request = tokio::spawn(async move {
-            mgr.snapshot_diagnostics(&request_path, &language, "bad\n", &CancellationToken::new()).await
+            mgr.snapshot_diagnostics(&request_path, &language, "bad\n", false, &CancellationToken::new()).await
         });
 
         // The first request was withdrawn, and the retry is now in flight. Stop withdrawing.
@@ -5495,7 +5827,8 @@ async fn cancelling_a_withdrawn_snapshot_diagnostics_pull_stops_retries() {
     std::fs::write(&path, "clean disk\n").unwrap();
     let token = CancellationToken::new();
     let (mgr, language, cancel) = (h.mgr.clone(), h.lang.clone(), token.clone());
-    let request = tokio::spawn(async move { mgr.snapshot_diagnostics(&path, &language, "bad\n", &cancel).await });
+    let request =
+        tokio::spawn(async move { mgr.snapshot_diagnostics(&path, &language, "bad\n", false, &cancel).await });
     eventually(|| s.requested("textDocument/diagnostic").len() >= 2).await;
     token.cancel();
     assert_eq!(request.await.unwrap().unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
@@ -5517,10 +5850,12 @@ async fn snapshot_diagnostics_retries_are_bounded_when_the_server_stays_busy() {
     let path = h.root.join("a.mk");
     std::fs::write(&path, "clean disk\n").unwrap();
     let token = CancellationToken::new();
-    let result =
-        tokio::time::timeout(Duration::from_secs(5), h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", &token))
-            .await
-            .expect("a withdrawn diagnostic pull must not retry indefinitely");
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &token),
+    )
+    .await
+    .expect("a withdrawn diagnostic pull must not retry indefinitely");
     assert!(result.is_err(), "a withdrawn response is not a clean report");
     assert!(s.requested("textDocument/diagnostic").len() >= 2);
     let opens = uris(&s.notified("textDocument/didOpen"));
@@ -5568,7 +5903,7 @@ async fn snapshot_diagnostics_collect_pull_and_push_without_publishing_problems(
     };
     let language = LanguageId("mock".into());
     let cancel = Default::default();
-    let (result, shadow) = tokio::join!(h.mgr.snapshot_diagnostics(&path, &language, "🙂bad\n", &cancel), send);
+    let (result, shadow) = tokio::join!(h.mgr.snapshot_diagnostics(&path, &language, "🙂bad\n", false, &cancel), send);
     assert_ne!(shadow, live);
     let mut items = result.unwrap();
     items.sort_by(|a, b| a.message.cmp(&b.message));
@@ -5581,6 +5916,351 @@ async fn snapshot_diagnostics_collect_pull_and_push_without_publishing_problems(
         event,
         IdeEvent::Diagnostics { items, .. } if !items.is_empty()
     )));
+}
+
+fn pull_caps() -> Value {
+    let mut caps = incremental_caps();
+    caps["diagnosticProvider"] = json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
+    caps
+}
+
+/// A server that sees the text twice, under the file's name and a copy's, reports declarations
+/// the file doesn't have twice: a snapshot the editor already shows is checked as that document.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_equal_to_the_open_document_is_checked_as_that_document() {
+    let h = harness(&[("mock", pull_caps())]);
+    let s = h.launcher.state("mock");
+    *s.responder.lock() = Some(pull_responder());
+    let (_, path) = h.open("a.mk", "bad\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let uri = uri_of(&path);
+
+    let items = h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\r\n", false, &Default::default()).await.unwrap();
+    assert_eq!(items.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["bad"]);
+    assert_eq!(uris(&s.notified("textDocument/didOpen")), std::slice::from_ref(&uri));
+    assert!(s.notified("textDocument/didClose").is_empty());
+    assert!(uris(&s.requested("textDocument/diagnostic")).iter().all(|asked| *asked == uri));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_equal_to_the_closed_file_is_checked_as_that_file_without_publishing_problems() {
+    let h = harness(&[("mock", pull_caps())]);
+    let s = h.launcher.state("mock");
+    *s.responder.lock() = Some(pull_responder());
+    let path = h.root.join("a.mk");
+    let uri = uri_of(&path);
+    let items = h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", true, &Default::default()).await.unwrap();
+    assert_eq!(items.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["bad"]);
+    assert_eq!(uris(&s.notified("textDocument/didOpen")), std::slice::from_ref(&uri));
+    eventually(|| uris(&s.notified("textDocument/didClose")) == std::slice::from_ref(&uri)).await;
+    assert_eq!(shown(&h, &path, "mock"), None);
+}
+
+/// What a server published is not known to be about the text it has now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_publishes_checks_a_copy_of_a_snapshot_equal_to_the_document() {
+    let h = harness(&[("push", incremental_caps())]);
+    let s = h.launcher.state("push");
+    let (_, path) = h.open("a.mk", "bad\n");
+    h.wait_status("push", ServerStatus::Ready).await;
+    h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &Default::default()).await.unwrap();
+    let opened = uris(&s.notified("textDocument/didOpen"));
+    assert_eq!(opened.len(), 2);
+    assert_ne!(opened[1], uri_of(&path));
+}
+
+/// The answer is about the text at the time: an edit made meanwhile must not pass for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_is_checked_again_as_a_copy_when_the_document_changes_meanwhile() {
+    let h = harness(&[("mock", pull_caps())]);
+    let s = h.launcher.state("mock");
+    *s.responder.lock() = Some(pull_responder());
+    let (doc, path) = h.open("a.mk", "bad\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    // The document's own first check is not the one to hold.
+    eventually(|| shown(&h, &path, "mock") == Some(vec!["bad".into()])).await;
+    let uri = uri_of(&path);
+    let gate = Arc::new(Gate::default());
+    let (held, live, answer) = (gate.clone(), uri.clone(), pull_responder());
+    *s.responder.lock() = Some(Arc::new(move |s, method, params| {
+        if method == "textDocument/diagnostic" && params["textDocument"]["uri"] == live {
+            held.hold();
+        }
+        answer(s, method, params)
+    }));
+    let edit = async {
+        eventually(|| gate.entered()).await;
+        h.mgr.did_change(doc, 2, &[change(rng(0, 0, 0, 3), "clean")], &|| unreachable!());
+        gate.open();
+    };
+    let cancel = Default::default();
+    let (items, ()) = tokio::join!(h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &cancel), edit);
+    assert_eq!(items.unwrap().iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["bad"]);
+    assert_eq!(uris(&s.notified("textDocument/didOpen")).len(), 2, "the copy");
+}
+
+/// java-analyzer over the files on disk and the open ones: a class is reported in every file
+/// declaring it but the first, copies coming last, and `workspace/symbol` lists them all, with the
+/// fields (`int Name;`) of that name.
+fn java_duplicates(root: &Path) -> Responder {
+    let root = root.to_path_buf();
+    Arc::new(move |s, method, params| {
+        let mut files: Vec<(String, String)> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .map(|p| (uri_of(&p), std::fs::read_to_string(&p).unwrap()))
+            .collect();
+        files.sort();
+        for (uri, text) in s.docs.lock().iter() {
+            match files.iter_mut().find(|(known, _)| known == uri) {
+                Some(file) => file.1 = text.clone(),
+                None => files.push((uri.clone(), text.clone())),
+            }
+        }
+        let classes = |text: &str| -> Vec<(usize, String)> {
+            let named = |(i, l): (usize, &str)| Some((i, l.strip_prefix("class ")?.split(' ').next()?.to_owned()));
+            text.lines().enumerate().filter_map(named).collect()
+        };
+        match method {
+            "workspace/symbol" => {
+                let named = |(uri, text): &(String, String)| {
+                    let query = params["query"].as_str().unwrap();
+                    let class = classes(text).iter().any(|(_, c)| c == query);
+                    (class || text.contains(&format!("int {query};"))).then(|| {
+                        json!({ "name": query, "kind": if class { 5 } else { 8 }, "containerName": "demo", "location": { "uri": uri, "range": {
+                            "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0} } } })
+                    })
+                };
+                Some(files.iter().filter_map(named).collect())
+            }
+            "textDocument/diagnostic" => {
+                let at = files.iter().position(|(uri, _)| params["textDocument"]["uri"] == *uri).unwrap();
+                let mut seen: Vec<String> =
+                    files[..at].iter().flat_map(|(_, text)| classes(text)).map(|(_, c)| c).collect();
+                let mut items = Vec::new();
+                for (line, class) in classes(&files[at].1) {
+                    if seen.contains(&class) {
+                        items.push(json!({ "range": {
+                            "start": {"line": line, "character": 6}, "end": {"line": line, "character": 6 + class.len()} },
+                            "severity": 1, "code": "duplicate-class", "message": format!("duplicate class: demo.{class}") }));
+                    }
+                    seen.push(class);
+                }
+                Some(json!({ "kind": "full", "items": items }))
+            }
+            _ => None,
+        }
+    })
+}
+
+/// An open document whose file is gone still counts, and so does a file reached through a link.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_java_snapshot_knows_deleted_open_files_and_linked_paths() {
+    let (two, staged) = ("class Two {}\n", "class Two { }\n");
+    let mut caps = pull_caps();
+    caps["workspaceSymbolProvider"] = json!(true);
+    let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+    std::fs::create_dir(h.root.join("src")).unwrap();
+    std::fs::write(h.root.join("src/Two.java"), two).unwrap();
+    *h.launcher.state("java-analyzer").responder.lock() = Some(java_duplicates(&h.root.join("src")));
+    std::os::unix::fs::symlink(h.root.join("src"), h.root.join("link")).unwrap();
+    let check = async |path: &str| {
+        let path = h.root.join(path);
+        h.mgr.snapshot_diagnostics(&path, &h.lang, staged, false, &Default::default()).await.unwrap().len()
+    };
+    assert_eq!(check("src/Two.java").await, 0);
+    assert_eq!(check("link/Two.java").await, 0, "through a link");
+
+    let (_, other) = h.open("src/Z.java", two);
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    if other.exists() {
+        std::fs::remove_file(&other).unwrap();
+    }
+    assert_eq!(check("src/Two.java").await, 1, "open but deleted");
+}
+
+/// Such a server has the text the document was opened with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_takes_no_changes_checks_a_copy_of_the_edited_document() {
+    let mut caps = pull_caps();
+    caps["textDocumentSync"] = json!({ "openClose": true, "change": 0 });
+    let h = harness(&[("mock", caps)]);
+    *h.launcher.state("mock").responder.lock() = Some(pull_responder());
+    let (doc, path) = h.open("a.mk", "clean\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    h.mgr.did_change(doc, 2, &[change(rng(0, 0, 0, 5), "bad")], &|| unreachable!());
+    let items = h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &Default::default()).await.unwrap();
+    assert_eq!(items.len(), 1);
+}
+
+/// One of the two answers failing must not hide what the other has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_java_snapshot_keeps_the_findings_of_the_answer_that_did_not_fail() {
+    for own_fails in [true, false] {
+        let h = harness_for("java", "java", &[("java-analyzer", pull_caps())], &[]);
+        let s = h.launcher.state("java-analyzer");
+        *s.responder.lock() = Some(pull_responder());
+        let (_, path) = h.open("Two.java", "bad\n");
+        h.wait_status("java-analyzer", ServerStatus::Ready).await;
+        eventually(|| shown(&h, &path, "java-analyzer") == Some(vec!["bad".into()])).await;
+        let (live, answer) = (uri_of(&path), pull_responder());
+        *s.responder.lock() = Some(Arc::new(move |s, method, params| {
+            let fails = method == "textDocument/diagnostic" && (params["textDocument"]["uri"] == live) == own_fails;
+            if fails { Some(json!({ "items": "not a list" })) } else { answer(s, method, params) }
+        }));
+        let items = h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &Default::default()).await.unwrap();
+        assert_eq!(items.len(), 1, "own fails: {own_fails}");
+    }
+}
+
+/// A copy that could not be checked is a failed check when the file itself has nothing to show for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_java_snapshot_fails_when_only_hints_are_known() {
+    for (severity, fails) in [(None, true), (Some(4), true), (Some(3), true), (Some(2), false), (Some(1), false)] {
+        let h = harness_for("java", "java", &[("java-analyzer", pull_caps())], &[]);
+        let (_, path) = h.open("Two.java", "class Two {}\n");
+        h.wait_status("java-analyzer", ServerStatus::Ready).await;
+        let live = uri_of(&path);
+        *h.launcher.state("java-analyzer").responder.lock() = Some(Arc::new(move |_, method, params| {
+            (method == "textDocument/diagnostic").then(|| {
+                let item = |severity: i32| {
+                    json!({ "range": {"start":{"line":0,"character":0},"end":{"line":0,"character":5}},
+                            "severity": severity, "message": "found" })
+                };
+                let own = params["textDocument"]["uri"] == live;
+                let items: Vec<_> = severity.into_iter().map(item).collect();
+                json!({ "kind": "full", "items": if own { json!(items) } else { json!("not a list") } })
+            })
+        }));
+        let checked = h.mgr.snapshot_diagnostics(&path, &h.lang, "class Two {}\n", false, &Default::default()).await;
+        assert_eq!(checked.is_err(), fails, "{severity:?}");
+    }
+}
+
+/// What the file declares after an edit is no reason to drop what the copy was reported for before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_java_snapshot_keeps_duplicates_when_the_document_changes_meanwhile() {
+    let mut caps = pull_caps();
+    caps["workspaceSymbolProvider"] = json!(true);
+    let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+    let s = h.launcher.state("java-analyzer");
+    let (doc, path) = h.open("One.java", "class One {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let gate = Arc::new(Gate::default());
+    let (held, answer) = (gate.clone(), java_duplicates(&h.root));
+    *s.responder.lock() = Some(Arc::new(move |s, method, params| {
+        if method == "workspace/symbol" && params["query"] == "One" {
+            held.hold();
+        }
+        answer(s, method, params)
+    }));
+    let edit = async {
+        eventually(|| gate.entered()).await;
+        h.mgr.did_change(doc, 2, &[change(rng(1, 0, 1, 0), "class Helper {}\n")], &|| unreachable!());
+        gate.open();
+    };
+    let staged = "class One { }\nclass Helper {}\nclass Helper { }\n";
+    let cancel = Default::default();
+    let (items, ()) = tokio::join!(h.mgr.snapshot_diagnostics(&path, &h.lang, staged, false, &cancel), edit);
+    let lines: Vec<_> = items.unwrap().iter().map(|d| d.range.start.line).collect();
+    assert!(lines.contains(&2), "{lines:?}");
+}
+
+/// The server a document from outside the project is read from is the last configured one that
+/// named it, not the last to answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_symbols_virtual_document_is_read_from_the_same_server_whichever_answers_last() {
+    let uri = "lib:/p/Outer.mk";
+    let caps = json!({
+        "workspaceSymbolProvider": true,
+        "textDocumentSync": 1,
+        "workspace": { "textDocumentContent": { "schemes": ["lib"] } },
+    });
+    for late in ["first", "second"] {
+        let h = harness(&[("first", caps.clone()), ("second", caps.clone())]);
+        h.open("a.mk", "a\n");
+        let gate = Arc::new(Gate::default());
+        for name in ["first", "second"] {
+            h.wait_status(name, ServerStatus::Ready).await;
+            let gate = gate.clone();
+            *h.launcher.state(name).responder.lock() = Some(Arc::new(move |_, method, _| match method {
+                "workspace/symbol" => {
+                    if name == late {
+                        gate.hold();
+                    }
+                    Some(json!([{ "name": "Outer", "kind": 5, "location": { "uri": uri, "range": {
+                        "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0} } } }]))
+                }
+                "workspace/textDocumentContent" => Some(json!({ "text": format!("from {name}\n") })),
+                _ => None,
+            }));
+        }
+        let early = h.launcher.state(if late == "first" { "second" } else { "first" });
+        let answer = async {
+            eventually(|| gate.entered() && !early.requested("workspace/symbol").is_empty()).await;
+            // The other answer is on its way; let it be handled first.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            gate.open();
+        };
+        let (symbols, ()) = tokio::join!(h.mgr.workspace_symbols("Outer", CancellationToken::new()), answer);
+        assert_eq!(symbols.unwrap().len(), 2);
+        assert_eq!(h.mgr.virtual_document(uri).await.unwrap().text, "from second\n", "{late} answers last");
+    }
+}
+
+/// The file a snapshot stands in for is no other declaration of its classes; another file is,
+/// whichever of the two java-analyzer reports it in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_java_snapshot_reports_only_classes_another_file_declares() {
+    let two = "package demo;\nclass Two {}\nclass Helper {}\n";
+    let staged = "package demo;\nclass Two { }\nclass Helper {}\n";
+    let other = "package demo;\nclass Helper {}\n";
+    // What is checked, the files on disk, the snapshot of the first and the lines reported.
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a [u32]);
+    let cases: &[Case] = &[
+        ("the committed file", &[("Two.java", two)], two, &[]),
+        ("a partly staged file", &[("Two.java", two)], staged, &[]),
+        ("an earlier file", &[("Two.java", two), ("A.java", other)], two, &[2]),
+        ("a later file", &[("Two.java", two), ("Z.java", other)], two, &[2]),
+        ("an earlier file, partly staged", &[("Two.java", two), ("A.java", other)], staged, &[2]),
+        ("a later file, partly staged", &[("Two.java", two), ("Z.java", other)], staged, &[2]),
+        ("the working file dropped it", &[("Two.java", "class Two {}\n"), ("Z.java", other)], staged, &[2]),
+        ("twice in the snapshot", &[("Two.java", "class Two {}\n")], "class Two {}\nclass Two { }\n", &[1]),
+        ("twice, neither in the file", &[("Two.java", "class Two {}\n")], "class Helper {}\nclass Helper { }\n", &[1]),
+        ("twice, a field in the file", &[("Two.java", "int Helper;\n")], "class Helper {}\nclass Helper { }\n", &[1]),
+        ("a file named like a copy", &[("Two.java", two), (".openidea-Extra.java", other)], staged, &[2]),
+    ];
+    // An executable under another server's name, and a server that can't list symbols.
+    let servers = [("java-analyzer", true), ("jdtls", true), ("java-analyzer", false)];
+    for (case, files, snapshot, lines) in cases {
+        for ((server, symbols), open) in servers.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+            // Without symbols it can't tell, and what the copy is reported for stays.
+            if !symbols && *case != cases[0].0 {
+                continue;
+            }
+            let mut caps = pull_caps();
+            caps["workspaceSymbolProvider"] = json!(symbols);
+            let h = harness_configured("java", "java", &[(server, caps)], |cfg| {
+                cfg.command = "/tools/java-analyzer".into()
+            });
+            for (name, text) in *files {
+                std::fs::write(h.root.join(name), text).unwrap();
+            }
+            *h.launcher.state(server).responder.lock() = Some(java_duplicates(&h.root));
+            let path = h.root.join("Two.java");
+            if open {
+                h.open("Two.java", files[0].1);
+                h.wait_status(server, ServerStatus::Ready).await;
+            }
+            let on_disk = !open && *snapshot == files[0].1;
+            let items =
+                h.mgr.snapshot_diagnostics(&path, &h.lang, snapshot, on_disk, &Default::default()).await.unwrap();
+            let found: Vec<_> = items.iter().map(|d| d.range.start.line).collect();
+            assert_eq!(found, if symbols { *lines } else { &[1, 2] }, "{case}, {server}, {symbols}, open: {open}");
+            h.mgr.shutdown_all().await;
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5727,7 +6407,11 @@ async fn navigation_rename_format_and_decorations() {
     s.respond("textDocument/formatting", json!([{ "range": r(0,10,0,11), "newText": "\n}" }]));
     let edits = h
         .mgr
-        .format(doc, None, FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None })
+        .format(
+            doc,
+            None,
+            FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false },
+        )
         .await
         .unwrap();
     assert_eq!(edits[0].range, rng(0, 10, 0, 11));
@@ -5737,7 +6421,7 @@ async fn navigation_rename_format_and_decorations() {
             .format(
                 doc,
                 Some(rng(0, 0, 1, 0)),
-                FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None }
+                FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false }
             )
             .await
             .is_err()
@@ -5753,7 +6437,7 @@ async fn navigation_rename_format_and_decorations() {
         "codeLens/resolve",
         json!({ "range": r(0,0,0,2), "command": { "title": "1 reference", "command": "mock.refs" } }),
     );
-    let lenses = h.mgr.code_lens(doc).await.unwrap();
+    let lenses = h.mgr.code_lens(doc, true).await.unwrap();
     assert_eq!(lenses.len(), 2);
     assert_eq!(lenses[0].command.as_ref().unwrap().title, "1 reference");
     assert_eq!(s.requested("codeLens/resolve").len(), 1);
@@ -6103,7 +6787,11 @@ async fn features_limit_what_a_server_is_used_for() {
     h.mgr.hover(doc, Pos::new(0, 4), Default::default()).await.unwrap();
     assert_eq!(main.requested("textDocument/hover").len(), 1);
     h.mgr
-        .format(doc, None, FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None })
+        .format(
+            doc,
+            None,
+            FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false },
+        )
         .await
         .unwrap();
     assert_eq!(main.requested("textDocument/formatting").len(), 1);
@@ -6318,7 +7006,7 @@ async fn a_cancelled_type_hierarchy_stops_the_servers_subtypes_search() {
     let cancel = ide_core::CancellationToken::new();
     let search = tokio::spawn({
         let (mgr, cancel) = (h.mgr.clone(), cancel.clone());
-        async move { mgr.type_hierarchy(doc, Pos::new(0, 6), HierarchyDirection::Outgoing, cancel).await }
+        async move { mgr.type_hierarchy(doc, Pos::new(0, 6), HierarchyDirection::Outgoing, true, cancel).await }
     });
     eventually(|| gate.entered()).await;
     cancel.cancel();
@@ -6364,10 +7052,25 @@ async fn virtual_locations_and_text_document_content() {
         "typeHierarchy/supertypes",
         json!([{ "name": "Base", "kind": 5, "uri": lib, "range": r(1,0,3,1), "selectionRange": r(1,6,1,10) }]),
     );
-    let supers =
-        h.mgr.type_hierarchy(doc, Pos::new(0, 5), HierarchyDirection::Incoming, Default::default()).await.unwrap();
+    let hierarchy = h
+        .mgr
+        .type_hierarchy(doc, Pos::new(0, 5), HierarchyDirection::Incoming, true, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(hierarchy.root.unwrap().name, "Thing");
+    let supers = hierarchy.items;
     assert_eq!(supers[0].uri.as_deref(), Some(lib));
     assert_eq!(supers[0].selection_range, rng(1, 6, 1, 10));
+    let candidate =
+        json!({ "name": "Thing", "kind": 5, "uri": uri_of(&path), "range": r(0,0,0,1), "selectionRange": r(0,0,0,1) });
+    s.respond("textDocument/prepareTypeHierarchy", json!([candidate, candidate]));
+    let several = h
+        .mgr
+        .type_hierarchy(doc, Pos::new(0, 5), HierarchyDirection::Incoming, true, Default::default())
+        .await
+        .unwrap();
+    assert!(several.root.is_none());
+    assert!(!several.items.is_empty());
 
     // Contents come from `workspace/textDocumentContent` and are cached.
     s.respond("workspace/textDocumentContent", json!({ "text": "// lib\npub struct Base;\npub struct Thing;\n" }));
@@ -6429,6 +7132,51 @@ async fn jdt_class_file_contents() {
     let source = h.mgr.virtual_document(&source_uri).await.unwrap();
     assert!(!source.decompiled);
     assert_eq!(source.title, "WithSources.java");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recompiled_class_file_is_decompiled_again() {
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    h.open("App.java", "class App {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let class = h.root.join("App.class");
+    std::fs::write(&class, b"old").unwrap();
+    let uri = uri_of(&class);
+    // jdtls keeps what it decompiled from a path until its cache is dropped.
+    let kept: Arc<Mutex<Option<String>>> = Arc::default();
+    *s.responder.lock() = Some(Arc::new({
+        let class = class.clone();
+        move |_, method, params| match method {
+            "java/classFileContents" => {
+                let read = || format!("class App {{}} // {}", std::fs::read_to_string(&class).unwrap());
+                Some(json!(kept.lock().get_or_insert_with(read).clone()))
+            }
+            "workspace/executeCommand" if params["command"] == "openidea.java.refreshArchives" => {
+                assert!(params["arguments"][0].is_string(), "without an archive the command keeps the sources");
+                *kept.lock() = None;
+                Some(json!(0))
+            }
+            _ => None,
+        }
+    }));
+    assert_eq!(h.mgr.virtual_document(&uri).await.unwrap().text, "class App {} // old");
+    assert!(!h.mgr.library_class_changed(&uri));
+    let modified = std::fs::metadata(&class).unwrap().modified().unwrap();
+    std::fs::write(&class, b"new").unwrap();
+    let file = std::fs::File::options().write(true).open(&class).unwrap();
+    file.set_modified(modified + Duration::from_secs(5)).unwrap();
+    assert!(h.mgr.library_class_changed(&uri));
+    assert_eq!(h.mgr.virtual_document(&uri).await.unwrap().text, "class App {} // new");
+    let refreshes = || {
+        s.requested("workspace/executeCommand")
+            .iter()
+            .filter(|p| p["command"] == "openidea.java.refreshArchives")
+            .count()
+    };
+    assert_eq!(refreshes(), 1);
+    h.mgr.virtual_document(&uri).await.unwrap();
+    assert_eq!(refreshes(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -6913,7 +7661,7 @@ async fn library_sources_open_as_the_class_document_of_java_analyzer() {
     write_zip(&zip, &[(entry, source)]);
     write_zip(&other_jdk, &[(entry, source)]);
     write_zip(&newer_jdk, &[(entry, "package java.util;\n\npublic class Collections {\n    void added() {}\n}\n")]);
-    let zip = dunce::canonicalize(&zip).unwrap();
+    let zip = ide_core::canonicalize(&zip).unwrap();
     let cached: PathBuf = ["cache", "java", "util", "Collections.java"].iter().fold(h.root.clone(), |p, s| p.join(s));
     std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
     std::fs::write(&cached, source).unwrap();
@@ -8184,6 +8932,77 @@ async fn covered_candidates_do_not_count_toward_the_open_limit() {
     }
 }
 
+/// Find Usages in Go: gopls's document highlights, asked once per file, tell which references
+/// write the symbol. A file it doesn't answer for keeps its usages, unclassified.
+#[tokio::test(flavor = "multi_thread")]
+async fn go_usages_are_classified_by_document_highlights() {
+    let mut caps = incremental_caps();
+    caps["documentHighlightProvider"] = json!(true);
+    let h = harness_for("go", "go", &[("gopls", caps)], &[]);
+    let other = h.root.join("other.go");
+    let silent = h.root.join("silent.go");
+    std::fs::write(&other, "package a\n\nvar _ = port\n").unwrap();
+    std::fs::write(&silent, "package a\n\nvar _ = port\n").unwrap();
+    let (doc, path) = h.open("a.go", "package a\n\nvar port = 1\n\nfunc f() { port = port }\n");
+    h.wait_status("gopls", ServerStatus::Ready).await;
+    let s = h.launcher.state("gopls");
+    let r = |line: u32, col: u32| json!({ "start": { "line": line, "character": col }, "end": { "line": line, "character": col + 4 } });
+    let (main_uri, other_uri) = (uri_of(&path), uri_of(&other));
+    s.respond(
+        "textDocument/references",
+        json!([
+            { "uri": main_uri, "range": r(4, 11) },
+            { "uri": main_uri, "range": r(4, 18) },
+            { "uri": other_uri, "range": r(2, 8) },
+            { "uri": uri_of(&silent), "range": r(2, 8) },
+        ]),
+    );
+    let written = Arc::new(AtomicBool::new(true));
+    *s.responder.lock() = Some(Arc::new({
+        let written = written.clone();
+        move |_, method, params| {
+            if method != "textDocument/documentHighlight" {
+                return None;
+            }
+            let uri = params["textDocument"]["uri"].as_str().unwrap();
+            let write = if written.load(Ordering::SeqCst) { 3 } else { 2 };
+            Some(if uri == main_uri {
+                json!([
+                    { "range": r(2, 4), "kind": 3 },
+                    { "range": r(4, 11), "kind": write },
+                    { "range": r(4, 18), "kind": 2 },
+                ])
+            } else if uri == other_uri {
+                json!([{ "range": r(2, 8), "kind": 2 }])
+            } else {
+                Value::Null
+            })
+        }
+    }));
+    let usages = || h.mgr.references_streaming(doc, Pos::new(4, 12), false, true, true, Default::default(), None);
+
+    let refs = usages().await.unwrap();
+    assert_eq!(refs.locations.len(), 4);
+    assert_eq!(
+        refs.classified.iter().map(|c| &c.location).collect::<Vec<_>>(),
+        refs.locations.iter().collect::<Vec<_>>()
+    );
+    let access = |path: &Path, line, col| {
+        let hit =
+            refs.classified.iter().find(|c| *c.location.path == *path && c.location.range.start == Pos::new(line, col));
+        format!("{:?}", hit.unwrap().access.as_ref().unwrap())
+    };
+    assert_eq!(access(&path, 4, 11), "Write");
+    assert_eq!(access(&path, 4, 18), "Read");
+    assert_eq!(access(&other, 2, 8), "Read");
+    assert_eq!(access(&silent, 2, 8), "Unknown");
+    assert_eq!(s.requested("textDocument/documentHighlight").len(), 3);
+
+    // Nothing written, as for a function: there is nothing to filter by.
+    written.store(false, Ordering::SeqCst);
+    assert!(usages().await.unwrap().classified.is_empty());
+}
+
 /// Files under the directories a server analyses fully are not read to find candidates.
 #[tokio::test(flavor = "multi_thread")]
 async fn candidates_skip_the_directories_the_server_covers() {
@@ -8545,6 +9364,48 @@ async fn references_never_reopen_or_close_the_users_files() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_references_search_does_not_hold_docs_while_serialising_did_open() {
+    let (h, s) = scope_harness();
+    grep_candidates(&h);
+    // Quotes force JSON escaping; the open phase is long enough that a docs lock
+    // held across serialising every candidate stalls did_change.
+    let body = format!("target {}\n", "\"".repeat(256 * 1024));
+    for i in 0..40 {
+        std::fs::write(h.root.join(format!("c{i:02}.mk")), &body).unwrap();
+    }
+    let (doc, _) = h.open("a.mk", "def target\n");
+    let (typed, _) = h.open("d.mk", "use target\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    eventually(|| s.docs.lock().len() == 2).await;
+
+    let mgr = h.mgr.clone();
+    let search = tokio::spawn(async move {
+        mgr.references_streaming(doc, Pos::new(0, 5), true, true, true, Default::default(), None).await
+    });
+
+    let mut version = 2u32;
+    let mut text = "use target\n".to_owned();
+    let mut slowest = Duration::ZERO;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !search.is_finished() && std::time::Instant::now() < deadline {
+        let ch = if version.is_multiple_of(2) { "x" } else { "u" };
+        text.replace_range(0..1, ch);
+        let snapshot = text.clone();
+        let started = std::time::Instant::now();
+        h.mgr.did_change(typed, version, &[change(rng(0, 0, 0, 1), ch)], &|| snapshot.clone());
+        slowest = slowest.max(started.elapsed());
+        version += 1;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    search.await.unwrap().unwrap();
+    let candidate_opens =
+        s.notified("textDocument/didOpen").iter().filter(|p| p["textDocument"]["version"] == 0).count();
+    assert!(candidate_opens >= 40, "the search must open the candidate files, got {candidate_opens}");
+    // Before the fix this waited several seconds while every candidate was serialised under `docs`.
+    assert!(slowest < Duration::from_millis(500), "did_change waited {slowest:?} while candidate files were opened");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn references_report_a_capped_candidate_search() {
     let (h, s) = scope_harness();
     h.mgr.set_candidates_hook(Box::new(|q, _| ide_lsp::CandidateFiles {
@@ -8617,6 +9478,8 @@ async fn a_library_class_keeps_its_uri_when_jdtls_answers_from_another_project()
     };
     let mut caps = incremental_caps();
     caps["definitionProvider"] = json!(true);
+    caps["callHierarchyProvider"] = json!(true);
+    caps["typeHierarchyProvider"] = json!(true);
     caps["executeCommandProvider"] = json!({"commands": ["openidea.java.usages"]});
     let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
     let s = h.launcher.state("jdtls");
@@ -8640,6 +9503,31 @@ async fn a_library_class_keeps_its_uri_when_jdtls_answers_from_another_project()
     let usages = h.mgr.references_streaming(doc, pos, false, true, true, Default::default(), None).await.unwrap();
     assert_eq!(uris(&usages.locations), [uri("app", "Lib"), uri("core", "Other")]);
     assert_eq!(usages.classified[0].location, usages.locations[0]);
+
+    let item = json!([{"name": "Lib", "kind": 5, "uri": uri("core", "Lib"), "range": range, "selectionRange": range}]);
+    s.respond("textDocument/prepareCallHierarchy", item.clone());
+    let calls = h.mgr.call_hierarchy(doc, pos, HierarchyDirection::Outgoing, Default::default()).await.unwrap();
+    assert_eq!(calls.root.unwrap().uri.unwrap(), uri("app", "Lib"));
+    s.respond("textDocument/prepareTypeHierarchy", item);
+    let types = h.mgr.type_hierarchy(doc, pos, HierarchyDirection::Outgoing, true, Default::default()).await.unwrap();
+    assert_eq!(types.root.unwrap().uri.unwrap(), uri("app", "Lib"));
+
+    // `new Lib()`: jdtls names the type and gives the constructor's place.
+    let member = json!({"start":{"line":3,"character":4},"end":{"line":3,"character":7}});
+    let symbol = |kind: u32, selection: &Value, children: Value| json!({"name": "Lib", "kind": kind, "range": selection, "selectionRange": selection, "children": children});
+    s.respond(
+        "textDocument/prepareTypeHierarchy",
+        json!([{"name": "Lib", "kind": 5, "uri": uri("core", "Lib"), "range": member, "selectionRange": member,
+            "data": {"method": "=core/<p(Lib.class[Lib~Lib"}}]),
+    );
+    s.respond("textDocument/documentSymbol", json!([symbol(5, &range, json!([symbol(9, &member, json!([]))]))]));
+    let types = h.mgr.type_hierarchy(doc, pos, HierarchyDirection::Outgoing, true, Default::default()).await.unwrap();
+    let root = types.root.unwrap();
+    assert_eq!((root.uri.unwrap(), root.selection_range), (uri("app", "Lib"), rng(0, 6, 0, 9)));
+    let symbols = s.requested("textDocument/documentSymbol").len();
+    let list = h.mgr.type_hierarchy(doc, pos, HierarchyDirection::Outgoing, false, Default::default()).await.unwrap();
+    assert!(list.root.is_none());
+    assert_eq!(s.requested("textDocument/documentSymbol").len(), symbols);
 }
 
 /// java-analyzer searches the dependencies but not the JDK: its classes that mention a JDK
@@ -8654,7 +9542,7 @@ async fn java_usages_in_the_jdk_come_from_its_classes_opened_for_the_search() {
     let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
     let s = h.launcher.state("java-analyzer");
     let jdk = tempfile::tempdir().unwrap();
-    let jdk = dunce::canonicalize(jdk.path()).unwrap();
+    let jdk = ide_core::canonicalize(jdk.path()).unwrap();
     let cached = jdk.join("cache/java/util");
     std::fs::create_dir_all(&cached).unwrap();
     let sources = jdk.join("src.zip");
@@ -9154,6 +10042,128 @@ async fn rename_and_callers_can_be_cancelled() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn failing_initial_references_cancels_the_candidate_search() {
+    let (h, s) = scope_harness();
+    let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let entered_hook = entered.clone();
+    let seen = cancelled.clone();
+    h.mgr.set_candidates_hook(Box::new(move |_, cancel| {
+        entered_hook.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !cancel.is_cancelled() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        seen.store(cancel.is_cancelled(), Ordering::SeqCst);
+        ide_lsp::CandidateFiles::default()
+    }));
+    let entered_resp = entered.clone();
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method == "textDocument/references" {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !entered_resp.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            return Some(json!("invalid-references-payload"));
+        }
+        None
+    }));
+    let (doc, _) = h.open("a.mk", "def target\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let err =
+        h.mgr.references_streaming(doc, Pos::new(0, 5), true, true, true, Default::default(), None).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Protocol);
+    assert!(entered.load(Ordering::SeqCst), "candidate search must have started before the error");
+    assert!(cancelled.load(Ordering::SeqCst), "candidate search must stop when initial references fail");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_skips_candidate_widening_when_workspace_solution_is_present() {
+    for setup in ["root-slnx", "subdir-csproj", "razor-with-slnx"] {
+        let h = if setup == "razor-with-slnx" {
+            harness_for("razor", "cshtml", &[(ROSLYN, incremental_caps())], &[])
+        } else {
+            harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[])
+        };
+        match setup {
+            "root-slnx" | "razor-with-slnx" => std::fs::write(h.root.join("App.slnx"), "<Solution />").unwrap(),
+            "subdir-csproj" => {
+                std::fs::create_dir_all(h.root.join("src/App")).unwrap();
+                std::fs::write(h.root.join("src/App/App.csproj"), "<Project />").unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let other = h.root.join("Other.cs");
+        std::fs::write(&other, "class Other { void M() => Target(); }\n").unwrap();
+        let hook_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called = hook_called.clone();
+        h.mgr.set_candidates_hook(Box::new(move |_, _| {
+            called.store(true, Ordering::SeqCst);
+            ide_lsp::CandidateFiles { files: vec![other.clone()], limit_hit: false }
+        }));
+        let (doc, path) = if setup == "razor-with-slnx" {
+            h.open("Index.cshtml", "<p>@Target</p>\n")
+        } else {
+            h.open("Main.cs", "class Main { void Target() {} }\n")
+        };
+        h.wait_status(ROSLYN, ServerStatus::Ready).await;
+        let s = h.launcher.state(ROSLYN);
+        let col = if setup == "razor-with-slnx" { 4 } else { 18 };
+        s.respond(
+            "textDocument/references",
+            json!([{
+                "uri": uri_of(&path),
+                "range": { "start": { "line": 0, "character": col }, "end": { "line": 0, "character": col + 6 } }
+            }]),
+        );
+        let refs = h
+            .mgr
+            .references_streaming(doc, Pos::new(0, col), true, true, false, Default::default(), None)
+            .await
+            .unwrap();
+        assert_eq!(refs.locations.len(), 1, "{setup}");
+        assert!(
+            !hook_called.load(Ordering::SeqCst),
+            "{setup}: solution/project-backed Roslyn search must not scan disk candidates"
+        );
+        assert_eq!(s.requested("textDocument/references").len(), 1, "{setup}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_widens_loose_csharp_files_without_workspace_projects() {
+    for has_fsproj in [false, true] {
+        let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+        if has_fsproj {
+            std::fs::write(h.root.join("Tool.fsproj"), "<Project />").unwrap();
+        }
+        let other = h.root.join("Other.cs");
+        std::fs::write(&other, "class Other { void M() => Target(); }\n").unwrap();
+        let hook_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called = hook_called.clone();
+        h.mgr.set_candidates_hook(Box::new(move |_, _| {
+            called.store(true, Ordering::SeqCst);
+            ide_lsp::CandidateFiles { files: vec![other.clone()], limit_hit: false }
+        }));
+        let (doc, path) = h.open("Main.cs", "class Main { void Target() {} }\n");
+        h.wait_status(ROSLYN, ServerStatus::Ready).await;
+        let s = h.launcher.state(ROSLYN);
+        s.respond(
+            "textDocument/references",
+            json!([{
+                "uri": uri_of(&path),
+                "range": { "start": { "line": 0, "character": 18 }, "end": { "line": 0, "character": 24 } }
+            }]),
+        );
+        let _ = h.mgr.references_streaming(doc, Pos::new(0, 18), true, true, false, Default::default(), None).await;
+        assert!(
+            hook_called.load(Ordering::SeqCst),
+            "loose C# workspace (fsproj={has_fsproj}) should still widen candidates"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cancelling_a_references_search_stops_the_candidate_search_and_closes_files() {
     let (h, s) = scope_harness();
     h.mgr.set_candidates_hook(Box::new(|_, cancel| {
@@ -9470,6 +10480,70 @@ async fn external_projects_carry_plugin_files_and_module_aliases() {
     h.mgr.shutdown_all().await;
 }
 
+#[tokio::test]
+async fn external_projects_take_and_drop_script_libraries() {
+    let mut caps = incremental_caps();
+    caps["executeCommandProvider"] = json!({ "commands": ["typescript.tsserverRequest"] });
+    let h = harness_configured("javascript", "js", &[("vtsls", caps)], |cfg| cfg.tsserver_project = true);
+    let s = h.launcher.state("vtsls");
+    s.respond("workspace/executeCommand", json!({ "success": true, "body": true }));
+    let outside = tempfile::tempdir().unwrap();
+    let (types, helper) = (outside.path().join("types.d.ts"), outside.path().join("helper.js"));
+    std::fs::write(&types, "declare const App: string;").unwrap();
+    std::fs::write(&helper, "function help() {}").unwrap();
+    h.open("main.js", "App");
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    let registered = |n: usize| {
+        let args = project_requests(&s)[n]["arguments"][1].clone();
+        let files: Vec<PathBuf> =
+            args["rootFiles"].as_array().unwrap().iter().map(|f| f["fileName"].as_str().unwrap().into()).collect();
+        (files, args["options"].clone())
+    };
+    let (sources, plain) = registered(0);
+    assert_eq!((plain["moduleDetection"].as_str(), plain.get("lib")), (Some("force"), None));
+
+    // Two contributors are merged; setting the same again asks for nothing.
+    let first = ide_lsp::ScriptLibraries {
+        files: vec![types.clone(), outside.path().join("missing.d.ts")],
+        lib: vec!["lib.es2020.d.ts".into()],
+        shared_globals: false,
+    };
+    h.mgr.set_script_libraries("a", first.clone());
+    eventually(|| project_requests(&s).len() >= 2).await;
+    let (files, options) = registered(1);
+    assert_eq!(files.len(), sources.len() + 1);
+    assert!(files.contains(&types));
+    assert_eq!((&options["lib"], &options["moduleDetection"]), (&json!(["lib.es2020.d.ts"]), &json!("force")));
+    // The open files are checked again: once for the first registration, once for the change.
+    let checks = || s.requested("workspace/executeCommand").iter().filter(|r| r["arguments"][0] == "geterr").count();
+    eventually(|| checks() == 2).await;
+    h.mgr.set_script_libraries("a", first);
+    let second = ide_lsp::ScriptLibraries { files: vec![helper.clone()], shared_globals: true, ..Default::default() };
+    h.mgr.set_script_libraries("b", second);
+    eventually(|| project_requests(&s).len() >= 3).await;
+    let (files, options) = registered(2);
+    assert!(files.contains(&types) && files.contains(&helper));
+    assert_eq!((&options["lib"], &options["moduleDetection"]), (&json!(["lib.es2020.d.ts"]), &json!("legacy")));
+
+    // Options alone count as a change too.
+    let options_only = ide_lsp::ScriptLibraries { shared_globals: true, ..Default::default() };
+    h.mgr.set_script_libraries("a", options_only);
+    eventually(|| project_requests(&s).len() >= 4).await;
+    assert_eq!(registered(3).1.get("lib"), None);
+
+    h.mgr.set_script_libraries("a", Default::default());
+    h.mgr.set_script_libraries("b", Default::default());
+    eventually(|| project_requests(&s).len() >= 5).await;
+    assert_eq!(registered(4), (sources, plain));
+
+    // A tree with its own configuration takes none.
+    std::fs::write(h.root.join("jsconfig.json"), "{}").unwrap();
+    h.mgr.set_script_libraries("b", ide_lsp::ScriptLibraries { files: vec![helper], ..Default::default() });
+    eventually(|| project_requests(&s).len() >= 6).await;
+    assert_eq!(project_requests(&s)[5]["arguments"][0], "closeExternalProject");
+    h.mgr.shutdown_all().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn gopls_interactive_command_validates_before_execution_and_applies_edits() {
     let mut caps = incremental_caps();
@@ -9727,7 +10801,7 @@ async fn a_formatting_answer_past_the_u32_range_is_kept() {
         "textDocument/formatting",
         json!([{ "range": { "start": { "line": 0, "character": 0 }, "end": end }, "newText": "if true; then\n  echo hi\nfi\n" }]),
     );
-    let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None };
+    let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
     let edits = h.mgr.format(doc, None, options).await.unwrap();
     // Applying it clamps the end to the document's.
     assert_eq!(edits.len(), 1);
@@ -9966,6 +11040,15 @@ async fn spring_configuration_navigation_asks_java_analyzer_for_its_files() {
     assert_eq!(refs.locations.len(), 1);
     assert_eq!(s.requested("textDocument/references")[0]["context"]["includeDeclaration"], false);
 
+    // A key that no member is bound to goes to the code that reads it by name (`@Value`).
+    s.respond("textDocument/definition", Value::Null);
+    let elsewhere = json!({"uri": uri_of(&h.root.join("application-dev.yml")), "range": range});
+    let read = json!({"uri": uri_of(&h.root.join("Uses.java")), "range": range});
+    s.respond("textDocument/references", json!([elsewhere, read]));
+    let (doc, _) = open("application-dev.yml", "yaml", "sucEnable: true\n");
+    let found = h.mgr.goto(doc, Pos::new(0, 3), GotoKind::Definition).await.unwrap();
+    assert_eq!(found.iter().map(|l| l.path.to_path_buf()).collect::<Vec<_>>(), [h.root.join("Uses.java")]);
+
     // Other YAML is not sent, and jdtls is never started for any of it.
     let asked = s.requested("textDocument/definition").len();
     let (doc, other) = open("deployment.yml", "yaml", "app:\n  timeout: 5\n");
@@ -10126,6 +11209,54 @@ async fn spring_configuration_navigation_keeps_a_document_open_on_java_analyzer(
     assert_eq!(notified_for(&s, &yaml, "textDocument/didOpen"), 1);
     assert_eq!(notified_for(&s, &yaml, "textDocument/didClose"), 0);
     h.mgr.shutdown_all().await;
+}
+
+/// With the shipped definitions, java-analyzer completes Spring Boot's YAML next to the YAML
+/// server, keys still navigate to one place, and other YAML is not sent to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_yaml_is_completed_by_java_analyzer() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+    let registry = Arc::new(LanguageRegistry::load(None).unwrap());
+    let launcher = Arc::new(MockLauncher::default());
+    let (java, yaml) = (launcher.state("java-analyzer"), launcher.state("yaml-language-server"));
+    for server in [&java, &yaml] {
+        *server.caps.lock() = incremental_caps();
+    }
+    let port = json!([{"uri": uri_of(&root.join("ServerProperties.java")),
+        "range": {"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 8}}}]);
+    java.respond("textDocument/completion", json!([{"label": "port", "kind": 10}]));
+    java.respond("textDocument/definition", port.clone());
+    java.respond("textDocument/references", port);
+    for method in ["completion", "definition", "references"] {
+        yaml.respond(&format!("textDocument/{method}"), json!([]));
+    }
+    let mgr = LspManager::with_launcher(root.clone(), registry, Arc::new(|_| {}), launcher.clone());
+    let open = |name: &str| {
+        let (doc, path, text) = (DocId::next(), root.join(name), "server:\n  po");
+        std::fs::write(&path, text).unwrap();
+        mgr.did_open(doc, &path, &LanguageId::new("yaml"), 1, text);
+        (doc, path)
+    };
+    let at = Pos::new(1, 3);
+
+    let (other, other_path) = open("deployment.yml");
+    eventually(|| notified_for(&yaml, &other_path, "textDocument/didOpen") == 1).await;
+    assert!(mgr.completion(other, at, None, Default::default()).await.unwrap().items.is_empty());
+
+    for name in ["application.yml", "application-dev.yaml", "bootstrap.yml"] {
+        let (doc, path) = open(name);
+        eventually(|| [&java, &yaml].iter().all(|s| notified_for(s, &path, "textDocument/didOpen") == 1)).await;
+        let list = mgr.completion(doc, at, None, Default::default()).await.unwrap();
+        assert_eq!(list.items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["port"], "{name}");
+        assert_eq!(mgr.goto(doc, at, GotoKind::Definition).await.unwrap().len(), 1, "{name}");
+        let found = mgr.references_streaming(doc, at, true, true, true, Default::default(), None).await.unwrap();
+        assert_eq!(found.locations.len(), 1, "{name}");
+    }
+    assert_eq!(notified_for(&java, &other_path, "textDocument/didOpen"), 0);
+    assert!(launcher.state("jdtls").requested("initialize").is_empty());
+    mgr.shutdown_all().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -10890,6 +12021,36 @@ async fn gradle_running_out_of_heap_during_a_kotlin_import_warns_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_kotlin_import_warns_once_with_its_cause() {
+    let (h, s) = kotlin_lsp_harness();
+    h.open("Main.kt", "fun main() {}");
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    let warnings = |h: &Harness| -> Vec<String> {
+        h.events
+            .lock()
+            .iter()
+            .filter_map(|e| match e {
+                IdeEvent::Notify { title, body: Some(b), .. } if title == "Kotlin project import failed" => {
+                    Some(b.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    import_finished(&s, &[(&h.root, "SUCCESS")]);
+    import_log(&h, &s, "[ERROR] \tCould not find artifact org.acme:lib:jar:9 in central").await;
+    assert!(warnings(&h).is_empty(), "a successful import warns about nothing");
+
+    for _ in 0..2 {
+        import_finished(&s, &[(&h.root, "FAILED")]);
+    }
+    import_log(&h, &s, "[INFO] after").await;
+    let warnings = warnings(&h);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("Could not find artifact org.acme:lib:jar:9 in central"), "{}", warnings[0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn gradle_out_of_memory_without_the_heap_line_still_warns() {
     let (h, s) = kotlin_lsp_harness();
     h.open("Main.kt", "fun main() {}");
@@ -11265,7 +12426,7 @@ async fn missing_injected_server_uses_the_normal_single_install_notification() {
 #[tokio::test(flavor = "multi_thread")]
 async fn gomod_files_are_served_by_gopls() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let registry = Arc::new(LanguageRegistry::load(None).unwrap());
     // The bundled configs route Go files of every kind to gopls.
     for lang in ["go", "go.mod", "go.work"] {
@@ -12322,7 +13483,7 @@ async fn razor_snapshot_formatting_follows_the_selectors_for_the_snapshot_sent()
     let registrations = json!({ "registrations": [{ "id": "1", "method": "textDocument/formatting",
         "registerOptions": { "documentSelector": [{ "pattern": "**/Index.cshtml" }] } }] });
     s.peer().request::<_, Value>("client/registerCapability", registrations, None).await.unwrap();
-    let options = || FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+    let options = || FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
     s.respond("textDocument/formatting", json!([]));
     // The document itself is selected; a snapshot of it (`.openidea-format-…-Index.cshtml`) isn't.
     h.mgr.format(doc, None, options()).await.unwrap();
@@ -12381,7 +13542,7 @@ async fn razor_registrations_apply_to_razor_documents_and_not_to_csharp_ones_on_
         assert_eq!(s.requested("codeAction/resolve").len(), actions + usize::from(resolves));
     }
 
-    let options = || FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+    let options = || FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
     let razor_language = LanguageId::new("razor");
     assert!(h.mgr.can_format_text(&razor_path, &razor_language).await);
     assert!(!h.mgr.can_format_text(&cs_path, &csharp_language).await);
@@ -13917,6 +15078,671 @@ async fn linked_maven_projects_side_by_side_share_one_java_analyzer() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn linking_maven_projects_replaces_their_own_java_analyzers() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework", "tools"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 3);
+    let docs: Vec<_> = files.iter().map(|_| DocId::next()).collect();
+    for (doc, file) in docs.iter().zip(&files) {
+        h.mgr.did_open(*doc, file, &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| h.mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count() == 3).await;
+    // An edit that isn't saved.
+    let edited = "class Main { int x; }";
+    h.mgr.did_change(docs[0], 2, &[change(rng(0, 12, 0, 12), " int x; ")], &|| unreachable!());
+    let roots = || {
+        let mut roots: Vec<PathBuf> = h.mgr.servers().iter().map(|s| s.root.clone().into()).collect();
+        roots.sort();
+        roots
+    };
+    let id_of = |root: &Path| h.mgr.servers().iter().find(|s| *s.root == *root).map(|s| s.id);
+    let tools = id_of(&dirs[2]);
+
+    // One linked project has nobody to share with.
+    h.mgr.set_linked_build_roots(dirs[..1].to_vec());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(roots(), dirs);
+    assert_eq!(state.requested("initialize").len(), 3);
+
+    // The linked two move to one server with their unsaved text; the third keeps its own.
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    eventually(|| roots() == [h.root.clone(), dirs[2].clone()]).await;
+    eventually(|| notified_for(&state, &files[0], "textDocument/didOpen") == 2).await;
+    eventually(|| notified_for(&state, &files[1], "textDocument/didOpen") == 2).await;
+    let reopened = state.notified("textDocument/didOpen");
+    let reopened = reopened.iter().rfind(|v| v["textDocument"]["uri"] == uri_of(&files[0])).unwrap();
+    assert_eq!(reopened["textDocument"]["text"], edited);
+    assert_eq!(notified_for(&state, &files[2], "textDocument/didOpen"), 1);
+    assert_eq!(id_of(&dirs[2]), tools);
+
+    // A project that joins later leaves the shared server running.
+    let shared = id_of(&h.root);
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    eventually(|| roots() == [h.root.clone()]).await;
+    eventually(|| notified_for(&state, &files[2], "textDocument/didOpen") == 2).await;
+    assert_eq!(id_of(&h.root), shared);
+    assert_eq!(notified_for(&state, &files[0], "textDocument/didOpen"), 2);
+
+    // One that leaves gets its own; the others still share the running one.
+    let started = state.requested("initialize").len();
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    eventually(|| roots() == [h.root.clone(), dirs[2].clone()]).await;
+    eventually(|| notified_for(&state, &files[2], "textDocument/didOpen") == 3).await;
+    assert_eq!(id_of(&h.root), shared);
+    assert_eq!(state.requested("initialize").len(), started + 1);
+    assert_eq!(notified_for(&state, &files[0], "textDocument/didOpen"), 2);
+
+    // Unlinked: each has its own again and nothing stays on the shared one.
+    h.mgr.set_linked_build_roots(vec![]);
+    eventually(|| roots() == dirs).await;
+    eventually(|| files.iter().all(|f| notified_for(&state, f, "textDocument/didOpen") == 3)).await;
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_leaves_the_server_of_the_project_it_moved_out_of() {
+    for entry in ["unlink", "marker added", "marker removed", "excluded", "content root"] {
+        let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+            cfg.root_markers = vec!["pom.xml".into()];
+        });
+        let dirs = ["app", "framework", "tools"].map(|n| h.root.join(n));
+        let poms = if matches!(entry, "marker added" | "content root") { 0 } else { 3 };
+        let files = java_projects(&dirs, poms);
+        if entry == "unlink" {
+            h.mgr.set_linked_build_roots(dirs.to_vec());
+        }
+        let docs: Vec<_> = files.iter().map(|_| DocId::next()).collect();
+        for (doc, file) in docs.iter().zip(&files) {
+            h.mgr.did_open(*doc, file, &h.lang, 1, "class Main {}");
+        }
+        let started = if matches!(entry, "marker removed" | "excluded") { 3 } else { 1 };
+        let ready = || h.mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count();
+        eventually(|| ready() == started).await;
+        let state = h.launcher.state("java-analyzer");
+        let old = h.mgr.document_servers(docs[2]);
+        let others = [h.mgr.document_servers(docs[0]), h.mgr.document_servers(docs[1])];
+        // An edit that isn't saved.
+        h.mgr.did_change(docs[2], 2, &[change(rng(0, 12, 0, 12), " int x; ")], &|| unreachable!());
+        // The servers of this test share one log: these come before what the next server gets.
+        eventually(|| files.iter().all(|f| notified_for(&state, f, "textDocument/didOpen") == 1)).await;
+
+        match entry {
+            "unlink" => h.mgr.set_linked_build_roots(dirs[..2].to_vec()),
+            "marker added" => std::fs::write(dirs[2].join("pom.xml"), "<project/>").unwrap(),
+            "marker removed" => std::fs::remove_file(dirs[2].join("pom.xml")).unwrap(),
+            "excluded" => h.mgr.set_java_build_exclusions(&["/tools".into()]),
+            _ => h.mgr.set_content_roots(vec![dirs[2].clone()]),
+        }
+        h.mgr.reconfigure().await;
+        eventually(|| ready() == started + 1).await;
+        eventually(|| notified_for(&state, &files[2], "textDocument/didOpen") == 2).await;
+
+        let now = h.mgr.document_servers(docs[2]);
+        assert_eq!(now.len(), 1, "{entry}");
+        assert_ne!(now, old, "{entry}");
+        eventually(|| notified_for(&state, &files[2], "textDocument/didClose") == 1).await;
+        let opened = state.notified("textDocument/didOpen");
+        let opened = opened.iter().rfind(|v| v["textDocument"]["uri"] == uri_of(&files[2])).unwrap();
+        assert_eq!(opened["textDocument"]["text"], "class Main { int x; }", "{entry}");
+        // The other files stay where they were, on servers that keep running.
+        assert_eq!([h.mgr.document_servers(docs[0]), h.mgr.document_servers(docs[1])], others, "{entry}");
+        for file in &files[..2] {
+            assert_eq!(notified_for(&state, file, "textDocument/didOpen"), 1, "{entry}");
+            assert_eq!(notified_for(&state, file, "textDocument/didClose"), 0, "{entry}");
+        }
+        assert!(state.requested("shutdown").is_empty(), "{entry}");
+        h.mgr.shutdown_all().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linking_maven_projects_leaves_unrelated_java_analyzers_alone() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework", "stopped", "tools"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 4);
+    for file in &files {
+        h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
+    }
+    // A library source: no project of its own, served by whichever server runs.
+    let outside = tempfile::tempdir().unwrap();
+    let library = ide_core::canonicalize(outside.path()).unwrap().join("Library.java");
+    std::fs::write(&library, "class Library {}").unwrap();
+    let ready = || h.mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count();
+    eventually(|| ready() == 4).await;
+    let library_doc = DocId::next();
+    h.mgr.did_open(library_doc, &library, &h.lang, 1, "class Library {}");
+    let state = h.launcher.state("java-analyzer");
+    let id_of = |root: &Path| h.mgr.servers().iter().find(|s| *s.root == *root).map(|s| s.id);
+    assert_eq!(h.mgr.document_servers(library_doc), [id_of(&dirs[0]).unwrap()]);
+    h.mgr.stop(id_of(&dirs[2]).unwrap()).await.unwrap();
+    let tools = id_of(&dirs[3]);
+
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    eventually(|| id_of(&h.root).is_some() && id_of(&dirs[0]).is_none() && id_of(&dirs[1]).is_none()).await;
+    eventually(|| ready() == 2).await;
+    h.mgr.reconfigure().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Four, and the shared one: the stopped server stays down, the other keeps running.
+    assert_eq!(state.requested("initialize").len(), 5);
+    assert_eq!(id_of(&dirs[3]), tools);
+    // The library source follows the project it was opened from.
+    assert_eq!(h.mgr.document_servers(library_doc), [id_of(&h.root).unwrap()]);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_java_analyzer_with_only_library_sources_open_outlives_unlinking() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 2);
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    let project_doc = DocId::next();
+    h.mgr.did_open(project_doc, &files[0], &h.lang, 1, "class Main {}");
+    eventually(|| h.mgr.servers().iter().any(|s| s.status == ServerStatus::Ready)).await;
+    let outside = tempfile::tempdir().unwrap();
+    let library = ide_core::canonicalize(outside.path()).unwrap().join("Library.java");
+    std::fs::write(&library, "class Library {}").unwrap();
+    let library_doc = DocId::next();
+    h.mgr.did_open(library_doc, &library, &h.lang, 1, "class Library {}");
+    h.mgr.did_close(project_doc);
+    let server = h.mgr.document_servers(library_doc);
+
+    h.mgr.set_linked_build_roots(vec![]);
+    h.mgr.reconfigure().await;
+    assert_eq!(h.mgr.document_servers(library_doc), server);
+    assert!(h.launcher.state("java-analyzer").requested("shutdown").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linking_a_maven_project_keeps_what_the_shared_java_analyzer_reported() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework", "tools"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 3);
+    let ready = || h.mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count();
+    let state = h.launcher.state("java-analyzer");
+    let file = files[2].clone();
+    let publish = |peer: &Peer, message: &str| {
+        let diagnostics =
+            json!([{ "range": {"start":{"line":0,"character":0},"end":{"line":0,"character":5}}, "message": message }]);
+        let params = json!({ "uri": uri_of(&file), "diagnostics": diagnostics });
+        peer.notify("textDocument/publishDiagnostics", params).unwrap();
+    };
+    let reported = || {
+        let events = h.events.lock();
+        let last = events.iter().rev().find_map(|e| match e {
+            IdeEvent::Diagnostics { path, items, .. } if **path == *file => {
+                Some(items.iter().map(|d| d.message.clone()).collect::<Vec<_>>())
+            }
+            _ => None,
+        });
+        last.unwrap_or_default()
+    };
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    h.mgr.did_open(DocId::next(), &files[2], &h.lang, 1, "class Main {}");
+    eventually(|| ready() == 1).await;
+    publish(&state.peer(), "own");
+    eventually(|| reported() == ["own"]).await;
+    h.mgr.did_open(DocId::next(), &files[0], &h.lang, 1, "class Main {}");
+    eventually(|| ready() == 2).await;
+    // The shared server reports the file before its own server has stopped.
+    publish(&state.peer(), "shared");
+    eventually(|| reported() == ["shared"]).await;
+
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    eventually(|| ready() == 1 && h.mgr.servers().len() == 1).await;
+    eventually(|| reported() == ["shared"]).await;
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlinked_projects_file_shows_only_what_its_own_java_analyzer_reports() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework", "tools"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 3);
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    let docs: Vec<_> = files.iter().map(|_| DocId::next()).collect();
+    for (doc, file) in docs.iter().zip(&files) {
+        h.mgr.did_open(*doc, file, &h.lang, 1, "class Main {}");
+    }
+    let ready = || h.mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count();
+    eventually(|| ready() == 1).await;
+    let state = h.launcher.state("java-analyzer");
+    let publish = |peer: &Peer, file: &Path, messages: &[&str]| {
+        let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":5}});
+        let diagnostics: Vec<_> = messages.iter().map(|m| json!({ "range": range, "message": m })).collect();
+        let params = json!({ "uri": uri_of(file), "diagnostics": diagnostics });
+        peer.notify("textDocument/publishDiagnostics", params).unwrap();
+    };
+    let shown = |file: &Path| shown(&h, file, "java-analyzer");
+    let only = |message: &str| Some(vec![message.to_owned()]);
+    let shared = state.peer();
+    let shared_id = h.mgr.servers()[0].id;
+    for file in &files {
+        publish(&shared, file, &["shared"]);
+    }
+    eventually(|| files.iter().all(|f| shown(f) == only("shared"))).await;
+
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    eventually(|| ready() == 2 && h.mgr.document_servers(docs[2]).len() == 1).await;
+    eventually(|| shown(&files[2]) == Some(vec![])).await;
+    publish(&state.peer(), &files[2], &["own"]);
+    eventually(|| shown(&files[2]) == only("own")).await;
+
+    // Late reports: the answer to `didClose`, then the analysis that was running.
+    // Closing and opening the file does not let them in.
+    h.mgr.did_close(docs[2]);
+    let reopened = DocId::next();
+    h.mgr.did_open(reopened, &files[2], &h.lang, 1, "class Main {}");
+    assert_eq!(h.mgr.document_servers(reopened).len(), 1);
+    let hold = h.mgr.hold_notifications(shared_id).unwrap();
+    hold.open();
+    for (n, late) in [&[][..], &["shared"]].into_iter().enumerate() {
+        publish(&shared, &files[2], late);
+        eventually(|| hold.handled() == n + 1).await;
+        assert_eq!(shown(&files[2]), only("own"));
+    }
+    // As when the UI reloads.
+    h.mgr.resend_diagnostics();
+    assert_eq!(files.iter().map(|f| shown(f)).collect::<Vec<_>>(), [only("shared"), only("shared"), only("own")]);
+    h.mgr.stop(shared_id).await.unwrap();
+    assert_eq!(files.iter().map(|f| shown(f)).collect::<Vec<_>>(), [Some(vec![]), Some(vec![]), only("own")]);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_joining_a_java_analyzer_brings_back_no_old_problems_of_others() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework", "joining", "tools"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 4);
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    let ready = || h.mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count();
+    let state = h.launcher.state("java-analyzer");
+    let publish = |peer: &Peer, message: &str| {
+        let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":5}});
+        let diagnostics = json!([{ "range": range, "message": message }]);
+        peer.notify("textDocument/publishDiagnostics", json!({ "uri": uri_of(&files[3]), "diagnostics": diagnostics }))
+            .unwrap();
+    };
+    let shown = |message: &str| shown(&h, &files[3], "java-analyzer") == Some(vec![message.to_owned()]);
+    h.mgr.did_open(DocId::next(), &files[0], &h.lang, 1, "class Main {}");
+    eventually(|| ready() == 1).await;
+    publish(&state.peer(), "old");
+    eventually(|| shown("old")).await;
+    let joining = DocId::next();
+    h.mgr.did_open(joining, &files[2], &h.lang, 1, "class Main {}");
+    eventually(|| ready() == 2).await;
+    h.mgr.did_open(DocId::next(), &files[3], &h.lang, 1, "class Main {}");
+    eventually(|| ready() == 3).await;
+    publish(&state.peer(), "own");
+    eventually(|| shown("own")).await;
+
+    std::fs::remove_file(dirs[2].join("pom.xml")).unwrap();
+    h.mgr.reconfigure().await;
+    let shared = h.mgr.servers().iter().find(|s| *s.root == *h.root).unwrap().id;
+    assert_eq!(h.mgr.document_servers(joining), [shared]);
+    assert!(shown("own"));
+    h.mgr.shutdown_all().await;
+}
+
+/// A server that turns out to be missing reconciles the open files beside `reconfigure`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_moving_back_while_it_leaves_keeps_a_server() {
+    let languages: [MockLanguage; 3] = [
+        ("java", "java", &[("java-analyzer", incremental_caps())]),
+        ("other", "other", &[]),
+        ("ghost", "ghost", &[("ghost", json!({}))]),
+    ];
+    let h = harness_languages(&languages, |cfg| cfg.root_markers = vec!["pom.xml".into()]);
+    h.launcher.state("ghost").missing.store(true, Ordering::SeqCst);
+    let module = h.root.join("module");
+    std::fs::create_dir_all(&module).unwrap();
+    // The files are looked at in any order: with this many, some other file follows a Java one.
+    let docs: Arc<Vec<DocId>> = Arc::new((0..8).map(|_| DocId::next()).collect());
+    for (n, doc) in docs.iter().enumerate() {
+        h.mgr.did_open(*doc, &module.join(format!("Main{n}.java")), &h.lang, 1, "");
+    }
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let at_root = h.mgr.document_servers(docs[0]);
+    for n in 0..32 {
+        h.mgr.did_open(DocId::next(), &h.root.join(format!("{n}.other")), &LanguageId::new("other"), 1, "");
+    }
+    // Pauses the first pass once it has seen a Java file, with all of them on both servers.
+    let gate = Arc::new(Gate::default());
+    let seen = std::sync::atomic::AtomicBool::new(false);
+    let paused = std::sync::atomic::AtomicBool::new(false);
+    h.mgr.set_servers_hook(Box::new({
+        let (mgr, gate, docs) = (Arc::downgrade(&h.mgr), gate.clone(), docs.clone());
+        move |language, defined| {
+            let on_both =
+                || mgr.upgrade().is_some_and(|mgr| docs.iter().all(|doc| mgr.document_servers(*doc).len() == 2));
+            match language.as_str() {
+                "java" if on_both() => seen.store(true, Ordering::SeqCst),
+                "other" if seen.load(Ordering::SeqCst) && !paused.swap(true, Ordering::SeqCst) => gate.hold(),
+                _ => {}
+            }
+            defined.to_vec()
+        }
+    }));
+    std::fs::write(module.join("pom.xml"), "<project/>").unwrap();
+    h.mgr.did_open(DocId::next(), &h.root.join("a.ghost"), &LanguageId::new("ghost"), 1, "");
+    eventually(|| gate.entered()).await;
+    std::fs::remove_file(module.join("pom.xml")).unwrap();
+    let mut back = tokio::spawn({
+        let mgr = h.mgr.clone();
+        async move { mgr.reconfigure().await }
+    });
+    // It waits for the first pass, or it has run in the middle of it.
+    let early = tokio::time::timeout(Duration::from_millis(500), &mut back).await.is_ok();
+    gate.open();
+    if !early {
+        back.await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for doc in docs.iter() {
+        assert_eq!(h.mgr.document_servers(*doc), at_root);
+    }
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_back_on_a_restarted_java_analyzer_is_pulled_at_once() {
+    let mut caps = incremental_caps();
+    caps["diagnosticProvider"] = json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
+    let h = harness_configured("java", "java", &[("java-analyzer", caps)], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework", "tools"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 3);
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    let docs = [DocId::next(), DocId::next()];
+    h.mgr.did_open(docs[0], &files[0], &h.lang, 1, "class Main {}");
+    h.mgr.did_open(docs[1], &files[2], &h.lang, 1, "class Main {}");
+    let ready = || h.mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count();
+    eventually(|| ready() == 1).await;
+    let shared = h.mgr.document_servers(docs[1]);
+    let state = h.launcher.state("java-analyzer");
+    let pulls = || {
+        let asked = state.requested("textDocument/diagnostic");
+        asked.iter().filter(|v| v["textDocument"]["uri"] == uri_of(&files[2])).count()
+    };
+    eventually(|| pulls() == 1).await;
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    eventually(|| pulls() == 2).await;
+
+    // Linked again while the shared server restarts.
+    let gate = Arc::new(Gate::default());
+    *state.initialize_gate.lock() = Some(gate.clone());
+    let restart = tokio::spawn({
+        let (mgr, id) = (h.mgr.clone(), shared[0]);
+        async move { mgr.restart(id).await }
+    });
+    eventually(|| gate.entered()).await;
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    eventually(|| h.mgr.document_servers(docs[1]) == shared).await;
+    gate.open();
+    restart.await.unwrap().unwrap();
+    eventually(|| pulls() == 3).await;
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_back_on_the_shared_java_analyzer_is_unchecked_until_it_reports() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework", "tools"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 3);
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    let doc = DocId::next();
+    h.mgr.did_open(doc, &files[2], &h.lang, 1, "class Main {}");
+    let ready = || h.mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count();
+    eventually(|| ready() == 1).await;
+    let shared = h.mgr.document_servers(doc);
+    h.mgr.did_change(doc, 2, &[change(rng(0, 12, 0, 12), " int x; ")], &|| unreachable!());
+    let state = h.launcher.state("java-analyzer");
+    let report = json!({ "uri": uri_of(&files[2]), "version": 2, "diagnostics": [] });
+    let peer = state.peer();
+    peer.notify("textDocument/publishDiagnostics", report.clone()).unwrap();
+    let check = async |wait: u64| {
+        let (wait, cancel) = (Duration::from_millis(wait), CancellationToken::new());
+        h.mgr.check_document(doc, None, wait, &cancel).await.unwrap().servers[0].incomplete
+    };
+    assert!(!check(5000).await);
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    eventually(|| ready() == 2 && h.mgr.document_servers(doc).len() == 1).await;
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    eventually(|| h.mgr.servers().len() == 1 && h.mgr.document_servers(doc) == shared).await;
+
+    assert!(check(300).await);
+    peer.notify("textDocument/publishDiagnostics", report).unwrap();
+    assert!(!check(5000).await);
+    h.mgr.shutdown_all().await;
+}
+
+/// With the shipped definitions, where YAML joins java-analyzer.
+#[tokio::test(flavor = "multi_thread")]
+async fn unlinking_a_project_with_only_its_files_open_keeps_the_shared_java_analyzer() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    let dirs = ["app", "framework", "tools"].map(|n| root.join(n));
+    let files = java_projects(&dirs, 3);
+    let launcher = Arc::new(MockLauncher::default());
+    let java = launcher.state("java-analyzer");
+    *java.caps.lock() = incremental_caps();
+    let registry = Arc::new(LanguageRegistry::load(None).unwrap());
+    let mgr = LspManager::with_launcher(root.clone(), registry, Arc::new(|_| {}), launcher);
+    mgr.set_linked_build_roots(dirs.to_vec());
+    let yaml = dirs[2].join("src/application.yml");
+    std::fs::write(&yaml, "server:\n").unwrap();
+    for (path, language, text) in [(&files[2], "java", "class Main {}"), (&yaml, "yaml", "server:\n")] {
+        mgr.did_open(DocId::next(), path, &LanguageId::new(language), 1, text);
+        eventually(|| notified_for(&java, path, "textDocument/didOpen") == 1).await;
+    }
+    mgr.set_linked_build_roots(dirs[..2].to_vec());
+    for path in [&files[2], &yaml] {
+        eventually(|| notified_for(&java, path, "textDocument/didOpen") == 2).await;
+        eventually(|| notified_for(&java, path, "textDocument/didClose") == 1).await;
+    }
+    mgr.reconfigure().await;
+    let roots = mgr.servers().into_iter().filter(|s| s.name == "java-analyzer").map(|s| s.root.to_path_buf());
+    assert_eq!(roots.collect::<Vec<_>>(), [root, dirs[2].clone()]);
+    assert!(java.requested("shutdown").is_empty());
+    mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jdtls_whose_last_file_moved_to_another_stops() {
+    let h = harness_configured("java", "java", &[("jdtls", incremental_caps())], |cfg| cfg.fallback = true);
+    let module = h.root.join("module");
+    let files = java_projects(std::slice::from_ref(&module), 0);
+    let doc = DocId::next();
+    h.mgr.did_open(doc, &files[0], &h.lang, 1, "class Main {}");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let former = h.mgr.document_servers(doc);
+
+    h.mgr.set_content_roots(vec![module.clone()]);
+    h.mgr.reconfigure().await;
+    let servers = h.mgr.servers();
+    assert_eq!(servers.iter().map(|s| s.root.to_path_buf()).collect::<Vec<_>>(), [module]);
+    assert_eq!(h.mgr.document_servers(doc), [servers[0].id]);
+    assert_ne!(h.mgr.document_servers(doc), former);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_classpath_request_waits_for_the_java_analyzer_that_takes_over() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 2);
+    let state = h.launcher.state("java-analyzer");
+    state.respond("java-analyzer/projectClasspath", json!({ "classPaths": ["/classes"] }));
+    let gate = Arc::new(Gate::default());
+    *state.initialize_gate.lock() = Some(gate.clone());
+    let query = tokio::spawn({
+        let (mgr, file) = (h.mgr.clone(), files[0].clone());
+        async move { mgr.java_server_classpath(&file, false, &Default::default()).await }
+    });
+    eventually(|| gate.entered()).await;
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    eventually(|| !h.mgr.servers().iter().any(|s| *s.root == *dirs[0])).await;
+    gate.open();
+    let found = tokio::time::timeout(Duration::from_secs(10), query).await.unwrap().unwrap().unwrap();
+    assert_eq!(found.unwrap().classpath.class_paths, ["/classes"]);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_classpath_request_ends_when_the_opened_folder_is_gone() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    std::fs::remove_dir_all(&h.root).unwrap();
+    let cancel = ide_core::CancellationToken::new();
+    let query = tokio::spawn({
+        let (mgr, file, cancel) = (h.mgr.clone(), h.root.join("Main.java"), cancel.clone());
+        async move { mgr.java_server_classpath(&file, false, &cancel).await }
+    });
+    let found = tokio::time::timeout(Duration::from_secs(5), query).await;
+    cancel.cancel();
+    assert_eq!(found.expect("still waiting").unwrap().unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn debug_uses_jdtls_when_linking_replaces_a_missing_java_analyzer() {
+    let servers = [("java-analyzer", incremental_caps()), ("jdtls", incremental_caps())];
+    let h = harness_configured("java", "java", &servers, |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+        cfg.fallback = cfg.name == "jdtls";
+    });
+    let dirs = ["app", "framework"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 2);
+    let state = h.launcher.state("java-analyzer");
+    state.missing.store(true, Ordering::SeqCst);
+    let gate = Arc::new(Gate::default());
+    *state.launch_gate.lock() = Some(gate.clone());
+    let debug = tokio::spawn({
+        let (mgr, file) = (h.mgr.clone(), files[0].clone());
+        async move { mgr.java_debug_uses_analyzer(&file).await }
+    });
+    eventually(|| gate.entered()).await;
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    let uses_analyzer = tokio::time::timeout(Duration::from_secs(10), debug).await;
+    gate.open();
+    assert!(!uses_analyzer.unwrap().unwrap().unwrap());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restarting_a_java_analyzer_that_linking_replaces_is_not_a_failure() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = ["app", "framework"].map(|n| h.root.join(n));
+    let files = java_projects(&dirs, 2);
+    h.mgr.did_open(DocId::next(), &files[0], &h.lang, 1, "class Main {}");
+    eventually(|| h.mgr.servers().iter().any(|s| s.status == ServerStatus::Ready)).await;
+    let gate = Arc::new(Gate::default());
+    *h.launcher.state("java-analyzer").initialize_gate.lock() = Some(gate.clone());
+    let own = h.mgr.servers()[0].id;
+    let restart = tokio::spawn({
+        let mgr = h.mgr.clone();
+        async move { mgr.restart(own).await }
+    });
+    eventually(|| gate.entered()).await;
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    eventually(|| !h.mgr.servers().iter().any(|s| s.id == own)).await;
+    gate.open();
+    tokio::time::timeout(Duration::from_secs(10), restart).await.unwrap().unwrap().unwrap();
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restarting_a_java_analyzer_whose_folder_goes_away_is_a_failure() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dir = h.root.join("app");
+    let files = java_projects(std::slice::from_ref(&dir), 1);
+    h.mgr.did_open(DocId::next(), &files[0], &h.lang, 1, "class Main {}");
+    eventually(|| h.mgr.servers().iter().any(|s| s.status == ServerStatus::Ready)).await;
+    let state = h.launcher.state("java-analyzer");
+    let gate = Arc::new(Gate::default());
+    *state.initialize_gate.lock() = Some(gate.clone());
+    let own = h.mgr.servers()[0].id;
+    let restart = tokio::spawn({
+        let mgr = h.mgr.clone();
+        async move { mgr.restart(own).await }
+    });
+    eventually(|| gate.entered()).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+    state.peer.lock().take().unwrap().kill();
+    let restarted = tokio::time::timeout(Duration::from_secs(10), restart).await;
+    gate.open();
+    assert!(restarted.unwrap().unwrap().is_err());
+    assert!(!h.mgr.servers().iter().any(|s| s.id == own));
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unlinking_a_workspace_member_keeps_the_members_own_java_analyzers() {
+    // Members are content roots: linked or not, each is served from its own folder.
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into(), "build.xml".into()];
+    });
+    let members = ["a", "b"].map(|n| h.root.join(n));
+    let files = java_projects(&members, 0);
+    h.mgr.set_content_roots(members.to_vec());
+    h.mgr.set_linked_build_roots(members.to_vec());
+    for file in &files {
+        h.mgr.did_open(DocId::next(), file, &h.lang, 1, "class Main {}");
+    }
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| state.requested("initialize").len() == 2).await;
+    h.mgr.set_linked_build_roots(members[..1].to_vec());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(state.requested("initialize").len(), 2);
+    assert!(state.requested("shutdown").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linking_another_maven_project_keeps_the_opened_projects_java_analyzer() {
+    // The opened folder is a Maven project itself: its server already imports the ones inside.
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let dirs = [h.root.clone(), h.root.join("a"), h.root.join("b")];
+    let files = java_projects(&dirs, 3);
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    h.mgr.did_open(DocId::next(), &files[0], &h.lang, 1, "class Main {}");
+    let state = h.launcher.state("java-analyzer");
+    eventually(|| state.requested("initialize").len() == 1).await;
+    h.mgr.set_linked_build_roots(dirs.to_vec());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.mgr.set_linked_build_roots(dirs[..2].to_vec());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(state.requested("initialize").len(), 1);
+    assert!(state.requested("shutdown").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
 /// Two workspace projects with a `Main.java`; those in `poms` have a `pom.xml`, the others a `build.xml`.
 fn java_projects(dirs: &[PathBuf], poms: usize) -> Vec<PathBuf> {
     let mut files = vec![];
@@ -13992,7 +15818,7 @@ async fn workspace_members_with_maven_projects_share_one_java_analyzer() {
             cfg.root_markers = vec!["pom.xml".into(), "build.xml".into()];
         });
         let outside = tempfile::tempdir().unwrap();
-        let outside = dunce::canonicalize(outside.path()).unwrap();
+        let outside = ide_core::canonicalize(outside.path()).unwrap();
         let members = vec![outside.join("app"), outside.join("framework")];
         let files = java_projects(&members, poms);
         h.mgr.set_content_roots(members.clone());
@@ -14023,8 +15849,8 @@ async fn an_attached_workspace_shares_one_java_analyzer_with_the_opened_project(
         cfg.root_markers = vec!["pom.xml".into()];
     });
     let outside = tempfile::tempdir().unwrap();
-    let other = dunce::canonicalize(outside.path()).unwrap().join("lib");
-    let root = dunce::canonicalize(&h.root).unwrap();
+    let other = ide_core::canonicalize(outside.path()).unwrap().join("lib");
+    let root = ide_core::canonicalize(&h.root).unwrap();
     let files = java_projects(&[root.clone(), other.clone()], 2);
     h.mgr.set_content_roots(vec![other.clone()]);
     h.mgr.set_linked_build_roots(vec![root.clone(), other.clone()]);
@@ -14052,7 +15878,7 @@ async fn a_member_gaining_a_pom_moves_open_files_to_the_shared_java_analyzer() {
         cfg.root_markers = vec!["pom.xml".into(), "build.xml".into()];
     });
     let outside = tempfile::tempdir().unwrap();
-    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
     let members = vec![outside.join("app"), outside.join("framework")];
     let files = java_projects(&members, 1);
     h.mgr.set_content_roots(members.clone());
@@ -14094,7 +15920,7 @@ async fn a_member_folder_created_after_opening_joins_the_shared_java_analyzer() 
         cfg.root_markers = vec!["pom.xml".into()];
     });
     let outside = tempfile::tempdir().unwrap();
-    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
     let members = vec![outside.join("app"), outside.join("framework")];
     let files = java_projects(&members[..1], 1);
     h.mgr.set_content_roots(members.clone());
@@ -14120,7 +15946,7 @@ async fn a_nested_non_maven_workspace_member_keeps_its_own_java_analyzer() {
         cfg.root_markers = vec!["pom.xml".into(), "build.xml".into()];
     });
     let outside = tempfile::tempdir().unwrap();
-    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
     let members = vec![outside.join("app"), outside.join("lib"), outside.join("app/nested")];
     let files = java_projects(&members, 2);
     h.mgr.set_content_roots(members.clone());
@@ -14143,7 +15969,7 @@ async fn a_gradle_primary_keeps_its_analyzer_when_attached_maven_members_share_o
         cfg.root_markers = vec!["pom.xml".into(), "build.gradle".into()];
     });
     let outside = tempfile::tempdir().unwrap();
-    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
     let members = vec![outside.join("maven-a"), outside.join("maven-b"), h.root.clone()];
     let files = java_projects(&members, 2);
     std::fs::write(h.root.join("build.gradle"), "plugins { id 'java' }").unwrap();
@@ -14176,7 +16002,7 @@ async fn removing_a_member_folder_stops_sharing_its_java_analyzer() {
         cfg.root_markers = vec!["pom.xml".into()];
     });
     let outside = tempfile::tempdir().unwrap();
-    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
     let members = vec![outside.join("app"), outside.join("lib")];
     let files = java_projects(&members, 2);
     h.mgr.set_content_roots(members.clone());
@@ -14282,6 +16108,37 @@ async fn a_busy_revision_request_keeps_its_text_and_the_next_one_swaps_a_new_tex
     assert_eq!(sent(), "let new = 1;\n");
     assert!(h.mgr.restore_revision_path(&path, true, None));
     eventually(|| sent() == "let working = 1;\n").await;
+}
+
+/// The excluded folders reach java-analyzer with `initialize`, which imports right after it, and
+/// change without a restart. The ones its own options name stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_analyzer_receives_the_excluded_folders() {
+    const CHANGED: &str = "workspace/didChangeConfiguration";
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |_| {});
+    let folders = Arc::new(std::sync::Mutex::new(vec![h.root.join("copy")]));
+    let configured = folders.clone();
+    h.mgr.set_config_hook(Box::new(move |cfg, _| {
+        cfg.initialization_options = Some(serde_json::from_value(json!({ "excludedFolders": ["own"] })).unwrap());
+        ide_sdk::apply::configure_java_analyzer_exclusions(cfg, configured.lock().unwrap().clone());
+    }));
+    h.open("Main.java", "class Main {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let server = h.launcher.state("java-analyzer");
+    let excluded = json!(["own", h.root.join("copy")]);
+    assert_eq!(server.requested("initialize")[0]["initializationOptions"]["excludedFolders"], excluded);
+    eventually(|| !server.notified(CHANGED).is_empty()).await;
+
+    // An unchanged list is not sent again.
+    let sent = server.notified(CHANGED).len();
+    h.mgr.reconfigure().await;
+    folders.lock().unwrap().clear();
+    h.mgr.reconfigure().await;
+    eventually(|| server.notified(CHANGED).len() > sent).await;
+    assert_eq!(server.notified(CHANGED).len(), sent + 1);
+    assert_eq!(server.notified(CHANGED)[sent]["settings"]["excludedFolders"], json!(["own"]));
+    assert_eq!(server.requested("initialize").len(), 1);
+    h.mgr.shutdown_all().await;
 }
 
 /// java-analyzer ignores `referencedLibraries`: Project Structure libraries reach it through
@@ -14688,5 +16545,588 @@ async fn svelte_server_edits_join_a_file_move() {
     assert_eq!(edits(&app), [(rng(1, 25, 1, 31), "./lib/util".to_owned())]);
     assert_eq!(edits(&util), [(rng(0, 0, 0, 0), "// moved\n".to_owned())]);
     assert!(edits(&to).is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+/// A notification delayed until after its instance is cleaned up must not mark the
+/// restarted server Busy or revive diagnostics of a file the new instance never publishes.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_generation_notifications_do_not_revive_busy_or_closed_file_diagnostics() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (_open, open_path) = h.open("open.mk", "let x = 1;\n");
+    let (closed, closed_path) = h.open("closed.mk", "let y = 2;\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    h.mgr.did_close(closed);
+    eventually(|| !s.docs.lock().contains_key(&uri_of(&closed_path))).await;
+
+    let id = h.mgr.servers()[0].id;
+    let hold = h.mgr.hold_notifications(id).expect("server running");
+    let batch: Vec<Value> = (0..200)
+        .map(|line| {
+            json!({
+                "range": {"start":{"line": 0, "character": 0},"end":{"line": 0, "character": 1}},
+                "message": format!("batch {line}")
+            })
+        })
+        .collect();
+    s.peer()
+        .notify("textDocument/publishDiagnostics", json!({ "uri": uri_of(&open_path), "diagnostics": batch }))
+        .unwrap();
+    eventually(|| hold.entered()).await;
+    s.peer()
+        .notify("$/progress", json!({ "token": "index", "value": { "kind": "begin", "title": "Indexing" } }))
+        .unwrap();
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({ "uri": uri_of(&closed_path), "diagnostics": [{
+                "range": {"start":{"line":0,"character":0},"end":{"line":0,"character":1}},
+                "message": "closed file"
+            }] }),
+        )
+        .unwrap();
+    // The reader queues notifications; give it time to enqueue the two that follow the held one.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.peer().kill();
+
+    eventually(|| s.launches.load(Ordering::SeqCst) == 2).await;
+    h.wait_status("mock", ServerStatus::Ready).await;
+    assert_eq!(h.mgr.servers()[0].status, ServerStatus::Ready);
+
+    hold.open();
+    eventually(|| hold.handled() >= 3).await;
+    assert_eq!(
+        h.mgr.servers()[0].status,
+        ServerStatus::Ready,
+        "a delayed progress begin from the closed generation must not keep the restarted server Busy"
+    );
+    let closed_shown = shown(&h, &closed_path, "mock").unwrap_or_default();
+    assert!(
+        closed_shown.is_empty(),
+        "a delayed publishDiagnostics for a closed file must not revive problems: {closed_shown:?}"
+    );
+    h.mgr.shutdown_all().await;
+}
+
+/// A delayed outline or closing-label publication from a closed generation must not
+/// replace what the restarted instance has already stored for the open document.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_generation_outline_and_closing_labels_do_not_overwrite_stored_state() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, path) = h.open("a.mk", "Center(\n  child: Text('x'))\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    s.respond("textDocument/inlayHint", json!([]));
+    let at = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":9}});
+    let unit = |class: &str| {
+        json!({ "uri": uri_of(&path), "outline": {
+            "kind": "DART_ELEMENT", "range": at, "codeRange": at,
+            "dartElement": { "kind": "COMPILATION_UNIT", "name": "<unit>" },
+            "children": [{ "kind": "NEW_INSTANCE", "className": class, "range": at, "codeRange": at }],
+        }})
+    };
+    let labels = |label: &str| {
+        json!({ "uri": uri_of(&path), "labels": [
+            { "range": {"start":{"line":1,"character":9},"end":{"line":1,"character":18}}, "label": label },
+        ]})
+    };
+    let whole = Range::new(Pos::new(0, 0), Pos::new(2, 0));
+    let outline_name = || h.mgr.flutter_outline(doc).and_then(|items| items.first().map(|i| i.name.clone()));
+    let closing_label = |hints: Vec<InlayHint>| {
+        hints.into_iter().find(|hint| hint.kind == InlayKind::ClosingLabel).map(|hint| hint.label)
+    };
+    let wait_closing = |expected: &'static str| {
+        let mgr = h.mgr.clone();
+        async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                let label = closing_label(mgr.inlay_hints(doc, whole).await.unwrap_or_default());
+                if label.as_deref() == Some(expected) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "closing label {expected} not reached in time");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+
+    s.peer().notify("dart/textDocument/publishFlutterOutline", unit("Text")).unwrap();
+    s.peer().notify("dart/textDocument/publishClosingLabels", labels("Text")).unwrap();
+    eventually(|| outline_name().as_deref() == Some("Text")).await;
+    wait_closing("// Text").await;
+
+    let id = h.mgr.servers()[0].id;
+    let hold = h.mgr.hold_notifications(id).expect("server running");
+    s.peer().notify("dart/textDocument/publishFlutterOutline", unit("Icon")).unwrap();
+    eventually(|| hold.entered()).await;
+    s.peer().notify("dart/textDocument/publishClosingLabels", labels("Center")).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.peer().kill();
+
+    eventually(|| s.launches.load(Ordering::SeqCst) == 2).await;
+    h.wait_status("mock", ServerStatus::Ready).await;
+    s.respond("textDocument/inlayHint", json!([]));
+    s.peer().notify("dart/textDocument/publishFlutterOutline", unit("Column")).unwrap();
+    s.peer().notify("dart/textDocument/publishClosingLabels", labels("Column")).unwrap();
+    eventually(|| outline_name().as_deref() == Some("Column")).await;
+    wait_closing("// Column").await;
+
+    hold.open();
+    eventually(|| hold.handled() >= 2).await;
+    assert_eq!(
+        outline_name().as_deref(),
+        Some("Column"),
+        "a delayed publishFlutterOutline from the closed generation must not overwrite the stored outline"
+    );
+    assert_eq!(
+        closing_label(h.mgr.inlay_hints(doc, whole).await.unwrap()).as_deref(),
+        Some("// Column"),
+        "a delayed publishClosingLabels from the closed generation must not overwrite the stored labels"
+    );
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lsp_only_range_format_uses_ready_server_and_does_not_wait_for_startup() {
+    let mut caps = incremental_caps();
+    caps["documentRangeFormattingProvider"] = json!(true);
+    let h = harness(&[("mock", caps)]);
+    let s = h.launcher.state("mock");
+    let gate = Arc::new(Gate::default());
+    *s.initialize_gate.lock() = Some(gate.clone());
+    let (doc, _) = h.open("a.mk", "if (ok) {\ndoIt();\n}\n");
+    eventually(|| gate.entered()).await;
+
+    let options = FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None, lsp_only: true };
+    let range = Some(rng(0, 0, 2, 1));
+
+    // While the server is still starting, lsp_only returns immediately rather than waiting START_WAIT.
+    let started = std::time::Instant::now();
+    assert!(h.mgr.format(doc, range, options.clone()).await.is_err());
+    assert!(started.elapsed() < Duration::from_secs(1), "lsp_only waited {:?}", started.elapsed());
+
+    gate.open();
+    h.wait_status("mock", ServerStatus::Ready).await;
+    s.respond(
+        "textDocument/rangeFormatting",
+        json!([{ "range": { "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 0 } }, "newText": "    " }]),
+    );
+    let edits = h.mgr.format(doc, range, options).await.unwrap();
+    assert_eq!(edits, vec![ide_core::TextEdit { range: rng(1, 0, 1, 0), new_text: "    ".into() }]);
+    assert_eq!(s.requested("textDocument/rangeFormatting").len(), 1);
+    h.mgr.shutdown_all().await;
+}
+
+/// `dockerfile-utils` code 23 on `.` / `..` destinations is dropped before storing diagnostics
+/// so both live `publishDiagnostics` events and `Inspect Code` (`document_diagnostics`) see only
+/// genuine invalid destinations like `not_a_dir`.
+#[tokio::test(flavor = "multi_thread")]
+async fn dockerfile_utils_code_23_sanitizes_dot_destinations_for_publish_and_inspect() {
+    let h =
+        harness_configured("dockerfile", "Dockerfile", &[("dockerfile-language-server", incremental_caps())], |_| {});
+    let text = "FROM golang:1.23\nCOPY go.mod go.sum .\nCOPY go.mod go.sum not_a_dir\n";
+    let (doc, path) = h.open("Dockerfile", text);
+    h.wait_status("dockerfile-language-server", ServerStatus::Ready).await;
+    let s = h.launcher.state("dockerfile-language-server");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+
+    let msg =
+        "When using COPY with more than one source file, the destination must be a directory and end with a / or a \\";
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 1, "character": 19 }, "end": { "line": 1, "character": 20 } },
+                        "severity": 1,
+                        "code": 23,
+                        "source": "dockerfile-utils",
+                        "message": msg
+                    },
+                    {
+                        "range": { "start": { "line": 2, "character": 19 }, "end": { "line": 2, "character": 28 } },
+                        "severity": 1,
+                        "code": 23,
+                        "source": "dockerfile-utils",
+                        "message": msg
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { path: p, .. } if **p == *path)))
+        .await;
+
+    let emitted = h
+        .events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if **p == *path => Some(items.clone()),
+            _ => None,
+        })
+        .expect("diagnostics event");
+    assert_eq!(emitted.len(), 1, "expected `.` false positive to be filtered from live publishDiagnostics");
+    assert_eq!(emitted[0].range.start.line, 2);
+    assert_eq!(emitted[0].severity, Severity::Error);
+
+    let inspected = h
+        .mgr
+        .document_diagnostics(doc, None, inspect_opts(), &CancellationToken::new())
+        .await
+        .unwrap()
+        .expect("inspect result");
+    assert_eq!(inspected.len(), 1, "expected `.` false positive to be filtered from Inspect Code");
+    assert_eq!(inspected[0].range.start.line, 2);
+    assert_eq!(inspected[0].severity, Severity::Error);
+
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn json_and_yaml_servers_report_the_schemas_of_a_document() {
+    let url = "https://json.schemastore.org/package.json";
+    for (language, server, method, answer, none) in [
+        (
+            "json",
+            "vscode-json-language-server",
+            "json/languageStatus",
+            json!({ "schemas": [url] }),
+            json!({ "schemas": [] }),
+        ),
+        ("yaml", "yaml-language-server", "yaml/get/jsonSchema", json!([{ "name": "npm", "uri": url }]), json!([])),
+    ] {
+        // Another server of the language is not asked.
+        let h = harness_for(language, language, &[("other", incremental_caps()), (server, incremental_caps())], &[]);
+        let (doc, path) = h.open(&format!("package.{language}"), "");
+        h.wait_status(server, ServerStatus::Ready).await;
+        let s = h.launcher.state(server);
+        s.respond(method, answer);
+        assert_eq!(h.mgr.document_schemas(doc).await.unwrap(), [url]);
+        assert_eq!(s.requested(method)[0], json!([uri_of(&path)]));
+        s.respond(method, none);
+        assert!(h.mgr.document_schemas(doc).await.unwrap().is_empty());
+        assert!(h.launcher.state("other").requested(method).is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn document_schemas_need_a_json_or_yaml_server() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    assert_eq!(h.mgr.document_schemas(doc).await.unwrap_err().kind, ide_core::error::ErrorKind::Unavailable);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_defers_background_queries_and_fast_fallbacks_until_projects_load() {
+    let caps = json!({
+        "textDocumentSync": 2,
+        "referencesProvider": true,
+        "inlayHintProvider": true,
+        "codeLensProvider": true,
+        "documentHighlightProvider": true,
+        "codeActionProvider": true,
+        "semanticTokensProvider": {
+            "legend": { "tokenTypes": ["class"], "tokenModifiers": [] },
+            "full": true,
+            "range": true,
+        },
+        "diagnosticProvider": { "interFileDependencies": true, "workspaceDiagnostics": false },
+    });
+    let h = harness_for("csharp", "cs", &[(ROSLYN, caps)], &[]);
+    std::fs::write(h.root.join("Game.slnx"), "<Solution />").unwrap();
+    let (doc, _) = h.open("Program.cs", "public static class App {\n    public const string Key = \"k\";\n}\n");
+    h.wait_status(ROSLYN, ServerStatus::Ready).await;
+
+    let s = h.launcher.state(ROSLYN);
+    let peer = s.peer();
+    let uri = uri_of(&h.root.join("Program.cs"));
+    s.respond(
+        "textDocument/references",
+        json!([{
+            "uri": uri,
+            "range": { "start": { "line": 1, "character": 24 }, "end": { "line": 1, "character": 27 } },
+        }]),
+    );
+    s.respond("textDocument/diagnostic", json!({ "kind": "full", "items": [] }));
+    s.respond("textDocument/semanticTokens/full", json!({ "data": [0, 20, 3, 0, 0] }));
+    s.respond("textDocument/semanticTokens/range", json!({ "data": [0, 20, 3, 0, 0] }));
+    s.respond(
+        "textDocument/documentHighlight",
+        json!([{ "range": { "start": { "line": 1, "character": 24 }, "end": { "line": 1, "character": 27 } } }]),
+    );
+    s.respond("textDocument/codeAction", json!([{ "title": "Quick fix" }]));
+
+    // Phase 1: Roslyn is actively loading the solution (`$/progress` active, before `projectInitializationComplete`).
+    peer.notify("$/progress", json!({ "token": "load", "value": { "kind": "begin", "title": "Loading Game.slnx" } }))
+        .unwrap();
+    h.wait_status(ROSLYN, ServerStatus::Busy).await;
+    let diag_before = s.requested("textDocument/diagnostic").len();
+
+    // Passive background queries are deferred while projects load.
+    let full_range = Range { start: Pos { line: 0, col: 0 }, end: Pos { line: 2, col: 0 } };
+    assert!(h.mgr.inlay_hints(doc, full_range).await.unwrap().is_empty());
+    assert!(h.mgr.code_lens(doc, true).await.unwrap().is_empty());
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().is_none());
+    assert!(h.mgr.semantic_tokens_range(doc, full_range, CancellationToken::new()).await.unwrap().is_none());
+    assert!(s.requested("textDocument/inlayHint").is_empty());
+    assert!(s.requested("textDocument/codeLens").is_empty());
+    assert!(s.requested("textDocument/semanticTokens/full").is_empty());
+    assert!(s.requested("textDocument/semanticTokens/range").is_empty());
+    // Explicit user actions (highlights / Alt+Enter code actions) are not swallowed.
+    assert_eq!(h.mgr.document_highlights(doc, Pos { line: 1, col: 24 }).await.unwrap().len(), 1);
+    assert_eq!(h.mgr.code_actions(doc, full_range, vec![]).await.unwrap().len(), 1);
+
+    // Project-wide usages fast-fail with Unavailable so the UI falls back to filtered syntax search immediately.
+    let err = h
+        .mgr
+        .references_streaming(doc, Pos { line: 1, col: 24 }, false, true, false, CancellationToken::new(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    // Scoped (Code Vision) usages return empty Indexing without hitting Roslyn.
+    let scoped = h
+        .mgr
+        .references_streaming(doc, Pos { line: 1, col: 24 }, false, false, false, CancellationToken::new(), None)
+        .await
+        .unwrap();
+    assert!(scoped.locations.is_empty());
+    assert_eq!(scoped.incomplete, Some(ide_lsp::types::ReferencesIncomplete::Indexing));
+    assert!(s.requested("textDocument/references").is_empty());
+    // The MCP tools wait for the projects instead.
+    let wait = |timeout| {
+        let cancel = CancellationToken::new();
+        let mgr = &h.mgr;
+        async move { mgr.wait_loaded(doc, "referencesProvider", false, timeout, &cancel).await.unwrap() }
+    };
+    assert_eq!(wait(Duration::from_millis(50)).await, [ROSLYN]);
+
+    // Failsafe: if progress ends even without `projectInitializationComplete`, Roslyn is not permanently locked out.
+    peer.notify("$/progress", json!({ "token": "load", "value": { "kind": "end" } })).unwrap();
+    h.wait_status(ROSLYN, ServerStatus::Ready).await;
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().is_some());
+    assert!(wait(Duration::from_secs(5)).await.is_empty());
+
+    // Phase 2: `projectInitializationComplete` refreshes diagnostics/hints/lenses/tokens and prevents later
+    // `$/progress` spells from deferring background queries or fast-failing references again.
+    peer.notify("workspace/projectInitializationComplete", json!({})).unwrap();
+    eventually(|| s.requested("textDocument/diagnostic").len() > diag_before).await;
+    eventually(|| {
+        h.events
+            .lock()
+            .iter()
+            .any(|e| matches!(e, IdeEvent::LspRefresh { kind: ide_core::event::LspRefreshKind::SemanticTokens, .. }))
+    })
+    .await;
+
+    peer.notify("$/progress", json!({ "token": "later", "value": { "kind": "begin", "title": "Analyzing" } })).unwrap();
+    h.wait_status(ROSLYN, ServerStatus::Busy).await;
+    assert!(h.mgr.semantic_tokens_range(doc, full_range, CancellationToken::new()).await.unwrap().is_some());
+    let found = h
+        .mgr
+        .references_streaming(doc, Pos { line: 1, col: 24 }, false, true, false, CancellationToken::new(), None)
+        .await
+        .unwrap();
+    assert_eq!(found.locations.len(), 1);
+    assert_eq!(s.requested("textDocument/references").len(), 1);
+
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn references_partial_result_token_streams_batches_and_merges_final_response() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, a) = h.open("a.mk", "fn foo() {}\nfoo();\n");
+    let b = h.root.join("b.mk");
+    std::fs::write(&b, "foo();\n").unwrap();
+    let c = h.root.join("c.mk");
+    std::fs::write(&c, "foo();\n").unwrap();
+    h.wait_status("mock", ServerStatus::Ready).await;
+
+    let loc = |path: &Path, line: u32| {
+        json!({
+            "uri": uri_of(path),
+            "range": { "start": { "line": line, "character": 0 }, "end": { "line": line, "character": 3 } }
+        })
+    };
+    let loc_a = loc(&a, 1);
+    let loc_b = loc(&b, 0);
+    let loc_c = loc(&c, 0);
+    // Unescaped virtual URI + huge float character to verify `normalize_uris` and `clamp_positions`.
+    let loc_virtual = json!({
+        "uri": "csharp:/My Assembly/Foo.cs",
+        "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 9_999_999_999_999.0 } }
+    });
+
+    let gate1 = Arc::new(Gate::default());
+    let gate2 = Arc::new(Gate::default());
+    let s = h.launcher.state("mock");
+    let loc_a_cl = loc_a.clone();
+    let loc_b_cl = loc_b.clone();
+    let loc_c_cl = loc_c.clone();
+    let loc_v_cl = loc_virtual.clone();
+    let gate1_srv = gate1.clone();
+    let gate2_srv = gate2.clone();
+    let call_num = Arc::new(AtomicUsize::new(0));
+    let call_num_srv = call_num.clone();
+    *s.responder.lock() = Some(Arc::new(move |state, method, params| {
+        if method != "textDocument/references" {
+            return None;
+        }
+        let n = call_num_srv.fetch_add(1, Ordering::SeqCst);
+        let Some(token) = params.get("partialResultToken").and_then(Value::as_str) else {
+            return Some(json!([loc_a_cl, loc_b_cl, loc_c_cl]));
+        };
+        let peer = state.peer();
+        if n == 0 {
+            peer.notify("$/progress", json!({ "token": token, "value": [loc_a_cl] })).unwrap();
+            gate1_srv.hold();
+            peer.notify("$/progress", json!({ "token": token, "value": [loc_b_cl, loc_v_cl] })).unwrap();
+            gate2_srv.hold();
+            // Include a duplicate of loc_b alongside the final tail loc_c to verify deduplication.
+            Some(json!([loc_b_cl, loc_c_cl]))
+        } else {
+            // Pure LSP 3.17 mode: all results via `$/progress`, final response is `null`.
+            peer.notify("$/progress", json!({ "token": token, "value": [loc_a_cl, loc_b_cl] })).unwrap();
+            Some(Value::Null)
+        }
+    }));
+
+    let partials: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+    let partials_cb = partials.clone();
+    let gate1_cb = gate1.clone();
+    let gate2_cb = gate2.clone();
+    let on_partial = move |refs: References| {
+        let len = refs.locations.len();
+        partials_cb.lock().push(len);
+        if len >= 1 {
+            gate1_cb.open();
+        }
+        if len >= 3 {
+            gate2_cb.open();
+        }
+    };
+    let found = h
+        .mgr
+        .references_streaming(doc, Pos::new(0, 3), false, true, false, CancellationToken::new(), Some(&on_partial))
+        .await
+        .unwrap();
+
+    assert_eq!(found.locations.len(), 4);
+    assert!(found.locations.iter().any(|l| l.uri.as_deref() == Some("csharp:/My%20Assembly/Foo.cs")));
+    let seen_partials = partials.lock().clone();
+    assert!(
+        seen_partials.contains(&1) && seen_partials.contains(&3),
+        "expected deterministic partial updates [1, 3], got {seen_partials:?}"
+    );
+    // Partial result `$/progress` must not surface as a background Task bar.
+    assert!(
+        !h.events.lock().iter().any(|e| matches!(e, IdeEvent::Task { .. })),
+        "partialResultToken progress leaked as IdeEvent::Task"
+    );
+    let first_req = s.requested("textDocument/references")[0].clone();
+    assert!(first_req.get("partialResultToken").and_then(Value::as_str).is_some());
+
+    // Pure LSP 3.17 mode (`null` final response after `$/progress` batch).
+    let noop = |_: References| {};
+    let pure = h
+        .mgr
+        .references_streaming(doc, Pos::new(0, 3), false, true, false, CancellationToken::new(), Some(&noop))
+        .await
+        .unwrap();
+    assert_eq!(pure.locations.len(), 2);
+
+    // Scoped probes (`project_wide = false`, e.g. Code Vision) must never send `partialResultToken`,
+    // even when the caller supplies a partial callback.
+    let scoped = h
+        .mgr
+        .references_streaming(doc, Pos::new(0, 3), false, false, false, CancellationToken::new(), Some(&noop))
+        .await
+        .unwrap();
+    assert_eq!(scoped.locations.len(), 3);
+    let third_req = s.requested("textDocument/references")[2].clone();
+    assert!(third_req.get("partialResultToken").is_none());
+
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn references_partial_result_token_preserves_first_pass_during_widening() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, a) = h.open("a.mk", "fn foo() {}\nfoo();\n");
+    let b = h.root.join("b.mk");
+    std::fs::write(&b, "foo();\n").unwrap();
+    let c = h.root.join("c.mk");
+    std::fs::write(&c, "foo();\n").unwrap();
+    h.wait_status("mock", ServerStatus::Ready).await;
+
+    let c_cand = c.clone();
+    h.mgr.set_candidates_hook(Box::new(move |_, _| ide_lsp::CandidateFiles {
+        files: vec![c_cand.clone()],
+        limit_hit: false,
+    }));
+
+    let loc = |path: &Path, line: u32| {
+        json!({
+            "uri": uri_of(path),
+            "range": { "start": { "line": line, "character": 0 }, "end": { "line": line, "character": 3 } }
+        })
+    };
+    let loc_a = loc(&a, 1);
+    let loc_b = loc(&b, 0);
+    let loc_c = loc(&c, 0);
+
+    let pass2_gate = Arc::new(Gate::default());
+    let pass2_gate_srv = pass2_gate.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_srv = calls.clone();
+    let s = h.launcher.state("mock");
+    *s.responder.lock() = Some(Arc::new(move |state, method, params| {
+        if method != "textDocument/references" {
+            return None;
+        }
+        let n = calls_srv.fetch_add(1, Ordering::SeqCst);
+        let token = params.get("partialResultToken").and_then(Value::as_str).unwrap();
+        let peer = state.peer();
+        if n == 0 {
+            peer.notify("$/progress", json!({ "token": token, "value": [loc_a, loc_b] })).unwrap();
+            Some(json!([]))
+        } else {
+            peer.notify("$/progress", json!({ "token": token, "value": [loc_c] })).unwrap();
+            pass2_gate_srv.hold();
+            Some(json!([]))
+        }
+    }));
+
+    let seen_counts: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_cb = seen_counts.clone();
+    let pass2_gate_cb = pass2_gate.clone();
+    let on_partial = move |refs: References| {
+        let len = refs.locations.len();
+        seen_cb.lock().push(len);
+        if len >= 3 {
+            pass2_gate_cb.open();
+        }
+    };
+    let found = h
+        .mgr
+        .references_streaming(doc, Pos::new(0, 3), false, true, false, CancellationToken::new(), Some(&on_partial))
+        .await
+        .unwrap();
+
+    assert_eq!(found.locations.len(), 3);
+    let counts = seen_counts.lock().clone();
+    assert!(counts.contains(&3), "expected widened streaming update with 3 locations, got {counts:?}");
+    // Monotonic: pass 2 streaming must never shrink the already-shown pass 1 results (2 -> 1).
+    for pair in counts.windows(2) {
+        assert!(pair[1] >= pair[0], "partial results shrank during widening: {counts:?}");
+    }
+
     h.mgr.shutdown_all().await;
 }

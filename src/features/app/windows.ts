@@ -8,9 +8,8 @@
  * editor tabs only. One LightEdit window collects them all.
  */
 import { executeAction, type Action } from "@/platform/actions";
-import { useContextKeys } from "@/platform/context";
 import { t, tx } from "@/platform/i18n";
-import { call, commands, isCancelled, isTauri, onIdeEvent } from "@/platform/ipc";
+import { call, commands, isCancelled, isTauri } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { isWebMode } from "@/platform/webBridge";
 import {
@@ -28,13 +27,13 @@ import { confirmProjectTrust } from "@/platform/projectTrust";
 import { ask, confirm } from "@/workbench/messages";
 import { connectRemote, isRemoteWindow, parseRemoteLocation } from "@/platform/remote";
 import { holdSplash } from "@/platform/splash";
-import { editorService, maybeEditorService, notifications, useEditorDocuments } from "@/workbench/contributions";
+import { featuresReady } from "@/platform/startupReadiness";
+import { releaseStartupSplash, startupLaunchHandlingInstalled } from "@/platform/startupSplash";
+import { editorService, maybeEditorService, notifications } from "@/workbench/contributions";
 import { chooseProjectWindow, openRemoteProject, type ProjectWindowOverride } from "@/workbench/projectWindow";
 import { openTabColorPicker } from "@/workbench/TabColorPicker";
 import { cycleWindowTab, useWindowGroup } from "@/platform/windowGroups";
-import { editorSwitching, onEditorEvent } from "@/editor/api";
-import { hasUnsavedChanges } from "./closeGuard";
-import { showWorkspaceDialog } from "./WorkspaceDialog";
+import { showWorkspaceDialog } from "./workspaceDialogState";
 import { sharedWindowActions } from "./sharedWindowActions";
 
 export const LAUNCH_EVENT = "openidea://launch";
@@ -332,10 +331,13 @@ async function openProjectTab(path: string, files: readonly string[], failed = o
   }
 }
 
-/** LightEdit: opens the current file's folder as a project ("Open project in" applies) and the file there. */
-export async function openLightEditFileAsProject(): Promise<void> {
+/**
+ * LightEdit: opens the folder of `file` (default: the current one) as a project ("Open project in"
+ * applies) and the file there.
+ */
+export async function openLightEditFileAsProject(file?: unknown): Promise<void> {
   if (!useProject.getState().lightEdit) return;
-  const path = maybeEditorService()?.activePath();
+  const path = typeof file === "string" ? file : maybeEditorService()?.activePath();
   if (path) await openProjectWithPolicy(dirname(path), [path]);
 }
 
@@ -367,6 +369,8 @@ export function consumeLaunch(): Promise<void> {
 
 async function consumePendingLaunch(): Promise<void> {
   if (!isTauri()) return;
+  // Editor kinds and tool windows register with the deferred features; open the launch once they are in.
+  await featuresReady();
   const launch = await commands.windowTakeLaunch().catch(() => null);
   if (!launch) return;
   try {
@@ -624,6 +628,7 @@ export function windowActions(): Action[] {
             level: "error",
             title: tx("Cannot hibernate tab"),
             body: errorText(e),
+            userInitiated: true,
           });
         }
       },
@@ -732,7 +737,7 @@ export function windowActions(): Action[] {
       icon: "folder-open",
       keywords: ["light edit", "project", "folder"],
       when: "lightEdit",
-      run: openLightEditFileAsProject,
+      run: ({ arg }) => openLightEditFileAsProject(arg),
     },
     {
       // The recent lists pass `{ path, window }` when a modifier key picks the window.
@@ -791,83 +796,9 @@ export function windowActions(): Action[] {
   ];
 }
 
-async function closeThisWindow(): Promise<void> {
-  if (!isTauri()) return;
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  await getCurrentWindow().close();
-}
-
-/**
- * LightEdit: closing its last editor tab closes the window, through the close guard.
- * On macOS the last window returns to Welcome unless "Close the window instead of showing the
- * Welcome screen" is on.
- */
-export function installLightEditAutoClose(closeWindow: () => Promise<void> = closeThisWindow): () => void {
-  const editor = maybeEditorService();
-  const off = editor?.onActiveInputChange?.((input) => {
-    // A mode switch clears and re-fills the tabs in place: while it runs, the
-    // momentarily empty editor must not read as "the user closed everything".
-    if (input || !useProject.getState().lightEdit || editor?.openTabs?.().length || editorSwitching()) return;
-    void closeWindow().catch((e) => console.warn("could not close the window", e));
-  });
-  return () => off?.();
-}
-
-/**
- * Tells the backend whether this window holds state a hibernated tab could not bring back: an
- * unfinished database session, a pull request draft, unsaved documents (custom ones included), an
- * unsaved Automation prompt, unsent Agent images, or an open dialog. Idle hibernation then leaves
- * its tab awake.
- * `window.hibernateTab` is refused by the backend instead.
- */
-const hasOpenDialog = () => document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
-
-export function installHibernationGuard(): () => void {
-  if (!isTauri()) return () => {};
-  let reported: boolean | undefined;
-  const sync = () => {
-    const { databaseSessionState, pullRequestDraft } = useContextKeys.getState();
-    const blocked = Boolean(databaseSessionState || pullRequestDraft || hasOpenDialog() || hasUnsavedChanges());
-    if (blocked === reported) return;
-    reported = blocked;
-    void commands.windowGroupSetHibernationBlocked(blocked).catch(() => {});
-  };
-  const watched = [
-    "databaseSessionState",
-    "pullRequestDraft",
-    "unsavedAutomationPrompt",
-    "unsentAgentImages",
-    "unsavedReviewDrafts",
-    "unsavedGitHubReviewComment",
-    "popupOpen",
-  ] as const;
-  const offKeys = useContextKeys.subscribe((state, previous) => {
-    if (watched.some((key) => state[key] !== previous[key])) sync();
-  });
-  const offDocuments = useEditorDocuments.subscribe(sync);
-  const offEditorEvents = onEditorEvent((event) => {
-    if (
-      event.type === "docChanged" ||
-      event.type === "docSaved" ||
-      event.type === "docOpened" ||
-      event.type === "docClosed"
-    )
-      sync();
-  });
-  const offIdeEvents = onIdeEvent("docDirty", sync);
-  document.addEventListener("visibilitychange", sync);
-  sync();
-  return () => {
-    offKeys();
-    offDocuments();
-    offEditorEvents();
-    offIdeEvents();
-    document.removeEventListener("visibilitychange", sync);
-  };
-}
-
 export function installLaunchHandling(): () => void {
   if (!isTauri()) return () => {};
+  startupLaunchHandlingInstalled();
   let disposed = false;
   let unlisten: (() => void) | undefined;
   const launch = import("@tauri-apps/api/webviewWindow").then(async ({ getCurrentWebviewWindow }) => {
@@ -887,6 +818,7 @@ export function installLaunchHandling(): () => void {
   const shown = new Promise<void>((resolve) => {
     const done = () => {
       off();
+      releaseStartupSplash();
       resolve();
     };
     const off = useProject.subscribe((s) => {
@@ -898,6 +830,7 @@ export function installLaunchHandling(): () => void {
   holdSplash(shown);
   return () => {
     disposed = true;
+    releaseStartupSplash();
     unlisten?.();
   };
 }

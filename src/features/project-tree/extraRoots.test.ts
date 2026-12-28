@@ -1,13 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileEntry } from "@/bindings";
 import { commands } from "@/bindings";
-import { registerProjectViewRoot } from "@/workbench/contributions";
+import { EditorState } from "@codemirror/state";
+import {
+  maybeEditorService,
+  provideEditorService,
+  registerProjectViewRoot,
+  type EditorService,
+  type ProjectViewRootEntry,
+} from "@/workbench/contributions";
 import { invalidateVirtualDocuments, virtualDocument } from "@/platform/virtualDocs";
+import { toBase64 } from "@/platform/base64";
 
 vi.mock("@/workbench/messages", () => ({
   confirm: async () => true,
   confirmChecked: async () => ({ checked: false }),
   ask: async () => ({ button: "cancel", checked: false }),
+}));
+const navigationOrigin = vi.hoisted(() => ({ path: null as string | null }));
+vi.mock("@/editor/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/editor/api")>()),
+  libraryNavigationOrigin: () => navigationOrigin.path,
 }));
 vi.mock("@/editor/refactor", () => ({
   fileUsages: async () => ({ status: "ok", usages: [] }),
@@ -29,6 +42,7 @@ const {
   useProjectTree,
 } = await import("./store");
 const { beginRename, commitEditing, deleteSelection } = await import("./operations");
+const { selectInProjectView } = await import("./actions");
 
 const entry = (path: string, kind: "file" | "dir" = "file"): FileEntry => ({
   name: path.slice(path.lastIndexOf("/") + 1),
@@ -979,49 +993,50 @@ describe("legacy kotlin-language-server temporary library copies", () => {
   });
 });
 
+const coreRefId = encodeURIComponent("/p/src/Core/Core.csproj");
+const stjAnalyzerId = encodeURIComponent("/sdk/System.Text.Json.SourceGeneration.dll");
+
+/** A .NET project's Dependencies node, as the .NET feature registers it. */
+const deps: ProjectViewRootEntry & { children: ProjectViewRootEntry[] } = {
+  id: "dependencies",
+  label: "Dependencies",
+  icon: "library",
+  children: [
+    {
+      id: "packages",
+      label: "Packages",
+      icon: "package",
+      children: [
+        { label: "Newtonsoft.Json", detail: "13.0.3", icon: "package", leaf: true },
+        { label: "System.Text.Json", detail: "9.0.0", icon: "package", leaf: true },
+      ],
+    },
+    {
+      id: "projects",
+      label: "Projects",
+      icon: "project-dotnet",
+      children: [{ id: coreRefId, label: "Core", icon: "project-dotnet", leaf: true }],
+    },
+    {
+      id: "frameworks",
+      label: "Frameworks",
+      icon: "library",
+      children: [
+        { label: "Microsoft.NETCore.App", icon: "library", leaf: true },
+        { label: "Microsoft.AspNetCore.App", icon: "library", leaf: true },
+      ],
+    },
+    {
+      id: "analyzers",
+      label: "Analyzers",
+      icon: "library",
+      children: [{ id: stjAnalyzerId, label: "System.Text.Json.SourceGeneration.dll", icon: "library", leaf: true }],
+    },
+  ],
+};
+
 describe("C# decompiled and source-generated URIs in .NET Dependencies", () => {
   let unregister = () => {};
-  const coreRefId = encodeURIComponent("/p/src/Core/Core.csproj");
-  const stjAnalyzerId = encodeURIComponent("/sdk/System.Text.Json.SourceGeneration.dll");
-
-  const deps = {
-    id: "dependencies",
-    label: "Dependencies",
-    icon: "library",
-    children: [
-      {
-        id: "packages",
-        label: "Packages",
-        icon: "package",
-        children: [
-          { label: "Newtonsoft.Json", detail: "13.0.3", icon: "package", leaf: true },
-          { label: "System.Text.Json", detail: "9.0.0", icon: "package", leaf: true },
-        ],
-      },
-      {
-        id: "projects",
-        label: "Projects",
-        icon: "project-dotnet",
-        children: [{ id: coreRefId, label: "Core", icon: "project-dotnet", leaf: true }],
-      },
-      {
-        id: "frameworks",
-        label: "Frameworks",
-        icon: "library",
-        children: [
-          { label: "Microsoft.NETCore.App", icon: "library", leaf: true },
-          { label: "Microsoft.AspNetCore.App", icon: "library", leaf: true },
-        ],
-      },
-      {
-        id: "analyzers",
-        label: "Analyzers",
-        icon: "library",
-        children: [{ id: stjAnalyzerId, label: "System.Text.Json.SourceGeneration.dll", icon: "library", leaf: true }],
-      },
-    ],
-  };
-
   beforeEach(() => {
     localStorage.clear();
     invalidateVirtualDocuments();
@@ -1205,5 +1220,220 @@ describe("C# decompiled and source-generated URIs in .NET Dependencies", () => {
     setViewMode("projectFiles");
     expect(revealPath("csharp:/p/src/App/App.csproj/decompiled/System.String.cs")).toBe(false);
     expect(useProjectTree.getState().revealRequest).toBeNull();
+  });
+});
+
+describe("Select Opened File on a type Roslyn decompiled", () => {
+  const ROSLYN = "/private/var/folders/lj/T/MetadataAsSource/ff96/DecompilationMetadataAsSourceFileProvider/540c";
+  const NUGET_HEADER =
+    "#region Assembly Newtonsoft.Json, Version=13.0.0.0\n// /Users/me/.nuget/packages/newtonsoft.json/13.0.3/lib/net6.0/Newtonsoft.Json.dll\n#endregion\nnamespace Newtonsoft.Json;";
+  const csproj = (name: string) => `/p/src/${name}/${name}.csproj`;
+  /** A .NET project node with these groups under its Dependencies. */
+  const project = (name: string, groups: ProjectViewRootEntry[] = deps.children): ProjectViewRootEntry => ({
+    id: `dotnetProject:${csproj(name)}`,
+    label: name,
+    icon: "project-dotnet",
+    path: `/p/src/${name}`,
+    menuPath: csproj(name),
+    children: [{ ...deps, children: groups }],
+  });
+  let unregister = () => {};
+
+  beforeEach(() => {
+    localStorage.clear();
+    setProjectFsForTests(
+      new MemoryFs(
+        Object.fromEntries(
+          ["App.sln", ...["Api", "Web", "Tests", "Infra", "Logging"].map((name) => `src/${name}/${name}.csproj`)].map(
+            (file) => [`/p/${file}`, "<Project />"],
+          ),
+        ),
+        "/p",
+      ),
+      "/p",
+    );
+    initProjectTree("/p", "proj");
+    unregister = registerProjectViewRoot({
+      id: "dotnetSolution:/p/App.sln",
+      label: "Solution 'App'",
+      icon: "project-dotnet",
+      menuPath: "/p/App.sln",
+      beforeProject: true,
+      view: "solution",
+      generated: true,
+      children: [project("Api"), project("Web")],
+    });
+    // A .NET project: its projects' Dependencies are in the Solution pane only.
+    useProjectTree.setState({ dotnet: true });
+  });
+
+  afterEach(() => {
+    navigationOrigin.path = null;
+    setViewMode("project");
+    vi.restoreAllMocks();
+    unregister();
+    setProjectFsForTests(null);
+    initProjectTree(null);
+  });
+
+  /** The start of the file on disk, as `fsReadRange` returns it. */
+  const header = (text: string) => {
+    const bytes = new TextEncoder().encode(text);
+    return vi.spyOn(commands, "fsReadRange").mockResolvedValue({
+      status: "ok",
+      data: { offset: 0, total: bytes.length, data: toBase64(bytes) },
+    } as never);
+  };
+
+  /** The label of the node Select Opened File selected from the Project pane, and the project it sits in. */
+  const revealed = async (path: string, atOnce = false) => {
+    useProjectTree.setState({ revealRequest: null });
+    setViewMode("project");
+    // Read from disk, the header selects the node later; from the open editor, at once.
+    expect(selectInProjectView(path, false)).toBe(atOnce);
+    expect(useProjectTree.getState().mode).toBe("solution");
+    await vi.waitFor(() => expect(useProjectTree.getState().revealRequest).not.toBeNull());
+    const key = useProjectTree.getState().revealRequest!.path;
+    const model = currentModel();
+    expect(visibleInfo(model, useProjectTree.getState().expanded).visible.has(key)).toBe(true);
+    const owner = ["Api", "Web"].find((name) => key.includes(`/p/src/${name}/${name}.csproj`));
+    return [model.byKey.get(key)?.label, owner];
+  };
+
+  it("selects the package its header names, in the first project that lists it", async () => {
+    header(NUGET_HEADER);
+    expect(await revealed(`${ROSLYN}/JsonConvert.cs`)).toEqual(["Newtonsoft.Json", "Api"]);
+  });
+
+  it("selects the package in the project the navigation started from", async () => {
+    header(NUGET_HEADER);
+    navigationOrigin.path = "/p/src/Web/Startup.cs";
+    expect(await revealed(`${ROSLYN}/JsonConvert.cs`)).toEqual(["Newtonsoft.Json", "Web"]);
+  });
+
+  it("selects the framework for a type from a NuGet targeting pack", async () => {
+    header(
+      "#region Assembly System.Runtime, Version=10.0.0.0\n// /Users/me/.nuget/packages/microsoft.netcore.app.ref/10.0.15/ref/net10.0/System.Runtime.dll\n#endregion\nnamespace System;",
+    );
+    expect(await revealed(`${ROSLYN}/Char.cs`)).toEqual(["Microsoft.NETCore.App", "Api"]);
+  });
+
+  it("selects the framework for a type from the SDK's targeting pack", async () => {
+    header(
+      "#region Assembly System.Runtime, Version=10.0.0.0\n// /usr/local/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.0/ref/net10.0/System.Runtime.dll\n#endregion\nnamespace System;",
+    );
+    expect(await revealed(`${ROSLYN}/String.cs`)).toEqual(["Microsoft.NETCore.App", "Api"]);
+  });
+
+  describe("a type of a framework's targeting pack, in projects without that framework", () => {
+    // The Rider case: an API project (no ASP.NET Core) gets Microsoft.Extensions.Logging.Abstractions
+    // through its Logging project's package; a test project lists Microsoft.Extensions.Logging.
+    const ASPNET_HEADER =
+      "#region Assembly Microsoft.Extensions.Logging.Abstractions, Version=10.0.0.0\n// /Users/me/.nuget/packages/microsoft.aspnetcore.app.ref/10.0.15/ref/net10.0/Microsoft.Extensions.Logging.Abstractions.dll\n#endregion\nnamespace Microsoft.Extensions.Logging;";
+    const group = (id: string, label: string, children: ProjectViewRootEntry[]): ProjectViewRootEntry => ({
+      id,
+      label,
+      icon: "library",
+      children,
+    });
+    const leaf = (label: string, id?: string): ProjectViewRootEntry => ({
+      ...(id && { id }),
+      label,
+      icon: "library",
+      leaf: true,
+    });
+    const projectRef = (name: string) => leaf(name, encodeURIComponent(csproj(name)));
+    const netcore = group("frameworks", "Frameworks", [leaf("Microsoft.NETCore.App")]);
+    let unregisterSolution = () => {};
+
+    beforeEach(() => {
+      unregister();
+      unregisterSolution = registerProjectViewRoot({
+        id: "dotnetSolution:/p/App.sln",
+        label: "Solution 'App'",
+        icon: "project-dotnet",
+        menuPath: "/p/App.sln",
+        beforeProject: true,
+        view: "solution",
+        generated: true,
+        children: [
+          project("Tests", [group("packages", "Packages", [leaf("Microsoft.Extensions.Logging")]), netcore]),
+          project("Api", [group("projects", "Projects", [projectRef("Infra")]), netcore]),
+          project("Infra", [group("projects", "Projects", [projectRef("Logging")]), netcore]),
+          project("Logging", [
+            group("packages", "Packages", [
+              leaf("Microsoft.Extensions.Logging"),
+              leaf("Microsoft.Extensions.Logging.Abstractions"),
+            ]),
+            netcore,
+          ]),
+          project("Web", [
+            group("frameworks", "Frameworks", [leaf("Microsoft.NETCore.App"), leaf("Microsoft.AspNetCore.App")]),
+          ]),
+        ],
+      });
+      header(ASPNET_HEADER);
+    });
+
+    afterEach(() => unregisterSolution());
+
+    /** The selected node's label and its project. */
+    const selected = async (from: string | null) => {
+      navigationOrigin.path = from;
+      useProjectTree.setState({ revealRequest: null });
+      setViewMode("project");
+      selectInProjectView(`${ROSLYN}/LoggerMessageAttribute.cs`, false);
+      await vi.waitFor(() => expect(useProjectTree.getState().revealRequest).not.toBeNull());
+      const key = useProjectTree.getState().revealRequest!.path;
+      return [currentModel().byKey.get(key)?.label, /\/p\/src\/(\w+)\//.exec(key)?.[1]];
+    };
+
+    it("selects the package that brings the assembly in the navigation's own project", async () => {
+      expect(await selected("/p/src/Logging/LoggerMessages.cs")).toEqual([
+        "Microsoft.Extensions.Logging.Abstractions",
+        "Logging",
+      ]);
+    });
+
+    it("selects the framework in a project that references it", async () => {
+      expect(await selected("/p/src/Web/Program.cs")).toEqual(["Microsoft.AspNetCore.App", "Web"]);
+    });
+
+    it("stays in the navigation's project: selects the project reference that brings the assembly", async () => {
+      expect(await selected("/p/src/Api/LoggerMessages.cs")).toEqual(["Infra", "Api"]);
+    });
+
+    it("without a navigation, selects the surest match, not the first project with a similar name", async () => {
+      expect(await selected(null)).toEqual(["Microsoft.AspNetCore.App", "Web"]);
+    });
+  });
+
+  it("reads the header from the open editor, not the file", async () => {
+    const read = vi.spyOn(commands, "fsReadRange");
+    const path = `${ROSLYN}/JsonConvert.cs`;
+    const previous = maybeEditorService();
+    provideEditorService({
+      lastTextEditor: () => ({ path, state: EditorState.create({ doc: NUGET_HEADER }) }),
+    } as unknown as EditorService);
+    try {
+      expect(await revealed(path, true)).toEqual(["Newtonsoft.Json", "Api"]);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      provideEditorService(previous as EditorService);
+    }
+  });
+
+  it("reads nothing from disk outside the Solution pane, which alone lists Dependencies", () => {
+    const read = header(NUGET_HEADER);
+    setViewMode("project");
+    expect(revealPath(`${ROSLYN}/JsonConvert.cs`)).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("is a place Select In can show in a .NET project, so the file does not open in Finder", () => {
+    expect(canRevealInProjectTree(`${ROSLYN}/JsonConvert.cs`)).toBe(true);
+    // Elsewhere no pane shows it: Select In opens it outside.
+    useProjectTree.setState({ dotnet: false });
+    expect(canRevealInProjectTree(`${ROSLYN}/JsonConvert.cs`)).toBe(false);
   });
 });

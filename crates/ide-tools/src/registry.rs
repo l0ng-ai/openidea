@@ -467,6 +467,17 @@ pub static TOOLS: &[ToolSpec] = &[
         homepage: "https://github.com/bash-lsp/bash-language-server",
         needs: &[],
     },
+    ToolSpec {
+        name: "fish-lsp",
+        display: "fish-lsp",
+        kind: LanguageServer,
+        commands: &["fish-lsp"],
+        method: Method::Npm { packages: &["fish-lsp"] },
+        fallback: None,
+        version: ver("fish-lsp"),
+        homepage: "https://github.com/ndonfris/fish-lsp",
+        needs: &[("fish", "fish-lsp runs fish (https://fishshell.com)")],
+    },
     // Rust linter/formatter for bash, zsh and POSIX sh; `shuck server` speaks LSP over stdio.
     ToolSpec {
         name: "shuck",
@@ -889,6 +900,27 @@ pub static TOOLS: &[ToolSpec] = &[
         fallback: None,
         version: ver("marksman"),
         homepage: "https://github.com/artempyanykh/marksman",
+        needs: &[],
+    },
+    ToolSpec {
+        name: "clif",
+        display: "Clif (CFML)",
+        kind: LanguageServer,
+        commands: &["clif"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "cfmleditor/clif" },
+            assets: &[
+                rule(Mac, Arm64, "clif-darwin-arm64.tar.gz"),
+                rule(Mac, X64, "clif-darwin-amd64.tar.gz"),
+                rule(Linux, Arm64, "clif-linux-arm64.tar.gz"),
+                rule(Linux, X64, "clif-linux-amd64.tar.gz"),
+                rule(Windows, X64, "clif-windows-amd64.zip"),
+            ],
+            locate: &["clif"],
+        },
+        fallback: None,
+        version: ver("clif"),
+        homepage: "https://github.com/cfmleditor/clif",
         needs: &[],
     },
     ToolSpec {

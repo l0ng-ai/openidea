@@ -62,13 +62,20 @@ export function isCancelled(e: unknown): boolean {
 /** Backend `unavailable` message when servers run but none has the feature: "jdtls doesn't support inline completion". */
 const LACKS_FEATURE = /^\S.* doesn't support \S.*$/;
 
+/** Backend `unavailable` message for a file edited without a project that isn't trusted (`RESTRICTED_FILE`). */
+const RESTRICTED_FILE = "This file is in Restricted Mode. Trust the file or open its folder as a project.";
+
 /**
  * What to tell the user when a language-server feature is `unavailable`: the
- * running server that lacks it, so a working server doesn't read as missing;
- * `fallback` when no server is running.
+ * running server that lacks it, so a working server doesn't read as missing, or
+ * that the file isn't trusted; `fallback` when no server is running.
  */
 export function unavailableText(e: unknown, fallback = "No language server available"): string {
-  return e instanceof IpcError && e.kind === "unavailable" && LACKS_FEATURE.test(e.message) ? e.message : fallback;
+  return e instanceof IpcError &&
+    e.kind === "unavailable" &&
+    (LACKS_FEATURE.test(e.message) || e.message === RESTRICTED_FILE)
+    ? e.message
+    : fallback;
 }
 
 /** True when `unavailable` means no server is running for the file, rather than a running server lacking the feature. */
@@ -86,7 +93,7 @@ export function nextRequestId(): RequestId {
 
 export const IDE_EVENT = "ide://event";
 
-type EventOf<K extends IdeEvent["type"]> = Extract<IdeEvent, { type: K }>;
+export type EventOf<K extends IdeEvent["type"]> = Extract<IdeEvent, { type: K }>;
 type Handler = (event: IdeEvent) => void;
 
 const handlers = new Map<string, Set<Handler>>();
@@ -98,18 +105,10 @@ function dispatch(event: IdeEvent) {
   notifyEach(handlers.get("*") ?? [], (h) => h(event), what);
 }
 
-/** One backend payload: a single event, or a batched array of them in arrival order (#14379). */
-function dispatchPayload(payload: IdeEvent | IdeEvent[]) {
-  if (Array.isArray(payload)) for (const event of payload) dispatch(event);
-  else dispatch(payload);
-}
-
 function ensureListening() {
   if (unlisten || !isTauri()) return;
   // Window-scoped: a global `listen` also receives events emitted to other windows.
-  unlisten = getCurrentWebviewWindow().listen<IdeEvent | IdeEvent[]>(IDE_EVENT, ({ payload }) =>
-    dispatchPayload(payload),
-  );
+  unlisten = getCurrentWebviewWindow().listen<IdeEvent>(IDE_EVENT, ({ payload }) => dispatch(payload));
 }
 
 /** Resolves once backend events reach this window's handlers. */
@@ -132,9 +131,9 @@ export function onIdeEvent<K extends IdeEvent["type"]>(
   return () => set.delete(h);
 }
 
-/** Test helper: dispatch an event, or a batched array of them, as if they came from the backend. */
-export function emitLocalIdeEvent(event: IdeEvent | IdeEvent[]) {
-  dispatchPayload(event);
+/** Test helper: dispatch an event as if it came from the backend. */
+export function emitLocalIdeEvent(event: IdeEvent) {
+  dispatch(event);
 }
 
 export function isTauri(): boolean {

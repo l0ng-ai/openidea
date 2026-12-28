@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { indentService } from "@codemirror/language";
 import { autocompletion, completionStatus, selectedCompletion, startCompletion } from "@codemirror/autocomplete";
 import { _setFocusedCellEditor } from "@/editor/api";
 import { matchActions } from "@/features/search/everywhere/model";
@@ -65,12 +66,17 @@ const views: EditorView[] = [];
 const initialKeymap = useKeymap.getState();
 const initialSettings = useProject.getState().settings;
 
-function makeView(doc: string, anchor: number, head = anchor, readOnly = false): EditorView {
+function makeView(doc: string, anchor: number, head = anchor, readOnly = false, extra: Extension = []): EditorView {
   const view = new EditorView({
     state: EditorState.create({
       doc,
       selection: EditorSelection.range(anchor, head),
-      extensions: [visibleGoalColumns, stickySelectionField, ...(readOnly ? [EditorState.readOnly.of(true)] : [])],
+      extensions: [
+        visibleGoalColumns,
+        stickySelectionField,
+        ...(readOnly ? [EditorState.readOnly.of(true)] : []),
+        extra,
+      ],
     }),
     parent: document.body,
   });
@@ -269,6 +275,23 @@ describe("Caret movement actions", () => {
     expect(view.state.selection.main.anchor).toBe(6);
 
     await executeAction("editor.upWithSelection");
+    expect(view.state.selection.main).toMatchObject({ anchor: 6, head: 6 });
+  });
+
+  it("moves Line End to the indent of a blank line when the Smart Keys option is on", async () => {
+    useProject.setState({ settings: { ...initialSettings, editor: { smartKeys: { endOnBlankLine: true } } } });
+    const view = makeView(
+      "a {\n\n}",
+      4,
+      4,
+      false,
+      indentService.of(() => 2),
+    );
+    _setFocusedCellEditor(view);
+    await executeAction("editor.lineEndWithSelection");
+    expect(view.state.doc.toString()).toBe("a {\n\n}");
+    await executeAction("editor.lineEnd");
+    expect(view.state.doc.toString()).toBe("a {\n  \n}");
     expect(view.state.selection.main).toMatchObject({ anchor: 6, head: 6 });
   });
 

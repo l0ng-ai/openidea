@@ -2,6 +2,7 @@ import type { ComponentType, ReactNode, RefObject } from "react";
 import type { MenuItem } from "@/ui/Menu";
 import type { DragData } from "@/ui/pointerDrag";
 import { create } from "zustand";
+import { registryStore } from "@/platform/registryStore";
 import type { EditorKindContribution } from "./editor";
 import type { ServiceViewContribution } from "./services";
 
@@ -151,15 +152,17 @@ interface Contributions {
   serviceViews: Map<string, ServiceViewContribution>;
 }
 
-export const useContributions = create<Contributions>(() => ({
-  workbenchBanners: new Map(),
-  toolWindows: new Map(),
-  statusItems: new Map(),
-  overlays: new Map(),
-  editorKinds: new Map(),
-  titleItems: new Map(),
-  serviceViews: new Map(),
-}));
+export const useContributions = create<Contributions>(
+  registryStore<Contributions>(() => ({
+    workbenchBanners: new Map(),
+    toolWindows: new Map(),
+    statusItems: new Map(),
+    overlays: new Map(),
+    editorKinds: new Map(),
+    titleItems: new Map(),
+    serviceViews: new Map(),
+  })),
+);
 
 function register<K extends keyof Contributions>(
   key: K,

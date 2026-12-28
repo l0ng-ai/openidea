@@ -43,7 +43,7 @@ pub(crate) fn prepare(
     if entry.is_some() && version_of(program).as_ref().is_some_and(matches) {
         return Ok(());
     }
-    let current = node_on_path.as_deref().and_then(&version_of);
+    let current = node_on_path.as_deref().and_then(version_of);
     let adjacent = program.with_file_name("node.exe");
     let adjacent = (package.shim && adjacent.is_file()).then_some(adjacent);
     let node = if let Some(node) = node_on_path.as_ref().filter(|_| current.as_ref().is_some_and(matches)) {
@@ -143,7 +143,7 @@ fn package_bin(program: &Path) -> Option<PackageBin> {
 }
 
 fn manifest_for(entry: &Path, bin: Option<&str>, shim: bool, node_args: Vec<String>) -> Option<PackageBin> {
-    let entry = dunce::canonicalize(entry).ok()?;
+    let entry = ide_core::canonicalize(entry).ok()?;
     if !entry.is_file() {
         return None;
     }
@@ -155,7 +155,7 @@ fn manifest_for(entry: &Path, bin: Option<&str>, shim: bool, node_args: Vec<Stri
         let Ok(bytes) = fs::read(path) else { continue };
         let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) else { continue };
         let owns = |path: &Value| {
-            path.as_str().and_then(|path| dunce::canonicalize(dir.join(path)).ok()).as_ref() == Some(&entry)
+            path.as_str().and_then(|path| ide_core::canonicalize(dir.join(path)).ok()).as_ref() == Some(&entry)
         };
         let declared = match &manifest["bin"] {
             Value::Object(bins) => {
@@ -314,7 +314,7 @@ mod tests {
             fs::write(&launcher, &shim).unwrap();
             let resolved = package_bin(&launcher).unwrap();
             assert_eq!(resolved.range, ">=20");
-            assert_eq!(resolved.entry, dunce::canonicalize(package.join("bundle/cli.js")).unwrap());
+            assert_eq!(resolved.entry, ide_core::canonicalize(package.join("bundle/cli.js")).unwrap());
             assert_eq!(resolved.node_args, ["--no-warnings"]);
             fs::write(&launcher, shim.replace("%*", "fixed-arg %*")).unwrap();
             assert!(package_bin(&launcher).is_none());
@@ -328,7 +328,7 @@ mod tests {
         use std::process::Command;
 
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let old = root.join("node 16");
         let new = root.join("node 22");
         let newest = root.join("node 22.10");
@@ -389,7 +389,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let package = root.join("node_modules/@qoder-ai/qodercli");
         let good = root.join("Node 22");
         fs::create_dir_all(&package).unwrap();

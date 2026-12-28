@@ -460,7 +460,7 @@ async fn a_catalog_refresh_does_not_adopt_the_probed_model_as_default() {
     let catalogs = Arc::new(AgentCatalogs::default());
     advance(&catalogs, 31);
     let manager = make_manager(tmp.path(), catalogs.clone(), &harness);
-    let cwd = dunce::canonicalize(tmp.path()).unwrap();
+    let cwd = ide_core::canonicalize(tmp.path()).unwrap();
     let spec = manager.shared.paths.provider_specs().into_iter().find(|spec| spec.id == PROVIDER).unwrap();
     let fingerprint = AgentCatalogs::launch_fingerprint(&spec, &cwd);
     assert!(AgentCatalogs::is_reserved_session(&manager.shared, PROVIDER, "discovery-only"));
@@ -530,6 +530,7 @@ async fn an_aged_catalog_reuses_its_discovery_session_for_refresh_and_one_new_ta
         created_ms: None,
         in_use: false,
         forkable: false,
+        worktree: None,
     });
     let import = manager.import_session(PROVIDER, "discovery-only");
     assert!(import.unwrap_err().message.contains("unknown"));

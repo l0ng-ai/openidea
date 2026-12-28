@@ -61,7 +61,7 @@ impl LinkedWatches {
         let changed = Arc::downgrade(&self.changed);
         let wake = Arc::downgrade(&self.wake);
         // Events carry canonical paths.
-        let root = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let root = ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let key = dir.to_path_buf();
         let on_change = Box::new(move |batch: &FsBatch| {
             if !affects_plugin(&root, batch) {

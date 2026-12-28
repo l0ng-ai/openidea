@@ -2,13 +2,13 @@
  * IDEA's Delete to Line Start / End, Cut up to Line End (⌃K on macOS), Cut Line Backward,
  * Kill to Word Start / End and Hungry Backspace. They work on document lines, not on soft-wrapped rows.
  */
-import { deleteBracketPair } from "@codemirror/autocomplete";
 import { deleteCharBackward } from "@codemirror/commands";
 import { EditorSelection, findClusterBreak, type EditorState, type Text } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
 import { writeClipboardText } from "@/platform/clipboard";
 import { clipboardHistory, recordClipboard, removeClipboardEntries } from "../clipboardHistory";
 import { humpLeft, humpRight, wordEndRight, wordStartLeft } from "../model/camelHumps";
+import { deletePairBackward } from "./smartKeys";
 
 type Span = { from: number; to: number };
 
@@ -172,7 +172,7 @@ export const hungryBackspace: Command = (view) => {
   const hungry = state.selection.ranges.some(
     (r) => r.empty && r.head > 0 && HUNGRY.test(state.sliceDoc(r.head - 1, r.head)),
   );
-  if (!hungry) return deleteBracketPair(view) || deleteCharBackward(view);
+  if (!hungry) return deletePairBackward(view) || deleteCharBackward(view);
   remove(view, spans(state, toWhitespaceStart, true), "delete.backward");
   return true;
 };

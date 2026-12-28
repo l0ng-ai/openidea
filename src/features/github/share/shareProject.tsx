@@ -8,7 +8,7 @@ import { useState } from "react";
 import { runRemote } from "@/features/vcs/ops";
 import { discoverRoots } from "@/features/vcs/store";
 import { tx } from "@/platform/i18n";
-import { call, commands, type Commit_Serialize, type Remote } from "@/platform/ipc";
+import { call, commands, nextRequestId, type Commit_Serialize, type Remote } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { basename, useProject } from "@/platform/project";
 import { Checkbox, Dialog, Input, T } from "@/ui";
@@ -294,15 +294,20 @@ export async function shareProject(): Promise<void> {
 
     if (push.kind === "files") {
       await call(
-        commands.vcsCommit(repo, confirmed.message.trim(), {
-          amend: false,
-          signOff: false,
-          author: null,
-          runHooks: true,
-          // Only the checked files: whatever else is staged (or hidden from the list) stays out.
-          exclude: [repo],
-          stage: confirmed.files,
-        }),
+        commands.vcsCommit(
+          repo,
+          confirmed.message.trim(),
+          {
+            amend: false,
+            signOff: false,
+            author: null,
+            runHooks: true,
+            // Only the checked files: whatever else is staged (or hidden from the list) stays out.
+            exclude: [repo],
+            stage: confirmed.files,
+          },
+          nextRequestId(),
+        ),
       );
     }
     const made = await rest<CreatedRepository>("POST", "user/repos", {

@@ -15,6 +15,7 @@ import { DebuggerOverlays } from "../ui/Overlays";
 import { applyCompletion, completionPrefix, matchingCompletions } from "../ui/ExpressionCompletion";
 import { expressionItem, spliceExpression } from "../conditionCompletion";
 import { openEvaluateDialog, useOverlays } from "../ui/popoverStore";
+import { fieldValue, setFieldText } from "@/test/editorField";
 
 const session: DebugSession = {
   id: 1,
@@ -84,15 +85,15 @@ describe("expression completion", () => {
     useDebug.setState({ sessions: { 1: session }, active: 1 });
     render(<DebuggerOverlays />);
     act(() => openEvaluateDialog());
-    const field = screen.getByRole("textbox", { name: "Expression" }) as HTMLTextAreaElement;
-    fireEvent.change(field, { target: { value: "cl", selectionStart: 2, selectionEnd: 2 } });
+    const field = screen.getByRole("textbox", { name: "Expression" });
+    setFieldText(field, "cl");
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(completions).toHaveBeenCalledWith(1, 7, "cl", 0, 2);
     const options = screen.getAllByRole("option");
     expect(options.map((o) => o.textContent)).toEqual(["clientIdString", "clone()"]);
     fireEvent.keyDown(field, { key: "ArrowDown" });
     fireEvent.keyDown(field, { key: "Enter" });
-    expect(field.value).toBe("clone()");
+    expect(fieldValue(field)).toBe("clone()");
     expect(screen.queryByRole("option")).toBeNull();
     // The dialog stays open: Enter went to the completion, not to Evaluate.
     expect(useOverlays.getState().evaluate).not.toBeNull();

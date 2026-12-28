@@ -5,16 +5,44 @@
 
 use ide_core::CancellationToken;
 use ide_scaffold::{CreateRequest, ScaffoldEvent, create};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn smoke(generator: &str, values: &[(&str, &str)], build: &[&str]) {
+    let (_tmp, dir) = create_project(generator, true, values);
+    assert!(dir.join(".git").is_dir(), "{generator}: no repository");
+    assert_environment_in_place(&dir);
+    if build.is_empty() {
+        return;
+    }
+    run(&dir, build);
+}
+
+/// A virtual environment points at the project, not at the folder it was created in.
+fn assert_environment_in_place(dir: &Path) {
+    let mut folders = vec![dir.join(".venv")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_symlink() {
+                continue;
+            } else if path.is_dir() {
+                folders.push(path);
+            } else if let Ok(text) = std::fs::read_to_string(&path) {
+                assert!(!text.contains(".openidea-new-"), "{} names the staging folder", path.display());
+            }
+        }
+    }
+}
+
+/// Creates `smoke-app` in a temporary folder that lasts as long as the returned guard.
+fn create_project(generator: &str, git: bool, values: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let req = CreateRequest {
         generator: generator.into(),
         location: tmp.path().to_path_buf().into(),
         name: "smoke-app".into(),
-        git: true,
+        git,
         values: values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
     };
     let dir = create(&req, None, &CancellationToken::new(), &|e| match e {
@@ -22,11 +50,7 @@ fn smoke(generator: &str, values: &[(&str, &str)], build: &[&str]) {
         ScaffoldEvent::Line { text } => eprintln!("   {text}"),
     })
     .unwrap_or_else(|e| panic!("{generator}: {}", e.message));
-    assert!(dir.join(".git").is_dir(), "{generator}: no repository");
-    if build.is_empty() {
-        return;
-    }
-    run(&dir, build);
+    (tmp, dir)
 }
 
 fn run(dir: &Path, argv: &[&str]) {
@@ -54,6 +78,7 @@ smoke! {
     java_gradle: "java", [("build", "gradle")], ["./gradlew", "-q", "compileJava"];
     kotlin: "kotlin", [], ["./gradlew", "-q", "compileKotlin"];
     kotlin_maven: "kotlin", [("build", "maven")], ["mvn", "-q", "compile"];
+    android: "android", [], ["./gradlew", "-q", "assembleDebug"];
     ktor: "ktor", [], ["./gradlew", "-q", "compileKotlin"];
     spring_boot: "spring-boot", [("type", "maven-project"), ("language", "java"), ("dependencies", "web")], ["./mvnw", "-q", "compile"];
     quarkus: "quarkus", [("dependencies", "io.quarkus:quarkus-rest")], ["./mvnw", "-q", "compile"];
@@ -104,9 +129,38 @@ smoke! {
     apple_framework: "apple-framework", [("platform", "ios")], ["xcodebuild", "-scheme", "smoke-app", "-destination", "generic/platform=iOS Simulator", "build"];
     elixir: "elixir", [], ["mix", "compile"];
     phoenix: "phoenix", [("database", "none")], [];
+    gleam: "gleam", [], ["gleam", "test"];
     haskell: "haskell", [], ["cabal", "build"];
     openidea_plugin_theme: "openidea-plugin", [("template", "theme")], ["openidea-plugin", "check", "."];
     openidea_plugin_language: "openidea-plugin", [("template", "language"), ("id", "acme.smoke")], ["openidea-plugin", "check", "."];
+}
+
+/// Add New Project of a solution: the project alone, without a solution or `.gitignore` of its own.
+#[test]
+#[ignore]
+fn dotnet_for_an_existing_solution() {
+    let (_tmp, dir) = create_project("dotnet", false, &[("template", "classlib"), ("solution", "existing")]);
+    let mut names: Vec<String> =
+        std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.retain(|n| n != "obj");
+    names.sort();
+    assert_eq!(names, ["Class1.cs", "smoke-app.csproj"]);
+}
+
+/// A JavaScript project without Git keeps the edited package name and Gleam's starter files.
+#[test]
+#[ignore]
+fn gleam_javascript() {
+    let (_tmp, dir) = create_project("gleam", false, &[("target", "javascript"), ("package", "web_demo")]);
+    assert_eq!(dir.file_name().unwrap(), "smoke-app");
+    let manifest = std::fs::read_to_string(dir.join("gleam.toml")).unwrap();
+    assert!(manifest.contains("name = \"web_demo\""), "{manifest}");
+    assert!(manifest.contains("target = \"javascript\""), "{manifest}");
+    assert!(dir.join(".gitignore").is_file(), "no .gitignore");
+    let workflows = std::fs::read_dir(dir.join(".github/workflows")).map(|d| d.count()).unwrap_or(0);
+    assert!(workflows > 0, "no GitHub Actions workflow");
+    assert!(!dir.join(".git").exists(), "a repository was created");
+    run(&dir, &["gleam", "test"]);
 }
 
 /// Every generator has a smoke test.

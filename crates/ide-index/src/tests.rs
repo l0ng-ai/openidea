@@ -15,7 +15,7 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("proj");
         std::fs::create_dir_all(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let cache = dir.path().join("cache");
         let f = Self { _dir: dir, root, cache };
         for (rel, text) in files {
@@ -60,10 +60,19 @@ fn files(idx: &ProjectIndex, q: &str) -> Vec<String> {
 fn assert_filename_only(idx: &ProjectIndex, path: &str) {
     assert!(files(idx, path).iter().any(|found| found == path), "{path} must be findable");
     let data = idx.shared.data.read();
-    let entry = data.files.iter().flatten().find(|entry| entry.rel.as_ref() == path).unwrap();
-    assert!(entry.ignored, "{path} must remain classified as ignored");
+    let slot = data.hot.rows.iter().position(|row| row.live && row.rel(data.hot.text()) == path).unwrap();
+    let entry = data.files[slot].as_ref().unwrap();
+    assert!(data.ignored_of(slot as u32), "{path} must remain classified as ignored");
     assert_eq!(entry.hash, [0; 32], "{path} must not be content-hashed");
-    assert_eq!(entry.sym_len, 0, "{path} must not have symbols");
+    assert_eq!(data.hot.rows[slot].sym_len, 0, "{path} must not have symbols");
+}
+
+/// Hash, mtime, size and symbol count of the indexed file at `rel`.
+fn file_entry(idx: &ProjectIndex, rel: &str) -> ([u8; 32], u64, u64, u32) {
+    let data = idx.shared.data.read();
+    let slot = data.hot.rows.iter().position(|row| row.live && row.rel(data.hot.text()) == rel).unwrap();
+    let entry = data.files[slot].as_ref().unwrap();
+    (entry.hash, entry.mtime, entry.size, data.hot.rows[slot].sym_len)
 }
 
 #[test]
@@ -213,6 +222,13 @@ fn counts_file_extensions_most_common_first() {
 }
 
 #[test]
+fn file_extensions_cover_nested_folders_and_take_the_last_one() {
+    let fx = Fixture::new(&[("src/drivers/display.pio", ""), ("blink.pio.txt", ""), ("target/generated.uf2", "")]);
+    let found: Vec<String> = fx.open().file_extensions().into_iter().map(|c| c.extension).collect();
+    assert_eq!(found, ["pio", "txt"]);
+}
+
+#[test]
 fn file_ranking_is_idea_like() {
     let fx = sample();
     let idx = fx.open();
@@ -316,6 +332,12 @@ fn symbol_ranking_is_idea_like() {
     assert_eq!(m[0].container.as_deref(), Some("OrderController"));
     let m = idx.find_symbols("App.run", SymbolFilter::All, 5);
     assert_eq!(m[0].name, "run");
+    // A route or a namespace names the method the way its framework does.
+    for query in ["order/orderController/save", r"\app\order\OrderController::save", "order.OrderController/save"] {
+        let m = idx.find_symbols(query, SymbolFilter::All, 5);
+        assert_eq!(m.len(), 1, "{query}");
+        assert_eq!((m[0].name.as_str(), m[0].container.as_deref()), ("save", Some("OrderController")), "{query}");
+    }
     // Indices into the name.
     let m = &idx.find_symbols("OCo", SymbolFilter::Types, 1)[0];
     assert_eq!(m.indices, vec![0, 5, 6]);
@@ -391,7 +413,7 @@ fn recent_files_skip_deleted_files_but_keep_virtual_documents() {
 fn recent_files_keep_files_outside_the_project() {
     let fx = sample();
     let scratches = tempfile::tempdir().unwrap();
-    let scratch = dunce::canonicalize(scratches.path()).unwrap().join("generated-requests.http");
+    let scratch = ide_core::canonicalize(scratches.path()).unwrap().join("generated-requests.http");
     std::fs::write(&scratch, "GET http://localhost\n").unwrap();
     let app = fx.root.join("web/app.py");
     {
@@ -405,6 +427,70 @@ fn recent_files_keep_files_outside_the_project() {
     assert_eq!(idx.recent_files(), vec![scratch.clone(), app.clone()], "persisted by absolute path");
     idx.remove_recent(&scratch);
     assert_eq!(idx.recent_files(), vec![app]);
+}
+
+/// Writes `text` with a set modification time, so two files can match in size and time.
+pub(crate) fn write_at(path: &Path, text: &str, modified: std::time::SystemTime) {
+    std::fs::write(path, text).unwrap();
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+}
+
+/// The names of the symbols indexed for `path`.
+pub(crate) fn symbol_names(data: &crate::data::IndexData, path: &Path) -> Vec<String> {
+    data.slot(path).map_or_else(Vec::new, |slot| data.symbols_of(slot).map(|s| s.name.to_owned()).collect())
+}
+
+/// A file whose name is not UTF-8 and one really named with U+FFFD, which both are shown as,
+/// of equal size and time. Only the first line can tell the language of an unreadable name.
+#[cfg(target_os = "linux")]
+fn unreadable_twins() -> (Fixture, PathBuf, PathBuf) {
+    use std::os::unix::ffi::OsStrExt;
+    let fx = Fixture::new(&[]);
+    let unreadable = fx.root.join(OsStr::from_bytes(b"bad-\xff.py"));
+    let readable = fx.root.join("bad-\u{fffd}.py");
+    let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    write_at(&unreadable, "#!/usr/bin/env python3\ndef lossy(): pass\n", time);
+    write_at(&readable, "#!/usr/bin/env python3\ndef plain(): pass\n", time);
+    (fx, unreadable, readable)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unreadable_twins_keep_their_own_symbols_across_starts() {
+    let (fx, unreadable, readable) = unreadable_twins();
+    for start in ["first", "second", "database only"] {
+        if start == "database only" {
+            std::fs::remove_file(fx.cache.join("index.snapshot")).unwrap();
+        }
+        let idx = fx.open();
+        let data = idx.shared.data.read();
+        assert_eq!(symbol_names(&data, &unreadable), ["lossy"], "{start} start");
+        assert_eq!(symbol_names(&data, &readable), ["plain"], "{start} start");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn deleting_an_unreadable_twin_keeps_the_other_files_record() {
+    let (fx, unreadable, _) = unreadable_twins();
+    let idx = fx.open();
+    std::fs::remove_file(&unreadable).unwrap();
+    idx.update(&[], &[unreadable]);
+    assert!(idx.wait_idle(WAIT));
+    let records = idx.shared.store.as_ref().unwrap().load().unwrap();
+    let kept: Vec<_> = records.iter().map(|(key, rec)| (key.as_str(), rec.symbols[0].name.as_str())).collect();
+    assert_eq!(kept, [("bad-\u{fffd}.py", "plain")]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recent_files_never_show_an_unreadable_file_as_its_twin() {
+    let (fx, unreadable, _) = unreadable_twins();
+    let idx = fx.open();
+    idx.mark_recent(&unreadable);
+    assert!(idx.wait_idle(WAIT));
+    drop(idx);
+    assert!(fx.open().recent_files().is_empty());
 }
 
 #[test]
@@ -505,8 +591,86 @@ fn binary_files_are_classified_from_their_head_and_text_is_read_past_it() {
     assert_eq!(symbols(&idx, "past_the_sniff", SymbolFilter::All), vec!["past_the_sniff"]);
     assert!(symbols(&idx, "head", SymbolFilter::All).is_empty());
     let data = idx.shared.data.read();
-    let logo = data.files.iter().flatten().find(|entry| entry.rel.as_ref() == "img/logo.rs").unwrap();
+    let slot = data.hot.rows.iter().position(|row| row.live && row.rel(data.hot.text()) == "img/logo.rs").unwrap();
+    let logo = data.files[slot].as_ref().unwrap();
     assert_eq!(logo.hash, [0; 32], "a binary file is not read whole to be hashed");
+}
+
+#[test]
+fn unsupported_files_are_listed_without_hash_or_symbols_and_survive_a_restart() {
+    let fx = Fixture::new(&[
+        ("src/app.py", "def greet():\n    pass\n"),
+        ("data.json", "{\"answer\": 42}\n"),
+        ("notes.txt", "plain notes\n"),
+    ]);
+    let check = |idx: &ProjectIndex| {
+        assert_eq!(symbols(idx, "greet", SymbolFilter::All), ["greet"]);
+        assert_eq!(files(idx, "data.json"), ["data.json"]);
+        assert_eq!(files(idx, "notes.txt"), ["notes.txt"]);
+        for rel in ["data.json", "notes.txt"] {
+            let (hash, _, _, syms) = file_entry(idx, rel);
+            assert_eq!(hash, [0; 32], "{rel} must not be content-hashed");
+            assert_eq!(syms, 0, "{rel} must not have symbols");
+        }
+        let (hash, _, _, syms) = file_entry(idx, "src/app.py");
+        assert_ne!(hash, [0; 32], "a supported file is content-hashed");
+        assert!(syms > 0);
+    };
+    let idx = fx.open();
+    check(&idx);
+    drop(idx);
+    let (idx, walked) = reopen(&fx);
+    assert!(!walked, "the unsupported files were not in the snapshot");
+    check(&idx);
+}
+
+#[test]
+fn a_shebang_only_script_is_indexed_from_its_head() {
+    let fx = Fixture::new(&[("scripts/run", "#!/usr/bin/env python3\ndef scripted():\n    pass\n")]);
+    let idx = fx.open();
+    assert_eq!(symbols(&idx, "scripted", SymbolFilter::All), ["scripted"]);
+    let (hash, _, _, syms) = file_entry(&idx, "scripts/run");
+    assert_ne!(hash, [0; 32]);
+    assert!(syms > 0);
+}
+
+#[test]
+fn a_multibyte_character_cut_by_the_head_sniff_keeps_shebang_detection() {
+    let line = format!("#!/usr/bin/env python3 {}\n", "é".repeat(5000));
+    let script = format!("{line}def after_long_line():\n    pass\n");
+    assert!(script.len() > 8192);
+    let fx = Fixture::new(&[("scripts/long", &script)]);
+    let idx = fx.open();
+    assert_eq!(symbols(&idx, "after_long_line", SymbolFilter::All), ["after_long_line"]);
+}
+
+#[test]
+fn unsupported_files_store_updated_metadata_on_touch_and_watcher_edits() {
+    let fx = Fixture::new(&[("notes.txt", "one\n")]);
+    let idx = fx.open();
+    let notes = fx.root.join("notes.txt");
+    let stored_mtime = |path: &Path| crate::filter::mtime_of(&std::fs::metadata(path).unwrap());
+    let first = file_entry(&idx, "notes.txt");
+    assert_eq!(first.1, stored_mtime(&notes));
+    assert_eq!((first.0, first.2, first.3), ([0; 32], 4, 0));
+
+    // Touched without new content: a stale record must get its new mtime, not stay stale forever.
+    let base = std::time::SystemTime::now() + Duration::from_secs(1_000);
+    write_at(&notes, "one\n", base);
+    idx.update(std::slice::from_ref(&notes), &[]);
+    assert!(idx.wait_idle(WAIT));
+    let touched = file_entry(&idx, "notes.txt");
+    assert_eq!(touched.1, stored_mtime(&notes));
+    assert_ne!(touched.1, first.1);
+    assert_eq!((touched.0, touched.2, touched.3), ([0; 32], 4, 0));
+
+    // Edited via a watcher event: both mtime and size are stored.
+    write_at(&notes, "one changed\n", base + Duration::from_secs(10));
+    idx.update(std::slice::from_ref(&notes), &[]);
+    assert!(idx.wait_idle(WAIT));
+    let edited = file_entry(&idx, "notes.txt");
+    assert_eq!(edited.1, stored_mtime(&notes));
+    assert_eq!((edited.0, edited.2, edited.3), ([0; 32], 12, 0));
 }
 
 #[test]
@@ -890,6 +1054,37 @@ fn symbols_named_any_resolves_directory_case_aliases() {
 }
 
 #[test]
+fn symbols_named_any_handles_long_names_duplicates_and_large_batches() {
+    let long_name = "VeryLongSymbolIdentifierExceedingSixtyFourCharactersForLengthBitsetCoverage";
+    assert!(long_name.len() > 64);
+    let mut source = format!("struct {long_name};\n");
+    for i in 0..60 {
+        source.push_str(&format!("fn sym_{i}() {{}}\n"));
+    }
+    let fixture = Fixture::new(&[
+        ("app/sub/a.rs", source.as_str()),
+        ("app/sub/b.rs", &format!("struct {long_name};\nfn sym_0() {{}}\nfn sym_0() {{}}\n")),
+        ("app/sub2/c.rs", &format!("struct {long_name};\nfn sym_0() {{}}\n")),
+    ]);
+    let idx = fixture.open();
+    let sub = fixture.root.join("app/sub");
+    assert!(idx.symbols_named_any(&[], &sub, 10).is_empty());
+    assert!(idx.symbols_named_any(&["sym_0".to_string()], &sub, 0).is_empty());
+
+    let mut names: Vec<String> = (0..60).map(|i| format!("sym_{i}")).collect();
+    names.push(long_name.to_string());
+    names.push("sym_0".to_string()); // duplicate
+    names.push("missing_name".to_string());
+    // Trailing slash and boundary check: `app/sub/` must not match `app/sub2/`.
+    let sub_with_slash = PathBuf::from(format!("{}/", sub.display()));
+    let found = idx.symbols_named_any(&names, &sub_with_slash, 2);
+    assert!(found.iter().all(|m| m.rel_path.starts_with("app/sub/")));
+    assert_eq!(found.iter().filter(|m| m.name == long_name).count(), 2);
+    assert_eq!(found.iter().filter(|m| m.name == "sym_0").count(), 2);
+    assert_eq!(found.len(), 60 + 1 + 2);
+}
+
+#[test]
 fn inheritance_reports_python_classes_and_their_bases() {
     let f = Fixture::new(&[(
         "app.py",
@@ -927,7 +1122,7 @@ fn content_roots_and_excludes_change_without_reopening() {
     assert!(idx.wait_idle(WAIT));
     assert_eq!(files(&idx, "lib.rs"), ["shared-lib/src/lib.rs"]);
     let gamma = &idx.find_symbols("gamma", SymbolFilter::All, 5)[0];
-    assert_eq!(gamma.path, dunce::canonicalize(shared.join("src/lib.rs")).unwrap());
+    assert_eq!(gamma.path, ide_core::canonicalize(shared.join("src/lib.rs")).unwrap());
 
     // Files created in a content root are picked up incrementally.
     std::fs::write(shared.join("src/more.rs"), "fn delta() {}\n").unwrap();
@@ -1117,7 +1312,7 @@ fn files_matching_until_uses_hot_files_skips_ignored_and_stops_on_lock_waits() {
 #[cfg(unix)]
 #[test]
 fn files_matching_uses_original_bytes_for_non_utf8_paths() {
-    use crate::data::{FileEntry, FileRecord};
+    use crate::data::{FileRecord, NewFile};
     use std::os::unix::ffi::OsStrExt;
 
     let f = Fixture::new(&[("src/bad-�.rs", "")]);
@@ -1125,7 +1320,7 @@ fn files_matching_uses_original_bytes_for_non_utf8_paths() {
     let rel = Path::new(OsStr::from_bytes(b"src/bad-\xff.rs"));
     let invalid = f.root.join(rel);
     // Insert directly so the case runs even on filesystems that reject this filename.
-    let (entry, symbols) = FileEntry::new(invalid.clone(), filter::rel_string(rel), FileRecord::default());
+    let (entry, symbols) = NewFile::new(invalid.clone(), filter::rel_string(rel), FileRecord::default());
     idx.shared.data.write().insert(entry, symbols);
 
     for (glob, expected) in [("bad-?.rs", invalid), ("bad-�.rs", f.root.join("src/bad-�.rs"))] {
@@ -1281,6 +1476,81 @@ fn warm_start_detects_changed_ignore_rules_above_the_project() {
     assert_eq!(symbols(&idx, "a", SymbolFilter::All), ["a"], "unignored contents are re-parsed unchanged");
 }
 
+/// `proj` with a repository and an ordinary folder, below a repository with `rules`.
+fn below_a_repository_with(rules: &str) -> Fixture {
+    let f = Fixture::new(&[
+        ("mod/.git/HEAD", "ref: refs/heads/main\n"),
+        ("mod/.gitignore", "gen/\n"),
+        ("mod/src/a.rs", "fn a() {}\n"),
+        ("mod/gen/c.rs", "fn c() {}\n"),
+        ("plain/b.rs", "fn b() {}\n"),
+        ("plain/build/d.rs", "fn d() {}\n"),
+    ]);
+    let repo = f.root.parent().unwrap();
+    std::fs::create_dir(repo.join(".git")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), rules).unwrap();
+    f
+}
+
+#[test]
+fn a_repository_in_the_project_is_indexed_whatever_the_outer_one_ignores() {
+    for (rules, plain) in [("/proj/*\nbuild/\n", false), ("/proj/mod/\nbuild/\n", true)] {
+        let f = below_a_repository_with(rules);
+        let idx = f.open();
+        assert_eq!(symbols(&idx, "a", SymbolFilter::All), ["a"], "{rules:?}");
+        assert_eq!(symbols(&idx, "b", SymbolFilter::All).len(), usize::from(plain), "{rules:?}");
+        assert_filename_only(&idx, "mod/gen/c.rs");
+        assert_filename_only(&idx, "plain/build/d.rs");
+        drop(idx);
+        std::thread::sleep(Duration::from_millis(20));
+        let (idx, walked) = reopen(&f);
+        assert!(!walked, "{rules:?}: the snapshot is reused");
+        assert_eq!(symbols(&idx, "a", SymbolFilter::All), ["a"], "{rules:?}");
+        // The files a change names are told apart by the same rules.
+        let path = f.write("mod/src/new.rs", "fn fresh() {}\n");
+        idx.update(&[path], &[]);
+        assert!(idx.wait_idle(WAIT));
+        assert_eq!(symbols(&idx, "fresh", SymbolFilter::All), ["fresh"], "{rules:?}");
+    }
+}
+
+#[test]
+fn warm_start_detects_changed_rules_and_kind_of_a_repository_the_outer_one_ignores() {
+    let f = below_a_repository_with("/proj/*\n");
+    let reopened = |f: &Fixture| {
+        std::thread::sleep(Duration::from_millis(20));
+        let (idx, _) = reopen(f);
+        symbols(&idx, "a", SymbolFilter::All).len()
+    };
+    assert_eq!(symbols(&f.open(), "a", SymbolFilter::All), ["a"]);
+    f.write("mod/.git/info/exclude", "src/\n");
+    assert_eq!(reopened(&f), 0, "its own exclude file");
+    f.write("mod/.git/info/exclude", "");
+    assert_eq!(reopened(&f), 1);
+    // Also that of a repository in it, which the snapshot now holds.
+    f.write("mod/src/.git/HEAD", "ref: refs/heads/main\n");
+    assert_eq!(reopened(&f), 1);
+    f.write("mod/src/.git/info/exclude", "a.rs\n");
+    assert_eq!(reopened(&f), 0, "the exclude file of a nested repository");
+    std::fs::remove_dir_all(f.root.join("mod/src/.git")).unwrap();
+    // Another checkout of a repository follows the outer rules.
+    std::fs::remove_dir_all(f.root.join("mod/.git")).unwrap();
+    f.write("mod/.git", "gitdir: ../../.git/worktrees/mod\n");
+    assert_eq!(reopened(&f), 0, "a linked worktree");
+    // Both have the exclude file of the same Git directory.
+    let common = f.root.parent().unwrap().join("common");
+    for file in ["HEAD", "worktrees/mod/HEAD"] {
+        std::fs::create_dir_all(common.join(file).parent().unwrap()).unwrap();
+        std::fs::write(common.join(file), "ref: refs/heads/main\n").unwrap();
+    }
+    std::fs::write(common.join("worktrees/mod/commondir"), common.to_str().unwrap()).unwrap();
+    f.write("mod/.git", &format!("gitdir: {}\n", common.display()));
+    assert_eq!(reopened(&f), 1, "its Git directory is elsewhere");
+    f.write("mod/.git", "gitdir: ../../common/worktrees/mod\n");
+    assert_eq!(reopened(&f), 0, "a linked worktree with the same exclude file");
+}
+
 #[test]
 fn warm_start_detects_a_changed_exclude_file_of_a_linked_worktree() {
     // The project is a linked worktree: its `.git` file points into the main repository,
@@ -1327,6 +1597,153 @@ fn warm_start_detects_a_new_file_in_an_existing_empty_directory() {
     let idx = f.open();
     assert_eq!(idx.status().files, 2);
     assert_eq!(symbols(&idx, "new_symbol", SymbolFilter::All), ["new_symbol"]);
+}
+
+/// A start from the snapshot, and whether it walked the whole tree.
+fn reopen(f: &Fixture) -> (Arc<ProjectIndex>, bool) {
+    let scanned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = scanned.clone();
+    let idx = f.open_with(Arc::new(move |event: IdeEvent| {
+        if matches!(event, IdeEvent::Task { .. }) {
+            seen.store(true, Ordering::Relaxed);
+        }
+    }));
+    (idx, scanned.load(Ordering::Relaxed))
+}
+
+/// Indexes `f` and closes it, leaving time for later changes to get mtimes of their own.
+fn index_and_close(f: &Fixture) {
+    drop(f.open());
+    std::thread::sleep(Duration::from_millis(20));
+}
+
+fn indexed(idx: &ProjectIndex) -> Vec<String> {
+    let data = idx.shared.data.read();
+    let mut out: Vec<String> =
+        data.hot.rows.iter().filter(|row| row.live).map(|row| row.rel(data.hot.text()).to_owned()).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn warm_start_lists_again_only_the_folders_that_changed() {
+    let f = Fixture::new(&[
+        ("src/a.rs", "fn aaaa() {}\n"),
+        ("src/old.rs", "fn oldfile() {}\n"),
+        ("src/removed/deep/r.rs", "fn rrrr() {}\n"),
+        ("edited/e.rs", "fn eeee() {}\n"),
+        ("kept/k.rs", "fn kkkk() {}\n"),
+    ]);
+    index_and_close(&f);
+    f.write("src/new.rs", "fn newfile() {}\n");
+    f.write("src/fresh/deeper/n.rs", "fn nnnn() {}\n");
+    std::fs::remove_file(f.root.join("src/old.rs")).unwrap();
+    std::fs::remove_dir_all(f.root.join("src/removed")).unwrap();
+    // In place: the folder's own mtime stays.
+    f.write("edited/e.rs", "fn edited_symbol() {}\n");
+
+    let (idx, walked) = reopen(&f);
+    assert!(!walked, "the whole tree was walked");
+    assert_eq!(indexed(&idx), ["edited/e.rs", "kept/k.rs", "src/a.rs", "src/fresh/deeper/n.rs", "src/new.rs"]);
+    for name in ["aaaa", "newfile", "nnnn", "edited_symbol", "kkkk"] {
+        assert_eq!(symbols(&idx, name, SymbolFilter::All), [name]);
+    }
+    for name in ["oldfile", "rrrr", "eeee"] {
+        assert!(symbols(&idx, name, SymbolFilter::All).is_empty(), "{name}");
+    }
+    assert!(idx.find_dirs("removed", 10).is_empty());
+    drop(idx);
+    // The snapshot written since serves the next start.
+    let (idx, walked) = reopen(&f);
+    assert!(!walked);
+    assert_eq!(idx.status().files, 5);
+}
+
+#[test]
+fn warm_start_applies_changed_ignore_files_to_everything_below_them() {
+    let f = Fixture::new(&[
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        ("sub/deep/gen/a.rs", "fn aaaa() {}\n"),
+        ("other/b.rs", "fn bbbb() {}\n"),
+    ]);
+    index_and_close(&f);
+    for (change, ignored) in [
+        (Some("gen/\n"), true),      // added
+        (Some("nothing/\n"), false), // edited
+        (Some("*.rs\n"), true),      // edited again
+        (None, false),               // removed
+    ] {
+        match change {
+            Some(rules) => drop(f.write("sub/.gitignore", rules)),
+            None => std::fs::remove_file(f.root.join("sub/.gitignore")).unwrap(),
+        }
+        let (idx, walked) = reopen(&f);
+        assert!(!walked, "{change:?}: the whole tree was walked");
+        if ignored {
+            assert_filename_only(&idx, "sub/deep/gen/a.rs");
+        } else {
+            assert_eq!(symbols(&idx, "aaaa", SymbolFilter::All), ["aaaa"], "{change:?}");
+        }
+        assert_eq!(symbols(&idx, "bbbb", SymbolFilter::All), ["bbbb"]);
+        drop(idx);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn warm_start_sees_a_repository_created_inside_the_project() {
+    let f = Fixture::new(&[
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (".gitignore", "*.gen.rs\n"),
+        ("member/deep/a.gen.rs", "fn aaaa() {}\n"),
+    ]);
+    index_and_close(&f);
+    // A repository of its own stops the ignore files above it.
+    f.write("member/.git/HEAD", "ref: refs/heads/main\n");
+    let (idx, walked) = reopen(&f);
+    assert!(!walked);
+    assert_eq!(symbols(&idx, "aaaa", SymbolFilter::All), ["aaaa"]);
+    drop(idx);
+
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::remove_dir_all(f.root.join("member/.git")).unwrap();
+    let (idx, _) = reopen(&f);
+    assert_filename_only(&idx, "member/deep/a.gen.rs");
+}
+
+#[cfg(unix)]
+#[test]
+fn warm_start_drops_folders_below_one_replaced_by_a_symlink() {
+    let f = Fixture::new(&[("a/b/old.rs", "fn old_symbol() {}\n"), ("kept.rs", "fn kept() {}\n")]);
+    index_and_close(&f);
+    let outside = f._dir.path().join("outside");
+    std::fs::rename(f.root.join("a"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, f.root.join("a")).unwrap();
+    let (idx, _) = reopen(&f);
+    assert_eq!(indexed(&idx), ["kept.rs"]);
+}
+
+#[test]
+fn warm_start_walks_the_tree_when_too_many_folders_changed() {
+    let paths: Vec<String> = (0..100).map(|i| format!("d{i}/a.rs")).collect();
+    let files: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), "fn a() {}\n")).collect();
+    let f = Fixture::new(&files);
+    index_and_close(&f);
+    for i in 0..3 {
+        f.write(&format!("d{i}/b.rs"), "fn b() {}\n");
+    }
+    let (idx, walked) = reopen(&f);
+    assert!(!walked);
+    assert_eq!(idx.status().files, 103);
+    drop(idx);
+
+    std::thread::sleep(Duration::from_millis(20));
+    for i in 0..100 {
+        f.write(&format!("d{i}/c.rs"), "fn c() {}\n");
+    }
+    let (idx, walked) = reopen(&f);
+    assert!(walked, "a hundred changed folders were listed one by one");
+    assert_eq!(idx.status().files, 203);
 }
 
 #[test]
@@ -1584,6 +2001,44 @@ fn reconciling_a_root_change_lists_only_that_folder() {
     assert!(files(&idx, "Unreported").is_empty(), "known subfolders are not re-walked");
 }
 
+/// The same for a folder with files and no subfolders, as most Java packages are.
+#[test]
+fn reconciling_a_folder_without_subfolders_finds_what_changed_in_it() {
+    let fx = sample();
+    fx.write("pkg/A.java", "class A {}\n");
+    fx.write("pkg/Gone.java", "class Gone {}\n");
+    fx.write("more/B.java", "class B {}\n");
+    let replaced = fx.write("replaced/Old.java", "class Old {}\n");
+    fx.write("replaced/Unreported.java", "class Unreported {}\n");
+    fx.write("expanded", "x\n");
+    let idx = fx.open();
+
+    // Behind the index's back, next to the one reported file.
+    std::fs::remove_file(fx.root.join("pkg/Gone.java")).unwrap();
+    fx.write("pkg/Unlisted.java", "class Unlisted {}\n");
+    let changed = fx.write("pkg/A.java", "class Renamed {}\n");
+    let more = fx.write("more/B.java", "class Changed {}\n");
+    fx.write("more/sub/deep/Fresh.java", "class Fresh {}\n");
+    // Its folder is a file now; only one of the files that were in it is reported.
+    std::fs::remove_dir_all(fx.root.join("replaced")).unwrap();
+    fx.write("replaced", "x\n");
+    // And the other way round.
+    std::fs::remove_file(fx.root.join("expanded")).unwrap();
+    let inside = fx.write("expanded/Inside.java", "class Inside {}\n");
+    idx.update(&[changed, more, inside], &[replaced]);
+    assert!(idx.wait_idle(WAIT));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(idx.wait_idle(WAIT));
+
+    assert!(symbols(&idx, "Renamed", SymbolFilter::All).contains(&"Renamed".to_owned()));
+    assert!(files(&idx, "Unlisted").contains(&"pkg/Unlisted.java".to_owned()), "the folder is listed");
+    assert!(files(&idx, "Fresh").contains(&"more/sub/deep/Fresh.java".to_owned()), "a new subfolder is walked");
+    assert!(files(&idx, "Gone.java").is_empty(), "a vanished file is dropped");
+    assert!(files(&idx, "replaced").contains(&"replaced".to_owned()), "a file in a folder's place is found");
+    assert!(!files(&idx, "Unreported").contains(&"replaced/Unreported.java".to_owned()), "and what was in it dropped");
+    assert_eq!(files(&idx, "expanded"), ["expanded/Inside.java"], "a file a folder replaced is dropped");
+}
+
 #[test]
 fn narrowing_excludes_via_set_scope_prunes_without_full_rescan() {
     let fx = sample();
@@ -1615,11 +2070,139 @@ fn narrowing_excludes_via_set_scope_prunes_without_full_rescan() {
     assert!(files(&idx, "Unreported").is_empty(), "pruning must not walk the project");
     assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()), "other files stay indexed");
 
-    // Widening excludes back still triggers a full rescan so previously excluded files return.
+    // Dropping the one-path exclude walks that folder again, not the project.
     assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into()]));
     assert!(idx.wait_idle(WAIT));
     assert!(files(&idx, "gen.rs").contains(&"build/gen.rs".to_owned()));
     assert!(symbols(&idx, "generated_artifact", SymbolFilter::All).contains(&"generated_artifact".to_owned()));
+    assert!(files(&idx, "Unreported").is_empty(), "reopening one folder must not walk the project");
+
+    // Dropping a pattern can let files back in anywhere: that still walks the project.
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "Unreported").contains(&"src/order/Unreported.java".to_owned()));
+}
+
+#[test]
+fn reopening_and_adding_one_path_excludes_together_walks_only_the_reopened_folder() {
+    let fx = sample();
+    fx.write("build/gen.rs", "pub fn generated_artifact() {}\n");
+    fx.write("out/kept.rs", "pub fn kept_output() {}\n");
+    let idx = fx.open();
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into(), "/build".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "gen.rs").is_empty());
+    fx.write("src/order/Unreported.java", "class Unreported {}\n");
+
+    // One build folder leaves the excludes (`mvn clean`) as another one joins them.
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into(), "/out".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "gen.rs").contains(&"build/gen.rs".to_owned()));
+    assert!(files(&idx, "kept.rs").is_empty(), "the newly excluded folder is pruned");
+    assert!(files(&idx, "Unreported").is_empty(), "the project is not walked");
+
+    // A folder that no longer exists leaves nothing to walk.
+    std::fs::remove_dir_all(fx.root.join("out")).unwrap();
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "Unreported").is_empty());
+    assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()));
+}
+
+#[cfg(unix)]
+#[test]
+fn reopening_a_folder_walks_the_project_when_a_content_root_now_resolves_elsewhere() {
+    let fx = sample();
+    let outside = tempfile::tempdir().unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
+    for (dir, name) in [("v1", "OldShared"), ("v2", "NewShared")] {
+        std::fs::create_dir_all(outside.join(dir).join("src")).unwrap();
+        std::fs::write(outside.join(dir).join(format!("src/{name}.java")), format!("class {name} {{}}\n")).unwrap();
+    }
+    let link = outside.join("current");
+    std::os::unix::fs::symlink(outside.join("v1"), &link).unwrap();
+    let idx = fx.open();
+    let excludes = |build: bool| {
+        let mut e = vec!["**/node_modules".to_owned(), "**/target".to_owned()];
+        if build {
+            e.push("/build".to_owned());
+        }
+        e
+    };
+    assert!(idx.set_scope(vec![link.clone()], excludes(true)));
+    assert!(idx.wait_idle(WAIT));
+    assert!(!files(&idx, "OldShared").is_empty());
+
+    // Same settings, but the content root now points at another folder.
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(outside.join("v2"), &link).unwrap();
+    assert!(idx.set_scope(vec![link.clone()], excludes(false)));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "OldShared").is_empty());
+    assert!(!files(&idx, "NewShared").is_empty());
+}
+
+/// Two content roots resolve to one folder; the first one's own excludes apply there. When it
+/// moves into the project, the folder is walked under the second one's rules: what only the
+/// first excluded comes back, whether the project's excludes widen or tighten meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_folder_walked_under_another_content_roots_rules_gets_back_what_they_no_longer_exclude() {
+    for widen in [true, false] {
+        let fx = sample();
+        let outside = tempfile::tempdir().unwrap();
+        let shared = ide_core::canonicalize(outside.path()).unwrap().join("shared");
+        std::fs::create_dir_all(shared.join("generated")).unwrap();
+        std::fs::write(shared.join("generated/Foo.java"), "class Foo {}\n").unwrap();
+        let a = ide_core::canonicalize(outside.path()).unwrap().join("a");
+        std::os::unix::fs::symlink(&shared, &a).unwrap();
+        let idx = fx.open();
+        let project = |extra: &str| {
+            let mut e = vec!["**/node_modules".to_owned(), "**/target".to_owned(), "/build".to_owned()];
+            if !extra.is_empty() {
+                e.push(extra.to_owned());
+            }
+            e
+        };
+        let roots = IndexRoots {
+            include_root: true,
+            folders: vec![a.clone(), shared.clone()],
+            excludes: [(a.clone(), vec!["/generated".to_owned()])].into(),
+        };
+        assert!(idx.set_scope(roots.clone(), project("")));
+        assert!(idx.wait_idle(WAIT));
+        assert!(files(&idx, "Foo").is_empty(), "the first root's own exclude applies");
+
+        // `a` now points into the project, so `shared` is walked under the project's excludes.
+        std::fs::remove_file(&a).unwrap();
+        std::os::unix::fs::symlink(fx.root.join("src"), &a).unwrap();
+        let excludes =
+            if widen { project("").into_iter().filter(|e| e != "/build").collect() } else { project("/docs") };
+        assert!(idx.set_scope(roots, excludes));
+        assert!(idx.wait_idle(WAIT));
+        assert!(!files(&idx, "Foo").is_empty(), "widen: {widen}");
+    }
+}
+
+/// A non-UTF-8 folder name reaches the excludes lossily (U+FFFD): reopening it walks the project.
+#[cfg(target_os = "linux")]
+#[test]
+fn reopening_a_lossy_folder_name_walks_the_project() {
+    use std::os::unix::ffi::OsStrExt;
+    let fx = sample();
+    let dir = fx.root.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Lossy.java"), "class Lossy {}\n").unwrap();
+    let idx = fx.open();
+    let base = vec!["**/node_modules".to_owned(), "**/target".to_owned()];
+    let mut excluded = base.clone();
+    excluded.push("/bad\u{fffd}".to_owned());
+    assert!(idx.set_scope(Vec::new(), excluded));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "Lossy").is_empty());
+    assert!(idx.set_scope(Vec::new(), base));
+    assert!(idx.wait_idle(WAIT));
+    assert!(!files(&idx, "Lossy").is_empty());
 }
 
 fn named(idx: &ProjectIndex, root: &Path, name: &str) -> Vec<String> {
@@ -1670,6 +2253,47 @@ fn replaced_folder_drops_old_files_after_a_warm_start() {
 }
 
 #[test]
+fn files_below_folders_that_left_are_told_until_the_index_hears_of_it() {
+    let fx = Fixture::new(&[
+        (".gitignore", "*.log\n"),
+        ("a/x.txt", "x"),
+        ("a/deep/y.txt", "y"),
+        ("a/z.log", "z"),
+        ("ab/k.txt", "k"),
+        ("c/w.txt", "w"),
+    ]);
+    let idx = fx.open();
+    let paths = |rel: &[&str]| rel.iter().map(|p| fx.root.join(p)).collect::<Vec<_>>();
+    let below = |folders: &[&str], limit| {
+        idx.files_below(&paths(folders), limit).map(|mut files| {
+            files.sort();
+            files
+        })
+    };
+    std::fs::rename(fx.root.join("a"), fx.root.join("b")).unwrap();
+    assert_eq!(below(&["a"], 2), Some(paths(&["a/deep/y.txt", "a/x.txt"])));
+    assert_eq!(below(&["a"], 1), None, "past the limit");
+    assert_eq!(below(&["a", "a/deep", "a/x.txt", "c"], 9), Some(paths(&["a/deep/y.txt", "a/x.txt", "c/w.txt"])));
+    assert_eq!(below(&["b", "c/w.txt", "nowhere"], 9), Some(Vec::new()));
+    let writing = idx.shared.data.write();
+    assert_eq!(idx.files_below(&paths(&["a"]), 9), None, "the index is busy");
+    drop(writing);
+    idx.update(&paths(&["b"]), &paths(&["a"]));
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(below(&["a"], 9), Some(Vec::new()));
+}
+
+#[test]
+fn files_below_a_folder_holding_a_content_root_are_told() {
+    let fx = Fixture::new(&[("member/x.txt", "x"), ("other/y.txt", "y")]);
+    let idx = fx.open();
+    let folders = vec![fx.root.join("member"), fx.root.join("other")];
+    idx.set_scope(IndexRoots { include_root: false, folders, ..Default::default() }, Vec::new());
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(idx.files_below(&[fx.root.join("member")], 9), Some(vec![fx.root.join("member/x.txt")]));
+}
+
+#[test]
 fn folder_moved_into_place_drops_files_only_the_old_one_had() {
     let fx = replaced_folder_fixture();
     fx.write("new/b/x.txt", "x2");
@@ -1693,10 +2317,10 @@ fn reported_folder_keeps_files_of_a_content_root_its_walk_skips() {
     assert!(idx.wait_idle(WAIT));
     assert_eq!(symbols(&idx, "G", SymbolFilter::Types), ["G"], "a/gen is a content root of its own");
     fx.write("a/y.txt", "y");
-    let scans = idx.shared.data.read().key_scans;
+    let scans = idx.shared.data.read().key_scans();
     idx.update(&[fx.root.join("a"), fx.root.join("a/y.txt")], &[]);
     assert!(idx.wait_idle(WAIT));
-    assert_eq!(idx.shared.data.read().key_scans, scans, "nothing is stale: no pass over the index");
+    assert_eq!(idx.shared.data.read().key_scans(), scans, "nothing is stale: no pass over the index");
     assert_eq!(named(&idx, &fx.root, "G.java"), ["a/gen/G.java"]);
     assert_eq!(symbols(&idx, "G", SymbolFilter::Types), ["G"]);
     assert_eq!(named(&idx, &fx.root, "x.txt"), ["a/x.txt"]);
@@ -1711,10 +2335,10 @@ fn folders_replaced_in_one_batch_cost_one_pass_over_the_index() {
         std::fs::rename(fx.root.join(dir), fx.root.join(format!("{dir}2"))).unwrap();
         std::fs::create_dir(fx.root.join(dir)).unwrap();
     }
-    let scans = idx.shared.data.read().key_scans;
+    let scans = idx.shared.data.read().key_scans();
     idx.update(&[fx.root.join("a"), fx.root.join("c"), fx.root.join("a2"), fx.root.join("c2")], &[]);
     assert!(idx.wait_idle(WAIT));
-    assert_eq!(idx.shared.data.read().key_scans, scans + 1);
+    assert_eq!(idx.shared.data.read().key_scans(), scans + 1);
     assert_eq!(named(&idx, &fx.root, "x.txt"), ["a2/b/x.txt"]);
     assert_eq!(named(&idx, &fx.root, "y.txt"), ["c2/d/y.txt"]);
 }
@@ -1754,8 +2378,8 @@ fn same_named_roots_keep_their_counts_apart_without_passes_over_the_index() {
         std::fs::create_dir_all(base.join(member).join("lib/src/deep")).unwrap();
         std::fs::write(base.join(member).join(format!("lib/src/deep/{file}.txt")), file).unwrap();
     }
-    let one = dunce::canonicalize(base.join("one/lib")).unwrap();
-    let two = dunce::canonicalize(base.join("two/lib")).unwrap();
+    let one = ide_core::canonicalize(base.join("one/lib")).unwrap();
+    let two = ide_core::canonicalize(base.join("two/lib")).unwrap();
     let idx = fx.open();
     idx.set_scope(
         IndexRoots { include_root: false, folders: vec![one.clone(), two.clone()], ..Default::default() },
@@ -1765,10 +2389,10 @@ fn same_named_roots_keep_their_counts_apart_without_passes_over_the_index() {
     assert_eq!(idx.status().files, 2);
     for member in [&one, &two] {
         std::fs::write(member.join("src/new.txt"), "n").unwrap();
-        let scans = idx.shared.data.read().key_scans;
+        let scans = idx.shared.data.read().key_scans();
         idx.update(&[member.join("src"), member.join("src/new.txt")], &[]);
         assert!(idx.wait_idle(WAIT));
-        assert_eq!(idx.shared.data.read().key_scans, scans, "{}", member.display());
+        assert_eq!(idx.shared.data.read().key_scans(), scans, "{}", member.display());
     }
     assert_eq!(idx.status().files, 4);
 }
@@ -1784,11 +2408,43 @@ fn a_project_folder_named_like_an_outside_root_keeps_its_count_apart() {
     assert!(idx.wait_idle(WAIT));
     assert_eq!(idx.status().files, 3);
     fx.write("lib/new.txt", "n");
-    let scans = idx.shared.data.read().key_scans;
+    let scans = idx.shared.data.read().key_scans();
     idx.update(&[fx.root.join("lib"), fx.root.join("lib/new.txt")], &[]);
     assert!(idx.wait_idle(WAIT));
-    assert_eq!(idx.shared.data.read().key_scans, scans);
+    assert_eq!(idx.shared.data.read().key_scans(), scans);
     assert_eq!(idx.status().files, 4);
+}
+
+/// A project attached from an ignored folder of the open one, e.g. a Git worktree in `.wt/`.
+#[test]
+fn an_ignore_rule_change_keeps_the_files_of_nested_content_roots() {
+    let fx = Fixture::new(&[
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (".gitignore", ".wt/\n"),
+        ("src/outer.ts", "export function outer() {}\n"),
+        (".wt/feature/inner.ts", "export function inner() {}\n"),
+        (".wt/feature/gen/made.ts", "export function made() {}\n"),
+    ]);
+    let idx = fx.open();
+    let nested = fx.root.join(".wt/feature");
+    idx.set_scope(vec![nested.clone()], Vec::new());
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(symbols(&idx, "inner", SymbolFilter::All), ["inner"]);
+
+    fx.write(".gitignore", ".wt/\nother/\n");
+    idx.ignore_rules_changed(std::slice::from_ref(&fx.root));
+    assert!(idx.wait_idle(WAIT));
+    assert_eq!(symbols(&idx, "inner", SymbolFilter::All), ["inner"]);
+    assert_eq!(symbols(&idx, "outer", SymbolFilter::All), ["outer"]);
+
+    // Rules that change in both at once apply to both.
+    fx.write(".gitignore", ".wt/\nsrc/\n");
+    fx.write(".wt/feature/.gitignore", "gen/\n");
+    idx.ignore_rules_changed(&[fx.root.clone(), nested.clone()]);
+    assert!(idx.wait_idle(WAIT));
+    assert!(symbols(&idx, "outer", SymbolFilter::All).is_empty());
+    assert!(symbols(&idx, "made", SymbolFilter::All).is_empty());
+    assert_eq!(symbols(&idx, "inner", SymbolFilter::All), ["inner"]);
 }
 
 #[test]
@@ -1822,7 +2478,7 @@ fn a_folder_with_a_wrong_count_costs_one_pass_only() {
     std::fs::create_dir_all(one.join("lib/src/deep")).unwrap();
     std::fs::write(one.join("lib/src/deep/x.txt"), "x").unwrap();
     std::fs::write(one.join("lib/src/deep/k.txt"), "k").unwrap();
-    let one = dunce::canonicalize(one).unwrap();
+    let one = ide_core::canonicalize(one).unwrap();
     let member = || IndexRoots { include_root: false, folders: vec![one.join("lib")], ..Default::default() };
     let idx = fx.open();
     idx.set_scope(member(), Vec::new());
@@ -1843,10 +2499,10 @@ fn a_folder_with_a_wrong_count_costs_one_pass_only() {
     for n in 0..2 {
         let new = src.join(format!("new{n}.txt"));
         std::fs::write(&new, "n").unwrap();
-        let scans = idx.shared.data.read().key_scans;
+        let scans = idx.shared.data.read().key_scans();
         idx.update(&[src.clone(), new], &[]);
         assert!(idx.wait_idle(WAIT));
-        passes.push(idx.shared.data.read().key_scans - scans);
+        passes.push(idx.shared.data.read().key_scans() - scans);
     }
     assert_eq!(passes, [1, 0]);
     assert_eq!(named(&idx, &one, "k.txt"), ["lib/src/deep/k.txt"]);

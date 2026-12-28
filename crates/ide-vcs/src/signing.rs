@@ -201,7 +201,7 @@ fn gpg_program(root: &Path, cancel: &CancellationToken) -> IdeResult<PathBuf> {
     {
         let exec_path = cli::run_cancellable(root, &["--exec-path"], cancel)?.stdout_str();
         let bundled = Path::new(exec_path.trim()).join("../../../usr/bin/gpg.exe");
-        if let Ok(path) = dunce::canonicalize(bundled) {
+        if let Ok(path) = ide_core::canonicalize(bundled) {
             return Ok(path);
         }
     }

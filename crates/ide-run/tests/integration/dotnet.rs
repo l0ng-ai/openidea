@@ -171,7 +171,7 @@ fn detection_deduplicates_projects_and_generates_commands() {
 #[tokio::test]
 async fn executable_profile_runs_and_debugs_a_library_through_its_host() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     write(&root, "Game.slnx", r#"<Solution><Project Path="src/Game/Game.csproj"/></Solution>"#);
     write(
         &root,
@@ -214,7 +214,7 @@ async fn executable_profile_runs_and_debugs_a_library_through_its_host() {
 #[tokio::test]
 async fn executable_profile_resolves_a_host_with_spaces_on_path() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     write(&root, "Game.csproj", r#"<Project Sdk="Microsoft.NET.Sdk"/>"#);
     write(
         &root,
@@ -231,7 +231,7 @@ async fn executable_profile_resolves_a_host_with_spaces_on_path() {
     let resolved = resolve(&root, config.clone()).unwrap();
     let program = PathBuf::from(&resolved.extras.params["profileExecutable"]);
     assert!(program.is_absolute());
-    assert_eq!(dunce::canonicalize(&program).unwrap(), host);
+    assert_eq!(ide_core::canonicalize(&program).unwrap(), host);
     assert_eq!(PathBuf::from(ide_run::dotnet::target_path(&root, &resolved).await.unwrap()), program);
     fs::remove_file(host).unwrap();
     assert!(resolve(&root, config).unwrap_err().to_string().contains("command not found: Host App.exe"));
@@ -251,15 +251,15 @@ fn executable_profile_rebases_the_host_on_its_working_directory() {
     let config = detect(root).pop().unwrap();
     let resolved = resolve(root, config).unwrap();
     assert_eq!(
-        dunce::canonicalize(&resolved.extras.params["profileExecutable"]).unwrap(),
-        dunce::canonicalize(root.join("game/Editor.exe")).unwrap(),
+        ide_core::canonicalize(&resolved.extras.params["profileExecutable"]).unwrap(),
+        ide_core::canonicalize(root.join("game/Editor.exe")).unwrap(),
     );
 }
 
 #[test]
 fn executable_profile_expands_environment_variables_in_its_values() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     write(&root, "Game.csproj", r#"<Project Sdk="Microsoft.NET.Sdk"/>"#);
     write(
         &root,

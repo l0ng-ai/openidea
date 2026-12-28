@@ -1,7 +1,7 @@
 /**
  * Text editor wrapper of Markdown files: the editor, a live preview, or both,
- * switched from the tab strip or a floating toolbar. The
- * preview follows the editor's scroll position in the split layout; Preview
+ * switched from the tab strip or a floating toolbar. In the
+ * split layout each pane follows the other's scroll position; Preview
  * only, it follows navigation in the hidden editor and reports the line on
  * screen (Structure's Autoscroll from Source).
  */
@@ -69,12 +69,13 @@ import {
   forwardDraftFocus,
   installMarkdownSourceScroll,
   previewClickNavigation,
+  scrollMarkdownSource,
   publishPreviewSelection,
   publishPreviewTop,
   type LiveMarkdown,
-  stepMarkdownPreviewFontZoom,
   useLiveMarkdown,
 } from "./live";
+import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "./MarkdownFontZoomIndicator";
 import { previewElementForLine, previewLineAtClick, pulsePreviewLine } from "./previewNavigation";
 import { stabilizePreviewTarget } from "./previewReveal";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
@@ -94,6 +95,7 @@ import {
   isRenderedFence,
   previewLineAtOffset,
   previewOffsetForLine,
+  previewPositionAtOffset,
   remoteImageUrl,
   resolveLink,
   slugify,
@@ -110,7 +112,7 @@ import { create } from "zustand";
 import { isMarkdownPath, isMdxPath } from "../fileKinds";
 import { PreviewFind } from "./PreviewFind";
 import { attachPanZoom } from "../panZoom";
-import { createPreviewImageLoader, imageUrl } from "../previewImages";
+import { createPreviewImageLoader, imageUrl, isPlaceholder, placeholderUrl, type ImageSize } from "../previewImages";
 import { mediaBlobUrl, resolveDocsRootAssetPath, resolveDocsRootDocLink } from "../previewMedia";
 import { usePreviewSourcePath } from "../usePreviewSourcePath";
 import { patchPreviewBlocks, hasPreviewBlocks, preparePreviewBlocks, needsPreviewPreparation } from "./previewBlocks";
@@ -120,6 +122,7 @@ import { createPreviewCache } from "./previewCache";
 import { ASYNC_PREVIEW_LENGTH, largePreview, previewMarkupWeight } from "./previewLayout";
 import { createPreviewWorker } from "./previewWorker";
 import { markTableMath, hasPreviewMathMarkup as hasMathMarkup } from "./tableMath";
+import { syncBalancedTableColumns } from "./tableAutoBalance";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
 
 const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
@@ -150,7 +153,7 @@ async function anchorLine(path: string, anchor: string): Promise<number | undefi
 }
 
 function openExternal(url: string) {
-  void openExternalUrl(url).catch(() => {});
+  void openExternalUrl(url, { allowHandlers: true }).catch(() => {});
 }
 
 /** Wrapper that gives each preview image its own ⌘/Ctrl+wheel pan/zoom, like a Mermaid diagram. */
@@ -163,6 +166,18 @@ function attachImagePanZoom(img: HTMLImageElement): void {
   img.replaceWith(box);
   box.append(img);
   attachPanZoom(box);
+}
+
+/** Puts a placeholder of the same size in place of a local image's data. */
+function releaseImageData(img: HTMLImageElement): void {
+  const src = img.getAttribute("src");
+  if (!src?.startsWith("data:") || src === img.dataset.src || isPlaceholder(src)) return;
+  const [w, h] =
+    img.naturalWidth > 0 && img.naturalHeight > 0
+      ? [img.naturalWidth, img.naturalHeight]
+      : (img.style.aspectRatio.match(/[\d.]+/g) ?? []).map(Number);
+  if (w && h) img.src = placeholderUrl({ w, h });
+  else img.removeAttribute("src");
 }
 
 const SPLIT_STORAGE_KEY = "openidea.markdown.split";
@@ -661,6 +676,17 @@ function MdxPreviewPane({
   );
 }
 
+/** The source editor behind the preview in tab `tabId`. */
+function sourceViewOf(path: string, tabId: string, draftView: EditorView | undefined): EditorView | null {
+  return (
+    draftView ??
+    editorController().slotFor(tabId)?.live ??
+    editorsFor(path).find((ed) => ed.tabId === tabId)?.view ??
+    editorsFor(path)[0]?.view ??
+    null
+  );
+}
+
 function MarkdownPreview({
   path,
   filePath,
@@ -704,6 +730,10 @@ function MarkdownPreview({
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const breaks = useMarkdownSoftLineBreaks() === "break";
   const ref = useRef<HTMLDivElement>(null);
+  const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(path, ref, fontSize, fontZoom, () =>
+    ref.current?.focus(),
+  );
+  const imageLoader = useRef<ReturnType<typeof createPreviewImageLoader> | null>(null);
   const approvedRemoteImagesRef = useRef(new Set<string>());
   useEffect(() => {
     approvedRemoteImagesRef.current.clear();
@@ -826,7 +856,7 @@ function MarkdownPreview({
   const seenNav = useRef(navSeq);
   const cancelPulse = useRef<(() => void) | null>(null);
   const cancelReveal = useRef<(() => void) | null>(null);
-  const seenFindMatch = useRef<number | null>(null);
+  const seenFindMatch = useRef<number | null>(find?.currentMatchIndex ?? null);
   /** scrollTop set by navigation, whose scroll event isn't the user's. */
   const scrolledTo = useRef<number | null>(null);
   /** The offset a mount restore clamped short of (content not drawn yet), retried on the next settle. */
@@ -904,6 +934,7 @@ function MarkdownPreview({
       const open = toggled.current.get(i);
       if (open !== undefined) d.open = open;
     });
+    syncBalancedTableColumns(root);
     blocks.current = blocksOf(root, renderedSource);
     invalidatePreviewIndex(root);
     return () => {
@@ -917,6 +948,11 @@ function MarkdownPreview({
       }
     };
   }, [markup, renderedSource, renderedBreaks, rendered.ready, slot, renderSvg, hasMath, path]);
+
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (root) syncBalancedTableColumns(root);
+  }, [fontSize, fontZoom]);
 
   const editingMarkdown = edit !== null;
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits
@@ -972,46 +1008,49 @@ function MarkdownPreview({
     const root = ref.current;
     if (!root || !shown) return;
     let live = true;
-    const size = (img: HTMLImageElement, intrinsic?: { w: number; h: number } | null) =>
-      applyImageZoomWidth(img, intrinsic, img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img);
+    const boxOf = (img: HTMLImageElement) => img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img;
+    /** Sizes an image from its own dimensions. Returns whether that changed its layout. */
+    const size = (img: HTMLImageElement, intrinsic: ImageSize) => {
+      const box = boxOf(img);
+      const layout = () => `${box.style.getPropertyValue("--image-width")} ${img.style.aspectRatio}`;
+      const before = layout();
+      applyImageZoomWidth(img, intrinsic, box);
+      // Holds the height while the data is not there; the image's own ratio wins once it is.
+      img.style.aspectRatio = `auto ${intrinsic.w} / ${intrinsic.h}`;
+      return layout() !== before;
+    };
     const resetImageSize = (img: HTMLImageElement) => {
-      const box = img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img;
+      const box = boxOf(img);
       delete img.dataset.naturalWidth;
       delete box.dataset.naturalWidth;
       box.style.removeProperty("--image-width");
+      img.style.removeProperty("aspect-ratio");
     };
     const bindImageUrl = (img: HTMLImageElement, url: string, asyncLoad: boolean) => {
-      const changed = img.getAttribute("src") !== url;
-      if (changed && img.hasAttribute("src")) {
+      const shownUrl = img.getAttribute("src");
+      const changed = shownUrl !== url;
+      const reserved = isPlaceholder(shownUrl);
+      if (changed && shownUrl !== null && !reserved) {
         resetImageSize(img);
-        size(img);
+        applyImageZoomWidth(img, null, boxOf(img));
       }
       const svgSize = svgDataUrlSize(url);
       if (svgSize && size(img, svgSize) && asyncLoad) {
         setGraphicsDrawn((n) => n + 1);
       }
+      const sizeLoaded = () =>
+        !svgSize &&
+        img.naturalWidth > 0 &&
+        img.naturalHeight > 0 &&
+        size(img, { w: img.naturalWidth, h: img.naturalHeight });
       img.onload = () => {
         if (!live) return;
-        if (!img.hasAttribute("data-natural-width") && img.naturalWidth > 0 && img.naturalHeight > 0) {
-          if (size(img, { w: img.naturalWidth, h: img.naturalHeight })) {
-            setGraphicsDrawn((n) => n + 1);
-          }
-        } else if (asyncLoad) {
-          setGraphicsDrawn((n) => n + 1);
-        }
+        if (sizeLoaded() || (asyncLoad && changed && !reserved)) setGraphicsDrawn((n) => n + 1);
       };
       if (changed) img.src = url;
       // Only trust synchronous naturalWidth when `src` did not change: right after assigning a new `src`,
       // browsers still report the previous image's `complete` / `naturalWidth` until the new decode finishes.
-      if (
-        !changed &&
-        !img.hasAttribute("data-natural-width") &&
-        img.complete &&
-        img.naturalWidth > 0 &&
-        img.naturalHeight > 0
-      ) {
-        size(img, { w: img.naturalWidth, h: img.naturalHeight });
-      }
+      if (!changed && img.complete && sizeLoaded() && asyncLoad) setGraphicsDrawn((n) => n + 1);
     };
     const images = createPreviewImageLoader(
       (img, url) => {
@@ -1024,7 +1063,19 @@ function MarkdownPreview({
         img.classList.add(styles.blocked!);
         setGraphicsDrawn((n) => n + 1);
       },
+      {
+        root,
+        reserve(sizes) {
+          for (const [img, intrinsic] of sizes) {
+            img.classList.remove(styles.blocked!);
+            size(img, intrinsic);
+            img.src = placeholderUrl(intrinsic);
+          }
+          setGraphicsDrawn((n) => n + 1);
+        },
+      },
     );
+    imageLoader.current = images;
     const held: HTMLButtonElement[] = [];
     const loadRemoteImage = (img: HTMLImageElement, url: string, asyncLoad: boolean) => {
       img.classList.remove(styles.blocked!);
@@ -1045,8 +1096,8 @@ function MarkdownPreview({
     const imgs = [...root.querySelectorAll<HTMLImageElement>("img[data-src]")];
     imgs.forEach((img) => {
       attachImagePanZoom(img);
-      size(img);
-      const box = img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img;
+      const box = boxOf(img);
+      applyImageZoomWidth(img, null, box);
       box.hidden = false;
       img.hidden = false;
       const src = img.dataset.src ?? "";
@@ -1180,18 +1231,35 @@ function MarkdownPreview({
     };
   }, [allowedRoots, filePath, markup, shown]);
 
+  // A hidden or parked preview keeps the layout of its local images, not their data.
+  useEffect(() => {
+    const root = ref.current;
+    if (!root || !shown) return;
+    return () => {
+      for (const img of root.querySelectorAll<HTMLImageElement>("img[data-src]")) releaseImageData(img);
+      imageLoader.current?.forget();
+    };
+  }, [shown]);
+
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root || !sync || !shown) return;
-    const follow = followMarkdownSource(path, root, (line) =>
-      line <= 0 ? 0 : previewOffsetForLine(blocks.current, line, root.scrollHeight, sourceOffsets),
+    const follow = followMarkdownSource(
+      path,
+      root,
+      (line) => (line <= 0 ? 0 : previewOffsetForLine(blocks.current, line, root.scrollHeight, sourceOffsets)),
+      (offset) => previewPositionAtOffset(blocks.current, offset, root.scrollHeight, sourceOffsets),
+      (line, atEnd) => {
+        const view = sourceViewOf(path, tabId, draftView);
+        if (view) scrollMarkdownSource(view, line, atEnd);
+      },
     );
     follower.current = follow;
     return () => {
       follow.dispose();
       follower.current = null;
     };
-  }, [path, shown, sync, sourceOffsets]);
+  }, [path, tabId, draftView, shown, sync, sourceOffsets]);
 
   useLayoutEffect(() => {
     follower.current?.align();
@@ -1287,6 +1355,7 @@ function MarkdownPreview({
       settled = width;
       root.removeAttribute("data-constrain-blocks");
       root.style.setProperty("--markdown-block-width", `${width}px`);
+      syncBalancedTableColumns(root, width);
       const follow = follower.current;
       if (initial && follow) follow.align();
       else restorePosition();
@@ -1530,7 +1599,9 @@ function MarkdownPreview({
       setPreviewHighlight(FIND_HIGHLIGHT, root, current ? ranges.filter((r) => r !== current) : ranges);
       setPreviewHighlight(FIND_CURRENT_HIGHLIGHT, root, current ? [current] : []);
     };
+    let editorSelectionShown = false;
     const applySelection = () => {
+      editorSelectionShown = false;
       if (!highlightSelection) {
         publishPreviewSelection(path, "");
         setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, []);
@@ -1545,9 +1616,14 @@ function MarkdownPreview({
       publishPreviewSelection(path, "");
       if (editorSelection) {
         setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, selectionMatchesInNode(root, editorSelection, null));
+        editorSelectionShown = true;
         return;
       }
       setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, []);
+    };
+    // Selecting in the source editor fires this too, for each step of a drag.
+    const onSelectionChange = () => {
+      if (!editorSelectionShown || previewSelectionOf(root)) applySelection();
     };
     const applyAll = () => {
       applySelection();
@@ -1562,13 +1638,13 @@ function MarkdownPreview({
       timer = setTimeout(applyAll, 120);
     });
     observer.observe(root, { subtree: true, childList: true, characterData: true });
-    document.addEventListener("selectionchange", applySelection);
+    document.addEventListener("selectionchange", onSelectionChange);
     root.addEventListener("toggle", applyAll, true);
     return () => {
       if (observer.takeRecords().length) invalidatePreviewIndex(root);
       observer.disconnect();
       clearTimeout(timer);
-      document.removeEventListener("selectionchange", applySelection);
+      document.removeEventListener("selectionchange", onSelectionChange);
       root.removeEventListener("toggle", applyAll, true);
     };
   }, [markup, path, shown, sync, find, editorSelection, highlightSelection, setPreviewHighlight]);
@@ -1594,7 +1670,7 @@ function MarkdownPreview({
       if ((e.target as Element | null)?.closest?.('[data-zoomed="true"]')) return;
       e.preventDefault();
       e.stopPropagation();
-      if (zoom) stepMarkdownPreviewFontZoom(path, root, zoom);
+      if (zoom) stepZoom(zoom);
     };
     const onPreviewWheel = (e: WheelEvent) => {
       if (
@@ -1633,7 +1709,7 @@ function MarkdownPreview({
     };
     root.addEventListener("wheel", onPreviewWheel, { passive: false });
     root.addEventListener("wheel", onWheel, { capture: true, passive: false });
-    const release = registerFontZoomSurface(root, (delta) => stepMarkdownPreviewFontZoom(path, root, delta));
+    const release = registerFontZoomSurface(root, stepZoom);
     return () => {
       root.removeEventListener("wheel", onWheel, { capture: true });
       root.removeEventListener("wheel", onPreviewWheel);
@@ -1641,7 +1717,7 @@ function MarkdownPreview({
       const focused = document.activeElement;
       if (!focused || focused === document.body || root.contains(focused)) setContext("markdownPreviewFocus", false);
     };
-  }, [path]);
+  }, [path, stepZoom]);
 
   // Preview only: the line on screen when shown, then as the user scrolls;
   // cleared when the editor is back or the preview goes away.
@@ -1667,12 +1743,7 @@ function MarkdownPreview({
   };
 
   const recordPreviewLine = (line: number, userEvent: "select.pointer" | "select.reveal", revealEditor: boolean) => {
-    const view =
-      draftView ??
-      slot?.live ??
-      editorsFor(path).find((ed) => ed.tabId === tabId)?.view ??
-      editorsFor(path)[0]?.view ??
-      null;
+    const view = sourceViewOf(path, tabId, draftView);
     if (!view) return false;
     const targetLine = Math.max(0, Math.min(view.state.doc.lines - 1, Math.floor(line)));
     const pos = view.state.doc.line(targetLine + 1).from;
@@ -1837,6 +1908,7 @@ function MarkdownPreview({
           </div>
         )}
         <Scrollbar target={ref} contentHeight={contentHeight} />
+        <MarkdownFontZoomIndicator indicator={zoomIndicator} />
       </div>
     </div>
   );

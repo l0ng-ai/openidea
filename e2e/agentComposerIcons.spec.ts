@@ -46,17 +46,22 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await page.getByRole("button", { name: "Add Context" }).click();
     const menu = page.getByRole("menu", { name: "Add Context" });
+    await expect(menu.getByRole("menuitem", { name: "Reference a File (@)" })).toHaveCount(0);
+    const attach = menu.getByRole("menuitem", { name: "Attach File…" });
     const skills = menu.getByRole("menuitem", { name: "Skills…" });
     const memory = menu.getByRole("menuitem", { name: "Memory…" });
     const schedule = menu.getByRole("menuitem", { name: "Schedule or Loop Message" });
     const scheduleIcon = schedule.locator("svg").first();
     const peerColour = await scheduleIcon.locator("circle").evaluate((el) => getComputedStyle(el).stroke);
+    await expect(attach.locator("svg path")).toHaveCSS("stroke", peerColour);
     await expect(memory.locator("svg path")).toHaveCSS("stroke", peerColour);
     await expect(skills.locator("svg path")).toHaveCSS("stroke", peerColour);
     const peerSize = await scheduleIcon.evaluate((el) => {
       const { width, height } = getComputedStyle(el);
       return { width, height };
     });
+    await expect(attach.locator("svg")).toHaveCSS("width", peerSize.width);
+    await expect(attach.locator("svg")).toHaveCSS("height", peerSize.height);
     await expect(skills.locator("svg")).toHaveCSS("width", peerSize.width);
     await expect(skills.locator("svg")).toHaveCSS("height", peerSize.height);
     await expect(memory.locator("svg")).toHaveCSS("width", peerSize.width);

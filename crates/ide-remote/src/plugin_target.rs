@@ -38,8 +38,8 @@ pub fn validate(target: &PluginRunTarget) -> IdeResult<()> {
 pub fn prepare(root: &Path, target: &PluginRunTarget, program: &Path, config: &RunConfig) -> IdeResult<RunConfig> {
     validate(target)?;
     let cwd = wrap::run_dir(root, config);
-    let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let cwd = dunce::canonicalize(&cwd).unwrap_or(cwd);
+    let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let cwd = ide_core::canonicalize(&cwd).unwrap_or(cwd);
     let relative =
         cwd.strip_prefix(&root).ok().filter(|p| !p.components().any(|c| matches!(c, std::path::Component::ParentDir)));
     let mapped_cwd = target.container_root.as_deref().zip(relative).map(|(container, rel)| {
@@ -108,7 +108,7 @@ mod tests {
             }],
         };
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(root.join("src")).unwrap();
         let program = base.join("approved/ddev");
@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn per_command_workdir_arguments_replace_inherit_and_preserve_other_commands() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join("public")).unwrap();
         for (workdir_args, expected) in [
             (Some(vec![]), vec!["composer", "install"]),
@@ -233,7 +233,7 @@ mod tests {
     fn plain_and_verbatim_roots_map_project_commands_and_cwds() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("src")).unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let verbatim = std::fs::canonicalize(tmp.path()).unwrap();
         let target = PluginRunTarget {
             id: "ddev".into(),

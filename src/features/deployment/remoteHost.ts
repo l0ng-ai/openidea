@@ -142,7 +142,12 @@ export async function readRemoteFile(
   remotePath: string,
   maxBytes: number,
 ): Promise<Uint8Array | null> {
-  const target = resolveRemoteHostTarget(workflowSettings().deployment, workflowSettings().ssh.configs, serverId);
+  const target = resolveRemoteHostTarget(
+    workflowSettings().deployment,
+    workflowSettings().ssh.configs,
+    serverId,
+    useDeployment.getState().irohHosts,
+  );
   if (!target) return null;
   try {
     const b64 = await withSsh(

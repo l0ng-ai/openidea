@@ -166,7 +166,7 @@ pub(crate) fn continue_op<T>(r: &Repo, stage: bool, run_command: impl FnOnce(&[&
     };
     let result = run_command(args);
     let finished = finish_operation(r);
-    result.and_then(|value| finished.map(|()| value))
+    crate::preserve::with_restored(result, finished)
 }
 
 pub(crate) fn commit_apply_message(
@@ -202,7 +202,7 @@ pub(crate) fn abort_op(
     }
     let result = cli::run_streaming(r.root(), &[op, "--abort"], cancel, out);
     let finished = finish_operation(r);
-    result.and(finished)
+    crate::preserve::with_restored(result, finished)
 }
 
 pub(crate) fn finish_merge(
@@ -223,7 +223,7 @@ pub(crate) fn finish_merge(
     }
     let result = cli::run_streaming(r.root(), &["merge", "--continue"], cancel, out);
     let finished = finish_operation(r);
-    result.and(finished)
+    crate::preserve::with_restored(result, finished)
 }
 
 pub(crate) fn skip_op<T>(r: &Repo, run_command: impl FnOnce(&[&str]) -> IdeResult<T>) -> IdeResult<T> {
@@ -233,7 +233,7 @@ pub(crate) fn skip_op<T>(r: &Repo, run_command: impl FnOnce(&[&str]) -> IdeResul
     }
     let result = run_command(&[op, "--skip"]);
     let finished = finish_operation(r);
-    result.and_then(|value| finished.map(|()| value))
+    crate::preserve::with_restored(result, finished)
 }
 
 /// Merge commits need a mainline (`-m`), which IDEA doesn't offer for cherry-pick / revert.
@@ -493,7 +493,7 @@ pub(crate) fn run_rebase_todo(
     let result = cli::run_streaming_env(r.root(), args, &env, cancel, out);
     // A stopped rebase still needs the message files for its remaining `exec` lines.
     let finished = finish_operation(r);
-    result.and(finished)
+    crate::preserve::with_restored(result, finished)
 }
 
 /// Once a rebase / merge / cherry-pick / revert is over, brings back the local changes

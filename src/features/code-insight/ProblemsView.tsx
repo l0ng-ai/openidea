@@ -1,20 +1,18 @@
 import { writeClipboardText } from "@/platform/clipboard";
-import { menuGroupItems } from "@/workbench/contributions";
+import { menuGroupItems, editorService, maybeEditorService, useOccurrenceNavigator } from "@/workbench/contributions";
 /** Problems tool window: "File" (current editor) and "Project Errors" tabs. */
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { create } from "zustand";
 import clsx from "clsx";
 import type { Diagnostic, Severity } from "@/bindings";
-import { call, commands } from "@/platform/ipc";
 import { useEditorRegistry } from "@/editor/api";
 import { useFileTabSize } from "@/editor/core/fileTabSize";
 import { previewColors } from "@/editor/lineTokens";
 import { executeAction } from "@/platform/actions";
+import { useTx } from "@/platform/i18n";
 import { formatBinding, hasPrimaryModifier, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, useProject } from "@/platform/project";
-import { diagnosticInspection, producerOf, type InspectionRef } from "@/platform/inspections";
+import { diagnosticInspection, isTypoStyled, producerOf, type InspectionRef } from "@/platform/inspections";
 import { problemControls } from "@/platform/inspectionControls";
-import { editorService, maybeEditorService, useOccurrenceNavigator } from "@/workbench/contributions";
 import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import {
   EmptyState,
@@ -49,100 +47,7 @@ import {
   type ProblemsMap,
 } from "./problemsStore";
 import styles from "./ProblemsView.module.css";
-
-type Tab = "file" | "project";
-
-interface ViewState {
-  tab: Tab;
-  show: Record<"error" | "warning" | "info", boolean>;
-  setTab(tab: Tab): void;
-  toggle(sev: "error" | "warning" | "info"): void;
-}
-
-export const useProblemsView = create<ViewState>((set) => ({
-  tab: "file",
-  show: { error: true, warning: true, info: true },
-  setTab: (tab) => set({ tab }),
-  toggle: (sev) => set((s) => ({ show: { ...s.show, [sev]: !s.show[sev] } })),
-}));
-
-// ---------------------------------------------------------------------------
-// View options (persisted), in the tool window's ⋮ menu. IDEA's defaults:
-// no autoscroll, no preview, sorted by severity.
-
-const OPTIONS_KEY = "openidea.problems.view.v1";
-
-interface ProblemsOptions extends ProblemOrder {
-  /** Selecting a problem opens it in the editor. */
-  autoscroll: boolean;
-  /** Source preview in the Problems tool window. */
-  preview: boolean;
-  /** A file's problems under the inspection that reported them. */
-  groupByInspection: boolean;
-}
-
-function loadOptions(): Partial<ProblemsOptions> {
-  try {
-    return JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}") as Partial<ProblemsOptions>;
-  } catch {
-    return {};
-  }
-}
-
-export const useProblemsOptions = create<ProblemsOptions>(() => ({
-  autoscroll: false,
-  preview: false,
-  groupByInspection: false,
-  ...DEFAULT_PROBLEM_ORDER,
-  ...loadOptions(),
-}));
-
-useProblemsOptions.subscribe((s) => {
-  try {
-    globalThis.localStorage?.setItem(OPTIONS_KEY, JSON.stringify(s));
-  } catch {
-    /* storage unavailable */
-  }
-});
-
-/** The Problems tool window's ⋮ menu entries. */
-export function useProblemsHeaderMenu(): MenuItem[] {
-  const o = useProblemsOptions();
-  const tscWatch = useProject((s) => s.settings?.languages?.typescript?.watchProblems ?? false);
-  const hasProject = useProject((s) => s.project !== null);
-  const toggle = (key: keyof ProblemsOptions) => () => useProblemsOptions.setState({ [key]: !o[key] });
-  return [
-    { kind: "header", label: "Sort By" },
-    { id: "bySeverity", label: "Severity", checked: o.bySeverity, run: toggle("bySeverity") },
-    { id: "byName", label: "Name", checked: o.byName, run: toggle("byName") },
-    { kind: "separator" },
-    {
-      id: "groupByInspection",
-      label: "Group by Inspection",
-      checked: o.groupByInspection,
-      run: toggle("groupByInspection"),
-    },
-    { kind: "separator" },
-    { id: "preview", label: "Show Preview", checked: o.preview, run: toggle("preview") },
-    { id: "autoscroll", label: "Autoscroll to Source", checked: o.autoscroll, run: toggle("autoscroll") },
-    { kind: "separator" },
-    {
-      id: "tscWatch",
-      label: "TypeScript Project Errors (tsc --watch)",
-      checked: tscWatch,
-      disabled: !hasProject,
-      run: () => void setTscWatch(!tscWatch),
-    },
-  ];
-}
-
-/** Runs the project's own `tsc --watch` and lists its errors in Problems (project setting). */
-async function setTscWatch(on: boolean) {
-  const settings = await call(
-    commands.settingsSet("project", "languages.typescript.watchProblems", JSON.stringify(on)),
-  );
-  useProject.setState({ settings });
-}
+import { type Tab, type ViewState, useProblemsView, useProblemsOptions } from "./problemsViewState";
 
 const group = (s: Severity): "error" | "warning" | "info" => (s === "hint" ? "info" : s);
 
@@ -166,17 +71,25 @@ export function diagInspection(map: ProblemsMap, path: string, d: Diagnostic): I
 const inspectionMenu = (inspection: InspectionRef | null): MenuItem[] =>
   inspection ? [{ kind: "separator" }, ...problemControls(inspection)] : [];
 
-const plural = (n: number, word: string) => (n ? `${n} ${word}${n === 1 ? "" : "s"}` : "");
-
-/** "2 errors, 1 warning" for a file's or an inspection's problems. */
-function severityCounts(items: readonly Diagnostic[]): string {
-  const c = countSeverities(items);
-  return [plural(c.error, "error"), plural(c.warning, "warning"), plural(c.info + c.hint, "info")]
+/** "2 errors, 1 warning, 3 typos" for a file's or an inspection's problems. */
+function severityCounts(items: readonly Diagnostic[], tx: ReturnType<typeof useTx>): string {
+  const c = countSeverities(items.filter((d) => !isTypoStyled(d)));
+  const infos = c.info + c.hint;
+  const typos = items.filter(isTypoStyled).length;
+  return [
+    c.error && (c.error === 1 ? tx`${c.error} error` : tx`${c.error} errors`),
+    c.warning && (c.warning === 1 ? tx`${c.warning} warning` : tx`${c.warning} warnings`),
+    infos && (infos === 1 ? tx`${infos} info` : tx`${infos} infos`),
+    typos && (typos === 1 ? tx`${typos} typo` : tx`${typos} typos`),
+  ]
     .filter(Boolean)
     .join(", ");
 }
 
 const SEVERITY_ICON: Record<Severity, string> = { error: "error", warning: "warning", info: "info", hint: "info" };
+
+/** Typos have the info severity but their own icon and count, as in the editor's inspection widget. */
+const problemIcon = (d: Diagnostic) => (isTypoStyled(d) ? "typo" : SEVERITY_ICON[d.severity]);
 
 interface CachedFileNode {
   path: string;
@@ -378,6 +291,7 @@ export function ProblemsTabs() {
 const DEFAULT_PREVIEW_LAYOUT = { problems: 50, preview: 50 };
 
 export function ProblemsView() {
+  const tx = useTx();
   const map = useProblems((s) => s.map);
   const { tab, show } = useProblemsView();
   const options = useProblemsOptions();
@@ -444,7 +358,7 @@ export function ProblemsView() {
 
   const renderNode = (n: Node, state: TreeRowState) => {
     if (n.kind === "group") {
-      const counts = severityCounts(n.items);
+      const counts = severityCounts(n.items, tx);
       return (
         <span className={styles.row}>
           <span className={clsx(styles.fileName, state.selected && styles.selectedText)} title={n.inspection.name}>
@@ -459,7 +373,7 @@ export function ProblemsView() {
     if (n.kind === "file") {
       const name = basename(n.path);
       const directory = relativeDir(root, n.path);
-      const counts = severityCounts(n.items);
+      const counts = severityCounts(n.items, tx);
       return (
         <span className={styles.row}>
           <Icon name={fileIconName(name, n.path)} size={16} className={styles.fileIcon} />
@@ -486,7 +400,7 @@ export function ProblemsView() {
     const source = d.source && (d.code ? `${d.source}(${d.code})` : d.source);
     return (
       <span className={styles.row} title={d.message}>
-        <Icon name={SEVERITY_ICON[d.severity]} size={14} className={styles[`sev-${d.severity}`]} />
+        <Icon name={problemIcon(d)} size={14} className={styles[`sev-${d.severity}`]} />
         <span className={clsx(styles.message, d.deprecated && styles.deprecated)}>{d.message.split("\n")[0]}</span>
         <span className={styles.position}>:{d.range.start.line + 1}</span>
         {source && (

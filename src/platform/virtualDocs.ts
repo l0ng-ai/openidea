@@ -54,6 +54,19 @@ export function bytecodeOf(uri: string): { classFile: string; binaryName: string
     : null;
 }
 
+/** Show Effective POM's document URI: `effective-pom:<hex of its JSON>/effective-pom.xml`. */
+export function effectivePomUri(pom: string): string {
+  const bytes = new TextEncoder().encode(JSON.stringify({ pom }));
+  const encoded = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `effective-pom:${encoded}/effective-pom.xml`;
+}
+
+/** The POM path carried by an `effective-pom:` URI. */
+export function effectivePomOf(uri: string): { pom: string } | null {
+  const v = hexJsonOf(uri, "effective-pom:");
+  return v && typeof v.pom === "string" ? { pom: v.pom } : null;
+}
+
 /** The package of a Show Bytecode document's class, `""` in the default package. */
 export function bytecodePackage(binaryName: string): string {
   return binaryName.slice(0, Math.max(0, binaryName.lastIndexOf(".")));
@@ -95,6 +108,9 @@ export function virtualContainer(uri: string): string {
   // `javap › com.acme`: the class's package.
   const bytecode = bytecodeOf(uri);
   if (bytecode) return ["javap", bytecodePackage(bytecode.binaryName)].filter(Boolean).join(" › ");
+  // `Effective POM › app/pom.xml`: the Maven module whose effective model is shown.
+  const effective = effectivePomOf(uri);
+  if (effective) return ["Effective POM", effective.pom].join(" › ");
   const scheme = uri.slice(0, uri.indexOf(":"));
   // `jar:///…/spring-boot-3.5.16.jar!/org/springframework/boot/X.class` → `spring-boot-3.5.16.jar › org.springframework.boot`
   const jar = scheme === "jar" ? /^jar:(?:file:)?(?:\/\/)?(.*?)!\/(.*)$/.exec(uri.split(/[?#]/)[0]!) : null;
@@ -143,6 +159,13 @@ export function invalidateVirtualDocuments(): void {
   cachedDescriptions.clear();
 }
 
+/** Forgets cached Effective POM documents after a Maven reload; their URI stays the same. */
+export function invalidateEffectivePomDocuments(): void {
+  for (const uri of [...cache.keys()]) {
+    if (uri.startsWith("effective-pom:")) invalidateVirtualDocument(uri);
+  }
+}
+
 /** Resolved description of a cached virtual document (e.g. C# assembly name), if loaded. */
 export function cachedVirtualDescription(uri: string): string | null {
   return cachedDescriptions.get(uri) ?? null;
@@ -157,7 +180,10 @@ export function virtualDocument(uri: string): Promise<VirtualDocument> {
     const fetched = (p = call(commands.lspVirtualDocument(uri)));
     fetched.then(
       (doc) => {
-        if (cache.get(uri) === fetched && doc.description) cachedDescriptions.set(uri, doc.description);
+        if (cache.get(uri) !== fetched) return;
+        if (doc.description) cachedDescriptions.set(uri, doc.description);
+        // A project's class file is built again at the same path: the backend knows when.
+        if (uri.startsWith("file:")) cache.delete(uri);
       },
       () => {
         if (cache.get(uri) === fetched) {
@@ -446,6 +472,8 @@ export interface CSharpVirtualUri {
   generatorName: string | null;
   /** Symbol/type name without `.cs` / `.g.cs` extension. */
   symbolName: string | null;
+  /** The framework reference (`Microsoft.AspNetCore.App`) whose targeting pack holds the assembly. */
+  framework?: string | null;
 }
 
 const DOTNET_PROJECT_SEG = /\.(?:cs|fs|vb)proj$/i;
@@ -495,6 +523,58 @@ export function parseCSharpVirtualUri(uri: string): CSharpVirtualUri | null {
   return null;
 }
 
+/** Roslyn's metadata-as-source documents: plain `.cs` files under its temporary `MetadataAsSource` folder. */
+export const isRoslynMetadataAsSourcePath = (path: string) =>
+  /[\\/]MetadataAsSource[\\/]/.test(path) && /\.cs$/i.test(path);
+
+/** What a Roslyn decompiled type's header and namespace fit in: bytes read from disk, characters of an open editor. */
+export const ROSLYN_HEAD_SIZE = 16384;
+
+/** A .NET library document: a type Roslyn decompiled, or a `csharp:` decompiled or generated source. */
+export function isDotnetLibraryDocument(path: string): boolean {
+  return isRoslynMetadataAsSourcePath(path) || !!parseCSharpVirtualUri(path);
+}
+
+/**
+ * The assembly and type of a Roslyn metadata-as-source document, from its header: `#region Assembly
+ * <Name>, Version=…` (the word is localized) and `// <path of the .dll>`, whose NuGet folder
+ * (`.nuget/packages/<id>/`) names the package. Neither the path nor the header names a project.
+ */
+export function parseRoslynMetadataAsSource(path: string, text: string): CSharpVirtualUri | null {
+  if (!isRoslynMetadataAsSourcePath(path)) return null;
+  const head = text.split(/\r?\n/, 20).map((line) => line.trim());
+  // The `.dll` line wins over the assembly name of `#region`.
+  let assemblyName: string | null = null;
+  let framework: string | null = null;
+  for (const line of head) {
+    const dll = /^\/\/\s*(.+\.dll)$/i.exec(line);
+    if (dll) {
+      const file = dll[1]!.replace(/\\/g, "/");
+      // A targeting pack (`microsoft.aspnetcore.app.ref`), from NuGet or the SDK's `packs` folder, is
+      // its framework reference (`Microsoft.AspNetCore.App`); a NuGet package folder names the package.
+      const pack = /\/(?:\.nuget\/packages\/([^/]+)|packs\/([^/]+\.ref))\//i.exec(file);
+      const name = pack?.[1] ?? pack?.[2];
+      framework = (name && /^(.+\.app)\.ref$/i.exec(name)?.[1]) || null;
+      assemblyName = name && !framework ? name : file.slice(file.lastIndexOf("/") + 1).replace(/\.dll$/i, "");
+      break;
+    }
+    assemblyName ??= /^#region\s+\S+\s+([^,\s]+),\s*Version=/.exec(line)?.[1] ?? null;
+  }
+  if (!assemblyName) return null;
+  const file = path.replace(/\\/g, "/");
+  const type = file.slice(file.lastIndexOf("/") + 1).replace(/\.cs$/i, "");
+  const namespace = /^\s*namespace\s+([\w.]+)/m.exec(text);
+  return {
+    projectPath: null,
+    projectName: null,
+    kind: "decompiled",
+    assemblyName,
+    generatorName: null,
+    symbolName: namespace ? `${namespace[1]}.${type}` : type,
+    ...(framework && { framework }),
+  };
+}
+
 export interface DotnetDependencyNode {
   id?: string;
   label: string;
@@ -525,16 +605,22 @@ const BCL_PREFIXES = [
   "Microsoft.Win32",
 ];
 
+/** The framework reference whose targeting pack the header names: surer than any name. */
+const TARGETING_PACK_SCORE = 600;
+/** A framework reference chosen by the assembly's or namespace's well-known prefix. */
+const FRAMEWORK_PREFIX_SCORE = 200;
+
 /**
  * Picks the relative key segments from a .NET project's `Dependencies` node down to the best
  * matching leaf (package, project reference, framework reference, or analyzer), falling back to
- * `Analyzers` (for generated sources) or `Dependencies` itself.
+ * `Analyzers` (for generated sources) or `Dependencies` itself; with how well the leaf matches:
+ * higher is surer, 0 is no leaf.
  */
-export function matchDotnetDependencyPath(
+export function matchDotnetDependency(
   dependenciesNode: DotnetDependencyNode,
   uri: CSharpVirtualUri,
   cachedAssembly?: string | null,
-): string[] {
+): { segs: string[]; score: number } {
   const segOf = (node: DotnetDependencyNode) => node.id ?? node.label;
   const depsSeg = segOf(dependenciesNode);
   const groupOf = (id: string) => dependenciesNode.children?.find((c) => c.id === id);
@@ -557,7 +643,7 @@ export function matchDotnetDependencyPath(
         }
         if (score > 0 && (!best || score > best.score)) best = { leaf, score };
       }
-      if (best) return [depsSeg, segOf(analyzers), segOf(best.leaf)];
+      if (best) return { segs: [depsSeg, segOf(analyzers), segOf(best.leaf)], score: best.score };
     }
     const packages = groupOf("packages");
     if (packages?.children?.length) {
@@ -572,9 +658,9 @@ export function matchDotnetDependencyPath(
         }
         if (score > 0 && (!best || score > best.score)) best = { leaf, score };
       }
-      if (best) return [depsSeg, segOf(packages), segOf(best.leaf)];
+      if (best) return { segs: [depsSeg, segOf(packages), segOf(best.leaf)], score: best.score };
     }
-    return analyzers?.children?.length ? [depsSeg, segOf(analyzers)] : [depsSeg];
+    return { segs: analyzers?.children?.length ? [depsSeg, segOf(analyzers)] : [depsSeg], score: 0 };
   }
 
   let bestGroup: DotnetDependencyNode | null = null;
@@ -605,7 +691,7 @@ export function matchDotnetDependencyPath(
   const frameworks = groupOf("frameworks");
   for (const leaf of frameworks?.children ?? []) {
     const fwBase = leaf.label.replace(/\.App$/i, "");
-    let score = 0;
+    let score = uri.framework?.toLowerCase() === leaf.label.toLowerCase() ? TARGETING_PACK_SCORE : 0;
     if (assembly) {
       if (assembly.toLowerCase() === leaf.label.toLowerCase() || assembly.toLowerCase() === fwBase.toLowerCase())
         score = Math.max(score, 480 + fwBase.length);
@@ -621,7 +707,7 @@ export function matchDotnetDependencyPath(
     }
   }
 
-  if (bestGroup && bestLeaf) return [depsSeg, segOf(bestGroup), segOf(bestLeaf)];
+  if (bestGroup && bestLeaf) return { segs: [depsSeg, segOf(bestGroup), segOf(bestLeaf)], score: bestScore };
 
   if (frameworks?.children?.length) {
     const findFramework = (id: string) => frameworks.children!.find((f) => f.label.toLowerCase() === id.toLowerCase());
@@ -629,18 +715,18 @@ export function matchDotnetDependencyPath(
     if (probe) {
       if (WINDOWS_DESKTOP_PREFIXES.some((p) => dottedMatch(probe, p))) {
         const desktop = findFramework("Microsoft.WindowsDesktop.App");
-        if (desktop) return [depsSeg, segOf(frameworks), segOf(desktop)];
+        if (desktop) return { segs: [depsSeg, segOf(frameworks), segOf(desktop)], score: FRAMEWORK_PREFIX_SCORE };
       }
       if (ASPNET_PREFIXES.some((p) => dottedMatch(probe, p))) {
         const aspnet = findFramework("Microsoft.AspNetCore.App");
-        if (aspnet) return [depsSeg, segOf(frameworks), segOf(aspnet)];
+        if (aspnet) return { segs: [depsSeg, segOf(frameworks), segOf(aspnet)], score: FRAMEWORK_PREFIX_SCORE };
       }
       if (BCL_PREFIXES.some((p) => dottedMatch(probe, p))) {
         const netcore = findFramework("Microsoft.NETCore.App");
-        if (netcore) return [depsSeg, segOf(frameworks), segOf(netcore)];
+        if (netcore) return { segs: [depsSeg, segOf(frameworks), segOf(netcore)], score: FRAMEWORK_PREFIX_SCORE };
       }
     }
   }
 
-  return [depsSeg];
+  return { segs: [depsSeg], score: 0 };
 }

@@ -5,24 +5,18 @@
 import { openCodeLocation } from "@/editor/api";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
-import { useFileTabSize } from "@/editor/core/fileTabSize";
-import { previewColors, tokenSpans, useLineTokens } from "@/editor/lineTokens";
-import { save } from "@/platform/dialog";
-import { writeDesktopText } from "@/platform/desktopFiles";
-import { formatMessage, tx, useTx } from "@/platform/i18n";
-import { useEditorPrefs } from "@/platform/editorSettings";
-import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
-import { shortcutLabel } from "@/platform/keymap";
+import { CodePreview } from "@/editor/CodePreview";
+import { tokenSpans, useLineTokens } from "@/editor/lineTokens";
+import { ResultLine, currentRange } from "@/editor/resultPositions";
+import { formatMessage, useTx } from "@/platform/i18n";
+import { formatBinding, shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, useProject } from "@/platform/project";
-import type { RootFolder } from "@/platform/languageSettings";
-import { currentRoots, useEffectiveRoots, type ProjectFileSet } from "@/platform/projectRoots";
-import { notifications, useOccurrenceNavigator } from "@/workbench/contributions";
+import { useEffectiveRoots } from "@/platform/projectRoots";
+import { useOccurrenceNavigator } from "@/workbench/contributions";
 import {
   EmptyState,
   Icon,
   IconButton,
-  SourcePreview,
   SplitGroup,
   SplitHandle,
   SplitPanel,
@@ -31,12 +25,10 @@ import {
   Tree,
   fileIconName,
   showContextMenu,
-  type MenuItem,
   type TreeHandle,
   type TreeRowState,
   T,
 } from "@/ui";
-import { previewText } from "./ipc";
 import {
   activeUsageSearch,
   closeUsageTab,
@@ -47,20 +39,17 @@ import {
   useUsagesOptions,
   type Usage,
   type UsageGroup,
-  type UsageSearch,
 } from "./usages";
 import styles from "./UsagesView.module.css";
 
 import {
   UsageAccessFilter,
   UsageScopeSelect,
-  filterUsageAccess,
   supportsUsageAccess,
   useUsageAccessOptions,
-  currentUsageFileSet,
   useUsageFileSet,
-  type UsageAccessOptions,
 } from "./UsageAccessFilter";
+import { NONE, shownGroups, usageKey, usageTabLabel, useExcluded } from "./usagesExport";
 
 type Node =
   | { kind: "summary"; key: string }
@@ -77,17 +66,6 @@ export function UsagePreview({ usage }: { usage: Usage }) {
       {tokenSpans(text, to, text.length, tokens, "a:")}
     </span>
   );
-}
-
-function usageTabLabel(t: UsageSearch, tx: (text: string) => string): string {
-  if (!t.symbol) return tx("Usages");
-  const text =
-    t.scope === "project"
-      ? tx("Usages of '{symbol}' in Project Files")
-      : t.scope === "libraries"
-        ? tx("Usages of '{symbol}' in Project and Libraries")
-        : tx("Usages of '{symbol}'");
-  return formatMessage(text, { symbol: t.symbol });
 }
 
 /** Tool window header: one content tab per search (`Usages of 'foo'`). */
@@ -139,13 +117,6 @@ export function UsagesTabs() {
 
 const SUMMARY_KEY = "\u0000summary";
 
-const usageKey = (u: Usage) =>
-  `${u.path}:${u.line}:${u.col}:${u.sourceLocation?.range.end.line ?? u.line}:${u.sourceLocation?.range.end.col ?? u.endCol}`;
-
-/** Excluded (⌫) usages per search. */
-const useExcluded = create<{ byTab: Record<number, ReadonlySet<string>> }>(() => ({ byTab: {} }));
-const NONE: ReadonlySet<string> = new Set();
-
 /** Usages under a node (itself for a usage). */
 function nodeUsages(n: Node, files: readonly Node[]): Usage[] {
   if (n.kind === "usage") return [n.usage];
@@ -162,101 +133,16 @@ export function toggleExcludedUsages(excluded: ReadonlySet<string>, usages: read
   return next;
 }
 
-/** The search's file groups as the tree shows them (access filter applied, files left empty dropped). */
-function shownGroups(
-  groups: readonly UsageGroup[],
-  options: UsageAccessOptions,
-  fileSet: ProjectFileSet,
-  roots: readonly RootFolder[],
-): UsageGroup[] {
-  return groups
-    .map((g) => ({ ...g, usages: filterUsageAccess(g.usages, options, fileSet, roots) }))
-    .filter((g) => g.usages.length > 0);
-}
-
-function exportedGroups(
-  groups: readonly UsageGroup[],
-  options: UsageAccessOptions,
-  fileSet: ProjectFileSet,
-  roots: readonly RootFolder[],
-  excluded: ReadonlySet<string>,
-): UsageGroup[] {
-  return shownGroups(groups, options, fileSet, roots)
-    .map((g) => ({ ...g, usages: g.usages.filter((u) => !excluded.has(usageKey(u))) }))
-    .filter((g) => g.usages.length > 0);
-}
-
-/** The file set a search is limited to; result-only searches (Safe Delete's usages) have none. */
-const setOf = (search: UsageSearch) => (search.rerun === null ? "all" : currentUsageFileSet(search.scope));
-
-/** Export to Text File: the tree as shown (access filter applied), indented four spaces a level, without excluded usages. */
-export function usagesReportText(
-  search: UsageSearch,
-  root: string,
-  options: UsageAccessOptions,
-  excluded: ReadonlySet<string>,
-  fileSet: ProjectFileSet = setOf(search),
-  roots: readonly RootFolder[] = currentRoots(),
-): string {
-  const files = exportedGroups(search.groups, options, fileSet, roots, excluded);
-  const total = usageCount(files);
-  const note = search.note ? `  ${search.note}` : "";
-  const lines = [
-    usageTabLabel(search, tx),
-    `${tx("Found usages")}  (${total} ${tx(total === 1 ? "result" : "results")})${note}`,
-  ];
-  for (const g of files) {
-    const dir = relativeDir(root, g.path);
-    const n = g.usages.length;
-    lines.push(`    ${basename(g.path)}${dir ? `  ${dir}` : ""}  (${n} ${tx(n === 1 ? "usage" : "usages")})`);
-    for (const u of g.usages) lines.push(`        ${u.line + 1}  ${u.text.trim()}`);
-  }
-  return `${lines.join("\n")}\n`;
-}
-
-const excludedIn = (search: UsageSearch) => useExcluded.getState().byTab[search.id] ?? NONE;
-
-/** Whether the active search has usages to export (shown and not excluded). */
-export function canExportUsages(): boolean {
-  const search = activeUsageSearch(useUsages.getState());
-  return (
-    !!search &&
-    !search.loading &&
-    exportedGroups(search.groups, useUsageAccessOptions.getState(), setOf(search), currentRoots(), excludedIn(search))
-      .length > 0
-  );
-}
-
-/** Saves the active search's results as text, to a file picked in the save dialog. */
-export async function exportUsagesToTextFile(): Promise<void> {
-  const search = activeUsageSearch(useUsages.getState());
-  if (!search || !canExportUsages()) return;
-  const text = usagesReportText(
-    search,
-    useProject.getState().project?.root ?? "",
-    useUsageAccessOptions.getState(),
-    excludedIn(search),
-  );
-  const path = await save({
-    title: tx("Export to Text File"),
-    defaultPath: `${usageTabLabel(search, tx).replace(/[/\\:*?"<>|]/g, "_")}.txt`,
-    filters: [{ name: tx("Text file"), extensions: ["txt"] }],
-  });
-  if (!path) return;
-  try {
-    await writeDesktopText(path, text);
-  } catch (e) {
-    notifications().notify({
-      level: "error",
-      title: tx("Cannot export the usages"),
-      body: e instanceof Error ? e.message : String(e),
-      key: "usages.export",
-    });
-  }
+/** `lead` among the results shown: a rerun can find another usage where this one was. */
+function shownUsage(files: readonly Node[], lead: Node & { kind: "usage" }): Node | null {
+  const file = files.find((f) => f.key === lead.usage.path);
+  const usage = file?.kind === "file" ? file.group.usages.find((u) => usageKey(u) === lead.key) : undefined;
+  return usage ? { ...lead, usage } : null;
 }
 
 function openUsage(u: Usage, focus: boolean) {
-  void openCodeLocation(u.path, { line: u.line, col: u.col }, { focus });
+  const { line, col } = currentRange(u);
+  void openCodeLocation(u.path, { line, col }, { focus });
 }
 
 export function UsagesView() {
@@ -311,15 +197,13 @@ export function UsagesView() {
   if (!search)
     return (
       <EmptyState>
-        <T>Use Find Usages (⌥F7) on a symbol to see its usages here</T>
+        {tx`Use Find Usages (${shortcutLabel("find.usages") ?? formatBinding("Alt+F7")}) on a symbol to see its usages here`}
       </EmptyState>
     );
   const total = usageCount(search.groups);
   const visibleLead =
     lead?.kind === "usage"
-      ? files.some((f) => f.kind === "file" && f.group.usages.some((u) => usageKey(u) === lead.key))
-        ? lead
-        : null
+      ? shownUsage(files, lead)
       : lead?.kind === "file"
         ? (files.find((f) => f.key === lead.key) ?? null)
         : roots.length
@@ -385,7 +269,9 @@ export function UsagesView() {
     }
     return (
       <span className={clsx(styles.row, styles.occurrence, excluded.has(n.key) && styles.excluded)}>
-        <span className={styles.line}>{n.usage.line + 1}</span>
+        <span className={styles.line}>
+          <ResultLine path={n.usage.path} result={n.usage} />
+        </span>
         <UsagePreview usage={n.usage} />
       </span>
     );
@@ -448,7 +334,7 @@ export function UsagesView() {
             )}
           </div>
         )}
-        <UsagesSplit preview={<UsagesPreview node={visibleLead} />}>
+        <UsagesSplit preview={<UsagesPreview node={visibleLead} files={files} />}>
           <Tree<Node>
             key={`${search.id}:${accessOptions.read}:${accessOptions.write}:${fileSet}`}
             aria-label="Usages"
@@ -527,36 +413,6 @@ export function UsagesView() {
   );
 }
 
-// ---------------------------------------------------------------------------
-// ⋮ menu entries (options live with the tab model in ./usages).
-
-/** The Find Usages tool window's ⋮ menu entries. */
-export function useUsagesHeaderMenu(): MenuItem[] {
-  const preview = useUsagesOptions((s) => s.preview);
-  const autoscroll = useUsagesOptions((s) => s.autoscroll);
-  const openInNewTab = useUsagesOptions((s) => s.openInNewTab);
-  return [
-    {
-      id: "preview",
-      label: "Preview Source",
-      checked: preview,
-      run: () => useUsagesOptions.setState({ preview: !preview }),
-    },
-    {
-      id: "autoscroll",
-      label: "Autoscroll to Source",
-      checked: autoscroll,
-      run: () => useUsagesOptions.setState({ autoscroll: !autoscroll }),
-    },
-    {
-      id: "openInNewTab",
-      label: "Open Results in New Tab",
-      checked: openInNewTab,
-      run: () => useUsagesOptions.setState({ openInNewTab: !openInNewTab }),
-    },
-  ];
-}
-
 const DEFAULT_PREVIEW_LAYOUT = { usages: 50, preview: 50 };
 
 function UsagesSplit({ preview, children }: { preview: ReactNode; children: ReactNode }) {
@@ -594,40 +450,25 @@ function UsagesSplit({ preview, children }: { preview: ReactNode; children: Reac
   );
 }
 
-function UsagesPreview({ node }: { node: Node | null }) {
+function UsagesPreview({ node, files }: { node: Node | null; files: readonly Node[] }) {
   const usage = node?.kind === "usage" ? node.usage : node?.kind === "file" ? (node.group.usages[0] ?? null) : null;
-  const search = useUsages(activeUsageSearch);
-  const settings = useProject((s) => s.settings?.editor);
-  const { fallbackFont } = useEditorPrefs();
-  const family = settings?.fontFamily;
-  const fontFamily =
-    (family && family !== BUNDLED_MONO_FAMILY) || fallbackFont.trim()
-      ? monoFontFamily(family, fallbackFont, "var(--font-mono)")
-      : undefined;
-  const highlights = useMemo(() => {
-    const group = usage && search?.groups.find((g) => g.path === usage.path);
-    return (group?.usages ?? []).map((u) => ({ line: u.line, ranges: [[u.col, u.endCol] as const] }));
-  }, [usage, search?.groups]);
-  const tabSize = useFileTabSize(usage?.path ?? null);
+  const file = usage && files.find((f) => f.key === usage.path);
+  const locate = () => ({
+    ...(usage ? currentRange(usage) : { line: 0 }),
+    highlights: (file ? nodeUsages(file, files) : []).map(currentRange).map((u) => ({
+      line: u.line,
+      ranges: [[u.col, u.endCol] as const],
+    })),
+  });
+  // Only a different result should move the caret. Resolve its live coordinates when showing it.
   return (
-    <div
-      className={styles.sourcePreview}
-      style={{
-        fontFamily,
-        fontSize: settings?.fontSize ?? undefined,
-        lineHeight: settings?.lineHeight != null ? `${settings.lineHeight}px` : undefined,
-      }}
-    >
-      <SourcePreview
-        path={usage?.path ?? null}
-        line={usage?.line ?? 0}
-        highlights={highlights}
-        load={previewText}
-        colorize={previewColors}
-        editorLayout
-        tabSize={tabSize}
-        className={styles.sourceText}
-      />
-    </div>
+    <CodePreview
+      source="usages"
+      path={usage?.path ?? null}
+      line={usage?.line ?? 0}
+      col={usage?.col}
+      highlights={locate().highlights}
+      locate={locate}
+    />
   );
 }

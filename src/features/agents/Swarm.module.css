@@ -139,7 +139,8 @@
 }
 
 .label_blocked,
-.label_silent {
+.label_silent,
+.label_stall {
   background: var(--bg-feedback-warning);
   color: var(--warning);
 }
@@ -690,6 +691,66 @@ button.hexLabel:hover {
   fill: var(--bg-feedback-success);
   stroke: var(--success);
   stroke-width: 2;
+}
+.hexWorking {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.hexAlert {
+  fill: var(--bg-feedback-warning);
+  stroke: var(--warning);
+  stroke-width: 2;
+}
+.titleEdit {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 0;
+}
+.titleInput {
+  flex: 1;
+  min-width: 0;
+}
+.needsInputBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-feedback-warning);
+  color: var(--warning);
+  font-size: var(--fs-small);
+}
+.statusDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fg-subtle);
+}
+.statusDot[data-state="working"],
+.statusDot[data-state="starting"] {
+  background: var(--accent);
+}
+.statusDot[data-state="needsInput"],
+.statusDot[data-state="queued"] {
+  background: var(--warning);
+}
+.statusDot[data-state="failed"],
+.statusDot[data-state="limited"] {
+  background: var(--danger);
+}
+.assignmentBody {
+  flex: 1;
+  min-width: 0;
+}
+.assignmentHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
 }
 .hexLabel {
   width: 100%;

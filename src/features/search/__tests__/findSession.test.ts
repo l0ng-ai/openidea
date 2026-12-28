@@ -288,6 +288,14 @@ describe("result helpers", () => {
     expect(previewReplacement("foo", { pattern: "foo", isRegex: false, caseSensitive: false }, "bar")).toBe("bar");
   });
 
+  it("previewReplacement reads the escapes and case changes of a regex template", () => {
+    const re = { pattern: "_(\\w+)", isRegex: true, caseSensitive: true };
+    expect(previewReplacement("_bar", re, "\\u$1\\n\\U$1")).toBe("Bar\nBAR");
+    expect(previewReplacement("_bar", re, "\\u$1", true)).toBe("Bar");
+    expect(previewReplacement("_bar", re, "$2")).toBe("$2");
+    expect(previewReplacement("_bar", { ...re, isRegex: false }, "\\u$1")).toBe("\\u$1");
+  });
+
   it("rangesToIndices flattens and dedupes", () => {
     expect(
       rangesToIndices([

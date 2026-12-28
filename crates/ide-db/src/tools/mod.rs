@@ -154,7 +154,7 @@ pub fn find_installs(tool: DbTool) -> Vec<ToolInstall> {
     for dir in dirs {
         for program in tool.programs() {
             let Some(found) = ide_core::process::find_executable(program, dir.as_os_str()) else { continue };
-            let real = dunce::canonicalize(&found).unwrap_or_else(|_| found.clone());
+            let real = ide_core::canonicalize(&found).unwrap_or_else(|_| found.clone());
             if seen.contains(&real) {
                 continue;
             }

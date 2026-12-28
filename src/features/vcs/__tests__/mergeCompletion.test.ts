@@ -105,9 +105,9 @@ describe("the completion of a conflicted branch merge", () => {
     expect(success).not.toHaveBeenCalled();
     publish("a-newer", "b-merge", {});
     await vi.waitFor(() => expect(success).toHaveBeenCalledTimes(1));
-    expect(log.mock.calls.map(([root, query]) => [root, query.branch])).toEqual([
-      ["/a", "a-merge"],
-      ["/b", "b-merge"],
+    expect(log.mock.calls.map(([root, query]) => [root, query.branch, query.listOnly])).toEqual([
+      ["/a", "a-merge", true],
+      ["/b", "b-merge", true],
     ]);
   });
 

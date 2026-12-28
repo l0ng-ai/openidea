@@ -27,7 +27,7 @@ import { repositoryPath } from "./repositoryPaths";
 import { firstLineOf, languageFor, viewerBase } from "./cm";
 import styles from "./GitLog.module.css";
 import diffStyles from "./DiffEditor.module.css";
-import { editorIn, usePaneFind } from "./paneFind";
+import { editorIn, usePaneFind } from "@/editor/core/view/paneFind";
 import { choosePaths } from "@/platform/choosePath";
 import { openLogTab } from "./logStore";
 import { openRevisionFile, type RevisionData } from "./revisionInput";
@@ -225,7 +225,11 @@ function RevisionSource({ repo, revision, path, external }: RevisionData) {
   return (
     <div className={styles.revisionSource} ref={root} onKeyDown={find.onKeyDown}>
       {error?.key === key && <div role="alert">{error.message}</div>}
-      {find.pane !== null && <div className={diffStyles.findRow}>{find.panel()}</div>}
+      {find.isOpen() && (
+        <div className={diffStyles.findRow}>
+          <div>{find.panel()}</div>
+        </div>
+      )}
       <div className={styles.revisionSource} ref={host} />
     </div>
   );

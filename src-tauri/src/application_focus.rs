@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{Emitter, Manager};
 
 pub const DEACTIVATED: &str = "ide://application-deactivated";
+/// An OpenIDEA window took the focus; also sent when the focus moves between them.
+pub const ACTIVATED: &str = "ide://application-activated";
 
 #[derive(Default)]
 pub struct ApplicationFocus {
@@ -26,6 +28,7 @@ impl ApplicationFocus {
 pub fn changed(app: &tauri::AppHandle, focused: bool) {
     let generation = app.state::<ApplicationFocus>().changed(focused);
     if focused {
+        let _ = app.emit(ACTIVATED, ());
         #[cfg(target_os = "macos")]
         crate::window_groups::detach_deferred(app);
         return;

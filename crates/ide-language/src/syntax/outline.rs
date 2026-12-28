@@ -290,6 +290,10 @@ fn is_definition(g: &Grammar, node: Node) -> bool {
     !matches!(node.kind(), "declaration" | "field_declaration")
 }
 
+/// Items nested deeper than this are listed beside each other at the last level. Everything that walks
+/// an outline recurses, so an unlimited depth lets one file overflow the stack.
+const MAX_DEPTH: usize = 200;
+
 fn build_tree(g: &Grammar, raws: Vec<Raw>) -> Vec<Built> {
     // Stack of open items; an item is closed once a raw starts beyond its end.
     let mut roots: Vec<Built> = Vec::new();
@@ -300,6 +304,11 @@ fn build_tree(g: &Grammar, raws: Vec<Raw>) -> Vec<Built> {
                 break;
             }
             let done = stack.pop().unwrap();
+            push_child(&mut stack, &mut roots, done);
+        }
+        if stack.len() == MAX_DEPTH
+            && let Some(done) = stack.pop()
+        {
             push_child(&mut stack, &mut roots, done);
         }
         let parent_kind = stack.last().map(|p| p.raw.kind);
@@ -367,6 +376,10 @@ pub(crate) fn outline_nested(
     block: &impl Fn(&LanguageId, &str) -> Vec<OutlineItem>,
 ) -> Vec<OutlineItem> {
     let mut items = outline(g, q, tree, text);
+    if g.spec.name == "cfml" {
+        attach_cfml_scripts(&mut items, tree, text, block);
+        return items;
+    }
     if g.spec.name != "html" {
         return items;
     }
@@ -385,6 +398,46 @@ pub(crate) fn outline_nested(
         }
     }
     items
+}
+
+/// Adds the declarations of each `<cfscript>` block and script-style component to `items`,
+/// inside the innermost entry that covers them.
+fn attach_cfml_scripts(
+    items: &mut Vec<OutlineItem>,
+    tree: &Tree,
+    text: &str,
+    block: &impl Fn(&LanguageId, &str) -> Vec<OutlineItem>,
+) {
+    let lines = LineIndex::new(text);
+    for region in super::cfml::script_regions(tree, text) {
+        let mut decls = block(&region.language, &region.text);
+        shift_outline(&mut decls, lines.pos(region.base));
+        for decl in decls {
+            insert_by_range(items, decl);
+        }
+    }
+}
+
+fn insert_by_range(items: &mut Vec<OutlineItem>, decl: OutlineItem) {
+    let encloses = |outer: &ide_core::Range, inner: &ide_core::Range| {
+        (outer.start.line, outer.start.col) <= (inner.start.line, inner.start.col)
+            && (inner.end.line, inner.end.col) <= (outer.end.line, outer.end.col)
+    };
+    match items.iter_mut().find(|item| encloses(&item.range, &decl.range)) {
+        Some(parent) => {
+            let mut decl = decl;
+            if parent.kind == SymbolKind::Class && decl.kind == SymbolKind::Function {
+                decl.kind = SymbolKind::Method;
+            }
+            insert_by_range(&mut parent.children, decl);
+        }
+        None => {
+            let at = items.partition_point(|item| {
+                (item.range.start.line, item.range.start.col) <= (decl.range.start.line, decl.range.start.col)
+            });
+            items.insert(at, decl);
+        }
+    }
 }
 
 /// Recursively shifts region-local positions in `items` to document coordinates.
@@ -536,6 +589,8 @@ fn implicit_visibility(
             (name.starts_with('_') && !(name.starts_with("__") && name.ends_with("__"))).then_some(Visibility::Private)
         }
         "dart" => name.starts_with('_').then_some(Visibility::Private),
+        // Labelled fields take their type's visibility, so only declarations default to private.
+        "gleam" => matches!(kind, K::Function | K::Constant | K::Enum | K::TypeAlias).then_some(Visibility::Private),
         "typescript" | "tsx" | "javascript" => name.starts_with('#').then_some(Visibility::Private),
         _ => None,
     }

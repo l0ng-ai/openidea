@@ -6,6 +6,7 @@ import { tx } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { executeAction, getAction } from "@/platform/actions";
+import { goSdkRecovery, goSettingsAction } from "@/platform/buildToolRecovery";
 import { create } from "zustand";
 import { AnsiStream, appendSpans, type Span } from "@/ui/ansi";
 import { setContext } from "@/platform/context";
@@ -37,15 +38,24 @@ import {
   SERVICES_WINDOW,
   toolWindowService,
   useDebugRunSessions,
+  type AttachedModule,
 } from "@/workbench/contributions";
 import { startedServer, type StartedServer } from "@/platform/serverPort";
 import { expireAspireDashboard, watchAspireDashboard } from "@/workbench/aspireDashboard";
 import { breakpointsOf, consumeTemporary, flushBreakpoints, refreshStates, resetStatuses } from "./breakpoints/store";
 import { interpolateLog, logParts, suspends } from "./breakpoints/model";
-import { syncSpecial, useSpecialBreakpoints } from "./breakpoints/special";
+import {
+  flushSpecialBreakpoints,
+  resetSpecialStatuses,
+  sessionEnded,
+  syncSpecial,
+  updateSpecialStatus,
+  useSpecialBreakpoints,
+} from "./breakpoints/special";
 import { refreshExceptionFilters } from "./breakpoints/exceptions";
 import { flashTaskbarForBreakpoint, stopTaskbarFlash } from "./taskbarFlash";
 import { useProject } from "@/platform/project";
+import { modulesRunFrom } from "@/platform/buildModel";
 import { isRemoteWindow } from "@/platform/remote";
 import { queueNetworkEvent } from "./js/network";
 import { setRefused } from "./js/refusals";
@@ -57,8 +67,9 @@ import {
   launchedBrowser,
   launchedUrl,
   loopbackUrls,
+  withBrowserExecutable,
 } from "./browser";
-import { missingAdapter } from "./missingAdapter";
+import { delveRejectedGo, missingAdapter } from "./missingAdapter";
 import { startFailureMessage } from "./startFailure";
 import { evaluateWithImports, forgetImports } from "./classImports";
 import { JAVA_ADAPTER, JAVA_ANALYZER_ADAPTER, KOTLIN_ADAPTER } from "./java";
@@ -80,8 +91,9 @@ export interface DebugSession {
   parent: DebugSessionId | null;
   /** Launch configuration (root sessions), used by Rerun. */
   launch: LaunchConfig | null;
-  /** Module to build for an attached JVM even when the attach cannot be rerun. */
-  attachedModule?: string;
+  /** What HotSwap builds for an attached JVM, even when the attach cannot be rerun. Asked at each
+   * reload: the build model may load after the attach. */
+  attached?: () => AttachedModule;
   /** The program runs in a terminal the IDE gave it: the console types into it while it runs. */
   programInput?: boolean;
   /** Process the session is attached to (a Run tab's build tool); stopped with the session. */
@@ -344,17 +356,33 @@ const provisional = new Set<DebugSessionId>();
 const owned = new Set<DebugSessionId>();
 
 /** Registers a session as owned by this window (idempotent). */
-export function adoptSession(id: DebugSessionId, p: Partial<DebugSession> = {}): DebugSession {
+export function adoptSession(
+  id: DebugSessionId,
+  p: Partial<DebugSession> = {},
+  /** A preparing tab the session takes over (its console, place and selection). */
+  replaces?: DebugSessionId,
+): DebugSession {
   const existing = useDebug.getState().sessions[id];
   if (existing) return existing;
   clearObjectMarks(id);
   owned.add(id);
   const s = blank(id, { status: "running", ...p });
   void loadCapabilities(id);
-  useDebug.setState((st) => ({
-    sessions: { ...st.sessions, [id]: s },
-    active: st.active == null || !isLive(st.sessions[st.active]) ? id : st.active,
-  }));
+  if (replaces != null) {
+    flushConsoleOutput();
+    ansiStreams.delete(replaces);
+  }
+  useDebug.setState((st) => {
+    const sessions = { ...st.sessions, [id]: s };
+    if (replaces == null) {
+      return { sessions, active: st.active == null || !isLive(st.sessions[st.active]) ? id : st.active };
+    }
+    const console = { ...st.console, [id]: [...(st.console[replaces] ?? []), ...(st.console[id] ?? [])] };
+    delete sessions[replaces];
+    delete console[replaces];
+    const active = st.active === replaces || st.active == null || !isLive(st.sessions[st.active]) ? id : st.active;
+    return { sessions, console, active };
+  });
   publishContext();
   return s;
 }
@@ -395,13 +423,29 @@ function ownSession(id: DebugSessionId, event: DebugEvent): DebugSession | null 
   // A Python Debug Server's `debugStart` returns once a program connects: until then it is starting.
   // The start this session belongs to (by name): a server still waiting must not lend its configuration.
   const at = event.kind === "started" ? pendingConfigs.findIndex((c) => c.name === event.name) : -1;
-  const rc = at >= 0 ? pendingConfigs.splice(at, 1)[0]!.runConfig : undefined;
+  const claimed = at >= 0 ? pendingConfigs.splice(at, 1)[0] : undefined;
+  const rc = claimed?.runConfig;
   const waiting = listensAgain(rc) ? { runConfig: rc, status: "starting" as const } : {};
-  const slot = { ...waiting, ...(replaced ? { tabOrder: replaced.tabOrder, pinned: replaced.pinned } : {}) };
+  // A prepared start's tab becomes this session's now, not once `debugStart` returns: one tab, one process.
+  const prepared = claimed?.preparation != null ? st.sessions[claimed.preparation] : undefined;
+  if (prepared) adoptedPreparations.set(prepared.id, prepared);
+  const slot = {
+    ...waiting,
+    ...(replaced ? { tabOrder: replaced.tabOrder, pinned: replaced.pinned } : {}),
+    ...(prepared
+      ? {
+          runConfig: prepared.runConfig,
+          startedAt: prepared.startedAt,
+          tabOrder: tabOrderOf(prepared),
+          pinned: prepared.pinned,
+          inPlace: prepared.inPlace,
+        }
+      : {}),
+  };
   const s =
     event.kind === "started"
-      ? adoptSession(id, { name: event.name, adapter: event.adapter, ...slot })
-      : adoptSession(id, slot);
+      ? adoptSession(id, { name: event.name, adapter: event.adapter, ...slot }, prepared?.id)
+      : adoptSession(id, slot, prepared?.id);
   if (replaced) {
     // Listening again for the next program keeps the output of the previous ones.
     const previous = replaced.session;
@@ -459,7 +503,9 @@ interface ReplacedTab {
 /** Finished tabs whose starting replacements have no session yet, oldest start first. */
 const pendingReplacements: ReplacedTab[] = [];
 /** The run configurations of starts in flight, oldest first. */
-const pendingConfigs: { name: string; runConfig?: RunConfig }[] = [];
+const pendingConfigs: { name: string; runConfig?: RunConfig; preparation?: DebugSessionId }[] = [];
+/** Preparing tabs a session announced before its start returned has taken over, by preparation id. */
+const adoptedPreparations = new Map<DebugSessionId, DebugSession>();
 
 /** The new session is shown: the finished tab it replaces gives way. */
 function takeReplacement(r: ReplacedTab | undefined) {
@@ -600,6 +646,7 @@ export function publishContext() {
     Object.values(useDebug.getState().sessions).some((x) => isTracing(x.id)),
   );
   setContext("debugCanTraceStream", canTraceStream(s));
+  setContext("debugCoreDump", !!s && sessionSupports("coreDump", s));
 }
 
 // --- console -----------------------------------------------------------------
@@ -806,7 +853,7 @@ export async function startBrowserSession(
   const running = Object.values(sessions).find(
     (s) => s.parent == null && isLive(s) && s.launch?.cwd === launch.cwd && launchedBrowser(s.launch) === browser,
   );
-  if (!running) return startSession(launch, options);
+  if (!running) return startSession(await withBrowserExecutable(launch), options);
   const page = Object.values(sessions).find((s) => s.parent === running.id && isLive(s));
   if (!page) return running.id;
   selectSession(page.id);
@@ -958,6 +1005,13 @@ export function clearConsole(session: DebugSessionId) {
 
 // --- lifecycle ---------------------------------------------------------------
 
+/** Shows the Debug tool window as the run configuration's Modify options ask, else as Settings do. */
+function showDebugWindow(config: RunConfig | undefined, show: boolean | undefined) {
+  if (show === false) return;
+  if (config?.focusToolWindow) toolWindowService().show("debug", true);
+  else if (config?.openToolWindow ?? workflowSettings().run.showOnStart) toolWindowService().show("debug");
+}
+
 let preparationSeq = 0;
 const preparations = new Map<DebugSessionId, AbortController>();
 
@@ -994,7 +1048,7 @@ export async function startPreparedSession(
   }));
   publishContext();
   try {
-    if (options.show !== false && workflowSettings().run.showOnStart) toolWindowService().show("debug");
+    showDebugWindow(config, options.show);
   } catch {
     /* no workbench (tests) */
   }
@@ -1017,8 +1071,16 @@ export async function startPreparedSession(
     throw e;
   } finally {
     preparations.delete(id);
+    adoptedPreparations.delete(id);
     if (useDebug.getState().sessions[id]) markTerminated(id);
   }
+}
+
+/** An attach that names no module leaves the project's folder: the JVM can run any module below it. */
+function attachedAt(cwd: string | null): (() => AttachedModule) | undefined {
+  const root = useProject.getState().project?.root;
+  if (!cwd) return undefined;
+  return () => ({ ...(cwd === root ? modulesRunFrom(root, cwd) : { module: cwd }), test: false });
 }
 
 export async function startSession(
@@ -1030,6 +1092,8 @@ export async function startSession(
     process?: RunId | null;
     /** Rerun repeats the launch (false for attaching to a process that is gone afterwards). */
     rerunnable?: boolean;
+    /** What the JVM attached to runs; unset: the module of the launch's folder. */
+    attached?: () => AttachedModule;
     /** `false`: keep the current tool window (the Services panel starts debuggers in place). */
     show?: boolean;
     /** Starts the backend session instead of `debugStart` (a notebook kernel's debugger). */
@@ -1050,17 +1114,17 @@ export async function startSession(
     !afterDetach && !options.preparation ? replaceFinished(launch.name, options.runConfig?.id, true) : undefined;
   if (replaced?.session != null) pendingReplacements.push(replaced);
   try {
-    if (options.show !== false && workflowSettings().run.showOnStart) toolWindowService().show("debug");
+    showDebugWindow(options.runConfig, options.show);
   } catch {
     // Workbench not ready (tests).
   }
   const startedAt = Date.now();
   pendingStarts++;
   try {
-    await flushBreakpoints();
+    await Promise.all([flushBreakpoints(), flushSpecialBreakpoints()]);
     options.preparation?.signal.throwIfAborted();
     const adapterStarted = performance.now();
-    const pending = { name: launch.name, runConfig: options.runConfig };
+    const pending = { name: launch.name, runConfig: options.runConfig, preparation: options.preparation?.id };
     pendingConfigs.push(pending);
     const id = await (options.start?.() ?? call(commands.debugStart(launch))).finally(() => {
       // Its session took the entry when it was announced, unless it never was.
@@ -1079,7 +1143,9 @@ export async function startSession(
     flushConsoleOutput();
     takeReplacement(replaced);
     if (!useDebug.getState().sessions[id]) clearObjectMarks(id);
-    const preparation = options.preparation && useDebug.getState().sessions[options.preparation.id];
+    const preparation =
+      options.preparation &&
+      (useDebug.getState().sessions[options.preparation.id] ?? adoptedPreparations.get(options.preparation.id));
     useDebug.setState((s) => {
       const cur = s.sessions[id] ?? blank(id, { status: "running" });
       const sessions = { ...s.sessions };
@@ -1102,7 +1168,7 @@ export async function startSession(
             // The backend may start another adapter than the one asked for; `launch` keeps the request for Rerun.
             adapter: cur.adapter || launch.adapter,
             launch: options.rerunnable === false ? null : launch,
-            attachedModule: options.runConfig?.kind === "tomcat" ? (launch.cwd ?? undefined) : undefined,
+            attached: options.attached ?? (launch.request === "attach" ? attachedAt(launch.cwd) : undefined),
             process: options.process ?? null,
             pinned: preparation ? preparation.pinned : replaced?.pinned,
             tabOrder: preparation?.tabOrder ?? replaced?.tabOrder ?? cur.tabOrder ?? allocateTabOrder(),
@@ -1136,8 +1202,14 @@ export async function startSession(
       return null;
     }
     if (options.preparation?.signal.aborted || isCancelled(e)) return null;
+    const recovery = goSdkRecovery(e);
     if (options.preparation)
-      appendConsole(options.preparation.id, "stderr", (e instanceof Error ? e.message : String(e)) + "\n");
+      appendConsole(
+        options.preparation.id,
+        "stderr",
+        (recovery?.body ?? (e instanceof Error ? e.message : String(e))) + "\n",
+      );
+    const goSettings = delveRejectedGo(launch, e) ? [goSettingsAction()] : undefined;
     const missing = missingAdapter(launch.adapter, e);
     if (missing) {
       notifications().notify({
@@ -1157,6 +1229,7 @@ export async function startSession(
                 else void startSession(launch, options);
               }),
           },
+          ...(goSettings ?? []),
         ],
       });
       return null;
@@ -1165,7 +1238,8 @@ export async function startSession(
       group: "run",
       level: "error",
       title: `Cannot start debugger for ${launch.name}`,
-      body: startFailureMessage(e),
+      body: recovery?.body ?? startFailureMessage(e),
+      actions: recovery?.actions ?? goSettings,
       key: "debug.start",
     });
     return null;
@@ -1348,6 +1422,12 @@ export function topFrame(frames: StackFrame[]): StackFrame | null {
   return frames.find((f) => f.path && f.presentationHint !== "label") ?? frames[0] ?? null;
 }
 
+/** The frame the session's stop selects. A core dump ends in the runtime's frames: the program's own led there. */
+function stopFrame(s: Pick<DebugSession, "frames" | "stopReason">): StackFrame | null {
+  const crashed = s.stopReason === "core dump" && s.frames.find((f) => f.path && f.presentationHint !== "subtle");
+  return crashed || topFrame(s.frames);
+}
+
 /** Sessions whose next stop ends an instruction step: it selects the frame that holds the program counter. */
 const instructionSteps = new Set<DebugSessionId>();
 
@@ -1375,9 +1455,11 @@ function markTerminated(id: DebugSessionId) {
     const parent = parentId != null ? st.sessions[parentId] : undefined;
     if (parent && isLive(parent)) useDebug.setState({ active: parent.id });
   }
-  if (!Object.values(useDebug.getState().sessions).some(isLive)) {
+  const live = Object.values(useDebug.getState().sessions).filter(isLive);
+  if (live.length) sessionEnded(live.map((s) => s.caps));
+  else {
     resetStatuses();
-    useSpecialBreakpoints.setState({ status: {} });
+    resetSpecialStatuses();
     if (workflowSettings().debugger.hideOnTermination) {
       try {
         toolWindowService().hide("debug");
@@ -1418,7 +1500,7 @@ export function selectFrame(id: DebugSessionId, frameId: number, reveal = true) 
   const frame = s?.frames.find((f) => f.id === frameId);
   if (reveal && useDebug.getState().active === id && frame)
     // Stepping keeps the code still while the execution line is on screen; another frame is centred.
-    void openFrameSource(id, frame, false, frame === topFrame(s?.frames ?? []) ? "visible" : "center");
+    void openFrameSource(id, frame, false, frame === stopFrame(s!) ? "visible" : "center");
   void loadLocals(id, frameId);
 }
 
@@ -1484,7 +1566,7 @@ async function loadFrames(id: DebugSessionId, threadId: number, reveal: boolean,
   const s = useDebug.getState().sessions[id];
   if (!s || s.status !== "paused" || s.selectedThread !== threadId || s.frames !== before?.frames) return;
   patch(id, { frames, framesError });
-  const top = exact ? (frames[0] ?? null) : topFrame(frames);
+  const top = exact ? (frames[0] ?? null) : stopFrame({ ...s, frames });
   if (newStop && top?.path && (s.stopReason === "breakpoint" || s.stopReason === "function breakpoint")) {
     void logSuspendingHit(id, top);
     consumeTemporary(top.path, top.line);
@@ -1521,6 +1603,24 @@ async function logSuspendingHit(id: DebugSessionId, frame: StackFrame) {
   if (s?.status !== "paused") return;
   useDebug.setState((st) => ({ variablesEpoch: st.variablesEpoch + 1 }));
   if (s.selectedFrame != null) void loadLocals(id, s.selectedFrame);
+}
+
+/**
+ * Frames and variables of a stop, then its thread list: an adapter may answer one request at a time and ask
+ * the program for each thread's name, which takes seconds over a slow connection (#13795).
+ */
+async function loadStop(
+  id: DebugSessionId,
+  threadId: number,
+  { reveal = true, newStop = true, exact = false }: { reveal?: boolean; newStop?: boolean; exact?: boolean },
+) {
+  const stops = useDebug.getState().sessions[id]?.stops;
+  await loadFrames(id, threadId, reveal, newStop, exact);
+  const frame = useDebug.getState().sessions[id]?.selectedFrame;
+  if (frame != null) await frameLocals(id, frame).catch(() => {});
+  const s = useDebug.getState().sessions[id];
+  // The next stop loads them.
+  if (s?.status === "paused" && s.stops === stops) await loadThreads(id);
 }
 
 async function loadThreads(id: DebugSessionId) {
@@ -1593,8 +1693,8 @@ export async function showExecutionPoint(id: DebugSessionId) {
     await loadFrames(id, s.stoppedThread, false);
   }
   const cur = useDebug.getState().sessions[id];
-  const top = cur?.frames.find((f) => f.path && f.presentationHint !== "label");
-  if (!cur || !top) return;
+  const top = cur && stopFrame(cur);
+  if (!top?.path) return;
   selectFrame(id, top.id, false);
   await revealFrame(top, true, "visible");
 }
@@ -1613,7 +1713,7 @@ export function updateExecutionPoint() {
       useExecutionPoint.setState({ sessionId: null, path: null, values: {}, variables: {} });
     return;
   }
-  const top = s.frames.find((f) => f.path && f.presentationHint !== "label")?.id === frame.id;
+  const top = stopFrame(s)?.id === frame.id;
   const cur = useExecutionPoint.getState();
   if (cur.sessionId === s.id && cur.path === frame.path && cur.line === frame.line && cur.top === top) return;
   useExecutionPoint.setState({ sessionId: s.id, path: frame.path, line: frame.line, top, values: {}, variables: {} });
@@ -1836,15 +1936,11 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
       useDebug.setState((st) => ({ active: id, stopSeq: st.stopSeq + 1 }));
       publishContext();
       updateExecutionPoint();
-      void loadThreads(id);
       // The stop a stream trace ends in would bring the source tab over the trace tab that shows its result.
-      void loadFrames(
-        id,
-        event.threadId,
-        !markTraceStop(id, event.threadId, s.stops + 1),
-        true,
-        instructionSteps.delete(id),
-      );
+      void loadStop(id, event.threadId, {
+        reveal: !markTraceStop(id, event.threadId, s.stops + 1),
+        exact: instructionSteps.delete(id),
+      });
       const dbg = workflowSettings().debugger;
       try {
         // A session debugged in place from Services shows its debugger there (#4773).
@@ -1883,8 +1979,7 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
         useDebug.setState((st) => ({ stopSeq: st.stopSeq + 1 }));
         publishContext();
         updateExecutionPoint();
-        void loadThreads(id);
-        void loadFrames(id, next.id, true, false);
+        void loadStop(id, next.id, { newStop: false });
         break;
       }
       patch(id, {
@@ -1909,6 +2004,12 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
       break;
     case "breakpointsChanged":
       void refreshStates(event.path);
+      break;
+    case "functionBreakpointChanged":
+      updateSpecialStatus(useSpecialBreakpoints.getState().methods[event.index], event.name, event);
+      break;
+    case "dataBreakpointChanged":
+      updateSpecialStatus(useSpecialBreakpoints.getState().fields[event.index], event.dataId, event);
       break;
     case "exited": {
       patch(id, { exitCode: event.code });

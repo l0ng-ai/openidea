@@ -10,19 +10,18 @@ import {
   SplitHandle,
   SplitPanel,
   T,
+  lazyComponent,
   Tabs,
   useFrozenWhileWindowResizes,
 } from "@/ui";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { useSelectionVisibility } from "@/ui/useSelectionBoundary";
 import { spanStyle } from "@/ui/ansi";
+import { usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { LocalChangesView, StashContent, tabItems, useStashTabCounts } from "./CommitView";
+import { tabItems, useStashTabCounts } from "./contentTabs";
 import styles from "./GitLog.module.css";
-import { WorktreesPanel } from "./WorktreesPanel";
-import { SvnIncomingPanel } from "./svnIncoming";
-import { SvnWorkingCopiesPanel } from "./svnWorkingCopies";
 import { closeSvnUpdate, isSvnUpdateTab, SvnUpdateInfo, useSvnUpdates } from "./svnUpdateInfo";
 
 /** Closes a Subversion update's Update Info tab, showing the Log if it was shown. */
@@ -57,6 +56,13 @@ import { stripSlash } from "./model";
 import { clearConsole, useVcsConsole } from "./ops";
 import { loadBranches, refreshNow, useAnyGit, useVcs, vcsKindOf } from "./store";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
+
+// Panels of the tabs beside the log: each loads when its tab is first selected.
+const LocalChangesView = lazyComponent(() => import("./CommitView").then((m) => m.LocalChangesView));
+const StashContent = lazyComponent(() => import("./CommitView").then((m) => m.StashContent));
+const WorktreesPanel = lazyComponent(() => import("./WorktreesPanel").then((m) => m.WorktreesPanel));
+const SvnIncomingPanel = lazyComponent(() => import("./svnIncoming").then((m) => m.SvnIncomingPanel));
+const SvnWorkingCopiesPanel = lazyComponent(() => import("./svnWorkingCopies").then((m) => m.SvnWorkingCopiesPanel));
 
 /** Tab between the log's main widgets. Fields, toolbars and the ends keep native traversal. */
 function onLogTab(e: KeyboardEvent<HTMLDivElement>) {
@@ -168,7 +174,12 @@ export function GitToolWindow() {
         <SvnUpdateInfo key={shown} id={shown} />
       ) : null}
       {keptLog && (
-        <div ref={logHost} className={clsx(styles.logHost, !logShown && styles.logHidden)} inert={!logShown}>
+        <div
+          ref={logHost}
+          className={clsx(styles.logHost, !logShown && styles.logHidden)}
+          inert={!logShown}
+          data-kept-hidden={logShown ? undefined : ""}
+        >
           {/* Each log tab has its own view (its filters and commits are swapped into the store). */}
           <LogScope id={keptLog}>
             <LogView key={keptLog} />
@@ -185,7 +196,8 @@ export function GitToolWindow() {
 export function LogView() {
   const scope = useContext(LogIdContext);
   const shown = useGitLog((s) => s.shownLog);
-  const active = !scope || scope === shown;
+  const paneShown = usePaneShown();
+  const active = (!scope || scope === shown) && paneShown;
   const version = useVcs((s) => s.version);
   const refsVersion = useVcs((s) => s.refsVersion);
   const commits = useGitLog((s) => s.commits);
@@ -285,7 +297,7 @@ export function LogView() {
     };
   }, [repo, repoKey, refsVersion, serverRefsToken, readOnly, scope, statusLoaded, storeLoading]);
   useEffect(() => {
-    if (!readOnly) return;
+    if (!readOnly || !active) return;
     let live = true;
     let externalVersion: string | null = null;
     let refsVersionSupported = typeof commands.vcsRefsVersion === "function";
@@ -330,7 +342,7 @@ export function LogView() {
       live = false;
       clearInterval(timer);
     };
-  }, [repo, readOnly, scope]);
+  }, [repo, readOnly, scope, active]);
 
   // On mount, when the window switches to another project and when another of its
   // repositories is selected (its branches are needed to notice its refs moving).

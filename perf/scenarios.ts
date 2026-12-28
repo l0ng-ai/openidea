@@ -3,11 +3,22 @@
  * `budgets.json` are keyed `<scenario>.<metric>`.
  */
 import { Harness, type Metrics, type Scenario } from "./lib/harness.ts";
+import { cpuPercentBetween } from "./lib/resources.ts";
 import { frameSummary, keySummary, latencySummary, totalBlockingTime } from "./lib/stats.ts";
 import { startTuiRowObserver, stopTuiRowObserver } from "./lib/tuiRows.ts";
 
 const ROOT = "/dev/acme-api";
 const SAMPLE = `${ROOT}/src/main/kotlin/com/acme/orders/service/OrderService.kt`;
+
+function runProbeAction(h: Harness, id: string, arg?: unknown): Promise<boolean> {
+  return h.page.evaluate(
+    (a) =>
+      (
+        window as never as { __openideaPerf: { runAction(id: string, arg?: unknown): Promise<boolean> } }
+      ).__openideaPerf.runAction(a.id, a.arg),
+    { id, arg },
+  );
+}
 
 /** ~`lines` lines of TypeScript with a unique first line. */
 function tsSource(lines: number, tag: string): string {
@@ -724,6 +735,133 @@ const startup: Scenario = {
   },
 };
 
+/**
+ * First interaction right after the first frame: the deferred features are still
+ * loading, so the first shortcut waits for the early-key queue to replay. Then
+ * the warm palette and opening a file.
+ */
+const startupInteractive: Scenario = {
+  id: "startupInteractive",
+  title: "First shortcut and file open right after first paint",
+  blank: true,
+  async run(h) {
+    const load = async () => {
+      await h.page.goto("/");
+      await h.page.waitForFunction(() => "__openideaPerf" in window && "__perf" in window);
+      await h.inPage((p) => p.waitShown('[role="tree"][aria-label="Project"] [role="treeitem"]', null, 30_000));
+    };
+    await load();
+    // The first shortcut is pressed as soon as the first frame is on screen.
+    const firstShortcutMs = await h.measure(() => h.pressAction("navigate.findAction"), '[role="dialog"] input');
+    await h.page.keyboard.press("Escape");
+    await h.page.locator('[role="dialog"]').waitFor({ state: "detached" });
+    const paletteOpenMs = await h.measure(() => h.pressAction("navigate.findAction"), '[role="dialog"] input');
+    await h.page.keyboard.press("Escape");
+    await h.page.locator('[role="dialog"]').waitFor({ state: "detached" });
+    // Opening a file waits for the session restore, which waits for every feature, as it always did.
+    await h.page.evaluate(() =>
+      (window as never as { __openideaPerf: { settled(): Promise<void> } }).__openideaPerf.settled(),
+    );
+    const openFileMs = await h.openFile(SAMPLE);
+
+    // A shortcut of a feature that is still loading is held, not lost: it runs once that feature is in.
+    await load();
+    // Settings opens from a feature that loads after the first-interaction ones.
+    const loadingFeatureShortcutMs = await h.measure(() => h.pressAction("file.settings"), '[role="dialog"]');
+    return { firstShortcutMs, paletteOpenMs, openFileMs, loadingFeatureShortcutMs };
+  },
+};
+
+/**
+ * Click/key → first visible feedback, then content when the backend is slow:
+ * theme toggle, Settings dialog (cold and warm) and Git Log with a 500 ms page.
+ */
+const feedback: Scenario = {
+  id: "feedback",
+  title: "Action → first visible feedback (theme, settings, slow Git Log)",
+  async run(h) {
+    await h.openFile(SAMPLE);
+    await h.page.waitForTimeout(200);
+
+    const theme = await h.page.evaluate(() => document.documentElement.dataset.theme ?? "light");
+    const themeToggleMs = await h.measure(
+      () => runActionOnKey(h, "view.toggleTheme"),
+      "body",
+      null,
+      10_000,
+      (before) => document.documentElement.dataset.theme !== before,
+      theme,
+    );
+
+    const settingsOpenMs = await h.measure(() => runActionOnKey(h, "file.settings"), '[role="dialog"]');
+    await h.page.keyboard.press("Escape");
+    await h.page.locator('[role="dialog"]').waitFor({ state: "detached" });
+    const settingsReopenMs = await h.measure(() => runActionOnKey(h, "file.settings"), '[role="dialog"]');
+    await h.page.keyboard.press("Escape");
+    await h.page.locator('[role="dialog"]').waitFor({ state: "detached" });
+
+    await h.page.evaluate(() =>
+      (
+        window as never as { __openideaPerf: { fakeGitLog(n: number, latencyMs?: number): void } }
+      ).__openideaPerf.fakeGitLog(20_000, 500),
+    );
+    const gitLogFeedbackMs = await h.measure(
+      () => runActionOnKey(h, "vcs.showLog"),
+      '[role="listbox"][aria-label="Commits"]',
+    );
+    const gitLogContentMs = await h.page.evaluate(async () => {
+      const w = window as never as { __perf: { lastInput: number } };
+      const deadline = performance.now() + 15_000;
+      while (performance.now() < deadline) {
+        const row = [...document.querySelectorAll('[role="listbox"][aria-label="Commits"] [role="option"]')].find(
+          (el) => (el.textContent ?? "").includes("order flow step 0"),
+        );
+        if (row) return performance.now() - w.__perf.lastInput;
+        // oxlint-disable-next-line no-await-in-loop -- poll for the first commit row after the slow page arrives
+        await new Promise(requestAnimationFrame);
+      }
+      throw new Error("Git Log content did not appear");
+    });
+
+    return { themeToggleMs, settingsOpenMs, settingsReopenMs, gitLogFeedbackMs, gitLogContentMs };
+  },
+};
+
+/** Idle window duration (`OPENIDEA_PERF_IDLE_MS`, e.g. 300000 for five minutes). */
+const IDLE_MS = Number(process.env.OPENIDEA_PERF_IDLE_MS ?? 3000);
+
+/** An idle workbench: no timer / rAF wakeups, main-thread CPU and heap growth. */
+const idle: Scenario = {
+  id: "idle",
+  title: `Idle ${Math.round(IDLE_MS / 1000)}s after loading the workbench`,
+  activity: true,
+  async run(h) {
+    await h.page.waitForTimeout(500);
+    const p0 = h.processSample();
+    const m = await h.idleSample(IDLE_MS);
+    const p1 = h.processSample();
+    const seconds = m.wallMs / 1000;
+    return {
+      cpuPct: m.cpuPct,
+      taskMs: m.taskMs,
+      timerWakes: m.timerWakes,
+      rafWakes: m.rafWakes,
+      timerWakesPerSec: seconds > 0 ? m.timerWakes / seconds : NaN,
+      rafWakesPerSec: seconds > 0 ? m.rafWakes / seconds : NaN,
+      activeTimers: m.activeTimers,
+      activeIntervals: m.activeIntervals,
+      activeRafs: m.activeRafs,
+      heapGrowthMb: m.heapGrowthMb,
+      domNodes: m.domNodes,
+      listeners: m.listeners,
+      tbtMs: m.tbtMs,
+      ...(p0 && p1
+        ? { processRssMb: p1.rssMb, processCpuPct: cpuPercentBetween(p0, p1, m.wallMs), processCount: p1.processCount }
+        : {}),
+    };
+  },
+};
+
 /** Opening files: small sample, then switching between eight open tabs. */
 const tabs: Scenario = {
   id: "tabs",
@@ -926,7 +1064,7 @@ const popups: Scenario = {
     const findActionQueryMs = await h.measure(
       () => h.page.keyboard.insertText("memory indicator"),
       '[role="dialog"] [role="option"]',
-      "Memory Indicator",
+      "System Resources",
     );
     // Editing the query: Backspace → list re-filtered and painted.
     const refresh = await h.refreshMs();
@@ -1268,8 +1406,79 @@ const leaks: Scenario = {
   },
 };
 
+/** Editor tabs opened at once (`OPENIDEA_PERF_TABS`, e.g. 20) to measure their retained memory. */
+const MEMORY_TABS = Number(process.env.OPENIDEA_PERF_TABS ?? 10);
+
+const tabsMemory: Scenario = {
+  id: "tabsMemory",
+  title: `Open ${MEMORY_TABS} editor tabs, then close them`,
+  activity: true,
+  async run(h) {
+    await h.gc();
+    const base = await h.resources();
+    for (let i = 0; i < MEMORY_TABS; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- tabs open into one shared editor; parallel opens would race on its state
+      await h.openFile(`${ROOT}/src/memory/Tab${i}.ts`, tsSource(1_500, `memory-tab-${i}`));
+    }
+    await h.gc();
+    const open = await h.resources();
+    await runProbeAction(h, "editor.closeAllTabs");
+    await h.page.locator(".cm-editor").waitFor({ state: "detached" });
+    await h.gc();
+    const closed = await h.resources();
+    return {
+      tabs: MEMORY_TABS,
+      heapMb: open.heapMb,
+      domNodes: open.domNodes,
+      listeners: open.listeners,
+      activeTimers: open.activeTimers,
+      heapAfterCloseMb: closed.heapMb,
+      domNodesAfterClose: closed.domNodes,
+      listenersAfterClose: closed.listeners,
+      activeTimersAfterClose: closed.activeTimers,
+      retainedHeapGrowthMb: closed.heapMb - base.heapMb,
+      retainedDomNodeGrowth: closed.domNodes - base.domNodes,
+      retainedListenerGrowth: closed.listeners - base.listeners,
+    };
+  },
+};
+
+/** Closing the project must release editors, tree rows, listeners and timers. */
+const projectClose: Scenario = {
+  id: "projectClose",
+  title: "Close the project and release its resources",
+  activity: true,
+  async run(h) {
+    await h.openFile(SAMPLE);
+    await h.gc();
+    const before = await h.resources();
+    const closed = await runProbeAction(h, "file.closeProject");
+    if (!closed) throw new Error("file.closeProject is unavailable");
+    await h.page.locator('[role="tree"][aria-label="Project"]').waitFor({ state: "detached", timeout: 10_000 });
+    await h.page.waitForTimeout(500);
+    await h.gc();
+    const after = await h.resources();
+    return {
+      heapMb: before.heapMb,
+      heapAfterCloseMb: after.heapMb,
+      heapReleasedMb: before.heapMb - after.heapMb,
+      domNodes: before.domNodes,
+      domNodesAfterClose: after.domNodes,
+      listenersAfterClose: after.listeners,
+      activeTimersAfterClose: after.activeTimers,
+      activeIntervalsAfterClose: after.activeIntervals,
+      activeRafsAfterClose: after.activeRafs,
+    };
+  },
+};
+
 export const SCENARIOS: Scenario[] = [
   startup,
+  startupInteractive,
+  feedback,
+  idle,
+  tabsMemory,
+  projectClose,
   typing,
   typingLarge,
   typingAngular,

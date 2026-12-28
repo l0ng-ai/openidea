@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,12 @@ pub(crate) const ISOLATED_PROJECTS_ARG: &str = "-Popenidea.isolated=true";
 
 /// Appended to those scripts for such a build.
 pub(crate) const CANONICAL_PATHS_SCRIPT: &str = include_str!("gradle-canonical-paths.gradle");
+
+/// Arguments turning the configuration cache off for a step whose init script reads the evaluated
+/// projects. Not `--no-configuration-cache`: Gradle before 6.6 doesn't know the option and stops.
+/// The property had the second name until 8.1; Gradle 6.5 takes `off` for it but not `false`.
+pub(crate) const NO_CONFIGURATION_CACHE: [&str; 2] =
+    ["-Dorg.gradle.configuration-cache=false", "-Dorg.gradle.unsafe.configuration-cache=off"];
 
 /// Arguments turning Isolated Projects off for the IDE build step of the build at `dir`, when the
 /// build enables it: Gradle refuses the step without the configuration cache, and its init script
@@ -135,6 +141,9 @@ pub struct GradleProject {
     #[serde(default)]
     #[specta(optional)]
     pub android: bool,
+    /// The selected build variant of an Android module that has some.
+    #[serde(skip)]
+    pub android_variant: Option<String>,
 }
 
 /// A `Test` task and the source folders of the source sets whose test classes it runs.
@@ -479,6 +488,7 @@ fn project_at(root: &Path, path: String, name: String, pdir: &Path) -> GradlePro
         build: None,
         test_tasks: None,
         android: false,
+        android_variant: None,
     }
 }
 
@@ -561,9 +571,20 @@ pub fn parse_reported_tasks(output: &str) -> Vec<(String, GradleTask)> {
 
 /// Records `dir` as `kind` of the project at `owner`: the first role wins, except that any
 /// role wins over [`ReportedRoot::Hidden`] (one module's other variant may be another's selected root).
-fn claim(out: &mut Vec<(PathBuf, ReportedRoot, PathBuf)>, dir: PathBuf, kind: ReportedRoot, owner: &str) {
-    match out.iter_mut().find(|(d, _, _)| *d == dir) {
-        None => out.push((dir, kind, PathBuf::from(owner))),
+/// `index` holds the first position of each folder in `out`: a large Android build reports tens of
+/// thousands, and every search asks for them.
+fn claim(
+    out: &mut Vec<(PathBuf, ReportedRoot, PathBuf)>,
+    index: &mut HashMap<PathBuf, usize>,
+    dir: PathBuf,
+    kind: ReportedRoot,
+    owner: &str,
+) {
+    match index.get(&dir).map(|&i| &mut out[i]) {
+        None => {
+            index.insert(dir.clone(), out.len());
+            out.push((dir, kind, PathBuf::from(owner)));
+        }
         Some(entry) if entry.1 == ReportedRoot::Hidden && kind != ReportedRoot::Hidden => {
             *entry = (dir, kind, PathBuf::from(owner));
         }
@@ -573,17 +594,18 @@ fn claim(out: &mut Vec<(PathBuf, ReportedRoot, PathBuf)>, dir: PathBuf, kind: Re
 
 /// Source roots of the reported source sets: `(absolute folder, role, absolute folder of its project)`.
 /// Android modules contribute the folders of the variant `variants` maps their Gradle path to.
-pub fn reported_source_roots(
-    reported: &[ReportedProject],
+pub fn reported_source_roots<'a>(
+    reported: impl IntoIterator<Item = &'a ReportedProject>,
     variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, ReportedRoot, PathBuf)> {
     let mut out: Vec<(PathBuf, ReportedRoot, PathBuf)> = Vec::new();
+    let mut index = HashMap::new();
     for p in reported {
         if let Some(a) = &p.android
             && let Some(variant) = a.select(variants.get(&p.path).map(String::as_str))
         {
             for (dir, kind) in a.roots(&variant, p.build_dir.as_deref().map(Path::new)) {
-                claim(&mut out, dir, kind, &p.dir);
+                claim(&mut out, &mut index, dir, kind, &p.dir);
             }
         }
         for set in &p.source_sets {
@@ -595,11 +617,12 @@ pub fn reported_source_roots(
             for (dir, kind) in set.src.iter().map(|d| (d, src)).chain(set.res.iter().map(|d| (d, res))) {
                 let dir = PathBuf::from(dir);
                 // A folder shared by `main` and another set is `main`'s, as in IDEA.
-                claim(&mut out, dir, kind, &p.dir);
+                claim(&mut out, &mut index, dir, kind, &p.dir);
             }
         }
         // IDEA excludes the build folder of every module.
         if let Some(b) = &p.build_dir {
+            index.entry(PathBuf::from(b)).or_insert(out.len());
             out.push((PathBuf::from(b), ReportedRoot::Excluded, PathBuf::from(&p.dir)));
         }
     }
@@ -738,10 +761,10 @@ pub fn scripts(dir: &Path) -> Vec<String> {
 
 /// Validates user-selected build folders and stores a stable, deduplicated identity.
 pub fn normalize_linked_projects(root: &Path, dirs: &[String]) -> ide_core::IdeResult<Vec<String>> {
-    let root = dunce::canonicalize(root)?;
+    let root = ide_core::canonicalize(root)?;
     let mut out = Vec::new();
     for dir in dirs {
-        let path = dunce::canonicalize(root.join(dir))?;
+        let path = ide_core::canonicalize(root.join(dir))?;
         if !path.is_dir() || !SETTINGS_FILES.iter().chain(BUILD_FILES).any(|name| path.join(name).is_file()) {
             return Err(ide_core::IdeError::invalid(format!("No Gradle build in {}", path.display())));
         }
@@ -756,7 +779,7 @@ pub fn normalize_linked_projects(root: &Path, dirs: &[String]) -> ide_core::IdeR
 /// The form `normalize_linked_projects` saves `dir` in, also for a folder that no longer
 /// exists, so a path the UI sends (`C:\…` on Windows) matches the saved entry.
 pub fn linked_project_key(root: &Path, dir: &str) -> String {
-    match (dunce::canonicalize(root), dunce::canonicalize(root.join(dir))) {
+    match (ide_core::canonicalize(root), ide_core::canonicalize(root.join(dir))) {
         (Ok(root), Ok(path)) => rel(&root, &path),
         _ => dir.replace('\\', "/"),
     }
@@ -766,10 +789,14 @@ pub fn linked_project_key(root: &Path, dir: &str) -> String {
 /// linked, the discovered ones otherwise. The root build itself (`""`) and builds outside
 /// `root` are not listed.
 pub fn internal_build_dirs(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<PathBuf> {
-    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let base = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut out = Vec::new();
     for dir in linked_dirs_cached(root, settings) {
-        let Ok(path) = dunce::canonicalize(base.join(dir)) else { continue };
+        let path = base.join(dir);
+        if !crate::may_be_inside(&base, &path) {
+            continue;
+        }
+        let Ok(path) = ide_core::canonicalize(path) else { continue };
         if path != base && path.starts_with(&base) && !out.contains(&path) {
             out.push(path);
         }
@@ -849,8 +876,23 @@ pub fn cache_dir(cache: &Path, build_dir: &str) -> PathBuf {
     if build_dir.is_empty() {
         return cache.to_path_buf();
     }
-    let hash = build_dir.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
-    cache.join("gradle").join(format!("{hash:016x}"))
+    cache.join("gradle").join(dir_key(build_dir))
+}
+
+/// A folder name standing for the path `dir`.
+pub(crate) fn dir_key(dir: &str) -> String {
+    let hash = dir.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    format!("{hash:016x}")
+}
+
+/// Where the state of the project file or folder `path` is kept: always inside `base`, also when
+/// `path` is outside the root (absolute, or through `..`).
+pub(crate) fn state_path(base: &Path, path: &str) -> PathBuf {
+    if Path::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        base.join(path)
+    } else {
+        base.join("_linked").join(dir_key(path))
+    }
 }
 
 /// `JavaLanguageVersion.of(21)` / `sourceCompatibility = JavaVersion.VERSION_17` in a build script.
@@ -1338,7 +1380,7 @@ pub fn scripts_of(root: &Path, project_dir: &Path, build_dir: &Path, build_file:
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let first = normalize(&root.join(build_file));
-    let Ok(identity) = dunce::canonicalize(&first) else { return out };
+    let Ok(identity) = ide_core::canonicalize(&first) else { return out };
     seen.insert(identity);
     let mut stack = vec![(first, 0)];
     while let Some((path, depth)) = stack.pop() {
@@ -1350,7 +1392,7 @@ pub fn scripts_of(root: &Path, project_dir: &Path, build_dir: &Path, build_file:
                     break;
                 }
                 if let Some(target) = resolve_script(&spec, &path, project_dir, build_dir)
-                    && let Ok(identity) = dunce::canonicalize(&target)
+                    && let Ok(identity) = ide_core::canonicalize(&target)
                     && seen.insert(identity)
                 {
                     targets.push((target, depth + 1));
@@ -1839,7 +1881,7 @@ mod tests {
     #[test]
     fn builds_linked_in_idea_join_the_discovered_ones_until_the_settings_link_builds() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         for dir in ["workspace", "workspace/mc/1.7.10", "workspace/mc/1.12.2", "workspace/mc/other", "external"] {
             std::fs::create_dir_all(base.join(dir)).unwrap();
@@ -1889,7 +1931,7 @@ mod tests {
     #[test]
     fn internal_build_dirs_lists_sibling_builds_inside_the_root_only() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         for name in ["repo-a", "repo-b"] {
             std::fs::create_dir_all(root.join(name)).unwrap();
@@ -2443,18 +2485,79 @@ dependencies {
         let b = (shared.clone(), ReportedRoot::Source, "/p/b");
         let c = (shared.clone(), ReportedRoot::Test, "/p/c");
         for order in [[&a, &b, &c], [&b, &a, &c], [&c, &a, &b]] {
-            let mut out = Vec::new();
+            let (mut out, mut index) = (Vec::new(), HashMap::new());
             for (dir, kind, owner) in order {
-                claim(&mut out, dir.clone(), *kind, owner);
+                claim(&mut out, &mut index, dir.clone(), *kind, owner);
             }
             assert_eq!(out.len(), 1);
             let expected = if order[0].1 == ReportedRoot::Test { ReportedRoot::Test } else { ReportedRoot::Source };
             assert_eq!(out[0].1, expected, "the first active role wins, Hidden never does: {order:?}");
         }
-        let mut hidden_only = Vec::new();
-        claim(&mut hidden_only, shared.clone(), ReportedRoot::Hidden, "/p/a");
-        claim(&mut hidden_only, shared, ReportedRoot::Hidden, "/p/b");
+        let (mut hidden_only, mut index) = (Vec::new(), HashMap::new());
+        claim(&mut hidden_only, &mut index, shared.clone(), ReportedRoot::Hidden, "/p/a");
+        claim(&mut hidden_only, &mut index, shared, ReportedRoot::Hidden, "/p/b");
         assert_eq!(hidden_only.len(), 1);
+    }
+
+    #[test]
+    fn a_build_folder_shared_with_a_source_set_keeps_the_role_reported_first() {
+        let project = |dir: &str, src: &str, build: &str| ReportedProject {
+            dir: dir.into(),
+            build_dir: Some(build.into()),
+            source_sets: vec![ReportedSourceSet { name: "main".into(), src: vec![src.into()], ..Default::default() }],
+            ..Default::default()
+        };
+        let reported = [
+            project("/p/a", "/p/a/src", "/p/out"),
+            project("/p/b", "/p/out", "/p/a/src"),
+            project("/p/c", "/p/out/", "/p/out"),
+            project("/p/d", "/p/a/SRC", "/p/a/src/build"),
+        ];
+        let roots = reported_source_roots(&reported, &BTreeMap::new());
+        let got: Vec<_> = roots.iter().map(|(d, k, o)| (d.to_str().unwrap(), *k, o.to_str().unwrap())).collect();
+        assert_eq!(
+            got,
+            [
+                ("/p/a/src", ReportedRoot::Source, "/p/a"),
+                ("/p/out", ReportedRoot::Excluded, "/p/a"),
+                ("/p/a/src", ReportedRoot::Excluded, "/p/b"),
+                ("/p/out", ReportedRoot::Excluded, "/p/c"),
+                ("/p/a/SRC", ReportedRoot::Source, "/p/d"),
+                ("/p/a/src/build", ReportedRoot::Excluded, "/p/d"),
+            ]
+        );
+    }
+
+    #[test]
+    fn another_variants_folder_becomes_a_source_root_after_being_a_build_folder() {
+        let android = crate::android::ReportedAndroid {
+            build_types: ["debug", "release"]
+                .map(|name| crate::android::BuildType { name: name.into(), ..Default::default() })
+                .into(),
+            source_sets: vec![crate::android::AndroidSourceSet {
+                name: "release".into(),
+                src: vec!["/p/shared".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let reported = [
+            ReportedProject { dir: "/p/a".into(), android: Some(android), ..Default::default() },
+            ReportedProject { dir: "/p/b".into(), build_dir: Some("/p/shared".into()), ..Default::default() },
+            ReportedProject {
+                dir: "/p/c".into(),
+                source_sets: vec![ReportedSourceSet { src: vec!["/p/shared".into()], ..Default::default() }],
+                ..Default::default()
+            },
+        ];
+        let shared = PathBuf::from("/p/shared");
+        assert_eq!(
+            reported_source_roots(&reported, &BTreeMap::new()),
+            [
+                (shared.clone(), ReportedRoot::Source, PathBuf::from("/p/c")),
+                (shared, ReportedRoot::Excluded, PathBuf::from("/p/b")),
+            ]
+        );
     }
 
     #[test]
@@ -2711,7 +2814,7 @@ Pattern: clean<TaskName>: Cleans the output files of a task.
     #[test]
     fn reported_test_tasks_carry_the_source_folders_they_run() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let src = |dir: &str| root.join(dir).to_string_lossy().into_owned();
         let set = |name: &str, dirs: &[&str], tasks: &[&str]| ReportedSourceSet {
             name: name.into(),

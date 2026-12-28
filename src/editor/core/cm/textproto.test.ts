@@ -41,6 +41,62 @@ describe("Protobuf text format", () => {
     expect(seen.get("3")).toBe("number");
   });
 
+  it("reads the fields of a message inside a list as fields", () => {
+    for (const doc of [
+      'items: [{ name: "x", kind: DOG }, { tags: [two] size: 3 }]\nowner: ME',
+      'items [{ name: "x", kind: DOG }, { tags: [two] size: 3 }]\nowner: ME',
+      'items: [< name: "x", kind: DOG >, < tags: [two] size: 3 >]\nowner: ME',
+      'items: [\n  # first\n  {\n    name: "x"\n    kind: DOG\n  },\n  { tags: [two] size: 3 }\n]\nowner: ME',
+    ]) {
+      const seen = new Map(tokens(doc));
+      for (const name of ["items", "name", "kind", "tags", "size", "owner"]) {
+        expect(seen.get(name), `${name} in ${doc}`).toBe("propertyName");
+      }
+      for (const value of ["DOG", "two", "ME"]) {
+        expect(seen.get(value), `${value} in ${doc}`).toBe("variableName.special");
+      }
+      expect(seen.get('"x"')).toBe("string");
+      expect(seen.get("3")).toBe("number");
+    }
+  });
+
+  it("reads a number after a detached minus sign", () => {
+    const seen = new Map(tokens("low: - 5\nhigh: [- 7, 8]\nkind: DOG"));
+    for (const number of ["5", "7", "8"]) expect(seen.get(number)).toBe("number");
+    expect(seen.get("kind")).toBe("propertyName");
+  });
+
+  it("reads the f suffix of a zero as part of the number", () => {
+    const seen = new Map(tokens("low: 0f [ext.x]: 010 high: 0.5f"));
+    for (const number of ["0f", "010", "0.5f"]) expect(seen.get(number)).toBe("number");
+    expect(seen.get("[ext.x]")).toBe("propertyName");
+  });
+
+  it("tells extension names from lists", () => {
+    const seen = new Map(tokens("items: [{ [ext.tag]: true [ext.list] [{ a: B }] }]\nkind: DOG [ext.last]: 1"));
+    for (const name of ["[ext.tag]", "[ext.list]", "a", "[ext.last]"]) expect(seen.get(name)).toBe("propertyName");
+    expect(seen.get("B")).toBe("variableName.special");
+  });
+
+  it("recovers after a list that isn't closed yet", () => {
+    const seen = new Map(tokens("pet { tags: [one }\nowner: ME\nsize: 1 ]\nkind: DOG"));
+    for (const name of ["owner", "size", "kind"]) expect(seen.get(name)).toBe("propertyName");
+    expect(seen.get("DOG")).toBe("variableName.special");
+  });
+
+  it("folds a line whose string has a # in it", () => {
+    const fold = (doc: string) => {
+      const state = EditorState.create({ doc, extensions: [textprotoSupport()] });
+      const first = state.doc.line(1);
+      return foldable(state, first.from, first.to);
+    };
+    for (const line of [`color: "#fff" tags: [`, `color: '#fff' tags: [`, `color: "\\"#" tags: [`]) {
+      expect(fold(`${line}\n  "a"\n]\n`), line).toEqual({ from: line.length, to: line.length + 7 });
+    }
+    expect(fold(`a: "#" # tags: [\n  "a"\n]\n`)).toBeNull();
+    expect(fold(`a: "[\n]\n`)).toBeNull();
+  });
+
   it("folds a message to its closing brace", () => {
     const state = EditorState.create({ doc: DOC, extensions: [textprotoSupport()] });
     const pet = state.doc.line(3);

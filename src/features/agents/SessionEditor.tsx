@@ -2,6 +2,7 @@
 import { firstEntry } from "./historyPage";
 import { executeAction } from "@/platform/actions";
 import type { AgentTask } from "@/bindings";
+import { isWorktreeSession } from "./worktreePath";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { Button, EmptyState, Icon, IconButton, T } from "@/ui";
@@ -127,11 +128,11 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const phone = useContext(PhoneSession);
   const member = !!task?.swarm && task.swarm.member !== "coordinator";
   const entries = useAgentsWhileShown(shown, (s) => s.entries.get(id));
-  const { changes, commits } = useTaskChanges(id);
+  const { changes, commits, recorded } = useTaskChanges(id);
   useChangesRefresh(id);
   const project = useProject((s) => s.project);
   const head = useLocalHead(
-    task?.isolation === "local" ? task.status : null,
+    task && !isWorktreeSession(task, project?.root) ? task.status : null,
     project?.workspace ? (task?.projectRoot ?? project.root) : null,
   );
   // The subagent conversation shown, with the subagents that lead to it (empty: the task's own).
@@ -145,21 +146,21 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
     useShallow((s) => path.map((sub, i) => findSubagent(s.entries.get(entriesKey(id, path[i - 1] ?? null)), sub))),
   );
   // Connecting to the project's agents clears what was loaded before: a tab restored with the
-  // project reads its conversation once that is done, not before (#2414).
+  // project reads its conversation once that is done and the tab is shown, not before (#2414).
   const connected = useAgents((s) => s.loaded);
   useEffect(() => {
-    if (!connected) return;
+    if (!connected || !shown) return;
     // Loaded entries are kept current by the task's events: reopening the tab needn't fetch them again.
     if (!useAgents.getState().entries.has(id)) void loadEntries(id).catch(() => undefined);
-  }, [id, connected]);
+  }, [id, connected, shown]);
   useEffect(() => {
     if (shown) return markVisible(id);
   }, [id, shown]);
   useEffect(() => {
-    if (connected && view && !useAgents.getState().entries.has(entriesKey(id, view))) {
+    if (connected && shown && view && !useAgents.getState().entries.has(entriesKey(id, view))) {
       void loadEntries(id, view).catch(() => undefined);
     }
-  }, [id, view, connected]);
+  }, [id, view, connected, shown]);
   const openSubagent = useCallback((sub: string) => setPath((p) => [...p, sub]), []);
   // Answers in flight, kept across entry reloads so a refresh doesn't lose what was typed.
   const drafts = useRef(new Map<string, QuestionAnswer[]>());
@@ -170,7 +171,12 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const { fitWindowWidth } = useAgentSettings();
   const sessionRoot = useRef<HTMLDivElement>(null);
   useSessionBreakpoints(sessionRoot, shown && !!task);
-  const { fontZoom, zoomStyle, indicator } = useAgentFontZoomSurface(sessionRoot, sessionKey(id), docked, !!task);
+  const { fontZoom, zoomStyle, customChat, indicator } = useAgentFontZoomSurface(
+    sessionRoot,
+    sessionKey(id),
+    docked,
+    !!task,
+  );
   const canFocusInput = shown && !!task && task.status !== "archived" && !view && !(phone && member);
   const session = useMemo<FocusedSession>(
     () => ({
@@ -195,6 +201,15 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   }, [session]);
   const requestComposerFocus = useCallback(() => setInputFocus((n) => n + 1), []);
   useForwardComposerFocus(sessionRoot, canFocusInput, requestComposerFocus);
+  // Clicking the tab leaves focus on its header, which the editor area does not hand on to the content.
+  useEffect(() => {
+    if (!canFocusInput || phone) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && !active.closest('[role="tab"]')) return;
+    sessionRoot.current
+      ?.querySelector<HTMLElement>("[data-agent-composer] .cm-content")
+      ?.focus({ preventScroll: true });
+  }, [canFocusInput, phone]);
   const seat = task?.swarm ?? null;
   const coordinating = seat?.member === "coordinator";
   const jump = useObservabilityUi((s) => (s.jump?.task === id ? s.jump : undefined));
@@ -212,6 +227,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
       ref={sessionRoot}
       className={clsx(styles.session, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
       style={zoomStyle}
+      data-agent-custom-chat={customChat ? "" : undefined}
       onFocusCapture={() => shown && setFocusedSession(session)}
       onBlurCapture={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null) && focusedSession() === session) {
@@ -280,6 +296,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
                 focusRoot={sessionRoot}
                 entries={entries ?? null}
                 changes={changes ?? null}
+                recordedChanges={recorded}
                 commits={commits}
                 onOpenChanges={() => openTaskChanges(id)}
                 onOpenSubagent={openSubagent}

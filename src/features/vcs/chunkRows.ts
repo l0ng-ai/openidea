@@ -1,6 +1,14 @@
 import { getChunks, getOriginalDoc, type Chunk } from "@codemirror/merge";
-import { highlightingFor, language } from "@codemirror/language";
-import { Prec, RangeSet, RangeSetBuilder, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { highlightingFor, language, type Language } from "@codemirror/language";
+import {
+  Prec,
+  RangeSet,
+  RangeSetBuilder,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Text,
+} from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -14,6 +22,19 @@ import {
 import { highlightTree } from "@lezer/highlight";
 import { hangingIndentStyle, hangsWrappedLines } from "@/editor/core/cm/lineInset";
 import { hasInnerFragments } from "./diffOptions";
+
+/** A longer text's rows are drawn without syntax colours. */
+const MAX_HIGHLIGHT_LENGTH = 200_000;
+const trees = new WeakMap<Text, { lang: Language; tree: ReturnType<Language["parser"]["parse"]> }>();
+
+/** The syntax of the whole other side: rows parsed alone would lose what opens above them (`<?php`, a docstring). */
+function originalTree(doc: Text, lang: Language) {
+  const cached = trees.get(doc);
+  if (cached?.lang === lang) return cached.tree;
+  const tree = lang.parser.parse(doc.toString());
+  trees.set(doc, { lang, tree });
+  return tree;
+}
 
 /**
  * The unified view's rows from the other side of a chunk, which are not in the editor's document:
@@ -60,13 +81,17 @@ export class ChunkRows extends WidgetType {
     let row = makeRow();
     const tokens: Array<{ from: number; to: number; classes: string }> = [];
     const lang = view.state.facet(language);
-    if (lang && this.text.length <= 3000)
+    const original = getOriginalDoc(view.state);
+    const start = this.chunk.fromA;
+    if (lang && original.length <= MAX_HIGHLIGHT_LENGTH)
       highlightTree(
-        lang.parser.parse(this.text),
+        originalTree(original, lang),
         { style: (tags) => highlightingFor(view.state, tags) },
         (from, to, classes) => {
-          tokens.push({ from, to, classes });
+          tokens.push({ from: from - start, to: to - start, classes });
         },
+        start,
+        start + this.text.length,
       );
     const words = this.words ? this.chunk.changes.filter((c) => c.fromA < c.toA) : [];
     let tokenIndex = 0;

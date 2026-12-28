@@ -2133,7 +2133,7 @@ function SdksSection() {
   const remove = () => {
     if (!activeSdk?.added) return;
     update(activeSdk.kind, null, activeSdk.path);
-    if (sameSdkPath(current, activeSdk.path)) form.set(setting, activeSdk.kind === "typeScript" ? "bundled" : "");
+    if (sameSdkPath(current, activeSdk.path)) form.set(setting, activeSdk.kind === "typeScript" ? "auto" : "");
     setSelectedKey("");
     setAddError(null);
   };

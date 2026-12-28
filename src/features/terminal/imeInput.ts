@@ -26,7 +26,9 @@
  * Everything else stays xterm's: real compositions (`compositionstart` … `compositionend`),
  * input events for keys xterm already sent, and input with no IME keydown behind it.
  *
- * A real composition still needs two corrections before xterm sends it:
+ * A real composition still needs three corrections before xterm sends it:
+ * - Cmd pressed during it looks to xterm like a key that ends the composition: it sends the text
+ *   composed so far, unconverted letters included, and the whole text again on `compositionend`;
  * - switching the input source mid-composition (CapsLock with macOS Pinyin) reports a
  *   keyCode-0 keydown before `compositionend`; xterm takes it for a key that ends the
  *   composition and sends the text at once, then sends it again on `compositionend`;
@@ -71,7 +73,9 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (composing) {
-      keyTyped = true;
+      // Cmd types nothing; its composition goes on.
+      if (e.key === "Meta") return e.stopPropagation();
+      if (!MODIFIERS.has(e.key)) keyTyped = true;
       if (isQuoteKey(e)) quoteTyped = true;
       // The input-source switch, not a key: the commit follows on `compositionend`.
       if (e.keyCode === 0) e.stopPropagation();

@@ -1,8 +1,10 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentEvent, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
-import { connect, disconnect, useAgents } from "./store";
+import { connect, disconnect, openHome, startTask, updateComposer, useAgents } from "./store";
+import { HOME } from "./storeState";
 
 const backend = vi.hoisted(() => ({
   channel: null as { onmessage: (event: AgentEvent) => void } | null,
@@ -13,6 +15,7 @@ const backend = vi.hoisted(() => ({
   markRead: vi.fn(async (_task: string) => ({ status: "ok" as const, data: null })),
   notify: vi.fn(),
   closeInput: vi.fn(async (_key: string) => {}),
+  create: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", async (original) => ({
@@ -35,6 +38,9 @@ vi.mock("@/platform/ipc", async (original) => {
         if (backend.fail) throw new Error(backend.fail);
         return { status: "ok" as const, data: backend.tasks };
       },
+      get agentConversation(): ReturnType<typeof conversationOf> {
+        return conversationOf(this.agentEntries);
+      },
       agentEntries: async () => {
         backend.entriesCalls += 1;
         return { status: "ok" as const, data: [] };
@@ -47,6 +53,7 @@ vi.mock("@/platform/ipc", async (original) => {
         status: "ok" as const,
         data: [true, 0, { groups: [], groupOf: {}, pinned: [], order: {} }],
       }),
+      agentCreate: async () => ({ status: "ok" as const, data: await backend.create() }),
       agentReconcileInterrupted: async () => ({
         status: "ok" as const,
         data: { instanceId: "inst", firstReconcile: false, autoResumed: [], interrupted: [] },
@@ -194,6 +201,17 @@ it("replays a task event that is older than the snapshot", async () => {
   expect(useAgents.getState().tasks.get("one")?.updatedMs).toBe(1_000);
 });
 
+it("ignores a late imported task update after removal", async () => {
+  const imported = task("one", { imported: true });
+  backend.tasks = [imported];
+  backend.during = [
+    { type: "removed", id: "one" },
+    { type: "task", task: imported },
+  ];
+  await connect();
+  expect(useAgents.getState().tasks.has("one")).toBe(false);
+});
+
 it("applies a repeated removal without restoring the task", async () => {
   backend.tasks = [task("one", { status: "ready", unread: true })];
   backend.during = [
@@ -246,4 +264,43 @@ it("drops buffered events when resume is cancelled", async () => {
   await subscribe;
   expect(useAgents.getState().loaded).toBe(false);
   expect(useAgents.getState().tasks.size).toBe(0);
+});
+
+const groups = [
+  { id: "g1", name: "One" },
+  { id: "g2", name: "Two" },
+];
+
+/** Sends the New Task page; the task lands once `finish` runs. */
+function send(id: string) {
+  let finish = () => {};
+  backend.create.mockReturnValueOnce(new Promise((resolve) => (finish = () => resolve(task(id)))));
+  updateComposer(HOME, { text: id });
+  const sent = startTask("local");
+  return async () => {
+    finish();
+    await sent;
+  };
+}
+
+it("starts each task in the group its New Task page was opened from", async () => {
+  useAgents.setState({ organize: { groups, groupOf: {}, pinned: [] } });
+  openHome(undefined, "g1");
+  const first = send("first");
+  openHome(undefined, "g2");
+  const second = send("second");
+  await second();
+  await first();
+  expect(useAgents.getState().organize.groupOf).toEqual({ first: "g1", second: "g2" });
+});
+
+it("forgets the group when the next New Task is an ordinary one, or the group is gone", async () => {
+  useAgents.setState({ organize: { groups, groupOf: {}, pinned: [] } });
+  openHome(undefined, "g1");
+  openHome();
+  await send("plain")();
+  openHome(undefined, "g2");
+  useAgents.setState({ organize: { groups: groups.slice(0, 1), groupOf: {}, pinned: [] } });
+  await send("orphan")();
+  expect(useAgents.getState().organize.groupOf).toEqual({});
 });

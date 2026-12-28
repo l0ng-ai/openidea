@@ -6,6 +6,7 @@ import {
   removeAllBreakpoints,
   useBreakpoints,
 } from "../breakpoints/store";
+import { addMethodBreakpoint, loadSpecialBreakpoints } from "../breakpoints/special";
 import {
   handleDebugEvent,
   pinSession,
@@ -26,6 +27,8 @@ import {
 const ipc = vi.hoisted(() => ({
   debugSetBreakpoints: vi.fn(),
   debugReplaceBreakpoints: vi.fn(async () => ({ status: "ok", data: null })),
+  debugSetFunctionBreakpoints: vi.fn(async () => ({ status: "ok", data: [] })),
+  debugSetDataBreakpoints: vi.fn(async () => ({ status: "ok", data: [] })),
   debugStart: vi.fn(async () => ({ status: "ok", data: 42 })),
   debugStop: vi.fn(async () => ({ status: "ok", data: null })),
   debugCapabilities: vi.fn(async () => ({ status: "ok", data: {} })),
@@ -188,6 +191,17 @@ it("hands the window's whole list to the backend before startup, even after a fa
   );
 });
 
+it("sends a method breakpoint set just before startup", async () => {
+  loadSpecialBreakpoints("/p");
+  addMethodBreakpoint("a.A#run");
+  await startSession(config("attach"));
+  expect(ipc.debugSetFunctionBreakpoints).toHaveBeenCalledWith([expect.objectContaining({ name: "a.A#run" })]);
+  expect(ipc.debugSetFunctionBreakpoints.mock.invocationCallOrder[0]).toBeLessThan(
+    ipc.debugStart.mock.invocationCallOrder[0]!,
+  );
+  loadSpecialBreakpoints(null);
+});
+
 it("leaves the backend alone while no project is open", async () => {
   loadBreakpoints(null);
   await vi.advanceTimersByTimeAsync(200);
@@ -309,6 +323,27 @@ it("replaces finished tabs as soon as a prepared start begins", async () => {
   finishBuild();
   await expect(started).resolves.toBe(43);
   expect(Object.keys(useDebug.getState().sessions)).toEqual(["43"]);
+});
+
+it("keeps one tab when the prepared session is announced before its start returns", async () => {
+  let returnId!: (id: number) => void;
+  ipc.debugStart.mockImplementationOnce(
+    () => new Promise((resolve) => (returnId = (data) => resolve({ status: "ok", data }))) as never,
+  );
+  const started = startPreparedSession({ id: "java", name: "Java" } as never, async () => config("launch"));
+  await vi.waitFor(() => expect(ipc.debugStart).toHaveBeenCalled());
+  const [preparing] = Object.values(useDebug.getState().sessions);
+  pinSession(preparing!.id, true);
+  handleDebugEvent(44, { kind: "started", name: "Java", adapter: "java-debug", parent: null });
+  const live = () => Object.values(useDebug.getState().sessions).filter((s) => s.status !== "terminated");
+  expect(live().map((s) => s.id)).toEqual([44]);
+  expect(useDebug.getState().sessions[44]).toMatchObject({ pinned: true, startedAt: preparing!.startedAt });
+  expect(useDebug.getState().console[44]?.[0]?.text).toContain("Starting debugger for Java");
+  expect(useDebug.getState().active).toBe(44);
+  returnId(44);
+  await expect(started).resolves.toBe(44);
+  expect(Object.keys(useDebug.getState().sessions)).toEqual(["44"]);
+  expect(useDebug.getState().sessions[44]).toMatchObject({ pinned: true, startedAt: preparing!.startedAt });
 });
 
 it("replaces only the finished tab of the same name; other finished tabs stay", async () => {

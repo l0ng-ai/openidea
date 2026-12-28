@@ -444,7 +444,7 @@ fn extract_icons(
     (None, None)
 }
 
-fn safe_icon_url(raw: &str) -> Option<String> {
+pub(crate) fn safe_icon_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let rest = trimmed.strip_prefix("https://")?;
     if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {

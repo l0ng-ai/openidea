@@ -91,6 +91,7 @@ const TEXT_KEYS: Record<string, readonly string[]> = {
   iconThemes: ["label"],
   themes: ["name"],
   secrets: ["label", "description"],
+  secretGroups: ["label", "description"],
   cloneSources: ["label"],
 };
 

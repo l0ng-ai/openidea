@@ -2,7 +2,10 @@
 //! `OPENIDEA_TEST_MYSQL=host:port:user:password` names a throwaway server.
 
 use ide_core::{CancellationToken, IdeResult};
-use ide_db::{CellValue, DataSource, DbDriver, DbManager, DbOptions, DbProperty, DbRowEdit};
+use ide_db::{
+    CellValue, ConsoleId, DataSource, DbDriver, DbManager, DbOptions, DbProperty, DbReferentialAction, DbRowEdit,
+    QueryResult,
+};
 
 const SCHEMAS: [&str; 2] = ["oi_bin_meta", "oi_数据"];
 
@@ -447,6 +450,78 @@ async fn later_pages_continue_the_result_where_the_previous_page_stopped() -> Id
 }
 
 #[tokio::test]
+async fn all_rows_cursor_smoke_reads_chunks_limit_release_and_rejects_writes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let path = format!("all-rows-mysql-{}.sql", uuid::Uuid::new_v4().simple());
+    let console = ConsoleId::new("test", &path);
+    let ids = |r: &QueryResult| r.rows.iter().map(|row| row[0].clone().unwrap()).collect::<Vec<_>>();
+
+    // A read-only query continues one cursor across chunks.
+    let query = "WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 12) \
+                 SELECT id, REPEAT('x', 8) AS pad FROM n ORDER BY id";
+    let load = format!("all-{}", uuid::Uuid::new_v4().simple());
+    let first = db.execute_in_console_cursor("m", query, 0, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3", "4", "5"]);
+    assert!(first.has_more);
+    assert_eq!(first.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["id", "pad"]);
+    let second = db.execute_in_console_cursor("m", query, 5, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&second), vec!["6", "7", "8", "9", "10"]);
+    assert!(second.has_more);
+    let third = db.execute_in_console_cursor("m", query, 10, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&third), vec!["11", "12"]);
+    assert!(!third.has_more);
+
+    // The query's LIMIT is preserved across chunks.
+    let limited = "WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 20) \
+                   SELECT id FROM n ORDER BY id LIMIT 7";
+    let load_limit = format!("limit-{}", uuid::Uuid::new_v4().simple());
+    let first =
+        db.execute_in_console_cursor("m", limited, 0, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3"]);
+    assert!(first.has_more);
+    let second =
+        db.execute_in_console_cursor("m", limited, 3, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&second), vec!["4", "5", "6"]);
+    assert!(second.has_more);
+    let third =
+        db.execute_in_console_cursor("m", limited, 6, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&third), vec!["7"]);
+    assert!(!third.has_more);
+
+    // Releasing the load closes its cursor; a later chunk fails instead of re-running.
+    let release_query = "WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 12) \
+                         SELECT id FROM n ORDER BY id";
+    let load_release = format!("release-{}", uuid::Uuid::new_v4().simple());
+    let first = db
+        .execute_in_console_cursor("m", release_query, 0, 4, &c, None, Some(console), true, Some(&load_release))
+        .await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3", "4"]);
+    assert!(first.has_more);
+    db.release_console_result("m", release_query, None, None, Some(&load_release));
+    let error = db
+        .execute_in_console_cursor("m", release_query, 4, 4, &c, None, Some(console), true, Some(&load_release))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("no longer open"), "{}", error.message);
+
+    // Writes are rejected before they reach the server.
+    for write in [
+        "INSERT INTO oi_all_rows_write_guard VALUES (1)",
+        "DELETE FROM oi_all_rows_write_guard WHERE 1 = 0",
+        "UPDATE oi_all_rows_write_guard SET id = 2",
+    ] {
+        let error = db
+            .execute_in_console_cursor("m", write, 0, 4, &c, None, Some(console), true, Some("all-write"))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("only available for read-only queries"), "{write}: {}", error.message);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn table_grants_list_table_privileges() -> IdeResult<()> {
     let tmp = tempfile::tempdir().unwrap();
     let Some(db) = manager(&tmp, "").await else { return Ok(()) };
@@ -642,5 +717,166 @@ async fn the_session_does_not_add_pipes_as_concat() -> IdeResult<()> {
         "SELECT FIND_IN_SET('PIPES_AS_CONCAT', @@SESSION.sql_mode) = FIND_IN_SET('PIPES_AS_CONCAT', @@GLOBAL.sql_mode)";
     let r = db.execute("m", sql, 10, &CancellationToken::new()).await?;
     assert_eq!(r.rows, vec![vec![Some("1".to_owned())]]);
+    Ok(())
+}
+
+/// Modify Table reads a foreign key's name and actions, and the statements it generates drop the
+/// key by that name and add one with its actions.
+#[tokio::test]
+async fn foreign_keys_carry_their_name_and_actions() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_fk",
+        "CREATE DATABASE oi_fk",
+        "CREATE TABLE oi_fk.customers (id INT PRIMARY KEY, region INT, UNIQUE KEY (region, id))",
+        "CREATE TABLE oi_fk.orders (id INT PRIMARY KEY, customer_id INT, region INT, \
+         CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id) REFERENCES oi_fk.customers (id) \
+         ON DELETE CASCADE ON UPDATE SET NULL)",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let key = |k: &ide_db::ForeignKey| {
+        (k.name.clone(), k.columns.join(","), k.ref_table.clone(), k.ref_columns.join(","), k.on_delete, k.on_update)
+    };
+    let details = db.table_details("m", "oi_fk", "orders").await?;
+    assert_eq!(
+        details.foreign_keys.iter().map(key).collect::<Vec<_>>(),
+        [(
+            Some("orders_customer_fk".into()),
+            "customer_id".into(),
+            "customers".into(),
+            "id".into(),
+            Some(DbReferentialAction::Cascade),
+            Some(DbReferentialAction::SetNull)
+        )]
+    );
+    for stmt in [
+        "alter table oi_fk.orders drop foreign key orders_customer_fk;",
+        "alter table oi_fk.orders add constraint orders_customers_fk foreign key (region, customer_id) \
+         references oi_fk.customers (region, id) on delete restrict;",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let details = db.table_details("m", "oi_fk", "orders").await?;
+    assert_eq!(
+        details
+            .foreign_keys
+            .iter()
+            .map(|k| (k.name.clone(), k.columns.join(","), k.ref_columns.join(","), k.on_delete))
+            .collect::<Vec<_>>(),
+        [(
+            Some("orders_customers_fk".into()),
+            "region,customer_id".into(),
+            "region,id".into(),
+            Some(DbReferentialAction::Restrict)
+        )]
+    );
+    db.execute("m", "DROP DATABASE oi_fk", 10, &c).await?;
+    Ok(())
+}
+
+/// Modify Table lists a table's own check constraints, and the statements it generates drop one
+/// by its name and add another.
+#[tokio::test]
+async fn check_constraints_are_listed_dropped_and_added() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_check",
+        "CREATE DATABASE oi_check",
+        "CREATE TABLE oi_check.lines (id INT PRIMARY KEY, qty INT NOT NULL, state VARCHAR(10), \
+         CONSTRAINT lines_qty_check CHECK (qty > 0), CONSTRAINT lines_state_check CHECK (state IN ('new', 'paid')))",
+        "CREATE TABLE oi_check.other (id INT PRIMARY KEY, CONSTRAINT other_check CHECK (id > 5))",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let checks = |d: ide_db::TableDetails| d.checks.into_iter().map(|c| (c.name, c.expression)).collect::<Vec<_>>();
+    let listed = checks(db.table_details("m", "oi_check", "lines").await?);
+    let expected = [
+        ("lines_qty_check".to_owned(), "(`qty` > 0)".to_owned()),
+        ("lines_state_check".to_owned(), "(`state` in (_utf8mb4'new',_utf8mb4'paid'))".to_owned()),
+    ];
+    assert_eq!(listed, expected);
+    for stmt in [
+        "alter table oi_check.lines drop constraint lines_qty_check;",
+        "alter table oi_check.lines add constraint lines_check check (qty < id);",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let listed = checks(db.table_details("m", "oi_check", "lines").await?);
+    assert_eq!(listed, [("lines_check".to_owned(), "(`qty` < `id`)".to_owned()), expected[1].clone()]);
+    db.execute("m", "DROP DATABASE oi_check", 10, &c).await?;
+    Ok(())
+}
+
+/// Modify Table's properties: engine, row format, options, tablespace and partition key are read,
+/// and the statements the dialog generates change them.
+#[tokio::test]
+async fn table_details_read_the_storage_properties() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let version = db.execute("m", "SELECT version()", 1, &c).await?.rows[0][0].clone().unwrap_or_default();
+    let mariadb = version.contains("MariaDB");
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_table_props",
+        "CREATE DATABASE oi_table_props",
+        "CREATE TABLE oi_table_props.packed (id INT PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=COMPRESSED \
+         KEY_BLOCK_SIZE=8 STATS_PERSISTENT=1 COMMENT='Packed'",
+        "CREATE TABLE oi_table_props.events (id INT, at DATE) ENGINE=InnoDB \
+         PARTITION BY RANGE (year(at)) (PARTITION p0 VALUES LESS THAN MAXVALUE)",
+        "CREATE VIEW oi_table_props.recent AS SELECT id FROM oi_table_props.events",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let sorted = |options: &Option<Vec<(String, String)>>| {
+        let mut all: Vec<_> = options.iter().flatten().map(|(name, value)| format!("{name}={value}")).collect();
+        all.sort();
+        all
+    };
+    let packed = db.table_details("m", "oi_table_props", "packed").await?;
+    assert_eq!(packed.comment.as_deref(), Some("Packed"));
+    assert_eq!(packed.access_method.as_deref(), Some("InnoDB"));
+    let engines = packed.engines.unwrap_or_default();
+    assert!(engines.iter().any(|e| e == "InnoDB") && engines.iter().any(|e| e == "MyISAM"), "{engines:?}");
+    let left_out = ["BLACKHOLE", "MRG_MYISAM", "PERFORMANCE_SCHEMA", "SEQUENCE"];
+    assert!(!engines.iter().any(|e| left_out.contains(&e.to_uppercase().as_str())), "{engines:?}");
+    assert_eq!(sorted(&packed.storage_options), ["key_block_size=8", "row_format=compressed", "stats_persistent=1"]);
+    // Empty: none named. MariaDB has no tablespaces to name.
+    assert_eq!(packed.tablespace.as_deref(), (!mariadb).then_some(""));
+    assert_eq!((packed.partitioning, packed.owner, packed.persistence), (None, None, None));
+
+    let events = db.table_details("m", "oi_table_props", "events").await?;
+    assert_eq!(events.partitioning.as_deref(), Some("RANGE (year(`at`))"));
+    assert_eq!(sorted(&events.storage_options), ["row_format=dynamic"]);
+    assert_eq!(events.comment, None);
+
+    let recent = db.table_details("m", "oi_table_props", "recent").await?;
+    assert_eq!((recent.access_method, recent.storage_options, recent.comment), (None, None, None));
+
+    db.execute(
+        "m",
+        "alter table oi_table_props.packed row_format = default, key_block_size = 0, stats_persistent = default, \
+         stats_sample_pages = 40;",
+        10,
+        &c,
+    )
+    .await?;
+    if !mariadb {
+        db.execute("m", "alter table oi_table_props.packed tablespace innodb_file_per_table;", 10, &c).await?;
+    }
+    let packed = db.table_details("m", "oi_table_props", "packed").await?;
+    assert_eq!(sorted(&packed.storage_options), ["row_format=dynamic", "stats_sample_pages=40"]);
+    assert_eq!(packed.tablespace.as_deref(), (!mariadb).then_some("innodb_file_per_table"));
+
+    db.execute("m", "alter table oi_table_props.events remove partitioning", 10, &c).await?;
+    db.execute("m", "alter table oi_table_props.events engine = MyISAM;", 10, &c).await?;
+    let events = db.table_details("m", "oi_table_props", "events").await?;
+    assert_eq!(events.access_method.as_deref(), Some("MyISAM"));
+    assert_eq!((events.tablespace, events.partitioning), (None, None));
+    db.execute("m", "DROP DATABASE oi_table_props", 10, &c).await?;
     Ok(())
 }

@@ -13,7 +13,7 @@ import {
 } from "./controller";
 import { createMemoryBackend } from "./backend";
 import * as light from "./openLightweightEditor";
-import { findTab, initialTabsState } from "./model/tabs";
+import { closeTab, findTab, initialTabsState } from "./model/tabs";
 import { registerSplit } from "./splitSizes";
 import { useDocMeta } from "./model/document";
 import { storeSession } from "./model/session";
@@ -39,6 +39,7 @@ import { EDITOR_WHEN } from "@/editor/lsp/actions";
 import { registerEditorContribution, setShownLine } from "@/editor/api";
 import { vimExtension } from "@/features/vim/engine";
 import { registerProjectActions } from "@/features/project-tree/actions";
+import { beginFeaturesReady, finishFeaturesReady } from "@/platform/startupReadiness";
 
 /** `isTauri` is a spy (File Color writes need it true); the settings commands stand in for the backend. */
 const ipc = vi.hoisted(() => ({
@@ -152,6 +153,50 @@ describe("restoring an editor session", () => {
     expect(openFilePaths(useTabs.getState())).toEqual([existing, unavailable]);
     expect(editor.activeInput()?.path).toBe(unavailable);
     expect(useTabErrors.getState()).toEqual({ [selected]: message });
+  });
+
+  it("waits for deferred features before restoring or saving tabs of their kinds", async () => {
+    const custom = { kind: "testTable", key: "table-1", data: { name: "orders" } };
+    storeSession(root, {
+      version: 1,
+      layout: {
+        kind: "pane",
+        tabs: [{ path: existing }, { input: custom }],
+        active: 1,
+      },
+      activePane: 0,
+      files: {},
+    });
+    beginFeaturesReady();
+    try {
+      controller = new EditorController(createMemoryBackend({ [existing]: text }));
+      controller.start();
+      const restoring = controller.restoreSession(root);
+      expect(openFilePaths(useTabs.getState())).toEqual([]);
+      expect(Object.values(useTabs.getState().panes).flatMap((p) => p.tabs)).toEqual([]);
+      // A save before the kinds register must not overwrite the saved session without their tabs.
+      controller.saveSession();
+      expect(JSON.parse(localStorage.getItem(`openidea.editorSession.v1:${root}`)!).layout.tabs).toHaveLength(2);
+
+      const dispose = registerEditorKind({
+        kind: "testTable",
+        component: () => null,
+        title: () => "Orders",
+        restorable: true,
+      });
+      try {
+        finishFeaturesReady();
+        await restoring;
+        const tabs = useTabs.getState().panes[Object.keys(useTabs.getState().panes)[0]!]!.tabs;
+        expect(tabs.map((t) => t.input)).toEqual([expect.objectContaining({ kind: "file", path: existing }), custom]);
+        controller.saveSession();
+        expect(JSON.parse(localStorage.getItem(`openidea.editorSession.v1:${root}`)!).layout.tabs).toHaveLength(2);
+      } finally {
+        dispose();
+      }
+    } finally {
+      finishFeaturesReady();
+    }
   });
 });
 
@@ -286,6 +331,42 @@ describe("EditorController disk conflict notification", () => {
 });
 
 describe("EditorController", () => {
+  it("reports the paths of the custom documents its save wrote, like notebooks", async () => {
+    const dirty = new Set(["notebook:/p/n.ipynb"]);
+    const lifecycle = {
+      isDirty: (input: { key: string }) => dirty.has(input.key),
+      flush: async () => {},
+      save: async (input: { key: string }) => {
+        dirty.delete(input.key);
+      },
+      prepareClose: async () => {},
+      cancelClose: () => {},
+      discard: async () => {},
+      close: async () => {},
+    };
+    const stopKind = registerEditorKind({
+      kind: "save-report-notebook",
+      component: () => null,
+      title: (i) => i.key,
+      document: lifecycle as never,
+    });
+    try {
+      ctrl = new EditorController(createMemoryBackend({}));
+      ctrl.start();
+      await ctrl.openInput({ kind: "save-report-notebook", key: "notebook:/p/n.ipynb", path: "/p/n.ipynb" });
+      const written = new Set<string>();
+      await ctrl.saveAll({ written });
+      expect(written).toEqual(new Set(["/p/n.ipynb"]));
+      // A clean custom document writes nothing and reports nothing.
+      written.clear();
+      await ctrl.openInput({ kind: "save-report-notebook", key: "notebook:/p/clean.ipynb", path: "/p/clean.ipynb" });
+      await ctrl.saveAll({ written });
+      expect(written.size).toBe(0);
+    } finally {
+      stopKind();
+    }
+  });
+
   it("adopts a document a comparison window hands over and shows it in a text tab", async () => {
     const backend = createMemoryBackend({ "/p/n.ipynb": "{}\n" });
     const handed = await backend.open("/p/n.ipynb");
@@ -619,6 +700,33 @@ describe("EditorController", () => {
     }
   });
 
+  it("restarts Last Edit Location from the newest edit once the caret moved", async () => {
+    const text = Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n");
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": text }));
+    ctrl.start();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    const slot = ctrl.activeSlot!;
+    const view = slot.mount(document.createElement("div"));
+    const moveTo = (line: number) =>
+      view.dispatch({ selection: EditorSelection.cursor(view.state.doc.line(line + 1).from), userEvent: "select" });
+    for (const line of [10, 40]) {
+      moveTo(line);
+      view.dispatch({ ...view.state.replaceSelection("x"), userEvent: "input.type" });
+    }
+    moveTo(60);
+    await ctrl.lastEditLocation();
+    expect(slot.caret().line).toBe(40);
+    await ctrl.lastEditLocation();
+    expect(slot.caret().line).toBe(10);
+    moveTo(70);
+    await ctrl.lastEditLocation();
+    expect(slot.caret().line).toBe(40);
+    await ctrl.lastEditLocation();
+    expect(slot.caret().line).toBe(10);
+    await ctrl.nextEditLocation();
+    expect(slot.caret().line).toBe(40);
+  });
+
   it("goes back to the file whose last tab was just closed, then to the place before it", async () => {
     const text = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n");
     ctrl = new EditorController(createMemoryBackend({ "/p/x.ts": "x\n", "/p/a.ts": text }));
@@ -893,6 +1001,8 @@ describe("EditorController", () => {
   });
 
   it("closes read-only tabs and keeps a preview tab open from the tab menu", async () => {
+    useProject.setState({ settings: { editor: { tabs: { previewTab: true } } } });
+    onTestFinished(() => useProject.setState({ project: null, settings: null }));
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "", "/p/b.ts": "", "/p/c.ts": "" }));
     ctrl.start();
     await ctrl.openFile("/p/a.ts", { focus: false });
@@ -2247,5 +2357,67 @@ describe("closing a focused tab hands focus to its successor", () => {
     expect(await ctrl!.closeTab(pane.id, target.id)).toBe(true);
     expect(document.activeElement).toBe(successor);
     expect(useTabs.getState().panes[useTabs.getState().activePane]!.tabs.map((t) => t.input.key)).toEqual(["one"]);
+  });
+});
+
+describe("a file whose editor takes a moment to choose", () => {
+  /** A file editor provider that answers (with no editor: the file opens as text) when released. */
+  function slowProvider() {
+    let release: () => void = () => {};
+    const answered = new Promise<void>((resolve) => (release = resolve));
+    const stop = registerFileEditorProvider({
+      id: "slow-probe-test",
+      resolve: async () => {
+        await answered;
+        return null;
+      },
+    });
+    onTestFinished(stop);
+    return { release: () => release() };
+  }
+  const tabKeys = () => Object.values(useTabs.getState().panes).flatMap((p) => p.tabs.map((t) => t.input.key));
+
+  it("shows a loading tab at once, then the file in its place", async () => {
+    const probe = slowProvider();
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n", "/p/slow.ts": "two\n" }));
+    ctrl.start();
+    probe.release();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    const again = slowProvider();
+    const opening = ctrl.openFile("/p/slow.ts", { focus: false });
+    await vi.waitFor(() => expect(tabKeys()).toEqual([fileKey("/p/a.ts"), "file-loading:/p/slow.ts"]));
+    // A second click finds the loading tab instead of starting another open beside it.
+    void ctrl.openFile("/p/slow.ts", { focus: false });
+    again.release();
+    await opening;
+    await vi.waitFor(() => expect(tabKeys()).toEqual([fileKey("/p/a.ts"), fileKey("/p/slow.ts")]));
+    expect(ctrl.activePath()).toBe("/p/slow.ts");
+  });
+
+  it("opens a quickly answered file without a loading tab", async () => {
+    const seen = new Set<string>();
+    const stopWatching = useTabs.subscribe((s) => {
+      for (const pane of Object.values(s.panes)) for (const tab of pane.tabs) seen.add(tab.input.kind);
+    });
+    onTestFinished(stopWatching);
+    ctrl = new EditorController(createMemoryBackend({ "/p/quick.ts": "one\n" }));
+    ctrl.start();
+    await ctrl.openFile("/p/quick.ts", { focus: false });
+    expect(tabKeys()).toEqual([fileKey("/p/quick.ts")]);
+    expect(seen.has("file-loading")).toBe(false);
+  });
+
+  it("stops the open when the loading tab is closed first", async () => {
+    const probe = slowProvider();
+    ctrl = new EditorController(createMemoryBackend({ "/p/slow.ts": "two\n" }));
+    ctrl.start();
+    const opening = ctrl.openFile("/p/slow.ts", { focus: false });
+    await vi.waitFor(() => expect(tabKeys()).toEqual(["file-loading:/p/slow.ts"]));
+    const s = useTabs.getState();
+    const pane = s.panes[s.activePane]!;
+    useTabs.setState(closeTab(s, s.activePane, pane.tabs[0]!.id), true);
+    probe.release();
+    await opening;
+    expect(tabKeys()).toEqual([]);
   });
 });

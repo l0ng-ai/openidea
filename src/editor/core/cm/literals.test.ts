@@ -52,6 +52,10 @@ describe("lineLiteralAt", () => {
     const second = doc.indexOf("second");
     const rest = lineLiteralAt(state, second + 2)!;
     expect(state.doc.lineAt(rest.from).number).not.toBe(state.doc.lineAt(rest.to).number);
+    // `literalAt` falls back to the full tree for a literal that continues past the line window.
+    const full = literalAt(state, second + 2)!;
+    expect(full.from).toBe(open);
+    expect(full.to).toBe(doc.indexOf("`", second) + 1);
   });
 
   it("highlights the line and its line breaks, not the document", () => {
@@ -66,6 +70,10 @@ describe("lineLiteralAt", () => {
       expect(lineLiteralAt(state, pos)?.kind).toBe("string");
       const covered = windows().map(([from, to]) => to! - from!);
       expect(Math.max(...covered)).toBeLessThanOrEqual(line.length + 2);
+      highlighted.mockClear();
+      expect(literalAt(state, pos)?.kind).toBe("string");
+      const pointCovered = windows().map(([from, to]) => to! - from!);
+      expect(Math.max(...pointCovered)).toBeLessThanOrEqual(line.length + 2);
       return covered.length;
     });
     expect(sizes[1]).toBe(sizes[0]);

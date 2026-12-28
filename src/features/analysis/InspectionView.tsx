@@ -4,10 +4,10 @@
  */
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, relativePath, useProject } from "@/platform/project";
+import { AtResult, ResultLine, currentRange, resultAt } from "@/editor/resultPositions";
 import { tx } from "@/platform/i18n";
 import { diagnosticInspection, producerOf, type InspectionRef } from "@/platform/inspections";
 import { problemControls } from "@/platform/inspectionControls";
@@ -42,6 +42,7 @@ import {
   type InspectionProblem,
   type SeverityKey,
 } from "./inspect";
+import { useInspectionOptions } from "./inspectionOptions";
 import styles from "./Analysis.module.css";
 
 type Node =
@@ -55,58 +56,6 @@ const SEVERITY_LABEL: Record<SeverityKey, string> = {
   warning: "Warnings",
   info: "Weak warnings and hints",
 };
-
-// ---------------------------------------------------------------------------
-// View options (persisted), in the tool window's ⋮ menu. IDEA's defaults:
-// grouped by inspection, no autoscroll.
-
-const OPTIONS_KEY = "openidea.inspection.view.v1";
-
-interface InspectionOptions {
-  groupBySeverity: boolean;
-  autoscroll: boolean;
-}
-
-function loadOptions(): Partial<InspectionOptions> {
-  try {
-    return JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}") as Partial<InspectionOptions>;
-  } catch {
-    return {};
-  }
-}
-
-export const useInspectionOptions = create<InspectionOptions>(() => ({
-  groupBySeverity: false,
-  autoscroll: false,
-  ...loadOptions(),
-}));
-
-useInspectionOptions.subscribe((s) => {
-  try {
-    globalThis.localStorage?.setItem(OPTIONS_KEY, JSON.stringify(s));
-  } catch {
-    /* storage unavailable */
-  }
-});
-
-/** The Inspection Results tool window's ⋮ menu entries. */
-export function useInspectionHeaderMenu(): MenuItem[] {
-  const o = useInspectionOptions();
-  return [
-    {
-      id: "groupBySeverity",
-      label: "Group by Severity",
-      checked: o.groupBySeverity,
-      run: () => useInspectionOptions.setState({ groupBySeverity: !o.groupBySeverity }),
-    },
-    {
-      id: "autoscroll",
-      label: "Autoscroll to Source",
-      checked: o.autoscroll,
-      run: () => useInspectionOptions.setState({ autoscroll: !o.autoscroll }),
-    },
-  ];
-}
 
 const SEVERITY_RANK: Record<SeverityKey, number> = { error: 0, warning: 1, info: 2 };
 
@@ -196,8 +145,9 @@ const inspectionMenu = (inspection: InspectionRef | null): MenuItem[] =>
   inspection ? [{ kind: "separator" }, ...problemControls(inspection)] : [];
 
 function open(p: InspectionProblem, focus = true): Promise<void> {
+  const { line, col } = currentRange(resultAt(p.d.range));
   return editorService().openFile(p.path, {
-    selection: { line: p.d.range.start.line, col: p.d.range.start.col },
+    selection: { line, col },
     focus,
     preview: !focus,
   });
@@ -247,7 +197,8 @@ export function InspectionHeaderActions() {
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 export function InspectionView() {
-  const { files, running, total, done, summary, scopeLabel, error, excluded, toggled, expandAll } = useInspection();
+  const { files, running, total, done, summary, scopeLabel, error, excluded, toggled, expandAll, maskFallback } =
+    useInspection();
   const bySeverity = useInspectionOptions((o) => o.groupBySeverity);
   const root = useProject((s) => s.project?.root ?? "");
   const roots = useMemo(() => buildInspectionNodes(groupInspection(files.values()), bySeverity), [files, bySeverity]);
@@ -329,18 +280,25 @@ export function InspectionView() {
         return (
           <span className={clsx(styles.row, off)} title={n.p.d.message}>
             <span className={styles.message}>{n.p.d.message.split("\n")[0]}</span>
-            <span className={styles.resultMeta}>:{n.p.d.range.start.line + 1}</span>
+            <span className={styles.resultMeta}>
+              :<ResultLine path={n.p.path} result={resultAt(n.p.d.range)} />
+            </span>
           </span>
         );
     }
   };
 
   const status = running
-    ? `Inspecting ${scopeLabel ?? ""}… ${done}/${total || "?"} files`
+    ? total
+      ? `Inspecting ${scopeLabel ?? ""}… ${done}/${total} files`
+      : `Inspecting ${scopeLabel ?? ""}… ${plural(done, "file")}`
     : summary
-      ? `${scopeLabel}: ${plural(summary.problems, "problem")} in ${plural(summary.files, "file")}` +
-        (summary.skipped ? `, ${summary.skipped} without a language server` : "") +
-        (summary.failed ? `, ${summary.failed} failed` : "") +
+      ? `${scopeLabel}: ${plural(summary.problems, "problem")}` +
+        (maskFallback
+          ? ` (${tx("file mask applied to results only")})`
+          : ` in ${plural(summary.files, "file")}` +
+            (summary.skipped ? `, ${summary.skipped} without a language server` : "") +
+            (summary.failed ? `, ${summary.failed} failed` : "")) +
         (summary.cancelled ? " (stopped)" : "") +
         (excluded.size ? `, ${excluded.size} excluded` : "")
       : null;
@@ -504,7 +462,9 @@ function ProblemDetails({ node, root }: { node: Node | null; root: string }) {
           ))}
           {pathParts.at(-1)}
           <span className={styles.detailsCoordinates}>
-            :{p.d.range.start.line + 1}:{p.d.range.start.col + 1}
+            <AtResult path={p.path} result={resultAt(p.d.range)}>
+              {({ line, col }) => `:${line + 1}:${col + 1}`}
+            </AtResult>
           </span>
         </div>
         <p className={clsx(styles.detailsMessage, selectableText)}>{p.d.message}</p>

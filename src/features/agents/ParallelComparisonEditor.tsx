@@ -61,6 +61,7 @@ import {
   swapAcceptedChanges,
   unacceptChanges,
   useAgents,
+  useVisibleProviders,
 } from "./store";
 import { taskMenu } from "./taskActions";
 import styles from "./ParallelComparison.module.css";
@@ -308,9 +309,10 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   const [sending, setSending] = useState(false);
   const [expandedAttempt, setExpandedAttempt] = useState<number | null>(null);
 
+  const visible = useVisibleProviders();
   const installedProviders = useMemo(
-    () => providers.filter((p) => p.installed || p.source.kind !== "builtin" || p.commandOverridden),
-    [providers],
+    () => visible.filter((p) => p.installed || p.source.kind !== "builtin" || p.commandOverridden),
+    [visible],
   );
   const [judgeProviderId, setJudgeProviderId] = useState<string>(
     () => draft.compareJudge?.provider ?? draft.provider ?? installedProviders[0]?.id ?? "claude",
@@ -322,7 +324,12 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   const scrollerRef = useRef<HTMLDivElement>(null);
   const composerKey = compareKey(batchId);
   const composer = useAgents((s) => s.composers.get(composerKey)) ?? emptyDraft();
-  const { fontZoom, zoomStyle, indicator } = useAgentFontZoomSurface(rootRef, composerKey, false, attempts.length > 0);
+  const { fontZoom, zoomStyle, customChat, indicator } = useAgentFontZoomSurface(
+    rootRef,
+    composerKey,
+    false,
+    attempts.length > 0,
+  );
 
   // Load judge entries whenever a judge task exists.
   useEffect(() => {
@@ -589,7 +596,7 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   ];
 
   return (
-    <div ref={rootRef} className={styles.root} style={zoomStyle}>
+    <div ref={rootRef} className={styles.root} style={zoomStyle} data-agent-custom-chat={customChat ? "" : undefined}>
       <div
         className={styles.header}
         data-testid="comparison-header"

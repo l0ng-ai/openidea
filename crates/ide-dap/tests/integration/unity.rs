@@ -112,7 +112,14 @@ async fn real_editor_attach_breakpoint_step_variables_and_detach() {
         .set_breakpoints(
             "smoke",
             source.clone(),
-            vec![Breakpoint { line, condition: None, hit_condition: None, log_message: None, enabled: true }],
+            vec![Breakpoint {
+                line,
+                condition: None,
+                hit_condition: None,
+                log_message: None,
+                suspend_thread: false,
+                enabled: true,
+            }],
         )
         .await
         .unwrap();
@@ -130,6 +137,7 @@ async fn real_editor_attach_breakpoint_step_variables_and_detach() {
                     serde_json::json!({ "name": format!("Unity Editor ({pid})"), "__exceptionOptions": [] })
                         .to_string(),
                 ),
+                elevated: false,
             },
             SessionOwner::new("smoke", sink.clone()),
             |_| Some(adapter.clone()),

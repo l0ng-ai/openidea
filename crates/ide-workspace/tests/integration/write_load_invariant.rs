@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 #[test]
 fn every_accepted_write_loads_back() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     // Layout: base/{proj, proj/sub, ws, other}
     let proj = base.join("proj");
     let sub = base.join("proj/sub");

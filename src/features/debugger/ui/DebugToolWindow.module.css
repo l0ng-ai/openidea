@@ -12,10 +12,25 @@
   height: 100%;
 }
 
+.sessionHeader {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
 .sessionTabs {
+  flex: 1;
   min-width: 0;
   border: 0;
   background: none;
+}
+
+.sessionChildren {
+  flex: none;
+  max-width: 220px;
+  font-size: var(--fs-ui);
 }
 
 .toolbar {
@@ -401,4 +416,48 @@
 .serviceView > * {
   flex: 1;
   min-height: 0;
+}
+
+/* A folded command line: its program and ` ...` (IDEA's command line folding). */
+.commandFold {
+  color: var(--fg-fold-placeholder);
+  background: var(--bg-fold-placeholder);
+  border: none;
+  border-radius: 3px;
+  padding: 0 6px 0 2px;
+  font: inherit;
+}
+.commandFold:hover {
+  color: var(--fg);
+}
+/* Folds an expanded command line again, in the gutter before it. */
+.commandFoldToggle {
+  display: inline-grid;
+  place-items: center;
+  width: var(--space-3);
+  margin-inline-start: calc(-1 * var(--space-3));
+  padding: 0;
+  color: var(--fg-subtle);
+  background: none;
+  border: none;
+}
+.commandFoldToggle:hover {
+  color: var(--fg);
+}
+/* Folds an expanded command line again from its end, as IDEA's gutter marks a fold's end too. */
+.commandFoldEnd {
+  display: inline-grid;
+  place-items: center;
+  width: var(--space-3);
+  margin-inline-start: 1ch;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-small);
+  background: none;
+  color: var(--fg-faint);
+  vertical-align: middle;
+}
+.commandFoldEnd:hover {
+  color: var(--fg);
+  background: var(--bg-fold-placeholder);
 }

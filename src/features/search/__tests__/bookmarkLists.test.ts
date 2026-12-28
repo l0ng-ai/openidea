@@ -7,7 +7,6 @@ import {
   loadBookmarks,
   moveBookmarks,
   renameList,
-  renamePathBookmarks,
   setDefaultList,
   toggleBookmark,
   togglePathBookmarks,
@@ -41,7 +40,14 @@ describe("bookmark lists", () => {
   it("moves bookmarks between lists and changes the default", () => {
     const { data: d0, id } = createList(data(), "Two");
     let d = togglePathBookmarks(d0, [{ path: "/p/src", dir: true }], 5);
-    d = moveBookmarks(d, [{ path: "/p/a.ts", line: 1 }, { path: "/p/src" }], id);
+    d = moveBookmarks(
+      d,
+      [
+        { path: "/p/a.ts", line: 1 },
+        { path: "/p/src", dir: true },
+      ],
+      id,
+    );
     expect(d.items[0]!.list).toBe(id);
     expect(d.paths[0]!.list).toBe(id);
     // Unknown target lists are ignored.
@@ -62,7 +68,7 @@ describe("bookmark lists", () => {
     expect(last.lists).toEqual([{ id: DEFAULT_LIST_ID, name: "fresh" }]);
   });
 
-  it("toggles file / folder bookmarks together and follows removals", () => {
+  it("toggles file / folder bookmarks together", () => {
     let d = togglePathBookmarks(data(), [{ path: "/p/x.ts", dir: false }], 1);
     d = togglePathBookmarks(
       d,
@@ -78,9 +84,16 @@ describe("bookmark lists", () => {
       { path: "/p/dir", dir: true },
     ]);
     expect(d.paths).toEqual([]);
-    const paths = togglePathBookmarks(data(), [{ path: "/p/dir/f.ts", dir: false }]).paths;
-    expect(renamePathBookmarks(paths, "/p/dir", "/p/new").map((p) => p.path)).toEqual(["/p/new/f.ts"]);
-    expect(renamePathBookmarks(paths, "/p/dir", null)).toEqual([]);
+  });
+
+  it("tells a file from a folder that has its path on another branch", () => {
+    const file = { path: "/p/config", dir: false };
+    const folder = { path: "/p/config", dir: true };
+    const { data: d0, id } = createList(togglePathBookmarks(data(), [file], 1), "Other");
+    const both = togglePathBookmarks(d0, [folder], 2);
+    expect(both.paths).toMatchObject([file, folder]);
+    expect(moveBookmarks(both, [folder], id).paths.map((b) => b.list)).toEqual([DEFAULT_LIST_ID, id]);
+    expect(togglePathBookmarks(both, [folder]).paths).toMatchObject([file]);
   });
 
   it("groups a list's folders, bookmarked files and line bookmarks", () => {

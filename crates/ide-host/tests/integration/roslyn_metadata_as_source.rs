@@ -100,7 +100,7 @@ async fn roslyn_navigates_into_decompiled_libraries() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("app");
     write(
         &root.join("Lib/Lib.csproj"),

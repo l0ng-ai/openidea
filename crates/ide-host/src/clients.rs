@@ -8,6 +8,7 @@
 //! client that names it.
 
 use crate::Host;
+use crate::coalesce::{Room, WindowSinks};
 use crate::rpc::{EventMessage, PeerHandle};
 use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink};
 use ide_jsonrpc::Peer;
@@ -156,6 +157,18 @@ impl Clients {
         Arc::new(WindowSink { clients: self.clone(), window })
     }
 
+    /// [`Self::sink`] for every window, with diagnostics that wait while the window's client has
+    /// a busy queue (see [`crate::coalesce`]).
+    pub fn window_sinks(clients: &Arc<Self>, runtime: tokio::runtime::Handle) -> WindowSinks {
+        let clients = clients.clone();
+        WindowSinks::new(runtime, move |window| {
+            let sink = clients.sink(window.to_owned());
+            let (clients, window) = (clients.clone(), window.to_owned());
+            let room: Room = Box::new(move || clients.target(&window).is_none_or(|(peer, _)| peer.has_write_room()));
+            (sink, room)
+        })
+    }
+
     /// Forgets connection `generation` and cleans up its windows under `transitions`,
     /// unless a replacement connection already removed and cleaned up after it.
     pub fn leave(&self, host: &Host, generation: u64) {
@@ -177,18 +190,21 @@ impl Clients {
         host.clients_left(&mine, &|w| !mine(w) && self.connected(w), false);
     }
 
-    fn route(&self, window: &str, event: IdeEvent) {
+    /// The connection that shows server window `window`, and its client's name of the window.
+    fn target(&self, window: &str) -> Option<(Peer, String)> {
         let inner = self.inner.read();
         // A desktop's own name wins over a phone's scope: a phone's window opened through a desktop is the desktop's.
-        let target = inner
+        inner
             .iter()
             .filter(|c| matches!(c.kind, ClientKind::Desktop(Some(_))))
             .chain(inner.iter().filter(|c| matches!(c.kind, ClientKind::Phone(_))))
             .chain(inner.iter().filter(|c| c.kind == ClientKind::Desktop(None)))
-            .find_map(|c| Some((c.peer.clone(), c.kind.own_window(window)?)));
-        drop(inner);
-        if let Some((peer, own)) = target {
-            let _ = peer.notify("event", EventMessage { window: Some(own.to_owned()), event });
+            .find_map(|c| Some((c.peer.clone(), c.kind.own_window(window)?.to_owned())))
+    }
+
+    fn route(&self, window: &str, event: IdeEvent) {
+        if let Some((peer, own)) = self.target(window) {
+            let _ = peer.notify("event", EventMessage { window: Some(own), event });
         }
     }
 }
@@ -283,5 +299,50 @@ mod tests {
         main_peer.kill();
         sync_peer.kill();
         browse_peer.kill();
+    }
+
+    /// The sink the daemon gives a window.
+    fn sink_under_test(clients: &Arc<Clients>) -> SharedSink {
+        Clients::window_sinks(clients, tokio::runtime::Handle::current()).sink("laptop|main")
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_diagnostics_does_not_disconnect_a_slow_daemon_client() {
+        use std::time::Duration;
+
+        const FILES: usize = 5_000;
+        let clients = Arc::new(Clients::default());
+        let (client_io, server) = tokio::io::duplex(64 * 1024);
+        let (reader, writer) = tokio::io::split(server);
+        let peer = Peer::connect_bounded(reader, writer, Arc::new(ide_jsonrpc::NoopHandler), Duration::from_secs(60));
+        clients.add(peer.clone(), ClientKind::Desktop(Some("laptop".into())));
+
+        let sink = sink_under_test(&clients);
+        for file in 0..FILES {
+            sink.emit(IdeEvent::Diagnostics {
+                path: format!("/p/{file}.rs").as_str().into(),
+                source: "rust-analyzer".into(),
+                items: Vec::new(),
+            });
+        }
+        // An overflow only cancels the connection; a background task closes it.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!peer.is_closed(), "a client that is only slow was disconnected");
+
+        let mut client = tokio::io::BufReader::new(client_io);
+        let mut received = std::collections::HashSet::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while received.len() < FILES {
+                let body = ide_jsonrpc::framing::read_message(&mut client).await.unwrap().expect("connection closed");
+                let message: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let message: EventMessage = serde_json::from_value(message["params"].clone()).unwrap();
+                assert_eq!(message.window.as_deref(), Some("main"));
+                if let IdeEvent::Diagnostics { path, .. } = message.event {
+                    received.insert(path);
+                }
+            }
+        })
+        .await
+        .expect("diagnostics of every file");
     }
 }

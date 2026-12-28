@@ -11,6 +11,7 @@
 mod actor;
 pub mod indexing;
 mod limiter;
+mod plugin_stderr;
 mod runtime;
 mod sandbox;
 pub mod search;
@@ -20,8 +21,9 @@ mod wit_host;
 pub use actor::{Actor, ActorError, Pending};
 pub use runtime::review;
 pub use runtime::{
-    API_VERSION, CANCELLED, CallCancel, CallError, GuestError, HostApi, MAX_CLIPBOARD_BYTES, PluginEngine, Runtime,
-    RuntimeSetup, SettingsTarget, check_api, component_api, host_api,
+    API_VERSION, ApiCall, CANCELLED, CallCancel, CallError, GuestError, HostApi, MAX_CLIPBOARD_BYTES, PluginEngine,
+    Runtime, RuntimeSetup, SettingsTarget, SoftBudgetLogThrottle, TimeoutDiagnostics, check_api, component_api,
+    host_api,
 };
 pub use sandbox::{
     MAX_READ_BYTES, Refusal, inside_root, inside_roots, read_text, resolve_granted, resolve_in_root, resolve_in_roots,

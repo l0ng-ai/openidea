@@ -2,7 +2,7 @@
 
 use super::{
     PluginEvent, PluginEventSink,
-    network_inbox::{Inbox, Push},
+    network_inbox::{Inbox, Payload, Push},
 };
 use futures::{SinkExt, StreamExt};
 use ide_core::{
@@ -45,9 +45,19 @@ pub enum ConnectError {
     Failed(String),
 }
 
+impl Payload for Message {
+    fn size(&self) -> usize {
+        self.len()
+    }
+    // Built from compacted payloads in `WebSocketHub::send` and `send_text`.
+    fn compact(self) -> Self {
+        self
+    }
+}
+
 struct Connection {
     plugin: String,
-    outgoing: Arc<Inbox>,
+    outgoing: Arc<Inbox<Message>>,
     incoming: Arc<Inbox>,
     wake: Notify,
     stop: watch::Sender<bool>,
@@ -171,9 +181,19 @@ impl WebSocketHub {
         result
     }
 
+    /// Queues a binary frame.
     pub fn send(&self, plugin: &str, connection: ConnectionId, bytes: Vec<u8>) -> Result<(), String> {
+        self.queue(plugin, connection, Message::Binary(bytes.compact().into()))
+    }
+
+    /// Queues a text frame, in order with binary ones.
+    pub fn send_text(&self, plugin: &str, connection: ConnectionId, text: String) -> Result<(), String> {
+        self.queue(plugin, connection, Message::Text(String::from(text.into_boxed_str()).into()))
+    }
+
+    fn queue(&self, plugin: &str, connection: ConnectionId, message: Message) -> Result<(), String> {
         let connection = self.connection(plugin, connection)?;
-        match connection.outgoing.push(bytes) {
+        match connection.outgoing.push(message) {
             Push::Wake => {
                 connection.wake.notify_one();
                 Ok(())
@@ -335,8 +355,8 @@ async fn run_socket<S>(
             _ = connection.wake.notified() => {
                 let batch = connection.outgoing.drain(DRAIN_BATCH);
                 let mut failed = false;
-                for bytes in batch.messages {
-                    if writer.send(Message::Binary(bytes.into())).await.is_err() {
+                for message in batch.messages {
+                    if writer.send(message).await.is_err() {
                         failed = true;
                         break;
                     }
@@ -349,8 +369,8 @@ async fn run_socket<S>(
                     let mut failed = false;
                     loop {
                         let batch = connection.outgoing.drain(DRAIN_BATCH);
-                        for bytes in batch.messages {
-                            if writer.send(Message::Binary(bytes.into())).await.is_err() {
+                        for message in batch.messages {
+                            if writer.send(message).await.is_err() {
                                 failed = true;
                                 break;
                             }
@@ -408,7 +428,8 @@ mod tests {
         Ok(response)
     }
 
-    async fn server() -> (String, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+    /// Records the data frames the server receives, text and binary, in order.
+    async fn server() -> (String, tokio::task::JoinHandle<Vec<Message>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/socket", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
@@ -418,7 +439,7 @@ mod tests {
             let mut messages = Vec::new();
             while let Ok(Some(message)) = tokio::time::timeout(Duration::from_secs(2), reader.next()).await {
                 match message.unwrap() {
-                    Message::Binary(bytes) => messages.push(bytes.to_vec()),
+                    message @ (Message::Binary(_) | Message::Text(_)) => messages.push(message),
                     Message::Close(_) => break,
                     _ => {}
                 }
@@ -523,7 +544,36 @@ mod tests {
             .unwrap();
         hub.send("plugin", connection, b"message".to_vec()).unwrap();
         hub.disconnect("plugin", connection).unwrap();
-        assert_eq!(server.await.unwrap(), [b"message"]);
+        assert_eq!(server.await.unwrap(), [Message::Binary(b"message".to_vec().into())]);
+    }
+
+    #[tokio::test]
+    async fn text_and_binary_messages_keep_their_frame_type_and_order() {
+        let (url, server) = server().await;
+        let hub = WebSocketHub::default();
+        let connection = hub
+            .connect(
+                "plugin",
+                "/project",
+                &url,
+                &[("authorization".into(), "Bearer test".into())],
+                "openidea.test.v1",
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+        hub.send_text("plugin", connection, r#"{"type":"hello"}"#.into()).unwrap();
+        hub.send("plugin", connection, vec![0, 159, 146, 150]).unwrap();
+        hub.send_text("plugin", connection, "héllo ✓".into()).unwrap();
+        hub.disconnect("plugin", connection).unwrap();
+        assert_eq!(
+            server.await.unwrap(),
+            [
+                Message::Text(r#"{"type":"hello"}"#.into()),
+                Message::Binary(vec![0, 159, 146, 150].into()),
+                Message::Text("héllo ✓".into()),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -617,10 +667,11 @@ mod tests {
         hub.0.connections.lock().insert(1, connection.clone());
 
         assert!(hub.send("other-plugin", 1, b"cross-plugin".to_vec()).is_err());
+        assert!(hub.send_text("other-plugin", 1, "cross-plugin".into()).is_err());
         assert!(hub.drain("other-plugin", 1, 1).is_err());
         assert!(hub.send("plugin", 1, b"first".to_vec()).is_ok());
-        assert!(hub.send("plugin", 1, b"second".to_vec()).unwrap_err().contains("rejected"));
-        assert_eq!(connection.outgoing.drain(1).messages, [b"first"]);
+        assert!(hub.send_text("plugin", 1, "second".into()).unwrap_err().contains("rejected"));
+        assert_eq!(connection.outgoing.drain(1).messages, [Message::Binary(b"first".to_vec().into())]);
     }
 
     #[test]

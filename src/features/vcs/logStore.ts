@@ -1,5 +1,5 @@
 /** Git log tool window state: filters, paged commits, graph, selection. */
-import { branchesByRepo, commitKey, commitRepo, mergeRepoLogs, type RepoCommit } from "./multiRoot";
+import { commitKey, commitRepo, mergeRepoLogs, type RepoCommit } from "./multiRoot";
 import { create } from "zustand";
 import { useContext } from "react";
 import { LogIdContext } from "./logContext";
@@ -22,11 +22,13 @@ import { clearConsole, errorMessage } from "./ops";
 import {
   branchLines,
   cachedGitBranches,
+  cachedGitTags,
   currentRepo,
   currentRepoRoot,
   knownGitBranches,
   repoName,
   repoOf,
+  tagLines,
   useVcs,
   vcsKindOf,
 } from "./store";
@@ -34,7 +36,7 @@ import { chooseLogCommit } from "./CommitChooser";
 import { presentLogGraph } from "./logPresentation";
 import { toggleBookmark, updateBookmarks, useBookmarks } from "@/features/search/bookmarks/store";
 import { commitBookmarkPath, parseCommitBookmark } from "./logBookmarks";
-import { authorLabel, stripSlash } from "./model";
+import { authorLabel, baseName, stripSlash } from "./model";
 import { chooseRepositoryRevision } from "./RevisionChooser";
 import { expandLogAuthors, fetchLogUsers, forgetLogUsers } from "./log/logUsers";
 
@@ -132,8 +134,8 @@ function parseFragments(value: unknown): LogFragments {
 /** A log tab of its own (IDEA's "History: file" / "Log: branch" tabs): its own filters and view. */
 export interface LogTab {
   id: string;
-  kind: "history" | "branch" | "log" | "external" | "update";
-  /** What it shows (the file path or the branch); opening the same again selects the tab. */
+  kind: "history" | "folders" | "branch" | "log" | "external" | "update";
+  /** What it shows (the file path, the folders' names or the branch); opening the same again selects the tab. */
   target: string;
   repo?: string | null;
   repositories?: string[];
@@ -573,6 +575,31 @@ function comparisonFilters(filters: LogFilters, tab: LogTab | undefined): LogFil
     : filters;
 }
 
+/** The folders a "folders" tab shows: those of its Paths filter, or whole repositories. */
+function shownFolders({ path, paths, repositories }: Partial<LogFilters>): string[] {
+  return path ? [path] : ((paths?.length ? paths : repositories) ?? []);
+}
+
+/** The history of a file or folders without its path is the log; several folders name their tab. */
+function historyTab(tab: LogTab, filters: LogFilters): LogTab {
+  if (tab.kind === "folders") {
+    const shown = shownFolders(filters);
+    const names = shown.length ? shown : useVcs.getState().roots;
+    const target = names.map(baseName).join(", ");
+    return shown.length && target === tab.target ? tab : { ...tab, kind: shown.length ? "folders" : "log", target };
+  }
+  return tab.kind !== "history" || filters.path || filters.paths?.length
+    ? tab
+    : { ...tab, kind: "log", target: baseName(tab.repo ?? tab.target) };
+}
+
+/** New filters for the shown log, with its tab following them. */
+function filterPatch(s: LogState, filters: LogFilters): Pick<LogState, "filters" | "logTabs"> {
+  const tab = s.logTabs.find((t) => t.id === s.shownLog);
+  const next = tab && historyTab(tab, filters);
+  return { filters, logTabs: next === tab ? s.logTabs : s.logTabs.map((t) => (t === tab ? next! : t)) };
+}
+
 /** Selects a content tab of the Git tool window; a log tab brings its own filters and commits. */
 export function selectGitTab(id: string) {
   if (isLogTab(id)) showLogView(id);
@@ -613,13 +640,27 @@ export function openLogTab(
         ? (historyRepo(target) ??
           active?.repositories?.find((repo) => target === repo || target.startsWith(`${repo}/`)) ??
           (active?.repo && target.startsWith(`${active.repo}/`) ? active.repo : null))
-        : (active?.repo ?? (kind === "log" ? null : currentRepoRoot()));
+        : kind === "folders"
+          ? null // each folder is looked up in the repository that owns it now
+          : (active?.repo ?? (kind === "log" ? null : currentRepoRoot()));
   // In a project of several repositories a branch tab keeps all of them in the Paths filter,
   // preset to the branch's repository, so clearing filters shows the others.
   const branchRepo =
     kind === "branch" && !repositories?.length && !active?.readOnly && repo && useVcs.getState().roots.length > 1
       ? repo
       : undefined;
+  const showsTarget = (id: string) => {
+    const { path, paths } = logState(id).filters;
+    const shown = path ? [path] : paths;
+    return shown?.length === 1 && shown[0] === target;
+  };
+  const foldersKey = (filters: Partial<LogFilters>) => JSON.stringify(shownFolders(filters).toSorted());
+  const reveal = (id: string) => {
+    if (location === "editor" && maybeEditorService()) {
+      showLogView(id);
+      void maybeEditorService()!.openInput({ kind: "git-log", key: `git-log:${id}`, data: { id, label: target } });
+    } else selectGitTab(id);
+  };
   const existing =
     kind !== "log" &&
     kind !== "update" &&
@@ -628,13 +669,17 @@ export function openLogTab(
       .logTabs.find(
         (t) =>
           t.kind === kind &&
-          (kind === "external" && repositories?.length
-            ? JSON.stringify([...(t.repositories ?? (t.repo ? [t.repo] : []))].sort()) ===
-              JSON.stringify([...repositories].sort())
-            : t.target === target && (branchRepo ? t.branchRepo === branchRepo : !t.branchRepo && t.repo === repo)),
+          (t.location ?? "toolWindow") === location &&
+          (kind !== "history" || showsTarget(t.id)) &&
+          (kind === "folders"
+            ? foldersKey(logState(t.id).filters) === foldersKey(initialFilters ?? {})
+            : kind === "external" && repositories?.length
+              ? JSON.stringify([...(t.repositories ?? (t.repo ? [t.repo] : []))].sort()) ===
+                JSON.stringify([...repositories].sort())
+              : t.target === target && (branchRepo ? t.branchRepo === branchRepo : !t.branchRepo && t.repo === repo)),
       );
   if (existing) {
-    selectGitTab(existing.id);
+    reveal(existing.id);
     return existing.id;
   }
   const id = `${kind}:${++tabSeq}`;
@@ -651,7 +696,7 @@ export function openLogTab(
           ...initialFilters,
         };
   const view = freshView(filters);
-  if (kind === "history") view.options = { ...view.options, showOnlyAffected: true };
+  if (kind === "history" || kind === "folders") view.options = { ...view.options, showOnlyAffected: true };
   parked.set(id, view);
   useGitLog.setState((s) => ({
     logTabs: [
@@ -664,15 +709,19 @@ export function openLogTab(
         repositories,
         ...(branchRepo ? { branchRepo } : {}),
         location,
-        readOnly: kind === "external" || active?.readOnly === true,
+        readOnly: kind === "external" || (kind !== "folders" && active?.readOnly === true),
       },
     ],
   }));
-  if (location === "editor" && maybeEditorService()) {
-    showLogView(id);
-    void maybeEditorService()!.openInput({ kind: "git-log", key: `git-log:${id}`, data: { id, label: target } });
-  } else selectGitTab(id);
+  reveal(id);
   return id;
+}
+
+/** Show History of several folders, or of several repositories: a log filtered by them, as in IDEA. */
+export function openFoldersHistory(paths: string[]): string {
+  const { roots } = useVcs.getState();
+  const filters = paths.every((path) => roots.includes(path)) ? { repositories: paths } : { paths };
+  return openLogTab("folders", paths.map(baseName).join(", "), "toolWindow", undefined, filters);
 }
 
 /** Closes a log tab; when it was shown, the main Log comes back. */
@@ -781,6 +830,13 @@ export function installGitLog(): () => void {
       void reloadLog({ preserve: true });
     }
   });
+  // The MCP `set_git_log_filter` tool: one full value per filter, like the filter bar's chips.
+  const offLogFilter = onIdeEvent("vcsLogFilterChanged", (e) => {
+    if (e.root !== useVcs.getState().root) return;
+    if (e.branches) setLogBranches(e.branches);
+    // The Paths chip shows `paths` (with `path` as its single-path form); clear both.
+    if (e.paths) setLogFilters({ paths: e.paths, path: null });
+  });
   return () => {
     saveLogSession(useVcs.getState().root);
     cancelLogRequests();
@@ -789,6 +845,7 @@ export function installGitLog(): () => void {
     unsubscribeBookmarks();
     unsubscribeVcs();
     offMailmap();
+    offLogFilter();
     document.removeEventListener("focusin", trackFocus);
     setContext("vcsLogFocus", false);
   };
@@ -891,7 +948,7 @@ function restoreLogSession(root: string | null) {
             typeof tab === "object" &&
             typeof tab.id === "string" &&
             typeof tab.target === "string" &&
-            ["history", "branch", "log", "external", "update"].includes(tab.kind) &&
+            ["history", "folders", "branch", "log", "external", "update"].includes(tab.kind) &&
             (tab.repo == null || typeof tab.repo === "string") &&
             (tab.comparison == null ||
               (typeof tab.comparison.from === "string" && typeof tab.comparison.to === "string")),
@@ -920,6 +977,7 @@ function restoreLogSession(root: string | null) {
     for (const tab of tabs) {
       if (tab.comparison && !parked.has(tab.id)) parked.set(tab.id, freshView(comparisonFilters(emptyFilters(), tab)));
     }
+    const logTabs = tabs.map((tab) => historyTab(tab, parked.get(tab.id)?.filters ?? emptyFilters()));
     const id = typeof value.active === "string" && ids.has(value.active) ? value.active : "log";
     const view = parked.get(id) ?? freshView(emptyFilters());
     parked.delete(id);
@@ -931,7 +989,7 @@ function restoreLogSession(root: string | null) {
             Object.entries(value.bookmarks).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
           )
         : {};
-    useGitLog.setState({ ...state, tab: id, shownLog: id, logTabs: tabs, branchScope: root, bookmarks });
+    useGitLog.setState({ ...state, tab: id, shownLog: id, logTabs, branchScope: root, bookmarks });
   } catch {
     /* Invalid or newer state starts with a fresh log. */
   } finally {
@@ -1041,12 +1099,15 @@ export function setLogFilters(patch: Partial<LogFilters>) {
   const kept = selected ? commits.find((c) => commitKey(c) === selected) : undefined;
   useGitLog.setState({ seek: kept ? { repo: commitRepo(kept) ?? currentRepo(), id: kept.id } : null });
   rememberRecentFilters(useGitLog.getState().filters);
-  useGitLog.setState((s) => ({
-    filters: comparisonFilters(
-      { ...s.filters, ...("branches" in patch ? { range: null, branchTargets: undefined } : {}), ...patch },
-      s.logTabs.find((tab) => tab.id === s.shownLog),
+  useGitLog.setState((s) =>
+    filterPatch(
+      s,
+      comparisonFilters(
+        { ...s.filters, ...("branches" in patch ? { range: null, branchTargets: undefined } : {}), ...patch },
+        s.logTabs.find((tab) => tab.id === s.shownLog),
+      ),
     ),
-  }));
+  );
   // History of a file in another repository: that repository's log.
   void reloadLog().then(() => {
     const s = useGitLog.getState();
@@ -1205,6 +1266,149 @@ export function loadNewer(id = useGitLog.getState().shownLog): Promise<void> {
   return loadPage(false, id, true);
 }
 
+/** Shows the newest commits of the current filters, without loading those before the loaded ones. */
+export async function goToLogTop(id = useGitLog.getState().shownLog): Promise<void> {
+  setViewState(id, { seek: null });
+  await reloadLog({}, id);
+  const first = logState(id).commits[0];
+  if (first && useGitLog.getState().shownLog === id) selectCommit(commitKey(first), true);
+}
+
+/** A filter name that is a commit hash: git resolves (or rejects) it; the ref lists cannot tell. */
+const isRevisionLike = (ref: string) => /^[0-9a-f]{7,40}$/i.test(ref);
+
+/**
+ * A filter entry naming one concrete branch. Everything else — HEAD, exclusions, ranges, hashes,
+ * rev expressions and patterns (ide-vcs treats names no revision resolves that carry pattern
+ * metacharacters as regexes) — is left for git/ide-vcs to resolve instead of judged against a
+ * branch or tag list.
+ */
+export const isPlainBranchRef = (ref: string) =>
+  ref !== "HEAD" &&
+  !ref.startsWith("-") &&
+  !ref.includes("..") &&
+  !isRevisionLike(ref) &&
+  !/[\s~^:?*+.[\]()|@$\\{}]/.test(ref);
+
+/**
+ * Whether `ref` names one of `names` — a short branch (`x`) or git's longer spelling
+ * (`heads/x`, `refs/heads/x`, `remotes/x`). `tags` only matches the tag spellings.
+ */
+export function holdsName(names: ReadonlySet<string>, kind: "branches" | "tags", ref: string): boolean {
+  if (names.has(ref)) return true;
+  const form = /^(?:refs\/)?(heads|tags|remotes)\/(.+)$/.exec(ref);
+  const name = form?.[2];
+  if (!name) return false;
+  return kind === "tags" ? form[1] === "tags" && names.has(name) : form[1] !== "tags" && names.has(name);
+}
+
+/**
+ * Branch names `repo` has. Uses the shared ref cache when it is valid for the current refs;
+ * otherwise reads it once when `load` is set, or asks git again when `refresh` is set (the cache
+ * is updated in both cases). Null when the list is unavailable.
+ */
+async function repoBranches(
+  repo: string | null,
+  { load = false, refresh = false }: { load?: boolean; refresh?: boolean } = {},
+): Promise<Set<string> | null> {
+  if (!refresh) {
+    const cached = cachedGitBranches(repo);
+    if (cached) return new Set(cached.map((b) => b.name));
+    if (!load) return null;
+  }
+  try {
+    const list = await branchLines(repo, refresh);
+    return new Set(list.map((b) => b.name));
+  } catch {
+    return null;
+  }
+}
+
+/** Tag names `repo` has, from the shared ref cache or read once (or freshly when `refresh`). */
+async function repoTags(repo: string | null, refresh = false): Promise<Set<string> | null> {
+  if (!refresh) {
+    const cached = cachedGitTags(repo);
+    if (cached) return new Set(cached);
+  }
+  try {
+    return new Set(await tagLines(repo, refresh));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fresh ref lists read by a failed load's recovery, used to route that Log's single retry without
+ * touching the Branch filter: the filter stays what the UI shows, only the query parameters change.
+ */
+const retryRefLists = new Map<
+  string,
+  { branches: readonly string[]; lists: Map<string, { branches: Set<string>; tags: Set<string> }> }
+>();
+
+/** Consumes the fresh lists a recovered failure left for `id` when it still filters by `branches`. */
+function takeRetryRefLists(
+  id: string,
+  branches: readonly string[],
+): Map<string, { branches: Set<string>; tags: Set<string> }> | null {
+  const pending = retryRefLists.get(id);
+  if (!pending) return null;
+  retryRefLists.delete(id);
+  return pending.branches === branches ? pending.lists : null;
+}
+
+/**
+ * Recovers from a failed load that named a Branch filter entry as `unknown revision`: git reports
+ * only the first name it cannot resolve, so the selected repositories' branch and tag lists are
+ * read again (bypassing stale cache and storing the fresh lists) and the Log reloads once using
+ * those lists to route each repository's query. The Branch filter itself is left untouched (it
+ * stays the state the picker shows), so a name no repository resolves is simply not sent to any
+ * of them. Lists that cannot be read leave the load as it was.
+ */
+async function pruneStaleBranches(
+  id: string,
+  activeBranches: readonly string[],
+  failures: readonly string[],
+  scopeRoots: readonly (string | null)[],
+  gen: number,
+): Promise<void> {
+  const named = activeBranches.filter(
+    (ref) => isPlainBranchRef(ref) && failures.some((m) => m.includes(`unknown revision ${ref.trim()}:`)),
+  );
+  if (!named.length) return;
+  const roots: string[] = [];
+  for (const root of scopeRoots) {
+    if (!root) return;
+    if (!roots.includes(root)) roots.push(root);
+  }
+  if (!roots.length) return;
+  const held = await Promise.all(
+    roots.map(async (root) => {
+      const branches = await repoBranches(root, { refresh: true });
+      if (!branches) return null;
+      const tags = await repoTags(root, true);
+      return tags ? { branches, tags } : null;
+    }),
+  );
+  // Nothing could be read, or a list failed: no fresh lists to route with, so no retry.
+  if (held.some((h) => !h)) return;
+  // The filter or the view moved on while the lists were read: this result belongs to the old load.
+  const cur = logState(id);
+  if (
+    cur.generation !== gen ||
+    cur.filters.branches !== activeBranches ||
+    cur.filters.range ||
+    cur.filters.branchTargets?.length ||
+    id !== useGitLog.getState().shownLog
+  )
+    return;
+  retryRefLists.set(id, {
+    branches: activeBranches,
+    lists: new Map(roots.map((root, i) => [root, held[i]!] as const)),
+  });
+  void reloadLog();
+}
+
 function loadPage(replace: boolean, id: string, before = false): Promise<void> {
   const s = logState(id);
   if (!replace && !before && s.done) return Promise.resolve();
@@ -1236,28 +1440,91 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
       }
       const limit = Math.min(replace ? Math.max(PAGE, s.commits.length) : PAGE, cap - loaded);
       const nonNullRoots = roots.filter((r): r is string => !!r);
-      const needsBranchOwnership =
-        nonNullRoots.length > 1 && !f.branchTargets?.length && f.branches.some((ref) => ref !== "HEAD");
-      const refs: Record<string, Branch[]> = needsBranchOwnership
-        ? await branchesByRepo(nonNullRoots)
-        : Object.fromEntries(
-            nonNullRoots.flatMap((r) => {
-              const cached = cachedGitBranches(r);
-              return cached ? [[r, cached] as const] : [];
+      const refs: Record<string, Branch[]> = Object.fromEntries(
+        nonNullRoots.flatMap((r) => {
+          const cached = cachedGitBranches(r);
+          return cached ? [[r, cached] as const] : [];
+        }),
+      );
+      // Each repository's query is routed by its own branch list: a plain branch name it does
+      // not have is not sent to it. This shapes query parameters only; the Branch filter stays
+      // exactly what the UI shows. A repository without a valid list keeps the raw query and a
+      // failure reads the lists afresh and retries once (pruneStaleBranches).
+      const activeBranches = f.branches;
+      const retryLists = takeRetryRefLists(id, activeBranches);
+      // Plain names whose lists could not be read are kept as-is so git/ide-vcs still resolves
+      // them (or reports `unknown revision`) instead of dropping them unconfirmed.
+      const keptAsIs = new Set<string>();
+      const branchSets = new Map<string, Set<string> | null>();
+      const tagSets = new Map<string, Set<string>>();
+      const cachedSets = new Set<string>();
+      const routedByRepo = new Map<string, string[]>();
+      if (!f.branchTargets?.length && !f.range) {
+        await Promise.all(
+          nonNullRoots.map(async (repo) => {
+            const fresh = retryLists?.get(repo);
+            if (fresh) {
+              branchSets.set(repo, fresh.branches);
+              return;
+            }
+            if (cachedGitBranches(repo)) cachedSets.add(repo);
+            branchSets.set(repo, await repoBranches(repo));
+          }),
+        );
+        const plain = activeBranches.filter(isPlainBranchRef);
+        // Plain names no selected repository lists are either tags or names git cannot resolve;
+        // only the tag lists tell the two apart. (A name another repository has is not a suspect:
+        // it is sent to the repositories that list it and to none of the others.)
+        const suspects =
+          nonNullRoots.length > 0 && nonNullRoots.every((repo) => branchSets.get(repo))
+            ? plain.filter((ref) => !nonNullRoots.some((repo) => holdsName(branchSets.get(repo)!, "branches", ref)))
+            : [];
+        if (suspects.length) {
+          const tags = await Promise.all(
+            nonNullRoots.map(async (repo) => {
+              const fresh = retryLists?.get(repo);
+              return [repo, fresh ? fresh.tags : await repoTags(repo)] as const;
             }),
           );
-      const knownRefs = needsBranchOwnership
-        ? new Set(
-            Object.values(refs)
-              .flat()
-              .map((b) => b.name),
-          )
-        : null;
+          if (tags.some(([, tagSet]) => !tagSet)) {
+            for (const ref of suspects) keptAsIs.add(ref);
+          } else {
+            for (const [repo, tagSet] of tags) tagSets.set(repo, tagSet!);
+            // A cached list can predate a branch created or renamed just now (the reload a rename
+            // triggers races the refs refresh that invalidates the cache). A suspect that is no
+            // repository's tag is confirmed against freshly read branch lists before it is
+            // dropped, so only a name git itself lacks leaves the query.
+            const untagged = suspects.some((ref) => [...tagSets.values()].every((set) => !holdsName(set, "tags", ref)));
+            if (untagged && cachedSets.size) {
+              await Promise.all(
+                [...cachedSets].map(async (repo) => {
+                  const fresh = await repoBranches(repo, { refresh: true });
+                  if (fresh) branchSets.set(repo, fresh);
+                }),
+              );
+            }
+          }
+        }
+        for (const repo of nonNullRoots) {
+          const set = branchSets.get(repo);
+          if (!set) continue;
+          const tags = tagSets.get(repo);
+          routedByRepo.set(
+            repo,
+            activeBranches.filter((ref) => {
+              if (!isPlainBranchRef(ref)) return true;
+              if (keptAsIs.has(ref)) return true;
+              if (holdsName(set, "branches", ref)) return true;
+              return tags ? holdsName(tags, "tags", ref) : false;
+            }),
+          );
+        }
+      }
       let joined = false;
       const needsHydration = new Set<string>();
       const results = await Promise.allSettled(
         roots.map(async (repo) => {
-          const branches = f.branchTargets?.length
+          const branches: string[] = f.branchTargets?.length
             ? [
                 ...new Set(
                   f.branchTargets
@@ -1265,10 +1532,8 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
                     .map((target) => target.fullRef ?? target.ref),
                 ),
               ]
-            : knownRefs
-              ? f.branches.filter((ref) => !knownRefs.has(ref) || (repo && refs[repo]?.some((b) => b.name === ref)))
-              : f.branches;
-          if (f.branches.length && !branches.length) return [];
+            : [...(repo ? (routedByRepo.get(repo) ?? activeBranches) : activeBranches)];
+          if (activeBranches.length && !branches.length) return [];
           const config = (key: string) => call(commands.vcsConfigGet(repo, key)).catch(() => null);
           const [userEmail, userName] = await Promise.all([config("user.email"), config("user.name")]);
           const user = userEmail || userName;
@@ -1467,6 +1732,18 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
       }
       const cur = logState(id);
       if (cur.generation !== gen) return;
+      // A failed query that names a Branch filter entry as `unknown revision` means the entry is
+      // gone: read the ref lists afresh and retry once with the queries routed by them, without
+      // touching the Branch filter the UI shows.
+      if (
+        failures.length &&
+        activeBranches.length &&
+        !f.branchTargets?.length &&
+        !f.range &&
+        !retryLists &&
+        id === useGitLog.getState().shownLog
+      )
+        void pruneStaleBranches(id, activeBranches, failures, roots, gen);
       if (replace && results.length > 0 && failures.length === results.length && cur.commits.length) {
         setViewState(id, { error: failures.join("\n") });
         return;
@@ -1663,7 +1940,7 @@ export async function revealCommit(id: string, repo = currentRepo(), tab = "log"
   if (!find() && logState(tab).logTabs.find((t) => t.id === tab)?.comparison) return;
   if (!find() && hasFilters(useGitLog.getState().filters)) {
     filters = emptyFilters();
-    useGitLog.setState({ filters, seek: { repo, id } });
+    useGitLog.setState((s) => ({ ...filterPatch(s, filters), seek: { repo, id } }));
     await waitReload();
     if (!valid()) return;
   }
@@ -1846,7 +2123,7 @@ export async function goToRef(rev: string, repository?: string | null): Promise<
   if (!valid()) return false;
   if (!find() && logTab?.comparison) return false;
   if (!find() && hasFilters(useGitLog.getState().filters)) {
-    useGitLog.setState({ filters: emptyFilters(), seek: { repo, id } });
+    useGitLog.setState((s) => ({ ...filterPatch(s, emptyFilters()), seek: { repo, id } }));
     await reload();
     if (!valid()) return false;
   }

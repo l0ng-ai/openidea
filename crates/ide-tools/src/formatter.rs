@@ -242,6 +242,12 @@ pub fn arguments(
             ]
             .map(OsString::from),
         );
+        // Prettier's default `trailingComma: "all"` applies to the `jsonc` parser: without
+        // this, a `.jsonc` file or a `tsconfig.json` is formatted with a trailing comma the
+        // `json` parser never adds. A project's own configuration still wins over it.
+        if config.parser == "jsonc" {
+            args.extend(["--trailing-comma", "none"].map(OsString::from));
+        }
     }
     args.extend(["--stdin-filepath".into(), file.as_os_str().to_owned()]);
     if supports_range(tool, config)
@@ -692,6 +698,18 @@ mod tests {
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
             assert!(args.windows(2).any(|a| a == ["--parser", "html"]), "{file}: {args:?}");
+        }
+    }
+
+    #[test]
+    fn prettier_leaves_trailing_commas_out_of_json_with_comments() {
+        for (parser, none) in [("jsonc", true), ("json", false)] {
+            let config = FormatterConfig { tool: "prettier".into(), parser: parser.into(), range: true };
+            let args: Vec<_> = arguments("prettier", &config, Path::new("/project/tsconfig.json"), 2, true, None, None)
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(args.windows(2).any(|a| a == ["--trailing-comma", "none"]), none, "{parser}: {args:?}");
         }
     }
 

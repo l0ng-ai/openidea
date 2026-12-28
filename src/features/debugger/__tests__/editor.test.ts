@@ -23,18 +23,25 @@ import {
   type DebugSession,
 } from "../state";
 import { clearObjectMarks, markObject, unmarkObject } from "../objectMarks";
+import { gutterLineDrag } from "@/editor/core/cm/gutterDrag";
+import { usePlatform } from "@/platform/platformInfo";
+import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
 import { getContext } from "@/platform/context";
+import { completedSyntaxState } from "@/test/syntax";
 import styles from "../editor/editor.module.css";
 
 const ctx = { doc: 1, path: "/proj/a.py", language: "python", uiMode: null, readOnly: false };
 const views: EditorView[] = [];
+const IDS: Record<string, string> = { "C#": "csharp", Shell: "shellscript", Rust: "rust" };
 
-function makeView(doc: string, language: Extension = []) {
+function makeView(doc: string, language: Extension = [], context = ctx) {
   const view = new EditorView({
-    state: EditorState.create({
-      doc,
-      extensions: [language, lineNumbers(), breakpointGutter(ctx), executionPoint(ctx)],
-    }),
+    state: completedSyntaxState(
+      EditorState.create({
+        doc,
+        extensions: [language, lineNumbers(), breakpointGutter(context), executionPoint(context)],
+      }),
+    ),
     parent: document.body,
   });
   views.push(view);
@@ -250,6 +257,93 @@ describe("breakpoint gutter clicks", () => {
     expect(breakpointsOf(ctx.path)[0]!.enabled).toBe(false);
     click(view, { button: 1 });
     expect(breakpointsOf(ctx.path)[0]!.enabled).toBe(true);
+  });
+});
+
+describe("dragging a breakpoint", () => {
+  const ROW = 14; // jsdom measures nothing: CodeMirror's default line height
+  const cellOf = (view: EditorView, line: number) =>
+    [...view.dom.querySelectorAll(".cm-lineNumbers .cm-gutterElement:not([style*='hidden'])")][line]!;
+  const mouse = (target: Element, type: string, line: number, init: MouseEventInit = {}) =>
+    target.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, clientY: line * ROW + 5, ...init }),
+    );
+  const drag = (view: EditorView, from: number, to: number, init: MouseEventInit = {}) => {
+    mouse(cellOf(view, from), "mousedown", from);
+    mouse(cellOf(view, to), "mousemove", to, init);
+    const ghost = view.dom.querySelector(`.${styles.drop}`)?.textContent ?? null;
+    mouse(cellOf(view, to), "mouseup", to, init);
+    return ghost;
+  };
+  const setup = async (doc: string, ...lines: number[]) => {
+    localStorage.clear();
+    loadBreakpoints("/proj");
+    const view = makeView(doc, gutterLineDrag);
+    for (const line of lines) toggleBreakpoint(ctx.path, line);
+    await flush();
+    return view;
+  };
+  const lines = () => breakpointsOf(ctx.path).map((b) => b.line);
+
+  it("moves it with its properties and shows where it lands", async () => {
+    const view = await setup("a\nb\nc\nd", 0);
+    const { id } = breakpointsOf(ctx.path)[0]!;
+    updateBreakpoint(ctx.path, id, { condition: "x > 1", logExpression: "x", hitCondition: "3", suspend: false });
+    expect(drag(view, 0, 2)).toBe("3");
+    expect(breakpointsOf(ctx.path)).toEqual([
+      expect.objectContaining({
+        id,
+        line: 2,
+        condition: "x > 1",
+        logExpression: "x",
+        hitCondition: "3",
+        suspend: false,
+      }),
+    ]);
+    await flush();
+    expect(view.dom.querySelector(`.${styles.drop}`)).toBeNull();
+    // The press started on the breakpoint: no lines were selected.
+    expect(view.state.selection.main.empty).toBe(true);
+  });
+
+  it("copies it while the copy key is held", async () => {
+    const view = await setup("a\nb\nc", 0);
+    updateBreakpoint(ctx.path, breakpointsOf(ctx.path)[0]!.id, { condition: "x > 1" });
+    const mac = usePlatform.getState().os === "macos";
+    drag(view, 0, 2, mac ? { altKey: true } : { ctrlKey: true });
+    const [first, second] = breakpointsOf(ctx.path);
+    expect([first, second]).toEqual([
+      expect.objectContaining({ line: 0, condition: "x > 1" }),
+      expect.objectContaining({ line: 2, condition: "x > 1" }),
+    ]);
+    expect(first!.id).not.toBe(second!.id);
+  });
+
+  it("stays where it was over a blank line, another breakpoint or outside the gutter", async () => {
+    const view = await setup("a\n\nc\nd", 0, 2);
+    expect(drag(view, 0, 1)).toBeNull();
+    expect(drag(view, 0, 2)).toBeNull();
+    mouse(cellOf(view, 0), "mousedown", 0);
+    mouse(view.contentDOM, "mousemove", 3);
+    mouse(view.contentDOM, "mouseup", 3);
+    expect(lines()).toEqual([0, 2]);
+  });
+
+  it("stays where it was after Escape", async () => {
+    const view = await setup("a\nb\nc", 0);
+    mouse(cellOf(view, 0), "mousedown", 0);
+    mouse(cellOf(view, 2), "mousemove", 2);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(view.dom.querySelector(`.${styles.drop}`)).toBeNull();
+    mouse(cellOf(view, 2), "mouseup", 2);
+    expect(lines()).toEqual([0]);
+  });
+
+  it("leaves a drag from a line without a breakpoint to the line selection", async () => {
+    const view = await setup("a\nb\nc", 0);
+    drag(view, 1, 2);
+    expect(lines()).toEqual([0]);
+    expect(view.state.selection.main.empty).toBe(false);
   });
 });
 
@@ -519,6 +613,101 @@ describe("execution point", () => {
       expect(inline).toEqual(expected);
     },
   );
+
+  it.each([
+    ["Rust", "fn f() {", "let r: &'static str = name; let d = 'c';", "name: 1"],
+    ["Rust", "fn f() {", "'outer: loop { use(name); break 'outer; }", "name: 1"],
+    ["Rust", "fn f() {", "let d = 'c'; use(name); let s = \"name's\";", "name: 1"],
+    ["Rust", "fn f() {", "let s: &'static str = \"c's name\";", null],
+    ["Rust", "fn f() {", "let x: (&'c str, &'c str) = name;", "name: 1"],
+    ["Rust", "fn f() {", "'c: loop { break 'c; }", null],
+    ["Java", "class A { void f() {", "/* don't */ use(name, 'c');", "name: 1"],
+    ["C++", "void f() {", "int n = 1'000 + name + 2'000;", "name: 1"],
+    ["C++", "void f() {", "int n = 0xa'c'e;", null],
+    ["C++", "void f() {", "auto s = 'c' + u8\"name\"; // name isn't", null],
+    ["JavaScript", "function f() {", "x = /'/.test(name) || a === 'c';", "name: 1"],
+    ["TSX", "function f() {", "x = <p>don't {name} won't</p>;", "name: 1"],
+    ["TSX", "function f() {", "x = <p>don't name won't</p>;", null],
+    ["Python", "def f():", "    größe = name  # e's", "größe: 3, name: 1"],
+    ["Kotlin", "fun f() {", "/* don't */ use(name, 'c')", "name: 1"],
+  ])("tells literals from other quotes in %s: %s %s", async (language, head, code, expected) => {
+    const parser = await languages.find((l) => l.name === language)!.load();
+    const view = makeView(`${head}\n${code}`, parser);
+    const values = { name: "1", c: "2", größe: "3", e: "4", gr: "5" };
+    useExecutionPoint.setState({ path: ctx.path, line: 1, top: true, values });
+    await flush();
+    expect(view.dom.querySelector(`.${styles.inlineValue}`)?.textContent ?? null).toBe(expected);
+  });
+
+  it.each([
+    ["JavaScript", "function f() {", "log(`c ${name}: ${e.c}`, 'name');", "name: 1, e: 4"],
+    ["JavaScript", "function f() {", "log(`c ${'name'} ${`e ${name}`}`);", "name: 1"],
+    ["JavaScript", "function f() {", "log(`${list.map((name) => name)}`);", null],
+    ["JavaScript", "function f() {", "log(`name $name {name} \\${name}`);", null],
+    ["JavaScript", "function f() {", "log('${name}');", null],
+    ["TSX", "function f() {", "x = <p title={`c ${name}`}>name</p>;", "name: 1"],
+    ["JavaScript", "function f() { log(`c", "name ${name} e`);", "name: 1"],
+    ["Python", "def f():", "    print(f'c {name} {e!r:>{größe}} {{c}}')", "name: 1, e: 4, größe: 3"],
+    ["Python", "def f():", '    print(f"c {d["name"]} {e}")', "e: 4"],
+    ["Python", "def f():", "    print('{name}', rf'\\d {e}')", "e: 4"],
+    ["PHP", "<?php function f() {", "echo \"c $name {$e} \\$c\", '$c';", "$name: 1, $e: 4"],
+    ["Kotlin", "fun f() {", "log(\"c $name ${e + 1} \\$c\", 'c')", "name: 1, e: 4"],
+    ["Kotlin", "fun f() {", 'log("""c $name', "name: 1"],
+    ["Groovy", "def f() {", "log(\"c $name ${e}\", '$c')", "name: 1, e: 4"],
+    ["Scala", "def f() = {", 'log(s"c $name ${e}", "$c")', "name: 1, e: 4"],
+    ["Dart", "f() {", "log('c $name ${e}', r'$c');", "name: 1, e: 4"],
+    ["C#", "void f() {", 'log($"c {name} {{c}}", "{e}");', "name: 1"],
+    ["C#", "void f() {", 'log($"{name:c} {Max(e, 1):c} {F(x: name)}");', "name: 1, e: 4"],
+    ["C#", "void f() {", 'log($"{name}{e[0]:c}{F(G(1)):c}{(e ? $"{e}" : größe)}");', "name: 1, e: 4, größe: 3"],
+    ["Kotlin", "fun f() {", 'log("${e::name}")', "e: 4"],
+    ["Shell", "f() {", 'echo "$(( name * 2 + e )) ${x:-${x}c}"', "name: 1, e: 4"],
+    ["Kotlin", "fun f() {", 'log("${e.name} ${e?.c} ${1..name}")', "e: 4, name: 1"],
+    ["Groovy", "def f() {", 'log("$e.name")', "e: 4"],
+    ["Shell", "f() {", 'echo "c $name ${x:-c} ${x/c/c} ${#e}"', "name: 1, e: 4"],
+    ["Ruby", "def f", "  log(\"c #{name}\", '#{e}')", "name: 1"],
+    ["Swift", "func f() {", 'log("c \\(name)", "e")', "name: 1"],
+    ["Rust", "fn f() {", 'log("c {name}", e);', "e: 4"],
+    ["Rust", "fn f() {", 'println!("c {name} {e:?} {{c}}");', "name: 1, e: 4"],
+    ["Rust", "fn f() {", 'println!("{:>name$.e$} {0:c$}", x);', "name: 1, e: 4, c: 2"],
+    ["Rust", "fn f() {", 'println!("{ name } {e:}<+#08.3} {{{größe:#?}}}");', "name: 1, e: 4, größe: 3"],
+    ["Rust", "fn f() {", 'println!("{c} {name}", c = e);', "name: 1, c: 2, e: 4"],
+    ["Rust", "fn f() {", 'println!("{c.name} {} {0} \\{c}", 1);', null],
+    ["Rust", "fn f() {", 'println!("\\u{c} \\\\u{e}");', "e: 4"],
+    ["Rust", "fn f() {", 'println!(r#"\\u{c} "{e}""#);', "c: 2, e: 4"],
+    ["Rust", "fn f() {", 'println!("{}", "{name}");', null],
+    ["Rust", "fn f() {", 'x!("{name}"); let s = "{e}"; y(&["{c}"]);', null],
+    ["Rust", "fn f() {", 'std::write!(w, "{name}")?; log::info!(target: "{c}", "{e}");', "name: 1, e: 4"],
+    ["Rust", "fn f() {", 'assert!(x == "{c}", "{name}"); assert_eq!("{c}", x, "{e}");', "name: 1, e: 4"],
+    ["Rust", "fn f() {", 'let v = vec![format!("{name}"), g(format!["{e}"])];', "name: 1, e: 4"],
+    ["Rust", "fn f() {", 'println!(/* c */ "{name}" /* c */, "{e}");', "name: 1"],
+    ["Rust", "fn f() {", 'info!(k = 1; "{name}", "{c}"); info!(log, "{e}"; "k" => 1);', "name: 1, e: 4"],
+    [
+      "Rust",
+      "fn f() {",
+      'assert_eq!(m.x::<M<_, _>>(), "{c}", "{e}"); assert_eq!(1 < 2, "{c}", "{name}");',
+      "e: 4, name: 1",
+    ],
+    ["Rust", 'fn f() { println!("c', '{name} \\\\ {e}");', "name: 1, e: 4"],
+    ["Rust", "fn f() { let g = || {", 'println!("{name}"); }; }', "name: 1"],
+    ["Vue", "<script>", "log(`c ${name}`)</script>", "name: 1"],
+  ])("shows variables embedded in %s strings: %s %s", async (language, head, code, expected) => {
+    const parser = await loadSupport(findLanguageDescription(language, "")!);
+    const view = makeView(`${head}\n${code}`, parser!, { ...ctx, language: IDS[language] ?? "" });
+    const values: Record<string, string> =
+      language === "PHP" ? { $name: "1", $c: "2", $e: "4" } : { name: "1", c: "2", größe: "3", e: "4" };
+    useExecutionPoint.setState({ path: ctx.path, line: 1, top: true, values });
+    await flush();
+    expect(view.dom.querySelector(`.${styles.inlineValue}`)?.textContent ?? null).toBe(expected);
+  });
+
+  it("leaves out names a Rust format call defines itself", async () => {
+    const parser = await loadSupport(findLanguageDescription("Rust", "")!);
+    const source = ["fn f() {", 'println!("{e} {name}",', "// note", "e = 5,", "c = 6);", "}"];
+    const view = makeView(source.join("\n"), parser!, { ...ctx, language: "rust" });
+    useExecutionPoint.setState({ path: ctx.path, line: 1, top: true, values: { name: "1", e: "4" } });
+    await flush();
+    expect(view.dom.querySelector(`.${styles.inlineValue}`)?.textContent).toBe("name: 1");
+  });
 
   it("replaces inline values when switching selected frames in the same file", async () => {
     const parser = await languages.find((l) => l.name === "Python")!.load();

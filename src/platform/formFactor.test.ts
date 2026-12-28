@@ -70,11 +70,15 @@ describe("installFormFactor", () => {
     expect(listeners.size).toBe(0);
   });
 
-  it("keeps the phone layout for a non-hovering stylus until a mouse connects", () => {
+  it("switches a large touch screen (tablet / DeX) to desktop when a hovering mouse connects", () => {
+    const large = Object.defineProperties(Object.create(win) as Window, {
+      innerWidth: { value: 1180 },
+      innerHeight: { value: 820 },
+    });
     coarse = true;
     anyFine = true;
-    const uninstall = installFormFactor(win, root);
-    expect(useFormFactor.getState()).toEqual({ formFactor: "phone", touch: true });
+    const uninstall = installFormFactor(large, root);
+    expect(useFormFactor.getState()).toEqual({ formFactor: "tablet", touch: true });
     expect(root.hasAttribute("data-touch")).toBe(true);
 
     anyHover = true;
@@ -83,8 +87,30 @@ describe("installFormFactor", () => {
 
     anyHover = false;
     for (const f of listeners) f();
-    expect(useFormFactor.getState()).toEqual({ formFactor: "phone", touch: true });
+    expect(useFormFactor.getState()).toEqual({ formFactor: "tablet", touch: true });
     uninstall();
+  });
+
+  it("keeps the phone layout on narrow touch screens and Android phones even with a hovering pointer", () => {
+    coarse = anyFine = anyHover = true;
+    const uninstallCoarse = installFormFactor(win, root);
+    expect(useFormFactor.getState()).toEqual({ formFactor: "phone", touch: true });
+    uninstallCoarse();
+
+    const agent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue(
+        "Mozilla/5.0 (Linux; Android 15; 24129PN74C) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36",
+      );
+    coarse = false;
+    anyFine = anyHover = true;
+    const uninstallAndroid = installFormFactor(win, root);
+    try {
+      expect(useFormFactor.getState()).toEqual({ formFactor: "phone", touch: true });
+    } finally {
+      uninstallAndroid();
+      agent.mockRestore();
+    }
   });
 
   it("keeps the project switcher and phone tabs on iPhone even with a hovering pointer", () => {

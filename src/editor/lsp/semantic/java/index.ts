@@ -1,10 +1,32 @@
 import type { Tree } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
+import { numberLiteralIntentions } from "../numberLiterals";
+import { javaBreakStringIntentions } from "./breakString";
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
+import {
+  javaDefaultNotLastCaseInSwitchFixes,
+  javaDefaultNotLastCaseInSwitchIntentions,
+} from "./defaultNotLastCaseInSwitch";
 import { javaEscapeRanges } from "./escapes";
+import { forLoopReplaceableByWhileFixes, forLoopReplaceableByWhileIntentions } from "./forLoopReplaceableByWhile";
+import { javaMissortedModifiersFixes, javaMissortedModifiersIntentions } from "./missortedModifiers";
+import {
+  javaMultipleVariablesInDeclarationFixes,
+  javaMultipleVariablesInDeclarationIntentions,
+} from "./multipleVariablesInDeclaration";
 import { reassignedAt } from "./reassigned";
+import { javaSwapIfStatementsIntentions } from "./swapIfStatements";
+import { javaTextBlockIntentions } from "./textBlock";
+import {
+  javaUnnecessaryBlockStatementFixes,
+  javaUnnecessaryBlockStatementIntentions,
+} from "./unnecessaryBlockStatement";
+import {
+  javaUnnecessaryLabelOnBreakStatementFixes,
+  javaUnnecessaryLabelOnBreakStatementIntentions,
+} from "./unnecessaryLabelOnBreakStatement";
 import { javaUnterminatedLiteralRanges } from "./unterminated";
 
 const TYPE_TOKENS = new Set(["class", "interface", "enum", "record", "annotation", "type", "typeParameter"]);
@@ -105,12 +127,38 @@ const javaSemantics: LanguageSemantics = {
       if (s >= 0) classes.splice(s, 1);
     }
     if (type === "property") classes.push(javaFieldClass(modifiers.includes("static"), modifiers.includes("readonly")));
+    // IntelliJ colours an enum constant as a `static final` field (Class Fields › Constant), not a constant.
+    if (type === "enumMember") {
+      classes.splice(classes.indexOf("cm-sem-constant"), 1, "cm-sem-property");
+      if (!classes.includes("cm-sem-static")) classes.push("cm-sem-static");
+      classes.push(javaFieldClass(true, true));
+    }
     if (Object.hasOwn(TYPE_KIND_CLASS, type)) classes.push(TYPE_KIND_CLASS[type]!);
     else if (type === "class" && modifiers.includes("abstract")) classes.push("cm-sem-java-abstract-class");
     const reassigned = tree && reassignedAt(tree, doc, from);
     if (reassigned) classes.push(`cm-sem-java-reassigned-${reassigned}`);
   },
-  intentions: javaCopyStringIntentions,
+  intentions: (view) => [
+    ...javaBreakStringIntentions(view),
+    ...javaTextBlockIntentions(view),
+    ...javaCopyStringIntentions(view),
+    ...numberLiteralIntentions(view, "java"),
+    ...javaUnnecessaryLabelOnBreakStatementIntentions(view),
+    ...forLoopReplaceableByWhileIntentions(view),
+    ...javaUnnecessaryBlockStatementIntentions(view),
+    ...javaSwapIfStatementsIntentions(view),
+    ...javaMultipleVariablesInDeclarationIntentions(view),
+    ...javaDefaultNotLastCaseInSwitchIntentions(view),
+    ...javaMissortedModifiersIntentions(view),
+  ],
+  quickFixes: (view, from, to) => [
+    ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
+    ...forLoopReplaceableByWhileFixes(view, from, to),
+    ...javaUnnecessaryBlockStatementFixes(view, from, to),
+    ...javaMultipleVariablesInDeclarationFixes(view, from, to),
+    ...javaDefaultNotLastCaseInSwitchFixes(view, from, to),
+    ...javaMissortedModifiersFixes(view, from, to),
+  ],
 };
 
 registerLanguageSemantics("java", javaSemantics);

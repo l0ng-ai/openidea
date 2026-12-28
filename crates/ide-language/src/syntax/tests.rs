@@ -84,6 +84,20 @@ fn builtin_outline_covers_shaderlab_and_hlsl() {
 }
 
 #[test]
+fn a_deeply_nested_file_has_an_outline_of_limited_depth() {
+    fn measure(items: &[OutlineItem]) -> (usize, usize) {
+        items
+            .iter()
+            .map(|i| measure(&i.children))
+            .fold((0, 0), |(count, depth), (n, d)| (count + n + 1, depth.max(d + 1)))
+    }
+    let nested = 3000;
+    let text = format!("{}{}", "mod a {\n".repeat(nested), "}\n".repeat(nested));
+    let (count, depth) = measure(&syntax().outline(&lang("rust"), &text));
+    assert_eq!((count, depth), (nested, 200));
+}
+
+#[test]
 fn builtin_outline_covers_ui_toolkit() {
     check_outline("uss", ".button {\n  color: red;\n}\n#panel {\n}\n", "Class .button\nClass #panel\n");
     check_outline("uxml", "<ui:UXML>\n  <ui:Button name=\"go\" />\n</ui:UXML>\n", "Field ui:UXML\n  Field ui:Button\n");
@@ -1157,6 +1171,35 @@ fn outline_more_languages() {
         Function add
         ",
     );
+    let gleam = concat!(
+        "import gleam/io\n",
+        "pub type Shape {\n  Circle(radius: Float)\n  Square\n}\n",
+        "pub type Point =\n  #(Int, Int)\n",
+        "pub opaque type Id {\n  Id(Int)\n}\n",
+        "const max = 10\n",
+        "@external(erlang, \"math\", \"pi\")\n",
+        "pub fn pi() -> Float\n",
+        "pub fn area(shape: Shape) -> Float {\n  case shape {\n    Circle(r) -> pi() *. r *. r\n    Square -> 1.0\n  }\n}\n",
+    );
+    check_outline(
+        "gleam",
+        gleam,
+        "
+        Enum Shape
+          EnumMember Circle
+            Field radius
+          EnumMember Square
+        TypeAlias Point
+        Enum Id
+          EnumMember Id
+        Constant max
+        Function pi
+        Function area
+        ",
+    );
+    let outline = syntax().outline(&lang("gleam"), gleam);
+    let area = outline.iter().find(|i| i.name == "area").expect("area");
+    assert_eq!(area.detail.as_deref(), Some("(shape: Shape)"));
     check_outline(
         "elixir",
         "defmodule Foo.Bar do\n  def go(a), do: a\n  defp priv(b) do\n    b\n  end\n  defmacro m(x), do: x\nend\n",
@@ -1556,6 +1599,46 @@ fn folding_go_imports_and_ruby_ends() {
 }
 
 #[test]
+fn fish_outline_and_keyword_block_folds() {
+    let src = "function a\n  if true\n    echo 1\n  else\n    echo 2\n  end\nend\n\nfunction b; end\n";
+    let names: Vec<_> = syntax().outline(&lang("fish"), src).into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(folds("fish", src), [(0, 6, FoldKind::Region), (1, 5, FoldKind::Region)]);
+}
+
+#[test]
+fn folding_gleam_keyword_led_braces_imports_and_doc_comments() {
+    let src = concat!(
+        "import gleam/io\n",
+        "import gleam/list\n",
+        "\n",
+        "/// Says which.\n",
+        "/// Twice.\n",
+        "pub fn main() {\n",
+        "  case 1 {\n",
+        "    1 -> io.println(\"one\")\n",
+        "    _ -> io.println(\"other\")\n",
+        "  }\n",
+        "}\n",
+        "\n",
+        "pub type Shape {\n",
+        "  Circle(radius: Float)\n",
+        "  Square\n",
+        "}\n",
+    );
+    assert_eq!(
+        folds("gleam", src),
+        vec![
+            (0, 1, FoldKind::Imports),
+            (3, 4, FoldKind::Comment),
+            (5, 10, FoldKind::Region),
+            (6, 9, FoldKind::Region),
+            (12, 15, FoldKind::Region),
+        ]
+    );
+}
+
+#[test]
 fn go_compact_folds_keep_only_single_line_statements_inline() {
     let src = r#"package main
 
@@ -1833,6 +1916,31 @@ fn outline_visibility_rust() {
 }
 
 #[test]
+fn outline_visibility_gleam() {
+    let src = "pub type Shape {\n  Circle(radius: Float)\n  Square\n}\n\
+               type Hidden {\n  Hidden(label: Int)\n}\n\
+               pub opaque type Id {\n  Id(Int)\n}\n\
+               type Pair =\n  #(Int, Int)\n\
+               const max = 10\n\
+               pub const min = 0\n\
+               pub fn area(s: Shape) -> Float {\n  1.0\n}\n\
+               fn helper() {\n  Nil\n}\n";
+    let v = visibilities("gleam", src);
+    assert_eq!(vis_of(&v, "Shape"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "Hidden"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "Id"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "Pair"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "max"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "min"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "area"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "helper"), Some(Visibility::Private));
+    // Constructors and labelled fields carry no visibility of their own.
+    for name in ["Circle", "Square", "radius", "label"] {
+        assert_eq!(vis_of(&v, name), None, "{name}");
+    }
+}
+
+#[test]
 fn outline_visibility_java_ts_python() {
     let java = "public class A {\n  private int x;\n  protected void p() {}\n  void pkg() {}\n  public A() {}\n}\ninterface I { void m(); }\n";
     let v = visibilities("java", java);
@@ -2055,6 +2163,35 @@ fn spelling_keeps_prose_around_code_in_literals() {
 }
 
 #[test]
+fn spelling_excludes_string_prefix_and_quotes_from_python_prefixed_literals() {
+    for (src, forbidden, expected_start, expected_parts) in [
+        ("t = f'mesage {xyzzy.foo():>10} wrng'", "f'", Some("mesage"), &["mesage", "wrng"][..]),
+        ("s = r'pkgname wrng'", "r'", Some("pkgname"), &["pkgname", "wrng"][..]),
+        ("s = b'pkgname wrng'", "b'", Some("pkgname"), &["pkgname", "wrng"][..]),
+        ("s = fr'pkgname wrng'", "fr'", Some("pkgname"), &["pkgname", "wrng"][..]),
+        ("t = f'''mesage {xyzzy} wrng'''", "f'", Some("mesage"), &["mesage", "wrng"][..]),
+        ("s = 'mesage wrng'", "'", Some("mesage"), &["mesage", "wrng"][..]),
+        (r#"t = f"mesage {xyzzy.foo()} wrng""#, "f\"", Some("mesage"), &["mesage", "wrng"][..]),
+    ] {
+        let parts = syntax().spelling_regions(&lang("python"), src).unwrap();
+        let regions: Vec<&str> =
+            parts.iter().filter(|r| r.kind == SpellingKind::String).map(|r| &src[r.start..r.end]).collect();
+        let strings: String = regions.iter().copied().collect();
+        for part in expected_parts {
+            assert!(strings.contains(part), "{src}: missing {part:?} in {regions:?}");
+        }
+        assert!(!strings.contains(forbidden), "{src}: unexpectedly kept {forbidden:?} in {regions:?}");
+        assert!(!strings.contains("xyzzy"), "{src}: unexpectedly kept interpolation in {regions:?}");
+        if let Some(start) = expected_start {
+            assert!(
+                regions.first().is_some_and(|r| r.starts_with(start)),
+                "{src}: expected first string region to start with {start:?}, got {regions:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn spelling_skips_exact_code_references_only_in_comments() {
     let src = "// frobnitz, getWidget and missingSymbol; frobnitzes.\nfn getWidget() { frobnitz(); }\n// mesage mesage";
     let parts = syntax().spelling_regions(&lang("rust"), src).unwrap();
@@ -2081,6 +2218,8 @@ fn spelling_keeps_descriptions_outside_documentation_markup() {
 
 #[test]
 fn spelling_regions_mark_raw_strings() {
+    // Regions cover the string contents only: prefixes and quotes are carved out
+    // (see spelling_excludes_string_prefix_and_quotes_from_python_prefixed_literals).
     let py = r#"a = r"\user" + R'\mesage' + fr"\wrd" + rb"\foo" + "\user""#;
     let found: Vec<(&str, bool)> = syntax()
         .spelling_regions(&lang("python"), py)
@@ -2089,16 +2228,7 @@ fn spelling_regions_mark_raw_strings() {
         .filter(|r| r.kind == SpellingKind::String)
         .map(|r| (&py[r.start..r.end], r.raw))
         .collect();
-    assert_eq!(
-        found,
-        vec![
-            (r#"r"\user""#, true),
-            (r"R'\mesage'", true),
-            (r#"fr"\wrd""#, true),
-            (r#"rb"\foo""#, true),
-            (r#""\user""#, false),
-        ]
-    );
+    assert_eq!(found, vec![(r"\user", true), (r"\mesage", true), (r"\wrd", true), (r"\foo", true), (r"\user", false),]);
     // C# verbatim / Rust raw literals are named by the grammar itself.
     let cs = r#"var s = @"C:\mesage";"#;
     let raw = syntax().spelling_regions(&lang("csharp"), cs).unwrap().iter().any(|r| r.raw);
@@ -2727,4 +2857,135 @@ fn fsharp_large_file_stays_responsive() {
     println!("fsharp large file: {} bytes, outline + folding in {elapsed:?}", src.len());
     // Debug builds on a loaded CI machine; the point is that it is not quadratic.
     assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+}
+
+const CFML_TAG_COMPONENT: &str = include_str!("../../../../fixtures/cfml/Tag.cfc");
+const CFML_SCRIPT_COMPONENT: &str = include_str!("../../../../fixtures/cfml/Script.cfc");
+const CFML_TEMPLATE: &str = include_str!("../../../../fixtures/cfml/index.cfm");
+
+#[test]
+fn cfml_outline_tag_component() {
+    check_outline(
+        "cfml",
+        CFML_TAG_COMPONENT,
+        "
+        Class Greeter
+          Property greeting
+          Constructor init
+          Method greet
+        ",
+    );
+}
+
+#[test]
+fn cfml_outline_script_component_comes_from_the_cfscript_grammar() {
+    check_outline(
+        "cfml",
+        CFML_SCRIPT_COMPONENT,
+        "
+        Class Users
+          Property datasource
+          Constructor init
+          Method findAll
+          Method log
+        ",
+    );
+}
+
+#[test]
+fn cfml_outline_cfscript_block_in_a_template() {
+    let outline = syntax().outline(&lang("cfml"), CFML_TEMPLATE);
+    assert_eq!(render(&outline), "Function render\n");
+    assert_eq!(outline[0].selection_range.start, Pos { line: 3, col: 13 });
+}
+
+#[test]
+fn cfml_outline_nests_a_cfscript_function_in_the_tag_component() {
+    let src = "<cfcomponent name=\"Box\">\n<cfscript>\nfunction open() {}\n</cfscript>\n</cfcomponent>\n";
+    check_outline(
+        "cfml",
+        src,
+        "
+        Class Box
+          Method open
+        ",
+    );
+}
+
+#[test]
+fn cfml_tags_include_script_declarations_in_document_coordinates() {
+    let found = syntax().tags(&lang("cfml"), CFML_SCRIPT_COMPONENT);
+    let find_all = found.iter().find(|t| t.name == "findAll").expect("findAll is indexed");
+    assert_eq!(find_all.container.as_deref(), Some("Users"));
+    assert_eq!(find_all.range.start.line, 8);
+    assert!(has_tag(&tags("cfml", CFML_TEMPLATE), "render", SymbolKind::Function, None));
+}
+
+#[test]
+fn cfml_folding_covers_tag_blocks_and_script_bodies() {
+    let region = FoldKind::Region;
+    assert_eq!(folds("cfml", CFML_TAG_COMPONENT), vec![(4, 8, region), (10, 17, region), (12, 16, region)]);
+    assert_eq!(
+        folds("cfml", CFML_SCRIPT_COMPONENT),
+        vec![(0, 15, region), (3, 6, region), (8, 10, region), (12, 14, region)]
+    );
+    assert_eq!(
+        folds("cfml", CFML_TEMPLATE),
+        vec![(2, 6, region), (3, 5, region), (8, 17, region), (9, 16, region), (10, 12, region), (13, 15, region)]
+    );
+}
+
+#[test]
+fn cfml_survives_unclosed_and_mismatched_tags() {
+    for src in [
+        "<cfcomponent>\n<cffunction name=\"a\">\n<cfif x>\n",
+        "<cffunction name=\"a\"></cfif></cffunction>\n",
+        "<cfscript>\nfunction broken( {\n",
+        "component {\nfunction f() {\n",
+        "<cfquery name=\"q\">SELECT",
+    ] {
+        let _ = syntax().outline(&lang("cfml"), src);
+        let _ = syntax().folding(&lang("cfml"), src);
+        let _ = syntax().tags(&lang("cfml"), src);
+    }
+}
+
+fn script_ranges(id: &str, src: &str) -> Vec<(String, String)> {
+    let units: Vec<u16> = src.encode_utf16().collect();
+    syntax()
+        .script_ranges(&lang(id), src)
+        .chunks(2)
+        .map(|pair| {
+            let range = pair[0] as usize..pair[1] as usize;
+            (String::from_utf16(&units[range.clone()]).unwrap().trim().to_owned(), format!("{range:?}"))
+        })
+        .collect()
+}
+
+#[test]
+fn cfml_script_ranges_cover_cfscript_blocks_and_script_components() {
+    let page = "<cfset a = 1>\n<cfscript>\n  b = 2;\n</cfscript>\n<p>é 😀</p>\n<cfscript>c = 3;</cfscript>\n";
+    let found: Vec<String> = script_ranges("cfml", page).into_iter().map(|(text, _)| text).collect();
+    assert_eq!(found, ["b = 2;", "c = 3;"]);
+
+    let component = "component {\n  function f() {}\n}\n";
+    let found = script_ranges("cfml", component);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].0.starts_with("component {"), "{found:?}");
+}
+
+#[test]
+fn script_ranges_are_empty_outside_cfml_and_for_tag_only_pages() {
+    assert!(script_ranges("cfml", "<cfset a = 1>\n<cfoutput>#a#</cfoutput>\n").is_empty());
+    assert!(script_ranges("cfscript", "function f() {}\n").is_empty());
+    assert!(script_ranges("html", "<script>var a = 1;</script>\n").is_empty());
+}
+
+#[test]
+fn cfml_script_ranges_are_utf16_offsets_after_multibyte_text() {
+    let page = "<p>😀</p><cfscript>x = 1;</cfscript>";
+    let units: Vec<u16> = page.encode_utf16().collect();
+    let ranges = syntax().script_ranges(&lang("cfml"), page);
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(String::from_utf16(&units[ranges[0] as usize..ranges[1] as usize]).unwrap(), "x = 1;");
 }

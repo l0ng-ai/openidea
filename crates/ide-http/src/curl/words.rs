@@ -158,12 +158,23 @@ fn ansi_c(chars: &[char], mut i: usize, words: &mut Words) -> Option<usize> {
         i += digits.len();
         match u32::from_str_radix(&digits, radix) {
             Err(_) => bytes.extend([b'\\', escape as u8]),
+            Ok(high @ 0xd800..=0xdbff) if escape == 'u' => {
+                // Firefox escapes a character outside the BMP as two UTF-16 halves.
+                let low: String = chars[i..].strip_prefix(&['\\', 'u'])?.iter().take(4).collect();
+                let low = u16::from_str_radix(&low, 16).ok()?;
+                push_char(&mut bytes, char::decode_utf16([high as u16, low]).next()?.ok()?);
+                i += 6;
+            }
             Ok(code) if matches!(escape, 'u' | 'U') => push_char(&mut bytes, char::from_u32(code)?),
             Ok(byte) => bytes.push(byte as u8),
         }
     }
     words.in_word = true;
-    words.current.push_str(&String::from_utf8_lossy(&bytes));
+    for chunk in bytes.utf8_chunks() {
+        words.current.push_str(chunk.valid());
+        // Firefox writes U+0080 to U+00FF as `\xHH`, which is not UTF-8.
+        words.current.extend(chunk.invalid().iter().map(|&b| char::from(b)));
+    }
     Some(i)
 }
 
@@ -251,6 +262,8 @@ mod tests {
             ("a '' \"\"", &["a", "", ""]),
             (r"a $'it\'s\n\t\\ \u0021\x41\101\U1f600 \q'", &["a", "it's\n\t\\ !AA\u{1f600} \\q"]),
             (r"a $'\xc3\xa9' $'\cA'x", &["a", "é", "\u{1}x"]),
+            // What Firefox escapes `Café für İpek 😀!` to.
+            (r"a $'Caf\xe9 f\xfcr \u0130pek \ud83d\ude00\041'", &["a", "Café für İpek \u{1f600}!"]),
             (r#"a $"b" $c d$"#, &["a", "b", "$c", "d$"]),
             ("a http://h/?x=1&y=2;z=<id> b", &["a", "http://h/?x=1&y=2;z=<id>", "b"]),
             ("a b | jq .x", &["a", "b"]),
@@ -282,6 +295,13 @@ mod tests {
     #[test]
     fn unclosed_quotes_and_several_commands_are_rejected() {
         for cmd in ["a 'b", "a \"b", "a $'b", "a ^\"b", "a b ;\na c", "a b && a c", "a ^\"b^\" &\r\na c"] {
+            assert_eq!(split(cmd), None, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn half_a_surrogate_pair_is_rejected() {
+        for cmd in [r"a $'\ud83d'", r"a $'\ud83dx'", r"a $'\ud83d\u0041'", r"a $'\ude00'", r"a $'\ud83d\u'"] {
             assert_eq!(split(cmd), None, "{cmd}");
         }
     }

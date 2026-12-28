@@ -1,13 +1,13 @@
 id = "timers"
 name = "Timers test"
 version = "0.1.0"
-engines.openidea = "^1.24"
+engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 
 [capabilities]
 required = ["storage"]
-optional = ["project.read"]
+optional = ["project.read", "process:cat"]
 
 [[contributes.commands]]
 id = "schedule"
@@ -32,6 +32,38 @@ title = "Read `[id, project]` pairs for timers that fired"
 [[contributes.commands]]
 id = "refresh-markers"
 title = "Clear the cached line marker and refresh"
+
+[[contributes.commands]]
+id = "budget"
+title = "Read call deadlines before and after a task report"
+
+[[contributes.commands]]
+id = "begin-task"
+title = "Start a detached task"
+
+[[contributes.commands]]
+id = "check-task"
+title = "Report progress and read cancellation and budget"
+
+[[contributes.commands]]
+id = "spin-task"
+title = "Exercise the CPU limit while reporting detached progress"
+
+[[contributes.commands]]
+id = "end-task"
+title = "Drop the detached task"
+
+[[contributes.commands]]
+id = "start-child"
+title = "Start a child process"
+
+[[contributes.commands]]
+id = "check-child"
+title = "Write to the child process"
+
+[[contributes.searchCategories]]
+id = "budget"
+title = "Call budget"
 
 [[contributes.providers]]
 kinds = ["line-markers"]

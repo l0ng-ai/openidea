@@ -9,7 +9,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useFormFactor } from "@/platform/formFactor";
 import clsx from "clsx";
 import { usePlatform } from "@/platform/platformInfo";
@@ -17,23 +17,31 @@ import { Icon } from "./icons";
 import { Button, IconButton } from "./Button";
 import {
   FOCUSABLE,
+  acquirePopup,
   dismissPopups,
   onWindowDeactivate,
   openLayer,
   topPopupElement,
   trapTab,
+  cycleTab,
   type LayerHandle,
 } from "./popupState";
 import { PopupAncestry } from "./Popup";
 import { tx, useGivenTx } from "@/platform/i18n";
 import { selectableText } from "./selectableText";
-import logo from "@/assets/openidea-logo.svg";
+import { useAppIcon } from "@/platform/appIcon";
 import styles from "./Dialog.module.css";
 import { isImeKey } from "@/platform/ime";
 import { lockDragCursor, type DragCursor } from "./dragCursor";
 import { installSwipe, scrolledFromTop } from "./swipe";
 import { dismissPhoneSurface } from "./phoneMotion";
-import { hasPrimaryModifier, registerKeyClaim, suspendKeyboardDispatch } from "@/platform/keymap";
+import {
+  bindingsFor,
+  hasPrimaryModifier,
+  normalizeBinding,
+  registerKeyClaim,
+  suspendKeyboardDispatch,
+} from "@/platform/keymap";
 
 /**
  * `default`: filled accent button, triggered by Enter. `cancel`: Esc / close
@@ -201,7 +209,7 @@ function SheetHeader({
           data-dialog-default=""
           onClick={() => done.onClick && dismiss(done.onClick)}
         >
-          <Icon name="check" size={18} />
+          <Icon name="check" size={16} />
         </button>
       ) : (
         <span aria-hidden="true" />
@@ -256,8 +264,12 @@ export interface DialogProps {
   position?: "center" | "top";
   /** Use lightweight popup chrome even when the dialog is centered. */
   popup?: boolean;
-  /** A dialog that stays open while the workbench remains interactive. */
-  modeless?: boolean;
+  /**
+   * A dialog that stays open while the workbench remains interactive. `window`: it works like a
+   * window of its own, as IDEA's non-modal dialogs do. It opens with the focus and gives it back,
+   * and Tab, Enter and the shortcuts pressed in it work as in a modal dialog.
+   */
+  modeless?: boolean | "window";
   className?: string;
   "aria-label"?: string;
   /** Close when clicking outside (default: only for `top` popups). */
@@ -328,6 +340,19 @@ function MessageIcon({ kind, size = 32 }: { kind: MessageIconKind; size?: number
   );
 }
 
+/** The shortcut that closes a tab closes the dialog that has focus, not the tab behind it. */
+function claimCloseShortcut(owns: (target: EventTarget | null) => boolean, close: () => void): () => void {
+  return registerKeyClaim((e, stroke) => {
+    if (!owns(e.target)) return false;
+    const bindings = [...bindingsFor("editor.closeTab"), ...bindingsFor("toolwindow.closeContent")];
+    if (!bindings.some((b) => normalizeBinding(b) === stroke)) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) close();
+    return true;
+  });
+}
+
 /**
  * Modal dialog after IntelliJ's DialogWrapper: a window with the platform's
  * title bar (macOS traffic lights / title + close), draggable by it; Enter runs
@@ -372,6 +397,7 @@ function DialogInner({
   icon,
   ...aria
 }: DialogProps) {
+  const logo = useAppIcon();
   const ref = useRef<HTMLDivElement>(null);
   const platform = useDialogPlatform(platformOverride);
   const message = variant === "message" && !!icon && icon !== "app";
@@ -501,10 +527,27 @@ function DialogInner({
         if (topPopupElement() !== el) return null;
         return phoneBottomSheet ? el : el.closest<HTMLElement>("[data-dialog-backdrop]");
       },
-      complete: () => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)(),
+      complete: () =>
+        flushSync(() => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)()),
     });
   }, [sheet, phoneBottomSheet]);
+  /** Enter in the dialog runs the default button, unless the focused control uses the key. */
+  const enterRunsDefault = useCallback((e: KeyboardEvent) => {
+    if (!ref.current || e.key !== "Enter" || e.defaultPrevented || isImeKey(e) || e.shiftKey || e.altKey) return;
+    const t = e.target instanceof Element ? e.target : null;
+    const mod = e.metaKey || e.ctrlKey;
+    if (t && t !== document.body && !ref.current.contains(t)) return;
+    if (!mod && t?.closest(ENTER_OWNERS)) return;
+    const def = buttonsRef.current?.find((b) => b.role === "default");
+    if (!def || def.disabled || !def.onClick) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    // A held shortcut must not accept a second confirmation opened by the default action.
+    if (!mod || !e.repeat) def.onClick();
+  }, []);
   const takesFocusRef = useRef(takesFocus);
+  // Set by the effect below: focus the `autoFocus` button now that it is enabled, if it should have focus.
+  const focusDefaultRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (modeless) return;
     // Opened by `engage`: on mount, or for a dialog that takes no focus, once focus enters it.
@@ -525,23 +568,54 @@ function DialogInner({
     const el = ref.current;
     // Content first (an alert's checkbox is not content), then the default button; never the title bar's close button.
     // Keep a menu’s active item focused. Focusing a text field would open the keyboard over the page.
-    const target =
-      useFormFactor.getState().formFactor === "phone" && !el?.hasAttribute("data-alert")
-        ? (el?.querySelector<HTMLElement>('[role="menu"] [tabindex="0"]') ?? el)
-        : (el?.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)") ??
-          (el?.hasAttribute("data-alert")
-            ? null
-            : el?.querySelector<HTMLElement>(`[data-dialog-body] :is(${FOCUSABLE})`)) ??
-          el?.querySelector<HTMLElement>("[data-dialog-footer] [data-dialog-default]:not([disabled])") ??
-          el?.querySelector<HTMLElement>(`[data-dialog-footer] :is(${FOCUSABLE})`) ??
-          el);
+    const phone = useFormFactor.getState().formFactor === "phone" && !el?.hasAttribute("data-alert");
+    const target = phone
+      ? (el?.querySelector<HTMLElement>('[role="menu"] [tabindex="0"]') ?? el)
+      : (el?.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)") ??
+        (el?.hasAttribute("data-alert")
+          ? null
+          : el?.querySelector<HTMLElement>(`[data-dialog-body] :is(${FOCUSABLE})`)) ??
+        el?.querySelector<HTMLElement>("[data-dialog-footer] [data-dialog-default]:not([disabled])") ??
+        el?.querySelector<HTMLElement>(`[data-dialog-footer] :is(${FOCUSABLE})`) ??
+        el);
     let lastFocused = target;
+    // The control that got focus because the `autoFocus` button was still disabled, until the user acts.
+    let pending =
+      takesFocusRef.current && !phone && target !== el && el?.querySelector("button[data-autofocus]:disabled")
+        ? target
+        : null;
+    let clickedSinceFocus = false;
+    // Registered before the dialog's own key handlers, which stop the keys they take.
+    const acted = (e: Event) => {
+      pending = null;
+      if (e.type === "pointerdown") clickedSinceFocus = true;
+    };
+    document.addEventListener("pointerdown", acted, true);
+    document.addEventListener("keydown", acted, true);
+    const owns = (t: EventTarget | null) =>
+      layer?.isTop() === true &&
+      !!ref.current &&
+      !ref.current.closest("[inert]") &&
+      (t === document.body ? takesFocusRef.current : t instanceof Node && ref.current.contains(t));
+    focusDefaultRef.current = () => {
+      const active = document.activeElement;
+      // Disabling or relabelling the focused default button (Fetch while it runs, then Push) drops focus to the page.
+      const dropped =
+        active === document.body && !clickedSinceFocus && !!lastFocused?.matches("button[data-autofocus]");
+      const waited = !!pending && active === pending;
+      pending = null;
+      if ((waited || dropped) && owns(active))
+        ref.current
+          ?.querySelector<HTMLElement>("button[data-autofocus]:not(:disabled)")
+          ?.focus({ preventScroll: true });
+    };
     const onFocusIn = (e: FocusEvent) => {
       const focused = e.target;
       if (!(focused instanceof HTMLElement)) return;
       if (el?.contains(focused)) {
         if (!layer) engage();
         lastFocused = focused;
+        clickedSinceFocus = false;
       } else if (!layer) previous = focused;
       else if (!layer.containsFromHere(focused) && layer.isTop()) {
         // A newly mounted portal can focus before its layer's effect registers it.
@@ -567,10 +641,7 @@ function DialogInner({
       !e.shiftKey &&
       !e.altKey &&
       !isImeKey(e) &&
-      layer?.isTop() === true &&
-      !!ref.current &&
-      !ref.current.closest("[inert]") &&
-      (e.target === document.body ? takesFocusRef.current : e.target instanceof Node && ref.current.contains(e.target));
+      owns(e.target);
     const onPrimaryEnter = (e: KeyboardEvent) => {
       if (e.defaultPrevented || !ownsPrimaryEnter(e)) return;
       e.preventDefault();
@@ -578,34 +649,31 @@ function DialogInner({
       if (!e.repeat) ref.current?.querySelector<HTMLButtonElement>("button[data-dialog-default]")?.click();
     };
     const unclaim = registerKeyClaim(ownsPrimaryEnter);
+    const unclaimClose = claimCloseShortcut(owns, () => dismiss(onCloseRef.current));
     document.addEventListener("keydown", onPrimaryEnter, true);
     const onKey = (e: KeyboardEvent) => {
       if (!layer?.isTop() || !ref.current) return;
       // A page frozen with `inert` (a window waiting to close) still sends keys aimed at the body here.
       if (ref.current.closest("[inert]")) return;
       if (!takesFocusRef.current && !(e.target instanceof Node && ref.current.contains(e.target))) return;
+      // The keys pressed in a `window` dialog opened over this one, which has no layer, are its own.
+      const over = e.target instanceof Element ? e.target.closest("[data-modeless-window]") : null;
+      if (over && ref.current.compareDocumentPosition(over) & Node.DOCUMENT_POSITION_FOLLOWING) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
         dismiss(onCloseRef.current);
       } else if (e.key === "Tab") {
         trapTab(e, ref.current);
-      } else if (e.key === "Enter" && !e.defaultPrevented && !isImeKey(e) && !e.shiftKey && !e.altKey) {
-        const t = e.target instanceof Element ? e.target : null;
-        const mod = e.metaKey || e.ctrlKey;
-        if (t && t !== document.body && !ref.current.contains(t)) return;
-        if (!mod && t?.closest(ENTER_OWNERS)) return;
-        const def = buttonsRef.current?.find((b) => b.role === "default");
-        if (!def || def.disabled || !def.onClick) return;
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        // A held shortcut must not accept a second confirmation opened by the default action.
-        if (!mod || !e.repeat) def.onClick();
-      }
+      } else enterRunsDefault(e);
     };
     document.addEventListener("keydown", onKey);
     return () => {
       unclaim();
+      unclaimClose();
+      focusDefaultRef.current = null;
+      document.removeEventListener("pointerdown", acted, true);
+      document.removeEventListener("keydown", acted, true);
       document.removeEventListener("keydown", onPrimaryEnter, true);
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("focusin", onFocusIn);
@@ -613,7 +681,53 @@ function DialogInner({
       layer.release();
       if (previous?.isConnected && restoreFocusRef.current?.() !== false) previous.focus({ preventScroll: true });
     };
-  }, [modeless, dismiss]);
+  }, [modeless, dismiss, enterRunsDefault]);
+  // As for a modal dialog, once the menu it was opened from has given the focus back.
+  useEffect(() => {
+    const el = ref.current;
+    if (modeless !== "window" || !el) return;
+    dismissPopups(new Set(ancestry.current.flatMap((r) => (r.current === null ? [] : [r.current]))));
+    let previous = document.activeElement;
+    const onFocusIn = (e: FocusEvent) => {
+      // Not one of the dialog's own popups, which is gone by the time the dialog closes.
+      if (e.target instanceof Element && !el.contains(e.target) && !e.target.closest('[data-popup], [role="dialog"]'))
+        previous = e.target;
+    };
+    // On the document, after the controls in the dialog have had the key.
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.target instanceof Node) || !el.contains(e.target) || isImeKey(e)) return;
+      if (e.key === "Tab" && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey) cycleTab(e, el);
+      else enterRunsDefault(e);
+    };
+    (el.querySelector<HTMLElement>("[data-autofocus]") ?? el).focus({ preventScroll: true });
+    // Where the focus goes outside, not where it comes from: WebKit can drop that on the way in.
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("keydown", onKey);
+      // Focus that moved to the workbench stays there.
+      const active = document.activeElement;
+      if (active && active !== document.body && !el.contains(active)) return;
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+      // It can't take the focus (gone after a step, hidden, disabled): the workbench focuses the
+      // editor, as when the last popup closes.
+      if (document.activeElement === document.body) acquirePopup()();
+    };
+  }, [modeless, enterRunsDefault]);
+  useEffect(() => {
+    if (!modeless) return;
+    return claimCloseShortcut(
+      (target) => target instanceof Node && !!ref.current?.contains(target),
+      () => onCloseRef.current(),
+    );
+  }, [modeless]);
+  // The default button is often disabled until an asynchronous load settles (Push resolving its target).
+  const autoFocusButton = buttons?.find((b) => b.autoFocus);
+  const autoFocusReady = autoFocusButton && !autoFocusButton.disabled ? autoFocusButton.label : null;
+  useEffect(() => {
+    if (autoFocusReady !== null && !sheet) focusDefaultRef.current?.();
+  }, [autoFocusReady, sheet]);
 
   const drag = (e: PointerEvent<HTMLDivElement>) => {
     if (
@@ -751,6 +865,7 @@ function DialogInner({
         overlayTitleBar && styles.belowTitleBar,
         sheet && styles.sheetBackdrop,
         sheet && phoneBottomSheet && styles.bottomBackdrop,
+        !sheet && (message || !!icon) && styles.alertBackdrop,
       )}
       data-dialog-backdrop=""
       onPointerDown={(e) => {
@@ -767,6 +882,7 @@ function DialogInner({
         data-phone-bar-surface={sheet ? "" : undefined}
         data-phone-sheet={sheet ? (phoneBottomSheet ? "bottom" : "page") : undefined}
         data-alert={icon ? "" : undefined}
+        data-modeless-window={modeless === "window" ? "" : undefined}
         data-inactive={active ? undefined : ""}
         data-resized={size ? "" : undefined}
         className={clsx(
@@ -779,7 +895,8 @@ function DialogInner({
         onKeyDown={
           modeless
             ? (event) => {
-                if (event.key === "Escape") {
+                // React also sends the keys of popups and dialogs opened from this one: those close themselves.
+                if (event.key === "Escape" && event.currentTarget.contains(event.target as Node)) {
                   event.stopPropagation();
                   onClose();
                 }
@@ -793,7 +910,9 @@ function DialogInner({
                 width: size ? size.w : initialWidth,
                 height: size?.h,
                 maxHeight: !size && maxHeight ? `min(${maxHeight}px, 100%)` : undefined,
-                translate: offset.x || offset.y ? `${offset.x}px ${offset.y}px` : undefined,
+                // A fractional transform blurs the whole dialog. Apply the offset during layout instead.
+                left: offset.x || undefined,
+                top: offset.y || undefined,
               }
         }
       >

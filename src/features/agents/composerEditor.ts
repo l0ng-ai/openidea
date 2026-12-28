@@ -6,8 +6,8 @@
  * A chip moves and deletes as one piece. Backspace right after one turns it back into its
  * text to edit (the completion opens on it); it folds again once the caret leaves it.
  *
- * Web links (`https://…`, `[label](url)`) are chips too, once the caret leaves them: a click
- * opens the page.
+ * Links to an issue, a pull request or a commit, and `[label](url)`, are chips too once the caret
+ * leaves them: a click opens the page. Any other URL stays as written.
  *
  * A ``` block (pasted code or terminal output) is a card while the caret is outside it; a click
  * on the card, or the caret at its end, opens it as text.
@@ -26,7 +26,7 @@ import {
   type FileRef,
   type Mention,
 } from "./composerModel";
-import { linkSpans } from "./composerLinks";
+import { linkInfo, linkSpans } from "./composerLinks";
 import { chipElement, chipStyles, codeCardElement, linkChipElement, openReference } from "./ReferenceChip";
 import { imagePlaceholders, retainedImages } from "./composerImages";
 import { imageSrc } from "./imageActions";
@@ -285,7 +285,9 @@ class ArgHintWidget extends WidgetType {
 }
 
 const quoteMarker = Decoration.replace({});
-const codeLine = Decoration.line({ class: chipStyles.codeLine });
+/** A fence line hidden while the caret edits inside its block (the text stays in the draft). */
+const hiddenFenceLine = Decoration.line({ class: chipStyles.hiddenFence });
+const hiddenFence = Decoration.replace({});
 
 interface Painted {
   decorations: DecorationSet;
@@ -311,8 +313,27 @@ function paint(state: EditorState): Painted {
     const from = doc.line(fence.open + 1).from;
     const to = doc.line(fence.close + 1).to;
     for (let n = fence.open + 1; n <= fence.close + 1; n++) coded.add(n);
-    if (head > from && head <= to) {
-      for (let n = fence.open + 1; n <= fence.close + 1; n++) decorations.push(codeLine.range(doc.line(n).from));
+    const isPlainMarkdown = fence.info.trim() === "";
+    if (isPlainMarkdown || (head > from && head <= to)) {
+      // Hide both fence lines while the caret edits inside the block (and always for plain
+      // markdown blocks, which stay as a shaded rounded zone instead of collapsing to a card).
+      for (let n = fence.open + 1; n <= fence.close + 1; n++) {
+        const line = doc.line(n);
+        const isFence = n === fence.open + 1 || n === fence.close + 1;
+        if (isFence) {
+          decorations.push(hiddenFenceLine.range(line.from));
+          if (line.length > 0) decorations.push(hiddenFence.range(line.from, line.to));
+          continue;
+        }
+        const cls = [
+          chipStyles.codeBlock,
+          n === fence.open + 2 ? chipStyles.codeBlockFirst : "",
+          n === fence.close ? chipStyles.codeBlockLast : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        decorations.push(Decoration.line({ class: cls }).range(line.from));
+      }
       continue;
     }
     const body =
@@ -340,8 +361,10 @@ function paint(state: EditorState): Painted {
         continue;
       }
       if (token.kind === "link") {
+        // A chip of a plain page would hide the scheme and the query and say nothing more.
+        const plain = !token.label && linkInfo(token.url!).kind === "web";
         // Still being typed or pasted (the caret at its end), or opened to edit: as text.
-        if (editing === token.from || (selection.empty && head > token.from && head <= token.to)) {
+        if (plain || editing === token.from || (selection.empty && head > token.from && head <= token.to)) {
           decorations.push(Decoration.mark({ class: chipStyles.pending }).range(token.from, token.to));
           continue;
         }
@@ -419,4 +442,85 @@ const unfoldOnBackspace = keymap.of([
 
 export function referenceExtensions(): Extension {
   return [references, commandsField, unfolded, painted, unfoldOnBackspace];
+}
+
+const autoDirectionLine = Decoration.line({ attributes: { dir: "auto" } });
+
+/** Each line takes the direction of its first strong character: Persian, Arabic or Hebrew lines run right to left. */
+export function lineDirectionExtensions(): Extension {
+  return [
+    EditorView.perLineTextDirection.of(true),
+    EditorView.decorations.compute(["doc"], (state) => {
+      const lines: Range<Decoration>[] = [];
+      for (let n = 1; n <= state.doc.lines; n++) lines.push(autoDirectionLine.range(state.doc.line(n).from));
+      return Decoration.set(lines);
+    }),
+  ];
+}
+
+interface TouchSuggestion {
+  text: string;
+  useLabel: string;
+  useHint: string;
+  onUse(): void;
+  /** Position among several suggestions (`1/3`), or null for a single one. */
+  count: string | null;
+  nextHint: string;
+  onNext(): void;
+}
+
+class TouchSuggestionWidget extends WidgetType {
+  constructor(private readonly suggestion: TouchSuggestion) {
+    super();
+  }
+  toDOM() {
+    const { text, useLabel, useHint, onUse, count, nextHint, onNext } = this.suggestion;
+    const wrap = document.createElement("span");
+    wrap.className = styles.ghostTouch ?? "";
+    wrap.setAttribute("data-prompt-suggestion", "");
+    const button = (label: string, hint: string, run: () => void) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = styles.ghostButton ?? "";
+      el.textContent = label;
+      el.setAttribute("aria-label", hint);
+      // Keeps the focus, and with it the on-screen keyboard, as it was.
+      el.addEventListener("mousedown", (e) => e.preventDefault());
+      el.addEventListener("click", run);
+      return el;
+    };
+    wrap.append(document.createTextNode(text), button(useLabel, useHint, onUse));
+    if (count) wrap.append(button(count, nextHint, onNext));
+    return wrap;
+  }
+  /** The caret of the empty box stands before the text, one line high. */
+  coordsAt(dom: HTMLElement) {
+    const range = document.createRange();
+    range.selectNodeContents(dom.firstChild!);
+    const rect = range.getClientRects()[0];
+    if (!rect) return null;
+    const x = getComputedStyle(dom).direction === "rtl" ? rect.right : rect.left;
+    return { left: x, right: x, top: rect.top, bottom: rect.bottom };
+  }
+  ignoreEvent(e: Event) {
+    return e.target instanceof Element && !!e.target.closest("button");
+  }
+}
+
+/**
+ * A prompt suggestion in the empty box of a touch device, whose on-screen keyboard has no Tab:
+ * a button or Space uses it, and tapping the count shows the next one.
+ */
+export function touchSuggestion(suggestion: TouchSuggestion): Extension {
+  const widget = Decoration.set(Decoration.widget({ widget: new TouchSuggestionWidget(suggestion), side: 1 }).range(0));
+  return [
+    EditorView.decorations.of((view) => (view.state.doc.length ? Decoration.none : widget)),
+    EditorView.contentAttributes.of({ "aria-placeholder": suggestion.text }),
+    // The inserted text, not the key: on-screen keyboards often send no usable keydown for Space.
+    EditorView.inputHandler.of((view, _from, _to, text) => {
+      if (view.state.doc.length || view.composing || !/^[ \u00a0\u3000]$/.test(text)) return false;
+      suggestion.onUse();
+      return true;
+    }),
+  ];
 }

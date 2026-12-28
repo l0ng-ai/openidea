@@ -31,8 +31,8 @@ pub use gradle_deps::{GradleDependency, GradleReport, gradle_dependencies, gradl
 pub use maven::{MavenDependency, MavenModel, MavenPlugin, MavenProfile, MavenProject, Omission};
 pub use sbt::{SbtBuild, SbtProject};
 pub use sync::{
-    SyncOptions, SyncProgress, maven_offline, maven_profiles, save_maven_offline, save_maven_profiles, sync_gradle,
-    sync_gradle_model, sync_maven, sync_maven_skipping, sync_sbt,
+    BuildSyncEvent, BuildSyncFailure, BuildSyncOutcome, SyncOptions, SyncProgress, maven_offline, maven_profiles,
+    save_maven_offline, save_maven_profiles, sync_gradle, sync_gradle_model, sync_maven, sync_maven_skipping, sync_sbt,
 };
 
 use serde::{Deserialize, Serialize};
@@ -100,6 +100,7 @@ pub fn load_linked(
         sbt_settings,
         None,
         &Default::default(),
+        &Default::default(),
         |_| false,
     )
 }
@@ -116,10 +117,11 @@ pub fn load_linked_with_jdk(
     sbt_settings: &ide_core::settings::SbtSettings,
     maven_jdk_version: Option<u32>,
     android_variants: &std::collections::BTreeMap<String, String>,
+    others: &maven::OpenParents,
     skip_build_dir: impl Fn(&Path) -> bool,
 ) -> BuildModel {
-    let maven =
-        load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, &skip_build_dir).map(|mut m| {
+    let maven = load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, others, &skip_build_dir)
+        .map(|mut m| {
             // The user settings' profiles can be chosen too (`-P` applies to them as well).
             if let Some(settings_file) = maven::user_settings_file(root, settings) {
                 for p in maven::settings_profiles(&settings_file) {
@@ -161,6 +163,7 @@ pub fn load_declared_maven(
     maven_repo: Option<PathBuf>,
     settings: &ide_core::settings::MavenSettings,
     maven_jdk_version: Option<u32>,
+    others: &maven::OpenParents,
     skip_maven_dir: impl Fn(&Path) -> bool,
 ) -> Option<MavenModel> {
     let poms = maven::project_poms(root, &settings.linked_projects, settings.auto_discover, skip_maven_dir);
@@ -168,10 +171,23 @@ pub fn load_declared_maven(
         let activation =
             maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
         let repo = maven_repo.or_else(maven::default_local_repo);
-        let mut m = maven::load_from_poms(root, repo, &activation, &settings.linked_projects, poms);
+        let mut m = maven::load_from_poms(root, repo, &activation, settings, poms, others);
         maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
         m
     })
+}
+
+/// Whether the disk has to be asked if `path`, written in the project's settings, is inside `base`.
+/// A path on another network share is not, and asking makes Windows sign in to its server.
+fn may_be_inside(base: &Path, path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let on_a_drive = || {
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
+    };
+    path.starts_with(base) || !cfg!(windows) || on_a_drive()
 }
 
 /// Gradle project folders outside `root` as of the last sync (`includeFlat` siblings):
@@ -197,9 +213,9 @@ pub fn gradle_external_roots(
     gradle::external_roots(root, dirs.iter().map(String::as_str))
 }
 
-/// Directories outside `root`, outermost only, of Maven POMs linked from there and, in a
-/// trusted project, of the modules its reactor lists there (`<module>../service-a</module>`):
-/// extra content roots, as IDEA imports such modules with content roots of their own.
+/// Directories outside `root`, outermost only, of Maven POMs linked from there and of the modules
+/// its reactor lists there (`<module>../service-a</module>`): extra content roots, as IDEA imports
+/// such modules with content roots of their own. None in a project that isn't trusted.
 /// Linked POMs are read as explicit paths; the reactor's POMs are parsed, but not their
 /// parents, and nothing walks directories. `cache_dir` holds the profiles chosen at the last sync.
 pub fn maven_external_roots(
@@ -208,10 +224,12 @@ pub fn maven_external_roots(
     settings: &ide_core::settings::MavenSettings,
     trusted: bool,
 ) -> Vec<PathBuf> {
+    if !trusted {
+        return Vec::new();
+    }
     let mut dirs = maven::external_pom_dirs(root, &settings.linked_projects);
-    if trusted
-        && (settings.auto_discover
-            || maven::normalize_linked_poms(root, &settings.linked_projects).iter().any(|p| p == "pom.xml"))
+    if settings.auto_discover
+        || maven::normalize_linked_poms(root, &settings.linked_projects).iter().any(|p| p == "pom.xml")
     {
         let activation = maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), None);
         dirs.extend(maven::reactor_external_dirs(root, &activation, &settings.unlinked_projects));
@@ -240,7 +258,8 @@ pub fn gradle_source_roots(
     settings: &ide_core::settings::GradleSettings,
     variants: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    gradle::reported_source_roots(&reported_gradle_projects(root, cache_dir, settings), variants)
+    let builds = reported_gradle_builds(root, cache_dir, settings);
+    gradle::reported_source_roots(builds.iter().flat_map(|b| b.projects.iter()), variants)
 }
 
 /// The projects every linked Gradle build reported at its last sync.
@@ -314,12 +333,16 @@ pub fn android_modules(
 }
 
 /// Source, resource and build folders of the last sbt sync of every linked build,
-/// with the folder of the project reporting each; all absolute.
+/// with the folder of the project reporting each; all absolute. The folder is searched for builds
+/// only when one was synced: every Find in Files asks for them.
 pub fn sbt_source_roots(
     root: &Path,
     cache_dir: &Path,
     settings: &ide_core::settings::SbtSettings,
 ) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
+    if !sbt::cache_dir(cache_dir, "").is_dir() {
+        return Vec::new();
+    }
     let reported = sbt::load_linked(root, settings)
         .iter()
         .flat_map(|b| sync::reported_sbt_projects(&sbt::cache_dir(cache_dir, &b.dir)).as_ref().clone())
@@ -501,6 +524,20 @@ pub fn affects_build(rel: &Path) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn a_linked_build_on_another_share_is_not_looked_up() {
+        let base = Path::new(r"C:\work\app");
+        for inside in ["api", r"..\app\api", r"D:\api"] {
+            assert!(may_be_inside(base, &base.join(inside)), "{inside}");
+        }
+        for share in [r"\\host\share\api", r"\\?\UNC\host\share\api", "//host/share/api"] {
+            assert!(!may_be_inside(base, &base.join(share)), "{share}");
+        }
+        let share = Path::new(r"\\host\share\app");
+        assert!(may_be_inside(share, &share.join("api")));
+    }
+
     #[test]
     fn external_linked_build_is_indexed_before_sync_and_disappears_when_unlinked() {
         let temp = tempfile::tempdir().unwrap();
@@ -515,7 +552,7 @@ mod tests {
         };
         assert_eq!(
             gradle_external_roots(&root, &temp.path().join("cache"), &settings),
-            [dunce::canonicalize(&external).unwrap()]
+            [ide_core::canonicalize(&external).unwrap()]
         );
         settings.linked_projects = Some(vec![]);
         assert!(gradle_external_roots(&root, &temp.path().join("cache"), &settings).is_empty());
@@ -585,6 +622,7 @@ mod tests {
                 &Default::default(),
                 None,
                 &Default::default(),
+                &Default::default(),
                 |_| panic!("automatic discovery is off"),
             )
         };
@@ -606,7 +644,7 @@ mod tests {
     #[test]
     fn reactor_modules_outside_the_root_are_content_roots_of_a_trusted_project() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let cache = base.join("cache");
         let write = |rel: &str, text: &str| {

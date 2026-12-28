@@ -29,6 +29,9 @@ const ATTRIBUTE_NAMES: Record<string, string> = {
   DEFAULT_STATIC_FIELD: "staticField",
   DEFAULT_FUNCTION_DECLARATION: "functionDeclaration",
   DEFAULT_FUNCTION_CALL: "functionCall",
+  STATIC_METHOD_ATTRIBUTES: "java.staticMethodCall",
+  JAVA_STATIC_METHOD: "java.staticMethodCall",
+  DEFAULT_STATIC_METHOD: "java.staticMethodCall",
   DEFAULT_PREDEFINED_SYMBOL: "predefined",
   DEFAULT_CLASS_NAME: "className",
   DEFAULT_INTERFACE_NAME: "className",
@@ -113,7 +116,7 @@ const LANGUAGE_KEYS: Record<string, string> = {
   PARENTHS: "operator",
 };
 for (const [name, id] of Object.entries(LANGUAGE_KEYS)) {
-  ATTRIBUTE_NAMES[`JAVA_${name}`] = `java.${id}`;
+  ATTRIBUTE_NAMES[`JAVA_${name}`] ??= `java.${id}`;
   ATTRIBUTE_NAMES[`KOTLIN_${name}`] = `kotlin.${id}`;
   ATTRIBUTE_NAMES[name] = id;
 }
@@ -214,6 +217,20 @@ Object.assign(ATTRIBUTE_NAMES, {
   "PY.STRING.F": "pyFString",
   "PY.VALID_STRING_ESCAPE": "pyValidEscape",
   "PY.OPERATION_SIGN": "pyOperationSign",
+});
+
+// IntelliJ's JSON page.
+Object.assign(ATTRIBUTE_NAMES, {
+  "JSON.BRACES": "jsonBraces",
+  "JSON.BRACKETS": "jsonBrackets",
+  "JSON.COLON": "jsonColon",
+  "JSON.COMMA": "jsonComma",
+  "JSON.KEYWORD": "jsonKeyword",
+  "JSON.NUMBER": "jsonNumber",
+  "JSON.PROPERTY_KEY": "jsonPropertyKey",
+  "JSON.STRING": "jsonString",
+  "JSON.VALID_ESCAPE": "jsonValidEscape",
+  "JSON.INVALID_ESCAPE": "jsonInvalidEscape",
 });
 
 // WebStorm's JavaScript keys; TypeScript repeats them with a TS. prefix. Both colour the JavaScript and
@@ -588,8 +605,11 @@ export function exportIcls(
   const custom = customSchemes(customs)[id];
   const name = listSchemes(customs).find((s) => s.id === id)?.name ?? id;
   const tokens = resolvedSchemeTokens(id, customs);
-  const tokenEffect = (attr: (typeof ATTRIBUTES)[number]): TextAttributesOverride => {
+  const tokenStyle = (attr: (typeof ATTRIBUTES)[number]): TextAttributesOverride => {
     if (!attr.token) return {};
+    // A colour-only override must preserve the inherited Static symbol italic on round-trip.
+    if (attr.id === "java.staticMethodCall")
+      return resolvedAttribute(id, attr.id, customs, false, undefined, overrides);
     const { effect, effectColor } = resolvedAttribute(id, attr.id, customs);
     return { effect, effectColor };
   };
@@ -610,7 +630,7 @@ export function exportIcls(
     ...(attr.bg && isHexColor(tokens.get(attr.bg)) ? { background: tokens.get(attr.bg) } : {}),
     ...(attr.effect && isHexColor(tokens.get(attr.effect)) ? { effectColor: tokens.get(attr.effect) } : {}),
     ...(attr.stripe && isHexColor(tokens.get(attr.stripe)) ? { errorStripeColor: tokens.get(attr.stripe) } : {}),
-    ...tokenEffect(attr),
+    ...tokenStyle(attr),
     ...custom?.attributes[attr.id],
     ...overrides[attr.id],
   });

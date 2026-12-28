@@ -233,6 +233,8 @@ test("a replacement tree starts at the top when its first refill can scroll", as
 });
 
 test("large wheel and thumb jumps keep the viewport covered", async ({ page }) => {
+  // A wheel animation (Windows) would spread each jump over later frames.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/e2e/treeWidth.html?large");
   const tree = page.getByRole("tree", { name: "Width fixture" });
   await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toBeVisible();
@@ -325,6 +327,8 @@ test("reveals the Project-style horizontal scrollbar for sideways scrolling and 
   await expect(bar).toHaveCSS("opacity", "0");
   await expect(bar).toHaveCSS("pointer-events", "none");
 
+  const toEnd = () => tree.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop);
+  await expect.poll(toEnd).toBeLessThan(1);
   const beforeVertical = await tree.evaluate((node) => node.scrollTop);
   await page.mouse.wheel(35, -120);
   await expect.poll(() => tree.evaluate((node) => node.scrollTop)).toBe(beforeVertical - 120);

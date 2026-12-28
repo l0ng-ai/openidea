@@ -4,7 +4,14 @@ import { t, tx } from "@/platform/i18n";
 import { call, commands, type RemoteTarget } from "@/platform/ipc";
 import { confirmLeaveProject, useProject } from "@/platform/project";
 import { confirmProjectTrust } from "@/platform/projectTrust";
-import { connectRemote, isRemoteWindow, sameTarget, useRemote } from "@/platform/remote";
+import {
+  askDevContainer,
+  connectRemote,
+  isRemoteWindow,
+  sameTarget,
+  useRemote,
+  type DevContainerOpening,
+} from "@/platform/remote";
 import { useFormFactor } from "@/platform/formFactor";
 import { isMacHost } from "@/platform/keymap";
 import { ask } from "./messages";
@@ -92,7 +99,7 @@ export async function chooseProjectWindow(
 export async function openRemoteProject(
   target: RemoteTarget,
   path: string,
-  here: () => Promise<unknown> = () => connectRemote(target, path),
+  here: (opening?: DevContainerOpening) => Promise<unknown> = (opening) => connectRemote(target, path, opening),
   override?: ProjectWindowOverride | null,
 ): Promise<boolean> {
   if ((await call(commands.windowOpenRemote(target, path, false, false))).kind === "focused") return true;
@@ -127,10 +134,13 @@ export async function openRemoteProject(
     await call(commands.windowOpenRemote(target, path, true, mode === "tab"));
     return true;
   }
+  // Asked before leaving the project: cancelling keeps it as it is.
+  const opening = target.kind === "devContainer" ? await askDevContainer(target) : undefined;
+  if (opening === null) return false;
   // The remote host's project doesn't take this window's untitled buffers.
   if (!(await confirmLeaveProject(false))) return false;
   try {
-    await here();
+    await here(opening);
     return true;
   } catch (e) {
     maybeEditorService()?.cancelClose?.();

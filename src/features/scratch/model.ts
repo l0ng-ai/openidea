@@ -54,8 +54,22 @@ export function scratchLanguages(
 
 const normalExt = (ext: string) => ext.trim().replace(/^\./, "").toLowerCase();
 
-/** High-confidence syntax fingerprints; ambiguous prose keeps the source file's language. */
-function inferFragmentLanguage(text: string, byId: ReadonlyMap<string, ScratchLanguage>): ScratchLanguage | undefined {
+/** Languages whose markup starts with the same tags as HTML. */
+const TAG_LANGUAGES = new Set(["javascriptreact", "typescriptreact", "vue", "svelte", "astro"]);
+
+/** Languages whose imports, declarations and includes look like those of the languages recognised below. */
+const CODE_LANGUAGES = new Set([
+  ...["javascript", "javascriptreact", "typescript", "typescriptreact", "arkts"],
+  ...["java", "kotlin", "groovy", "scala", "csharp", "dart", "php", "swift", "go", "rust", "python", "gdscript", "d"],
+  ...["c", "cpp", "objective-c", "objective-cpp", "arduino", "hlsl", "wgsl", "shaderlab", "gdshader"],
+]);
+
+/** High-confidence syntax fingerprints; ambiguous prose and code keep the source file's language. */
+function inferFragmentLanguage(
+  text: string,
+  source: string,
+  byId: ReadonlyMap<string, ScratchLanguage>,
+): ScratchLanguage | undefined {
   const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
   for (const lang of byId.values()) {
     if (!lang.firstLine) continue;
@@ -77,14 +91,18 @@ function inferFragmentLanguage(text: string, byId: ReadonlyMap<string, ScratchLa
     }
   }
   if (/^<\?xml\b/i.test(fragment)) return byId.get("xml");
-  if (/^<!doctype\s+html\b|^<(?:html|head|body|div|span|main|section|script|style)\b/i.test(fragment))
+  if (
+    !TAG_LANGUAGES.has(source) &&
+    /^<!doctype\s+html\b|^<(?:html|head|body|div|span|main|section|script|style)\b/i.test(fragment)
+  )
     return byId.get("html");
   if (
-    /^(?:select\b[\s\S]+\bfrom\b|insert\s+into\b|update\b[\s\S]+\bset\b|delete\s+from\b|create\s+(?:table|view|index)\b|with\b[\s\S]+\bselect\b)/i.test(
+    /^(?:select\b[\s\S]+\bfrom\b|insert\s+into\b|update\b[\s\S]+\bset\b|delete\s+from\b|create\s+(?:table|view|index)\b|with\s[^()]+(?:\([^()]*\)\s*)?\bas\s*(?:(?:not\s+)?materialized\s*)?\([\s\S]+\bselect\b)/i.test(
       fragment,
     )
   )
     return byId.get("sql");
+  if (CODE_LANGUAGES.has(source)) return undefined;
   if (/^(?:async\s+def\s+\w+\s*\(|def\s+\w+\s*\([^)]*\)\s*(?:->[^:]+)?:|from\s+[\w.]+\s+import\s+)/m.test(fragment))
     return byId.get("python");
   if (
@@ -115,9 +133,10 @@ export function scratchLanguageForSelection(
   languages: readonly ScratchLanguage[],
 ): ScratchLanguage | null {
   const byId = new Map(languages.map((lang) => [lang.id.toLowerCase(), lang]));
-  const inferred = inferFragmentLanguage(text, byId);
+  const sourceId = source.language.toLowerCase();
+  const inferred = inferFragmentLanguage(text, sourceId, byId);
   if (inferred) return inferred;
-  const sourceLanguage = byId.get(source.language.toLowerCase());
+  const sourceLanguage = byId.get(sourceId);
   if (sourceLanguage) return sourceLanguage;
 
   const name = source.path.slice(source.path.lastIndexOf("/") + 1).toLowerCase();

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import { mathExtension } from "./markdownMath";
+import { markdownToSafeHtml } from "./markdownParser";
 import { renderMath } from "./renderMarkdownMath";
 
 const marked = new Marked({ gfm: true, breaks: false }).use(mathExtension());
@@ -111,6 +112,23 @@ describe("markdown LaTeX math", () => {
     expect(root.querySelectorAll(".katex")).toHaveLength(2);
   });
 
+  it("keeps LaTeX math and Sphinx roles in Python docstrings", () => {
+    const root = document.createElement("div");
+    root.innerHTML = markdownToSafeHtml(
+      "Energy $E = mc^2$ and :math:`a^2 + b^2`, see :class:`pathlib.Path`.",
+      true,
+      "Python",
+    );
+    expect(root.querySelectorAll(".katex")).toHaveLength(2);
+    const link = root.querySelector("a.cm-lsp-doc-role");
+    expect(link?.textContent).toBe("pathlib.Path");
+    expect(link?.getAttribute("href")).toContain("pathlib.html");
+    const escaped = document.createElement("div");
+    escaped.innerHTML = markdownToSafeHtml("Call \\(x\\) with $y$.", true, "Python");
+    expect(escaped.querySelectorAll(".katex")).toHaveLength(1);
+    expect(escaped.textContent).toContain("(x)");
+  });
+
   describe("escaped brackets from LSP hovers", () => {
     const parseHover = (md: string) => parseSafe(md, hoverMarked);
 
@@ -130,14 +148,27 @@ describe("markdown LaTeX math", () => {
       ["unpadded", "list\\[int\\] and dict\\[str, int\\]", "list[int] and dict[str, int]"],
       ["nested", "f(a\\[, b\\[, c\\]\\])", "f(a[, b[, c]])"],
       ["single unpadded line", "\\[x\\]", "[x]"],
+      ["escaped parens", "f\\(a, b\\)", "f(a, b)"],
     ])("stays text: %s", (_n, md, expected) => {
       const root = parseHover(md);
       expect(root.querySelector(".katex")).toBeNull();
       expect(root.textContent?.trim()).toBe(expected);
     });
 
+    it("keeps Roslyn's escaped doc-comment parens literal (#12015)", () => {
+      // The Roslyn LSP escapes markdown specials in doc prose (`(` -> `\(`) and keeps
+      // structural spaces as `&nbsp;` entities, so `Represents a Boolean (true or false)
+      // value.` arrives in hover Markdown as the line below (dotnet/roslyn
+      // ProtocolConversions.GetStyledText). Its `\(...\)` must stay text, not KaTeX.
+      const root = parseHover("Represents&nbsp;a&nbsp;Boolean&nbsp;\\(true&nbsp;or&nbsp;false\\)&nbsp;value.");
+      expect(root.querySelector(".katex")).toBeNull();
+      expect(root.textContent?.trim()).toBe(
+        "Represents\u00A0a\u00A0Boolean\u00A0(true\u00A0or\u00A0false)\u00A0value.",
+      );
+    });
+
     it("still renders padded inline, multi-line, and neighbouring real math", () => {
-      const root = parseHover("a \\[ x^2 \\] b $y$ and \\(z\\)\n\n\\[\nq\n\\]\n\nlist\\[int\\]");
+      const root = parseHover("a \\[ x^2 \\] b $y$ and \\( z \\)\n\n\\[\nq\n\\]\n\nlist\\[int\\]");
       expect(root.querySelectorAll(".katex")).toHaveLength(4);
       expect(root.querySelectorAll(".katex-display")).toHaveLength(2);
       expect([...root.querySelectorAll("p")].at(-1)!.textContent).toBe("list[int]");

@@ -615,6 +615,37 @@
   margin-top: 0;
 }
 
+/* Secret groups: one collapsible row per group, entries inside. */
+.secretGroup {
+  padding: var(--space-2);
+}
+.secretGroup + .secretGroup {
+  border-top: 1px solid var(--border);
+}
+.secretGroup summary {
+  overflow-wrap: anywhere;
+}
+.secretGroupCount {
+  margin-inline-start: var(--space-2);
+}
+.secretGroup details > :not(summary) {
+  margin: var(--space-2) 0 0 var(--space-4);
+}
+.secretGroupEntries {
+  padding: 0;
+  list-style: none;
+}
+.secretGroupEntries .secretRow {
+  flex-wrap: nowrap;
+  padding: 0;
+}
+.secretGroupEntries .secretRow + .secretRow {
+  border-top: none;
+}
+.secretGroupEntries .secretControls {
+  flex: none;
+}
+
 /* Permission dialog and notices */
 .capabilityItem {
   min-width: 0;
@@ -699,6 +730,63 @@
   color: var(--fg-warning, var(--fg));
 }
 
+.setIntro,
+.setNone {
+  margin: 0;
+}
+
+.setPlugin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.setPluginTitle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--fs-ui);
+  font-weight: 400;
+}
+
+.setPluginName {
+  overflow-wrap: anywhere;
+  color: var(--fg-emphasis);
+  font-weight: 600;
+}
+
+.setNone,
+.setStatus {
+  color: var(--fg-muted);
+}
+
+.setOptional {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.setOptional > legend {
+  margin-bottom: var(--space-2);
+  padding: 0;
+  color: var(--fg-emphasis);
+  font-weight: 600;
+}
+
+.setStatus {
+  margin: 0;
+}
+
+.setStatus:empty {
+  display: none;
+}
+
 .consentRequired {
   width: 16px;
   text-align: center;
@@ -717,8 +805,14 @@
   margin-bottom: 12px;
 }
 
+.marketFilters {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
 .categorySelect {
-  flex: 0 1 150px;
+  width: 150px;
 }
 .ownIcon {
   background: transparent;

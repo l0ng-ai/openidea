@@ -46,7 +46,8 @@ const URI_FIELDS: [&str; 9] =
 
 /// Percent-encodes the characters URIs don't allow in the `file:` URIs of `value`: the URI
 /// fields and the keys of a workspace edit's `changes`. Eclipse's jdtls sends a path as is
-/// (`file:///H:/项目/…`), which `lsp_types::Uri` rejects, failing the whole response. Other
+/// (`file:///H:/项目/…`), which `lsp_types::Uri` rejects, failing the whole response. Java's own
+/// `file:/a/b` (groovy-language-server) becomes `file:///a/b`, as the IDE writes it. Other
 /// strings stay as sent: an edit's `newText` may well start with `file:` (YAML, `.env`).
 pub fn encode_loose_file_uris(value: &mut Value) {
     match value {
@@ -80,10 +81,17 @@ fn encode_loose(s: &str) -> Option<String> {
     if !s.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:")) {
         return None;
     }
-    match Cow::from(utf8_percent_encode(s, LOOSE)) {
-        Cow::Owned(encoded) => Some(encoded),
-        Cow::Borrowed(_) => None,
+    match (Cow::from(utf8_percent_encode(s, LOOSE)), single_slash_path(s).is_some()) {
+        (encoded, true) => Some(format!("file://{}", &encoded[5..])),
+        (Cow::Owned(encoded), false) => Some(encoded),
+        (Cow::Borrowed(_), false) => None,
     }
+}
+
+/// `/a/b` of `file:/a/b`, the form without an authority that RFC 8089 also allows.
+fn single_slash_path(uri: &str) -> Option<&str> {
+    let scheme = uri.get(..5)?;
+    uri.get(5..).filter(|rest| scheme.eq_ignore_ascii_case("file:") && rest.starts_with('/') && !rest.starts_with("//"))
 }
 
 pub fn path_to_uri_string(path: &Path) -> String {
@@ -120,7 +128,8 @@ pub fn path_to_uri(path: &Path) -> lsp_types::Uri {
 /// host names a share (`file://server/share/p` → `\\server\share\p`) and the
 /// drive letter is upper-cased, as the rest of the IDE spells it.
 pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://").or_else(|| uri.strip_prefix("FILE://"))?;
+    let rest =
+        uri.strip_prefix("file://").or_else(|| uri.strip_prefix("FILE://")).or_else(|| single_slash_path(uri))?;
     let (host, path) = rest.split_at(rest.find('/')?);
     let local = host.is_empty() || host.eq_ignore_ascii_case("localhost");
     let path = path.split(['?', '#']).next().unwrap_or(path);
@@ -178,6 +187,19 @@ mod tests {
         let mut encoded = serde_json::json!({ "uri": "file:///a%20b/%E9%A1%B9.java" });
         encode_loose_file_uris(&mut encoded);
         assert_eq!(encoded["uri"], "file:///a%20b/%E9%A1%B9.java");
+    }
+
+    #[test]
+    fn file_uris_without_an_authority_get_the_usual_form() {
+        let mut v = serde_json::json!({ "result": [{ "uri": "file:/tmp/a%20b/Svc.groovy" }],
+            "edit": { "changes": { "file:/tmp/项目/B.groovy": [] } }, "documentation": "file:/tmp/x" });
+        encode_loose_file_uris(&mut v);
+        assert_eq!(v["result"][0]["uri"], "file:///tmp/a%20b/Svc.groovy");
+        assert!(v["edit"]["changes"].get("file:///tmp/%E9%A1%B9%E7%9B%AE/B.groovy").is_some(), "{v}");
+        assert_eq!(v["documentation"], "file:/tmp/x");
+        assert_eq!(uri_to_path("file:/tmp/a%20b/Svc.groovy"), uri_to_path("file:///tmp/a%20b/Svc.groovy"));
+        assert!(uri_to_path("file:/tmp/a").is_some());
+        assert_eq!(uri_to_path("file:tmp/a"), None);
     }
 
     #[test]

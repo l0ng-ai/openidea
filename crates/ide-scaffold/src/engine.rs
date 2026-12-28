@@ -597,7 +597,37 @@ pub(crate) fn create_with_owner(
         std::fs::remove_dir(&target)?;
     }
     std::fs::rename(&project, &target)?;
+    recreate_uv_environment(&target, &values, &tools, owner, cancel, emit);
     Ok(target)
+}
+
+/// A virtual environment holds absolute paths (its scripts, the link to the project's own package),
+/// so one uv made in the staging folder is made again where the project ended up; the packages come
+/// from uv's cache. A failure is only shown: the project itself is complete.
+fn recreate_uv_environment(
+    project: &Path,
+    values: &Values,
+    tools: &Toolchain,
+    owner: Option<&str>,
+    cancel: &CancellationToken,
+    emit: Emit,
+) {
+    let venv = project.join(".venv");
+    if !project.join("uv.lock").is_file() || !venv.is_dir() {
+        return;
+    }
+    let step = StepDef {
+        label: "Creating the virtual environment".into(),
+        program: "uv".into(),
+        args: vec![ArgDef::Plain("sync".into())],
+        ..Default::default()
+    };
+    let made = std::fs::remove_dir_all(&venv)
+        .map_err(IdeError::from)
+        .and_then(|()| run_step(&step, values, project, tools, owner, cancel, emit));
+    if let Err(e) = made {
+        emit(ScaffoldEvent::Line { text: e.message });
+    }
 }
 
 #[cfg(test)]

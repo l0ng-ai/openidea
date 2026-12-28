@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { registerSaveParticipant } from "@/editor/api";
 import { EditorController, fileKey, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
 import { initialTabsState } from "./model/tabs";
@@ -189,6 +190,55 @@ describe("detachTab", () => {
     finish();
     expect(await result).toBe(true);
     expect(hasTab(id)).toBe(false);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "keeps the tab instead of saving over a file another program changed, deleted=%s",
+    async (deleted) => {
+      const backend = createMemoryBackend({ [path]: "original\n" });
+      ctrl = new EditorController(backend);
+      ctrl.start();
+      await ctrl.openFile(path, { focus: false });
+      const [pane, id] = current();
+      const model = ctrl.slotFor(id)!.model;
+      ctrl.slotFor(id)!.dispatchLocal({ changes: { from: 0, to: 8, insert: "edited" } });
+      if (deleted) backend.files.delete(path);
+      else backend.files.set(path, "external\n");
+      // The host refuses the write.
+      backend.autosave = vi.fn(async () => false);
+      notify.mockClear();
+      expect(await ctrl.detachTab(pane, id)).toBe(false);
+      expect(backend.files.get(path)).toBe(deleted ? undefined : "external\n");
+      expect(hasTab(id)).toBe(true);
+      expect(model.getMeta().dirty).toBe(true);
+      expect(commands.windowOpenFileInNewWindow).not.toHaveBeenCalled();
+      expect(ask).not.toHaveBeenCalled();
+      // The move says why it stopped, whatever became of the conflict's own notification.
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ level: "warning", key: `app.open:${path}`, userInitiated: true }),
+      );
+    },
+  );
+
+  it("runs the explicit save's participants once when nothing changed on disk", async () => {
+    const backend = createMemoryBackend({ [path]: "original\n" });
+    backend.autosave = vi.fn(async (doc) => {
+      await backend.save(doc);
+      return true;
+    });
+    const beforeSave = vi.fn(async () => {});
+    const off = registerSaveParticipant({ id: "detach-test", order: 1, beforeSave });
+    onTestFinished(off);
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openFile(path, { focus: false });
+    const [pane, id] = current();
+    ctrl.slotFor(id)!.dispatchLocal({ changes: { from: 0, to: 8, insert: "edited" } });
+    expect(await ctrl.detachTab(pane, id)).toBe(true);
+    expect(beforeSave).toHaveBeenCalledOnce();
+    expect(backend.autosave).toHaveBeenCalledOnce();
+    expect(backend.files.get(path)).toBe("edited\n");
     expect(ask).not.toHaveBeenCalled();
   });
 

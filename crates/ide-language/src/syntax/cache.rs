@@ -6,7 +6,7 @@
 //! parse instead of a full one.
 
 use super::{
-    Grammar, MAX_PARSE_BYTES, ParsedTree, SpellingRegion, Syntax, SyntaxHighlights, TreeError, highlight, outline,
+    Grammar, MAX_PARSE_BYTES, ParsedTree, SpellingRegion, Syntax, SyntaxHighlights, TreeError, outline,
     parse_cancellable, selection,
 };
 use crate::FoldRange;
@@ -65,6 +65,7 @@ struct Memo {
     outline: Option<Arc<Vec<OutlineItem>>>,
     folding: Option<Arc<Vec<FoldRange>>>,
     highlights: Option<Arc<Vec<u32>>>,
+    script_ranges: Option<Arc<Vec<u32>>>,
 }
 
 impl Memo {
@@ -233,6 +234,17 @@ impl SyntaxCache {
         )
     }
 
+    /// [`Syntax::script_ranges`] from the cached tree, shared like [`Self::outline`].
+    pub fn script_ranges(&self, doc: DocId, lang: &LanguageId, version: u32, text: &str) -> Vec<u32> {
+        Arc::unwrap_or_clone(self.memoized(
+            doc,
+            lang,
+            version,
+            |m| &mut m.script_ranges,
+            || self.with_tree(doc, lang, version, text, |g, tree, text| Some(super::script_ranges_of(g, tree, text))),
+        ))
+    }
+
     /// Highlighting from the grammar's own query; empty without one.
     pub fn highlights(&self, doc: DocId, lang: &LanguageId, version: u32, text: &str) -> SyntaxHighlights {
         SyntaxHighlights::new(Arc::unwrap_or_clone(self.memoized(
@@ -242,7 +254,7 @@ impl SyntaxCache {
             |m| &mut m.highlights,
             || {
                 self.with_tree(doc, lang, version, text, |g, tree, text| {
-                    Some(highlight::highlights(g.highlight_query()?, tree, text))
+                    self.syntax.highlight_data(lang, g, tree, text)
                 })
                 .or_else(|| super::external::highlights(lang, text))
                 .or_else(|| self.syntax.builtin_highlights(lang, text))

@@ -76,6 +76,7 @@ import {
   useDatabase,
   withConnection,
 } from "./store";
+import { targetOf } from "./model";
 import { databaseSearchIndex } from "./search";
 import { completionSource } from "./console";
 import { provideToolWindowService } from "@/workbench/contributions";
@@ -618,6 +619,96 @@ describe("connection and metadata continuations", () => {
     },
   );
 
+  it("reveals a partition of a partition inside its parents' groups", async () => {
+    const partition = (name: string, parent?: string) => ({ name, kind: "table" as const, parent });
+    useDatabase.setState({
+      databases: { pg: { status: "ok", value: { current: "app", names: ["app"] } } },
+      schemas: { pg: { status: "ok", value: ["public"] } },
+      tables: {
+        "pg\u0000public": {
+          status: "ok",
+          value: [
+            partition("orders"),
+            partition("orders_2026", "public.orders"),
+            partition("orders_2026_01", "public.orders_2026"),
+            partition("elsewhere", "archive.orders"),
+          ],
+        },
+      },
+    });
+    await revealInTree("pg", "public", "orders_2026_01", undefined);
+    expect(backend.details).toHaveBeenCalledWith("pg", "public", "orders");
+    expect(backend.details).toHaveBeenCalledWith("pg", "public", "orders_2026");
+    expect(useDatabase.getState().details[detailsKey("pg", "public", "orders")]?.status).toBe("ok");
+    expect(useDatabase.getState().details[detailsKey("pg", "public", "orders_2026")]?.status).toBe("ok");
+    const tail = () =>
+      useDatabase
+        .getState()
+        .treeReveal!.path.slice(-5)
+        .map((key) => key.replace(/^.*\/tables(?=\/|$)/, ""));
+    expect(tail()).toEqual([
+      "/orders",
+      "/orders/partitions",
+      "/orders/partitions/orders_2026",
+      "/orders/partitions/orders_2026/partitions",
+      "/orders/partitions/orders_2026/partitions/orders_2026_01",
+    ]);
+    await revealInTree("pg", "public", "elsewhere", undefined);
+    expect(tail().slice(-2)).toEqual(["", "/elsewhere"]);
+  });
+
+  it("stops revealing a partition when its parent's details become stale", async () => {
+    const partition = (name: string, parent?: string) => ({ name, kind: "table" as const, parent });
+    useDatabase.setState({
+      databases: { pg: { status: "ok", value: { current: "app", names: ["app"] } } },
+      schemas: { pg: { status: "ok", value: ["public"] } },
+      tables: {
+        "pg\u0000public": {
+          status: "ok",
+          value: [partition("orders"), partition("orders_p0", "public.orders")],
+        },
+      },
+    });
+    const response = deferred();
+    backend.details.mockReturnValueOnce(response.promise);
+    const pending = revealInTree("pg", "public", "orders_p0", undefined);
+    await vi.waitFor(() => expect(backend.details).toHaveBeenCalledWith("pg", "public", "orders"));
+    await disconnect("pg");
+    response.resolve(ok(details));
+    await pending;
+    expect(useDatabase.getState().treeReveal).toBeNull();
+    expect(useDatabase.getState().treeExpanded.size).toBe(0);
+    expect(ui.show).not.toHaveBeenCalled();
+  });
+
+  it("keeps a partition path flat when its parent is hidden by the object filter", async () => {
+    const partition = (name: string, parent?: string) => ({ name, kind: "table" as const, parent });
+    useDatabase.setState({
+      sources: [{ ...pg, introspection: { objectFilter: "orders_p*" } }],
+      databases: { pg: { status: "ok", value: { current: "app", names: ["app"] } } },
+      schemas: { pg: { status: "ok", value: ["public"] } },
+      tables: {
+        "pg\u0000public": {
+          status: "ok",
+          value: [
+            partition("orders"),
+            partition("orders_p0", "public.orders"),
+            partition("orders_p1", "public.orders"),
+            partition("orders_p1_a", "public.orders_p1"),
+          ],
+        },
+      },
+    });
+    await revealInTree("pg", "public", "orders_p0", undefined);
+    expect(backend.details).not.toHaveBeenCalled();
+    expect(useDatabase.getState().treeReveal?.path.at(-1)).toBe("pg/public/tables/orders_p0");
+
+    await revealInTree("pg", "public", "orders_p1_a", undefined);
+    expect(backend.details).toHaveBeenCalledTimes(1);
+    expect(backend.details).toHaveBeenCalledWith("pg", "public", "orders_p1");
+    expect(useDatabase.getState().treeReveal?.path.at(-1)).toBe("pg/public/tables/orders_p1/partitions/orders_p1_a");
+  });
+
   it("infers a view's folder while revealing a current table editor", async () => {
     useDatabase.setState({
       databases: { pg: { status: "ok", value: { current: "app", names: ["app"] } } },
@@ -722,8 +813,9 @@ it("searches project sources without the tree and deduplicates only the same qua
   const index = await databaseSearchIndex();
   expect(index?.consoleFolderLabel("pg.archive")).toBe("Database: archive");
   expect(index?.consoleFolderLabel("pg2")).toBe("Other");
-  expect(index?.objects.map((o) => o.name)).toEqual(["Database", "Other", "users", "users", "users"]);
-  expect(index?.objects.slice(2).map((o) => o.container)).toEqual([
+  const objects = await index?.objects();
+  expect(objects?.map((o) => o.name)).toEqual(["Database", "Other", "users", "users", "users"]);
+  expect(objects?.slice(2).map((o) => o.container)).toEqual([
     "Database · public",
     "Database · archive · public",
     "Other · public",
@@ -731,6 +823,36 @@ it("searches project sources without the tree and deduplicates only the same qua
   expect(backend.connect).not.toHaveBeenCalled();
   expect(backend.completion).not.toHaveBeenCalled();
   expect(ui.show).not.toHaveBeenCalled();
+});
+
+it.each(["mysql", "postgres", "sqlite"] as const)("searches the tables of a connected %s source", async (driver) => {
+  const orders = { schema: "shop", name: "orders", kind: "table", columns: [] };
+  backend.completion.mockResolvedValue(ok({ ...completion, tables: [orders] }));
+  const database = targetOf("pg", "archive", null);
+  useDatabase.setState({
+    loaded: true,
+    sources: [{ ...pg, driver }, other],
+    connected: new Set(["pg", database]),
+  });
+  const index = await databaseSearchIndex();
+  // The labels alone (file search) read no metadata.
+  expect(backend.completion).not.toHaveBeenCalled();
+  const objects = await index?.objects();
+  expect(objects?.filter((o) => o.name === "orders")).toHaveLength(2);
+  expect(backend.completion.mock.calls).toEqual([["pg"], [database]]);
+  expect(backend.connect).not.toHaveBeenCalled();
+});
+
+it("reads no tables for paused or Snowflake connections when searching", async () => {
+  useDatabase.setState({
+    loaded: true,
+    sources: [pg, { ...other, driver: "snowflake" }],
+    connected: new Set(["pg", "pg2"]),
+    pausedConsoleMetadata: new Set(["pg"]),
+    catalogs: { pg2: { databases: {} } as never },
+  });
+  await (await databaseSearchIndex())?.objects();
+  expect(backend.completion).not.toHaveBeenCalled();
 });
 
 describe("completion requests", () => {

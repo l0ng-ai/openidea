@@ -4,6 +4,9 @@
 pub mod cache;
 pub mod compose;
 pub mod engine;
+pub mod frame_stream;
+pub mod image_vector;
 pub mod jdk;
 pub mod res;
+pub mod scanner;
 pub mod worker;

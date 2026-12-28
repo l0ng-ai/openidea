@@ -165,7 +165,10 @@ test("⌘F in the Value panel still searches the value", async ({ workbench: pag
   const panel = page.getByRole("complementary", { name: "Value panel" });
   await panel.locator(".cm-content").click();
   await page.keyboard.press("Meta+f");
-  await expect(panel.locator(".cm-search")).toBeVisible();
+  await expect(panel.getByRole("search", { name: "Find in file" })).toBeVisible();
+  await expect(panel.getByRole("textbox", { name: "Find", exact: true })).toBeFocused();
+  await page.keyboard.type("Ada");
+  await expect(panel.locator(".cm-openidea-findMatch")).toHaveCount(1);
   await expect(page.getByRole("search", { name: "Search in results" })).toHaveCount(0);
 });
 

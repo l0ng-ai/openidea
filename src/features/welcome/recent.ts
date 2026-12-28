@@ -22,6 +22,7 @@ import {
   resolveRemoteLocation,
   sameTarget,
   targetName,
+  type DevContainerOpening,
 } from "@/platform/remote";
 import { tx } from "@/platform/i18n";
 import { fuzzyMatch } from "@/ui";
@@ -242,9 +243,9 @@ async function openRemote(
   remote: { target: RemoteTarget; path: string },
   override?: ProjectWindowOverride | null,
 ): Promise<boolean> {
-  const here = async () => {
+  const here = async (opening?: DevContainerOpening) => {
     useRecent.setState({ opening: project.path });
-    await connectRemote(remote.target, remote.path);
+    await connectRemote(remote.target, remote.path, opening);
   };
   try {
     return override

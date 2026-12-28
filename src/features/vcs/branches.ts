@@ -467,13 +467,12 @@ export function isTagLine(name: string | null | undefined): boolean {
   return !!name?.startsWith("tags/");
 }
 
-/**
- * Tooltip of a merged-tree ref in several repositories: one line per repository, sorted by
- * name; a local branch also shows the branch it tracks there.
- */
-export function mergedRefTooltip(n: BranchTreeNode, nameOf: (root: string) => string): string | undefined {
-  if (!n.repos || n.repos.length < 2) return undefined;
-  const local = n.branch && !n.branch.remote;
+/** Local Git branches show their upstream. Shared refs list one line per repository. */
+export function branchRefTooltip(n: BranchTreeNode, nameOf: (root: string) => string): string | undefined {
+  const local = n.branch?.remote ? undefined : n.branch;
+  if (!n.repos || n.repos.length < 2) {
+    return local ? (local.upstream ?? tx("No tracking branch")) : undefined;
+  }
   return n.repos
     .map((root) => {
       const name = nameOf(root);

@@ -100,6 +100,8 @@ Editor providers run on the editing path:
 - A result later than about **50 ms** is dropped; a call still running at **500 ms** is
   interrupted. Every plugin providing a kind is asked at the same time, so each has the
   whole budget.
+- Navigation the user asked for (`definition`, `implementation`, `type-definition`) has
+  **500 ms** and **2 s** instead, enough to load an index from disk on first use.
 - Providers share the plugin's single instance with its commands, events and views. They
   see the same memory but also wait behind them: a provider call queued behind a long
   command is dropped at 50 ms like a slow one. Keep commands and event handlers short.
@@ -125,6 +127,13 @@ These are methods of `providers::Providers` (WIT `providers`):
   `completion`'s items, complete; `MockHost::completion_list` calls it in tests.
 - **`inline_completion(doc, at)`** returns ghost text at the caret
   (`InlineSuggestion { insert_text, replace }`).
+- **`inline_completions(doc, at)`** (API 1.26) returns several variants, best first, that
+  the user cycles with Show Next/Previous Inline Proposal (`⌥]` / `⌥[`). Override it and
+  register it too: `register_plugin!(T, providers, inline_completions)`. By default it
+  returns `inline_completion`'s suggestion; the host keeps the first 8;
+  `MockHost::inline_completions` calls it in tests. The list shows the language servers'
+  variants first, then every plugin's, without repeats. Once the servers have variants, a
+  plugin still running 500 ms later is cancelled, so a slow plugin does not hold them back.
 - **`definition(doc, at)`** returns `Location`s, merged with the language server's for
   Go to Declaration (`⌘B` / `Ctrl+B`).
 - **`line_markers(doc)`** returns gutter icons with a `tooltip` and an optional `target`

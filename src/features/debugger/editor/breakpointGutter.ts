@@ -1,22 +1,42 @@
 /**
  * Breakpoints in the editor: markers on the line-number gutter (classes only,
  * so the number keeps rendering; the dot is a pseudo-element), click to
- * toggle, right-click for the properties popover, and line tracking through edits.
+ * toggle, drag to another line to move, right-click for the properties popover, and line tracking through edits.
  */
-import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import {
+  RangeSet,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Transaction,
+} from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, ViewPlugin, lineNumberMarkers, type ViewUpdate } from "@codemirror/view";
-import { editorsFor, mirroredChange, remoteChange, useEditorRegistry, type EditorDocContext } from "@/editor/api";
-import { isConditional, mapLines, suspends, type BreakpointEntry, type BreakpointStatus } from "../breakpoints/model";
+import { GUTTER_DRAGGABLE, lineMarks, type EditorDocContext, type LineMarkStore } from "@/editor/api";
+import { followClosedFiles } from "@/editor/core/markedFiles";
+import { sameLineMark, type LineMark } from "@/platform/lineMark";
+import {
+  isConditional,
+  mapLines,
+  sameEntries,
+  suspends,
+  type BreakpointEntry,
+  type BreakpointStatus,
+} from "../breakpoints/model";
 import {
   addBreakpoint,
+  allBreakpointsOf,
   breakpointsOf,
+  moveBreakpoint,
   removeBreakpoint,
-  setFileBreakpoints,
+  setAllBreakpoints,
   updateBreakpoint,
   useBreakpoints,
+  withLost,
 } from "../breakpoints/store";
 import { classFileBreakpointReason, isClassFile } from "@/platform/classFiles";
 import { tx } from "@/platform/i18n";
+import { isMacHost } from "@/platform/keymap";
 import { showStatusInfo } from "@/workbench/contributions";
 import { lineHasCode } from "../breakpoints/codeLines";
 import { canPlaceBreakpoint } from "../breakpoints/languages";
@@ -24,9 +44,11 @@ import {
   removeSpecial,
   setSpecialLines,
   specialAt,
+  specialMarks,
   updateSpecial,
   useSpecialBreakpoints,
   type SpecialBreakpoint,
+  type SpecialMark,
 } from "../breakpoints/special";
 import { toggleBreakpointSmart } from "../breakpoints/toggle";
 import { sessionsRunning, useDebug } from "../state";
@@ -46,7 +68,9 @@ export type BreakpointLook =
   | "methodVerified"
   | "field"
   | "fieldDisabled"
-  | "fieldVerified";
+  | "fieldVerified"
+  /** Where a dragged breakpoint would land. */
+  | "drop";
 
 export function lookOf(b: BreakpointEntry, status: BreakpointStatus | undefined, muted: boolean, running: boolean) {
   if (!b.enabled) return "disabled";
@@ -76,9 +100,10 @@ class BreakpointMarker extends GutterMarker {
   constructor(
     readonly id: string,
     readonly look: BreakpointLook,
+    draggable = false,
   ) {
     super();
-    this.elementClass = `${styles.bp} ${styles[look] ?? ""}`;
+    this.elementClass = `${styles.bp} ${styles[look] ?? ""}${draggable ? ` ${GUTTER_DRAGGABLE}` : ""}`;
   }
   eq(other: BreakpointMarker) {
     return other.id === this.id && other.look === this.look;
@@ -86,7 +111,7 @@ class BreakpointMarker extends GutterMarker {
 }
 
 const bpLine = Decoration.line({ class: `${styles.bpLine} cm-openidea-lineBg` });
-const DISABLED_LOOKS = new Set<BreakpointLook>(["disabled", "muted", "methodDisabled", "fieldDisabled"]);
+const DISABLED_LOOKS = new Set<BreakpointLook>(["disabled", "muted", "methodDisabled", "fieldDisabled", "drop"]);
 
 const setMarkers = StateEffect.define<RangeSet<BreakpointMarker>>();
 
@@ -103,18 +128,69 @@ function buildMarkers(state: EditorState, path: string): RangeSet<BreakpointMark
     ),
     ...breakpointsOf(path)
       .filter((b) => b.line < doc.lines && !taken.has(b.line))
-      .map((b) => new BreakpointMarker(b.id, lookOf(b, status[b.id], muted, running)).range(doc.line(b.line + 1).from)),
+      .map((b) =>
+        new BreakpointMarker(b.id, lookOf(b, status[b.id], muted, running), true).range(doc.line(b.line + 1).from),
+      ),
   ];
   return RangeSet.of(ranges, true);
 }
 
-/** For backend patches applied to every pane: the one editor of `path` that moves the stored lines. */
-function isWriter(view: EditorView, path: string): boolean {
-  const editors = editorsFor(path);
-  if (editors.length <= 1) return true;
-  const active = useEditorRegistry.getState().active;
-  const writer = editors.find((e) => e === active) ?? editors[0];
-  return writer?.view === view;
+/** The user's own edits: breakpoints whose lines are deleted or joined become one, on the line that is left. */
+function followEdit<T extends LineMark>(marks: readonly T[], tr: Transaction): T[] {
+  const onLines = marks.filter((b) => !b.lost);
+  return [...mapLines(onLines, tr.startState.doc, tr.changes, tr.newDoc), ...marks.filter((b) => b.lost)];
+}
+
+const breakpointMarks = (path: string): LineMarkStore<BreakpointEntry> => ({
+  key: `breakpoints:${path}`,
+  read: () => allBreakpointsOf(path),
+  write: (all) => setAllBreakpoints(path, all),
+  subscribe: (changed) =>
+    useBreakpoints.subscribe(
+      (s, prev) => (s.byFile[path] !== prev.byFile[path] || s.lost[path] !== prev.lost[path]) && changed(),
+    ),
+  same: (a, b) => sameLineMark(a, b) && sameEntries([a], [b]),
+  update: (b, patch) => ({ ...b, ...patch }),
+  edit: followEdit,
+  onePerLine: true,
+});
+
+const specialBreakpointMarks = (path: string): LineMarkStore<SpecialMark> => ({
+  key: `specialBreakpoints:${path}`,
+  read: () => specialMarks(path),
+  write: (all) => setSpecialLines(path, all),
+  subscribe: (changed) =>
+    useSpecialBreakpoints.subscribe((s, prev) => (s.methods !== prev.methods || s.fields !== prev.fields) && changed()),
+  same: (a, b) => a.id === b.id && sameLineMark(a, b),
+  // The store has no line for a lost one.
+  update: (b, patch) => ({ ...b, ...patch, ...(patch.lost ? { line: 0 } : {}) }),
+  edit: followEdit,
+  onePerLine: true,
+  keepsPlace: true,
+});
+
+/** Breakpoints also follow their lines in files that have no editor. */
+export function followClosedBreakpoints(): () => void {
+  const disposers = [
+    followClosedFiles<BreakpointEntry>({
+      paths: () => Object.keys(withLost(useBreakpoints.getState())),
+      marks: breakpointMarks,
+      subscribe: (changed) =>
+        useBreakpoints.subscribe((s, prev) => (s.byFile !== prev.byFile || s.lost !== prev.lost) && changed()),
+    }),
+    followClosedFiles<SpecialMark>({
+      paths: () => {
+        const { methods, fields } = useSpecialBreakpoints.getState();
+        return [...methods, ...fields].flatMap((b) => b.path ?? []);
+      },
+      marks: specialBreakpointMarks,
+      subscribe: (changed) =>
+        useSpecialBreakpoints.subscribe(
+          (s, prev) => (s.methods !== prev.methods || s.fields !== prev.fields) && changed(),
+        ),
+    }),
+  ];
+  return () => disposers.forEach((dispose) => dispose());
 }
 
 function lineAtEvent(view: EditorView, e: MouseEvent): number | null {
@@ -168,6 +244,8 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
     );
   }
   const path = ctx.path;
+  const lines = lineMarks(breakpointMarks(path));
+  const special = lineMarks(specialBreakpointMarks(path));
   const field = StateField.define<RangeSet<BreakpointMarker>>({
     create: (state) => buildMarkers(state, path),
     update(value, tr) {
@@ -192,6 +270,8 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
       private pending = false;
       private destroyed = false;
       private running = sessionsRunning();
+      private endDrag: (() => void) | null = null;
+      private dropAt: number | null = null;
       constructor(readonly view: EditorView) {
         this.unsubs = [
           useBreakpoints.subscribe((s, prev) => {
@@ -214,6 +294,8 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
         view.dom.addEventListener("mouseover", this.onHover);
         // Inside view.dom, so this runs before the editor's gutter menu listener there.
         view.scrollDOM.addEventListener("contextmenu", this.onContextMenu);
+        // Breakpoints may have changed while this editor had no view.
+        this.scheduleRebuild();
       }
 
       scheduleRebuild() {
@@ -229,18 +311,7 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
       }
 
       update(u: ViewUpdate) {
-        if (!u.docChanged) return;
-        // Split panes mirror one document: only the originating view moves the stored lines.
-        const mirrored = u.transactions.some((tr) => tr.annotation(mirroredChange));
-        const remote = u.transactions.some((tr) => tr.annotation(remoteChange));
-        if (!mirrored && (!remote || isWriter(u.view, path))) {
-          const list = breakpointsOf(path);
-          if (list.length) setFileBreakpoints(path, mapLines(list, u.startState.doc, u.changes, u.state.doc));
-          const special = specialAt(path).map((b) => ({ id: b.id, line: b.line! }));
-          if (special.length) setSpecialLines(path, mapLines(special, u.startState.doc, u.changes, u.state.doc));
-        } else {
-          this.scheduleRebuild();
-        }
+        if (u.docChanged) this.scheduleRebuild();
       }
 
       /** Hovering a breakpoint the debugger couldn't bind shows the debugger's reason. */
@@ -253,8 +324,11 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
           return;
         }
         const line = lineAtEvent(this.view, e);
-        const bp = line == null ? undefined : breakpointsOf(path).find((b) => b.line === line);
-        const st = bp && useBreakpoints.getState().status[bp.id];
+        const special = specialAt(path).find((b) => b.line === line);
+        const bp = breakpointsOf(path).find((b) => b.line === line);
+        const st = special
+          ? useSpecialBreakpoints.getState().status[special.id]
+          : bp && useBreakpoints.getState().status[bp.id];
         const reason = sessionsRunning() && st && !st.verified ? st.message : undefined;
         if (reason) el.title = tx(reason);
         else el.removeAttribute("title");
@@ -264,7 +338,9 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
        * IDEA's gutter clicks: click toggles; on a line without a breakpoint ⇧-click adds a
        * non-suspending logging breakpoint and opens its properties, ⌥-click a temporary one.
        * Blank and comment-only lines take none. On an existing breakpoint only a plain
-       * (or ⌘/Ctrl) click removes it; middle-click enables/disables.
+       * (or ⌘/Ctrl) click removes it; middle-click enables/disables. Dragged to another line
+       * with code, a line breakpoint moves there with its properties; with Ctrl (⌥ on macOS)
+       * held a copy does.
        */
       onMouseDown = (e: MouseEvent) => {
         if ((e.button !== 0 && e.button !== 1) || !inBreakpointArea(e)) return;
@@ -286,13 +362,58 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
         }
         if (!canPlaceBreakpoint(ctx.language, path) && !bp) return;
         e.preventDefault();
-        // Acts on release over the same line: a drag across the gutter selects lines instead.
+        this.endDrag?.();
+        // Acts on release over the same line: a drag across the gutter selects lines instead,
+        // or, from a line breakpoint, moves it.
+        const dragged = special || e.shiftKey ? undefined : bp;
+        const drop = (m: MouseEvent) => (dragged ? this.dropLine(m, line) : null);
+        const move = (m: MouseEvent) => this.showDrop(drop(m));
         const up = (u: MouseEvent) => {
+          const target = drop(u);
+          end();
+          if (u.button !== 0) return;
+          if (target != null) moveBreakpoint(path, dragged!.id, target, isMacHost() ? u.altKey : u.ctrlKey);
+          else if (lineAtEvent(this.view, u) === line) this.onClick(e, line, special, bp);
+        };
+        const key = (k: KeyboardEvent) => {
+          if (k.key !== "Escape") return;
+          k.preventDefault();
+          k.stopPropagation();
+          end();
+        };
+        const end = () => {
+          this.endDrag = null;
           window.removeEventListener("mouseup", up, true);
-          if (u.button === 0 && lineAtEvent(this.view, u) === line) this.onClick(e, line, special, bp);
+          window.removeEventListener("mousemove", move, true);
+          window.removeEventListener("keydown", key, true);
+          this.showDrop(null);
         };
         window.addEventListener("mouseup", up, true);
+        if (dragged) {
+          window.addEventListener("mousemove", move, true);
+          window.addEventListener("keydown", key, true);
+        }
+        this.endDrag = end;
       };
+
+      /** The line under the pointer when the breakpoint of line `from` can be dropped there. */
+      dropLine(e: MouseEvent, from: number): number | null {
+        const over = (e.target as HTMLElement | null)?.closest?.(".cm-gutters");
+        if (!over || !this.view.dom.contains(over)) return null;
+        const line = lineAtEvent(this.view, e);
+        if (line == null || line === from || !lineHasCode(this.view.state, line)) return null;
+        const taken = [...specialAt(path), ...breakpointsOf(path)].some((b) => b.line === line);
+        return taken ? null : line;
+      }
+
+      showDrop(line: number | null) {
+        if (this.destroyed || line === this.dropAt) return;
+        this.dropAt = line;
+        const markers = buildMarkers(this.view.state, path);
+        const add =
+          line == null ? [] : [new BreakpointMarker("drop", "drop").range(this.view.state.doc.line(line + 1).from)];
+        this.view.dispatch({ effects: setMarkers.of(markers.update({ add })) });
+      }
 
       onClick = (
         e: MouseEvent,
@@ -332,6 +453,7 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
 
       destroy() {
         this.destroyed = true;
+        this.endDrag?.();
         this.unsubs.forEach((u) => u());
         this.view.dom.removeEventListener("mousedown", this.onMouseDown);
         this.view.dom.removeEventListener("mouseover", this.onHover);
@@ -340,5 +462,5 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
     },
   );
 
-  return [field, plugin, BREAKPOINT_GUTTER_THEME];
+  return [lines.extension, special.extension, field, plugin, BREAKPOINT_GUTTER_THEME];
 }

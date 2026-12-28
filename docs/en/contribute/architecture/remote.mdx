@@ -43,6 +43,7 @@ openidea-server --stdio | --attach <project-path> | --mcp-stdio [--project <path
 ```
 
 - `--attach <project-path>` bridges stdin/stdout to a detached daemon on a `0600` Unix socket in a `0700` directory: one per user and server home, serving every project and client on the host (`crates/ide-host/src/clients.rs`). A desktop window names itself in `initialize` (`client`), and the server knows its windows as `<client>|<window>`; paired phones the desktop lets in (`phone_allow`) connect over iroh (`crates/ide-host/src/phones.rs`). An earlier version's per-project daemon is retired like another build's. The socket key is stable across builds. The relay checks the daemon's build before attaching; a different build can replace it only when no window, live workload, or unsaved document remains. Idle or explicit shutdown keeps the socket bound until cleanup is complete.
+- On Windows the daemon listens on a loopback port instead (`crates/ide-host/src/daemon/windows.rs`). The `.sock` file in the user's server home holds the port and a secret; both ends prove they know the secret before anything else is said, and the daemon keeps the file open so that a leftover one is recognised. sshd may end every process of a connection with it, so the daemon breaks away from sshd's job, or is started by WMI when the job doesn't allow that.
 - `--stdio` serves a single desktop client directly over stdin/stdout and exits on EOF. stdout carries the protocol, so logs go to stderr (filter with `OPENIDEA_LOG`).
 - Its state lives under `OPENIDEA_SERVER_HOME` (default `~/.openidea`), in `config/` and `data/`. Language definitions can be added in `config/languages/`.
 - An SSH exec channel gets a minimal environment, so on every start the server takes the login shell's environment and adds the IDE-managed tools directory to `PATH`.
@@ -51,6 +52,8 @@ openidea-server --stdio | --attach <project-path> | --mcp-stdio [--project <path
 ### Installing it on the remote machine
 
 The desktop picks the server binary for the remote OS and architecture (from `uname -sm`): `OPENIDEA_SERVER_BINARY` if set, then the one next to the app when the platforms match; otherwise the release build of this version for that platform, downloaded once into `<data dir>/server/<version>/<os>-<arch>/`. Offline, it falls back to a build of this version already on the host, then to the unversioned `<data dir>/server/<os>-<arch>/openidea-server`. The server reports its version in `initialize`; a command missing on a server of another version fails with both versions named. It uploads the binary into `~/.openidea/server/` on the remote host, one folder per version, keyed by a content hash, and removes other builds of that version. CI keeps a static Linux (musl) build working.
+
+A Windows SSH host has no POSIX shell to rely on (`src-tauri/src/remote_windows.rs`). When `uname` gives no Unix answer, the desktop probes the host with an encoded PowerShell script, uploads the gzipped server over SFTP, unpacks it with PowerShell, and has the login shell (cmd, or the configured `DefaultShell`) start `openidea-server.exe --attach ~`. Paths on such a host are `C:/src/app` everywhere except over SFTP, which names them `/C:/src/app` (`ide_ssh::windows`).
 
 ## The protocol
 

@@ -146,7 +146,7 @@ pub fn start_if_paired(app: &AppHandle) {
     });
 }
 
-fn desktop_name() -> String {
+pub(crate) fn desktop_name() -> String {
     whoami::devicename().ok().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "OpenIDEA".into())
 }
 
@@ -188,6 +188,15 @@ async fn serve(app: AppHandle, session: Session) {
             .await
             .map_err(|e| IdeError::internal(e.to_string()))?;
             Ok(projects)
+        }
+    });
+    // The desktop workbench a phone shows in Samsung DeX or on a tablet draws this menu bar.
+    let menu = app.clone();
+    dispatcher.add("menu_model", TrustClass::Always, move |_| {
+        let app = menu.clone();
+        async move {
+            let remote = app.state::<crate::menu::MenuState>().remote_recent.lock().clone();
+            Ok(crate::menu::served_model(&app.state::<AppState>().recent.list(), &remote))
         }
     });
     let open = app.clone();
@@ -402,8 +411,23 @@ async fn close_on_desktop(app: &AppHandle, location: &str) -> IdeResult<()> {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    let mut changed = false;
     if let Some(held) = held {
         state.host.close_retained_project(&held).await?;
+        changed = true;
+    }
+    let phone_views: Vec<String> = state
+        .host
+        .windows()
+        .into_iter()
+        .filter(|w| scope_of(w).is_some() && window_location(&state, w).as_deref() == Some(location))
+        .collect();
+    for view in phone_views {
+        leave_remote(&state, &view);
+        state.host.close_project_detached(&view);
+        changed = true;
+    }
+    if changed {
         state.mobile.projects_changed();
     }
     Ok(())

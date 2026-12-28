@@ -8,7 +8,8 @@ use ide_core::version_managers::{self, Tool};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, SystemTime};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(4);
 /// `conda env list` starts conda's own Python and reports the frozen state of every
@@ -182,7 +183,7 @@ fn pipenv_env_in(dir: &Path, homes: &[PathBuf], custom_name: Option<&OsStr>) -> 
             } else {
                 homes.first()?.join(path)
             };
-            return python_in(&dunce::canonicalize(home).ok()?);
+            return python_in(&ide_core::canonicalize(home).ok()?);
         }
     }
     if let Some(python) = python_in(&dot_venv) {
@@ -194,7 +195,7 @@ fn pipenv_env_in(dir: &Path, homes: &[PathBuf], custom_name: Option<&OsStr>) -> 
     }
 
     // Pipenv hashes the path it was started in, which may or may not have its symlinks resolved.
-    let mut names: Vec<String> = [Some(dir.to_path_buf()), dunce::canonicalize(dir).ok()]
+    let mut names: Vec<String> = [Some(dir.to_path_buf()), ide_core::canonicalize(dir).ok()]
         .into_iter()
         .flatten()
         .map(|d| pipenv_env_name(&d))
@@ -483,7 +484,7 @@ fn hatch_default_python(root: &Path) -> Option<PathBuf> {
     });
     if let Some(home) = custom {
         let home = PathBuf::from(home);
-        let home = if home.is_absolute() { home } else { dunce::canonicalize(project.join(home)).ok()? };
+        let home = if home.is_absolute() { home } else { ide_core::canonicalize(project.join(home)).ok()? };
         let python = home.join(bin_dir()).join(exe("python"));
         return (home.join("pyvenv.cfg").is_file() && python.is_file()).then_some(python);
     }
@@ -499,7 +500,7 @@ fn stored_hatch_env_pythons(project: &Path) -> Vec<PathBuf> {
 
 fn hatch_envs_in(root: &Path, storage: &Path, host: Host) -> Vec<PathBuf> {
     // Hatch hashes the path it was started in, which may or may not have its symlinks resolved.
-    let mut ids: Vec<String> = [Some(root.to_path_buf()), dunce::canonicalize(root).ok()]
+    let mut ids: Vec<String> = [Some(root.to_path_buf()), ide_core::canonicalize(root).ok()]
         .into_iter()
         .flatten()
         .map(|path| hatch_project_id(host, &path))
@@ -711,7 +712,7 @@ fn python(root: Option<&Path>, which_hatch: impl Fn(&str) -> Option<PathBuf>) ->
         .filter(|(p, source)| {
             if *source == "venv" || venv_of(p).is_some() {
                 let home = venv_of(p).unwrap_or_else(|| p.clone());
-                seen_venv.insert(dunce::canonicalize(&home).unwrap_or(home))
+                seen_venv.insert(ide_core::canonicalize(&home).unwrap_or(home))
             } else {
                 seen_real.insert(p.canonicalize().unwrap_or_else(|_| p.clone()))
             }
@@ -740,16 +741,23 @@ pub fn python_interpreter_sdk(path: &Path, root: Option<&Path>) -> Option<Sdk> {
     }
     // Run Python code: --version and pyvenv.cfg can still work after the base
     // installation (including its standard library) has been removed.
-    let version =
-        query(&path, &["-I", "-c", "import sys; print('.'.join(map(str, sys.version_info[:3])))"], VERSION_TIMEOUT)?;
-    if version.split('.').count() != 3
-        || !version.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-    {
-        return None;
-    }
+    let version = version_cached(&path, Probe::Strict, || {
+        let version = query(
+            &path,
+            &["-I", "-c", "import sys; print('.'.join(map(str, sys.version_info[:3])))"],
+            VERSION_TIMEOUT,
+        )?;
+        if version.split('.').count() != 3
+            || !version.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        {
+            return None;
+        }
+        Some(version)
+    })?;
     let source = if let Some(home) = venv_of(&path) {
         let pipenv_home = root.and_then(pipenv_env_python).and_then(|p| venv_of(&p));
-        if pipenv_home.is_some_and(|p| dunce::canonicalize(p).is_ok_and(|p| dunce::canonicalize(&home).ok() == Some(p)))
+        if pipenv_home
+            .is_some_and(|p| ide_core::canonicalize(p).is_ok_and(|p| ide_core::canonicalize(&home).ok() == Some(p)))
         {
             "pipenv"
         } else {
@@ -765,6 +773,11 @@ pub(crate) fn python_sdk(path: &Path, source: &str, root: Option<&Path>) -> Opti
     Some(python_sdk_with_version(path, source, root, python_version(path)?, None))
 }
 
+/// The SDK for an interpreter whose version was already probed in an earlier query.
+pub(crate) fn python_sdk_from_version(path: &Path, source: &str, root: Option<&Path>, version: String) -> Sdk {
+    python_sdk_with_version(path, source, root, version, None)
+}
+
 pub(crate) fn hatch_sdk(path: &Path, project: &Path, name: &str) -> Option<Sdk> {
     let owner = venv_of(path)
         .and_then(|home| hatch_env(&home))
@@ -774,9 +787,83 @@ pub(crate) fn hatch_sdk(path: &Path, project: &Path, name: &str) -> Option<Sdk> 
 }
 
 fn python_version(path: &Path) -> Option<String> {
-    query(path, &["--version"], VERSION_TIMEOUT)
-        .and_then(|v| v.strip_prefix("Python ").map(str::to_owned))
-        .or_else(|| pyvenv_version(path))
+    version_cached(path, Probe::Version, || {
+        query(path, &["--version"], VERSION_TIMEOUT)
+            .and_then(|v| v.strip_prefix("Python ").map(str::to_owned))
+            .or_else(|| pyvenv_version(path))
+    })
+}
+
+// ------------------------------------------------------------------ python probe cache
+
+/// Bounded set of successful interpreter probes, reused while the executable and its
+/// virtualenv's `pyvenv.cfg` are unchanged.
+const VERSION_CACHE_LIMIT: usize = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Probe {
+    /// `python --version` with the `pyvenv.cfg` fallback.
+    Version,
+    /// The strict `-I -c` probe that proves the runtime works.
+    Strict,
+}
+
+/// Modified time and length of the interpreter and, in a virtualenv, its `pyvenv.cfg`,
+/// plus the modified times of the base installation's folders.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Fingerprint {
+    exe: (SystemTime, u64),
+    cfg: Option<(SystemTime, u64)>,
+    /// Modified times of the base installation's folder and its standard library's parents
+    /// (`Lib`, `../lib`): a virtualenv's own files stay when the base is removed.
+    base: [Option<SystemTime>; 3],
+}
+
+type VersionCache = HashMap<(PathBuf, Probe, Fingerprint), String>;
+
+static VERSION_CACHE: LazyLock<Mutex<VersionCache>> = LazyLock::new(Default::default);
+
+/// What [`Fingerprint`] reads; `None` when the interpreter or its virtualenv's `pyvenv.cfg`
+/// cannot be read.
+pub(crate) fn fingerprint(path: &Path) -> Option<Fingerprint> {
+    let stat = |file: &Path| -> Option<(SystemTime, u64)> {
+        let meta = std::fs::metadata(file).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    };
+    let exe = stat(path)?;
+    let (cfg, base) = match venv_of(path) {
+        Some(venv) => (Some(stat(&venv.join("pyvenv.cfg"))?), pyvenv_value(&venv, &["home"]).map(PathBuf::from)),
+        None => (None, ide_core::canonicalize(path).ok().and_then(|p| p.parent().map(Path::to_path_buf))),
+    };
+    let modified = |dir: Option<PathBuf>| std::fs::metadata(dir?).ok()?.modified().ok();
+    let base = [
+        modified(base.clone()),
+        modified(base.as_ref().map(|b| b.join("Lib"))),
+        modified(base.as_ref().and_then(|b| b.parent()).map(|b| b.join("lib"))),
+    ];
+    Some(Fingerprint { exe, cfg, base })
+}
+
+/// Whether `path` is a version manager's shim: the same file runs whichever Python is selected.
+pub(crate) fn is_shim(path: &Path) -> bool {
+    path.parent().is_some_and(|dir| dir.file_name() == Some(OsStr::new("shims")) || version_managers::is_shims_dir(dir))
+}
+
+/// Probes `path` once and caches the successful answer; shims, failures and unreadable metadata
+/// are probed again next time.
+fn version_cached(path: &Path, probe: Probe, run: impl FnOnce() -> Option<String>) -> Option<String> {
+    let Some(fingerprint) = fingerprint(path).filter(|_| !is_shim(path)) else { return run() };
+    let key = (path.to_path_buf(), probe, fingerprint);
+    if let Some(version) = VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
+        return Some(version);
+    }
+    let version = run()?;
+    let mut cache = VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= VERSION_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(key, version.clone());
+    Some(version)
 }
 
 fn python_sdk_with_version(
@@ -872,10 +959,15 @@ fn pixi_env_name(python: &Path) -> Option<String> {
 }
 
 pub(crate) fn pyvenv_version(python: &Path) -> Option<String> {
-    let cfg = std::fs::read_to_string(venv_of(python)?.join("pyvenv.cfg")).ok()?;
+    pyvenv_value(&venv_of(python)?, &["version", "version_info"])
+}
+
+/// The first of `keys` in the `pyvenv.cfg` of `venv`.
+fn pyvenv_value(venv: &Path, keys: &[&str]) -> Option<String> {
+    let cfg = std::fs::read_to_string(venv.join("pyvenv.cfg")).ok()?;
     cfg.lines().find_map(|l| {
         let (k, v) = l.split_once('=')?;
-        matches!(k.trim(), "version" | "version_info").then(|| v.trim().to_owned())
+        keys.contains(&k.trim()).then(|| v.trim().to_owned())
     })
 }
 
@@ -1058,8 +1150,8 @@ pub fn detect_node(child_path: Option<&OsStr>) -> Vec<Sdk> {
             continue;
         }
         #[cfg(windows)]
-        if let Ok(real) = dunce::canonicalize(&p)
-            && nvm.iter().any(|node| dunce::canonicalize(node).is_ok_and(|node| node == real))
+        if let Ok(real) = ide_core::canonicalize(&p)
+            && nvm.iter().any(|node| ide_core::canonicalize(node).is_ok_and(|node| node == real))
         {
             found.push((real, "nvm"));
             continue;
@@ -1116,7 +1208,7 @@ pub fn node_version(program: &Path, cwd: Option<&Path>, env: &[(String, String)]
 pub(crate) fn nvm_windows_nodes(home: Option<&Path>, link: Option<&Path>, appdata: Option<&Path>) -> Vec<PathBuf> {
     let default_home = appdata.map(|dir| dir.join("nvm"));
     let active_root = link
-        .and_then(|link| dunce::canonicalize(link).ok())
+        .and_then(|link| ide_core::canonicalize(link).ok())
         .filter(|real| real.file_name().and_then(OsStr::to_str).is_some_and(is_nvm_version));
     let mut roots = [home, default_home.as_deref(), active_root.as_deref().and_then(Path::parent)]
         .into_iter()
@@ -1714,7 +1806,7 @@ mod maven_path_tests {
         let drive = Subst::new(mapped.path());
         let home = drive.root.join("apache-maven");
         let launcher = home.join("bin/mvn.cmd");
-        assert_ne!(dunce::canonicalize(&home).unwrap(), home);
+        assert_ne!(ide_core::canonicalize(&home).unwrap(), home);
         assert_eq!(launch_path(&home).unwrap(), home);
         assert_eq!(launch_path(&launcher).unwrap(), launcher);
         assert_eq!(maven_home(&home), Some(home.clone()));
@@ -1741,9 +1833,9 @@ mod maven_path_tests {
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let launcher = launch_path(&drive.root.join("shims/mvn.cmd")).unwrap();
-        assert_eq!(launcher, dunce::canonicalize(real.path().join("bin/mvn.cmd")).unwrap());
+        assert_eq!(launcher, ide_core::canonicalize(real.path().join("bin/mvn.cmd")).unwrap());
         let home = launcher.parent().and_then(Path::parent).and_then(maven_home).unwrap();
-        assert_eq!(home, dunce::canonicalize(real.path()).unwrap());
+        assert_eq!(home, ide_core::canonicalize(real.path()).unwrap());
     }
 }
 
@@ -1815,7 +1907,7 @@ mod hatch_tests {
         let pipenv = venv(&project.join(".venv"));
         assert_eq!(project_venv_python(&subdir), Some(pipenv));
         std::fs::remove_dir_all(project.join(".venv")).unwrap();
-        assert_eq!(project_venv_python(&subdir), Some(dunce::canonicalize(external).unwrap()));
+        assert_eq!(project_venv_python(&subdir), Some(ide_core::canonicalize(external).unwrap()));
     }
 
     #[cfg(unix)]
@@ -1867,7 +1959,7 @@ mod hatch_tests {
         let (shop, other) = (tmp.path().join("shop"), tmp.path().join("elsewhere").join("shop"));
         std::fs::create_dir_all(&shop).unwrap();
         let storage = tmp.path().join("data").join("env").join("virtual");
-        let id = hatch_project_id(Host::current(), &dunce::canonicalize(&shop).unwrap());
+        let id = hatch_project_id(Host::current(), &ide_core::canonicalize(&shop).unwrap());
         let ours = storage.join("shop").join(id);
         // Another project of the same name keeps its environments under its own id.
         let theirs = storage.join("shop").join(hatch_project_id(Host::current(), &other));
@@ -1920,7 +2012,7 @@ mod pipenv_tests {
     #[test]
     fn the_environment_named_for_the_pipfile_is_the_projects() {
         let tmp = tempfile::tempdir().unwrap();
-        let tmp = dunce::canonicalize(tmp.path()).unwrap();
+        let tmp = ide_core::canonicalize(tmp.path()).unwrap();
         let (shop, blog) = (tmp.join("shop"), tmp.join("blog"));
         for project in [&shop, &blog] {
             std::fs::create_dir_all(project.join("src/pkg")).unwrap();
@@ -1964,7 +2056,7 @@ mod pipenv_tests {
     #[test]
     fn pipenv_uses_the_explicit_environment_without_a_project_marker() {
         let tmp = tempfile::tempdir().unwrap();
-        let tmp = dunce::canonicalize(tmp.path()).unwrap();
+        let tmp = ide_core::canonicalize(tmp.path()).unwrap();
         let shop = tmp.join("shop");
         let subdir = shop.join("src");
         std::fs::create_dir_all(&subdir).unwrap();
@@ -2343,5 +2435,72 @@ mod conda_exe_tests {
         assert_eq!(dirs.first(), Some(&root.to_path_buf()));
         assert!(dirs.contains(&root.join("Library").join("bin")), "{dirs:?}");
         assert_eq!(dirs.last(), Some(&PathBuf::from(system)));
+    }
+}
+
+#[cfg(test)]
+mod python_probe_cache_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn successful_probes_are_cached_by_file_and_probe_kind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let python = tmp.path().join("python");
+        std::fs::write(&python, "v1").unwrap();
+        let calls = Cell::new(0);
+        let probe = |version: Option<&str>| {
+            calls.set(calls.get() + 1);
+            version.map(str::to_owned)
+        };
+
+        // Failures are not cached.
+        assert_eq!(version_cached(&python, Probe::Strict, || probe(None)), None);
+        assert_eq!(version_cached(&python, Probe::Strict, || probe(None)), None);
+        assert_eq!(calls.get(), 2);
+
+        // Successes are reused for the same probe kind...
+        assert_eq!(version_cached(&python, Probe::Strict, || probe(Some("3.12.1"))).as_deref(), Some("3.12.1"));
+        assert_eq!(version_cached(&python, Probe::Strict, || probe(Some("9.9.9"))).as_deref(), Some("3.12.1"));
+        assert_eq!(calls.get(), 3);
+
+        // ...not across probe kinds...
+        assert_eq!(version_cached(&python, Probe::Version, || probe(Some("3.11.0"))).as_deref(), Some("3.11.0"));
+        assert_eq!(calls.get(), 4);
+
+        // ...and a changed executable is probed again.
+        std::fs::write(&python, "version two").unwrap();
+        assert_eq!(version_cached(&python, Probe::Strict, || probe(Some("3.13.0"))).as_deref(), Some("3.13.0"));
+        assert_eq!(calls.get(), 5);
+    }
+
+    #[test]
+    fn a_shim_is_probed_every_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let python = tmp.path().join("shims").join("python");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "shim").unwrap();
+        // `pyenv global` selects another Python without touching the shim.
+        for version in ["3.12.1", "3.13.0"] {
+            assert_eq!(version_cached(&python, Probe::Version, || Some(version.into())).as_deref(), Some(version));
+        }
+    }
+
+    #[test]
+    fn removing_a_virtualenvs_base_installation_probes_it_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("base");
+        for dir in [base.join("bin"), base.join("lib/python3.12"), tmp.path().join("venv/bin")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        // A copy, as on Windows: it stays when the base is gone.
+        let python = tmp.path().join("venv/bin/python");
+        std::fs::write(&python, "copy").unwrap();
+        let cfg = format!("home = {}\n", base.join("bin").display());
+        std::fs::write(tmp.path().join("venv/pyvenv.cfg"), cfg).unwrap();
+        assert_eq!(version_cached(&python, Probe::Strict, || Some("3.12.1".into())).as_deref(), Some("3.12.1"));
+        assert_eq!(version_cached(&python, Probe::Strict, || None).as_deref(), Some("3.12.1"));
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(version_cached(&python, Probe::Strict, || None), None);
     }
 }

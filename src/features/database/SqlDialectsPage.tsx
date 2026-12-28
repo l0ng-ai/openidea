@@ -2,6 +2,7 @@ import { tx } from "@/platform/i18n";
 import type { SqlDialectRule } from "@/platform/ipc";
 import { validateSqlFileDialect } from "@/platform/sqlDialectSettings";
 import { IconButton, Input, Select, T, type SelectOption } from "@/ui";
+import { TableSpeedSearch, useRowSpeedSearch } from "@/ui/TableSpeedSearch";
 import { useSettingsForm } from "@/workbench/contributions";
 import styles from "./SqlDialectsPage.module.css";
 
@@ -34,6 +35,7 @@ export function SqlDialectsPage() {
   const key = project ? "database.projectSqlDialect" : "database.globalSqlDialect";
   const selected = validateSqlFileDialect(form.useValue(key));
   const rules = (form.useValue(RULES) as SqlDialectRule[] | undefined) ?? [];
+  const speed = useRowSpeedSearch(rules.map((rule) => rule.match));
   const setRules = (next: SqlDialectRule[]) => form.set(RULES, next);
   const patch = (index: number, values: Partial<SqlDialectRule>) => {
     const before = rules[index]!;
@@ -54,6 +56,7 @@ export function SqlDialectsPage() {
       <label className={styles.defaultRow}>
         <span>{defaultLabel}</span>
         <Select
+          searchable
           aria-label={defaultLabel}
           value={selected ?? ""}
           options={[{ value: "", label: project ? "Inherit Global Dialect" : "Automatic" }, ...DIALECTS]}
@@ -63,7 +66,7 @@ export function SqlDialectsPage() {
       {project && (
         <>
           <div className={styles.list} role="table" aria-label={tx("SQL Dialect Rules")}>
-            <div className={styles.head} role="row">
+            <div className={styles.head} role="row" onClick={speed.focusRow}>
               <span role="columnheader">
                 <T>Type</T>
               </span>
@@ -76,7 +79,7 @@ export function SqlDialectsPage() {
               <span />
             </div>
             {rules.map((rule, index) => (
-              <div className={styles.row} role="row" key={ruleKey(rule)}>
+              <div className={styles.row} role="row" key={ruleKey(rule)} {...speed.rowProps(index)}>
                 <div role="cell">
                   <Select
                     aria-label={tx("Type")}
@@ -89,6 +92,7 @@ export function SqlDialectsPage() {
                   <Input
                     mono
                     aria-label={tx("Path or Pattern")}
+                    data-search-label
                     placeholder={EXAMPLES[rule.kind]}
                     value={rule.match}
                     invalid={!rule.match.trim()}
@@ -97,6 +101,7 @@ export function SqlDialectsPage() {
                 </div>
                 <div role="cell">
                   <Select
+                    searchable
                     aria-label={tx("SQL Dialect")}
                     value={rule.dialect ?? ""}
                     options={[chooseDialect, ...DIALECTS]}
@@ -135,6 +140,7 @@ export function SqlDialectsPage() {
               title="Add Dialect Rule"
               onClick={() => setRules([...rules, { kind: "file", match: "", dialect: null }])}
             />
+            <TableSpeedSearch search={speed} />
           </div>
           <p className={styles.hint}>
             <T>

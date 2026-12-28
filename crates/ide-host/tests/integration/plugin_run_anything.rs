@@ -43,7 +43,7 @@ fn the_plugin_suggests_and_claims_lines_of_its_prefix() {
 #[test]
 fn the_plugins_configuration_completes_only_the_argument_under_the_caret() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (root, other) = (base.join("project"), base.join("other"));
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&other).unwrap();

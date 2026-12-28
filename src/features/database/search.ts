@@ -1,10 +1,10 @@
 import { tx } from "@/platform/i18n";
-import type { DbTableInfo } from "@/platform/ipc";
+import type { DataSource, DbTableInfo } from "@/platform/ipc";
 import type { DatabaseSearchIndex, DatabaseSearchObject } from "@/workbench/contributions";
 import { loadSavedCatalog } from "./introspection";
 import { sourceIcon, splitTarget, targetOf } from "./model";
 import { projectRequest } from "./requests";
-import { loadSources, openConsole, useDatabase } from "./store";
+import { allowsPassiveConsoleMetadata, loadCompletion, loadSources, openConsole, useDatabase } from "./store";
 import { openTableData } from "./treeActions";
 
 /** Snapshot for one popup. Searching must never connect to a server or prompt for a password. */
@@ -13,11 +13,36 @@ export async function databaseSearchIndex(): Promise<DatabaseSearchIndex | undef
   if (!useDatabase.getState().loaded) await loadSources();
   const { sources } = useDatabase.getState();
   if (!current() || !sources.length) return;
-  await Promise.all(sources.flatMap((s) => (s.id && s.driver === "snowflake" ? [loadSavedCatalog(s.id)] : [])));
-  const state = useDatabase.getState();
-  if (!current() || sources !== state.sources) return;
-
   const names = new Map(sources.map((s) => [s.id, s.name || s.database || s.driver]));
+  let listed: Promise<DatabaseSearchObject[]> | undefined;
+  return {
+    objects: () => (listed ??= searchObjects(sources, names, current)),
+    consoleFolderLabel(folder) {
+      const [id, ...database] = folder.split(".");
+      const name = names.get(id);
+      return name && database.length ? `${name}: ${database.join(".")}` : name;
+    },
+  };
+}
+
+/** Separate from the labels above: reading a slow server's tables must not hold up the file search. */
+async function searchObjects(
+  sources: DataSource[],
+  names: Map<string | undefined, string | undefined>,
+  current: () => boolean,
+): Promise<DatabaseSearchObject[]> {
+  const snowflake = new Set(sources.filter((s) => s.driver === "snowflake").map((s) => s.id));
+  await Promise.all([
+    ...[...snowflake].flatMap((id) => (id ? [loadSavedCatalog(id)] : [])),
+    // A connected source may have no console yet, so nothing else has read its tables.
+    // Snowflake keeps to its saved catalog: reading it again runs a warehouse.
+    ...[...useDatabase.getState().connected]
+      .filter((target) => !snowflake.has(splitTarget(target).id) && allowsPassiveConsoleMetadata(target))
+      .map(loadCompletion),
+  ]);
+  const state = useDatabase.getState();
+  if (!current() || sources !== state.sources) return [];
+
   const objects = new Map<string, DatabaseSearchObject>();
   for (const source of sources) {
     const id = source.id;
@@ -64,12 +89,5 @@ export async function databaseSearchIndex(): Promise<DatabaseSearchIndex | undef
     const [target, schema, catalog] = key.split("\u0000");
     for (const table of tables.value) add(target!, schema!, table, catalog);
   }
-  return {
-    objects: [...objects.values()],
-    consoleFolderLabel(folder) {
-      const [id, ...database] = folder.split(".");
-      const name = names.get(id);
-      return name && database.length ? `${name}: ${database.join(".")}` : name;
-    },
-  };
+  return [...objects.values()];
 }

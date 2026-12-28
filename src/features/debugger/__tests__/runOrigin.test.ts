@@ -231,3 +231,28 @@ it("exposes a paused child through its originating root rather than the active u
   roots[0]!.resume();
   expect(useDebug.getState().active).toBe(2);
 });
+
+// #11900: the run configuration's "Focus run/debug tool window when started" applies to Debug too.
+it.each([
+  [{ focusToolWindow: true }, ["debug", true]],
+  [{ openToolWindow: true }, ["debug"]],
+  [{ openToolWindow: false }, null],
+] as const)("shows the Debug tool window as %o asks", async (options, expected) => {
+  const show = vi.fn();
+  provideToolWindowService({ show } as unknown as ToolWindowService);
+  await startSession(
+    {
+      name: "app",
+      adapter: "js-debug",
+      request: "launch",
+      program: null,
+      args: [],
+      cwd: "/p",
+      env: {},
+      extraJson: null,
+    },
+    { runConfig: { ...config, ...options } },
+  );
+  if (expected) expect(show).toHaveBeenCalledWith(...expected);
+  else expect(show).not.toHaveBeenCalled();
+});

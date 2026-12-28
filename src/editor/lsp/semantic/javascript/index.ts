@@ -7,6 +7,24 @@
 import { Tree, TreeBuffer, type NodeSet, type SyntaxNode } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
+import { arrowFunctionBracesFixes, arrowFunctionBracesIntentions } from "./arrowFunctionBraces";
+import { conditionalIntentions } from "./conditional";
+import { controlFlowBracesIntentions } from "./controlFlowBraces";
+import { deMorganIntentions } from "./deMorgan";
+import { elseIfBracesIntentions } from "./elseIfBraces";
+import { flipComparisonIntentions } from "./flipComparison";
+import { flipIfIntentions } from "./flipIf";
+import { joinDeclarationsIntentions } from "./joinDeclarations";
+import { nullishCoalescingIntentions } from "./nullishCoalescing";
+import { quotePropertyNamesIntentions } from "./quotePropertyNames";
+import { operatorAssignmentFixes, operatorAssignmentIntentions } from "./operatorAssignment";
+import { splitDeclarationIntentions } from "./splitDeclaration";
+import { splitIfIntentions } from "./splitIf";
+import { numberLiteralIntentions } from "../numberLiterals";
+import { shorthandPropertyFixes, shorthandPropertyIntentions } from "./shorthandProperty";
+import { stringConcatenationFixes, stringConcatenationIntentions } from "./stringConcatenation";
+import { stringQuotesIntentions } from "./stringQuotes";
+import { switchIfIntentions } from "./switchIf";
 
 const decoratorTypes = new WeakMap<NodeSet, number>();
 
@@ -197,6 +215,32 @@ const javascriptSemantics: LanguageSemantics = {
       classes.push("cm-sem-global-function");
     }
   },
+  intentions: (view) => [
+    ...flipIfIntentions(view),
+    ...deMorganIntentions(view),
+    ...flipComparisonIntentions(view),
+    ...conditionalIntentions(view),
+    ...controlFlowBracesIntentions(view),
+    ...elseIfBracesIntentions(view),
+    ...splitIfIntentions(view),
+    ...numberLiteralIntentions(view, "javascript"),
+    ...switchIfIntentions(view),
+    ...nullishCoalescingIntentions(view),
+    ...joinDeclarationsIntentions(view),
+    ...splitDeclarationIntentions(view),
+    ...shorthandPropertyIntentions(view),
+    ...stringQuotesIntentions(view),
+    ...stringConcatenationIntentions(view),
+    ...quotePropertyNamesIntentions(view),
+    ...operatorAssignmentIntentions(view),
+    ...arrowFunctionBracesIntentions(view),
+  ],
+  quickFixes: (view, from, to) => [
+    ...shorthandPropertyFixes(view, from, to),
+    ...operatorAssignmentFixes(view, from, to),
+    ...arrowFunctionBracesFixes(view, from, to),
+    ...stringConcatenationFixes(view, from, to),
+  ],
 };
 
 registerLanguageSemantics(

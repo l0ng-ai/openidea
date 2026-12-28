@@ -15,6 +15,7 @@ const IDE_UPDATES: SectionSpec = {
     {
       kind: "toggle",
       key: "general.autoCheckUpdates",
+      background: true,
       label: "Check for updates automatically",
       hint: "At startup and every 4 hours while OpenIDEA runs. Each new version is announced once per session.",
     },
@@ -48,6 +49,7 @@ const IDE_UPDATES: SectionSpec = {
     {
       kind: "toggle",
       key: "general.showWhatsNewAfterUpdate",
+      background: true,
       label: "Show What's New after an update",
       hint: "Opens a page with the release notes when a new version starts. Help › What's New opens it any time.",
     },
@@ -61,6 +63,7 @@ const LANGUAGE_SERVER_UPDATES: SectionSpec = {
     {
       kind: "toggle",
       key: "toolDownloads.autoCheckUpdates",
+      background: true,
       label: "Check for language server updates",
       hint: "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.",
       children: [
@@ -68,7 +71,29 @@ const LANGUAGE_SERVER_UPDATES: SectionSpec = {
           kind: "toggle",
           key: "toolDownloads.autoDownloadUpdates",
           label: "Download updates automatically",
-          hint: "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.",
+          hint: "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually. java-analyzer updates are downloaded even when this is off.",
+        },
+      ],
+    },
+  ],
+};
+
+/** Installed plugins' newer versions in the marketplace (client settings, like the IDE's own updates). */
+const PLUGIN_UPDATES: SectionSpec = {
+  title: "Plugins",
+  options: [
+    {
+      kind: "toggle",
+      key: "general.autoCheckPluginUpdates",
+      background: true,
+      label: "Check for plugin updates",
+      hint: "Once a day, when OpenIDEA reads the marketplace. Revoked plugins are disabled either way.",
+      children: [
+        {
+          kind: "toggle",
+          key: "general.autoDownloadPluginUpdates",
+          label: "Download plugin updates automatically",
+          hint: "Downloaded updates are installed the next time OpenIDEA starts. Updates that ask for new permissions wait for your confirmation.",
         },
       ],
     },
@@ -77,15 +102,16 @@ const LANGUAGE_SERVER_UPDATES: SectionSpec = {
 
 const IDE_KEYWORDS = ["upgrade", "version", "GitHub", "CNB", "channel", "nightly", "stable"];
 const LANGUAGE_SERVER_KEYWORDS = ["language server", "LSP", "debugger", "download"];
+const PLUGIN_KEYWORDS = ["plugin", "marketplace"];
 
-/** System Settings › Updates; without OpenIDEA's own updates (`ide` false) only the language servers' section. */
+/** System Settings › Updates; without OpenIDEA's own updates (`ide` false) only the plugins' and language servers' sections. */
 export function updatesPage(ide: boolean): PageSpec {
   return {
     id: "general.updates",
     title: "Updates",
     order: 3,
-    keywords: ["update", "automatic", ...(ide ? IDE_KEYWORDS : []), ...LANGUAGE_SERVER_KEYWORDS],
-    sections: ide ? [IDE_UPDATES, LANGUAGE_SERVER_UPDATES] : [LANGUAGE_SERVER_UPDATES],
+    keywords: ["update", "automatic", ...(ide ? IDE_KEYWORDS : []), ...PLUGIN_KEYWORDS, ...LANGUAGE_SERVER_KEYWORDS],
+    sections: ide ? [IDE_UPDATES, PLUGIN_UPDATES, LANGUAGE_SERVER_UPDATES] : [PLUGIN_UPDATES, LANGUAGE_SERVER_UPDATES],
   };
 }
 

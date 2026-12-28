@@ -4,7 +4,9 @@ import { executeAction, isActionKeyEnabled, registerAction } from "./actions";
 import { commands } from "./ipc";
 import {
   basename,
+  closeProject,
   dirname,
+  loadSettings,
   openLightEdit,
   openLightEditUntitled,
   openProject,
@@ -17,7 +19,14 @@ import { confirmProjectTrust } from "./projectTrust";
 vi.mock("./projectTrust", () => ({ confirmProjectTrust: vi.fn(async () => {}) }));
 vi.mock("./ipc", async (original) => ({
   ...(await original<typeof import("./ipc")>()),
-  commands: { openProject: vi.fn(), projectCurrent: vi.fn(), lightEditOpen: vi.fn(), lightEditOpenUntitled: vi.fn() },
+  commands: {
+    openProject: vi.fn(),
+    closeProject: vi.fn(),
+    projectCurrent: vi.fn(),
+    lightEditOpen: vi.fn(),
+    lightEditOpenUntitled: vi.fn(),
+    settingsGet: vi.fn(),
+  },
 }));
 
 type BackendProject = NonNullable<Awaited<ReturnType<typeof commands.projectCurrent>>>;
@@ -45,6 +54,45 @@ beforeEach(() => {
   useProject.setState({ project: old, settings: old.settings, lightEdit: false, opening: false, openingPath: null });
 });
 afterEach(() => useProject.setState({ project: null, settings: null, opening: false, openingPath: null }));
+
+type BackendSettings = Awaited<ReturnType<typeof commands.settingsGet>>;
+const withImage = (path: string) => ({ appearance: { backgroundImage: { path } } }) as BackendSettings;
+
+it("keeps an opened project's settings when an earlier read answers after it", async () => {
+  useProject.setState({ project: null, settings: null });
+  let answer!: (settings: BackendSettings) => void;
+  vi.mocked(commands.settingsGet).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  const reading = loadSettings();
+  const settings = withImage("/pics/project.png");
+  vi.mocked(commands.openProject).mockResolvedValue({ status: "ok", data: { ...next, settings } });
+  await openProject(next.root);
+  answer(withImage(""));
+  await reading;
+  expect(useProject.getState().settings).toBe(settings);
+});
+
+it("returns to the global settings when the project closes", async () => {
+  const global = withImage("/pics/all.png");
+  vi.mocked(commands.settingsGet).mockResolvedValue(global);
+  await closeProject();
+  expect(useProject.getState()).toMatchObject({ project: null, settings: global });
+});
+
+it("returns to the global settings when a failed open leaves no project", async () => {
+  const global = withImage("/pics/all.png");
+  vi.mocked(commands.openProject).mockRejectedValue(new Error("cannot open project"));
+  vi.mocked(commands.projectCurrent).mockResolvedValue(null);
+  vi.mocked(commands.settingsGet).mockResolvedValue(global);
+  await expect(openProject(next.root)).rejects.toThrow("cannot open project");
+  expect(useProject.getState()).toMatchObject({ project: null, settings: global });
+});
+
+it("closes the project even when the settings cannot be read", async () => {
+  vi.spyOn(console, "warn").mockImplementationOnce(() => {});
+  vi.mocked(commands.settingsGet).mockRejectedValue(new Error("unavailable"));
+  await closeProject();
+  expect(useProject.getState()).toMatchObject({ project: null, settings: old.settings });
+});
 
 it("shows the target while opening and blocks actions from both menus and shortcuts", async () => {
   let finish!: (value: Awaited<ReturnType<typeof commands.openProject>>) => void;

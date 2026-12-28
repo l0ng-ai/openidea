@@ -1,5 +1,6 @@
 /** The project's Cucumber steps and step definitions, scanned once and kept until a source changes. */
 import { call, commands, type Location } from "@/platform/ipc";
+import type { GherkinDialect } from "@/platform/gherkinDialects";
 import { ipcPath } from "@/platform/paths";
 import {
   ENGLISH,
@@ -8,7 +9,6 @@ import {
   matchesStep,
   stepDefinitions,
   type FeatureStep,
-  type GherkinDialect,
   type StepDefinition,
 } from "./steps";
 
@@ -29,9 +29,11 @@ let cached: Promise<StepIndex> | null = null;
 export async function dialectOf(text: string): Promise<GherkinDialect> {
   const code = gherkinLanguage(text);
   if (!code || code === "en") return ENGLISH;
-  const { GHERKIN_DIALECTS } = await import("./gherkinDialects");
+  const { GHERKIN_DIALECTS } = await import("@/platform/gherkinDialects");
   return GHERKIN_DIALECTS[code] ?? ENGLISH;
 }
+
+const FEATURE = /\.feature$/i;
 
 /** Whether a change to `path` can change the index: a feature or script file. */
 export function isCucumberSource(path: string): boolean {
@@ -41,6 +43,44 @@ export function isCucumberSource(path: string): boolean {
 /** Forgets the index, so the next lookup rescans the project. */
 export function clearStepIndex() {
   cached = null;
+}
+
+async function loadedIndexPaths(): Promise<Set<string> | null> {
+  if (!cached) return null;
+  try {
+    const index = await cached;
+    return new Set([...index.definitions, ...index.steps].map((file) => file.path));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether an `fsChanged` batch can change steps: a feature, a known source, a
+ * removed indexed file, or a script whose new text contains a step call.
+ */
+export async function cucumberSourcesChanged(event: {
+  created: readonly string[];
+  modified: readonly string[];
+  removed: readonly string[];
+}): Promise<boolean> {
+  const created = event.created.map((p) => ipcPath(String(p))).filter(isCucumberSource);
+  const modified = event.modified.map((p) => ipcPath(String(p))).filter(isCucumberSource);
+  const removed = event.removed.map((p) => ipcPath(String(p))).filter(isCucumberSource);
+  if (!created.length && !modified.length && !removed.length) return false;
+  if ([...created, ...modified, ...removed].some((p) => FEATURE.test(p))) return true;
+
+  const indexed = await loadedIndexPaths();
+  if (!indexed) return true;
+  if (removed.some((p) => indexed.has(p))) return true;
+  const written = [...created, ...modified];
+  if (written.some((p) => indexed.has(p))) return true;
+  if (!written.length) return false;
+  try {
+    return (await call(commands.cucumberSourcesFor(written))).length > 0;
+  } catch {
+    return true;
+  }
 }
 
 function stepIndex(): Promise<StepIndex> {

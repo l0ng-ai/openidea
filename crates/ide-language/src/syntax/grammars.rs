@@ -1,6 +1,15 @@
 //! The table of bundled tree-sitter grammars and their per-language tuning.
 
+use tree_sitter_fish as _;
 use tree_sitter_language::LanguageFn;
+
+unsafe extern "C" {
+    fn tree_sitter_fish() -> *const ();
+}
+
+/// tree-sitter-fish exports no `LANGUAGE`, only a `language()` that isn't const.
+// SAFETY: the function the crate links is its generated parser's `const TSLanguage *` getter.
+const FISH: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_fish) };
 
 /// Static description of one bundled grammar.
 pub(crate) struct Spec {
@@ -41,6 +50,24 @@ macro_rules! outline {
     ($name:literal) => {
         include_str!(concat!("../../queries/", $name, "/outline.scm"))
     };
+}
+
+/// `queries/<grammar>/injections.scm`: where the grammar's files embed other languages.
+pub(crate) fn injections(grammar: &str) -> Option<&'static str> {
+    match grammar {
+        "cfml" => Some(include_str!("../../queries/cfml/injections.scm")),
+        _ => None,
+    }
+}
+
+/// Highlights for grammars that have an editor mode of their own, used only for the code they
+/// hold inside another language's files (`<script>` in a template).
+pub(crate) fn embedded_highlights(grammar: &str) -> Option<Highlights> {
+    match grammar {
+        "javascript" => Some(Highlights { query: tree_sitter_javascript::HIGHLIGHT_QUERY, first_wins: true }),
+        "css" => Some(Highlights { query: tree_sitter_css::HIGHLIGHTS_QUERY, first_wins: true }),
+        _ => None,
+    }
 }
 
 const NONE: &[&str] = &[];
@@ -130,7 +157,7 @@ pub(crate) static SPECS: &[Spec] = &[
         name: "scala",
         language: tree_sitter_scala::LANGUAGE,
         outline: outline!("scala"),
-        highlights: Some(Highlights { query: tree_sitter_scala::HIGHLIGHTS_QUERY, first_wins: false }),
+        highlights: Some(Highlights { query: highlights!("scala"), first_wins: false }),
         fold_nodes: &["string"],
         fold_bodies: &["indented_block", "template_body"],
         imports: &["import_declaration"],
@@ -290,6 +317,28 @@ pub(crate) static SPECS: &[Spec] = &[
         constructors: NONE,
     },
     Spec {
+        name: "gleam",
+        language: tree_sitter_gleam::LANGUAGE,
+        outline: outline!("gleam"),
+        // The 1.0.0 query lists specific patterns before `(identifier) @variable`.
+        highlights: Some(Highlights { query: tree_sitter_gleam::HIGHLIGHT_QUERY, first_wins: true }),
+        // These own their braces after a leading keyword, which the bracket fold skips;
+        // `#(` tuples and `<<` bit arrays have no bracket pair.
+        fold_nodes: &[
+            "function",
+            "anonymous_function",
+            "case",
+            "type_definition",
+            "target_group",
+            "tuple",
+            "bit_string",
+            "string",
+        ],
+        fold_bodies: NONE,
+        imports: &["import"],
+        constructors: NONE,
+    },
+    Spec {
         name: "elixir",
         language: tree_sitter_elixir::LANGUAGE,
         outline: outline!("elixir"),
@@ -370,6 +419,23 @@ pub(crate) static SPECS: &[Spec] = &[
         fold_nodes: &["module_defn", "type_definition", "value_definition"],
         fold_bodies: NONE,
         imports: &["import_decl"],
+        constructors: NONE,
+    },
+    Spec {
+        name: "fish",
+        language: FISH,
+        outline: outline!("fish"),
+        highlights: Some(Highlights { query: highlights!("fish"), first_wins: false }),
+        fold_nodes: &[
+            "function_definition",
+            "if_statement",
+            "for_statement",
+            "while_statement",
+            "switch_statement",
+            "begin_statement",
+        ],
+        fold_bodies: NONE,
+        imports: NONE,
         constructors: NONE,
     },
     Spec {
@@ -531,5 +597,45 @@ pub(crate) static SPECS: &[Spec] = &[
         fold_bodies: &["body", "class_body", "match_body"],
         imports: NONE,
         constructors: &["_init"],
+    },
+    Spec {
+        name: "cfml",
+        language: tree_sitter_cfml::LANGUAGE_CFML,
+        outline: outline!("cfml"),
+        highlights: Some(Highlights { query: highlights!("cfml"), first_wins: false }),
+        fold_nodes: &[
+            "cf_if_tag",
+            "cf_output_tag",
+            "cf_function_tag",
+            "cf_query_tag",
+            "cf_script_tag",
+            "cf_xml_tag",
+            "cf_savecontent_tag",
+            "cf_tag",
+            "element",
+        ],
+        fold_bodies: NONE,
+        imports: NONE,
+        constructors: &["init"],
+    },
+    Spec {
+        name: "cfscript",
+        language: tree_sitter_cfml::LANGUAGE_CFSCRIPT,
+        outline: outline!("cfscript"),
+        highlights: Some(Highlights { query: highlights!("cfscript"), first_wins: false }),
+        fold_nodes: NONE,
+        fold_bodies: NONE,
+        imports: &["import_statement"],
+        constructors: &["init"],
+    },
+    Spec {
+        name: "cfquery",
+        language: tree_sitter_cfml::LANGUAGE_CFQUERY,
+        outline: outline!("cfquery"),
+        highlights: Some(Highlights { query: highlights!("cfquery"), first_wins: false }),
+        fold_nodes: NONE,
+        fold_bodies: NONE,
+        imports: NONE,
+        constructors: NONE,
     },
 ];

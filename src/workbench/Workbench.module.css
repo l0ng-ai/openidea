@@ -1,11 +1,18 @@
 .workbench {
   position: relative;
   height: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   min-width: 0;
   background: var(--bg-app);
   color: var(--fg);
+}
+
+/* The Android app draws under the transparent status bar (Samsung DeX, tablets); the phone shell
+   keeps its own inset. Elsewhere the inset is 0. */
+:global(:root:not([data-form-factor="phone"])) .workbench {
+  padding-top: var(--safe-area-top);
 }
 
 .content {
@@ -181,6 +188,7 @@
   padding: 0 var(--island-gap);
 }
 .lightEditIsland {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -189,6 +197,15 @@
   overflow: hidden;
   background: var(--bg-island);
   border-radius: var(--island-radius);
+}
+.lightEditIsland::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-panel) + 1);
+  border: 1px solid var(--border-island);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 /* Settings › Appearance › "Use project colors in main toolbar" off.

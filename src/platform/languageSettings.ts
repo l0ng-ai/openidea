@@ -241,6 +241,8 @@ export interface LanguagesValid {
     checkOnTheFly: boolean;
     checkCommand: "check" | "clippy";
     rustfmtArgs: string;
+    /** The Cargo features code is analysed with, by package name; others have their `default` feature. */
+    cargoFeatures: Record<string, string[]>;
   };
   go: {
     goroot: string;
@@ -323,6 +325,8 @@ export interface ProjectStructureValid {
   excluded: string[];
   /** Auto-detected roots the user unmarked. */
   unmarked: string[];
+  /** Folders whose build files are loaded besides the discovered ones. */
+  linkedProjects: string[];
   /** Content roots besides the project folder (absolute paths). */
   contentRoots: string[];
   /** Other projects (absolute paths) this project depends on; indexed and navigable with it. */
@@ -392,7 +396,15 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     pintConfig: "",
     formatter: "auto",
   },
-  rust: { toolchain: "", stdlib: "", checkOnSave: true, checkOnTheFly: false, checkCommand: "check", rustfmtArgs: "" },
+  rust: {
+    toolchain: "",
+    stdlib: "",
+    checkOnSave: true,
+    checkOnTheFly: false,
+    checkCommand: "check",
+    rustfmtArgs: "",
+    cargoFeatures: {},
+  },
   go: {
     goroot: "",
     gopath: "",
@@ -400,7 +412,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     buildTags: DEFAULT_GO_BUILD_TAGS,
     modules: { env: {}, autoVendor: true },
   },
-  typescript: { version: "bundled" },
+  typescript: { version: "auto" },
   prettier: DEFAULT_FORMATTER,
   oxfmt: DEFAULT_FORMATTER,
   biome: DEFAULT_BIOME_FORMATTER,
@@ -453,6 +465,7 @@ export const DEFAULT_PROJECT_STRUCTURE: ProjectStructureValid = {
   testResourceRoots: [],
   excluded: [],
   unmarked: [],
+  linkedProjects: [],
   contentRoots: [],
   dependencies: [],
   memberDependencies: {},
@@ -642,6 +655,9 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       checkOnTheFly: bool(rust.checkOnTheFly, d.rust.checkOnTheFly),
       checkCommand: oneOf(rust.checkCommand, ["check", "clippy"] as const, d.rust.checkCommand),
       rustfmtArgs: typeof rust.rustfmtArgs === "string" ? rust.rustfmtArgs : d.rust.rustfmtArgs,
+      cargoFeatures: Object.fromEntries(
+        Object.entries(obj(rust.cargoFeatures)).map(([name, features]) => [name, strings(features)]),
+      ),
     },
     go: {
       goroot: text(go.goroot, d.go.goroot),
@@ -868,6 +884,7 @@ export function validateProjectStructure(raw: unknown): ProjectStructureValid {
     testResourceRoots: folders(p.testResourceRoots),
     excluded: folders(p.excluded),
     unmarked: folders(p.unmarked),
+    linkedProjects: folders(p.linkedProjects),
     contentRoots: Array.isArray(p.contentRoots)
       ? [...new Set(p.contentRoots.filter((x): x is string => typeof x === "string" && !!x.trim()))]
       : [],
@@ -946,7 +963,8 @@ export function rootRole(roots: readonly RootFolder[], rel: string): FolderRole 
   return roots.find((x) => x.path === r)?.kind ?? null;
 }
 
-const inside = (rel: string, root: string) => !root || rel === root || rel.startsWith(`${root}/`);
+const inside = (rel: string, root: string) =>
+  !root || rel === root || (rel.length > root.length && rel.charCodeAt(root.length) === 47 && rel.startsWith(root));
 
 /** The innermost root containing the project-relative path `rel`. */
 export function rootFor(roots: readonly RootFolder[], rel: string): RootFolder | null {

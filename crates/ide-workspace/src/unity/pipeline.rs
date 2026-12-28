@@ -173,7 +173,7 @@ enum Discovery {
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
-    a == b || matches!((dunce::canonicalize(a), dunce::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+    a == b || matches!((ide_core::canonicalize(a), ide_core::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 fn discover(root: &Path) -> Discovery {

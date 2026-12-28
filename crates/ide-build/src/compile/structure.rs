@@ -3,6 +3,7 @@
 //! Web facet's `WEB-INF/lib`, and the resources are copied next to the classes; tests the
 //! same way into the test output, which also sees the production classes.
 use super::*;
+use ide_core::jar_manifest::push_header;
 use ide_core::settings::{
     ArtifactConfig, ArtifactKind, DependencyScope, ModuleStructureSettings, ProjectStructureSettings, jar_files,
     split_jar_glob,
@@ -301,6 +302,9 @@ pub fn structure_plan(
             step.args.extend(["-cp".into(), classpath(cp)]);
         }
         step.args.extend(single::release_args(level, jdk.map(|j| j.major)));
+        if jdk.is_some_and(|j| j.major >= 23) {
+            step.args.push("-proc:full".into());
+        }
         step.args.extend(roots.javac_options.iter().cloned());
         step.args.push(format!("@{}", args_file.to_string_lossy()));
         step.env = env.clone();
@@ -379,7 +383,19 @@ pub fn structure_compile_file_plan(
 
     let (level, env, javac) = structure_compiler(root, ps, jdk, language_level);
     let release = single::release_args(level, jdk.map(|j| j.major));
-    let step = single::build_javac_step(&javac, root, out_dir, &cp, encoding, &src_roots, release, file, env)?;
+    let step = single::build_javac_step(
+        &javac,
+        root,
+        out_dir,
+        &cp,
+        encoding,
+        &src_roots,
+        release,
+        jdk.map(|j| j.major).is_some_and(|m| m >= 23),
+        &roots.javac_options,
+        file,
+        env,
+    )?;
     Ok(BuildPlan { system: BuildSystem::Javac, title: format!("Compile {name}"), steps: vec![step] })
 }
 
@@ -438,12 +454,11 @@ fn artifact_steps(
             let out = artifact_output(root, artifact);
             let mut manifest = String::from("Manifest-Version: 1.0\r\n");
             if !artifact.main_class.trim().is_empty() {
-                manifest.push_str(&format!("Main-Class: {}\r\n", artifact.main_class.trim()));
+                push_header(&mut manifest, &format!("Main-Class: {}", artifact.main_class.trim()));
             }
-            let names: Vec<String> =
-                libraries.iter().filter_map(|l| l.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
-            if !names.is_empty() {
-                manifest.push_str(&format!("Class-Path: {}\r\n", names.join(" ")));
+            let urls: Vec<_> = libraries.iter().filter_map(|path| library_url(path)).collect();
+            if !urls.is_empty() {
+                push_header(&mut manifest, &format!("Class-Path: {}", urls.join(" ")));
             }
             steps.push(BuildStep::action(
                 Action::Layout {
@@ -500,6 +515,17 @@ fn artifact_steps(
         }
     }
     steps
+}
+
+/// Manifest Class-Path entries are space-separated URLs relative to the artifact.
+fn library_url(path: &Path) -> Option<String> {
+    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+    const ESCAPE: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+    let mut url = utf8_percent_encode(&path.file_name()?.to_string_lossy(), ESCAPE).to_string();
+    if path.is_dir() {
+        url.push('/');
+    }
+    Some(url)
 }
 
 fn file_of(path: &Path) -> PathBuf {
@@ -879,7 +905,7 @@ fn archive(from: &Path, to: &Path, manifest: Option<&str>, cancel: &Cancellation
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    file.persist(to).map_err(|e| err(&e))?;
+    ide_core::replace::persist(file, to).map_err(|e| err(&e))?;
     Ok(())
 }
 
@@ -975,6 +1001,7 @@ pub struct StructureBuildContext<'a> {
     pub jdk: &'a StructureJdk,
     pub language_level: &'a str,
     pub javac_heap_mb: Option<u32>,
+    pub javac_vm_options: &'a [String],
     pub cache: &'a Path,
     pub jar: &'a Path,
     pub service: &'a crate::jbuild::JavaBuildService,
@@ -1008,6 +1035,12 @@ fn structure_javac_options(
         "-g".into(),
     ];
     args.extend(single::release_args(level, Some(jdk_major)));
+    // JDK 23+ disables implicit annotation processing, so Lombok on the classpath stops
+    // generating members during javac builds (#13939). `extra` comes after, so a user's
+    // own `-proc:none` still wins.
+    if jdk_major >= 23 {
+        args.push("-proc:full".into());
+    }
     args.extend(extra.iter().cloned());
     args
 }
@@ -1033,6 +1066,7 @@ fn finish_structure_result(title: String, success: bool, started: Instant, messa
         warnings,
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
         messages,
+        output_dirs: Vec::new(),
     }
 }
 
@@ -1074,13 +1108,15 @@ fn build_structure_set(
             cwd: ctx.root.to_path_buf(),
             sources,
             output: out.to_path_buf(),
+            maven_build_dir: None,
+            resource_classes: BTreeSet::new(),
             options,
             libraries,
             upstream_states,
             processor_path: Vec::new(),
             processor_states: Vec::new(),
             java_home: ctx.jdk.home.clone(),
-            jvm_args: crate::jbuild::with_heap_limit(Vec::new(), ctx.javac_heap_mb),
+            jvm_args: crate::jbuild::with_ide_options(Vec::new(), ctx.javac_vm_options, ctx.javac_heap_mb),
             encoding: Some(ctx.roots.encoding()),
             state_file: state_file.to_path_buf(),
             generated_dir: generated_dir.to_path_buf(),
@@ -1439,6 +1475,37 @@ mod tests {
     }
 
     #[test]
+    fn jdk_23_re_enables_annotation_processing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        write(&root.join("src/A.java"), "class A {}");
+        let roots = StructureRoots { sources: vec![root.join("src")], ..Default::default() };
+        let plan = |major: u32| {
+            let jdk = StructureJdk { home: PathBuf::from("/jdk"), major };
+            structure_plan(
+                &root,
+                &ProjectStructureSettings::default(),
+                &roots,
+                Some(&jdk),
+                "21",
+                BuildKind::Build,
+                &tmp.path().join("cache"),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        // JDK 23+ disables implicit annotation processing; without `-proc:full` Lombok on the
+        // classpath never runs, and a build before launch fails on generated members (#13939).
+        assert!(plan(23).steps[0].args.contains(&"-proc:full".to_owned()));
+        assert!(!plan(21).steps[0].args.contains(&"-proc:full".to_owned()));
+        // The resident-server path builds its options through the same rule.
+        let options =
+            |major: u32| structure_javac_options(&root.join("out"), &[], &root.join("gen"), None, major, "UTF-8", &[]);
+        assert!(options(23).contains(&"-proc:full".to_owned()));
+        assert!(!options(21).contains(&"-proc:full".to_owned()));
+    }
+
+    #[test]
     fn a_module_dependency_gives_its_library_a_scope_and_jdk_8_gets_source_and_target() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("p");
@@ -1633,6 +1700,54 @@ mod tests {
     }
 
     #[test]
+    fn jar_artifact_encodes_relative_library_urls() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(&root.join("lib/my #1%.jar"), "");
+        write(&root.join("lib/目录/Helper.class"), "");
+        let ps = ProjectStructureSettings {
+            libraries: vec![ProjectLibrary {
+                name: "deps".into(),
+                classes: vec!["lib/my #1%.jar".into(), "lib/目录".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let artifact =
+            ArtifactConfig { name: "app".into(), include_libraries: vec!["deps".into()], ..Default::default() };
+        let steps = artifact_steps(root, &ps, &artifact, &root.join("classes"), None, &root.join("cache"));
+        let Some((Action::Archive { manifest: Some(manifest), .. }, _)) = &steps.last().unwrap().action else {
+            panic!("expected a JAR manifest");
+        };
+        assert!(manifest.contains("Class-Path: my%20%231%25.jar %E7%9B%AE%E5%BD%95/\r\n"), "{manifest}");
+    }
+
+    #[test]
+    fn jar_artifact_wraps_long_manifest_headers_at_utf8_boundaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let names: Vec<_> = (0..36).map(|i| format!("project-library-{i:03}.jar")).collect();
+        let ps = ProjectStructureSettings {
+            libraries: vec![ProjectLibrary { name: "deps".into(), classes: names.clone(), ..Default::default() }],
+            ..Default::default()
+        };
+        let artifact = ArtifactConfig {
+            name: "app".into(),
+            main_class: format!("{}入口", "a".repeat(59)),
+            include_libraries: vec!["deps".into()],
+            ..Default::default()
+        };
+        let steps = artifact_steps(root, &ps, &artifact, &root.join("classes"), None, &root.join("cache"));
+        let Some((Action::Archive { manifest: Some(manifest), .. }, _)) = &steps.last().unwrap().action else {
+            panic!("expected a JAR manifest");
+        };
+        assert!(manifest.lines().all(|line| line.len() <= 72));
+        let unfolded = manifest.replace("\r\n ", "");
+        assert!(unfolded.contains(&format!("Main-Class: {}\r\n", artifact.main_class)));
+        assert!(unfolded.contains(&format!("Class-Path: {}\r\n", names.join(" "))));
+    }
+
+    #[test]
     fn never_lays_out_over_its_own_sources() {
         let tmp = tempfile::tempdir().unwrap();
         let web = tmp.path().join("WebRoot");
@@ -1706,6 +1821,25 @@ mod tests {
     }
 
     #[test]
+    fn recompile_applies_project_options_after_javac_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let file = root.join("src/A.java");
+        write(&file, "class A {}");
+        let roots = StructureRoots {
+            sources: vec![root.join("src")],
+            javac_options: vec!["-proc:none".into(), "-parameters".into()],
+            ..Default::default()
+        };
+        let jdk = StructureJdk { home: PathBuf::from("/jdk"), major: 23 };
+        let plan =
+            structure_compile_file_plan(root, &Default::default(), &roots, Some(&jdk), "21", &file, "UTF-8").unwrap();
+        let args = &plan.steps[0].args;
+        assert!(args.windows(3).any(|w| w == ["-proc:full", "-proc:none", "-parameters"]), "{args:?}");
+        assert_eq!(Path::new(args.last().unwrap()), file);
+    }
+
+    #[test]
     fn plans_single_file_javac_for_main_test_and_jdk8() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("shop");
@@ -1772,7 +1906,7 @@ mod tests {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("demo");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("demo");
         let good = root.join("src/p/Good.java");
         let broken_sibling = root.join("src/p/BrokenSibling.java");
         let bad_target = root.join("src/p/BadTarget.java");
@@ -1987,7 +2121,7 @@ mod tests {
         };
         let jar = Path::new(JAVA_BUILD_JAR);
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("shop");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("shop");
         let cache = tmp.path().join("cache");
         write(
             &root.join("src/com/a/Base.java"),
@@ -2031,6 +2165,7 @@ mod tests {
             jdk: &jdk,
             language_level: &level,
             javac_heap_mb: None,
+            javac_vm_options: &[],
             cache: &cache,
             jar,
             service: &service,
@@ -2069,14 +2204,14 @@ mod tests {
             ["javac shop (main, 1 of 6 files)", "javac shop (main, 2 of 6 files)", "javac shop (tests, 1 of 2 files)",]
         );
 
-        // 5. Constant change recompiles the rest of main and all tests.
+        // 5. Constant change recompiles only its users.
         write_bumped(
             &root.join("src/com/a/Const.java"),
             "package com.a;\npublic class Const { public static final int X = 2; }\n",
         );
         assert_eq!(
             step_commands(&run_kind(BuildKind::Build)),
-            ["javac shop (main, 1 of 6 files)", "javac shop (main, 5 of 6 files)", "javac shop (tests, 2 files)",]
+            ["javac shop (main, 1 of 6 files)", "javac shop (main, 1 of 6 files)", "javac shop (tests, 1 of 2 files)",]
         );
 
         // 6. Deleting an unreferenced source removes its .class without running javac.
@@ -2099,7 +2234,7 @@ mod tests {
             return;
         };
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("gbk");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("gbk");
         let cache = tmp.path().join("cache");
         // "// 中文" in GBK: not valid UTF-8.
         let mut source = b"package com.a;\n// \xD6\xD0\xCE\xC4\n".to_vec();
@@ -2119,6 +2254,7 @@ mod tests {
             jdk: &jdk,
             language_level: &level,
             javac_heap_mb: None,
+            javac_vm_options: &[],
             cache: &cache,
             jar: Path::new(JAVA_BUILD_JAR),
             service: &service,
@@ -2142,7 +2278,7 @@ mod tests {
         };
         let jar = Path::new(JAVA_BUILD_JAR);
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("webapp");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("webapp");
         let cache = tmp.path().join("cache");
         write(&root.join("src/com/a/A.java"), "package com.a;\npublic class A { public int v() { return 1; } }\n");
         write(&root.join("src/com/a/B.java"), "package com.a;\npublic class B {}\n");
@@ -2194,6 +2330,7 @@ mod tests {
             jdk: &jdk,
             language_level: &level,
             javac_heap_mb: None,
+            javac_vm_options: &[],
             cache: &cache,
             jar,
             service: &service,
@@ -2250,10 +2387,10 @@ mod tests {
         assert!(!exploded.join("WEB-INF/classes/com/a/B.class").exists());
         assert!(!exploded.join("index.jsp").exists());
 
-        // 6. Adding a jar in WEB-INF/lib invalidates library stamp and recompiles.
+        // 6. A jar added in WEB-INF/lib is laid out; no source looks into it, so none recompiles.
         write_jar(&root.join("WebRoot/WEB-INF/lib/added.jar"));
         let evs6 = run_war(0);
-        assert_eq!(step_commands(&evs6), ["javac webapp (main, 1 file)", "Lay out out/artifacts/webapp_war_exploded"]);
+        assert_eq!(step_commands(&evs6), ["Lay out out/artifacts/webapp_war_exploded"]);
         assert!(exploded.join("WEB-INF/lib/added.jar").is_file());
 
         // 7. Packed WAR skips archive step when inputs are unchanged, and repacks when A.java changes.

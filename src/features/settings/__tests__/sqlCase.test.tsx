@@ -65,3 +65,53 @@ describe("SQL Case", () => {
     expect(screen.queryByRole("tab", { name: "Case" })).toBeNull();
   });
 });
+
+describe("SQL Wrapping", () => {
+  it("stages the SQL query profile and reuses the language indent", async () => {
+    const spec = await page("sql");
+    const choose = (name: string, option: string) => {
+      expect(spec.keywords).toContain(name);
+      fireEvent.click(screen.getByRole("button", { name }));
+      fireEvent.click(screen.getByRole("option", { name: option }));
+    };
+    fireEvent.click(screen.getByRole("tab", { name: "Tabs and Indents" }));
+    const indent = screen.getByRole("textbox", { name: "Indent size" }) as HTMLInputElement;
+    expect(indent.value).toBe("4");
+    fireEvent.change(indent, { target: { value: "2" } });
+    choose("Subquery indentation", "Indent");
+    choose("CTE indentation", "Indent");
+    choose("Closing parenthesis", "Align with parent");
+    choose("JOIN indentation", "Same as FROM");
+    fireEvent.click(screen.getByRole("tab", { name: "Wrapping" }));
+    choose("SELECT columns wrapping", "Wrap if long");
+    choose("Blank lines around UNION", "Preserve");
+    expect(value()).toEqual({
+      sql: {
+        indent: 2,
+        subqueryIndentation: "indent",
+        cteIndentation: "indent",
+        closingParenthesis: "parent",
+        joinIndentation: "from",
+        selectColumnsWrapping: "ifLong",
+        blankLinesAroundUnion: "preserve",
+      },
+    });
+  });
+
+  it("uses the current margin and stages SQL list options independently", async () => {
+    const spec = await page("sql");
+    expect(spec.keywords).toContain("Wrap VALUES");
+    fireEvent.click(screen.getByRole("tab", { name: "Wrapping" }));
+    const max = screen.getByRole("textbox", { name: "Maximum line length" }) as HTMLInputElement;
+    expect(max.value).toBe("120");
+    fireEvent.change(max, { target: { value: "80" } });
+    for (const name of ["Keep existing line breaks", "Wrap columns", "Wrap VALUES", "Align columns"]) {
+      fireEvent.click(screen.getByRole("checkbox", { name }));
+    }
+    expect(value()).toEqual({
+      sql: { hardWrapAt: 80, keepExistingLineBreaks: true, wrapColumns: true, wrapValues: true, alignColumns: false },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Reset to Language Defaults" }));
+    expect(value()).toEqual({});
+  });
+});

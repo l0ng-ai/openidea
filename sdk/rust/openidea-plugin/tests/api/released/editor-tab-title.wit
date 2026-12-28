@@ -1,0 +1,23 @@
+package openidea:plugin@1.26.0;
+
+/// Optional editor tab title provider (API 1.26). Only matching files are asked.
+/// The original path remains the document identity. Both fields are plain text.
+interface editor-tab-title-provider {
+    record presentation {
+        title: option<string>,
+        tooltip: option<string>,
+    }
+
+    /// Absolute project root and file path. Return none for the normal tab.
+    /// The host caches the answer until editor.refresh-tab-titles is called.
+    present: func(project: string, path: string) -> option<presentation>;
+}
+
+world editor-tab-title-exports {
+    export editor-tab-title-provider;
+}
+
+world plugin-editor-tab-title {
+    include plugin;
+    export editor-tab-title-provider;
+}

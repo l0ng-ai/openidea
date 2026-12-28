@@ -85,6 +85,9 @@ test("Project options expose behavior, appearance, and sorting as submenus", asy
   await expect(behavior).toBeVisible();
   await expect(behavior).toBeFocused();
   await behavior.press("ArrowRight");
+  const previewTab = page.getByRole("menuitemcheckbox", { name: "Enable Preview Tab", exact: true });
+  await expect(previewTab).toBeFocused();
+  await previewTab.press("End");
   const alwaysSelect = page.getByRole("menuitemcheckbox", { name: "Always Select Opened File", exact: true });
   await expect(alwaysSelect).toBeFocused();
   await expect(alwaysSelect).toHaveAttribute("aria-checked", "false");

@@ -23,7 +23,8 @@ import {
   setAndroidPreviewAvailable,
   useAndroidPreviewModes,
 } from "./modes";
-import { hasComposePreviewInKotlin, isAndroidLayoutXmlPath } from "./paths";
+import { ImageVectorPreviewPane } from "./ImageVectorPreviewPane";
+import { hasComposePreviewInKotlin, hasImageVectorInKotlin, isAndroidPreviewXmlPath } from "./paths";
 import styles from "./AndroidPreview.module.css";
 
 const SPLIT_STORAGE_KEY = "openidea.androidPreview.split";
@@ -33,13 +34,16 @@ function normalizePath(p: string): string {
   return p.replaceAll("\\", "/").toLowerCase();
 }
 
-function readEditorComposePreview(path: string, tabId: string): boolean | null {
+function readEditorKotlinFlags(path: string, tabId: string): { compose: boolean; imageVector: boolean } | null {
   const eds = editorsFor(path);
   const matching = eds.find((e) => !e.tabId || e.tabId === tabId) ?? eds[0];
   if (!matching) return null;
   const text = matching.view.state.doc.toString();
   if (!text) return null;
-  return hasComposePreviewInKotlin(text);
+  return {
+    compose: hasComposePreviewInKotlin(text),
+    imageVector: hasImageVectorInKotlin(text),
+  };
 }
 
 export function AndroidPreviewEditor({
@@ -53,11 +57,15 @@ export function AndroidPreviewEditor({
   children: ReactNode;
   actionsInTabs?: boolean;
 }) {
-  const isXml = isAndroidLayoutXmlPath(path);
+  const isXml = isAndroidPreviewXmlPath(path);
+  const initialFlags = isXml ? null : readEditorKotlinFlags(path, tabId);
   const [composeDetected, setComposeDetected] = useState<boolean>(() =>
-    isXml ? true : (readEditorComposePreview(path, tabId) ?? false),
+    isXml ? true : (initialFlags?.compose ?? false),
   );
-  const available = isXml || composeDetected;
+  const [imageVectorDetected, setImageVectorDetected] = useState<boolean>(() =>
+    isXml ? false : (initialFlags?.imageVector ?? false),
+  );
+  const available = isXml || composeDetected || imageVectorDetected;
 
   const mode = useAndroidPreviewModes((s) => modeOf(s, tabId));
   const tabError = useTabErrors((s) => s[tabId]);
@@ -80,15 +88,23 @@ export function AndroidPreviewEditor({
     const targetNorm = normalizePath(path);
 
     const probe = () => {
-      const fromEditor = readEditorComposePreview(path, tabId);
+      const fromEditor = readEditorKotlinFlags(path, tabId);
       if (fromEditor !== null) {
-        if (live) setComposeDetected(fromEditor);
+        if (live) {
+          setComposeDetected(fromEditor.compose);
+          setImageVectorDetected(fromEditor.imageVector);
+        }
         return;
       }
       if (!isTauri()) return;
       call(commands.androidPreviewStatus(path))
         .then((status) => {
           if (live) setComposeDetected(status.hasComposePreview);
+        })
+        .catch(() => {});
+      call(commands.androidPreviewImageVectors(path))
+        .then((icons) => {
+          if (live) setImageVectorDetected(icons.length > 0);
         })
         .catch(() => {});
     };
@@ -158,7 +174,11 @@ export function AndroidPreviewEditor({
         {effectiveMode === "split" && <SplitHandle aria-label={tx("Resize Android layout preview")} />}
         {effectiveMode !== "editor" && (
           <SplitPanel id="preview" style={{ overflow: "hidden" }} {...splitBounds}>
-            <AndroidPreviewPane path={path} tabId={tabId} active={shown} kind={isXml ? "xml" : "compose"} />
+            {!isXml && !composeDetected && imageVectorDetected ? (
+              <ImageVectorPreviewPane path={path} />
+            ) : (
+              <AndroidPreviewPane path={path} tabId={tabId} active={shown} kind={isXml ? "xml" : "compose"} />
+            )}
           </SplitPanel>
         )}
       </SplitGroup>

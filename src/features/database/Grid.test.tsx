@@ -13,6 +13,7 @@ import { useProject } from "@/platform/project";
 import { CELL_PREVIEW_LIMIT, cellPreview } from "./cellPreview";
 import { exportData } from "./export";
 import { installCellActions } from "./cellActions";
+import { installValueEditorActions } from "./valueEditorActions";
 
 let disposeCellActions: () => void;
 beforeEach(() => {
@@ -367,6 +368,51 @@ describe("database grid", () => {
       [0, 0, "North, East"],
       [0, 1, "Open"],
     ]);
+  });
+  it.each([
+    [
+      "a contiguous multi-row selection",
+      (number: (r: number) => Element) => {
+        fireEvent.mouseDown(number(0), { button: 0 });
+        fireEvent.mouseUp(window);
+        fireEvent.mouseDown(number(1), { button: 0, shiftKey: true });
+        fireEvent.mouseUp(window);
+      },
+      0,
+    ],
+    [
+      "a non-adjacent row added with Ctrl/Cmd-click",
+      (number: (r: number) => Element) => {
+        fireEvent.mouseDown(number(0), { button: 0 });
+        fireEvent.mouseUp(window);
+        fireEvent.mouseDown(number(1), { button: 0, metaKey: true });
+        fireEvent.mouseUp(window);
+      },
+      1,
+    ],
+  ])("falls back to the normal grid paste for %s", (_label, select, leadRow) => {
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "id", type: "INTEGER" },
+          { name: "name", type: "TEXT" },
+        ]}
+        rowCount={2}
+        value={(row, col) => (row === 0 ? ["1", "Ann"][col]! : null)}
+        rowState={(row) => (row === 1 ? "inserted" : null)}
+        driver="postgres"
+        pasteInsertTarget="public.users"
+        pasteInsertColumns={["id", "name"]}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const number = (row: number) => screen.getAllByRole("row")[row + 1]!.firstElementChild!;
+    select(number);
+    const text = "INSERT INTO public.users (id, name) VALUES (9, 'Bad');";
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => text } });
+    expect(onEdit.mock.calls).toEqual([[leadRow, 0, text]]);
   });
   it("pastes a rectangle as pending edits and skips deleted rows", () => {
     const onEdit = vi.fn();
@@ -794,6 +840,44 @@ describe("JSON value editor (#2333)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("shows a text value in the code editor of the Value panel, with Find and without Reformat (#11589)", async () => {
+    const onEdit = vi.fn();
+    const columns = [{ name: "note", type: "nvarchar" }];
+    const data = [["first line\r\nsecond line"]];
+    const disposeActions = installValueEditorActions();
+    render(
+      <DataView
+        columns={columns}
+        rowCount={1}
+        value={(r, c) => data[r]![c]!}
+        panel="value"
+        onPanelChange={() => {}}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByRole("gridcell"), { button: 0 });
+    const editor = screen.getByRole("textbox", { name: "Value of note" });
+    expect(editor.tagName).toBe("DIV");
+    expect(view().state.doc.toString()).toBe("first line\nsecond line");
+    // Line endings the editor reads back as LF are not an edit.
+    const apply = () => screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement;
+    expect(apply().disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Reformat" })).toBeNull();
+
+    act(() => editor.focus());
+    // Find in the value applies; Reformat (a JSON action) doesn't.
+    expect(getContext().dbJsonValueFocus).toBe(true);
+    expect(getContext().dbJsonValueEditable).toBe(false);
+    await act(() => executeAction("db.findInValue"));
+    expect(screen.getByRole("search", { name: "Find in file" })).toBeTruthy();
+
+    editDoc("first line\nthird line");
+    fireEvent.click(apply());
+    expect(onEdit).toHaveBeenCalledWith(0, 0, "first line\nthird line");
+    disposeActions();
+  });
 });
 
 describe("result grid search", () => {
@@ -872,15 +956,16 @@ describe("boolean cells (issue #2331, phase 1)", () => {
     const boxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
     expect(boxes.map((b) => b.checked)).toEqual([false, true, false]);
     expect(boxes[0]!.indeterminate).toBe(true); // NULL
+    expect(screen.getAllByRole("gridcell").map((c) => c.textContent)).toEqual(["<null>", "true", "false"]);
     fireEvent.click(boxes[2]!);
     expect(onEdit).toHaveBeenCalledWith(2, 0, "t");
     expect(onEdit).toHaveBeenCalledTimes(1); // the click toggles only, it doesn't open an editor
   });
 
   it("keeps read-only and deleted boolean cells as text without a checkbox", () => {
-    render(<Grid columns={[{ name: "ok", type: "boolean" }]} rowCount={1} value={() => "t"} />);
+    render(<Grid columns={[{ name: "ok", type: "BOOL" }]} rowCount={1} value={() => "t"} driver="postgres" />);
     expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(screen.getByRole("gridcell").textContent).toBe("t");
+    expect(screen.getByRole("gridcell").textContent).toBe("true");
     const onEdit = vi.fn();
     render(
       <Grid
@@ -893,6 +978,130 @@ describe("boolean cells (issue #2331, phase 1)", () => {
       />,
     );
     expect(screen.getAllByRole("checkbox").length).toBe(1);
+  });
+
+  it("copies a PostgreSQL boolean as shown and pastes it as the stored literal", () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[{ name: "ok", type: "boolean" }]}
+        rowCount={3}
+        value={(r) => values[r] ?? null}
+        editable
+        onEdit={onEdit}
+        driver="postgres"
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(grid, { key: "c", metaKey: true });
+    expect(writeText).toHaveBeenCalledWith("true");
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[2]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => "true" } });
+    expect(onEdit.mock.calls).toEqual([[2, 0, "t"]]);
+    onEdit.mockClear();
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    // A spreadsheet turns the copied values into capitals.
+    fireEvent.paste(grid, { clipboardData: { getData: () => "TRUE\nFALSE" } });
+    expect(onEdit.mock.calls).toEqual([
+      [1, 0, "t"],
+      [2, 0, "f"],
+    ]);
+  });
+
+  it("pastes the booleans of an INSERT into an added row as the stored literals", () => {
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "txt", type: "text" },
+          { name: "ok", type: "boolean" },
+        ]}
+        rowCount={1}
+        value={() => null}
+        rowState={() => "inserted"}
+        driver="postgres"
+        pasteInsertTarget="flags"
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    const text = "INSERT INTO flags (txt, ok) VALUES ('true', 'true');";
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => text } });
+    expect(onEdit.mock.calls).toEqual([
+      [0, 0, "true"],
+      [0, 1, "t"],
+    ]);
+  });
+
+  it("edits a PostgreSQL boolean in the larger cell editor as shown and writes the stored literal", () => {
+    const onEdit = vi.fn();
+    const cells = ["f", "t"];
+    render(
+      <Grid
+        columns={[{ name: "ok", type: "boolean" }]}
+        rowCount={2}
+        value={(r) => cells[r]!}
+        editable
+        onEdit={onEdit}
+        driver="postgres"
+      />,
+    );
+    const apply = (row: number, text?: string) => {
+      fireEvent.mouseDown(screen.getAllByRole("gridcell")[row]!, { button: 0 });
+      fireEvent.mouseUp(window);
+      fireEvent.keyDown(screen.getByRole("grid"), { key: "Enter", shiftKey: true });
+      const editor = screen.getByRole("textbox") as HTMLTextAreaElement;
+      const opened = editor.value;
+      if (text !== undefined) fireEvent.change(editor, { target: { value: text } });
+      fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+      return opened;
+    };
+    expect(apply(1)).toBe("true");
+    expect(onEdit.mock.calls).toEqual([]); // applied as it was: no edit
+    expect(apply(0, "true")).toBe("false");
+    expect(onEdit.mock.calls).toEqual([[0, 0, "t"]]);
+  });
+
+  it("finds, lists and edits a PostgreSQL boolean by the text its cell shows", () => {
+    const onEdit = vi.fn();
+    render(
+      <DataView
+        columns={[{ name: "ok", type: "boolean" }]}
+        rowCount={3}
+        value={(r) => values[r] ?? null}
+        driver="postgres"
+        editable
+        onEdit={onEdit}
+        panel="record"
+        onPanelChange={() => {}}
+        searchOpen
+      />,
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "Search in results" }), { target: { value: "true" } });
+    expect(screen.getByText("1/1")).toBeTruthy();
+    // The match is selected, so the Record panel shows its row.
+    const field = screen.getByRole("textbox", { name: /^ok/ }) as HTMLInputElement;
+    expect(field.value).toBe("true");
+    fireEvent.change(field, { target: { value: "t" } });
+    fireEvent.blur(field);
+    expect(field.value).toBe("true");
+    expect(onEdit.mock.calls).toEqual([]);
+    fireEvent.change(field, { target: { value: "false" } });
+    fireEvent.blur(field);
+    expect(onEdit.mock.calls).toEqual([[1, 0, "f"]]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Filter ok" }));
+    const popup = screen.getByRole("dialog", { name: "Local filter of ok" });
+    fireEvent.click(within(popup).getByRole("checkbox", { name: "false" }));
+    expect(screen.getAllByRole("gridcell").map((c) => c.textContent)).toEqual(["false"]);
   });
 
   it("toggles the lead boolean cell with Space", () => {

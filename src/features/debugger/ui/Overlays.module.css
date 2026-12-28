@@ -16,6 +16,31 @@
   font-size: var(--fs-small);
 }
 
+/* open core dump */
+.coreDump {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-4);
+}
+
+.pathRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.pathInput {
+  flex: 1;
+  min-width: 0;
+}
+
+.coreDumpHint {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
 /* breakpoint popover */
 .bpPopover {
   display: flex;
@@ -64,6 +89,13 @@
 
 .bpPopoverFields .label {
   font-size: var(--fs-ui);
+}
+
+.suspendRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
 }
 
 .bpActions {
@@ -230,6 +262,25 @@
   flex: none;
 }
 
+/* A reload took its line away. */
+.bpMissing :is(.bpName, .bpLine) {
+  color: var(--fg-subtle);
+}
+.bpMissing .bpDot {
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+
+/* Read out by screen readers only. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
 .bpDir {
   flex: 1;
   min-width: 0;
@@ -239,6 +290,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: right;
+}
+
+.bpDescription {
+  text-align: left;
 }
 
 .bpCond {
@@ -279,6 +334,11 @@
 .statusLine {
   color: var(--fg-subtle);
   font-size: var(--fs-small);
+}
+
+.bpDescribed {
+  padding: var(--space-3) var(--space-3) 0;
+  overflow-wrap: anywhere;
 }
 
 .unsupportedField {
@@ -562,25 +622,36 @@
     0 0 0 1px var(--focus-ring);
 }
 .evalInput {
+  --pad: var(--space-2);
   flex: 1;
   min-width: 0;
-  min-height: 0;
-  padding: var(--space-1) var(--space-2);
-  resize: none;
-  appearance: none;
-  border: 0;
-  background: none;
-  color: var(--fg-strong);
+  /* Up to 10 lines, then it scrolls. */
+  max-height: calc(10 * var(--evaluate-line-height, var(--lh-code)) + 2 * var(--space-1));
+  /* The syntax colours are the editor scheme's, so they need its background. The row's border stays visible. */
+  background: var(--bg-editor);
+  clip-path: inset(
+    1px 0 1px 1px round calc(var(--radius-control, 4px) - 1px) 0 0 calc(var(--radius-control, 4px) - 1px)
+  );
+  color: var(--fg-editor);
   font-family: var(--evaluate-font, var(--font-mono));
   font-size: var(--evaluate-font-size, var(--fs-code));
   font-weight: var(--fw-code);
   line-height: var(--evaluate-line-height, var(--lh-code));
-  outline: none;
-  -webkit-user-select: text;
-  user-select: text;
 }
-.evalInput::placeholder {
+.evalInput > :global(.cm-editor) {
+  max-height: inherit;
+}
+.evalInput > :global(.cm-editor.cm-focused) {
+  outline: none;
+}
+/* As the textarea was: its padding, and the placeholder in the field's font. */
+.evalInput > :global(.cm-editor) :global(.cm-content) {
+  padding-block: var(--space-1);
+}
+.evalInput > :global(.cm-editor) :global(.cm-placeholder) {
   color: var(--fg-faint);
+  font-family: inherit;
+  font-size: inherit;
 }
 .evalHistory {
   align-self: flex-start;

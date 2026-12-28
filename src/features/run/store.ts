@@ -3,10 +3,10 @@
  * (one Run tool window tab each). Output streams through a Channel into a
  * per-session `ConsoleModel`, batched per animation frame.
  */
-import { withMavenRunnerToggles } from "@/platform/buildModel";
+import { withGradleTestRun, withMavenRunnerToggles } from "@/platform/buildModel";
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { onFlutterDevice, sameRunInstance } from "@/workbench/flutterDevices";
-import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
+import { notifyMacroError, withExpandedRunMacros } from "./cwdMacros";
 import { chosenDevice, onDevice } from "./devices";
 import { ANDROID_KIND, androidRecovery, offerLogcat } from "./androidType";
 import { create } from "zustand";
@@ -35,7 +35,7 @@ import {
   remoteJavaAgentNote,
 } from "@/platform/javaLaunch";
 import { downloadJdkActions } from "@/platform/jdk";
-import { buildToolRecovery } from "@/platform/buildToolRecovery";
+import { buildToolRecovery, goSdkRecovery, goSettingsAction } from "@/platform/buildToolRecovery";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { executeAction } from "@/platform/actions";
@@ -70,11 +70,11 @@ import { XcodeReports, xcresultEvents } from "./testing/xcode";
 import { moveToReportedClasses } from "./testing/jvm";
 import { RubyTestOutput } from "./testing/ruby";
 import { TeamcityOutput } from "./testing/teamcity";
-import type { TestStdout } from "./testing/types";
+import type { TestLocation, TestStdout } from "./testing/types";
 import { flutterMachineOutput, isFlutterMachineRun } from "./flutterMachine";
 import { recordTestStates } from "./testing/states";
 import { packageScript, watchLaunch } from "./testing/watch";
-import { failedTestPaths, leafTestPaths, rerunFailedConfigs, testsConfigs } from "./testing/rerun";
+import { escapeRegExp, failedTestPaths, leafTestPaths, rerunFailedConfigs, testsConfigs } from "./testing/rerun";
 import { testsBySubproject } from "./testing/gradleSubprojects";
 import { followsVariant, withChosenVariant } from "./androidVariantRun";
 import {
@@ -155,6 +155,8 @@ export interface RunSession {
   httpPort?: number;
   /** Its servlet context path on that port, when the server reported one. */
   httpPath?: string;
+  /** The configuration whose launch this run is part of: its own, or the one it runs before (`launchOf`). */
+  launch?: string;
   /** Pinned tab: once finished, a later run opens a new tab instead of taking its place. */
   pinned?: boolean;
   /** Commit checks own these tabs so their output stays available for review. */
@@ -204,6 +206,8 @@ interface SessionRuntime {
    * process becomes SIGKILL, which writes no profile), so the first Stop's continuation checks it.
    */
   stopSent?: boolean;
+  /** The exit is known and being applied; a second report of it changes nothing. */
+  exiting?: boolean;
   /** User input typed into the console, not yet sent (IDEA: Enter sends the line). */
   input: string;
   /** Output of a run that emulates a terminal (instead of `console`). */
@@ -395,12 +399,22 @@ export async function loadConfigs(): Promise<void> {
       loadError: null,
       selectedId,
     });
-    if (isRemoteWindow()) void reattachRemoteRuns(root, configs);
+    if (isRemoteWindow() && !reattached) {
+      reattached = true;
+      void reattachRemoteRuns(root, configs);
+    }
   } catch (e) {
     if (seq !== loadConfigsSeq) return;
     useRun.setState({ loaded: true, loadError: e instanceof Error ? e.message : String(e) });
   }
 }
+
+/**
+ * Whether the runs that were there when this project opened have been picked up. Only then: a run
+ * this window is starting is on the backend's list before its tab knows its id, and a later reload
+ * of the configurations would show it in a second tab.
+ */
+let reattached = false;
 
 /** Reattaches running `ProcessManager` sessions (including `docker compose up`, `docker run` and apps) on a persistent remote daemon. */
 async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig[]): Promise<void> {
@@ -408,12 +422,15 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
   try {
     live = await commands.runList();
   } catch {
+    if (useProject.getState().project?.root === root) reattached = false;
     return;
   }
   if (useProject.getState().project?.root !== root) return;
   for (const info of live) {
     if (!info.running) continue;
-    if (useRun.getState().sessions.some((s) => s.runId === info.id)) continue;
+    const { sessions } = useRun.getState();
+    if (sessions.some((s) => s.runId === info.id || (s.status === "starting" && s.config.id === info.configId)))
+      continue;
     const sessionId = `run${++sessionSeq}`;
     const channel = new Channel<OutputChunk>();
     let generation = 0;
@@ -450,6 +467,12 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
       }));
       for (const chunk of attached.buffered) enqueue(sessionId, chunk);
       flush(sessionId);
+      // It may have exited between the two answers, before there was a session to finish.
+      const exited = pendingExits.get(info.id);
+      if (exited !== undefined) {
+        pendingExits.delete(info.id);
+        finishSession(sessionId, exited);
+      }
     } catch {
       /* run exited before attach */
     }
@@ -563,6 +586,8 @@ export function trackRecentConfigurations(): () => void {
   const offRun = useRun.subscribe((s, prev) => {
     if (s.sessions === prev.sessions) return;
     for (const x of s.sessions) {
+      // A one-off run (Services › Create Container…) has no configuration to list.
+      if (!s.configs.some((c) => c.id === x.config.id)) continue;
       if (!prev.sessions.some((p) => p.id === x.id && p.startedAt === x.startedAt)) markRecent(x.config.id);
     }
   });
@@ -635,11 +660,21 @@ export function persistTemporary() {
     .catch(() => {});
 }
 
-/** IDEA's `isConfigurationFromContext` for an Application: the same main class of the same module. */
+/**
+ * IDEA's `isConfigurationFromContext` for an Application: the same main class of the same module.
+ * Test runs share the runner's main class, so for them the tests it selects (its arguments) must
+ * match too, as IDEA's JUnit configurations compare the class and method.
+ */
 function sameApplication(a: RunConfig, b: RunConfig): boolean {
   if (!isJvmApplication(a) || !isJvmApplication(b)) return false;
-  const main = parseJavaArgs(a.args).mainClass;
-  return main !== null && main === parseJavaArgs(b.args).mainClass && (a.module ?? a.cwd) === (b.module ?? b.cwd);
+  const [x, y] = [parseJavaArgs(a.args), parseJavaArgs(b.args)];
+  if (x.mainClass === null || x.mainClass !== y.mainClass || (a.module ?? a.cwd) !== (b.module ?? b.cwd)) return false;
+  if (!a.isTest && !b.isTest) return true;
+  return (
+    a.isTest === b.isTest &&
+    x.programArgs.length === y.programArgs.length &&
+    x.programArgs.every((arg, i) => arg === y.programArgs[i])
+  );
 }
 
 /** Split Maven's attached and separate profile options from the other arguments. */
@@ -976,14 +1011,14 @@ function newRuntime(config: RunConfig): SessionRuntime {
     if (tests && parser) applyTests(parser.feed(line));
   };
   const framework = tests && parser ? frameworkFor(config) : null;
-  // PHPUnit `--teamcity` and Gradle's test init script report through service messages, Minitest,
-  // node:test, Mocha, Jasmine and Python's unittest and doctest through the IDE's own reporters (RSpec has none: its progress dots must show as they come).
+  // PHPUnit `--teamcity` and Gradle's test init script report through service messages, Minitest, RSpec,
+  // node:test, Mocha, Jasmine and Python's unittest and doctest through the IDE's own reporters.
   const stdout =
     framework === "go"
       ? new GoTestOutput(feed)
       : framework === "phpunit" || framework === "jvm" || framework === "cypress" || framework === "catch2" // Cypress, Catch2: their `teamcity` reporter
         ? new TeamcityOutput(feed, framework !== "phpunit")
-        : framework === "ruby" && config.kind !== "rspec"
+        : framework === "ruby"
           ? new RubyTestOutput(feed)
           : framework === "node-test" ||
               framework === "mocha" ||
@@ -1071,16 +1106,20 @@ export function sessionsOf(config: RunConfig, sessions = useRun.getState().sessi
   return sessions.filter((s) => ids.has(s.config.id));
 }
 
+/** The configuration the user launched: `config`, or the one that led to it through before launch tasks or a compound. */
+const launchOf = (config: RunConfig, chain?: readonly string[]) => chain?.[0] ?? config.id;
+
 /**
  * The finished tab a run of `config` takes the place of, as IDEA reuses run content: not a
  * pinned one; that of the same configuration first, then the selected one, then the first.
- * Agents' commands keep to their own tabs.
+ * Agents' commands keep to their own tabs, and the runs of one launch (before launch tasks, then
+ * the configuration) don't take each other's, so the output of each stays.
  */
-function reusableTab(sessions: readonly RunSession[], active: string | null, config: RunConfig) {
+function reusableTab(sessions: readonly RunSession[], active: string | null, config: RunConfig, launch: string) {
   const free = sessions.filter((s) => !isLive(s) && !s.pinned && !s.backgroundCheck && !claimedTabs.has(s.id));
   const same = free.find((s) => s.config.id === config.id);
   if (same || agentName(config) !== null) return same;
-  const others = free.filter((s) => agentName(s.config) === null);
+  const others = free.filter((s) => agentName(s.config) === null && s.launch !== launch);
   return others.find((s) => s.id === active) ?? others[0];
 }
 
@@ -1117,6 +1156,8 @@ interface StartRunOptions {
   typePrepared?: boolean;
   /** Configurations whose launch led to this one (before launch tasks, compounds): breaks cycles. */
   chain?: readonly string[];
+  /** Changes the resolved command of a JVM application (see `ExecutorLaunch.resolved`). */
+  resolved?: (launch: RunConfig) => Promise<RunConfig>;
   /** Runs before the stop signal when the user stops this run (run executors). */
   beforeStop?: (runId: RunId) => Promise<void>;
   check?: { signal: AbortSignal; own: (sessionId: string) => void };
@@ -1307,12 +1348,12 @@ async function startRunIn(
 ): Promise<RunSession | null> {
   const check = options.check;
   check?.signal.throwIfAborted();
-  config = onFlutterDevice(withMavenRunnerToggles(withRunTarget(config)));
+  config = onFlutterDevice(withGradleTestRun(withMavenRunnerToggles(withRunTarget(config))));
   if (!options.launch && followsVariant(config)) config = await withChosenVariant(config);
   try {
-    config = await withExpandedCwd(config);
+    config = await withExpandedRunMacros(config);
   } catch (e) {
-    if (!check) notifyCwdError(config, e);
+    if (!check) notifyMacroError(config, e);
     return null;
   }
   check?.signal.throwIfAborted();
@@ -1374,7 +1415,8 @@ async function startRunIn(
   // IDEA there is no time limit: a first Stop waits for the shutdown, a second one kills it.
   await waitForExit(stopping, null);
   const now = useRun.getState();
-  const picked = session || check ? undefined : reusableTab(now.sessions, now.activeSession, config);
+  const launch = launchOf(config, options.chain);
+  const picked = session || check ? undefined : reusableTab(now.sessions, now.activeSession, config, launch);
   session ??= picked;
 
   if (picked) claimedTabs.add(picked.id);
@@ -1409,6 +1451,7 @@ async function startRunIn(
       ...session,
       config,
       baseConfig,
+      launch,
       runId: null,
       status: "starting",
       exitCode: null,
@@ -1439,6 +1482,7 @@ async function startRunIn(
       endedAt: null,
       stdinClosed: false,
       baseConfig,
+      launch,
       pinned: check ? undefined : workflowSettings().run.pinTabs || undefined,
       backgroundCheck: !!check || undefined,
     };
@@ -1512,7 +1556,8 @@ async function startRunIn(
       revealSession(sessionId);
   };
   try {
-    let launch = options.launch ?? config;
+    // The hook changes the configuration's own launch: with its macros expanded.
+    let launch = options.resolved ? config : (options.launch ?? config);
     // Jest / Vitest "Watch for changes". Debug and derived runs (Rerun Failed, selected tests,
     // Update Snapshot) run the tests once.
     if (!options.launch && !baseConfig && launch.watch && launch.isTest && frameworkFor(launch) === "js") {
@@ -1530,7 +1575,7 @@ async function startRunIn(
     // A Maven/Gradle configuration's own command is its build; Rebuild adds clean.
     if (!options.launch) launch = applyBuildPolicyToCommand(launch);
     // "Build and run using: Gradle": the module's Gradle build compiles and launches it.
-    const delegated = isJvmApplication(launch) ? await gradleDelegation(launch) : null;
+    const delegated = isJvmApplication(launch) && !options.resolved ? await gradleDelegation(launch) : null;
     if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     if (delegated) launch = delegated;
     else if (isJvmApplication(launch)) {
@@ -1545,21 +1590,49 @@ async function startRunIn(
       }
       launch = resolved;
     }
+    if (options.resolved) {
+      // Stop during a download gives up the launch.
+      const request = { id: nextRequestId(), controller: new AbortController() };
+      rt.resolveRequest = request;
+      const replaced = () => request.controller.signal.aborted || runtimes.get(sessionId)?.generation !== generation;
+      try {
+        launch = await options.resolved(launch);
+      } catch (e) {
+        // As for a device below: the tab may already have a newer run.
+        if (replaced()) return getSession(sessionId) ?? null;
+        throw e;
+      } finally {
+        if (rt.resolveRequest === request) delete rt.resolveRequest;
+      }
+      if (replaced()) return getSession(sessionId) ?? null;
+    }
     // `npm run` scripts running Cypress pass the test selection the way the installed Cypress takes it, too.
     const prepare = options.typePrepared
       ? undefined
       : (typeForConfig(launch)?.prepareLaunch ??
         (frameworkFor(launch) === "cypress" ? typeFor("cypress")?.prepareLaunch : undefined));
     if (prepare) {
-      launch = await prepare(launch, {
-        mode: "run",
-        report: (text, kind = "system") => {
-          enqueue(sessionId, { kind, text });
-          flush(sessionId);
-        },
-      });
+      // Stop while the type prepares (a Tomcat artifact build) gives up the launch: no process exists yet.
+      const request = { id: nextRequestId(), controller: new AbortController() };
+      rt.resolveRequest = request;
+      const replaced = () => request.controller.signal.aborted || runtimes.get(sessionId)?.generation !== generation;
+      try {
+        launch = await prepare(launch, {
+          mode: "run",
+          signal: request.controller.signal,
+          report: (text, kind = "system") => {
+            enqueue(sessionId, { kind, text });
+            flush(sessionId);
+          },
+        });
+      } catch (e) {
+        if (replaced()) return getSession(sessionId) ?? null;
+        throw e;
+      } finally {
+        if (rt.resolveRequest === request) delete rt.resolveRequest;
+      }
+      if (replaced()) return getSession(sessionId) ?? null;
       if (!check && launch.kind === "tomcat") useRun.setState({ activeSession: sessionId });
-      if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     }
     // On the device chosen in the title bar: after `prepareLaunch`, which rebuilds the arguments.
     const ownDevice = options.noDevice || (options.launch && !options.prepareDevice);
@@ -1655,7 +1728,8 @@ async function startRunIn(
       if (check && runtimes.get(sessionId) === rt) patchSession(sessionId, { status: "failed", endedAt: Date.now() });
       return getSession(sessionId) ?? null;
     }
-    const message = e instanceof Error ? e.message : String(e);
+    const recovery = goSdkRecovery(e);
+    const message = recovery?.body ?? (e instanceof Error ? e.message : String(e));
     enqueue(sessionId, { kind: "stderr", text: tx`Error running '${config.name}': ${message}\n` });
     flush(sessionId);
     patchSession(sessionId, { status: "failed", endedAt: Date.now() });
@@ -1664,7 +1738,7 @@ async function startRunIn(
         group: "run",
         level: "error",
         title: `Error running '${remoteLabel(config)}'`,
-        ...(config.kind === ANDROID_KIND ? androidRecovery(message, config) : buildToolRecovery(message)),
+        ...(recovery ?? (config.kind === ANDROID_KIND ? androidRecovery(message, config) : buildToolRecovery(message))),
       });
   }
   return getSession(sessionId) ?? null;
@@ -1746,70 +1820,84 @@ async function resolveJvmApplication(sessionId: string, config: RunConfig): Prom
 /** Exit codes that arrived before `runStart` resolved (keyed by run id). */
 const pendingExits = new Map<RunId, number | null>();
 
+/** Shows the rest of an exited process's output and completes its test results. */
+async function settleOutput(session: RunSession, rt: SessionRuntime, code: number | null): Promise<void> {
+  const sessionId = session.id;
+  flush(sessionId);
+  if (rt.stdout) for (const shown of rt.stdout.end()) rt.console.append(shown);
+  rt.console.flush();
+  rt.terminal?.flush();
+  await rt.pluginTests?.end();
+  if (runtimes.get(sessionId) !== rt) return;
+  if (rt.tests && (rt.parser || rt.pluginTests)) {
+    rt.tests.apply(rt.parser?.end?.() ?? []);
+    if (rt.dotnetReports) {
+      try {
+        const events = await rt.dotnetReports.read((path) => call(commands.fsReadText(path)));
+        if (runtimes.get(sessionId) !== rt) return;
+        rt.tests.apply(events);
+      } catch (e) {
+        rt.console.append({ kind: "system", text: tx`Could not read .NET test results: ${String(e)}\n` });
+      }
+    }
+    if (rt.xcodeReports?.bundle) {
+      try {
+        const events = xcresultEvents(await call(commands.runXcodeTestResults(rt.xcodeReports.bundle)));
+        if (runtimes.get(sessionId) !== rt) return;
+        rt.tests.apply(events);
+      } catch (e) {
+        rt.console.append({ kind: "system", text: tx`Could not read Xcode test results: ${String(e)}\n` });
+      }
+    }
+    // Surefire / Gradle print only failures and class totals: per-test results come from the XML reports.
+    if (frameworkFor(session.config) === "jvm") {
+      const reports = await jvmReports(session);
+      applyTestReports(rt.tests, reports);
+      moveToReportedClasses(
+        rt.tests,
+        reports.map((r) => r.className),
+      );
+    }
+    if (runtimes.get(sessionId) !== rt) return;
+    rt.tests.finish(code);
+    recordTestStates(rt.tests);
+    // The build's test task succeeded without running a test: say why instead of ending silently.
+    const ran = rt.tests.counts();
+    if (code === 0 && frameworkFor(session.config) === "jvm" && !(ran.passed + ran.failed + ran.skipped)) {
+      const why = tx(
+        "No tests ran. The build may skip them (skipTests, maven.test.skip, a disabled test task) or lack their engine: JUnit 4 tests on the JUnit Platform need junit-vintage-engine.",
+      );
+      rt.console.append({ kind: "system", text: `\n${why}\n` });
+      rt.console.flush();
+      rt.terminal?.flush();
+    }
+  }
+}
+
 function finishSession(sessionId: string, code: number | null) {
   expireAspireDashboard(`aspire:${sessionId}`);
   const rt = runtimes.get(sessionId);
   const session = getSession(sessionId);
   if (!session) return;
+  if (rt?.exiting) return;
   if (!rt) {
     // Nothing to flush: the run's output runtime is gone already. The exit is still the
     // authority on the process being over, so the tab must not stay "stopping" for ever.
     patchSession(sessionId, { status: "finished", exitCode: code, endedAt: Date.now() });
     return;
   }
+  rt.exiting = true;
   // Output still on the channel lands before the exit is applied.
   setTimeout(() => {
     void (async () => {
       if (runtimes.get(sessionId) !== rt) return;
-      flush(sessionId);
-      if (rt.stdout) for (const shown of rt.stdout.end()) rt.console.append(shown);
-      rt.console.flush();
-      rt.terminal?.flush();
-      await rt.pluginTests?.end();
-      if (runtimes.get(sessionId) !== rt) return;
-      if (rt.tests && (rt.parser || rt.pluginTests)) {
-        rt.tests.apply(rt.parser?.end?.() ?? []);
-        if (rt.dotnetReports) {
-          try {
-            const events = await rt.dotnetReports.read((path) => call(commands.fsReadText(path)));
-            if (runtimes.get(sessionId) !== rt) return;
-            rt.tests.apply(events);
-          } catch (e) {
-            rt.console.append({ kind: "system", text: tx`Could not read .NET test results: ${String(e)}\n` });
-          }
-        }
-        if (rt.xcodeReports?.bundle) {
-          try {
-            const events = xcresultEvents(await call(commands.runXcodeTestResults(rt.xcodeReports.bundle)));
-            if (runtimes.get(sessionId) !== rt) return;
-            rt.tests.apply(events);
-          } catch (e) {
-            rt.console.append({ kind: "system", text: tx`Could not read Xcode test results: ${String(e)}\n` });
-          }
-        }
-        // Surefire / Gradle print only failures and class totals: per-test results come from the XML reports.
-        if (frameworkFor(session.config) === "jvm") {
-          const reports = await jvmReports(session);
-          applyTestReports(rt.tests, reports);
-          moveToReportedClasses(
-            rt.tests,
-            reports.map((r) => r.className),
-          );
-        }
-        if (runtimes.get(sessionId) !== rt) return;
-        rt.tests.finish(code);
-        recordTestStates(rt.tests);
-        // The build's test task succeeded without running a test: say why instead of ending silently.
-        const ran = rt.tests.counts();
-        if (code === 0 && frameworkFor(session.config) === "jvm" && !(ran.passed + ran.failed + ran.skipped)) {
-          const why = tx(
-            "No tests ran. The build may skip them (skipTests, maven.test.skip, a disabled test task) or lack their engine: JUnit 4 tests on the JUnit Platform need junit-vintage-engine.",
-          );
-          rt.console.append({ kind: "system", text: `\n${why}\n` });
-          rt.console.flush();
-          rt.terminal?.flush();
-        }
+      try {
+        await settleOutput(session, rt, code);
+      } catch (e) {
+        // Whatever failed to be shown or read, the process is over.
+        console.error("showing the end of a run failed", e);
       }
+      if (runtimes.get(sessionId) !== rt) return;
       patchSession(sessionId, { status: "finished", exitCode: code, endedAt: Date.now() });
       if (session.config.kind === "tomcat") onTomcatSessionExit(sessionId, code, !!getSession(sessionId)?.stopped);
       bump(sessionId);
@@ -1909,13 +1997,19 @@ export function testReportEvents(reports: readonly TestCaseReport[]): TestEvent[
     if (r.status !== "failed") continue;
     const text = [r.message, r.output].filter(Boolean).join("\n");
     for (const line of text.split("\n")) events.push({ type: "output", path, line, failure: true });
-    const outer = r.className.split("$")[0]!;
-    const frame = new RegExp(
-      `at (?:\\S*/)?(${outer.replace(/[.$]/g, "\\$&")}(?:\\$[\\w$]+)?)\\.[^()\\n]+\\(([\\w$-]+\\.(?:java|kt|groovy|scala)):(\\d+)\\)`,
-    ).exec(r.output ?? "");
-    if (frame) events.push({ type: "location", path, location: jvmFrameTarget(frame[1], frame[2]!, Number(frame[3])) });
+    const location = jvmFailureSite(r.className, r.output ?? "");
+    if (location) events.push({ type: "location", path, location });
   }
   return events;
+}
+
+/** The first line of the test class in a failure's stack trace. */
+export function jvmFailureSite(className: string, trace: string): TestLocation | null {
+  const outer = className.split("$")[0]!;
+  const frame = new RegExp(
+    `at (?:\\S*/)?(${escapeRegExp(outer)}(?:\\$[\\w$]+)?)\\.[^()\\n]+\\(([\\w$-]+\\.(?:java|kt|groovy|scala)):(\\d+)\\)`,
+  ).exec(trace);
+  return frame && jvmFrameTarget(frame[1], frame[2]!, Number(frame[3]));
 }
 
 function notifyExit(sessionId: string, code: number | null) {
@@ -1932,7 +2026,7 @@ function notifyExit(sessionId: string, code: number | null) {
       key: `run-exit-${sessionId}`,
       title: tx("Choose a Go SDK"),
       body: tx("The Go version manager has no SDK selected. Choose an installed SDK in Go settings and run again."),
-      actions: [{ label: tx("Go Settings…"), run: () => void executeAction("file.settings", "languages.go") }],
+      actions: [goSettingsAction()],
     });
     return;
   }
@@ -2012,6 +2106,33 @@ async function runBeforeStop(hook: (runId: RunId) => Promise<void>, runId: RunId
   }
 }
 
+const STOP_CHECK_MS = 2000;
+const watchedStops = new Set<RunId>();
+
+/**
+ * Asks the backend whether a stopping process is still there. Its exit is an event sent once, which
+ * a remote connection that drops at that moment loses: the session would stay "stopping" for ever.
+ */
+async function watchStopping(sessionId: string, runId: RunId): Promise<void> {
+  if (watchedStops.has(runId)) return;
+  watchedStops.add(runId);
+  try {
+    // The exit event may be right behind the first answer that says the process is gone.
+    for (let gone = 0; gone < 2;) {
+      // oxlint-disable-next-line no-await-in-loop -- polls until the process is gone
+      await new Promise((resolve) => setTimeout(resolve, STOP_CHECK_MS));
+      const session = getSession(sessionId);
+      if (session?.runId !== runId || session.status !== "stopping" || runtimes.get(sessionId)?.exiting) return;
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      const runs = await commands.runList().catch(() => null);
+      gone = runs && !runs.some((run) => run.id === runId && run.running) ? gone + 1 : 0;
+    }
+    if (getSession(sessionId)?.runId === runId) finishSession(sessionId, null);
+  } finally {
+    watchedStops.delete(runId);
+  }
+}
+
 export async function stopSession(sessionId: string): Promise<void> {
   const session = getSession(sessionId);
   if (!session) return;
@@ -2064,6 +2185,7 @@ export async function stopSession(sessionId: string): Promise<void> {
   }
   try {
     await call(commands.runStop(runId));
+    void watchStopping(sessionId, runId);
   } catch (e) {
     const current = getSession(sessionId);
     if (current && isLive(current) && current.runId === runId) patchSession(sessionId, { status: "running" });
@@ -2412,10 +2534,14 @@ export async function closeStdin(sessionId: string): Promise<void> {
 
 export function clearConsole(sessionId: string) {
   const rt = runtimes.get(sessionId);
-  rt?.console.clear();
-  rt?.terminal?.clear();
+  if (!rt) return;
+  // Drain queued echoes before clearing so the next animation frame cannot restore them.
+  flush(sessionId);
+  rt.input = "";
+  rt.console.clear();
+  rt.terminal?.clear();
   // A selected test shows its own captured output, so that goes too (as in IDEA).
-  rt?.tests?.clearOutput();
+  rt.tests?.clearOutput();
   bump(sessionId);
 }
 
@@ -2473,6 +2599,7 @@ export function resetRuns(stopBackend = true) {
   runtimes.clear();
   activeUnityRun = null;
   pendingExits.clear();
+  reattached = false;
   resetTomcatSessions();
   useRun.setState({
     configs: [],

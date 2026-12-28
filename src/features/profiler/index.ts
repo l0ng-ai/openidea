@@ -2,19 +2,24 @@
  * Run with Profiler (IDEA's "Profile" executor): samples a run with an external
  * profiler and shows the snapshot as a flame graph, call tree and method list.
  */
+import { lazyComponent } from "@/ui";
 import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import {
   registerEditorBanner,
+  registerExternalFileOpenHandler,
   registerMenuGroup,
   registerRunExecutor,
   registerToolWindow,
   type EditorBanner,
 } from "@/workbench/contributions";
-import { isSnapshotPath, openSnapshotFiles, showCpuProfiles } from "./cpuProfiles";
+import { isJfrPath, isSnapshotPath, openSnapshotFiles, showCpuProfiles } from "./cpuProfiles";
 import { profilerExecutor } from "./executor";
-import { ProfilerHeaderActions, ProfilerTabs, ProfilerView } from "./ProfilerView";
 import { resetProfiler } from "./store";
+
+const ProfilerHeaderActions = lazyComponent(() => import("./ProfilerView").then((m) => m.ProfilerHeaderActions));
+const ProfilerTabs = lazyComponent(() => import("./ProfilerView").then((m) => m.ProfilerTabs));
+const ProfilerView = lazyComponent(() => import("./ProfilerView").then((m) => m.ProfilerView));
 
 // cProfile snapshots are binary: they open in the hex viewer, which shows no banners.
 function useCpuProfileBanner(path: string): EditorBanner | null {
@@ -43,6 +48,18 @@ export function activate(): () => void {
       headerActions: ProfilerHeaderActions,
     }),
     registerEditorBanner({ id: "profiler.cpuProfile", order: 30, useBanner: useCpuProfileBanner }),
+    // A recording is binary: opening one (Project view, Go to File, File › Open, a drop) shows it
+    // in the Profiler rather than the hex viewer. An application associated with `.jfr` (JDK Mission
+    // Control) in Settings › Editor › File Types still wins.
+    registerExternalFileOpenHandler({
+      id: "profiler.jfr",
+      order: 40,
+      matches: isJfrPath,
+      open: async (path) => {
+        await openSnapshotFiles(path);
+        return true;
+      },
+    }),
     registerMenuGroup({
       id: "profiler.openInProfiler",
       menus: ["projectView", "editor", "editorTab"],
@@ -60,7 +77,7 @@ export function activate(): () => void {
         category: "Run",
         icon: "profile",
         when: "projectOpen",
-        keywords: ["profiler", "flame graph", "cpu"],
+        keywords: ["profiler", "flame graph", "cpu", "jfr", "flight recorder"],
         run: () => executeAction("run.withExecutor", { executor: "profiler" }).then(() => undefined),
       },
       {
@@ -77,17 +94,17 @@ export function activate(): () => void {
         id: "profiler.openSnapshot",
         title: "Open Snapshot…",
         description:
-          "Open V8 .cpuprofile files (node --cpu-prof, Chrome DevTools) or cProfile .pstats / .prof files in the Profiler",
+          "Open V8 .cpuprofile files (node --cpu-prof, Chrome DevTools), cProfile .pstats / .prof files or Java Flight Recorder .jfr recordings in the Profiler",
         category: "Profiler",
         icon: "profile",
         when: "projectOpen",
-        keywords: ["cpuprofile", "pstats", "cprofile", "profiler", "snapshot", "flame graph"],
+        keywords: ["cpuprofile", "pstats", "cprofile", "jfr", "flight recorder", "profiler", "snapshot", "flame graph"],
         run: () => openSnapshotFiles(undefined),
       },
       {
         id: "profiler.openInProfiler",
         title: "Open in Profiler",
-        description: "Open the selected .cpuprofile, .pstats or .prof files as Profiler snapshots",
+        description: "Open the selected .cpuprofile, .pstats, .prof or .jfr files as Profiler snapshots",
         category: "Profiler",
         icon: "profile",
         hidden: true,
@@ -101,7 +118,7 @@ export function activate(): () => void {
         category: "Run",
         icon: "profile",
         when: "projectOpen",
-        keywords: ["allocation", "memory", "async-profiler"],
+        keywords: ["allocation", "memory", "async-profiler", "jfr"],
         run: () => executeAction("run.withExecutor", { executor: "profilerAllocations" }).then(() => undefined),
       },
       {

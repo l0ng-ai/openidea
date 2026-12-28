@@ -21,9 +21,11 @@
 
 mod templates;
 
+use ide_extension::index_check::{Listed, check_index};
 use ide_extension::{Manifest, validate_plugin_id};
 use ide_host::plugins::{
     PluginHost, market_href_reachable_from, plugin_docs, plugin_icon, read_market_url, resolve_market_href,
+    write_screenshot_bundle,
 };
 use ide_plugin::{Limits, PluginEngine};
 use std::path::{Path, PathBuf};
@@ -50,13 +52,14 @@ commands:
   pack [dir] [--key F --publisher ID] [--out FILE]
                           write <id>-<version>.oiplugin, signed with the key
   index <dir> [--publisher ID --name NAME --key F [--previous-key F]] [--out FILE]
-        [--download-base URL]
+        [--download-base URL] [--screenshots DIR --screenshots-base URL]
                           write the marketplace index.json for the packages in dir: with a
                           key, register it and list that publisher's plugins (earlier
                           versions stay for older IDEs); without, list only these packages,
                           each checked against the index's publishers. A new key replacing
                           an earlier one is endorsed with --previous-key, so installed
-                          plugins update to it without asking
+                          plugins update to it without asking. Refuses plugins that require
+                          each other or call an API their dependency doesn't expose
   merge <index> <other-index> --keep ID [--out FILE]
                           replace every publisher but ID in index with those of other-index
                           (a path or URL), their plugins and revocations
@@ -150,7 +153,7 @@ fn dir_arg(args: &[String]) -> Result<PathBuf, String> {
 }
 
 fn canonical(dir: &Path) -> Result<PathBuf, String> {
-    dunce::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))
+    ide_core::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 // ---------------------------------------------------------------- new
@@ -242,12 +245,12 @@ fn title_case(s: &str) -> String {
 fn sdk_dependency(explicit: Option<&str>, plugin_dir: &Path) -> Result<String, String> {
     let sdk = match explicit {
         Some(p) => PathBuf::from(p),
-        None => match dunce::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")) {
+        None => match ide_core::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")) {
             Ok(tree) if plugin_dir.starts_with(&tree) => tree.join("sdk/rust/openidea-plugin"),
             _ => return Ok(format!("{{ git = \"{REPOSITORY}\", tag = \"v{}\" }}", env!("CARGO_PKG_VERSION"))),
         },
     };
-    let sdk = dunce::canonicalize(&sdk).map_err(|_| {
+    let sdk = ide_core::canonicalize(&sdk).map_err(|_| {
         format!("the plugin SDK was not found at {}; pass --sdk <path to sdk/rust/openidea-plugin>", sdk.display())
     })?;
     if !sdk.join("Cargo.toml").is_file() {
@@ -378,6 +381,11 @@ fn check(dir: &Path) -> Result<(), String> {
             let engine = PluginEngine::new()?;
             let component = engine.compile(&dir.join(wasm))?;
             let built_for = engine.check_component(&component)?;
+            if !manifest.exports.is_empty() && !engine.exports(&component, "api-provider") {
+                return Err("[[exports]] needs code that answers calls: implement `ApiProvider` and use \
+                            `register_plugin!(MyPlugin, api)`"
+                    .into());
+            }
             let size = std::fs::metadata(dir.join(wasm)).map(|m| m.len()).unwrap_or(0);
             let api = built_for.map(|v| format!(", plugin API {}.{}", v.major, v.minor)).unwrap_or_default();
             println!("  code: {} ({}{api})", wasm.display(), human_size(size));
@@ -401,6 +409,21 @@ fn check(dir: &Path) -> Result<(), String> {
         }
         for c in &preview.contributions {
             println!("  contributes {} × {}", c.count, c.point);
+        }
+        for export in &manifest.exports {
+            println!(
+                "  exposes {} {} ({:?} risk): {}",
+                export.id,
+                export.version,
+                export.risk(),
+                export.methods.join(", ")
+            );
+        }
+        for dep in &manifest.depends {
+            let kind = if dep.optional { "optional" } else { "required" };
+            for (api, version) in &dep.apis {
+                println!("  calls {api} {version} ({kind})");
+            }
         }
         for c in &preview.capabilities {
             let kind = if c.optional { "optional" } else { "required" };
@@ -467,7 +490,7 @@ fn link(dir: &Path, add: bool) -> Result<(), String> {
         links.paths.push(dir.clone());
         dir
     } else {
-        let dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let dir = ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let before = links.paths.len();
         links.paths.retain(|p| p != &dir);
         if links.paths.len() == before {
@@ -589,10 +612,19 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_index(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &[], &["publisher", "name", "key", "previous-key", "out", "download-base"])?;
+    let a = Args::parse(
+        args,
+        &[],
+        &["publisher", "name", "key", "previous-key", "out", "download-base", "screenshots", "screenshots-base"],
+    )?;
     let dir = canonical(&a.dir()?)?;
     let out = a.value("out").map(PathBuf::from).unwrap_or_else(|| dir.join("index.json"));
     let base = a.value("download-base").map(|b| b.trim_end_matches('/'));
+    let screenshots = a.value("screenshots").map(PathBuf::from).unwrap_or_else(|| dir.join("screenshots"));
+    let screenshots_base = a.value("screenshots-base").map_or("screenshots", |b| b.trim_end_matches('/'));
+    if a.has("screenshots") != a.has("screenshots-base") {
+        return Err("--screenshots and --screenshots-base go together".into());
+    }
     // Revocations and other publishers of an existing index are kept.
     let mut index = match std::fs::read_to_string(&out) {
         Ok(text) => parse_index(&text, &out.to_string_lossy())?,
@@ -620,6 +652,7 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
     packages.sort();
     let engine = PluginEngine::new()?;
     let mut added: Vec<IndexEntry> = Vec::new();
+    let mut listed: Vec<Listed> = Vec::new();
     for path in packages {
         let tmp = scratch_dir("index")?;
         let scratch = tmp.path().join("package");
@@ -647,6 +680,13 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
             };
             let docs = plugin_docs(&pkg)?;
             let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let version = semver::Version::parse(&m.version).map_err(|e| format!("version {}: {e}", m.version))?;
+            listed.push(Listed {
+                id: m.id.clone(),
+                version,
+                depends: m.depends.clone(),
+                exports: Some(m.exports.clone()),
+            });
             Ok::<_, String>(IndexEntry {
                 id: m.id.clone(),
                 name: m.name.clone(),
@@ -665,8 +705,16 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                 notes: docs.change_notes.filter(|n| !n.trim().is_empty()),
                 notes_locales: docs.change_notes_locales,
                 downloads: None,
+                rating: None,
+                screenshots: write_screenshot_bundle(&pkg, &screenshots)?.map(|mut s| {
+                    s.download = format!("{screenshots_base}/{}", s.download);
+                    s
+                }),
+                published_at: None,
+                updated_at: None,
                 featured: false,
                 suggest: Vec::new(),
+                depends: m.depends.iter().map(Into::into).collect(),
             })
         })();
         let entry = entry.map_err(|e| format!("{}: {e}", path.display()))?;
@@ -683,6 +731,19 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
         }
         None => false,
     });
+    for e in &index.plugins {
+        if let Ok(version) = semver::Version::parse(&e.version) {
+            listed.push(Listed::from_index(&e.id, version, &e.depends));
+        }
+    }
+    listed.retain(|l| index.revocation(&l.id, &l.version.to_string()).is_none());
+    let report = check_index(&listed);
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+    if !report.errors.is_empty() {
+        return Err(report.errors.join("\n"));
+    }
     index.plugins.extend(added);
     index.prune_versions();
     write_index(&index, &out)
@@ -763,6 +824,9 @@ fn cmd_merge(args: &[String]) -> Result<(), String> {
     // Their downloads are relative to their index, not to ours.
     for e in &mut theirs.plugins {
         e.download = resolve_market_href(other, &e.download);
+        if let Some(s) = &mut e.screenshots {
+            s.download = resolve_market_href(other, &s.download);
+        }
         if !market_href_reachable_from(other, &e.download) {
             return Err(format!("{other}: the download of {} {} is not on the network", e.id, e.version));
         }
@@ -826,12 +890,12 @@ mod tests {
 
     #[test]
     fn new_plugins_depend_on_the_sdk_by_path_only_in_its_source_tree() {
-        let tree = dunce::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
+        let tree = ide_core::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
         assert_eq!(
             sdk_dependency(None, &tree.join("plugins/my/new")).unwrap(),
             "{ path = \"../../../sdk/rust/openidea-plugin\" }"
         );
-        let outside = dunce::canonicalize(std::env::temp_dir()).unwrap().join("my-plugin");
+        let outside = ide_core::canonicalize(std::env::temp_dir()).unwrap().join("my-plugin");
         assert_eq!(
             sdk_dependency(None, &outside).unwrap(),
             format!("{{ git = \"https://github.com/l0ng-ai/openidea\", tag = \"v{}\" }}", env!("CARGO_PKG_VERSION"))
@@ -1036,6 +1100,34 @@ mod tests {
         assert!(err.contains("unknown publisher"), "{err}");
     }
 
+    /// Packages that pass `check` one by one may still not work together.
+    #[test]
+    fn plugins_that_require_each_other_are_not_indexed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path();
+        let key = t.join("acme.key");
+        std::fs::write(&key, PublisherKey::from_seed([1; 32]).seed_base64()).unwrap();
+        let (key, market) = (key.to_string_lossy().into_owned(), t.join("market"));
+        let pack = |id: &str, version: &str, needs: &str| {
+            signed_theme_version(t, id, version, "^1.5", "acme", &key, &market);
+            let src = t.join("src").join(format!("{id}-{version}"));
+            let manifest = std::fs::read_to_string(src.join("plugin.toml")).unwrap();
+            std::fs::write(src.join("plugin.toml"), format!("{manifest}\n[[depends]]\nid = \"{needs}\"\n")).unwrap();
+            let out = market.join(format!("{id}-{version}.oiplugin"));
+            let (src, out) = (src.to_str().unwrap(), out.to_str().unwrap());
+            cmd_pack(&strings(&[src, "--key", &key, "--publisher", "acme", "--out", out])).unwrap();
+        };
+        let index = || cmd_index(&strings(&[market.to_str().unwrap(), "--publisher", "acme", "--key", &key]));
+        pack("acme.a", "1.0.0", "acme.b");
+        pack("acme.b", "1.0.0", "acme.a");
+        let err = index().unwrap_err();
+        assert!(err.contains("acme.a 1.0.0 → acme.b 1.0.0 → acme.a 1.0.0"), "{err}");
+        assert!(!market.join("index.json").exists());
+        pack("acme.b", "1.0.1", "openidea.other");
+        index().unwrap();
+        assert!(market.join("index.json").exists());
+    }
+
     /// An index read over the network is not merged when it names a download on this machine:
     /// the merged index is a local one, which may.
     #[test]
@@ -1130,6 +1222,14 @@ optional = ["clipboard.read"]
 [capabilities.reasons]
 "java.agent" = "Captures SQL."
 
+[[depends]]
+id = "acme.base"
+version = "^1.2"
+
+[[depends]]
+id = "acme.extra"
+optional = true
+
 [[contributes.javaAgents]]
 path = "agent.jar"
 
@@ -1159,6 +1259,9 @@ command = "acme-tool"
             index.plugins[0].capabilities,
             ["project.read", "clipboard.read", "java.agent", "process:acme-tool"]
         );
+        let depends: Vec<_> =
+            index.plugins[0].depends.iter().map(|d| (d.id.as_str(), d.version.as_deref(), d.optional)).collect();
+        assert_eq!(depends, [("acme.base", Some("^1.2"), false), ("acme.extra", None, true)]);
     }
 
     #[test]
@@ -1217,13 +1320,156 @@ command = "acme-tool"
         assert!(err.contains(".md or .markdown"), "{err}");
     }
 
+    #[test]
+    fn check_validates_settings_group_and_api_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("perl");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("settings.json"), r#"{"properties":{"perlPath":{"type":"string","default":""}}}"#)
+            .unwrap();
+        let write_manifest = |engine: &str, group: &str| {
+            std::fs::write(
+                src.join("plugin.toml"),
+                format!(
+                    r#"
+id = "acme.perl"
+name = "Perl"
+version = "0.1.0"
+engines.openidea = "{engine}"
+
+[contributes.settings]
+title = "Perl"
+group = "{group}"
+schema = "settings.json"
+"#
+                ),
+            )
+            .unwrap();
+        };
+
+        write_manifest("^1.26", "languages");
+        check(&src).unwrap();
+
+        write_manifest("^1.26", "tools");
+        check(&src).unwrap();
+
+        write_manifest("^1.26", "plugins");
+        check(&src).unwrap();
+
+        write_manifest("^1.26", "invalid-group");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("unknown group"), "{err}");
+
+        write_manifest("^1.25", "languages");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("new in plugin API 1.26"), "{err}");
+    }
+
+    #[test]
+    fn check_validates_git_log_context_menu_and_api_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("patcher");
+        std::fs::create_dir(&src).unwrap();
+        let write_manifest = |engine: &str, extra: &str| {
+            std::fs::write(
+                src.join("plugin.toml"),
+                format!(
+                    r#"
+id = "acme.patcher"
+name = "PatchExport"
+version = "0.1.0"
+engines.openidea = "{engine}"
+
+[[contributes.commands]]
+id = "export"
+title = "Export Commit"
+
+[[contributes.menus]]
+menu = "git.log.context"
+command = "export"
+{extra}
+"#
+                ),
+            )
+            .unwrap();
+        };
+
+        write_manifest("^1.26", "submenu = \"PatchExport\"\nwhen = \"vcsKind == git\"");
+        check(&src).unwrap();
+
+        write_manifest("^1.25", "");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("new in plugin API 1.26"), "{err}");
+    }
+
+    #[test]
+    fn check_validates_exports_and_called_apis() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("orm");
+        std::fs::create_dir(&src).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures");
+        let use_code_of = |fixture: &str| {
+            std::fs::copy(fixtures.join(fixture).join("dist/plugin.wasm"), src.join("plugin.wasm")).unwrap();
+        };
+        let write_manifest = |engine: &str, uses: &str, api: &str| {
+            std::fs::write(
+                src.join("plugin.toml"),
+                format!(
+                    r#"
+id = "acme.orm"
+name = "ORM"
+version = "0.1.0"
+engines.openidea = "{engine}"
+wasm = "plugin.wasm"
+
+[capabilities]
+required = ["project.read"]
+
+[[exports]]
+id = "acme.orm.entities"
+version = "1.0"
+description = "Entities of the project"
+methods = ["list"]
+uses = ["{uses}"]
+
+[[depends]]
+id = "acme.base"
+optional = true
+apis = {{ "{api}" = "^1.0" }}
+"#
+                ),
+            )
+            .unwrap();
+        };
+
+        write_manifest("^1.27", "project.read", "acme.base.things");
+        use_code_of("ext-owner");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("`ApiProvider`"), "{err}");
+
+        use_code_of("plugin-apis");
+        check(&src).unwrap();
+
+        write_manifest("^1.27", "vcs.write", "acme.base.things");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("`vcs.write`"), "{err}");
+
+        write_manifest("^1.27", "project.read", "acme.other.things");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("acme.base.<name>"), "{err}");
+
+        write_manifest("^1.25", "project.read", "acme.base.things");
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("new in plugin API 1.26"), "{err}");
+    }
+
     /// `cargo test` of a new Rust plugin (its own tests against the mock host) with this SDK.
     #[test]
     fn the_command_template_builds_against_the_sdk() {
         let dir = std::env::temp_dir().join(format!("openidea-plugin-template-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dunce::canonicalize(&dir).unwrap();
+        let dir = ide_core::canonicalize(&dir).unwrap();
         let plugin = dir.join("plugin");
         let sdk = concat!(env!("CARGO_MANIFEST_DIR"), "/../../sdk/rust/openidea-plugin");
         let sdk = sdk_dependency(Some(sdk), &plugin).unwrap();

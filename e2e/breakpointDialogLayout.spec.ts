@@ -57,3 +57,31 @@ test("keeps breakpoint details editable when the dialog gets narrow", async ({ w
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await expect(dialog).toBeHidden();
 });
+
+test("F2 edits the selected breakpoint's description and returns to the list", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const actionsModule = "/src/platform/actions.ts";
+    const storeModule = "/src/features/debugger/breakpoints/store.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actionsModule);
+    const { addBreakpoint } = await import(/* @vite-ignore */ storeModule);
+    addBreakpoint("/dev/acme-api/Order.java", 7);
+    addBreakpoint("/dev/acme-api/Receipt.java", 4);
+    await executeAction("debug.viewBreakpoints");
+  });
+  const list = page.getByRole("dialog", { name: "Breakpoints" }).getByRole("listbox", { name: "All breakpoints" });
+  const receipt = list.getByRole("option", { name: /Receipt\.java:5/ });
+  await receipt.click();
+  await page.keyboard.press("F2");
+  await expect(page.getByRole("textbox", { name: "Description:" })).toBeFocused();
+  await page.keyboard.type("Total is wrong after a refund");
+  await page.keyboard.press("Enter");
+  await expect(receipt.getByText("Total is wrong after a refund")).toBeVisible();
+  await expect(receipt.getByText(":5", { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(list).toBeFocused();
+
+  await receipt.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit Description…" }).click();
+  await expect(page.getByRole("textbox", { name: "Description:" })).toHaveValue("Total is wrong after a refund");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Breakpoints" })).toBeVisible();
+});

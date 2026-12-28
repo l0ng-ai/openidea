@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { firstFileEditorCandidate } from "./editor";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -31,6 +32,9 @@ export interface FileDecoration {
   tint?: string;
   /** Display name and icon for a specialized file tab. The path still identifies the document. */
   tabTitle?: string;
+  /** Plugin-only presentation; specialized IDE tab labels take precedence. */
+  pluginTabTitle?: string;
+  pluginTabTooltip?: string;
   tabIcon?: string;
   /** Display name and icon for a Project view row. The path still identifies the file or folder. */
   label?: string;
@@ -188,4 +192,51 @@ export function documentLabel(
     return name.slice(0, -rule.suffix.length);
   }
   return name;
+}
+
+// ---------------------------------------------------------------------------
+// File icon thumbnails: features can contribute live data-URI thumbnails for
+// matching file rows (e.g. vector drawable or Compose ImageVector previews)
+// without creating cross-feature imports in the Project tree.
+
+export interface FileIconThumbnailProvider {
+  id: string;
+  /** Fast, pure path predicate (no disk I/O). */
+  matches: (path: string) => boolean;
+  /** Returns the currently cached thumbnail data URI for `path`, or `null`. */
+  get: (path: string, mtimeMs?: number) => string | null;
+  /** Starts loading if needed and calls `onChange` when the thumbnail changes. */
+  subscribe: (path: string, mtimeMs: number | undefined, onChange: () => void) => () => void;
+}
+
+const useFileIconThumbnailProviders = create<{ providers: readonly FileIconThumbnailProvider[] }>(() => ({
+  providers: [],
+}));
+
+export function registerFileIconThumbnailProvider(provider: FileIconThumbnailProvider): () => void {
+  useFileIconThumbnailProviders.setState((s) => ({
+    providers: [...s.providers.filter((p) => p.id !== provider.id), provider],
+  }));
+  return () => {
+    useFileIconThumbnailProviders.setState((s) => ({
+      providers: s.providers.filter((p) => p !== provider),
+    }));
+  };
+}
+
+/** Reactive file icon thumbnail contributed for `path`, or `null` when none applies. */
+export function useFileIconThumbnail(path: string, mtimeMs?: number): string | null {
+  const provider = useFileIconThumbnailProviders((s) =>
+    path ? (s.providers.find((p) => p.matches(path)) ?? null) : null,
+  );
+  const [, setVersion] = useState(0);
+
+  useEffect(() => {
+    if (!provider || !path) return;
+    return provider.subscribe(path, mtimeMs, () => {
+      setVersion((v) => v + 1);
+    });
+  }, [provider, path, mtimeMs]);
+
+  return provider && path ? provider.get(path, mtimeMs) : null;
 }

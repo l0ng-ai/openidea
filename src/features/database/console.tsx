@@ -23,7 +23,14 @@ import { Decoration, EditorView, ViewPlugin, WidgetType, showPanel, type Panel }
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { sqlEditorLanguage, type EditorDocContext } from "@/editor/api";
-import { call, commands, type DbSessionContext, type DbStatementOutcome } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  nextRequestId,
+  type DbSessionContext,
+  type DbStatementOutcome,
+  type RequestId,
+} from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { Icon, IconButton, Select, Toolbar, lazyComponent } from "@/ui";
 import { useProject } from "@/platform/project";
@@ -40,6 +47,7 @@ import {
   splitTarget,
   targetOf,
 } from "./model";
+import { runsSql } from "./objects";
 import { loadSavedCatalog, offerIntrospection } from "./introspection";
 import { analyze, templateContexts } from "./sql/analyze";
 import { valuesInfo } from "./valuesHints";
@@ -59,7 +67,6 @@ import {
   consoleHasPending,
   consoleUsesManualCommit,
   rebindConsole,
-  cancelConsole,
   closeInlineResults,
   inEditorResults,
   setInEditorResults,
@@ -84,6 +91,7 @@ import {
   sourceById,
   useDatabase,
 } from "./store";
+import { ALL_ROWS, supportsAllRows } from "./resultView";
 import styles from "./Database.module.css";
 import { tx } from "@/platform/i18n";
 import { databaseRequest, projectRequest } from "./requests";
@@ -105,7 +113,7 @@ import { exceedsSqlCodeInsightLimit } from "./sqlSupport";
 import { configuredSqlFileDialect, DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { jdbcDialect } from "./vendors";
 export { SQL_LANGUAGE, previewRanges };
-const ROW_LIMITS = ["100", "500", "1000", "5000", "50000"];
+const ROW_LIMITS = ["100", "500", "1000", "5000", "50000", String(ALL_ROWS)];
 
 /** Runs `from`–`to` of `view`, following each statement as it executes. */
 async function executeRange(view: EditorView, path: string, from: number, to: number) {
@@ -175,6 +183,12 @@ const previewSync = ViewPlugin.define((view) => {
   let run = 0;
   let destroyed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let inflight: RequestId | undefined;
+  const stopPreview = () => {
+    if (inflight === undefined) return;
+    void commands.cancelRequest(inflight).catch(() => {});
+    inflight = undefined;
+  };
   const preview = () => {
     clearTimeout(timer);
     timer = undefined;
@@ -182,6 +196,8 @@ const previewSync = ViewPlugin.define((view) => {
     if (!id) return;
     const sent = view.state.doc;
     if (exceedsSqlCodeInsightLimit(sent)) {
+      stopPreview();
+      run++;
       if (view.state.field(previewField, false)?.length) {
         queueMicrotask(() => {
           if (!destroyed && view.state.doc === sent && view.state.field(previewField, false)?.length) {
@@ -193,7 +209,10 @@ const previewSync = ViewPlugin.define((view) => {
     }
     const sel = view.state.selection.main;
     const token = ++run;
-    void call(commands.dbStatements(id, sent.toString(), sel.from, sel.to))
+    stopPreview();
+    const request = nextRequestId();
+    inflight = request;
+    void call(commands.dbStatements(id, sent.toString(), sel.from, sel.to, request))
       .then((statements) => {
         // A newer move, an edit, view teardown, or a run started since: what came back no longer applies.
         if (
@@ -206,7 +225,10 @@ const previewSync = ViewPlugin.define((view) => {
           return;
         view.dispatch({ effects: setPreview.of(statements.map((st) => ({ from: st.from, to: st.to }))) });
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (inflight === request) inflight = undefined;
+      });
   };
   preview();
   return {
@@ -224,6 +246,7 @@ const previewSync = ViewPlugin.define((view) => {
     destroy() {
       destroyed = true;
       clearTimeout(timer);
+      stopPreview();
       run++;
     },
   };
@@ -453,6 +476,7 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
   const source = sources.find((s) => s.id === boundId);
   const canExplain = supportsExplain(source);
   const driver = source?.driver;
+  const canAllRows = !driver || supportsAllRows(driver);
   const jdbc = driver === "jdbc";
   const supportsTransactions = driver !== "clickhouse" && !jdbc;
   const switchable = schemaSwitchable(driver);
@@ -490,13 +514,15 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
   // IDEA's order: pick the data source, then a database and a schema in it.
   const sourceOptions = useMemo(
     () =>
-      sources.map((s) => ({
-        value: s.id ?? "",
-        label: s.name ?? "",
-        verbatim: true,
-        detail: sourceLabel(s).slice((s.name ?? "").length + 1),
-        icon: sourceIcon(s),
-      })),
+      sources
+        .filter((s) => runsSql(s.driver))
+        .map((s) => ({
+          value: s.id ?? "",
+          label: s.name ?? "",
+          verbatim: true,
+          detail: sourceLabel(s).slice((s.name ?? "").length + 1),
+          icon: sourceIcon(s),
+        })),
     [sources],
   );
   useEffect(() => {
@@ -568,16 +594,22 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
       )}
       <IconButton
         icon="stop"
-        title="Cancel Running Statement"
+        className={styles.cancelStatements}
+        title="Cancel Running Statements"
+        action="db.cancelRunningStatements"
+        actionArg={path}
         disabled={!running}
-        onClick={() => cancelConsole(path)}
       />
       <span className={styles.toolbarSeparator} />
       <Select
         variant="ghost"
         aria-label="Row limit"
         value={String(maxRows)}
-        options={ROW_LIMITS.map((v) => ({ value: v, label: tx`${Number(v).toLocaleString("en")} rows` }))}
+        options={ROW_LIMITS.map((v) => ({
+          value: v,
+          label: Number(v) === ALL_ROWS ? tx`All` : tx`${Number(v).toLocaleString("en")} rows`,
+          disabled: Number(v) === ALL_ROWS && !canAllRows,
+        }))}
         onChange={(v) => useDatabase.setState({ maxRows: Number(v) })}
       />
       {ddlTable && <IconButton icon="refresh" title="Reload the DDL" onClick={() => void reloadDdl(path)} />}
@@ -1037,7 +1069,8 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
   };
 }
 
-const noKeywords: CompletionSource = (ctx) => ({ from: ctx.pos, options: [] });
+// `filter: false` marks the empty list as the final answer, so the fallback does not move on to the grammar's keywords.
+const noKeywords: CompletionSource = (ctx) => ({ from: ctx.pos, options: [], filter: false });
 
 function editorDriverOf(path: string): SqlDriver {
   return sqlDriverOf(sourceById(consoleSource(path)));

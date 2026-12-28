@@ -155,6 +155,7 @@ export function frameworkFor(config: FrameworkConfig): Framework {
 
 /** `TESTOPTS=-v` / a trailing `-v`: Minitest prints a line per test only when verbose. */
 function rubyVerbose<T extends Pick<RunConfig, "kind" | "command" | "args">>(config: T): T {
+  // The IDE's reporter names RSpec's examples (`ide-run/src/ruby_reporter`).
   if (config.kind === "rspec") return config;
   if (config.kind === "rake") {
     const at = config.args.findIndex((a) => a.startsWith("TESTOPTS="));
@@ -204,7 +205,7 @@ export function withTestReporting<T extends FrameworkConfig>(config: T): T {
       args: ["test", "-json", ...args.slice(1), ...(boundary < 0 ? [] : config.args.slice(boundary))],
     };
   }
-  if (frameworkFor(config) === "phpunit") return { ...config, args: withTeamcity(config.args) };
+  if (frameworkFor(config) === "phpunit") return { ...config, args: withTeamcity(config.command, config.args) };
   if (frameworkFor(config) === "zig" && config.args[0] === "build") {
     // `zig build test` prints nothing for a passing (or cached) run; the summary reports the counts.
     return config.args.includes("--summary") ? config : { ...config, args: [...config.args, "--summary", "all"] };

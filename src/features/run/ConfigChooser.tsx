@@ -12,7 +12,7 @@ import {
   PickerPopup,
   SearchField,
   firstSelectable,
-  fuzzyMatch,
+  fuzzyMatchHit,
   listNavigate,
   T,
   type MenuItem,
@@ -21,7 +21,9 @@ import { useRowHeight } from "@/ui/density";
 import type { RunConfig } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useDebugRunSessions } from "@/workbench/contributions";
+import { useProject } from "@/platform/project";
 import { commandLine, configIcon, groupConfigs } from "./configs";
+import { configFolder } from "./configRoot";
 import {
   cmakeChooserConfigs,
   cmakeConfigName,
@@ -47,6 +49,7 @@ import { selectedTarget } from "./sessionTargets";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
 import { confirm } from "@/workbench/messages";
+import { chooserClosed } from "./chooserClosed";
 
 type Row =
   /** A labelled group (collapsible when `group` is set), or a thin separator when `label` is empty. */
@@ -90,8 +93,12 @@ export function buildRows(
   if (!query && selected && temporary.includes(selected.id)) rows.push({ type: "save", key: "save", config: selected });
   const matching = (list: readonly RunConfig[]) =>
     list
-      .map((c) => ({ c, indices: query ? fuzzyMatch(cmakeConfigName(c), query) : null }))
-      .filter((x) => !query || x.indices);
+      .map((c) => {
+        const hit = query ? fuzzyMatchHit(cmakeConfigName(c), query) : { indices: [], layout: false };
+        return { c, indices: hit ? hit.indices : null, layout: hit?.layout ?? false };
+      })
+      .filter((x) => !query || x.indices)
+      .sort((a, b) => Number(a.layout) - Number(b.layout));
   const pushGroup = (label: string | null, key: string, list: readonly RunConfig[], prefix = "c", group?: string) => {
     const matched = matching(list);
     if (matched.length === 0) return;
@@ -152,7 +159,7 @@ export function buildRows(
       pushGroup(group.label, `s:${group.kind}`, group.configs, "c", `kind:${group.kind}`);
   }
   // IDEA: the permanent "Current File" entry (runs the active file's context) follows the configurations.
-  const currentIndices = query ? fuzzyMatch(CURRENT_FILE_LABEL, query) : null;
+  const currentIndices = query ? (fuzzyMatchHit(CURRENT_FILE_LABEL, query)?.indices ?? null) : null;
   if ((!cmake || configs.some((c) => !isCMakeProjectConfig(c))) && (!query || currentIndices)) {
     if (rows.length) rows.push({ type: "section", key: "sep:current", label: "" });
     rows.push({ type: "current", key: "current", indices: currentIndices });
@@ -163,12 +170,6 @@ export function buildRows(
 }
 
 const heightOf = (r: Row, rowHeight: number) => (r.type === "section" && !r.label ? SEPARATOR : rowHeight);
-
-let closedAt = 0;
-/** The chooser closed within the last moment (a click on its own anchor shouldn't reopen it). */
-export function chooserJustClosed(): boolean {
-  return Date.now() - closedAt < 250;
-}
 
 function anchorElement(): Element | { x: number; y: number } {
   return document.querySelector("[data-run-chooser]") ?? { x: Math.round(window.innerWidth / 2) - 150, y: 40 };
@@ -226,6 +227,7 @@ function ConfigChooser() {
   const phone = useFormFactor((s) => s.formFactor === "phone");
   const rowHeight = useRowHeight(phone ? 32 : ROW);
   const configs = useRun((s) => s.configs);
+  const project = useProject((s) => s.project);
   const selectedId = useRun((s) => s.selectedId);
   const temporary = useRun((s) => s.temporary);
   const pinned = useRun((s) => s.pinned);
@@ -262,7 +264,7 @@ function ConfigChooser() {
   const [anchor] = useState(anchorElement);
   const width = useMemo(() => chooserWidth(cmakeChooserConfigs(configs), anchor), [configs, anchor]);
   const close = () => {
-    closedAt = Date.now();
+    chooserClosed();
     useRun.setState({ chooserOpen: false });
   };
   // Negative: the first row that can be selected (on opening without a visible selection, after a search).
@@ -522,6 +524,7 @@ function ConfigChooser() {
             const c = r.config;
             const name = cmakeConfigName(c);
             const target = c.target ? targetName(c, runTargets) : null;
+            const folder = configFolder(c, project);
             const running = selectedTarget(c.id, sessions, debugSessions);
             return (
               <span className={styles.chooserRow} title={commandLine(c)}>
@@ -536,6 +539,11 @@ function ConfigChooser() {
                 <span className={clsx(styles.chooserName, c.id === selectedId && styles.chooserSelected)} title={name}>
                   {r.indices ? <HighlightedText text={name} indices={r.indices} /> : name}
                 </span>
+                {folder && (
+                  <span className={styles.chooserMuted} title={folder.root}>
+                    {folder.name}
+                  </span>
+                )}
                 {target && (
                   <span className={styles.chooserMuted} title={target}>
                     @ {target}

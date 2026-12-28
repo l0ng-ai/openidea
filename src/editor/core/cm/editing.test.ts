@@ -355,6 +355,7 @@ describe("cycle case", () => {
     expect(cycleCaseText("exampleUserName")).toBe("ExampleUserName");
     expect(cycleCaseText("  example_user_name ")).toBe("  EXAMPLE_USER_NAME ");
     expect(cycleCaseText("  ")).toBeNull();
+    expect(cycleCaseText("cafe\u0301Name")).toBe("Cafe\u0301Name");
   });
 
   it("cycles the identifier at the caret and keeps it selected", () => {
@@ -369,6 +370,12 @@ describe("cycle case", () => {
     const v = make("𠮷my|Var = 1;");
     cycleCase(v);
     expect(show(v)).toBe("[𠮷my_var] = 1;");
+  });
+
+  it("cycles an identifier with a combining mark as a whole", () => {
+    const v = make("cafe\u0301My|Var = 1;");
+    cycleCase(v);
+    expect(show(v)).toBe("[Cafe\u0301MyVar] = 1;");
   });
 
   it("cycles the identifier the caret just left", () => {
@@ -909,6 +916,132 @@ describe("Enter after a case label", async () => {
   });
 });
 
+describe("YAML indentation", async () => {
+  const yaml = (await loadSupport(findLanguageDescription("YAML", "test.yaml")!))!;
+
+  it.each([
+    ["person:|", "person:\n  |"],
+    ["数据库:|", "数据库:\n  |"],
+    ['"server:port":|', '"server:port":\n  |'],
+    ["items:\n  - - name:|", "items:\n  - - name:\n        |"],
+    ["server: # config\n  database:|", "server: # config\n  database:\n    |"],
+    ["person: # name|", "person: # name\n  |"],
+    ["person:\n  address:|", "person:\n  address:\n    |"],
+    ["person:\n  address:\n    - addr1:|", "person:\n  address:\n    - addr1:\n        |"],
+    ["server:|\n  port: 8080", "server:\n  |\n  port: 8080"],
+    ["server: # config|\n    port: 8080", "server: # config\n    |\n    port: 8080"],
+    ["a:\n  b:|\n  # note\n    c: 1", "a:\n  b:\n    |\n  # note\n    c: 1"],
+    ["items:|\n- a", "items:\n|\n- a"],
+    ["items:|\n  - a", "items:\n  |\n  - a"],
+    ["server:|\nport: 1", "server:\n  |\nport: 1"],
+  ])("indents after an empty YAML key in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+
+  it.each([
+    ["name: test|", "name: test\n|"],
+    ["server: null|", "server: null\n|"],
+    ["server: {}|", "server: {}\n|"],
+    ["message: 'hello:'|", "message: 'hello:'\n|"],
+    ["person:\n  name: test|", "person:\n  name: test\n  |"],
+    ['message: "hello:"|', 'message: "hello:"\n|'],
+    ["url: https://example.com:8080|", "url: https://example.com:8080\n|"],
+    ["server: # config\n  port: 8080|", "server: # config\n  port: 8080\n  |"],
+    [
+      "server: # config\n  database:\n# db\n    port: 3306|",
+      "server: # config\n  database:\n# db\n    port: 3306\n    |",
+    ],
+  ])("keeps indentation after a YAML key with a value in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+
+  it.each([
+    ["server:| localhost", "server:\n|localhost"],
+    ["---|", "---\n|"],
+  ])("preserves CodeMirror's default YAML indentation in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+
+  it.each([
+    ["{key:|", "{key:\n |"],
+    ["config: {key:|", "config: {key:\n         |"],
+    ["config: {key: value,|", "config: {key: value,\n         |"],
+    ["config: {key: value}|", "config: {key: value}\n|"],
+  ])("preserves YAML flow mapping indentation in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+
+  // Insert literal YAML directly because make() treats brackets and pipes as selection markers.
+  it.each([
+    ["server: []", ""],
+    ["key: |", "  "],
+    ["key: >", "  "],
+    ["description: |-", "  "],
+    ["description: >-", "  "],
+    ["server: # config\n  description: |", "    "],
+    ["server: # config\n  description: >", "    "],
+  ])("preserves indentation after a YAML sequence or block scalar header in %s", (text, indent) => {
+    const v = make("", yaml);
+    v.dispatch({
+      changes: { from: 0, insert: text },
+      selection: { anchor: text.length },
+    });
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(`${text}\n${indent}|`);
+  });
+
+  it("respects a four-space indent unit", () => {
+    const v = make("spring:\n    datasource:|", [yaml, indentUnit.of("    ")]);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe("spring:\n    datasource:\n        |");
+  });
+
+  it.each([
+    // Standalone comments
+    ["# config|", "# config\n|"],
+    ["server:\n  # config|", "server:\n  # config\n  |"],
+    ["server:\n  # database:|", "server:\n  # database:\n  |"],
+
+    // Nested comments
+    [
+      "server: # config\n  database: # db\n    port: 3306|",
+      "server: # config\n  database: # db\n    port: 3306\n    |",
+    ],
+
+    // Consecutive comments
+    ["server:\n  # first\n  # second\n  port: 8080|", "server:\n  # first\n  # second\n  port: 8080\n  |"],
+
+    // Multiple sibling keys
+    ["server: # config\n  host: localhost\n  port: 8080|", "server: # config\n  host: localhost\n  port: 8080\n  |"],
+
+    // Inline comments after a value
+    ["server: 8080 # port:|", "server: 8080 # port:\n|"],
+    ["server: # config\n  port: 8080 # port|", "server: # config\n  port: 8080 # port\n  |"],
+
+    // Hash inside a quoted string
+    ['message: "hello # world:"|', 'message: "hello # world:"\n|'],
+
+    // Empty keys with trailing whitespace
+    ["server:   |", "server:   \n  |"],
+    ["server:   # config|", "server:   # config\n  |"],
+
+    // List items with comments
+    ["items:\n  - name: # user|", "items:\n  - name: # user\n      |"],
+  ])("handles YAML comments and whitespace in %s", (input, expected) => {
+    const v = make(input, yaml);
+    insertNewlineAndIndent(v);
+    expect(show(v)).toBe(expected);
+  });
+});
+
 describe("Kotlin continuation indentation", async () => {
   const kt = (await loadSupport(languages.find((l) => l.name === "Kotlin")!))!;
   const ext = [kt, indentUnit.of("    ")];
@@ -987,6 +1120,19 @@ describe("complete current statement", () => {
     const v = make('class A {\n  void f() {\n    String a = "1"|\n    g();\n  }\n}\n', java());
     completeStatement("java")(v);
     expect(show(v)).toBe('class A {\n  void f() {\n    String a = "1";\n    |\n    g();\n  }\n}\n');
+  });
+
+  it("completes a Python method header and a collection entry in one undo step", () => {
+    const v = make("class A:\n  def paint|", history());
+    completeStatement("python")(v);
+    expect(show(v)).toBe("class A:\n  def paint(self):\n    |");
+    undo(v);
+    expect(show(v)).toBe("class A:\n  def paint|");
+    const w = make("d = {\n  key|\n}", history());
+    completeStatement("python")(w);
+    expect(show(w)).toBe("d = {\n  key: |\n}");
+    undo(w);
+    expect(show(w)).toBe("d = {\n  key|\n}");
   });
 });
 
@@ -1188,6 +1334,48 @@ describe("toggle comment where the tokens depend on the syntax context", () => {
     expect(v.state.doc.toString()).toContain("{/* <b>x</b>\n    <i>y</i> */}");
     commentBlock(v);
     expect(v.state.doc.toString()).toBe("const a = (\n  <div>\n    <b>x</b>\n    <i>y</i>\n  </div>\n);");
+  });
+});
+
+describe("block comment around a JSX element used as a value", () => {
+  it.each([
+    ["in parentheses", "const a = ([<b>x</b>]);", "const a = (/* <b>x</b> */);"],
+    ["on lines of its own", "return (\n  [<b>\n    x\n  </b>]\n);", "return (\n  /* <b>\n    x\n  </b> */\n);"],
+    ["a fragment", "const a = ([<><b/></>]);", "const a = (/* <><b/></> */);"],
+    ["an argument", "render([<App/>], root);", "render(/* <App/> */, root);"],
+    ["after &&", "const a = <p>{on && [<b/>]}</p>;", "const a = <p>{on && /* <b/> */}</p>;"],
+    ["an attribute value", "const a = <Foo icon={[<b/>]} />;", "const a = <Foo icon={/* <b/> */} />;"],
+    ["two branches", "const a = on ? [<b/>] : [<i/>];", "const a = on ? /* <b/> */ : /* <i/> */;"],
+    ["a value and a child", "const a = [<b/>], c = <p>[<i/>]</p>;", "const a = /* <b/> */, c = <p>{/* <i/> */}</p>;"],
+    ["a child", "const a = (<p>[<b/>]</p>);", "const a = (<p>{/* <b/> */}</p>);"],
+    ["a child of a fragment", "const a = (<>[<b/>]</>);", "const a = (<>{/* <b/> */}</>);"],
+  ])("comments and uncomments %s", async (_, text, commented) => {
+    const tsx = await languages.find((l) => l.name === "TSX")!.load();
+    const v = make(text, tsx);
+    const original = v.state.doc.toString();
+    commentBlock(v);
+    expect(v.state.doc.toString()).toBe(commented);
+    ensureSyntaxTree(v.state, v.state.doc.length, 5000);
+    commentBlock(v);
+    expect(v.state.doc.toString()).toBe(original);
+  });
+
+  it.each([
+    ["const a = on ? /* [<b/>] */ : [<i/>];", "const a = on ? /* <b/> */ : /* <i/> */;"],
+    ["const a = <p>{/* [<b/>] */}</p>, c = [<i/>];", "const a = <p>{/* <b/> */}</p>, c = /* <i/> */;"],
+    ["const a = <p>[{/* <b/> */}]</p>, c = [<i/>];", "const a = <p>{/* <b/> */}</p>, c = /* <i/> */;"],
+  ])("leaves a selection that is a comment already: %s", async (text, commented) => {
+    const tsx = await languages.find((l) => l.name === "TSX")!.load();
+    const v = make(text, tsx);
+    commentBlock(v);
+    expect(v.state.doc.toString()).toBe(commented);
+  });
+
+  it("puts an empty comment before the element at the caret", async () => {
+    const tsx = await languages.find((l) => l.name === "TSX")!.load();
+    const v = make("const a = (|<b/>);", tsx);
+    commentBlock(v);
+    expect(show(v)).toBe("const a = (/* | */<b/>);");
   });
 });
 

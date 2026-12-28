@@ -2,7 +2,8 @@ import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 
 interface ValueEditorActions {
-  reformat(): void;
+  /** Absent for a plain-text value. */
+  reformat?: () => void;
   find(): void;
   openWindow?: () => void;
   readOnly: boolean;
@@ -13,7 +14,7 @@ let active: ValueEditorActions | null = null;
 
 function update() {
   setContext("dbJsonValueFocus", !!active);
-  setContext("dbJsonValueEditable", !!active && !active.readOnly);
+  setContext("dbJsonValueEditable", !!active?.reformat && !active.readOnly);
   setContext("dbJsonValueCanOpenWindow", !!active?.openWindow);
 }
 
@@ -39,7 +40,7 @@ export function installValueEditorActions(): () => void {
       title: "Reformat",
       category: "Database",
       when: "dbJsonValueFocus && dbJsonValueEditable",
-      run: () => active?.reformat(),
+      run: () => active?.reformat?.(),
     },
     {
       id: "db.findInValue",

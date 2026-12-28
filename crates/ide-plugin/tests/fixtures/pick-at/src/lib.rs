@@ -1,4 +1,4 @@
-//! Minimal API 1.22 fixture for \`ui.pick-at\`.
+//! Native anchored and searchable picker fixture.
 use openidea_plugin::{Error, PickItem, Plugin, host, register_plugin};
 
 #[derive(Default)]
@@ -12,6 +12,24 @@ impl Plugin for Fixture {
         arg: Option<&str>,
     ) -> Result<Option<String>, Error> {
         match id {
+            "pick-search" => {
+                let mut failed = false;
+                let keys = host::pick_search("Reviewers", &[PickItem::new("a", "Alpha")], true, |text, cursor| {
+                    if text == "fail" && !failed {
+                        failed = true;
+                        return Err(Error::Failed("Try again".into()));
+                    }
+                    let item = match cursor {
+                        None => PickItem::new(text, text),
+                        Some(key) => PickItem::new(key, &format!("{text} (page 2)")),
+                    };
+                    Ok(openidea_plugin::PickPage {
+                        items: vec![item],
+                        next: cursor.is_none().then(|| format!("{text}-2")),
+                    })
+                })?;
+                Ok(Some(keys.map_or("none".to_owned(), |keys| keys.join(","))))
+            }
             "pick-at" => {
                 let path = arg.unwrap_or("C:/work/a.txt");
                 let items = [PickItem::new("a", "Alpha").description("first"), PickItem::new("b", "Beta")];

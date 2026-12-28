@@ -165,6 +165,18 @@ describe("IntelliJ theme import", () => {
     expect(theme.tokens["--bg-log-current-branch"]).toBe("#2a3140");
   });
 
+  it("takes the data grid's Table.hoverBackground from the scheme, Darcula or the theme", () => {
+    const s = convertIcls(`<scheme name="Grid" parent_scheme="Default"><colors>
+      <option name="Table.hoverBackground" value="EDF5FC"/>
+    </colors></scheme>`);
+    expect(s.tokens["--bg-grid-row-hover"]).toBe("#edf5fc");
+    const darcula = convertIcls(`<scheme name="Grid" parent_scheme="Darcula"></scheme>`);
+    expect(darcula.tokens["--bg-grid-row-hover"]).toBe("#464a4d");
+    const ui = { Table: { hoverBackground: "#3D4144" } };
+    const { theme } = convertIntellijTheme(JSON.stringify({ name: "Grid", dark: true, ui }));
+    expect(theme.tokens["--bg-grid-row-hover"]).toBe("#3d4144");
+  });
+
   it("keeps an alert's explicit background separate from dialogs and popups", () => {
     const ui = {
       "AlertDialog.background": "#314159",

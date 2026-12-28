@@ -63,6 +63,23 @@ describe("default tab name of a remote window", () => {
     expect(newTab("/home/dev/app").name).toBe("Shell");
   });
 
+  it("keeps a typed Local, which it does not translate", () => {
+    useProject.setState({ settings: { terminal: { tabName: "Local" } } as never });
+    remote("devbox");
+    const first = newTab("/home/dev/app");
+    splitTab(first.id, "horizontal");
+    expect(useTerminals.getState().tabs.map((t) => t.name)).toEqual(["Local", "Local (2)"]);
+    expect(first.generatedName).toBe(false);
+    expect(tabTitle(first, undefined, () => "本地")).toBe("Local");
+  });
+
+  it("names tabs automatically while the setting is empty", () => {
+    useProject.setState({ settings: { terminal: { tabName: "" } } as never });
+    expect(newTab("/repo").name).toBe("Local");
+    remote("devbox");
+    expect(newTab("/home/dev/app").name).toBe("devbox");
+  });
+
   it("keeps an explicit name and Local for a shell that runs on this computer", () => {
     remote("devbox");
     expect(newTab("/home/dev/app", "api").name).toBe("api");

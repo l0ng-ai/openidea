@@ -124,8 +124,13 @@ impl Settings {
         if let Some(m) = self.models.iter().find(|m| runs(m)) {
             return m.value.clone();
         }
-        self.models.push(Model { value: applied.to_owned(), name: applied.to_owned(), ..Model::default() });
+        self.list(applied);
         applied.to_owned()
+    }
+
+    /// Offers `model` even though Claude Code doesn't list it.
+    fn list(&mut self, model: &str) {
+        self.models.push(Model { value: model.to_owned(), name: model.to_owned(), ..Model::default() });
     }
 
     fn current_model(&self) -> Option<&Model> {
@@ -134,6 +139,9 @@ impl Settings {
 
     /// After a model change: an effort it doesn't offer goes back to the default.
     pub fn set_model(&mut self, value: &str) {
+        if !self.models.iter().any(|m| m.value == value) {
+            self.list(value);
+        }
         self.model = value.to_owned();
         let efforts = self.current_model().map(|m| m.efforts.clone()).unwrap_or_default();
         if self.effort != "default" && !efforts.contains(&self.effort) {

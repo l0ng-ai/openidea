@@ -23,6 +23,7 @@ describe("New keymap", () => {
     expect(generate({ editorLangId: "rust" })).toBe(true);
     expect(generate({ editorLangId: "python" })).toBe(true);
     expect(generate({ editorLangId: "ruby" })).toBe(false);
+    expect(generate({ editorLangId: "markdown", editorTextFocus: true })).toBe(true);
     expect(generate({ editorLangId: "markdown" })).toBe(false);
     expect(generate({})).toBe(false);
   });

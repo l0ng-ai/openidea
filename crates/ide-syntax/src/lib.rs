@@ -23,7 +23,10 @@ mod jvm;
 mod kinds;
 mod lines;
 mod locals;
+mod makefile;
 mod nodes;
+mod ruby_blocks;
+mod ruby_conditions;
 mod tree;
 mod types;
 mod xml_comments;
@@ -195,12 +198,18 @@ impl StructureService {
     /// `ERROR` and `MISSING` nodes in document order.
     pub fn syntax_errors(&self, snap: &Snapshot, cancel: &CancellationToken) -> StructureResult<SyntaxErrors> {
         let errors = self.run(snap, cancel, nodes::syntax_errors)?;
-        if errors.errors.is_empty() || self.cache.syntax().grammar_name(snap.language) != Some("xml") {
+        if errors.errors.is_empty() {
             return Ok(errors);
         }
-        // A comment between a start tag's attributes counts as whitespace (as in IDEA), but the
-        // grammar follows the spec and rejects it: check the text with those comments blanked.
-        match xml_comments::blank_in_start_tags(snap.text) {
+        // What a grammar rejects although it is valid is checked again with it replaced.
+        let text = match self.cache.syntax().grammar_name(snap.language) {
+            // A comment between a start tag's attributes counts as whitespace (as in IDEA), but the
+            // grammar follows the spec and rejects it.
+            Some("xml") => xml_comments::blank_in_start_tags(snap.text),
+            Some("make") => Some(makefile::plain(snap.text)),
+            _ => None,
+        };
+        match text {
             Some(text) => self.run(&Snapshot::text(snap.language, &text), cancel, nodes::syntax_errors),
             None => Ok(errors),
         }
@@ -307,6 +316,27 @@ impl StructureService {
             None => self.cache.syntax().selection_ranges(snap.language, snap.text, offset),
         };
         Ok(ranges)
+    }
+
+    /// The code at `pos` written the other way: a statement with the opposite keyword where that
+    /// reads better (Ruby's `if !a` / `unless a`), a Ruby block with `do … end` or braces. `None`
+    /// where there is nothing to rewrite and for other languages.
+    pub fn rewrite_at(
+        &self,
+        snap: &Snapshot,
+        pos: Pos,
+        cancel: &CancellationToken,
+    ) -> StructureResult<Option<SyntaxRewrite>> {
+        self.run(snap, cancel, |cx| match cx.grammar {
+            "ruby" => {
+                let block = ruby_blocks::rewrite_at(cx, pos, |text, check| {
+                    let cancelled = || cancel.is_cancelled();
+                    Ok(self.cache.syntax().with_parsed(snap.language, text, &cancelled, |p| check(p.tree))?)
+                })?;
+                if block.is_some() { Ok(block) } else { ruby_conditions::rewrite_at(cx, pos) }
+            }
+            _ => Ok(None),
+        })
     }
 
     /// Whether `language` is an HTML container without a grammar of its own

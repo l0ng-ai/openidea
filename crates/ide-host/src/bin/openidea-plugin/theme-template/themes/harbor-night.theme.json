@@ -16,6 +16,7 @@
     "--bg-selected": "#22484b",
     "--bg-selected-strong": "#285a5d",
     "--bg-current-line": "#191e25",
+    "--bg-grid-row-hover": "#2c343e",
     "--bg-injected-fragment": "#2b2622",
     "--bg-debug-line": "#245a5c",
     "--bg-backdrop": "#1f252e",
@@ -26,6 +27,7 @@
     "--border-popup": "#2a333f",
     "--border-strong": "#36414f",
     "--border-window": "#36414f",
+    "--border-island": "transparent",
     "--control-off": "#515f72",
 
     // Text
@@ -48,6 +50,10 @@
     "--chart-series": "#e07a7c",
     "--chart-series-secondary": "#d59637",
 
+    // Table heatmap
+    "--db-heatmap-low": "#57965c70",
+    "--db-heatmap-high": "#bd575770",
+
     // Status
     "--danger": "#f57e84",
     "--warning": "#d59637",
@@ -59,6 +65,7 @@
     // Vcs
     "--vcs-modified": "#82ede6",
     "--vcs-added": "#73bd79",
+    "--vcs-log-ref-remote": "#b78cf2",
     "--vcs-deleted": "#5f6f85",
     "--vcs-untracked": "#e88f89",
     "--vcs-ignored": "#d69a6b",

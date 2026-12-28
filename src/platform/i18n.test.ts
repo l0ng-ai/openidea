@@ -101,6 +101,8 @@ describe("t / locales", () => {
     expect(resolveLocale("es_MX")).toBe("es");
     expect(resolveLocale("ru-RU")).toBe("ru");
     expect(resolveLocale("ru_RU")).toBe("ru");
+    expect(resolveLocale("it-IT")).toBe("it");
+    expect(resolveLocale("it_IT")).toBe("it");
     expect(resolveLocale("xx")).toBe("en");
     expect(resolveLocale(undefined)).toBe(resolveLocale(navigator.language));
   });
@@ -173,6 +175,13 @@ describe("t / locales", () => {
   it("matches source-text templates, translating the substituted text", async () => {
     expect(txTemplate("Push failed")).toBe("Push failed");
     await setLocale("zh");
+    expect(
+      txTemplate(
+        "The selected Go SDK is Go 1.24.13. The go directive in /project/go.mod requires Go 1.25.2 or newer. Choose a compatible SDK in Settings › Languages & Frameworks › Go.",
+      ),
+    ).toBe(
+      "当前选择的 Go SDK 版本为 1.24.13。/project/go.mod 中的 go 指令要求 Go 1.25.2 或更高版本。请在“设置 › 语言和框架 › Go”中选择兼容的 SDK。",
+    );
     expect(txTemplate("ruff is not installed")).toBe("ruff 未安装");
     expect(txTemplate("Language server 'gopls' is not installed")).toBe("语言服务器 'gopls' 未安装");
     expect(txTemplate("Retry failed")).toBe(`${tx("Retry")}失败`);
@@ -217,6 +226,34 @@ describe("t / locales", () => {
     expect(tx("Amend commit failed")).toBe("Amend commit failed");
     // Text built at runtime still matches templates.
     expect(txTemplate("ruff is not installed")).toBe(tx`${"ruff"} is not installed`);
+  });
+
+  it("says that tests and checks passed in Traditional Chinese", async () => {
+    await setLocale("zh-TW");
+    expect(tx("Passed")).toBe("已通過");
+    expect(tx("Show Passed")).toBe("顯示已通過");
+    expect(tx`${3} passed`).toBe("3 個通過");
+    expect(tx("Passed tests are hidden")).toBe("已隱藏通過的測試");
+    expect(tx("Checks passed")).toBe("檢查通過");
+    expect(tx("All required checks have passed")).toBe("所有必需的檢查均已通過");
+    expect(tx("SKILL.md is valid")).toBe("SKILL.md 校驗通過");
+    expect(tx("SKILL.md failed validation")).toBe("SKILL.md 校驗未通過");
+  });
+
+  it.each([
+    ["zh", "正在同步 Maven 项目", "正在同步 Gradle 项目", "正在同步 sbt 项目", "正在删除远程标签", "删除远程标签"],
+    ["zh-TW", "正在同步 Maven 專案", "正在同步 Gradle 專案", "正在同步 sbt 專案", "正在刪除遠端標籤", "刪除遠端標籤"],
+  ])("translates the background task titles in %s", async (locale, maven, gradle, sbt, tag, tagDone) => {
+    await setLocale(locale);
+    expect(tx("Syncing Maven projects")).toBe(maven);
+    expect(tx("Syncing Gradle projects")).toBe(gradle);
+    expect(tx("Syncing sbt projects")).toBe(sbt);
+    expect(tx("Deleting remote tag")).toBe(tag);
+    expect(txTemplate("Delete remote tag successful")).toBe(`${tagDone}成功`);
+    expect(tx`${txPart("Delete remote tag")} failed`).toBe(tagDone + (locale === "zh" ? "失败" : "失敗"));
+    expect(tx`${txPart("Delete remote branch")} failed`).toBe(
+      locale === "zh" ? "删除远程分支失败" : "刪除遠端分支失敗",
+    );
   });
 
   it("translates text built by the tx tag, again after the locale changes", async () => {
@@ -315,6 +352,8 @@ describe("catalogs", () => {
   const SAME_AS_ENGLISH = new Set([
     // The product name (Open In › OpenIDEA).
     "OpenIDEA",
+    // The Emmet abbreviation engine, whose name its settings page keeps.
+    "Emmet",
     // The feature name, as the agents call it.
     "Swarm",
     // Java's term: IDEA's Lambda gutter icon option keeps it untranslated.
@@ -323,14 +362,18 @@ describe("catalogs", () => {
     "camelCase",
     // Microsoft's product name, the .NET project menu's EF Core submenu.
     "Entity Framework Core",
-    // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
+    // PostgreSQL storage parameters and MySQL table options, the placeholders of Modify Table's Storage options field.
     "fillfactor=70, autovacuum_enabled=false",
+    "key_block_size=8, stats_persistent=1",
+    "pctfree=10, initrans=2",
     // The placeholder of an Xcode run configuration's project or workspace field.
     "App.xcodeproj",
     // An AVD's Android API level in the run device chooser, as Android Studio shows it in every locale.
     "API {level}",
     // A device connected over wireless debugging, the same word in Chinese, Japanese and Korean.
     "Wi-Fi",
+    // Unit symbol of the editor line-height unit selector, kept as written.
+    "px",
     // The Swift settings field naming the Xcode a project uses.
     "Xcode",
     // The Android settings page, named after the platform as in Android Studio.
@@ -340,12 +383,15 @@ describe("catalogs", () => {
     "macOS",
     // GitHub's product name, the title of its tool window.
     "GitHub Actions",
+    "EditorConfig",
     "Visual Studio",
     // The version control system's name, and a property name as a field's placeholder.
     "Subversion",
     "svn:ignore",
     "Flutter DevTools",
     "openidea-pair:…",
+    // The framework's name, as a live template group.
+    "Django",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
@@ -381,6 +427,9 @@ describe("catalogs", () => {
     "Java",
     "Python",
     "Python {short}",
+    // The Python import styles (from <module> import <name> / import <module>.<name>), syntax kept as written.
+    "from <module> import <name>",
+    "import <module>.<name>",
     "FastAPI",
     // The FastAPI configuration's Application placeholder.
     "main:app",
@@ -408,6 +457,8 @@ describe("catalogs", () => {
     "INSERT",
     "pg_restore",
     "psql",
+    "JavaDoc",
+    "Markdown",
     "JavaScript",
     "TypeScript",
     "Vue Router",
@@ -415,8 +466,9 @@ describe("catalogs", () => {
     "cProfile",
     "py-spy",
     "yappi",
-    // Python unittest: the runner's name and a dotted module placeholder.
+    // Python test frameworks: the runners' names and a dotted module placeholder.
     "unittest",
+    "pytest",
     "tests.test_models",
     "calc.py",
     "Pinia",
@@ -425,6 +477,8 @@ describe("catalogs", () => {
     "HTML",
     "CSS",
     "JSON",
+    "JSON Schema",
+    "JSON Schema URL",
     "YAML",
     "XML",
     "Maven",
@@ -463,6 +517,20 @@ describe("catalogs", () => {
     "MCP",
     // Example URL placeholder for Settings › Tools › Mobile Pairing › Relay URLs.
     "https://relay.example:3340",
+    // Live template context names kept as written: language, format and template names.
+    "TypeScript JSX",
+    "JavaScript JSX",
+    "C",
+    "C++",
+    "TOML",
+    "Dockerfile",
+    "Vue",
+    "Svelte",
+    "Zig",
+    "HTTP",
+    "Django HTML",
+    "Jinja HTML",
+    "JSX",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

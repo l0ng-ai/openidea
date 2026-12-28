@@ -157,6 +157,76 @@ describe("mouse navigation", () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
+  describe("middle-click autoscroll (#11975)", () => {
+    const rebindRectangle = () =>
+      useKeymap.setState({
+        preset: "intellij-windows",
+        overrides: { "editor.createRectangularSelectionOnMouseDrag": ["Alt+Shift+Button1"] },
+      });
+
+    it("cancels a plain middle press on Windows, so WebView2 starts no autoscroll, and still navigates", async () => {
+      usePlatform.setState({ os: "windows" });
+      rebindRectangle();
+      const event = click({ button: 1 });
+      expect(event.defaultPrevented).toBe(true);
+      view.contentDOM.dispatchEvent(new MouseEvent("mouseup", { button: 1, bubbles: true }));
+      await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+      expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "definition", true);
+    });
+
+    it("leaves a middle press that starts a rectangle to CodeMirror on Windows", () => {
+      usePlatform.setState({ os: "windows" });
+      useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+      expect(click({ button: 1 }).defaultPrevented).toBe(false);
+    });
+
+    it("cancels a middle press inside an existing selection on Windows when rectangular selection is active (#14274)", async () => {
+      usePlatform.setState({ os: "windows" });
+      useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+      view.setState(
+        EditorState.create({
+          doc: "service.run()",
+          selection: { anchor: 8, head: 11 },
+          extensions: [
+            lspDoc.of({ doc: 1, path: "/p/Main.java", language: "java", uiMode: "Java", readOnly: false }),
+            multiCaretMouse,
+            navigationExtension(),
+          ],
+        }),
+      );
+      document.getSelection()?.removeAllRanges();
+      const event = click({ button: 1, detail: 1 });
+      expect(event.defaultPrevented).toBe(true);
+      view.contentDOM.dispatchEvent(new MouseEvent("mouseup", { button: 1, bubbles: true }));
+      await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+      expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "definition", true);
+    });
+
+    it.each(["macos", "linux"] as const)("does not cancel a middle press inside a selection on %s", (os) => {
+      usePlatform.setState({ os });
+      useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+      view.setState(
+        EditorState.create({
+          doc: "service.run()",
+          selection: { anchor: 8, head: 11 },
+          extensions: [
+            lspDoc.of({ doc: 1, path: "/p/Main.java", language: "java", uiMode: "Java", readOnly: false }),
+            multiCaretMouse,
+            navigationExtension(),
+          ],
+        }),
+      );
+      document.getSelection()?.removeAllRanges();
+      expect(click({ button: 1, detail: 1 }).defaultPrevented).toBe(false);
+    });
+
+    it.each(["macos", "linux"] as const)("does not cancel a plain middle press on %s", (os) => {
+      usePlatform.setState({ os });
+      rebindRectangle();
+      expect(click({ button: 1 }).defaultPrevented).toBe(false);
+    });
+  });
+
   it.each([false, true])("does not navigate after a middle drag (returns to start: %s)", async (back) => {
     click({ button: 1, clientX: 10, clientY: 10 });
     document.dispatchEvent(new MouseEvent("mousemove", { buttons: 4, clientX: 30, clientY: 40 }));

@@ -12,11 +12,13 @@ pub mod adapter;
 pub mod attach;
 mod cargo;
 pub mod connection;
+mod console;
 mod debugpy;
 mod disassembly;
 mod dotnet_symbols;
 mod exception_classes;
 mod frame_source;
+mod hot_swap;
 mod java_evaluate;
 pub mod jdwp;
 mod js_cdp;
@@ -33,14 +35,12 @@ mod session;
 mod stream_trace;
 mod swiftpm;
 pub mod unity;
-#[cfg(any(windows, test))]
-#[cfg_attr(not(windows), allow(dead_code))]
-mod utf8_console;
 
 pub use dotnet_symbols::{fetch_source, set_cache_root, set_decompiler};
 
 use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
 use connection::{Connection, DapError};
+pub use console::SessionConsole;
 pub use disassembly::{Instruction, MAX_INSTRUCTIONS};
 pub use exception_classes::{ExceptionClassBreakpoint, ExceptionClassSupport};
 use futures::future::join_all;
@@ -79,6 +79,10 @@ pub struct LaunchConfig {
     pub args: Vec<String>,
     pub cwd: Option<ide_core::IpcPath>,
     pub env: BTreeMap<String, String>,
+    /// Start the debug adapter (and the program it launches) as administrator.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub elevated: bool,
     /// Adapter specific extra arguments as JSON text, merged into the launch request.
     /// A `"cargo": {"args": [...], "filter": {"name", "kind"}}` entry builds with cargo
     /// and launches the produced executable; `"debugServer": <port>` connects to an
@@ -96,6 +100,10 @@ pub struct Breakpoint {
     pub hit_condition: Option<String>,
     /// Logpoint message; when set the breakpoint logs instead of suspending.
     pub log_message: Option<String>,
+    /// Suspend only the thread that hit it (IDEA's "Suspend: Thread"), sent as the
+    /// `suspendPolicy: "thread"` extension java-analyzer honours; others suspend every thread.
+    #[serde(default)]
+    pub suspend_thread: bool,
     pub enabled: bool,
 }
 
@@ -106,6 +114,8 @@ pub struct Breakpoint {
 #[serde(rename_all = "camelCase")]
 pub struct FunctionBreakpoint {
     pub name: String,
+    /// The source file it was set in (`None`: added by name).
+    pub path: Option<String>,
     pub condition: Option<String>,
     pub hit_condition: Option<String>,
     pub enabled: bool,
@@ -117,6 +127,8 @@ pub struct FunctionBreakpoint {
 #[serde(rename_all = "camelCase")]
 pub struct DataBreakpoint {
     pub data_id: String,
+    /// The source file it was set in (`None`: added from a value in the debugger).
+    pub path: Option<String>,
     /// `read`, `write` or `readWrite` (adapter default when unset).
     pub access_type: Option<String>,
     pub condition: Option<String>,
@@ -185,6 +197,12 @@ pub struct DebugCapabilities {
     /// `evaluate` takes the `clipboard` context: the whole value as Copy Value should put it.
     #[serde(default)]
     pub clipboard_context: bool,
+    /// The execution point can be moved ([`DebugManager::set_next_statement`]).
+    #[serde(default)]
+    pub goto_targets: bool,
+    /// The session shows a core dump: its program can't be resumed, stepped or changed.
+    #[serde(default)]
+    pub core_dump: bool,
 }
 
 /// Result of [`DebugManager::redefine_classes`].
@@ -281,7 +299,8 @@ pub struct StackFrame {
     #[specta(optional)]
     pub source_url: Option<String>,
     /// Why the frame has no source to show: `symbols` (none loaded for its module) or
-    /// `source` (its symbols name a file that isn't on disk and can't be downloaded).
+    /// `source` (its symbols name a file that isn't on disk and can't be downloaded), or `file`
+    /// (a core dump's program was built from a file that isn't on disk).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub missing_source: Option<String>,
@@ -438,6 +457,7 @@ pub struct DebugManager {
     /// In-flight stops, by session: a second Stop sets `stop_force`, the waiting one kills.
     stopping: Mutex<HashMap<DebugSessionId, Arc<Session>>>,
     jvm_finder: Mutex<jvm_memory::JvmFinder>,
+    consoles: console::Consoles,
 }
 
 /// rdbg (Ruby's debug gem) starts the debuggee itself and ignores `launch`'s program,
@@ -495,6 +515,21 @@ fn bundles_debug(gemfile: &Path) -> bool {
     };
     // The bundle's gems are the lines indented by four spaces: `    debug (1.9.2)`.
     std::fs::read_to_string(lockfile).is_ok_and(|text| text.lines().any(|l| l.starts_with("    debug (")))
+}
+
+/// The language CodeLLDB formats and evaluates in when the configuration names none: Rust for a
+/// program or project of a Cargo package, else C++. Rust formatters can crash it on C++ values.
+fn codelldb_language(cwd: &Path, arguments: &Value) -> &'static str {
+    let program = arguments.get("program").and_then(Value::as_str).map(PathBuf::from).or_else(|| {
+        let pid = arguments.get("pid").and_then(Value::as_u64)?;
+        attach::exe_path(u32::try_from(pid).ok()?).map(PathBuf::from)
+    });
+    let in_cargo_package = |path: &Path| path.ancestors().any(|dir| dir.join("Cargo.toml").is_file());
+    if program.is_some_and(|program| in_cargo_package(&cwd.join(program))) || in_cargo_package(cwd) {
+        "rust"
+    } else {
+        "cpp"
+    }
 }
 
 /// Whether the debugged project depends on the Flutter SDK, so it must go
@@ -855,6 +890,22 @@ pub(crate) fn capabilities_from(caps: &Value) -> DebugCapabilities {
         disassemble: has("supportsDisassembleRequest"),
         instruction_stepping: has("supportsSteppingGranularity"),
         clipboard_context: has("supportsClipboardContext"),
+        goto_targets: false,
+        core_dump: false,
+    }
+}
+
+/// What only a running program has: Delve announces it before it knows it opens a core dump.
+fn remove_live_capabilities(caps: &mut Value) {
+    let Some(caps) = caps.as_object_mut() else { return };
+    for key in [
+        "supportsFunctionBreakpoints",
+        "supportsDataBreakpoints",
+        "supportsSetVariable",
+        "supportsSetExpression",
+        "exceptionBreakpointFilters",
+    ] {
+        caps.remove(key);
     }
 }
 
@@ -867,7 +918,36 @@ pub(crate) fn session_capabilities(session: &Session) -> DebugCapabilities {
     caps.js_page = js_debug::is_page(session);
     caps.live_evaluate = session.adapter == js_debug::ADAPTER;
     caps.stream_trace = stream_trace::available(session);
+    caps.goto_targets = can_set_next_statement(session);
+    caps.core_dump = session.core_dump;
     caps
+}
+
+/// CodeLLDB is left out: LLDB's `JumpToLine` goes to a line of another function when the current
+/// one has no code there, and the program then runs on with the wrong stack frame.
+fn can_set_next_statement(session: &Session) -> bool {
+    session.supports("supportsGotoTargetsRequest") && session.adapter != "codelldb"
+}
+
+/// Marks the frames whose source isn't on disk (the crashed program was often built elsewhere) and
+/// those of Go's runtime that Delve doesn't mark as `subtle`: it does so for the package `runtime`
+/// only, not for `internal/runtime/maps`, where a concurrent map write ends.
+fn annotate_core_dump_frames(frames: &mut [StackFrame]) {
+    let source = |f: &StackFrame| f.path.as_ref().map(|p| p.to_string_lossy().replace('\\', "/"));
+    let runtime = frames.iter().find(|f| f.name.starts_with("runtime.")).and_then(source);
+    let go_src = runtime.as_deref().and_then(|p| p.rsplit_once('/')?.0.strip_suffix("runtime"));
+    for frame in frames {
+        let Some(text) = source(frame) else { continue };
+        let in_runtime = go_src
+            .and_then(|src| text.strip_prefix(src))
+            .is_some_and(|p| p.starts_with("runtime/") || p.starts_with("internal/runtime/"));
+        if in_runtime && frame.presentation_hint.is_none() {
+            frame.presentation_hint = Some("subtle".into());
+        }
+        if !frame.path.as_ref().is_some_and(|p| p.is_file()) {
+            frame.missing_source = Some("file".into());
+        }
+    }
 }
 
 /// States of a file's line breakpoints that no session has been sent.
@@ -882,11 +962,33 @@ fn unsent(breakpoints: &[Breakpoint]) -> Vec<BreakpointState> {
         .collect()
 }
 
-/// States for breakpoints no session has verified yet.
-fn unverified(enabled: impl Iterator<Item = bool>) -> Vec<BreakpointState> {
+// Literals: the UI looks them up in the text catalogs.
+const METHODS_UNSUPPORTED: &str = "Method breakpoints are not supported by this debugger";
+const FIELDS_UNSUPPORTED: &str = "Field watchpoints are not supported by this debugger";
+
+/// States for breakpoints no session has verified yet; `reason`: why the enabled ones can't stop.
+fn unverified(enabled: impl Iterator<Item = bool>, reason: Option<&str>) -> Vec<BreakpointState> {
     enabled
-        .map(|e| BreakpointState { line: 0, verified: false, message: (!e).then(|| "Disabled".to_owned()) })
+        .map(|e| BreakpointState {
+            line: 0,
+            verified: false,
+            message: if e { reason.map(str::to_owned) } else { Some("Disabled".to_owned()) },
+        })
         .collect()
+}
+
+/// Says in java-analyzer's Debug console which enabled breakpoints of Java files it can't stop at:
+/// a short program is over before their icons show it.
+fn report_unsupported<'a>(s: &Session, kind: &str, enabled: impl Iterator<Item = (&'a str, Option<&'a str>)>) {
+    if s.adapter != adapter::JAVA_ANALYZER {
+        return;
+    }
+    let names: Vec<&str> =
+        enabled.filter(|(_, path)| path.is_some_and(|p| p.ends_with(".java"))).map(|(name, _)| name).collect();
+    if !names.is_empty() {
+        let output = format!("{kind} are not supported by {}: {}\n", s.adapter, names.join(", "));
+        s.emit(ide_core::event::DebugEvent::Output { category: "console".into(), output });
+    }
 }
 
 /// A step request's outcome; a failed one leaves no step pending, so the next stop keeps its reason.
@@ -1031,6 +1133,7 @@ impl DebugManager {
             exception_classes: Mutex::default(),
             stopping: Mutex::default(),
             jvm_finder: Mutex::new(Arc::new(jvm_memory::find_local_jvm)),
+            consoles: console::Consoles::default(),
         })
     }
 
@@ -1061,10 +1164,12 @@ impl DebugManager {
     }
 
     /// `owner`'s sessions that take breakpoint requests.
+    /// Sessions of `owner` that take breakpoint changes.
     fn configured_sessions(&self, owner: &str) -> Vec<Arc<Session>> {
         self.live_sessions()
             .into_iter()
             .filter(|s| s.owner.key == owner && s.configured.load(Ordering::Acquire) && !s.conn.is_closed())
+            .filter(|s| !s.core_dump)
             .collect()
     }
 
@@ -1075,6 +1180,16 @@ impl DebugManager {
             .filter(|s| owner.is_none_or(|o| s.owner.key == o))
             .map(|s| SessionInfo { id: s.id, name: s.name.clone(), adapter: s.adapter.clone(), parent: s.parent })
             .collect()
+    }
+
+    /// The last output of `owner`'s session `s`, also for a while after it ended.
+    pub fn console(&self, owner: &str, s: DebugSessionId) -> Option<SessionConsole> {
+        self.consoles.get(owner, s)
+    }
+
+    /// Id and name of `owner`'s sessions whose output is kept, oldest first.
+    pub fn consoles(&self, owner: &str) -> Vec<(DebugSessionId, String)> {
+        self.consoles.list(owner)
     }
 
     /// Whether `s` is live and currently suspended (a breakpoint, step or manual pause).
@@ -1145,6 +1260,9 @@ impl DebugManager {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        // Child sessions take their parent's owner, recording included.
+        let sink = self.consoles.recording(&owner.key, owner.sink);
+        let owner = SessionOwner { sink, ..owner };
         let mut arguments = launch_arguments(&config)?;
         if debugpy::listens(&config.adapter, &config.request, &arguments) {
             debugpy::require_free_port(&arguments).await?;
@@ -1226,6 +1344,19 @@ impl DebugManager {
             spec.server_host = server.host.clone();
             spec.server_preamble = server.preamble.clone();
         }
+        if config.elevated {
+            if config.request != "launch" {
+                return Err(IdeError::invalid(
+                    "running with elevated privileges is only available for launch configurations",
+                ));
+            }
+            if debug_server.is_some() {
+                return Err(IdeError::invalid(
+                    "running with elevated privileges cannot connect to an already running debug adapter",
+                ));
+            }
+            spec.elevated = true;
+        }
         if config.adapter == "gdb" && config.request == "launch" && debug_server.is_none() {
             // GDB's DAP env replaces the entire inferior environment. Ordinary run overrides
             // instead belong on the adapter process, which the inferior inherits. Explicit
@@ -1293,7 +1424,7 @@ impl DebugManager {
         }
         if config.adapter == "codelldb" {
             if arguments.get("sourceLanguages").is_none() {
-                arguments["sourceLanguages"] = json!(["rust"]);
+                arguments["sourceLanguages"] = json!([codelldb_language(&cwd, &arguments)]);
             }
             // The Debug Console and Evaluate Expression take expressions, as with every other
             // debugger; LLDB commands still run with a leading backtick.
@@ -1350,6 +1481,7 @@ impl DebugManager {
             pinned: None,
             resolve_lazy_variables: false,
             shared: false,
+            elevated: false,
         };
         let cancel = ide_core::CancellationToken::new();
         self.start_session(
@@ -1458,12 +1590,20 @@ impl DebugManager {
             Connection::start_with_output(io.reader, io.writer, Box::new(move |line| adapter::push_line(&stderr, line)))
         };
         let rdbg_pid = (adapter_name == "rdbg" && request == "launch")
-            .then(|| io.child.as_ref().and_then(tokio::process::Child::id))
+            .then(|| {
+                io.child
+                    .as_ref()
+                    .and_then(tokio::process::Child::id)
+                    .or_else(|| io.elevated.as_ref().map(|process| process.pid()))
+            })
             .flatten();
-        let mut session = Session::new(id, owner, name, adapter_name, parent, request, conn, spec, io.port, io.child);
+        let elevated = io.elevated;
+        let mut session =
+            Session::new(id, owner, name, adapter_name, parent, request, conn, spec, io.port, io.child, elevated);
         session.exception_classes = exception_classes;
         session.notebook_cells = notebook_cells;
         session.run = take_run_link(&mut arguments);
+        session.core_dump = session.adapter == "delve" && arguments.get("mode").is_some_and(|mode| mode == "core");
         let session = Arc::new(session);
         if let Some(launch_type) = arguments.get("type").and_then(Value::as_str) {
             let _ = session.launch_type.set(launch_type.to_owned());
@@ -1585,6 +1725,15 @@ impl DebugManager {
             arguments["projectRoot"] = json!(mirror.root());
             *s.kotlin_mirror.lock() = Some(mirror);
         }
+        if s.adapter == "java-debug"
+            && let Some(dirs) = arguments.as_object_mut().and_then(|a| a.remove("outputDirs"))
+        {
+            let paths = |v: &Value| -> Vec<PathBuf> {
+                v.as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect()
+            };
+            let class_paths = [paths(&arguments["classPaths"]), paths(&arguments["modulePaths"])].concat();
+            hot_swap::record_launch(s, class_paths, paths(&dirs)).await;
+        }
         let is_kotlin_lsp = s.adapter == kotlin_lsp::ADAPTER;
         let caps = s
             .conn
@@ -1611,7 +1760,11 @@ impl DebugManager {
                 INIT_TIMEOUT,
             )
             .await?;
-        *s.caps.lock() = if caps.is_object() { caps } else { json!({}) };
+        let mut caps = if caps.is_object() { caps } else { json!({}) };
+        if s.core_dump {
+            remove_live_capabilities(&mut caps);
+        }
+        *s.caps.lock() = caps;
 
         if s.adapter == adapter::JAVA_ANALYZER && s.request == "launch" {
             session::shorten_java_analyzer_classpath(s, &mut arguments)?;
@@ -1726,8 +1879,9 @@ impl DebugManager {
             .filter(|(path, _)| s.takes(path))
             .partition(|(_, b)| b.iter().any(|b| b.enabled));
         let sent = join_all(files.iter().map(|(path, bps)| s.send_breakpoints(path, bps, None))).await;
-        // Breakpoint states follow the owner's first session.
-        let first = self.live_sessions().into_iter().find(|f| f.owner.key == s.owner.key).map(|f| f.id) == Some(s.id);
+        // Breakpoint states follow the owner's first session that has breakpoints.
+        let first = self.live_sessions().into_iter().find(|f| f.owner.key == s.owner.key && !f.core_dump).map(|f| f.id)
+            == Some(s.id);
         let idle = idle.into_iter().map(|(path, bps)| (path, Ok(unsent(&bps))));
         for (path, result) in files.into_iter().map(|(path, _)| path).zip(sent).chain(idle) {
             match result {
@@ -1742,15 +1896,19 @@ impl DebugManager {
             }
         }
         let functions = self.function_breakpoints(&s.owner.key);
-        if !functions.is_empty()
-            && s.supports("supportsFunctionBreakpoints")
+        if !s.supports("supportsFunctionBreakpoints") {
+            let enabled = functions.iter().filter(|b| b.enabled).map(|b| (b.name.as_str(), b.path.as_deref()));
+            report_unsupported(s, "Method breakpoints", enabled);
+        } else if !functions.is_empty()
             && let Err(e) = s.send_function_breakpoints(&functions).await
         {
             tracing::debug!("setFunctionBreakpoints failed: {e}");
         }
         let data = self.data_breakpoints(&s.owner.key);
-        if !data.is_empty()
-            && s.supports("supportsDataBreakpoints")
+        if !s.supports("supportsDataBreakpoints") {
+            let enabled = data.iter().filter(|b| b.enabled).map(|b| (b.data_id.as_str(), b.path.as_deref()));
+            report_unsupported(s, "Field watchpoints", enabled);
+        } else if !data.is_empty()
             && let Err(e) = s.send_data_breakpoints(&data).await
         {
             tracing::debug!("setDataBreakpoints failed: {e}");
@@ -1766,6 +1924,24 @@ impl DebugManager {
         if s.supports("supportsConfigurationDoneRequest") {
             if s.adapter == kotlin::ADAPTER {
                 drop(s.conn.send_request("configurationDone", json!({})).await?);
+            } else if is_native(&s.adapter) {
+                // They answer once the program's modules are loaded, about a minute for Unreal: no
+                // time limit, as for the launch. After a failed launch the answer may never come.
+                let done = s.conn.request("configurationDone", Value::Null);
+                tokio::pin!(done);
+                match launch.as_mut().filter(|_| launch_result.is_none()) {
+                    Some(launch) => tokio::select! {
+                        r = &mut done => { r?; }
+                        r = launch => {
+                            r?;
+                            launch_result = Some(());
+                            done.await?;
+                        }
+                    },
+                    None => {
+                        done.await?;
+                    }
+                }
             } else {
                 s.conn.request_timeout("configurationDone", Value::Null, REQUEST_TIMEOUT).await?;
             }
@@ -1850,7 +2026,8 @@ impl DebugManager {
                 // with `simctl launch --wait-for-debugger`) ends it too: detached, the app can be
                 // left stopped with the SIGTERM the run's Stop sent while it was traced, and the
                 // simulator then holds its launch (and the next one) forever.
-                let ends_debuggee = s.request == "launch" || (terminate && s.run.is_some() && is_native(&s.adapter));
+                let ends_debuggee =
+                    (s.request == "launch" && !s.core_dump) || (terminate && s.run.is_some() && is_native(&s.adapter));
                 let _ = s
                     .conn
                     .request_timeout(
@@ -1874,6 +2051,9 @@ impl DebugManager {
             while !s.terminated.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
+            // java-analyzer's `terminate` ends the JVM it ran in the IDE's terminal: let it exit
+            // with its own status before the session's cleanup kills it.
+            crate::session::wait_for_program(s).await;
         }
         // An adapter answers `disconnect` before the program it launched has exited, and that
         // program keeps its port until it is gone. Reporting the session as terminated then
@@ -1901,7 +2081,8 @@ impl DebugManager {
         }
         s.conn.close();
         self.session_closed(s);
-        if s.adapter == "delve" && s.spec.server_host.is_none() {
+        // An opened core dump built nothing: a `__debug_bin` there may be the program it belongs to.
+        if s.adapter == "delve" && s.spec.server_host.is_none() && !s.core_dump {
             let cwd = s.spec.cwd.clone();
             tokio::task::spawn_blocking(move || remove_delve_binaries(&cwd));
         }
@@ -2183,6 +2364,14 @@ impl DebugManager {
             .await
             .map_err(|e| IdeError::internal(e.to_string()))?;
         }
+        if session.core_dump {
+            frames = tokio::task::spawn_blocking(move || {
+                annotate_core_dump_frames(&mut frames);
+                frames
+            })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        }
         Ok(frames)
     }
 
@@ -2418,7 +2607,11 @@ impl DebugManager {
         let program = program
             .as_mut()
             .ok_or_else(|| IdeError::invalid("The program doesn't read input from the debug console"))?;
-        program.write(text).map_err(|e| IdeError::internal(format!("cannot write to the program: {e}")))
+        program.write(text).map_err(|e| IdeError::internal(format!("cannot write to the program: {e}")))?;
+        if !program.echoes() {
+            session.emit(ide_core::event::DebugEvent::Output { category: "input".into(), output: text.to_owned() });
+        }
+        Ok(())
     }
 
     /// Flutter's DAP adapter: injects the changed sources into the running app.
@@ -2616,6 +2809,40 @@ impl DebugManager {
         Ok(())
     }
 
+    /// Set Next Statement: moves the execution point of `thread_id` to `line` (0-based) of `path`
+    /// without running the code in between. The adapter reports the new place with a stop.
+    pub async fn set_next_statement(
+        &self,
+        s: DebugSessionId,
+        thread_id: i64,
+        path: PathBuf,
+        line: u32,
+    ) -> IdeResult<()> {
+        let session = self.session(s)?;
+        if !can_set_next_statement(&session) {
+            return Err(IdeError::unavailable(format!(
+                "debug adapter `{}` cannot set the next statement",
+                session.adapter
+            )));
+        }
+        session.check_thread(thread_id)?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let source = json!({ "path": session.adapter_path(&path), "name": name });
+        let body = session
+            .conn
+            .request_timeout("gotoTargets", json!({ "source": source, "line": line + 1 }), REQUEST_TIMEOUT)
+            .await?;
+        let target = body
+            .pointer("/targets/0/id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| IdeError::not_found(format!("no statement to continue from on line {}", line + 1)))?;
+        session
+            .conn
+            .request_timeout("goto", json!({ "threadId": thread_id, "targetId": target }), REQUEST_TIMEOUT)
+            .await?;
+        Ok(())
+    }
+
     /// `count` bytes (at most [`MAX_READ`]) from `offset` bytes after `memory_reference`, which
     /// comes from a variable, an evaluation result or an earlier read's address.
     pub async fn read_memory(
@@ -2806,6 +3033,20 @@ impl DebugManager {
         Ok(())
     }
 
+    /// Gives a java-debug session the backend that reloads classes jdtls did not compile.
+    pub fn set_class_redefiner(
+        &self,
+        s: DebugSessionId,
+        redefiner: Arc<dyn ide_jvm_inspect::ClassRedefiner>,
+    ) -> IdeResult<()> {
+        let session = self.session(s)?;
+        if session.ended.is_cancelled() {
+            return Err(no_session(s));
+        }
+        hot_swap::set_redefiner(&session, redefiner);
+        Ok(())
+    }
+
     /// Traces the stream chain `plan` (the JSON of `ide_streams::RealRunPlan`) while the program
     /// runs it, from `thread_id` stopped where the chain starts. Leaves the thread stopped right
     /// after the chain's terminal operation. `cancel` stops keeping records; the program runs on.
@@ -2828,9 +3069,10 @@ impl DebugManager {
     }
 
     /// HotSwap: reloads the classes compiled since the session started (or since the
-    /// last reload) into the debuggee. java-debug follows its own build deltas; java-analyzer
-    /// tracks the class files under the given output directories (its own recorded ones when
-    /// none are given) by their modification time and size.
+    /// last reload) into the debuggee. java-debug reloads what changed in the output directories of
+    /// the session's launch (or those given), and follows its own build deltas when there are none;
+    /// java-analyzer tracks the class files under the given output directories (its own recorded
+    /// ones when none are given) by their modification time and size.
     pub async fn redefine_classes(
         &self,
         s: DebugSessionId,
@@ -2857,8 +3099,24 @@ impl DebugManager {
             let body = session.conn.request_timeout("redefineClasses", args, HOT_SWAP_TIMEOUT).await?;
             return Ok(java_analyzer_hot_swap_result(&body));
         }
+        let paths = |list: Option<Vec<String>>| list.unwrap_or_default().into_iter().map(PathBuf::from).collect();
+        if let Some(result) = hot_swap::redefine(&session, paths(output_dirs), paths(class_files)).await? {
+            return Ok(result);
+        }
         let body = session.conn.request_timeout("redefineClasses", json!({}), HOT_SWAP_TIMEOUT).await?;
         Ok(hot_swap_result(&body))
+    }
+
+    /// `owner`'s sessions that can still stop at a method breakpoint or field watchpoint, and
+    /// whether there are any but none has `capability`. One whose program has ended stays
+    /// configured until its adapter disconnects.
+    fn stopping_sessions(&self, owner: &str, capability: &str) -> (Vec<Arc<Session>>, bool) {
+        let mut sessions = self.configured_sessions(owner);
+        sessions.retain(|s| !s.terminated.load(Ordering::Acquire));
+        let running = !sessions.is_empty();
+        sessions.retain(|s| s.supports(capability));
+        let unsupported = running && sessions.is_empty();
+        (sessions, unsupported)
     }
 
     /// Stores `owner`'s method breakpoints (kept without a session, sent on start) and sends them
@@ -2870,10 +3128,8 @@ impl DebugManager {
     ) -> IdeResult<Vec<BreakpointState>> {
         self.breakpoints.lock().entry(owner.to_owned()).or_default().functions = list.clone();
         let mut result = None;
-        for s in self.configured_sessions(owner) {
-            if !s.supports("supportsFunctionBreakpoints") {
-                continue;
-            }
+        let (sessions, unsupported) = self.stopping_sessions(owner, "supportsFunctionBreakpoints");
+        for s in sessions {
             match s.send_function_breakpoints(&list).await {
                 Ok(states) => {
                     result.get_or_insert(states);
@@ -2881,7 +3137,8 @@ impl DebugManager {
                 Err(e) => tracing::debug!("setFunctionBreakpoints on session {} failed: {e}", s.id.0),
             }
         }
-        Ok(result.unwrap_or_else(|| unverified(list.iter().map(|b| b.enabled))))
+        let reason = unsupported.then_some(METHODS_UNSUPPORTED);
+        Ok(result.unwrap_or_else(|| unverified(list.iter().map(|b| b.enabled), reason)))
     }
 
     /// Stores `owner`'s field watchpoints and sends them to each of its configured sessions that
@@ -2893,10 +3150,8 @@ impl DebugManager {
     ) -> IdeResult<Vec<BreakpointState>> {
         self.breakpoints.lock().entry(owner.to_owned()).or_default().data = list.clone();
         let mut result = None;
-        for s in self.configured_sessions(owner) {
-            if !s.supports("supportsDataBreakpoints") {
-                continue;
-            }
+        let (sessions, unsupported) = self.stopping_sessions(owner, "supportsDataBreakpoints");
+        for s in sessions {
             match s.send_data_breakpoints(&list).await {
                 Ok(states) => {
                     result.get_or_insert(states);
@@ -2904,7 +3159,8 @@ impl DebugManager {
                 Err(e) => tracing::debug!("setDataBreakpoints on session {} failed: {e}", s.id.0),
             }
         }
-        Ok(result.unwrap_or_else(|| unverified(list.iter().map(|b| b.enabled))))
+        let reason = unsupported.then_some(FIELDS_UNSUPPORTED);
+        Ok(result.unwrap_or_else(|| unverified(list.iter().map(|b| b.enabled), reason)))
     }
 
     /// Whether (and how) `name` in the variables container `container` can be watched.

@@ -1,5 +1,6 @@
 //! Native notebook operations shared by desktop IPC and the remote dispatcher.
 use crate::Host;
+use crate::notebook::NotebookEditResult;
 pub use crate::notebook::NotebookOutputEvent;
 use crate::ops::Channel;
 use ide_command::command;
@@ -38,7 +39,7 @@ pub async fn notebook_edit(
     id: String,
     version: u32,
     edit: NotebookEdit,
-) -> IdeResult<NotebookSnapshot> {
+) -> IdeResult<NotebookEditResult> {
     let notebooks = host.project(window)?.notebooks.clone();
     host.blocking(move || notebooks.edit(&id, version, edit)).await
 }
@@ -197,6 +198,7 @@ pub async fn notebook_debug_start(
         port: None,
         stderr: Default::default(),
         program_output: None,
+        elevated: None,
     };
     let owner = ide_dap::SessionOwner::new(host.owner_window(window), host.window_sink(window));
     let arguments = serde_json::json!({ "justMyCode": just_my_code });

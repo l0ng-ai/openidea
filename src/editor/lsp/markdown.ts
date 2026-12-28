@@ -10,8 +10,9 @@ import { openCodeLocation } from "@/editor/api";
 import { useMemo, useSyncExternalStore } from "react";
 import { LanguageDescription, type Language } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
-import { classHighlighter, highlightTree } from "@lezer/highlight";
+import { classHighlighter, highlightTree, tagHighlighter, tags } from "@lezer/highlight";
 import type { Markup } from "@/bindings";
+import { ownModes } from "@/editor/core/cm/languages";
 import { openExternalUrl } from "@/platform/openUrl";
 import { onOtherShare } from "@/platform/paths";
 import { useProject } from "@/platform/project";
@@ -34,7 +35,19 @@ export function loadMarkdown(): Promise<Parser> {
 
 /** Loads the parser once the app is idle, so the first hover does not wait for it. */
 export function prefetchMarkdown() {
-  const load = () => void loadMarkdown().catch(() => {});
+  const load = () => {
+    if (document.hidden) {
+      document.addEventListener(
+        "visibilitychange",
+        () => {
+          if (!document.hidden) prefetchMarkdown();
+        },
+        { once: true },
+      );
+      return;
+    }
+    void loadMarkdown().catch(() => {});
+  };
   if (typeof requestIdleCallback === "function") requestIdleCallback(load, { timeout: 5000 });
   else setTimeout(load, 2000);
 }
@@ -64,8 +77,8 @@ function escapeHtml(s: string): string {
 }
 
 /** Sanitized HTML; plain text while the Markdown parser is still loading. */
-export function markupToHtml(m: Markup, passive = true): string {
-  if (m.kind === "markdown" && parser) return parser.markdownToSafeHtml(m.value, passive);
+export function markupToHtml(m: Markup, passive = true, language: string | null = null): string {
+  if (m.kind === "markdown" && parser) return parser.markdownToSafeHtml(m.value, passive, language);
   if (m.kind === "markdown") void loadMarkdown().catch(() => {});
   return plainHtml(m.value);
 }
@@ -99,15 +112,27 @@ export function declarationSummary(
 
 const langCache = new Map<string, LanguageDescription | null>();
 
+/** By name or alias; the editor's own modes add what `@codemirror/language-data` has no grammar for. */
 function findLanguage(name: string): LanguageDescription | null {
   const key = name.toLowerCase();
-  if (!langCache.has(key)) langCache.set(key, LanguageDescription.matchLanguageName(languages, key, true));
+  if (!langCache.has(key)) {
+    const known = LanguageDescription.matchLanguageName(languages, key, true);
+    // A loose match in the first list wins only when the second has no such name.
+    const own = ownModes.find((l) => l.name.toLowerCase() === key || l.alias.includes(key));
+    langCache.set(key, own && !isNamed(known, key) ? own : known);
+  }
   return langCache.get(key) ?? null;
 }
 
+const isNamed = (l: LanguageDescription | null, key: string) =>
+  !!l && (l.name.toLowerCase() === key || l.alias.includes(key));
+
 export function languageForPath(path: string): string | null {
   const name = path.slice(path.lastIndexOf("/") + 1);
-  return LanguageDescription.matchFilename(languages, name)?.name ?? null;
+  return (
+    (LanguageDescription.matchFilename(languages, name) ?? LanguageDescription.matchFilename(ownModes, name))?.name ??
+    null
+  );
 }
 
 export interface CodeToken {
@@ -121,6 +146,9 @@ export interface CodeToken {
 export async function highlightTokens(text: string, language: string | null): Promise<CodeToken[]> {
   return (await codeHighlighter(text, language))?.(0, text.length) ?? [];
 }
+
+/** `classHighlighter` has no class for markup tags; the editor colours them apart from types. */
+const tagNames = tagHighlighter([{ tag: [tags.tagName, tags.angleBracket], class: "tok-tagName" }]);
 
 /**
  * Parses `text` once; the result gives the highlighted ranges (positions in
@@ -144,7 +172,7 @@ export async function codeHighlighter(
       const out: CodeToken[] = [];
       highlightTree(
         tree,
-        classHighlighter,
+        [classHighlighter, tagNames],
         (a, b, cls) => {
           const s = Math.max(a, from);
           const e = Math.min(b, to);
@@ -296,7 +324,7 @@ export function openDocLink(href: string) {
   if (target) {
     void openCodeLocation(target.path, { line: target.line, col: target.col });
   } else if (/^https?:\/\//i.test(href)) {
-    void openExternalUrl(href).catch(() => {});
+    void openExternalUrl(href, { allowHandlers: true }).catch(() => {});
   }
 }
 
@@ -324,12 +352,12 @@ export function renderMarkup(
 ): HTMLElement {
   const dom = document.createElement("div");
   dom.className = `cm-lsp-markdown ${selectableText}`;
-  dom.innerHTML = markupToHtml(m, passive);
+  dom.innerHTML = markupToHtml(m, passive, fallbackLanguage);
   highlightBlocks(dom, fallbackLanguage, prepareSignature);
   if (m.kind === "markdown" && !parser) {
     void loadMarkdown()
       .then(() => {
-        dom.innerHTML = markupToHtml(m, passive);
+        dom.innerHTML = markupToHtml(m, passive, fallbackLanguage);
         highlightBlocks(dom, fallbackLanguage, prepareSignature);
       })
       .catch(() => {});

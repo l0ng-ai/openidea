@@ -52,6 +52,83 @@ describe("surround with entries", () => {
     expect(descriptions(false, true)).toEqual(["(expr)", "!(expr)"]);
   });
 
+  it("wraps Swift in statements that compile", () => {
+    const swift = surroundersFor("swift", { lines: true, inline: false });
+    expect(swift.map((s) => [s.description, s.body])).toEqual([
+      ["if", "if $COND$ {\n\t$SELECTION$\n}$END$"],
+      ["if / else", "if $COND$ {\n\t$SELECTION$\n} else {\n\t$END$\n}"],
+      ["while", "while $COND$ {\n\t$SELECTION$\n}$END$"],
+      ["repeat / while", "repeat {\n\t$SELECTION$\n} while ($COND$)$END$"],
+      ["do { }", "do {\n\t$SELECTION$\n}$END$"],
+    ]);
+    expect(surroundersFor("swift", { lines: false, inline: true }).map((s) => s.description)).toEqual([
+      "(expr)",
+      "!(expr)",
+    ]);
+  });
+
+  it.each(["c", "cpp", "csharp", "scala", "dart", "objective-c"])("keeps do / while for %s", (language) => {
+    const labels = surroundersFor(language, { lines: true, inline: false }).map((s) => s.description);
+    expect(labels).toEqual(["if", "if / else", "while", "do / while", "{ }"]);
+  });
+
+  it("offers the PHP statements PhpStorm does", () => {
+    const labels = surroundersFor("php", { lines: true, inline: false }).map((s) => s.description);
+    expect(labels.slice(0, 8)).toEqual([
+      "if",
+      "if / else",
+      "while",
+      "do / while",
+      "for",
+      "foreach",
+      "try / catch",
+      "function",
+    ]);
+    expect(surroundersFor("php", { lines: false, inline: true }).map((s) => s.description)).toEqual([
+      "(expr)",
+      "!(expr)",
+    ]);
+  });
+
+  it.each(["django-html", "jinja-html", "jinja"])("offers template tag surrounders for %s", (language) => {
+    const statements = surroundersFor(language, { lines: true, inline: false });
+    expect(statements.map((s) => [s.description, s.body])).toEqual([
+      ["if", "{% if $COND$ %}\n\t$SELECTION$\n{% endif %}$END$"],
+      ["for", "{% for $ITEM$ in $ITEMS$ %}\n\t$SELECTION$\n{% endfor %}$END$"],
+      ["with", "{% with $NAME$=$VALUE$ %}\n\t$SELECTION$\n{% endwith %}$END$"],
+      ["block", "{% block $NAME$ %}\n\t$SELECTION$\n{% endblock %}$END$"],
+    ]);
+    expect(statements.map((s) => s.variables)).toEqual([
+      [{ name: "COND", defaultValue: '"condition"' }],
+      [
+        { name: "ITEM", defaultValue: '"item"' },
+        { name: "ITEMS", defaultValue: '"items"' },
+      ],
+      [
+        { name: "NAME", defaultValue: '"name"' },
+        { name: "VALUE", defaultValue: '"value"' },
+      ],
+      [{ name: "NAME", defaultValue: '"block"' }],
+    ]);
+    expect(surroundersFor(language, { lines: false, inline: true }).map((s) => [s.description, s.body])).toEqual([
+      ["{{ }}", "{{ $SELECTION$ }}$END$"],
+    ]);
+    expect(surroundersFor(language, { lines: true, inline: true }).map((s) => s.kind)).toEqual([
+      "statement",
+      "statement",
+      "statement",
+      "statement",
+      "expression",
+    ]);
+  });
+
+  it("leaves plain HTML and text without template tag surrounders", () => {
+    for (const language of ["html", "plaintext", "text"]) {
+      expect(surroundersFor(language, { lines: true, inline: false })).toEqual([]);
+      expect(surroundersFor(language, { lines: false, inline: true })).toEqual([]);
+    }
+  });
+
   it("filters statement and expression surrounders by the selection", () => {
     const kinds = (lines: boolean, inline: boolean) =>
       new Set(surroundersFor("typescript", { lines, inline }).map((s) => s.kind));

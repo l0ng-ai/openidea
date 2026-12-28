@@ -34,7 +34,13 @@ const SCAN_CHUNK: usize = 4 << 20;
 #[derive(Clone)]
 pub(crate) enum Execution {
     Host,
-    Container { id: String, config: PathBuf, argv: Vec<String> },
+    /// `config` is the configuration of the project at `folder`.
+    Container {
+        id: String,
+        folder: PathBuf,
+        config: PathBuf,
+        argv: Vec<String>,
+    },
 }
 
 impl Execution {
@@ -169,11 +175,11 @@ impl AgentRuns {
         }
         let (program, args) = match &state.execution {
             Execution::Host => shell_invocation(config.extras.params.get(SHELL_PARAM).map(String::as_str), &line),
-            Execution::Container { config, argv, .. } => {
+            Execution::Container { folder, config, argv, .. } => {
                 if state.command != line {
                     return Err(unavailable());
                 }
-                crate::mcp::tool::ensure_inside(root, config)?;
+                crate::mcp::tool::ensure_inside(folder, config)?;
                 let (program, args) = argv.split_first().ok_or_else(unavailable)?;
                 (program.clone(), args.to_vec())
             }
@@ -971,6 +977,7 @@ mod tests {
     fn container_execution(root: &Path, id: &str) -> Execution {
         Execution::Container {
             id: id.to_owned(),
+            folder: root.to_path_buf(),
             config: root.join(".devcontainer.json"),
             argv: ["devcontainer", "exec", "--container-id", id, "sh", "-c", "echo 'a b'"].map(str::to_owned).to_vec(),
         }

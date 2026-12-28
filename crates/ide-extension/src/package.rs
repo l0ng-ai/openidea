@@ -259,7 +259,7 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<Unpacked, String> {
 
 // ---- index -------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Index {
     pub format: u32,
@@ -323,8 +323,40 @@ pub struct PluginIcon {
     pub dark: Option<String>,
 }
 
-/// A published plugin version.
+/// The average of a plugin's reviews (1–5 stars) and how many there are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexRating {
+    #[specta(type = specta_typescript::Number)]
+    pub average: f64,
+    pub count: u32,
+}
+
+/// A plugin version's screenshots: a zip the IDE reads when the listing is opened, so the
+/// index stays small and nothing is requested from the author's site.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotBundle {
+    /// Relative to the index, or an absolute URL.
+    pub download: String,
+    /// SHA-256 of the file, hex.
+    pub sha256: String,
+    pub images: Vec<IndexScreenshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexScreenshot {
+    /// Its name in the bundle.
+    pub file: String,
+    pub alt: String,
+    /// Localized `alt` keyed by BCP 47 language tag.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub alt_locales: BTreeMap<String, String>,
+}
+
+/// A published plugin version.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexEntry {
     pub id: String,
@@ -368,13 +400,48 @@ pub struct IndexEntry {
     /// Downloads of the plugin's packages, as counted by whoever serves them.
     #[serde(default)]
     pub downloads: Option<u64>,
+    /// What its reviews add up to, once there are enough of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<IndexRating>,
+    /// The manifest's `[[screenshots]]`, in a file of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshots: Option<ScreenshotBundle>,
+    /// First listing of this plugin in the registry, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<u64>,
+    /// First listing of this particular version, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
     /// Picked by the marketplace's maintainers.
     #[serde(default)]
     pub featured: bool,
     /// Project-relative paths whose presence makes the plugin worth suggesting
-    /// (`pom.xml`, `config/routes.rb`).
+    /// (`pom.xml`, `config/routes.rb`), or `*.<extension>` patterns matching files
+    /// in any folder (`*.pio`).
     #[serde(default)]
     pub suggest: Vec<String>,
+    /// The manifest's `[[depends]]`. Empty in an index written before it was listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends: Vec<IndexDependency>,
+}
+
+/// A plugin a listed version depends on. Unlike the manifest's declaration it
+/// accepts unknown fields: a later index may say more about it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexDependency {
+    pub id: String,
+    /// Semver requirement on its version; none accepts any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+}
+
+impl From<&crate::Dependency> for IndexDependency {
+    fn from(dep: &crate::Dependency) -> Self {
+        Self { id: dep.id.clone(), version: dep.version.clone(), optional: dep.optional }
+    }
 }
 
 impl IndexEntry {
@@ -383,7 +450,7 @@ impl IndexEntry {
         crate::engine_compatible(&self.engine, false)
     }
 
-    fn semver(&self) -> Option<semver::Version> {
+    pub(crate) fn semver(&self) -> Option<semver::Version> {
         semver::Version::parse(&self.version).ok()
     }
 }
@@ -745,9 +812,43 @@ mod tests {
             notes: None,
             notes_locales: BTreeMap::new(),
             downloads: None,
+            rating: None,
+            screenshots: None,
+            published_at: None,
+            updated_at: None,
             featured: false,
             suggest: Vec::new(),
+            depends: Vec::new(),
         }
+    }
+
+    #[test]
+    fn dependencies_are_optional_in_the_index_and_may_carry_later_fields() {
+        let mut json = serde_json::to_value(entry("acme.a", "acme")).unwrap();
+        assert!(json.get("depends").is_none(), "an entry without any reads like an older index");
+        json["depends"] = serde_json::json!([
+            { "id": "acme.base", "version": "^1.0", "later": true },
+            { "id": "acme.extra", "optional": true },
+        ]);
+        let read: IndexEntry = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            read.depends,
+            [
+                IndexDependency { id: "acme.base".into(), version: Some("^1.0".into()), optional: false },
+                IndexDependency { id: "acme.extra".into(), version: None, optional: true },
+            ]
+        );
+    }
+
+    #[test]
+    fn listing_dates_round_trip_through_the_index() {
+        let mut json = serde_json::to_value(entry("acme.a", "acme")).unwrap();
+        assert!(json.get("publishedAt").is_none() && json.get("updatedAt").is_none());
+        json["publishedAt"] = 1700000000.into();
+        json["updatedAt"] = 1700010000.into();
+        let plugin: IndexEntry = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!((plugin.published_at, plugin.updated_at), (Some(1700000000), Some(1700010000)));
+        assert_eq!(serde_json::to_value(plugin).unwrap(), json);
     }
 
     #[test]

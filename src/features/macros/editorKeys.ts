@@ -7,10 +7,7 @@ import {
   cursorCharRight,
   cursorDocEnd,
   cursorDocStart,
-  cursorGroupLeft,
-  cursorGroupRight,
   cursorLineBoundaryBackward,
-  cursorLineBoundaryForward,
   cursorPageDown,
   cursorPageUp,
   deleteCharBackward,
@@ -24,15 +21,22 @@ import {
   selectCharRight,
   selectDocEnd,
   selectDocStart,
-  selectGroupLeft,
-  selectGroupRight,
   selectLineBoundaryBackward,
   selectLineBoundaryForward,
   selectPageDown,
   selectPageUp,
 } from "@codemirror/commands";
 import type { Command } from "@codemirror/view";
+import { moveByWord } from "@/editor/core/cm/editing";
+import { cursorLineEnd } from "@/editor/core/cm/smartKeys";
 import { cursorLineDown, cursorLineUp, selectLineDown, selectLineUp } from "@/editor/core/cm/verticalMotion";
+import { wordMoveMode } from "@/platform/editorSettings";
+
+/** The word move the editor runs with the current settings (Caret Movement, CamelHumps). */
+const wordMove =
+  (side: "left" | "right", extend = false): Command =>
+  (view) =>
+    moveByWord(side, extend, wordMoveMode())(view);
 
 /** Recorded key name (`Shift+ArrowLeft`, `Alt+Backspace`) → command. */
 export const EDITOR_KEY_COMMANDS: Record<string, Command> = {
@@ -51,12 +55,12 @@ export const EDITOR_KEY_COMMANDS: Record<string, Command> = {
   "Shift+ArrowRight": selectCharRight,
   "Shift+ArrowUp": selectLineUp,
   "Shift+ArrowDown": selectLineDown,
-  "Alt+ArrowLeft": cursorGroupLeft,
-  "Alt+ArrowRight": cursorGroupRight,
-  "Alt+Shift+ArrowLeft": selectGroupLeft,
-  "Alt+Shift+ArrowRight": selectGroupRight,
+  "Alt+ArrowLeft": wordMove("left"),
+  "Alt+ArrowRight": wordMove("right"),
+  "Alt+Shift+ArrowLeft": wordMove("left", true),
+  "Alt+Shift+ArrowRight": wordMove("right", true),
   Home: cursorLineBoundaryBackward,
-  End: cursorLineBoundaryForward,
+  End: cursorLineEnd,
   "Shift+Home": selectLineBoundaryBackward,
   "Shift+End": selectLineBoundaryForward,
   PageUp: cursorPageUp,
@@ -64,7 +68,7 @@ export const EDITOR_KEY_COMMANDS: Record<string, Command> = {
   "Shift+PageUp": selectPageUp,
   "Shift+PageDown": selectPageDown,
   "Meta+ArrowLeft": cursorLineBoundaryBackward,
-  "Meta+ArrowRight": cursorLineBoundaryForward,
+  "Meta+ArrowRight": cursorLineEnd,
   "Meta+Shift+ArrowLeft": selectLineBoundaryBackward,
   "Meta+Shift+ArrowRight": selectLineBoundaryForward,
   "Meta+ArrowUp": cursorDocStart,
@@ -73,8 +77,8 @@ export const EDITOR_KEY_COMMANDS: Record<string, Command> = {
   "Ctrl+End": cursorDocEnd,
   "Ctrl+Shift+Home": selectDocStart,
   "Ctrl+Shift+End": selectDocEnd,
-  "Ctrl+ArrowLeft": cursorGroupLeft,
-  "Ctrl+ArrowRight": cursorGroupRight,
+  "Ctrl+ArrowLeft": wordMove("left"),
+  "Ctrl+ArrowRight": wordMove("right"),
 };
 
 /** The recorded name of a key event, or null when it is not an editor key a macro records. */

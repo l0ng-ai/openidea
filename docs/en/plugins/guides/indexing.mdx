@@ -159,10 +159,10 @@ excluded, since their ranges may cover an annotation or a whole line.
 - Reloading, disabling or a failing plugin drops its graph. Nothing is answered from a
   document version older than the editor's.
 
-Limits: 2 MiB per document, 20,000 files per graph, 4,096 definitions and references and
-4,096 markers per document, 256 aliases, 200,000 entries per graph, 16 project/window
+Limits: 2 MiB per document, 50,000 files per graph, 4,096 definitions and references and
+4,096 markers per document, 256 aliases, 1,000,000 entries per graph, 16 project/window
 graphs and 256 candidates per lookup. A document over a limit is not indexed; editing is
-never blocked. In a larger project the graph covers the first 20,000 matching files by path,
+never blocked. In a larger project the graph covers the first 50,000 matching files by path,
 and the others are skipped.
 
 To try the fixture, build it with `plugins/build.sh crates/ide-plugin/tests/fixtures/indexer`

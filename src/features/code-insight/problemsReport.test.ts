@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Diagnostic, FileProblems } from "@/bindings";
 
 const state = vi.hoisted(() => ({
+  tauri: true,
   trusted: true as boolean | undefined,
   projectChanged: () => {},
   trustChanged: () => {},
@@ -11,6 +12,7 @@ const state = vi.hoisted(() => ({
 const reports = vi.hoisted(() => [] as [boolean, FileProblems[]][]);
 vi.mock("@/platform/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/ipc")>()),
+  isTauri: () => state.tauri,
   call: (promise: Promise<unknown>) => promise,
   commands: {
     mcpReportProblems: async (reset: boolean, files: FileProblems[]) => {
@@ -62,6 +64,7 @@ describe("reportProblems", () => {
     clearProblems();
     reports.length = 0;
     state.report.mockReset();
+    state.tauri = true;
     state.trusted = true;
     applyDiagnosticsEvent("/p/a.rs", "ra", [d(1), d(2)]);
     stop = reportProblems();
@@ -69,6 +72,16 @@ describe("reportProblems", () => {
   afterEach(() => {
     stop();
     vi.useRealTimers();
+  });
+
+  it("does no reporting or retries without a Tauri runtime", async () => {
+    stop();
+    state.tauri = false;
+    reports.length = 0;
+    stop = reportProblems();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reports).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it.each(["projectChanged", "remoteChanged"] as const)("resends the full snapshot after %s", async (change) => {

@@ -1802,7 +1802,7 @@ fn checkout_of_a_branch_held_by_another_worktree_reports_it_and_changes_nothing(
     let repo = fx.repo();
     let none = CheckoutOptions::default();
     // As git names it: no `\\?\` prefix on Windows.
-    let linked_path = dunce::canonicalize(&linked).unwrap();
+    let linked_path = ide_core::canonicalize(&linked).unwrap();
 
     // From the main worktree, the branch the linked worktree has checked out.
     let outcome = repo.checkout_with("topic", false, &none).unwrap();
@@ -1822,7 +1822,7 @@ fn checkout_of_a_branch_held_by_another_worktree_reports_it_and_changes_nothing(
     let linked_repo = Repo::discover(&linked).unwrap().unwrap();
     linked_repo.set_execution_allowed(true);
     let outcome = linked_repo.checkout_with("main", false, &none).unwrap();
-    let main_path = dunce::canonicalize(&fx.dir).unwrap();
+    let main_path = ide_core::canonicalize(&fx.dir).unwrap();
     assert_eq!(outcome, CheckoutOutcome::CheckedOutInWorktree { branch: "main".into(), path: main_path });
     assert_eq!(linked_repo.branch_info().unwrap().head.as_deref(), Some("topic"));
 
@@ -2239,6 +2239,31 @@ fn pending_changes_show_what_the_commit_would_hold_without_touching_the_index() 
     let total: usize = cut.iter().filter_map(|c| c.diff.as_ref()).map(String::len).sum();
     assert!(total <= 40 && cut.iter().any(|c| c.truncated));
     assert!(cut.iter().filter_map(|c| c.diff.as_ref()).all(|d| d.is_empty() || d.ends_with('\n')));
+}
+
+#[test]
+fn partial_staging_quotes_the_whole_prefixed_path() {
+    let fx = Fixture::new();
+    let names = [
+        "my dir/file name.txt",
+        #[cfg(unix)]
+        "quoted\t\"file\".txt",
+    ];
+    let base = "one\ntwo\nthree\n";
+    let edited = "ONE\ntwo\nTHREE\n";
+    for name in names {
+        fx.write(name, base);
+    }
+    fx.commit_all("base");
+    let repo = fx.repo();
+    for name in names {
+        fx.write(name, edited);
+        let patch = build_partial_patch(name, base, edited, &[0]);
+        repo.stage_patch(&patch, &|_| Ok(encoding_rs::UTF_8)).unwrap();
+        let staged = repo.file_at(&fx.path(name), Some(":0"), encoding_rs::UTF_8).unwrap().unwrap();
+        assert_eq!(staged, "ONE\ntwo\nthree\n");
+        assert_eq!(std::fs::read_to_string(fx.path(name)).unwrap(), edited);
+    }
 }
 
 #[test]
@@ -2674,6 +2699,53 @@ fn utf16_and_utf8_boms_survive_partial_staging() {
         repo.stage_hunks(&path, &changed, &[0], encoding).unwrap();
         assert_eq!(repo.file_bytes_at(&path, Some(":0")).unwrap().unwrap(), bytes(&changed));
     }
+}
+
+#[test]
+fn a_part_of_a_file_with_a_clean_filter_is_not_staged_unfiltered() {
+    let fx = Fixture::new();
+    fx.write(".gitattributes", "*.secret filter=mask\n*.off filter=missing\n");
+    fx.git(&["config", "filter.mask.clean", "tr a-y b-z"]);
+    let (old, new) = ("one\ntwo\n", "one\nchanged\n");
+    for name in ["a.secret", "a.off"] {
+        fx.write(name, old);
+    }
+    fx.commit_all("base");
+    let repo = fx.repo();
+    let staged = |name: &str| fx.git(&["show", &format!(":{name}")]);
+    let masked = staged("a.secret");
+    assert_ne!(masked.trim(), old.trim(), "the filter ran");
+    let utf8 = |_: &Path| Ok(encoding_rs::UTF_8);
+    for name in ["a.secret", "new.secret"] {
+        let path = fx.path(name);
+        fx.write(name, new);
+        let patch = build_partial_patch(name, "", new, &[0]);
+        let options = CommitOptions {
+            partial: vec![PartialCommitFile {
+                path: path.clone().into(),
+                hunks: vec![range(&diff_hunks(old, new)[0])],
+                line_hunks: Vec::new(),
+                prepared: None,
+            }],
+            ..Default::default()
+        };
+        for refused in [
+            repo.stage_hunks(&path, new, &[0], encoding_rs::UTF_8).unwrap_err(),
+            repo.stage_patch(&patch, &utf8).unwrap_err(),
+            repo.commit_with("partial", &options, &utf8).unwrap_err(),
+        ] {
+            assert!(refused.message.contains("Git filter `mask`"), "{name}: {}", refused.message);
+        }
+    }
+    assert_eq!(staged("a.secret"), masked);
+    assert_eq!(fx.git(&["ls-files", "new.secret"]), "");
+    assert_eq!(fx.git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+    // The whole file goes through the filter, and a filter that isn't set up doesn't count.
+    repo.stage(&[fx.path("a.secret")]).unwrap();
+    assert!(!staged("a.secret").contains("changed"));
+    fx.write("a.off", new);
+    repo.stage_hunks(&fx.path("a.off"), new, &[0], encoding_rs::UTF_8).unwrap();
+    assert_eq!(staged("a.off").trim(), new.trim());
 }
 
 #[test]

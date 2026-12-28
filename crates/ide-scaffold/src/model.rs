@@ -212,7 +212,7 @@ impl FileDef {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) struct StepDef {
     /// Shown while the step runs.

@@ -7,7 +7,9 @@ export interface OutlineNode {
   item: OutlineItem;
   children: OutlineNode[];
   /** Show Inherited: a supertype's member, declared in `path` by `owner`. */
-  inherited?: { path: string; owner: string };
+  inherited?: { path: string; owner: string; kind?: OutlineItem["kind"]; selection?: Pos };
+  /** Methods by Defining Type: a synthetic row for the supertype declaring its children. */
+  group?: { owner: string; path: string; selection?: Pos };
 }
 
 /** Stable keys: parent key + name + occurrence index among same-named siblings. */
@@ -40,11 +42,63 @@ export function withInherited(
         key: `${n.key}/inherited:${id}${k ? `#${k}` : ""}`,
         item: m.item,
         children: [],
-        inherited: { path: m.path, owner: m.owner },
+        inherited: {
+          path: m.path,
+          owner: m.owner,
+          ...(m.ownerKind ? { kind: m.ownerKind } : {}),
+          ...(m.ownerSelection ? { selection: m.ownerSelection } : {}),
+        },
       };
     });
     return { ...n, children: [...children, ...added] };
   });
+}
+
+/** Methods by Defining Type: gathers each type's inherited members under one node per supertype. */
+export function groupByDefiningType(nodes: readonly OutlineNode[]): OutlineNode[] {
+  let changed = false;
+  const out = nodes.map((n) => {
+    const children = groupByDefiningType(n.children);
+    if (children !== n.children) changed = true;
+    const inherited = n.inherited || n.group ? [] : children.filter((c) => c.inherited);
+    if (!inherited.length) return children === n.children ? n : { ...n, children };
+    changed = true;
+    const own = children.filter((c) => !c.inherited);
+    const groups = new Map<string, { node: OutlineNode; members: OutlineNode[] }>();
+    for (const member of inherited) {
+      const info = member.inherited!;
+      const id = `${info.owner}:${info.path}:${info.selection?.line ?? 0}:${info.selection?.col ?? 0}`;
+      let entry = groups.get(id);
+      if (!entry) {
+        const selection = info.selection;
+        const range = {
+          start: selection ?? { line: 0, col: 0 },
+          end: selection ?? { line: 0, col: 0 },
+        };
+        entry = {
+          node: {
+            key: `${n.key}/defining:${id}`,
+            item: {
+              name: info.owner,
+              detail: null,
+              kind: info.kind ?? "class",
+              range,
+              selection_range: range,
+              children: [],
+            },
+            children: [],
+            group: { owner: info.owner, path: info.path, ...(selection ? { selection } : {}) },
+          },
+          members: [],
+        };
+        groups.set(id, entry);
+      }
+      entry.members.push(member);
+    }
+    const defined = [...groups.values()].map(({ node, members }) => ({ ...node, children: members }));
+    return { ...n, children: [...own, ...defined] };
+  });
+  return changed ? out : (nodes as OutlineNode[]);
 }
 
 const VISIBILITY_RANK: Record<Visibility, number> = { public: 0, protected: 1, package: 2, private: 3 };
@@ -106,7 +160,7 @@ function contains(item: OutlineItem, pos: Pos): boolean {
 /** Keys from the root to the innermost symbol containing `pos` (empty if none). */
 export function symbolPathAt(nodes: readonly OutlineNode[], pos: Pos): string[] {
   for (const n of nodes) {
-    if (!n.inherited && contains(n.item, pos)) return [n.key, ...symbolPathAt(n.children, pos)];
+    if (!n.inherited && !n.group && contains(n.item, pos)) return [n.key, ...symbolPathAt(n.children, pos)];
   }
   return [];
 }

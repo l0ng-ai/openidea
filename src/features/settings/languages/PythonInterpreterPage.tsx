@@ -7,9 +7,10 @@
  * read in place in the WSL distribution.
  */
 import { isCancelled } from "@/platform/ipc";
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
-import { Button, Icon, IconButton, Input, Spinner, showContextMenu, T } from "@/ui";
+import { Button, HighlightedText, Icon, IconButton, Input, Spinner, showContextMenu, T } from "@/ui";
+import { TableSpeedSearch, useRowSpeedSearch } from "@/ui/TableSpeedSearch";
 import { useProject } from "@/platform/project";
 import { usePythonPackages } from "@/platform/pythonPackages";
 import { Section, SettingToggle, Toggle } from "../components/Form";
@@ -20,16 +21,18 @@ import {
   pip,
   refreshContainerPython,
   targetChoices,
+  useSdks,
   type ContainerPython,
   type PythonPackage,
 } from "./api";
 import { newRemoteId, validateRunTargets, type RunTargetValid } from "@/platform/remoteSettings";
 import { AddInterpreterDialog } from "./AddInterpreterDialog";
-import { useAppliedSetting, useSetting } from "../components/context";
+import { useAppliedSetting, usePageContext, useSetting } from "../components/context";
 import { SdkField, tildify } from "./components";
 import { interpreterIcon, sameInterpreterPath, usePythonInterpreters } from "./interpreters";
 import styles from "./Sdk.module.css";
 import { tx } from "@/platform/i18n";
+import { useSettingsPageFocus } from "@/workbench/contributions";
 
 type Op = "install" | "upgrade" | "uninstall";
 
@@ -95,10 +98,12 @@ function useContainerPython(target: string | null) {
 export function PythonInterpreterPage() {
   const [interpreter, setInterpreter] = useSetting<string>("languages.python.interpreter");
   const [activate, setActivate] = useSetting<boolean>("languages.python.activateVirtualenv");
+  const { scope } = usePageContext();
   const root = useProject((s) => s.project?.root ?? null);
   const [auto, setAuto] = useState<string | null>(null);
   // Bumped when an environment is created: it may reuse the configured path, whose state changed.
   const [created, setCreated] = useState(0);
+  const sdkRevision = useSdks((s) => s.revisions?.python ?? 0);
   // Detected interpreters plus the ones added to (or hidden from) the IDE-wide list.
   const { detected, rows, hidden } = usePythonInterpreters({ withProjects: false });
   const [registered, setRegistered] = useSetting<string[]>("languages.python.interpreters", "global");
@@ -133,7 +138,7 @@ export function PythonInterpreterPage() {
     return () => {
       live = false;
     };
-  }, [root, created]);
+  }, [root, created, sdkRevision]);
 
   // The interpreter runs resolve to: the configured one while it exists, else the fallback.
   // The backend resolves the applied setting, so only that one can be judged here: a choice
@@ -149,7 +154,7 @@ export function PythonInterpreterPage() {
     return () => {
       live = false;
     };
-  }, [root, applied, created]);
+  }, [root, applied, created, sdkRevision]);
   // A configured interpreter whose executable is gone (PyCharm's "Invalid"): runs fall back.
   const invalid =
     !target &&
@@ -161,7 +166,7 @@ export function PythonInterpreterPage() {
   // Without a configured interpreter the project's virtualenv is used (like run configurations).
   const python = target ? null : interpreter || auto;
   const local = usePythonPackages(python);
-  const { newer, checking, checkFailed } = local;
+  const { newer, checking, checkFailed, reload: reloadLocal } = local;
   const { packages, error, loading, reload } = target
     ? {
         packages: container.info?.version ? container.info.packages : null,
@@ -170,6 +175,15 @@ export function PythonInterpreterPage() {
         reload: container.refresh,
       }
     : local;
+  const lastReload = useRef({ sdkRevision, python });
+  useEffect(() => {
+    const prev = lastReload.current;
+    lastReload.current = { sdkRevision, python };
+    if (prev.sdkRevision === sdkRevision) return;
+    // Only reload local packages when a recreated environment reused the same path;
+    // changing to a new path already triggers `usePythonPackages(python)`.
+    if (!target && python && prev.python === python) reloadLocal();
+  }, [sdkRevision, python, target, reloadLocal]);
   const [selected, setSelected] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [installing, setInstalling] = useState(false);
@@ -178,6 +192,16 @@ export function PythonInterpreterPage() {
   const [log, setLog] = useState<string[]>([]);
   const [jobError, setJobError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  // Opened as `python.interpreter#add` (Add New Interpreter… in the status bar popup).
+  const { focus, consume } = useSettingsPageFocus();
+  useEffect(() => {
+    if (focus !== "add") return;
+    const frame = requestAnimationFrame(() => {
+      consume();
+      if (root) setAdding(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focus, consume, root]);
 
   const shown = useMemo(() => filterPackages(packages ?? [], query), [packages, query]);
 
@@ -212,17 +236,13 @@ export function PythonInterpreterPage() {
     ]);
   };
 
-  const onRowKey = (e: KeyboardEvent<HTMLTableRowElement>, i: number) => {
-    const next = e.key === "ArrowDown" ? i + 1 : e.key === "ArrowUp" ? i - 1 : -1;
-    if (next >= 0 && next < shown.length) {
-      e.preventDefault();
-      setSelected(shown[next]!.name);
-      (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
-    } else if ((e.key === "Delete" || e.key === "Backspace") && selected) {
-      e.preventDefault();
-      run("uninstall", selected);
-    }
-  };
+  const speed = useRowSpeedSearch(
+    shown.map((pkg) => pkg.name),
+    {
+      index: shown.findIndex((pkg) => pkg.name === selected),
+      select: (index) => setSelected(shown[index]!.name),
+    },
+  );
 
   const autoDetail = auto ? tildify(auto) : "No virtualenv in the project";
   const current = detected?.find((s) => s.path === python);
@@ -316,6 +336,7 @@ export function PythonInterpreterPage() {
             disabled={(!python && !target) || loading}
             onClick={reload}
           />
+          <TableSpeedSearch search={speed} />
           <span className={styles.spacer} />
           {(loading || job || checking) && (
             <Spinner
@@ -379,14 +400,22 @@ export function PythonInterpreterPage() {
               {shown.map((p, i) => (
                 <tr
                   key={p.name}
-                  tabIndex={selected === p.name || (!selected && i === 0) ? 0 : -1}
-                  aria-selected={selected === p.name}
+                  {...speed.rowProps(i, (e) => {
+                    if (!speed.query && (e.key === "Delete" || e.key === "Backspace") && selected) {
+                      e.preventDefault();
+                      run("uninstall", selected);
+                    }
+                  })}
                   className={clsx(selected === p.name && styles.selected)}
-                  onMouseDown={() => setSelected(p.name)}
+                  onMouseDown={() => {
+                    speed.clear();
+                    setSelected(p.name);
+                  }}
                   onContextMenu={(e) => (target ? undefined : menu(e, p))}
-                  onKeyDown={(e) => onRowKey(e, i)}
                 >
-                  <td>{p.name}</td>
+                  <td>
+                    <HighlightedText text={p.name} indices={speed.matches[i] ?? undefined} />
+                  </td>
                   <td className={styles.versionCell}>{p.version}</td>
                   {!target && <td className={styles.versionCell}>{latestCell(p, newer)}</td>}
                 </tr>
@@ -478,6 +507,7 @@ export function PythonInterpreterPage() {
       {adding && root && (
         <AddInterpreterDialog
           root={root}
+          assignScope={scope}
           onClose={() => setAdding(false)}
           onAdded={(path) => {
             const same = (candidate: string) => sameInterpreterPath(candidate, path, null);
@@ -485,7 +515,7 @@ export function PythonInterpreterPage() {
             setRegistered([...(registered ?? []).filter((candidate) => !same(candidate)), path]);
             setInterpreter(path);
             setCreated((n) => n + 1);
-            reload();
+            if (!target && path === python) reloadLocal();
             setAdding(false);
           }}
           onAddedTarget={(added) => {

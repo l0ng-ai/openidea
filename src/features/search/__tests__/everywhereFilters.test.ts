@@ -3,9 +3,9 @@ import type { SearchQuery, SymbolMatch } from "@/platform/ipc";
 import { SeController, type SeDeps, type SeSnapshot } from "../everywhere/controller";
 import {
   DEFAULT_FILTERS,
-  extensionIndex,
+  fileTypeDetector,
+  filterableLanguages,
   filterActive,
-  languageOf,
   passesFilter,
   resolveFilter,
   sanitizeFilters,
@@ -35,11 +35,17 @@ function setup(overrides: Partial<SeDeps> = {}) {
   return { c, deps, last: () => snaps[snaps.length - 1]! };
 }
 
-const byExt = extensionIndex([
+const languages = [
   { id: "typescript", extensions: ["ts", "d.ts"] },
   { id: "rust", extensions: ["rs"] },
-]);
-const lang = (p: string) => languageOf(p, byExt);
+  { id: "plaintext", extensions: ["txt"], filenames: ["README"] },
+  { id: "cmake", extensions: ["cmake"], filenames: ["CMakeLists.txt"] },
+  { id: "dockerfile", extensions: ["dockerfile"], filenames: ["Dockerfile", "Dockerfile.*"] },
+  { id: "json", extensions: ["json"] },
+  { id: "jsonc", extensions: ["jsonc"], filenames: ["tsconfig.*.json"] },
+  { id: "gomod", extensions: [], filenames: ["go.mod"] },
+];
+const lang = fileTypeDetector(languages, undefined, "/p");
 
 const fm = (rel: string) => ({ path: `/p/${rel}`, relPath: rel, score: 1, indices: [] });
 const sym = (name: string, kind: SymbolMatch["kind"], rel: string): SymbolMatch => ({
@@ -69,7 +75,56 @@ describe("Search Everywhere filters", () => {
   it("maps paths to languages by their longest known extension", () => {
     expect(lang("/p/a/main.RS")).toBe("rust");
     expect(lang("/p/types.d.ts")).toBe("typescript");
-    expect(lang("/p/README")).toBeNull();
+    expect(lang("/p/Jenkinsfile")).toBeNull();
+    expect(lang("/p/constructor")).toBeNull();
+  });
+
+  it("maps paths by file name and pattern before the extension", () => {
+    expect(lang("/p/CMakeLists.txt")).toBe("cmake");
+    expect(lang("/p/notes.txt")).toBe("plaintext");
+    expect(lang("/p/Dockerfile")).toBe("dockerfile");
+    expect(lang("/p/Dockerfile.ts")).toBe("dockerfile");
+    expect(lang("/p/tsconfig.app.json")).toBe("jsonc");
+    expect(lang("/p/package.json")).toBe("json");
+    expect(lang("/p/go.mod")).toBe("gomod");
+    // File names are case-sensitive, and a folder's name doesn't count.
+    expect(lang("/p/cmakelists.txt")).toBe("plaintext");
+    expect(lang("/p/Dockerfile/a.rs")).toBe("rust");
+  });
+
+  it("follows the user's File Types and Override File Type", () => {
+    const own = fileTypeDetector(
+      languages,
+      {
+        fileTypes: {
+          rust: { patterns: ["*.ts", "Jenkinsfile", "Dockerfile.r*"] },
+          cmake: { removedPatterns: ["CMakeLists.txt"] },
+        },
+        fileTypeOverrides: { "src/a.rs": "json", "b.rs": "gone", "/p/c.rs": "json", "/outside/c.rs": "json" },
+      },
+      "/p",
+    );
+    expect(own("/p/a.ts")).toBe("rust");
+    expect(own("/p/a.d.ts")).toBe("typescript");
+    expect(own("/p/Jenkinsfile")).toBe("rust");
+    expect(own("/p/Dockerfile.rel")).toBe("rust");
+    expect(own("/p/Dockerfile.dev")).toBe("dockerfile");
+    expect(own("/p/CMakeLists.txt")).toBe("plaintext");
+    expect(own("/p/src/a.rs")).toBe("json");
+    expect(own("/p/a.rs")).toBe("rust");
+    expect(own("/p/b.rs")).toBe("rust");
+    expect(own("/p/c.rs")).toBe("json");
+    expect(own("/outside/c.rs")).toBe("json");
+  });
+
+  it("offers the languages a file can be recognised as", () => {
+    const list = [...languages, { id: "helm-template", extensions: [] }, { id: "log", extensions: ["log"] }];
+    const ids = (files?: Parameters<typeof filterableLanguages>[1]) =>
+      filterableLanguages(list, files).map((l) => l.id);
+    expect(ids()).toEqual([...languages.map((l) => l.id), "log"]);
+    expect(ids({ fileTypes: { "helm-template": { patterns: ["*.yaml"] } } })).toContain("helm-template");
+    expect(ids({ fileTypeOverrides: { "a.txt": "helm-template" } })).toContain("helm-template");
+    expect(ids({ fileTypes: { log: { removedPatterns: ["*.log"] } } })).not.toContain("log");
   });
 
   it("keeps unknown file types and buckets unlisted kinds", () => {

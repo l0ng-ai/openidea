@@ -5,6 +5,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { commands } from "@/platform/ipc";
 import { ExportDialog } from "./ExportDialog";
 import { cellPreview } from "./cellPreview";
+import type { ExportData } from "./export";
 
 vi.mock("@/platform/clipboard", () => ({ writeClipboardText: vi.fn(async () => {}) }));
 vi.mock("./store", () => ({ closeDialog: vi.fn() }));
@@ -14,7 +15,31 @@ vi.mock("@/workbench/contributions", async (importOriginal) => ({
 }));
 vi.mock("@tauri-apps/api/path", () => ({ homeDir: async () => "/home/test" }));
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+it("starts the next export in the folder of the last one (#11490)", async () => {
+  const dbExportFile = vi.spyOn(commands, "dbExportFile").mockResolvedValue({ status: "ok", data: null });
+  const data: ExportData = {
+    columns: [{ name: "n", type: "text" }],
+    rows: [["a"]],
+    table: "items",
+    driver: "postgres",
+  };
+  const first = render(<ExportDialog data={data} source="items" />);
+  await waitFor(() => expect(screen.getByLabelText("Output file")).toHaveValue("/home/test/items.csv"));
+  fireEvent.change(screen.getByLabelText("Output file"), { target: { value: "/data/exports/items.csv" } });
+  fireEvent.click(screen.getByRole("button", { name: "Export to File" }));
+  await waitFor(() => expect(dbExportFile).toHaveBeenCalledWith("/data/exports/items.csv", expect.any(String)));
+  first.unmount();
+
+  render(<ExportDialog data={{ ...data, table: "orders" }} source="orders" initialFormat="json" />);
+  // The home folder lookup must not replace the remembered folder once it resolves.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(screen.getByLabelText("Output file")).toHaveValue("/data/exports/orders.json");
+});
 
 it("creates the export on the paired host without the desktop file writer", async () => {
   const create = vi.spyOn(commands, "fsCreateFileBytes").mockResolvedValue({ status: "ok", data: null });

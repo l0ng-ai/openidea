@@ -70,6 +70,8 @@ afterEach(() => {
 });
 
 const titles = () => within(screen.getByRole("menubar"));
+/** The menu bar renders empty until the menu model arrives, so wait for its titles. */
+const titlesReady = () => screen.findAllByRole("menuitem");
 
 describe("main menu mnemonics", () => {
   const savedPlatform = usePlatform.getState();
@@ -95,7 +97,8 @@ describe("main menu mnemonics", () => {
         <MainMenu row={row} />
       </>,
     );
-    await act(() => new Promise((resolve) => setTimeout(resolve)));
+    // The collapsed style shows no titles to wait for, so wait for the model itself.
+    await act(() => Promise.all(vi.mocked(commands.menuModel).mock.results.map((result) => result.value)));
     const editor = screen.getByRole("textbox", { name: "Editor field" });
     editor.focus();
     return editor;
@@ -325,10 +328,10 @@ describe("main menu action focus", () => {
     };
     if (style === "hamburger") open(screen.getByRole("button", { name: "Main Menu" }));
     if (narrow) {
-      open(within(await screen.findByRole("menubar")).getByRole("menuitem", { name: "Main Menu" }));
+      open(await screen.findByRole("menuitem", { name: "Main Menu" }));
       const root = await screen.findByRole("menu", { name: "Main Menu" });
       fireEvent.click(within(root).getByRole("menuitem", { name: /Edit/ }));
-    } else open(within(await screen.findByRole("menubar")).getByRole("menuitem", { name: "Edit" }));
+    } else open(await screen.findByRole("menuitem", { name: "Edit" }));
     const undo = await screen.findByRole("menuitem", { name: "Undo" });
     expect(undo).toHaveFocus();
     fireEvent.click(undo);
@@ -364,7 +367,7 @@ describe("main menu presentation", () => {
         <button>Toolbar control</button>
       </>,
     );
-    await screen.findByRole("menubar");
+    await titlesReady();
     expect(screen.queryByRole("button", { name: "Main Menu" })).toBeNull();
     fireEvent.click(titles().getByRole("menuitem", { name: "File" }));
     expect(await screen.findByRole("menu", { name: "File" })).toBeInTheDocument();
@@ -399,7 +402,7 @@ describe("main menu presentation", () => {
         <MainMenu />
       </>,
     );
-    if (style === "merged") await screen.findByRole("menubar");
+    if (style === "merged") await titlesReady();
     const editor = screen.getByRole("button", { name: "Editor" });
     editor.focus();
     alt();
@@ -426,7 +429,7 @@ describe("main menu presentation", () => {
         </>,
       );
       if (style === "hamburger") fireEvent.click(screen.getByRole("button", { name: "Main Menu" }));
-      await screen.findByRole("menubar");
+      await titlesReady();
       if (style === "merged") fireEvent.click(titles().getByRole("menuitem", { name: "File" }));
       const edit = titles().getByRole("menuitem", { name: "Edit" });
       fireEvent.pointerDown(edit);
@@ -447,7 +450,7 @@ describe("main menu presentation", () => {
         <MainMenu />
       </>,
     );
-    await screen.findByRole("menubar");
+    await titlesReady();
     const editor = screen.getByRole("button", { name: "Editor" });
     editor.focus();
     alt();
@@ -471,7 +474,7 @@ describe("main menu presentation", () => {
         <MainMenu />
       </>,
     );
-    await screen.findByRole("menubar");
+    await titlesReady();
     const editor = screen.getByRole("button", { name: "Editor" });
     editor.focus();
     alt();
@@ -486,7 +489,7 @@ describe("main menu presentation", () => {
   it("does not reopen a title's menu after the titles collapse and return", async () => {
     setStyle("merged");
     render(<MainMenu />);
-    await screen.findByRole("menubar");
+    await titlesReady();
     fireEvent.click(titles().getByRole("menuitem", { name: "Edit" }));
     expect(await screen.findByRole("menu", { name: "Edit" })).toBeInTheDocument();
     act(() => {
@@ -506,7 +509,7 @@ describe("main menu presentation", () => {
     available = 100;
     setStyle("merged");
     render(<MainMenu />);
-    await act(async () => {});
+    await titlesReady();
     const file = titles().getByRole("menuitem", { name: "File" });
     const more = titles().getByRole("menuitem", { name: "Main Menu" });
     expect(titles().queryByRole("menuitem", { name: "Edit" })).toBeNull();
@@ -534,7 +537,7 @@ describe("main menu presentation", () => {
   it("shows the titles in the separate toolbar row, which never collapses to the button", async () => {
     act(() => useProject.setState({ settings: { appearance: { mainMenuStyle: "toolbar" } } as Settings }));
     render(<MainMenu row />);
-    await screen.findByRole("menubar");
+    await titlesReady();
     expect(screen.queryByRole("button", { name: "Main Menu" })).toBeNull();
     fireEvent.click(titles().getByRole("menuitem", { name: "File" }));
     expect(await screen.findByRole("menu", { name: "File" })).toBeInTheDocument();
@@ -625,7 +628,7 @@ it("shows Recompile '<file>.java' when a Java file is active and disabled Recomp
   setStyle("merged");
   try {
     render(<MainMenu />);
-    await screen.findByRole("menubar");
+    await titlesReady();
     fireEvent.click(titles().getByRole("menuitem", { name: "Build" }));
     const activeItem = await screen.findByRole("menuitem", { name: /Recompile 'Main\.java'/ });
     expect(activeItem).not.toHaveAttribute("aria-disabled", "true");

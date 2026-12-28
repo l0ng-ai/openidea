@@ -57,4 +57,15 @@ describe("IconButton bound to an action that indicates running", () => {
     expect(screen.queryByRole("status")).toBeNull();
     dispose();
   });
+
+  it("clears native title inheritance so ancestor title tooltips never overlap data-tooltip", () => {
+    render(
+      <div title="Row metadata · PID 42">
+        <IconButton icon="close" aria-label="End Process rustc" title="End Process rustc (PID 42)" />
+      </div>,
+    );
+    const button = screen.getByRole("button", { name: "End Process rustc" });
+    expect(button.getAttribute("title")).toBe("");
+    expect(button.getAttribute("data-tooltip")).toBe("End Process rustc (PID 42)");
+  });
 });

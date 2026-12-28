@@ -21,6 +21,7 @@ const HIDDEN_COLUMN_OPTION: Record<string, keyof LogOptions> = {
   author: "showAuthor",
   date: "showDate",
   hash: "showHash",
+  revision: "showRevision",
   signature: "showSignature",
   "github-checks": "showGitHubChecks",
   repository: "showRepository",

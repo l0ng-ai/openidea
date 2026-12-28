@@ -12,8 +12,8 @@ export function remoteBranchNameDialog(suggested: string): Promise<string | null
 
 function RemoteBranchDialog(props: { suggested: string; onDone: (name: string | null) => void }) {
   const [name, setName] = useState(props.suggested);
-  const { ref, clean } = useSanitizedField(cleanUpBranchNameOnTyping);
-  const valid = !!name.trim();
+  const { input, composing } = useSanitizedField(name, setName, cleanUpBranchNameOnTyping);
+  const valid = !composing && !!name.trim();
   return (
     <Dialog
       open
@@ -35,13 +35,7 @@ function RemoteBranchDialog(props: { suggested: string; onDone: (name: string | 
         <label className={styles.dialogLabel}>
           <T>Remote branch name:</T>
         </label>
-        <Input
-          ref={ref}
-          data-autofocus
-          aria-label="Remote branch name"
-          value={name}
-          onChange={(e) => setName(clean(e))}
-        />
+        <Input {...input} data-autofocus aria-label="Remote branch name" />
         <div className={styles.dialogComment}>
           <T>Your changes will be pushed to the remote repository to create the pull request</T>
         </div>

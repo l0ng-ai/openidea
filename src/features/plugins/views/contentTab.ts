@@ -1,5 +1,10 @@
 import type { DiffReview, FileDiff, PluginEvent } from "@/bindings";
-import { closeDiffReview, registerDiffReview } from "@/workbench/review/diffSession";
+import {
+  DIFF_REVIEW_KIND,
+  closeDiffReview,
+  diffReviewSession,
+  registerDiffReview,
+} from "@/workbench/review/diffSession";
 import { executeAction, executeActionOrThrow } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { ICON_NAMES, type IconName } from "@/ui";
@@ -239,13 +244,33 @@ export function reviewDiffPath(path: string, mount: string, comparison: string) 
   return path.replace("plugin-diff:/", () => reviewDiffPrefix(mount, comparison));
 }
 
+/** Line count matching CodeMirror's CR / CRLF / LF splitting (at least 1). */
+function diffSideLines(text: string | null): number {
+  return (text ?? "").split(/\r\n|\r|\n/).length;
+}
+
+/** Maps a plugin diff position (`open-file-diff-at` / `open-review-diff-at`) into `vcs.openDiff` fields. */
+function pluginDiffReveal(
+  diff: Pick<ContentTabDiff | FileDiff, "left" | "right">,
+  at: PluginDiffPosition | null | undefined,
+): { line: number; lineSide: "left" | "right" } | undefined {
+  if (!at) return undefined;
+  const text = diff[at.side];
+  // A line past the end of that side shows its last line (0 when that side is absent).
+  const line = text === null ? 0 : Math.min(Math.max(0, at.line), diffSideLines(text) - 1);
+  // DiffEditor shows any one-sided diff (deleted or added) in its only (`right`) pane.
+  const lineSide = diff.left === null || diff.right === null ? "right" : at.side;
+  return { line, lineSide };
+}
+
 export function openPluginReviewDiff(
   {
     session,
     review,
     diff,
     path,
-  }: Pick<Extract<PluginEvent, { type: "openReviewDiff" }>, "session" | "review" | "diff" | "path">,
+    at,
+  }: Pick<Extract<PluginEvent, { type: "openReviewDiff" }>, "session" | "review" | "diff" | "path" | "at">,
   origin?: { mount: string; comparison: string; preview: boolean },
 ) {
   const backend = pluginsBackend();
@@ -254,6 +279,9 @@ export function openPluginReviewDiff(
   const deleted = diff.right === null;
   const forViewer = (snapshot: DiffReview): DiffReview =>
     deleted ? { ...snapshot, threads: snapshot.threads.map((thread) => ({ ...thread, side: "right" })) } : snapshot;
+  // The host reuses the session of the same review diff open in this window, so the
+  // path below matches its tab, which is focused and shows the new threads.
+  const reopened = !!diffReviewSession({ kind: DIFF_REVIEW_KIND, session });
   const context = registerDiffReview(
     session,
     forViewer(review),
@@ -265,17 +293,18 @@ export function openPluginReviewDiff(
   );
   const data = pluginDiffData(diff, path, path, session);
   if (origin) data.path = reviewDiffPath(data.path, origin.mount, origin.comparison);
-  const input = { ...data, context };
+  const reveal = pluginDiffReveal(diff, at);
+  const input = { ...data, ...(reveal ?? {}), context };
   return executeActionOrThrow(
     "vcs.openDiff",
     origin?.preview ? { ...input, preview: true, focus: false } : input,
   ).catch((error: unknown) => {
-    closeDiffReview(context);
+    if (!reopened) closeDiffReview(context);
     console.warn("Could not open review diff", error);
   });
 }
 
-/** Where a plugin's diff opens scrolled to (`open-file-diff-at`): a zero-based line of one side. */
+/** Where a plugin's diff opens scrolled to (`open-file-diff-at` / `open-review-diff-at`): a zero-based line of one side. */
 export interface PluginDiffPosition {
   line: number;
   side: "left" | "right";
@@ -283,10 +312,8 @@ export interface PluginDiffPosition {
 
 export function openPluginDiff(diff: ContentTabDiff, name: string, title: string, at?: PluginDiffPosition) {
   const data = pluginDiffData(diff, name, title);
-  if (!at) return void executeAction("vcs.openDiff", data);
-  // A line past the end of that side shows its last line.
-  const lines = (diff[at.side] ?? "").split("\n").length;
-  void executeAction("vcs.openDiff", { ...data, line: Math.min(at.line, lines - 1), lineSide: at.side });
+  const reveal = pluginDiffReveal(diff, at);
+  void executeAction("vcs.openDiff", reveal ? { ...data, ...reveal } : data);
 }
 
 /** `open-diff` from a plugin web view, or the `views.open-diff` host call. */

@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Diagnostic } from "@/bindings";
-import { ProblemsView, useProblemsHeaderMenu, useProblemsOptions, useProblemsView } from "./ProblemsView";
+import { ProblemsView } from "./ProblemsView";
+import { useProblemsHeaderMenu, useProblemsOptions, useProblemsView } from "./problemsViewState";
 import { applyDiagnosticsEvent, clearProblems } from "./problemsStore";
 
 const problem = (line: number, message: string, code: string | null = null): Diagnostic =>
@@ -84,6 +85,21 @@ describe("ProblemsView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
     expect(screen.getByText("alpha broke")).toBeVisible();
     expect(screen.getByText("delta broke")).toBeVisible();
+  });
+
+  it("counts typos apart from infos", () => {
+    const info = (line: number, message: string) => ({ ...problem(line, message), severity: "info" as const });
+    act(() => {
+      clearProblems();
+      applyDiagnosticsEvent("/p/src/a.ts", "lsp", [
+        info(0, "a note"),
+        { ...info(1, "Typo: In word 'mesage'"), typo: true } as Diagnostic,
+        { ...info(2, "Typo: In word 'speling'"), typo: true } as Diagnostic,
+      ]);
+      useProblemsView.setState({ tab: "project" });
+    });
+    render(<ProblemsView />);
+    expect(screen.getByText("1 info, 2 typos")).toBeVisible();
   });
 
   it("does nothing when there are no problems", () => {

@@ -109,7 +109,9 @@ vi.mock("@/platform/ipc", async (orig) => {
     },
   };
 });
-vi.mock("@/platform/project", () => ({ useProject: { getState: () => ({ project: { root: "/p" } }) } }));
+vi.mock("@/platform/project", () => ({
+  useProject: { getState: () => ({ project: { root: "/p" } }), subscribe: () => () => {} },
+}));
 const showHint = vi.fn();
 vi.mock("@/editor/lsp/hint", () => ({ showHint }));
 
@@ -121,6 +123,7 @@ const { clearLevelCache } = await import("./projectLevel");
 // --- editor ---------------------------------------------------------------------
 
 let view: EditorView | null = null;
+const views: EditorView[] = [];
 
 function editor(doc: string, language: string, path: string, sel: { anchor: number; head?: number }) {
   text = doc;
@@ -131,6 +134,7 @@ function editor(doc: string, language: string, path: string, sel: { anchor: numb
       extensions: [history(), lspDoc.of({ doc: 1, path, language, uiMode: null, readOnly: false })],
     }),
   });
+  views.push(view);
   return view;
 }
 
@@ -159,7 +163,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  view?.destroy();
+  views.splice(0).forEach((v) => v.destroy());
   view = null;
   useLspPopup.setState({ popup: null });
   showHint.mockClear();
@@ -206,6 +210,22 @@ describe("Introduce Variable fallback", () => {
     expect(v.state.doc.toString()).toContain('    var text = new String("123");\n');
     undo(v);
     expect(v.state.doc.toString()).toBe(javaSrc);
+  });
+
+  it("checks the typed name against the keywords of the file's language", async () => {
+    files["/p/pom.xml"] = "<properties><maven.compiler.release>17</maven.compiler.release></properties>";
+    const from = javaSrc.indexOf("new String");
+    const v = editor(javaSrc, "java", "/p/src/A.java", { anchor: from, head: from + 'new String("123")'.length });
+    javaTree();
+    await introduceFallback(v, "variable", "notReady");
+    const reopen = popup();
+    submitName("switch");
+    expect(showHint).toHaveBeenCalledTimes(1);
+    expect(v.state.doc.toString()).toContain("var string = ");
+    useLspPopup.setState({ popup: reopen });
+    submitName("end");
+    expect(showHint).toHaveBeenCalledTimes(1);
+    expect(v.state.doc.toString()).toContain("var end = ");
   });
 
   it("uses the constructed type below Java 10 and refuses when the type is unknown", async () => {

@@ -15,30 +15,38 @@ description: "用采样分析器对运行配置做性能分析，并以火焰图
 
 ## 支持的运行时
 
-| 运行时   | 配置                                                            | 分析器                                                                               | 平台         |
-| -------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------ |
-| Node.js  | `node`、`npx`、`tsx`、`ts-node` 程序，以及 npm、pnpm、yarn 脚本 | `node --cpu-prof`（通过 `NODE_OPTIONS` 设置，本次运行的所有 Node.js 进程都会被分析） | 全部         |
-| Python   | 脚本、模块、pytest                                              | yappi，否则 `py-spy record`，再否则 cProfile（见下）                                 | 全部         |
-| JVM      | 直接启动 `java` 的配置，例如 Application 和 JAR Application     | async-profiler agent（通过 `JAVA_TOOL_OPTIONS` 设置）                                | macOS、Linux |
-| .NET     | .NET Project 配置                                               | `dotnet-trace collect`                                                               | 全部         |
-| Rust     | `cargo run`                                                     | `perf record -g`                                                                     | Linux        |
-| 原生程序 | native 配置                                                     | `perf record -g`                                                                     | Linux        |
+| 运行时   | 配置                                                                 | 分析器                                                                               | 平台  |
+| -------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ----- |
+| Node.js  | `node`、`npx`、`tsx`、`ts-node` 程序，以及 npm、pnpm、yarn 脚本      | `node --cpu-prof`（通过 `NODE_OPTIONS` 设置，本次运行的所有 Node.js 进程都会被分析） | 全部  |
+| Python   | 脚本、模块、pytest                                                   | yappi，否则 `py-spy record`，再否则 cProfile（见下）                                 | 全部  |
+| JVM      | 直接启动 `java` 的配置，例如 Application 和 JAR Application          | async-profiler agent（通过 `JAVA_TOOL_OPTIONS` 设置），否则使用 Java Flight Recorder | 全部  |
+| Gradle   | 运行程序的 Gradle 配置，例如 `run`、`bootRun` 或 Loom 的 `runClient` | 每个 `JavaExec` 任务中的 Java Flight Recorder                                        | 全部  |
+| .NET     | .NET Project 配置                                                    | `dotnet-trace collect`                                                               | 全部  |
+| Rust     | `cargo run`                                                          | `perf record -g`                                                                     | Linux |
+| 原生程序 | native 配置                                                          | `perf record -g`                                                                     | Linux |
 
 分析器的准备：
 
 - **yappi**：运行所用的解释器能导入它时，Profile 使用它（设置 › Python › 性能分析器 › 自动）。它按墙钟时间分析所有线程，协程的时间包含其 await；快照带线程选择器：**所有线程合并**或单个线程（最多列出最忙的 64 个）。墙钟时间下，只在等待的线程也算忙，线程之间会重叠，所以合并后的时间可能超过运行时长。缺少 yappi 时选择它，会提供 `python -m pip install yappi`。
 - **py-spy**：IDE 先在项目解释器所在目录查找，再到搜索路径中查找。项目没有使用包管理器时，会提供 `python -m pip install py-spy`。
-- **async-profiler**：从 [async-profiler releases](https://github.com/async-profiler/async-profiler/releases) 下载并解压，把其中的 `bin/asprof` 加到 `PATH`，或者把 `ASYNC_PROFILER_HOME` 设为解压目录。IDE 无法替你安装。
+- **async-profiler**：从 [async-profiler releases](https://github.com/async-profiler/async-profiler/releases) 下载并解压，把其中的 `bin/asprof` 加到 `PATH`，或者把 `ASYNC_PROFILER_HOME` 设为解压目录。IDE 无法替你安装。分析存活对象需要它。
+- **Java Flight Recorder（JFR）**：JDK 自带（8u262、11 及更高版本），无需安装。在不支持 async-profiler 的 Windows 上，以及未安装 async-profiler 的 macOS 和 Linux 上，Profile 会使用它。JVM 在程序退出时写入记录。Windows 上 Stop 会立即结束程序，因此 IDE 会先用程序所用 JDK 中的 `jcmd` 让 JVM 写入记录，显示截至 Stop 时采集的样本；用 JRE 运行的程序没有 `jcmd`，请让其自行退出。**对 '…' 分析内存分配** 显示 JFR 的内存分配采样，大小以字节为单位。对于 Gradle 配置，init 脚本会为构建运行的每个 `JavaExec` 任务添加记录，但不包括 Gradle 自身的 JVM 和 `Test` 任务；支持配置缓存。构建运行多个此类任务时，每个任务写入各自的记录，快照会将它们合并。
 - **dotnet-trace**：一个 .NET 工具；缺少时通知会提供**安装**，从工具注册表安装（需要 .NET 8 或更新的 SDK）。`PATH` 上已有的 dotnet-trace 需为 9.0.661903 或更新版本。它对程序的所有线程采样，只统计执行 .NET 代码的时间，等待或休眠的线程不计入。帧不关联源文件。
 - **perf**：安装发行版的 `linux-tools` / `linux-perf` 软件包。
 
-暂不支持：Bun 和 Deno 程序、Windows 上的 JVM 程序、macOS 和 Windows 上的原生程序和 `cargo run`，以及 Maven、Gradle 配置。
+暂不支持：Bun 和 Deno 程序、Windows 上 JVM 程序的存活对象分析、macOS 和 Windows 上的原生程序和 `cargo run`，Maven 配置、Gradle 测试运行，以及 Gradle 运行的存活对象分析。
 
 ## 分析 Python 内存分配
 
 在 macOS 和 Linux 上，**对 '…' 分析内存分配** 会在 [memray](https://github.com/bloomberg/memray) 跟踪内存分配的情况下运行 Python 脚本、模块或 pytest 配置。项目解释器中需要装有 memray；缺少时通知会给出安装命令。memray 不支持 Windows。
 
 快照按分配调用栈显示 **内存占用最高的那一刻** 仍占用的分配，大小以字节计。在那之前已经释放的内存不会列出。每一次 Python 对象分配都会被跟踪，因此程序会比平时运行得慢。只跟踪被分析的进程，不跟踪它的子进程。
+
+## 打开快照文件
+
+在 IDE 之外录制的分析结果也可以在同样的视图中打开：V8 `.cpuprofile` 文件（`node --cpu-prof`、Chrome DevTools）、cProfile `.pstats`、`.pstat` 和 `.prof` 文件，以及 Java Flight Recorder `.jfr` 记录（`java -XX:StartFlightRecording`、JDK Mission Control、服务器）。在“查找操作”中运行 **打开快照…**，或在项目视图中右键这些文件并选择 **在性能分析器中打开**。从项目视图、**转到文件**、**文件 › 打开** 打开 `.jfr` 文件，或将其拖放到窗口上时，它也会在性能分析器中打开，除非在“设置 › 编辑器 › 文件类型”中将 `.jfr` 关联到了其他应用程序。
+
+记录会作为 CPU 快照打开（`jdk.ExecutionSample` 事件）；如果它还包含内存分配采样（`jdk.ObjectAllocationSample`，或 JDK 15 及更早版本的 TLAB 分配事件），旁边还会打开一个内存分配快照。JDK 的 `default` 和 `profile` 设置都会记录这两类事件。缺少这些事件的记录打开时会提示缺少哪些事件。当前项目中的类会链接到其源代码。在 JVM 仍在写入时复制的记录，会打开未写完的数据块之前的部分。
 
 ## 查看结果
 

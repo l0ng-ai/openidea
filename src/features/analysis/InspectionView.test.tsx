@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Diagnostic } from "@/platform/ipc";
 import { resetInspection, useInspection } from "./inspect";
-import { InspectionHeaderActions, InspectionView, useInspectionOptions } from "./InspectionView";
+import { InspectionHeaderActions, InspectionView } from "./InspectionView";
+import { useInspectionOptions } from "./inspectionOptions";
 
 const diag = (line: number, code: string): Diagnostic => ({
   range: { start: { line, col: 0 }, end: { line, col: 4 } },
@@ -138,5 +139,33 @@ describe("InspectionView", () => {
     renderResults();
     expect(screen.getByRole("button", { name: "Expand All" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Collapse All" })).toBeDisabled();
+  });
+
+  it("reports only the problem count when the mask filtered results only", () => {
+    act(() =>
+      useInspection.setState({
+        files: new Map([["/p/a.ts", { path: "/p/a.ts", relPath: "a.ts", diagnostics: [diag(0, "2304")] }]]),
+        summary: { files: 7, problems: 1, skipped: 4, failed: 1, cancelled: false, elapsedMs: 0 },
+        scopeLabel: "Directory /out/tree (*.ts)",
+        maskFallback: true,
+      }),
+    );
+    render(<InspectionView />);
+    expect(screen.getByRole("status").textContent).toBe(
+      "Directory /out/tree (*.ts): 1 problem (file mask applied to results only)",
+    );
+  });
+
+  it("shows file, skipped and failed counts when the backend applied the mask", () => {
+    act(() =>
+      useInspection.setState({
+        summary: { files: 3, problems: 2, skipped: 1, failed: 1, cancelled: false, elapsedMs: 0 },
+        scopeLabel: "Project (*.ts)",
+      }),
+    );
+    render(<InspectionView />);
+    expect(screen.getByRole("status").textContent).toBe(
+      "Project (*.ts): 2 problems in 3 files, 1 without a language server, 1 failed",
+    );
   });
 });

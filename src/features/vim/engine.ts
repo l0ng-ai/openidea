@@ -10,6 +10,7 @@ import { CodeMirror, Vim, getCM, vim } from "@replit/codemirror-vim";
 import { adjacentEditor, externalHistory, transientChange, reportInputMode, type EditorDocContext } from "@/editor/api";
 import { moveLookup } from "@/editor/lsp/completion";
 import { setContext } from "@/platform/context";
+import { isImeKey } from "@/platform/ime";
 import { strokeOf } from "@/platform/keymap";
 import { executeAction, getAction } from "@/platform/actions";
 import { showStatusInfo } from "@/workbench/contributions";
@@ -71,12 +72,31 @@ interface ImeComposition {
   before: string;
   /** Selection before the composition, to restore it afterwards. */
   selection: { anchor: number; head: number };
+  /** Whether the composition began in Visual mode (a selection in Normal mode is not Visual). */
+  visual: boolean;
+  /** Whether a dead key (`Dead`) triggered the composition. */
+  dead: boolean;
   /** The text the IME committed. */
   ended: string | null;
   timer: ReturnType<typeof setTimeout> | undefined;
 }
 
+/** Selection and text a composition is about to replace, before CodeMirror deletes it. */
+interface ImeStart {
+  from: number;
+  to: number;
+  before: string;
+  selection: { anchor: number; head: number };
+  visual: boolean;
+  docLength: number;
+  dead: boolean;
+}
+
 const imeCompositions = new WeakMap<EditorView, ImeComposition>();
+const imeStarts = new WeakMap<EditorView, ImeStart>();
+/** The last `Dead` keydown, to tell a dead-key composition from a Pinyin letter commit. */
+const deadKeyAt = new WeakMap<EditorView, number>();
+const DEAD_KEY_WINDOW_MS = 500;
 /** The last Normal-mode composition's end, until a keydown reaches the editor (see `imeNextKey`). */
 const imeEnded = new WeakMap<EditorView, { at: number; commit: string }>();
 /** CodeMirror's own window is 100ms; the text input follows its dropped keydown a little later. */
@@ -107,7 +127,7 @@ function finishImeComposition(view: EditorView) {
   const cm = getCM(view);
   if (!cm) return;
   const insert = !!cm.state.vim?.insertMode;
-  const { from, to, before, selection, ended } = composition;
+  const { from, to, before, selection, ended, dead } = composition;
   // The whole span, not the last change CodeMirror read: its changes are minimal diffs, so a
   // commit sharing a prefix or suffix with the preedit (`かんじを` → `漢字を`) touches only part of it.
   if (view.state.sliceDoc(from, to) !== before) {
@@ -122,9 +142,13 @@ function finishImeComposition(view: EditorView) {
       view.dispatch({ selection, annotations: transientChange.of(true) });
     }
   }
-  // Dead keys and ASCII compositions are Vim commands (`^`, `` ` ``, letters);
-  // CJK commits are text and must not move the cursor or consume a pending operator.
-  if (!insert && ended?.length === 1 && ended.charCodeAt(0) < 0x80) Vim.handleKey(cm, ended, "user");
+  // Dead keys and ASCII punctuation compositions are Vim commands (`^`, `` ` ``, `~`).
+  // CJK commits are text, and so are single letters: Pinyin commits its raw letter when
+  // the user switches to English with Shift, picks ABC or presses Enter, and replaying
+  // `i` or `d` would enter Insert mode or arm an operator.
+  if (!insert && ended?.length === 1 && ended.charCodeAt(0) < 0x80 && (dead || !/[A-Za-z]/.test(ended))) {
+    Vim.handleKey(cm, ended, "user");
+  }
 }
 
 const imeHandlers = EditorView.domEventHandlers({
@@ -132,15 +156,23 @@ const imeHandlers = EditorView.domEventHandlers({
     if (typeof e.data !== "string") return false;
     const cm = getCM(view);
     if (!cm?.state.vim || cm.state.vim.insertMode) return false;
-    const previous = imeCompositions.get(view);
-    if (previous) clearTimeout(previous.timer);
-    const range = view.state.selection.main;
+    // The capture listener normally flushed the previous composition already.
+    if (imeCompositions.has(view)) finishImeComposition(view);
+    const start = imeStarts.get(view);
+    imeStarts.delete(view);
+    const main = view.state.selection.main;
+    // CodeMirror's own `compositionstart` observer deletes a multi-line selection
+    // before this handler runs; keep the recorded selection and its text so it can
+    // be restored after the composition, collapsed where the deletion happened.
+    const deleted = !!start && view.state.doc.length !== start.docLength;
     composingViews.add(view);
     imeCompositions.set(view, {
-      from: range.from,
-      to: range.to,
-      before: view.state.sliceDoc(range.from, range.to),
-      selection: { anchor: range.anchor, head: range.head },
+      from: start ? (deleted ? main.from : start.from) : main.from,
+      to: start ? (deleted ? main.from : start.to) : main.to,
+      before: start ? start.before : view.state.sliceDoc(main.from, main.to),
+      selection: start ? start.selection : { anchor: main.anchor, head: main.head },
+      visual: start ? start.visual : !!cm.state.vim.visualMode,
+      dead: start?.dead ?? false,
       ended: null,
       timer: undefined,
     });
@@ -157,6 +189,14 @@ const imeHandlers = EditorView.domEventHandlers({
     return false;
   },
   compositionend(e, view) {
+    // CodeMirror sets `compositionPendingKey` here and clears it only when it sees
+    // the next keydown within 100ms. We stop that keydown as an IME key, so clear the
+    // flag now or a real Esc / `jk` typed after the commit is dropped on WebKit. Reset
+    // codemirror-vim's flag too, which its keydown would otherwise have cleared.
+    const inputState = (view as unknown as { inputState?: { compositionPendingKey?: boolean } }).inputState;
+    if (inputState) inputState.compositionPendingKey = false;
+    const cm = getCM(view);
+    if (cm?.state.vimPlugin) cm.state.vimPlugin.useNextTextInput = false;
     const composition = imeCompositions.get(view);
     // Ignore the untrusted, data-less event codemirror-vim synthesises when it
     // force-ends a composition; real ends (even cancelled ones) are trusted.
@@ -176,6 +216,10 @@ const KEY_ECHO_WINDOW_MS = 100;
 /** A keydown CodeMirror didn't drop reaches Vim the usual way (observers run before Vim's handler). */
 const imeKeydown = EditorView.domEventObservers({
   keydown(e, view) {
+    // A real key can arrive before the queued `compositionend` cleanup; restore the
+    // document and selection first so Vim runs the key on the finished text.
+    const composition = imeCompositions.get(view);
+    if (composition && composition.ended !== null) finishImeComposition(view);
     imeEnded.delete(view);
     const vimState = getCM(view)?.state.vim;
     lastKeydown.set(view, { event: e, at: Date.now(), normal: !!vimState && !vimState.insertMode });
@@ -193,17 +237,20 @@ function vimKeyEcho(view: EditorView, text: string): boolean {
   if (!last || view.composing) return false;
   lastKeydown.delete(view);
   return (
-    last.normal && last.event.defaultPrevented && last.event.key === text && Date.now() - last.at <= KEY_ECHO_WINDOW_MS
+    last.normal &&
+    last.event.defaultPrevented &&
+    last.event.key === (TEXT_KEYS[text] ?? text) &&
+    Date.now() - last.at <= KEY_ECHO_WINDOW_MS
   );
 }
 
 /**
- * The key typed right after a Normal-mode composition. On WebKit (macOS, and WebKitGTK on
- * Linux), CodeMirror drops the first keydown within 100ms of `compositionend`, meant for the
- * IME's own Enter. Vim never sees that key, and a printable one arrives as text input that
- * would be written to the document. Korean ends a composition implicitly, by the next key or
- * an input source switch, so `ㄱ` then a quick `j` hits this; Japanese and Chinese can too.
- * Run the key through Vim instead. Keys that type no text (Esc, arrows) are still dropped.
+ * The key typed right after a Normal-mode composition when its keydown did not reach Vim
+ * (CodeMirror's Safari composition guard can drop it, and some input methods type text with
+ * no key event). Korean ends a composition implicitly, by the next key or an input source
+ * switch, so `ㄱ` then a quick `j` hits this; Japanese and Chinese can too. Run a printable
+ * key through Vim instead of writing it to the document; keys that type no text (Esc,
+ * arrows) are still dropped.
  */
 function imeNextKey(view: EditorView, text: string): boolean {
   const ended = imeEnded.get(view);
@@ -232,12 +279,41 @@ function imeNextKey(view: EditorView, text: string): boolean {
 const imeInput = EditorView.inputHandler.of((view, _from, _to, text) => {
   if (imeNextKey(view, text) || vimKeyEcho(view, text)) return true;
   const composition = imeCompositions.get(view);
-  if (!composition) return false;
   const cm = getCM(view);
-  if (cm?.state.vim && !cm.state.vim.insertMode && cm.state.vimPlugin) {
-    cm.state.vimPlugin.useNextTextInput = false;
+  const vim = cm?.state.vim;
+  if (composition) {
+    // Between `compositionend` and the cleanup timer the composition has ended; the
+    // commit or direct text right after it must not be applied on top of it.
+    if (composition.ended !== null) {
+      finishImeComposition(view);
+      return true;
+    }
+    // Some macOS input methods commit a candidate with an `insertReplacementText` input
+    // and `isComposing: false`, without a `compositionend`; CodeMirror ends its composing
+    // state on that `beforeinput` (`view.composing` is false). It is a commit, not a
+    // composition update: restore the text and selection from before the composition.
+    if (!view.composing) {
+      composition.ended = text;
+      imeEnded.set(view, { at: Date.now(), commit: text });
+      finishImeComposition(view);
+      return true;
+    }
+    if (vim && !vim.insertMode && cm?.state.vimPlugin) cm.state.vimPlugin.useNextTextInput = false;
+    return false;
   }
-  return false;
+  if (!cm || !vim || vim.insertMode || cm.curOp?.isVimOp) return false;
+  // Text input reaching a Normal or Visual editor outside a composition came from an
+  // input method: macOS Pinyin and Sogou send digits, spaces and symbols as plain
+  // `insertText` with no `compositionstart`, and the keydown that follows has keyCode
+  // 229. It must never be written to the document. The commit of a composition that
+  // just finished is dropped; a single ASCII key acts as the Vim command it stands for.
+  const ended = imeEnded.get(view);
+  if (ended?.commit.endsWith(text)) return true;
+  if (text.length === 1 && text.charCodeAt(0) < 0x80) {
+    const key = Vim.vimKeyFromEvent({ key: TEXT_KEYS[text] ?? text } as KeyboardEvent, vim);
+    if (key) Vim.handleKey(cm, key, "user");
+  }
+  return true;
 });
 
 /** Keeps the composition's span current, including commits CodeMirror reports after
@@ -248,7 +324,7 @@ const imeTracker = ViewPlugin.define((view) => ({
     if (!composition) return;
     for (const tr of update.transactions) {
       if (!tr.docChanged) continue;
-      const compose = tr.isUserEvent("input.type.compose");
+      const compose = tr.isUserEvent("input.type.compose") || !!tr.annotation(transientChange);
       composition.from = tr.changes.mapPos(composition.from, compose ? -1 : 1);
       composition.to = Math.max(composition.from, tr.changes.mapPos(composition.to, compose ? 1 : -1));
     }
@@ -258,13 +334,19 @@ const imeTracker = ViewPlugin.define((view) => ({
 /**
  * Composition changes are temporary: no undo entry, no document/backend sync. Only those of a
  * composition the IME started: codemirror-vim labels its own edits (`x`, `dd`, `ciw`…)
- * `input.type.compose` too, to group them for undo, and those are real edits.
+ * `input.type.compose` too, to group them for undo, and those are real edits. CodeMirror also
+ * deletes a multi-line selection with a plain `input` event when a composition starts, before
+ * the composition's handler records it; keep that deletion temporary too.
  */
-const imeTransactions = EditorState.transactionExtender.of((tr) =>
-  !tr.startState.field(vimInsert) && tr.isUserEvent("input.type.compose") && composingState(tr.startState)
-    ? { annotations: [Transaction.addToHistory.of(false), transientChange.of(true)] }
-    : null,
-);
+const imeTransactions = EditorState.transactionExtender.of((tr) => {
+  if (!composingState(tr.startState)) return null;
+  // Every input transaction while a Normal/Visual composition is tracked belongs to it.
+  // CodeMirror can drop its own composing flag before the composition ends (WebKit skips
+  // `compositionend` on some commits, and CodeMirror synthesizes one), which labels the
+  // next composition update `input.type` instead of `input.type.compose`.
+  const temporary = tr.isUserEvent("input.type") || tr.annotation(Transaction.userEvent) === "input";
+  return temporary ? { annotations: [Transaction.addToHistory.of(false), transientChange.of(true)] } : null;
+});
 
 /** Whether `state` is the current state of a view with an IME composition in progress. */
 function composingState(state: EditorState): boolean {
@@ -279,8 +361,87 @@ const imeCleanup = ViewPlugin.define((view) => ({
       clearTimeout(composition.timer);
       endComposition(view);
     }
+    imeStarts.delete(view);
+    composingViews.delete(view);
+    deadKeyAt.delete(view);
   },
 }));
+
+/**
+ * IME keys in Insert and Normal mode belong to the input method alone: Vim mappings (including
+ * insert-mode mappings such as `inoremap jk <Esc>`), the editor keymaps, popups and completion
+ * must not act on them, and the key must keep its native default action. Intercept in the capture
+ * phase on the editor root, before CodeMirror dispatches the event to its DOM handlers, without
+ * preventing the default. An active composition that began in Visual mode is still left to Vim;
+ * the commit key it sends after `compositionend` is still the input method's alone.
+ */
+const EDITABLE_SELECTOR = "input, textarea, select, button, [contenteditable]";
+
+const imeKeyBoundary = ViewPlugin.define((view) => {
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!(e.target instanceof Node) || !view.contentDOM.contains(e.target)) return;
+    // A dead key's composition commit is a Vim command (`^`, `` ` ``); remember it even
+    // though the keydown itself belongs to the input method.
+    if (e.key === "Dead") deadKeyAt.set(view, Date.now());
+    else if (!isImeKey(e)) deadKeyAt.delete(view);
+    if (!isImeKey(e)) return;
+    const vim = getCM(view)?.state.vim;
+    if (!vim) return;
+    // A Normal-mode composition selects its preedit text, which makes codemirror-vim enter
+    // Visual mode for the duration of the composition; only a composition that began in
+    // Visual mode is left to Vim, and only while it is still composing.
+    const composition = imeCompositions.get(view);
+    if (vim.visualMode && composition?.visual && composition.ended === null && e.isComposing) return;
+    const control = e.target instanceof Element ? e.target.closest(EDITABLE_SELECTOR) : null;
+    if (control && control !== view.contentDOM) return;
+    e.stopPropagation();
+  };
+  view.dom.addEventListener("keydown", onKeyDown, true);
+  return {
+    destroy() {
+      view.dom.removeEventListener("keydown", onKeyDown, true);
+    },
+  };
+});
+
+/**
+ * Records what a Normal or Visual composition replaces before CodeMirror's own
+ * `compositionstart` observer runs: it deletes a multi-line selection immediately, which
+ * would otherwise be lost for good. Runs in the capture phase on the editor root.
+ */
+const imeCompositionStart = ViewPlugin.define((view) => {
+  const onCompositionStart = (e: CompositionEvent) => {
+    if (typeof e.data !== "string") return;
+    if (!(e.target instanceof Node) || !view.contentDOM.contains(e.target)) return;
+    const control = e.target instanceof Element ? e.target.closest(EDITABLE_SELECTOR) : null;
+    if (control && control !== view.contentDOM) return;
+    const cm = getCM(view);
+    if (!cm?.state.vim || cm.state.vim.insertMode) return;
+    // A composition can begin before the previous commit's cleanup timer ran; finish it
+    // now so its preedit does not leak into this one.
+    if (imeCompositions.has(view)) finishImeComposition(view);
+    const range = view.state.selection.main;
+    const deadAt = deadKeyAt.get(view);
+    deadKeyAt.delete(view);
+    const start: ImeStart = {
+      from: range.from,
+      to: range.to,
+      before: view.state.sliceDoc(range.from, range.to),
+      selection: { anchor: range.anchor, head: range.head },
+      visual: !!cm.state.vim.visualMode,
+      docLength: view.state.doc.length,
+      dead: deadAt !== undefined && Date.now() - deadAt <= DEAD_KEY_WINDOW_MS,
+    };
+    imeStarts.set(view, start);
+    composingViews.add(view);
+  };
+  view.dom.addEventListener("compositionstart", onCompositionStart, true);
+  return {
+    destroy() {
+      view.dom.removeEventListener("compositionstart", onCompositionStart, true);
+    },
+  };
+});
 
 /**
  * IdeaVim's Escape: an open popup, lookup, find bar or template closes first
@@ -289,6 +450,7 @@ const imeCleanup = ViewPlugin.define((view) => ({
  */
 const escapeClosesPopupsFirst = EditorView.domEventHandlers({
   keydown(e, view) {
+    if (isImeKey(e)) return false;
     if (e.key !== "Escape" || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
     const vim = getCM(view)?.state.vim;
     if (vim?.visualMode) return false;
@@ -306,6 +468,7 @@ const escapeClosesPopupsFirst = EditorView.domEventHandlers({
  */
 const ideHandledKeys = EditorView.domEventHandlers({
   keydown(e, view) {
+    if (isImeKey(e)) return false;
     const stroke = strokeOf(e);
     if (!stroke) return false;
     const settings = useVimSettings.getState();
@@ -350,6 +513,7 @@ const LINE_MOTIONS: Record<string, 1 | -1> = { j: 1, ArrowDown: 1, k: -1, ArrowU
  */
 const lookupKeysInInsert = EditorView.domEventHandlers({
   keydown(e, view) {
+    if (isImeKey(e)) return false;
     if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || (e.code !== "KeyN" && e.code !== "KeyP")) return false;
     if (!getCM(view)?.state.vim?.insertMode || !moveLookup(view, e.code === "KeyN")) return false;
     e.preventDefault();
@@ -408,6 +572,46 @@ const modeTracker = (ctx?: EditorDocContext) =>
     };
   });
 
+/**
+ * WebKitGTK keeps the cursor layer's unfocused style painted after a focus class change: the
+ * focused block cursor then blinks between solid and hidden. Recreate the block cursor element
+ * whenever focus changes, so the new element only ever has the current focus style.
+ */
+function resetVimBlockCursor(view: EditorView) {
+  const plugin = getCM(view)?.state.vimPlugin as
+    | { blockCursor?: { drawSel(value: { cursors: [] }): void; scheduleRedraw(): void } }
+    | undefined;
+  if (!plugin?.blockCursor) return;
+  plugin.blockCursor.drawSel({ cursors: [] });
+  plugin.blockCursor.scheduleRedraw();
+}
+
+/**
+ * WebKit can report a window focus change without firing focus/blur on the editor element, leaving
+ * CodeMirror's `.cm-focused` class and block cursor stale after Alt+Tab back. Refresh both.
+ */
+const windowFocusSync = ViewPlugin.define((view) => {
+  const win = view.dom.ownerDocument.defaultView;
+  if (!win) return {};
+  const sync = () => {
+    queueMicrotask(() => {
+      if (view.hasFocus !== view.dom.classList.contains("cm-focused")) view.update([]);
+      resetVimBlockCursor(view);
+    });
+  };
+  win.addEventListener("focus", sync);
+  win.addEventListener("blur", sync);
+  return {
+    update(update) {
+      if (update.focusChanged) resetVimBlockCursor(view);
+    },
+    destroy() {
+      win.removeEventListener("focus", sync);
+      win.removeEventListener("blur", sync);
+    },
+  };
+});
+
 const caret = "var(--caret, var(--fg-strong))";
 
 /** Block caret and command line in theme tokens (the package's defaults are fixed colours). */
@@ -423,9 +627,10 @@ const vimTheme = EditorView.theme({
   "&.cm-focused > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor:not([style*='color: transparent'])": {
     color: "var(--bg-editor, var(--bg-island, var(--bg-app))) !important",
   },
+  // An unfocused editor shows no caret, as CodeMirror hides its native one; the package's hollow
+  // outline would otherwise stay visible at the last position when focus moves to a tool window.
   "&:not(.cm-focused) > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor": {
-    background: "none",
-    outline: `1px solid ${caret}`,
+    display: "none",
   },
   ".cm-vim-panel": {
     padding: "2px 10px",
@@ -452,6 +657,8 @@ export function vimExtension(ctx?: EditorDocContext): Extension {
   return [
     Prec.highest([
       vimInsert,
+      imeKeyBoundary,
+      imeCompositionStart,
       imeHandlers,
       imeKeydown,
       imeInput,
@@ -464,6 +671,7 @@ export function vimExtension(ctx?: EditorDocContext): Extension {
       vim(),
       modeTracker(ctx),
       vimJumpHistory(later),
+      windowFocusSync,
     ]),
     pendingInsertUndoBreak,
     insertUndoBreakExtender,
@@ -639,10 +847,16 @@ function adjustedOption(name: string, op: SetOp, value: string): string | number
   return (items.includes(value) ? items : [...items, value]).join(",");
 }
 
-/** Applies rc commands (replacing earlier rc mappings). Returns problems to report. */
+/** Values the options had before the rc file set them: a line removed from the file ends its effect on reload. */
+const beforeRc = new Map<string, unknown>();
+
+/** Applies rc commands (replacing earlier rc mappings and options). Returns problems to report. */
 export function applyRcCommands(commands: readonly RcCommand[]): string[] {
   defineExCommands();
   Vim.mapclear();
+  // Backwards: an option can be recorded again under its alias after it was set.
+  for (const [name, value] of [...beforeRc].reverse()) Vim.setOption(name, value as string);
+  beforeRc.clear();
   resetLineNumberOptions();
   shadowLeaderBuiltins(commands);
   installWindowKeymaps();
@@ -650,6 +864,8 @@ export function applyRcCommands(commands: readonly RcCommand[]): string[] {
   for (const c of commands) {
     try {
       if (c.kind === "set") {
+        const before = Vim.getOption(c.name) as unknown;
+        if (!beforeRc.has(c.name) && before !== undefined && !(before instanceof Error)) beforeRc.set(c.name, before);
         const err = Vim.setOption(c.name, c.op ? adjustedOption(c.name, c.op, String(c.value)) : c.value);
         if (err) problems.push(`set ${c.name}: ${err.message}`);
       } else if (c.kind === "map") {

@@ -28,6 +28,8 @@ specta.workspace = true
 tokio = { workspace = true, features = ["net"] }
 parking_lot.workspace = true
 memchr = "2"
+memmap2.workspace = true
+object = { version = "0.40.0", default-features = false, features = ["read", "std"] }
 percent-encoding = "2"
 portable-pty.workspace = true
 tracing.workspace = true

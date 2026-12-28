@@ -21,16 +21,49 @@
  * - Element ids (clip paths) are made unique per instance: WebKit can't resolve
  *   references into `display: none` subtrees, so ids must never be shared.
  */
-import { useId, useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
+import coreRaw from "virtual:icons-core";
+import iconFolders from "virtual:icons-rest";
+import { useCustomAppIcon } from "@/platform/appIcon";
+import { workbenchDocuments } from "./popupDocument";
 import styles from "./icons.module.css";
 
-const RAW = import.meta.glob<string>(["./expui/**/*.svg", "./openidea/**/*.svg", "./brands/*.svg"], {
-  query: "?raw",
-  import: "default",
-  eager: true,
-});
+const RAW: Record<string, string> = { ...coreRaw };
+
+/** Folders of the icon set being loaded, and those loaded already. */
+const loadingFolders = new Set<string>();
+const settledFolders = new Set<string>();
+let repaintQueued = false;
+
+/**
+ * Whether `file` is in a folder of the icon set still to load; asking starts loading it. The core
+ * set (folders, tool windows, common toolbar icons) is synchronous so the first frame has it; the
+ * other folders (file types, databases, agent logos…) load when one of their icons is first
+ * drawn, which stays empty until then.
+ */
+function iconFolderPending(file: string): boolean {
+  const folder = file.slice(0, file.lastIndexOf("/"));
+  if (settledFolders.has(folder) || !Object.hasOwn(iconFolders, folder)) return false;
+  if (loadingFolders.has(folder)) return true;
+  loadingFolders.add(folder);
+  iconFolders[folder]!()
+    .then(({ default: icons }) => {
+      Object.assign(RAW, icons);
+      settledFolders.add(folder);
+      // Folders asked for together arrive together: redraw once.
+      if (repaintQueued) return;
+      repaintQueued = true;
+      queueMicrotask(() => {
+        repaintQueued = false;
+        useFileIconRevision.setState((n) => n + 1, true);
+      });
+    })
+    .catch((error: unknown) => console.error("could not load icons", error))
+    .finally(() => loadingFolders.delete(folder));
+  return true;
+}
 
 const ICONS = {
   "openidea-mark": "openidea/general/openideaMark",
@@ -112,9 +145,9 @@ const ICONS = {
   "kotlin-interface": "kotlin/interfaceKotlin",
   "kotlin-enum": "kotlin/enumKotlin",
   "kotlin-annotation": "kotlin/annotationKotlin",
-  "spring-config": "openidea/runConfigurations/springBoot",
-  "spring-config-yaml": "openidea/runConfigurations/springBoot",
-  "spring-config-properties": "openidea/runConfigurations/springBoot",
+  "spring-config": "openidea/fileTypes/springConfig",
+  "spring-config-yaml": "openidea/fileTypes/springConfig",
+  "spring-config-properties": "openidea/fileTypes/springConfig",
   "gradle-project": "gradle/gradle",
   "gradle-module": "gradle/gradleSubproject",
   "spring-boot": "openidea/runConfigurations/springBoot",
@@ -131,6 +164,7 @@ const ICONS = {
   "file-pdf": "openidea/fileTypes/pdf",
   "file-image": "fileTypes/image",
   openidea: "openidea/general/openidea",
+  mention: "openidea/general/mention",
   paperclip: "openidea/general/paperclip",
   scale: "openidea/general/scale",
   image: "openidea/general/image",
@@ -153,9 +187,11 @@ const ICONS = {
   "file-vue": "fileTypes/vue",
   "file-svelte": "openidea/fileTypes/svelte",
   "file-jsp": "openidea/fileTypes/jsp",
+  "file-gsp": "openidea/fileTypes/gsp",
   "file-razor": "openidea/fileTypes/razor",
   "file-freemarker": "openidea/fileTypes/freemarker",
   "file-t4": "openidea/fileTypes/t4",
+  "file-cfml": "openidea/fileTypes/cfml",
   "file-astro": "fileTypes/astro",
   "file-yaml": "fileTypes/yaml",
   "file-toml": "fileTypes/toml",
@@ -227,6 +263,7 @@ const ICONS = {
   "file-dart": "fileTypes/dart",
   "file-elixir": "openidea/fileTypes/elixir",
   "file-erlang": "openidea/fileTypes/erlang",
+  "file-gleam": "openidea/fileTypes/gleam",
   "file-haskell": "openidea/fileTypes/haskell",
   "file-ocaml": "openidea/fileTypes/ocaml",
   "file-clojure": "openidea/fileTypes/clojure",
@@ -312,6 +349,7 @@ const ICONS = {
   "agent-qoder": "openidea/agents/qoder",
   "agent-qodercn": "openidea/agents/qoder",
   "agent-kimi": "openidea/agents/kimi",
+  "agent-trae": "openidea/agents/trae",
   "agent-goose": "openidea/agents/goose",
   "agent-auggie": "openidea/agents/auggie",
   "agent-kiro": "openidea/agents/kiro",
@@ -372,6 +410,8 @@ const ICONS = {
   "project-tab-close-hovered": "general/windowCloseHovered",
   plus: "general/add",
   minus: "general/remove",
+  /** A toolbar action without an icon of its own. */
+  "toolbar-unknown": "toolbar/unknown",
   check: "actions/checked",
   more: "general/moreVertical",
   "more-horizontal": "general/moreHorizontal",
@@ -433,6 +473,7 @@ const ICONS = {
   grid: "openidea/general/grid",
   eyedropper: "openidea/general/eyedropper",
   archive: "openidea/general/archive",
+  cookie: "openidea/general/cookie",
   minimize: "general/openInToolWindow",
   "main-menu": "openidea/general/mainMenu",
   "window-minimize": "openidea/general/windowMinimize",
@@ -496,6 +537,7 @@ const ICONS = {
   "db-key": "openidea/database/key",
   "db-foreign-key": "openidea/database/foreignKey",
   "db-index": "openidea/database/index",
+  "db-check": "openidea/database/check",
   "db-schema": "openidea/database/schema",
   "db-database": "openidea/database/database",
   "db-console": "openidea/database/console",
@@ -507,7 +549,10 @@ const ICONS = {
   "db-plan": "openidea/database/plan",
   "db-chart": "openidea/database/chart",
   "db-in-editor-results": "openidea/database/inEditorResults",
+  "db-table-coloring": "grid/tableHeatmap",
   "db-sort": "openidea/database/sort",
+  "db-sort-dropdown": "openidea/database/sortDropdown",
+  "db-filter-dropdown": "openidea/database/filterDropdown",
   "db-folder": "openidea/database/folder",
   "db-add": "openidea/database/addDropdown",
   "db-properties": "openidea/database/dataSourceProperties",
@@ -520,6 +565,7 @@ const ICONS = {
   "db-sqlserver": "openidea/database/sqlserver",
   "db-oracle": "openidea/database/oracle",
   "db-snowflake": "openidea/database/snowflake",
+  "db-mongodb": "openidea/database/mongodb",
   "db-mariadb": "openidea/database/mariadb",
   "db-aurora": "openidea/database/aurora",
   "db-redshift": "openidea/database/redshift",
@@ -533,9 +579,11 @@ const ICONS = {
   "db-timescale": "openidea/database/timescale",
   "db-yugabyte": "openidea/database/yugabyte",
   export: "openidea/general/export",
+  "general-import": "general/import",
   artifact: "openidea/general/artifact",
   web: "openidea/general/web",
   remote: "openidea/general/remote",
+  "remote-hop": "openidea/general/remoteHop",
   p2p: "openidea/general/p2p",
   mobile: "openidea/general/mobile",
   "rotate-device": "openidea/general/rotateDevice",
@@ -558,6 +606,7 @@ const ICONS = {
   warning: "status/warning",
   info: "status/info",
   success: "status/success",
+  typo: "general/inspectionsTypos",
   // Run / debug
   run: "run/run",
   "test-passed": "run/testPassed",
@@ -599,6 +648,7 @@ const ICONS = {
   "gutter-spring-event-publisher": "openidea/gutter/springEventPublisher",
   "gutter-spring-event-listener": "openidea/gutter/springEventListener",
   "gutter-spring-request": "openidea/gutter/springRequest",
+  "gutter-endpoint": "openidea/gutter/endpoint",
   stop: "run/stop",
   rerun: "run/rerun",
   "rerun-automatically": "actions/rerunAutomatically",
@@ -848,6 +898,8 @@ function themedIcon(name: string): string | null | undefined {
 }
 
 function iconPath(name: string): string | undefined {
+  const logo = LOGOS.get(name);
+  if (logo) return iconPath(logo.fallback);
   const themed = themedIcon(name);
   if (themed && EXTERNAL.has(themed)) return themed;
   if (name.startsWith(EXTERNAL_PREFIX)) return EXTERNAL.has(name) ? name : undefined;
@@ -870,6 +922,33 @@ function forget(name: string) {
     prepared.delete(`${name}|${size}`);
     prepared.delete(`${name}|${size}|on-fill`);
   }
+}
+
+/** FNV-1a: a short key for an icon's markup. */
+export function markupKey(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(16);
+}
+
+const ROOT_ONLY = new Set(["viewBox", "width", "height", "id", "version"]);
+
+/**
+ * `Icon` keeps only the root's viewBox and draws on `fill="none"`: move the
+ * root's other attributes onto a group, with SVG's default black fill.
+ */
+export function standaloneSvg(svg: string): string {
+  const open = svg.indexOf("<svg");
+  const start = svg.indexOf(">", open) + 1;
+  const end = svg.lastIndexOf("</svg>");
+  if (open < 0 || start <= open || end < start) return svg;
+  const tag = svg.slice(open, start);
+  const inherited = [...tag.matchAll(/\s([\w:-]+)="[^"]*"/g)]
+    .filter((m) => !ROOT_ONLY.has(m[1] ?? "") && !m[1]?.startsWith("xmlns"))
+    .map((m) => m[0])
+    .join("");
+  const fill = /\sfill="/.test(inherited) ? "" : ' fill="#000"';
+  return `${tag}<g${fill}${inherited}>${svg.slice(start, end)}</g></svg>`;
 }
 
 /** Registers icons by name (`ext:…`); the returned function removes them. */
@@ -970,9 +1049,13 @@ interface Prepared {
   mono: boolean;
 }
 
+/** A path of the icon set as a file below `src/ui`, without the extension. */
+const iconFile = (path: string) =>
+  path.startsWith("openidea/") || path.startsWith("brands/") ? path : `expui/${path}`;
+
 function raw(path: string): string | undefined {
   if (path.startsWith(EXTERNAL_PREFIX)) return EXTERNAL.get(path);
-  return RAW[path.startsWith("openidea/") || path.startsWith("brands/") ? `./${path}.svg` : `./expui/${path}.svg`];
+  return RAW[`./${iconFile(path)}.svg`];
 }
 
 function parse(svg: string): Variant {
@@ -1047,6 +1130,8 @@ function prepare(path: string, large: boolean): Prepared | null {
   if (out !== undefined) return out;
   const base = large && raw(`${path}@20x20`) ? `${path}@20x20` : path;
   const lightSrc = raw(base);
+  // Drawn empty, and again once its folder is loaded.
+  if (!lightSrc && !path.startsWith(EXTERNAL_PREFIX) && iconFolderPending(iconFile(path))) return EMPTY;
   out = null;
   if (lightSrc) {
     const b = build(lightSrc, raw(`${base}_dark`), path.startsWith("breakpoints/"));
@@ -1080,8 +1165,33 @@ function fillIcon(svg: SVGSVGElement, html: string, shared: boolean) {
 const MAX_IMAGE_ICON = 64 * 1024;
 
 /** A small raster image given as a `data:` URI (PNG, JPEG, GIF, WebP), shown in place of an icon. */
-function isImageIcon(name: string): boolean {
+export function isImageIcon(name: string): boolean {
   return name.length <= MAX_IMAGE_ICON && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/.test(name);
+}
+
+/** An image of unknown origin shown as an icon, only ever through `<img>`. */
+export interface LogoImage {
+  light: string;
+  dark: string;
+  /** The icon shown when neither image loads. */
+  fallback: string;
+  /** Drawn in black: inverted in dark themes. */
+  black?: boolean;
+}
+
+const LOGOS = new Map<string, LogoImage>();
+const logoNames = new Map<string, string>();
+
+/** The icon name that draws `image`: the same one for the same image, in this window only. */
+export function logoIcon(image: LogoImage): string {
+  const key = JSON.stringify([image.light, image.dark, image.fallback, !!image.black]);
+  let name = logoNames.get(key);
+  if (!name) {
+    name = `logo:${logoNames.size}`;
+    logoNames.set(key, name);
+    LOGOS.set(name, image);
+  }
+  return name;
 }
 
 export interface IconProps {
@@ -1097,7 +1207,31 @@ export interface IconProps {
   label?: string;
 }
 
+/** OpenIDEA's own brand icons follow Settings › Appearance › App icon, else the bundled mark. */
+const BRAND_ICONS: ReadonlySet<string> = new Set(["openidea", "openidea-mark"]);
+
+function AppIcon(props: IconProps) {
+  const custom = useCustomAppIcon();
+  if (!custom) return <SvgIcon {...props} />;
+  const { size = 16, className, style, label } = props;
+  return (
+    <img
+      className={clsx(styles.icon, styles.logo, className)}
+      style={style}
+      src={custom}
+      width={size}
+      height={size}
+      alt={label ?? ""}
+      aria-hidden={label ? undefined : true}
+      draggable={false}
+    />
+  );
+}
+
 export function Icon(props: IconProps) {
+  if (BRAND_ICONS.has(props.name)) return <AppIcon {...props} />;
+  const logo = LOGOS.get(props.name);
+  if (logo) return <LogoIcon {...props} logo={logo} />;
   return isImageIcon(props.name) ? <ImageIcon {...props} /> : <SvgIcon {...props} />;
 }
 
@@ -1113,6 +1247,36 @@ function ImageIcon({ name, size = 16, className, style, label }: IconProps) {
       aria-hidden={label ? undefined : true}
       draggable={false}
     />
+  );
+}
+
+function LogoIcon({ logo, ...props }: IconProps & { logo: LogoImage }) {
+  const { size = 16, className, style, label } = props;
+  const [failed, setFailed] = useState<readonly string[]>([]);
+  const usable = (src: string) => !failed.includes(src);
+  const light = [logo.light, logo.dark].find(usable);
+  const dark = [logo.dark, logo.light].find(usable);
+  if (!light || !dark) return <Icon {...props} name={logo.fallback} />;
+  const image = (src: string, theme?: string) => (
+    <img
+      className={clsx(styles.icon, styles.logo, logo.black && styles.logoBlack, theme, className)}
+      style={style}
+      src={src}
+      width={size}
+      height={size}
+      alt={label ?? ""}
+      aria-hidden={label ? undefined : true}
+      draggable={false}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed((all) => [...all, src])}
+    />
+  );
+  if (light === dark) return image(light);
+  return (
+    <>
+      {image(light, styles.logoLight)}
+      {image(dark, styles.logoDark)}
+    </>
   );
 }
 
@@ -1172,11 +1336,13 @@ function markupData(name: string, size: number, className?: string) {
 
 function repaintMarkup() {
   if (typeof document === "undefined") return;
-  for (const el of document.querySelectorAll<HTMLElement | SVGElement>("[data-icon][data-icon-size]")) {
-    const name = el.getAttribute("data-icon") ?? "";
-    const size = Number(el.getAttribute("data-icon-size")) || 16;
-    const className = el.getAttribute("data-icon-class") ?? undefined;
-    el.outerHTML = iconMarkupOrFallback(name, size, className);
+  for (const doc of workbenchDocuments()) {
+    for (const el of doc.querySelectorAll<HTMLElement | SVGElement>("[data-icon][data-icon-size]")) {
+      const name = el.getAttribute("data-icon") ?? "";
+      const size = Number(el.getAttribute("data-icon-size")) || 16;
+      const className = el.getAttribute("data-icon-class") ?? undefined;
+      el.outerHTML = iconMarkupOrFallback(name, size, className);
+    }
   }
 }
 
@@ -1333,6 +1499,7 @@ const FILE_NAMES = table({
 
 /** Name patterns, tried in order (lower-case names). */
 const NAME_PATTERNS: readonly (readonly [RegExp, IconName])[] = [
+  [/\.(dockerignore|containerignore)$/, "file-ignored"],
   [/^(dockerfile|containerfile)[.-]/, "file-docker"],
   [/^.*compose.*\.ya?ml$/, "file-docker"],
   [/^\.env(\.|$)/, "file-dotenv"],
@@ -1355,9 +1522,11 @@ const EXT_ICONS = table({
   "file-vue": "vue",
   "file-svelte": "svelte",
   "file-jsp": "jsp jspx jspf jsph tag tagf tagx",
+  "file-gsp": "gsp",
   "file-razor": "cshtml razor",
   "file-freemarker": "ftl ftlh ftlx",
   "file-t4": "tt ttinclude",
+  "file-cfml": "cfc cfm cfs",
   "file-astro": "astro",
   "file-json":
     "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin xcstrings asmdef asmref",
@@ -1406,16 +1575,16 @@ const EXT_ICONS = table({
   "file-gradle-kts": "gradle.kts",
   "file-scala": "scala sc sbt mill",
   "file-php": "php phtml php3 php4 php5 phps phpt",
-  "file-perl": "pl pm pod psgi cgi",
+  "file-perl": "pl pm pod psgi cgi t",
   "file-c": "c",
-  "file-h": "h hpp hh hxx h++",
-  "file-cpp": "cpp cc cxx c++ ipp tpp inl ixx cppm ino",
+  "file-h": "h hpp hh hxx h++ cuh",
+  "file-cpp": "cpp cc cxx c++ ipp tpp inl ixx cppm cu ino",
   "file-objc": "m",
   "file-objcpp": "mm",
   "file-csharp": "cs csx",
   "file-fsharp": "fs fsi fsx",
   "file-swift": "swift swiftinterface",
-  "file-go": "go gotmpl tmpl",
+  "file-go": "go gotmpl tmpl gohtml",
   "file-rust": "rs",
   "file-ruby": "rb rake gemspec ru rbi jbuilder podspec erb rhtml",
   "file-lua": "lua luau rockspec",
@@ -1436,6 +1605,7 @@ const EXT_ICONS = table({
   "file-dart": "dart",
   "file-elixir": "ex exs",
   "file-erlang": "erl hrl escript app.src",
+  "file-gleam": "gleam",
   "file-haskell": "hs lhs hs-boot hsig",
   "file-ocaml": "ml mli mll mly",
   "file-clojure": "clj cljs cljc cljd edn bb",
@@ -1447,7 +1617,7 @@ const EXT_ICONS = table({
   "file-makefile": "mk mak make",
   "file-cmake": "cmake",
   "file-bazel": "bazel bzl",
-  "file-terraform": "tf tofu tfvars tftest.hcl",
+  "file-terraform": "tf tofu tfvars tfcomponent.hcl tfdeploy.hcl tftest.hcl tfmock.hcl tfquery.hcl",
   "file-hcl": "hcl nomad pkr.hcl",
   "file-http": "http rest",
   "file-regexp": "regexp",

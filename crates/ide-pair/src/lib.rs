@@ -32,6 +32,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub mod ssh;
 
+pub mod fs;
+
 /// The protocol both ends announce in the QUIC handshake.
 pub const ALPN: &[u8] = b"openidea/mobile/1";
 /// What a pairing QR code holds before the encoded ticket.
@@ -384,6 +386,8 @@ pub enum StreamRequest {
     Rpc,
     /// Opens a bidirectional TCP tunnel to `host:port` as seen from the remote host.
     Tcp { host: String, port: u16 },
+    /// Opens a streaming filesystem session on the remote host (metadata + chunked transfers).
+    Fs,
 }
 
 /// Reply to a [`StreamRequest`] before raw protocol / TCP bytes flow.
@@ -819,6 +823,12 @@ async fn accept(shared: Arc<Shared>, connection: Connection) {
                         }
                         StreamRequest::Tcp { host, port } => {
                             serve_tcp_stream(conn, s_send, s_recv, &host, port).await;
+                        }
+                        StreamRequest::Fs => {
+                            if write_line(&mut s_send, &StreamReply { ok: true, error: None }).await.is_err() {
+                                return;
+                            }
+                            fs::serve_fs_stream(conn, s_send, s_recv).await;
                         }
                     }
                 });

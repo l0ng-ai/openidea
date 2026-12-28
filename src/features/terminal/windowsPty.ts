@@ -1,6 +1,7 @@
 import type { ITerminalOptions, Terminal } from "@xterm/xterm";
 import { usePlatform } from "@/platform/platformInfo";
 import { useRemote } from "@/platform/remote";
+import { readTerminalTheme } from "./theme";
 
 export function windowsPtyOptions(): Pick<ITerminalOptions, "windowsPty" | "reflowCursorLine"> {
   const { os, windowsBuildNumber } = usePlatform.getState();
@@ -20,6 +21,7 @@ export function watchWindowsPty(term: Terminal) {
       const { windowsPty, reflowCursorLine } = windowsPtyOptions();
       term.options.windowsPty = windowsPty ?? {};
       term.options.reflowCursorLine = reflowCursorLine;
+      term.options.theme = readTerminalTheme();
     }
   });
   return { dispose: unsubscribe };

@@ -209,7 +209,13 @@ pub(crate) fn archive(uri: &str) -> Option<std::path::PathBuf> {
     }
 }
 
-/// Timestamps for a library document's archive and its replaceable SNAPSHOT attachment.
+/// The class file on disk behind a decompiled `file:` document.
+pub(crate) fn class_file(uri: &str) -> Option<std::path::PathBuf> {
+    (scheme(uri) == "file" && uri.ends_with(".class")).then(|| crate::uri::uri_to_path(uri)).flatten()
+}
+
+/// Timestamps for a library document's archive and its replaceable SNAPSHOT attachment, or of its
+/// class file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ArchiveStamp {
     archive: std::time::SystemTime,
@@ -218,7 +224,7 @@ pub(crate) struct ArchiveStamp {
 
 pub(crate) fn archive_modified(uri: &str) -> Option<ArchiveStamp> {
     let modified = |path: &std::path::Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    let archive = archive(uri)?;
+    let archive = class_file(uri).or_else(|| archive(uri))?;
     let sources = archive
         .file_name()
         .and_then(|name| name.to_str())
@@ -241,7 +247,7 @@ pub(crate) fn matches_class(uri: &str, jar: &std::path::Path, package: &str, nam
         && jdt_archive(uri).is_some_and(|p| {
             let path = std::path::Path::new(&p);
             path == jar
-                || dunce::canonicalize(path).ok().zip(dunce::canonicalize(jar).ok()).is_some_and(|(a, b)| a == b)
+                || ide_core::canonicalize(path).ok().zip(ide_core::canonicalize(jar).ok()).is_some_and(|(a, b)| a == b)
         })
 }
 
@@ -520,6 +526,11 @@ mod tests {
         assert_ne!(archive_modified(&uri), Some(with_sources));
         std::fs::remove_file(&jar).unwrap();
         assert_eq!(archive_modified(&uri), None);
+
+        // A project's own class file is its own stamp.
+        let class = dir.path().join("A.class");
+        std::fs::write(&class, b"").unwrap();
+        assert_eq!(archive_modified(&crate::uri::path_to_uri_string(&class)).unwrap().sources, None);
     }
 
     #[test]

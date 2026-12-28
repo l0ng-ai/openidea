@@ -276,6 +276,13 @@ export const EXECUTION_PAGES: PageSpec[] = [
             component: JavacHeapRow,
           },
           {
+            kind: "text",
+            key: "build.javacVmOptions",
+            label: "Java build process VM options",
+            placeholder: "-XX:ActiveProcessorCount=4",
+            hint: "Added to the JVM options in .mvn/jvm.config when the IDE's javac server starts. -XX:ActiveProcessorCount=4 limits how many CPU cores it uses.",
+          },
+          {
             kind: "toggle",
             key: "build.xcodeIndexBuild",
             label: "Build Xcode projects in the background for code insight",

@@ -23,7 +23,7 @@ async fn a_failed_credential_save_warns_the_window_but_keeps_the_session_passwor
         }),
         ..config
     });
-    ide_host::ops::ssh::ssh_set_secret(&host, "main", "box".into(), Some("test-value".into()), true);
+    ide_host::ops::ssh::ssh_set_secret(&host, "main", "box".into(), Some("test-value".into()), true).await;
     let warning = rx.try_iter().find_map(|e| match e {
         IdeEvent::Notify { level: ide_core::event::NotifyLevel::Warning, body, .. } => body,
         _ => None,

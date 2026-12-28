@@ -393,7 +393,7 @@ fn urls_with_spaces_at_signs_and_non_ascii() {
     let dir = tempfile::tempdir().unwrap();
     // Other scripts, or on Windows what the system code page holds (svn takes names in it).
     let folder = named("仓库 dir", "dépôt dir");
-    let base = dunce::canonicalize(dir.path()).unwrap().join(folder);
+    let base = ide_core::canonicalize(dir.path()).unwrap().join(folder);
     std::fs::create_dir(&base).unwrap();
     assert!(Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap().success());
     let url = file_url(&base.join("repo"));

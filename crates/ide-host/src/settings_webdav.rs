@@ -92,6 +92,12 @@ impl WebdavStore {
         Ok(Self { dir: dir.to_path_buf(), base, url, username: username.to_owned(), password })
     }
 
+    /// The directory and user this store syncs, as its base snapshot is recorded for.
+    pub fn identity(&self) -> String {
+        let identity = Identity { url: self.base.clone(), username: self.username.clone() };
+        serde_json::to_string(&identity).unwrap_or_default()
+    }
+
     fn client(&self) -> IdeResult<reqwest::Client> {
         ide_http::client::shared()
     }

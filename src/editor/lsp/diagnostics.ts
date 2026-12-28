@@ -57,6 +57,27 @@ export function setFileDiagnostics(path: string, source: string, items: Diagnost
     );
 }
 
+/** Editor views showing the diagnostics of `source` for `path`, by both. */
+const holders = new Map<string, number>();
+
+/**
+ * Registers a view that publishes `source`'s diagnostics for `path`. The list belongs to the
+ * file, not to the view: the returned release clears it only with the last view.
+ */
+export function holdFileDiagnostics(path: string, source: string): () => void {
+  const key = `${source}\n${path}`;
+  holders.set(key, (holders.get(key) ?? 0) + 1);
+  return () => {
+    const left = holders.get(key)! - 1;
+    if (left) {
+      holders.set(key, left);
+      return;
+    }
+    holders.delete(key);
+    setFileDiagnostics(path, source, []);
+  };
+}
+
 function storeDiagnostics(path: string, source: string, items: Diagnostic[], published = false) {
   // A library source opens read-only: errors a server reports in it (an SDK interface it
   // generated, a dependency's code) are not the user's to fix.
@@ -454,7 +475,18 @@ const lintTheme = EditorView.theme({
 });
 
 export function diagnosticsExtension() {
-  return [linter(null, { tooltipFilter: () => [], autoPanel: false }), marksField, diagnosticsSync, lintTheme];
+  // The filter must return null: an empty list is truthy, so lint would still mount a
+  // zero-height tooltip section, whose neighbour then gets CodeMirror's light-theme
+  // `#bbb` separator (the stray light line at the top of hover popups).
+  return [
+    linter(null, {
+      tooltipFilter: (() => null) as unknown as (diagnostics: readonly LintDiagnostic[]) => LintDiagnostic[],
+      autoPanel: false,
+    }),
+    marksField,
+    diagnosticsSync,
+    lintTheme,
+  ];
 }
 
 export interface PlacedDiagnostic {

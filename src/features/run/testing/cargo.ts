@@ -6,19 +6,27 @@ const RUNNING_RE = /^\s+Running (?:unittests )?(.+?) \((.+)\)$/;
 const EXECUTABLE_RE = /([^\\/]+)-([0-9a-f]+)(?:\.\w+)?$/;
 const DOCTESTS_RE = /^\s*Doc-tests (\S+)/;
 /** In a workspace, after a binary with failures; a package alone has no `-p`. */
-const FAILED_TARGET_RE = /^error: test failed, to rerun pass [`'](-p \S+ --[a-z]+(?: \S+)?)[`']/;
+const FAILED_TARGET_RE = /^error: (?:test|bench) failed, to rerun pass [`'](-p \S+ --[a-z]+(?: \S+)?)[`']/;
 /** What libtest appends to the name of a test that isn't run plainly; `compile` ones are doctests. */
 const MODE_RE = / - (?:should panic|compile fail|compile)$/;
-const TEST_RE = /^test (.+?) \.\.\. (ok|FAILED|ignored|bench)(?:,.*)?(?:\s+<([\d.]+s)>)?$/;
+/** A benchmark ends with its measurement: `bench:         176.28 ns/iter (+/- 7.05)`. */
+const TEST_RE = /^test (.+?) \.\.\. (ok|FAILED|ignored|bench: .+)(?:,.*)?(?:\s+<([\d.]+s)>)?$/;
 const FAILURE_HEADER_RE = /^---- (.+?) (?:stdout|stderr) ----$/;
 // Rust ≥ 1.73: `thread 'x' panicked at src/lib.rs:10:5:`; older: `panicked at 'msg', src/lib.rs:10:5`.
 const PANIC_RE = /panicked at (?:'.*', |".*", )?([^\s:'"][^:'"]*):(\d+):(\d+)/;
 const SUMMARY_RE =
   /^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;.*?(?:finished in ([\d.]+s))?$/;
+/**
+ * Status, duration, stress iteration, counter, binary id, test name. The status of a last attempt that failed is
+ * worded as that of one about to be retried; only its counter has digits (`(3/8)`, not `(───)`).
+ */
 const NEXTEST_RE =
-  /^\s*(PASS|FAIL|SKIP|SIGSEGV|SIGABRT|TIMEOUT|LEAK)\s+\[\s*([\d.]+s)\]\s+(?:\(\s*\d+\/\d+\)\s+)?(\S+)\s+(.+)$/;
-const NEXTEST_SUMMARY_RE =
-  /^\s*Summary \[\s*([\d.]+s)\]\s+(\d+) tests? run: (\d+) passed(?:.*?(\d+) failed)?(?:.*?(\d+) skipped)?/;
+  /^\s*(TRY \d+ [A-Z+]+(?: \d+)?|SKIP|PASS|LEAK|TIMEOUT-PASS|SLOW(?: \+ LEAK|\+TMPASS)?|FLAKY \d+\/\d+|FAIL(?: \+ LEAK)?|LEAK-FAIL|XFAIL|TIMEOUT|SIG[A-Z\d]+|ABORT(?: SIG \d+)?|FLKY-FL \d+\/\d+)\s+\[\s*([\d.]+s)?\]\s+(?:\[\s*\d+(?:\/\d+)?\]\s+)?(?:\(([^)]*)\)\s+)?(\S+)\s+(.+)$/;
+const NEXTEST_PASSED_RE = /^(?:(?:TRY \d+ )?PASS|LEAK|TIMEOUT-PASS|SLOW.*|FLAKY.*)$/;
+/** Follows the `TRY 2 PASS` of a test with `flaky-result = "fail"`. */
+const NEXTEST_FLAKY_FAIL_RE = /^\s*- test configured to fail if flaky$/;
+/** `8 tests run`, `3/8 tests run` after a failure that stopped the run; a stress run counts iterations instead. */
+const NEXTEST_SUMMARY_RE = /^\s*Summary \[\s*([\d.]+s)\]\s+\d+(?:\/\d+)? (?:tests? run: (.+)|stress run .+)$/;
 
 export function cargoParser(): TestOutputParser {
   let suite: string | null = null;
@@ -28,9 +36,14 @@ export function cargoParser(): TestOutputParser {
   /** The test binary running now, and the root of each one that ran. */
   let binary: { file: string; executable: string } | null = null;
   const roots = new Map<string, string>();
+  /** nextest printed its summary: the results it repeats below are final. */
+  let summarized = false;
+  /** The test of nextest's last result line. */
+  let reported: string[] | null = null;
 
   const pathOf = (name: string) => {
-    const parts = name.replace(MODE_RE, "").split("::");
+    // `cargo bench` pads the names to one width, before the mode.
+    const parts = name.replace(MODE_RE, "").trimEnd().split("::");
     return suite ? [suite, ...parts] : parts;
   };
 
@@ -65,8 +78,11 @@ export function cargoParser(): TestOutputParser {
         binary = null;
         failure = null;
       } else if ((m = TEST_RE.exec(line))) {
-        const status = m[2] === "ok" || m[2] === "bench" ? "passed" : m[2] === "FAILED" ? "failed" : "skipped";
-        events.push({ type: "result", path: pathOf(m[1]!), status, durationMs: parseDuration(m[3]) });
+        const benchmark = m[2]!.startsWith("bench");
+        const status = m[2] === "ok" || benchmark ? "passed" : m[2] === "FAILED" ? "failed" : "skipped";
+        const path = pathOf(m[1]!);
+        events.push({ type: "result", path, status, durationMs: parseDuration(m[3]) });
+        if (benchmark) events.push({ type: "output", path, line });
       } else if ((m = FAILURE_HEADER_RE.exec(line))) {
         failure = pathOf(m[1]!);
       } else if ((m = SUMMARY_RE.exec(line))) {
@@ -77,21 +93,23 @@ export function cargoParser(): TestOutputParser {
         totals.durationMs += parseDuration(m[4]) ?? 0;
         events.push({ type: "summary", ...totals });
       } else if ((m = NEXTEST_RE.exec(line))) {
-        const status = m[1] === "PASS" ? "passed" : m[1] === "SKIP" ? "skipped" : "failed";
-        events.push({
-          type: "result",
-          path: [m[3]!, ...m[4]!.split("::")],
-          status,
-          durationMs: parseDuration(m[2]),
-        });
+        const status = m[1] === "SKIP" ? "skipped" : NEXTEST_PASSED_RE.test(m[1]!) ? "passed" : "failed";
+        const willRetry = m[1]!.startsWith("TRY") && status === "failed" && !summarized && !/\d/.test(m[3] ?? "");
+        reported = [m[4]!, ...m[5]!.split("::")];
+        if (!willRetry) events.push({ type: "result", path: reported, status, durationMs: parseDuration(m[2]) });
+      } else if (reported && NEXTEST_FLAKY_FAIL_RE.test(line)) {
+        events.push({ type: "result", path: reported, status: "failed" });
       } else if ((m = NEXTEST_SUMMARY_RE.exec(line))) {
-        events.push({
-          type: "summary",
-          durationMs: parseDuration(m[1]),
-          passed: Number(m[3]),
-          failed: m[4] ? Number(m[4]) : 0,
-          skipped: m[5] ? Number(m[5]) : 0,
-        });
+        summarized = true;
+        const durationMs = parseDuration(m[1]);
+        const counts = m[2];
+        if (counts) {
+          const count = (outcome: string) => Number(new RegExp(`(\\d+) ${outcome}`).exec(counts)?.[1] ?? 0);
+          const failed = count("failed") + count("exec failed") + count("timed out");
+          events.push({ type: "summary", durationMs, passed: count("passed"), failed, skipped: count("skipped") });
+        } else {
+          events.push({ type: "summary", durationMs });
+        }
       } else if (failure) {
         if (line === "failures:" || line.startsWith("failures:")) {
           failure = null;

@@ -165,10 +165,6 @@ const IMPLICIT_MEMBER_ATTRIBUTES = new Set([
   "Test",
   "TestCase",
   "TestCaseSource",
-  "Fact",
-  "Theory",
-  "SkippableFact",
-  "SkippableTheory",
   "TestMethod",
   "DataTestMethod",
   "UnityTest",
@@ -194,6 +190,8 @@ const IMPLICIT_MEMBER_ATTRIBUTES = new Set([
   "MenuItem",
   "ModuleInitializer",
 ]);
+/** xUnit's `[Fact]` and `[Theory]`, and the attributes packages and projects derive from them: `[WpfFact]`. */
+const XUNIT_TEST = /^(?:[A-Z]\w*)?(?:Fact|Theory)$/;
 /**
  * Base types whose subtypes a framework instantiates or finds by assembly scanning: ASP.NET Core,
  * SignalR, hosted services, AutoMapper, MediatR, FluentValidation, EF Core and its design-time
@@ -410,7 +408,10 @@ export function usedImplicitly(t: TypeDeclaration, text: Text, library: boolean)
   const colon = baseListStart(t.tail);
   if (colon >= 0 && IMPLICIT_BASE.test(t.tail.slice(colon))) return true;
   const body = text.sliceString(t.bodyFrom, t.to);
-  return IMPLICIT_MEMBER.test(body) || memberAttributeNames(body).some((a) => IMPLICIT_MEMBER_ATTRIBUTES.has(a));
+  return (
+    IMPLICIT_MEMBER.test(body) ||
+    memberAttributeNames(body).some((a) => IMPLICIT_MEMBER_ATTRIBUTES.has(a) || XUNIT_TEST.test(a))
+  );
 }
 
 /**

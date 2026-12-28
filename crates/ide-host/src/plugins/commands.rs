@@ -3,7 +3,7 @@
 use super::devices::{Device, DeviceProvider};
 use super::{
     ClipboardAnswer, CommandAnswer, CommitAnswer, DecorationSet, EventKind, PluginContextKey, PluginEditor, PluginHost,
-    PluginInfo, PluginStatusItem, PluginViewBadge, WorkbenchEvent,
+    PluginInfo, PluginProgram, PluginStatusItem, PluginViewBadge, WorkbenchEvent,
 };
 use crate::Host;
 use crate::ops::blocking;
@@ -80,6 +80,7 @@ pub async fn plugin_run_command(
         selected_paths: paths.unwrap_or_default(),
         global_settings: matches!(settings_scope, Some(SettingsScope::Global)),
         git_action: None,
+        confirmed_tool_call: false,
     };
     let cancel = request.map(|id| host.begin_project_read_request(window, id));
     let result = host
@@ -93,7 +94,7 @@ pub async fn plugin_run_command(
     result
 }
 
-/// Runs a declared Git menu command with the menu's repository and branch snapshot.
+/// Runs a declared Git menu command with the menu's repository, branch, or commit snapshot.
 #[command(trust = trusted)]
 pub async fn plugin_run_git_command(
     host: &Host,
@@ -211,6 +212,13 @@ pub async fn plugin_set_ui_locale(plugins: &Arc<PluginHost>, tag: String) -> Ide
     Ok(())
 }
 
+/// The light/dark appearance of the active theme that plugin code reads with `ui.appearance()`.
+#[command(trust = always)]
+pub async fn plugin_set_ui_appearance(plugins: &Arc<PluginHost>, appearance: ide_plugin::Appearance) -> IdeResult<()> {
+    plugins.set_ui_appearance(appearance);
+    Ok(())
+}
+
 /// Workbench events from this window (only the kinds of `plugin_event_kinds`).
 #[command(trust = trusted)]
 pub async fn plugin_post_events(
@@ -249,8 +257,19 @@ pub fn plugin_context_keys(plugins: &Arc<PluginHost>, window: &str) -> Vec<Plugi
 
 /// Cancels a plugin task (`taskStarted` with `cancellable`).
 #[command(trust = trusted)]
-pub fn plugin_cancel_task(plugins: &Arc<PluginHost>, task_id: String) -> bool {
-    plugins.cancel_task(&task_id)
+pub fn plugin_cancel_task(plugins: &Arc<PluginHost>, window: &str, task_id: String) -> bool {
+    plugins.cancel_task(window, &task_id)
+}
+
+/// Search within an open picker, cancel a superseded query, or finish the session.
+#[command(trust = trusted)]
+pub async fn plugin_picker_action(
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    prompt_id: String,
+    action: crate::plugins::PickerAction,
+) -> IdeResult<Option<ide_plugin::PickerPage>> {
+    plugins.picker_action(window, &prompt_id, action).await
 }
 
 /// Reports the user's answer to a plugin's `promptRequested`: the chosen keys
@@ -327,7 +346,7 @@ pub async fn plugin_choose_program(
     blocking(move || plugins.choose_program(&plugin_id, &capability, root.as_deref(), path.as_deref())).await
 }
 
-/// The currently approved executable in the selected scope, after revalidating its pin.
+/// Inspect an executable for Settings without authorizing its use.
 #[command(trust = outside_restricted)]
 pub async fn plugin_program(
     host: &Host,
@@ -336,16 +355,39 @@ pub async fn plugin_program(
     plugin_id: String,
     program: String,
     scope: SettingsScope,
-) -> IdeResult<ide_core::IpcPath> {
+) -> IdeResult<Option<PluginProgram>> {
     let plugins = plugins.clone();
     let root = scope_root(host, window, scope)?;
-    blocking(move || plugins.program_for_project(&plugin_id, &program, root.as_deref()).map(Into::into)).await
+    blocking(move || plugins.inspect_program(&plugin_id, &program, root.as_deref())).await
+}
+
+/// Accept only the same replacement shown by plugin_program on the execution host.
+#[command(trust = outside_restricted)]
+pub async fn plugin_reapprove_program(
+    host: &Host,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    plugin_id: String,
+    program: String,
+    scope: SettingsScope,
+    revision: String,
+) -> IdeResult<()> {
+    let plugins = plugins.clone();
+    let root = scope_root(host, window, scope)?;
+    blocking(move || plugins.reapprove_program(&plugin_id, &program, root.as_deref(), &revision)).await
 }
 
 /// Project-scoped decoration snapshots; the window filters to its current root.
 #[command(trust = trusted)]
 pub fn plugin_decoration_sets(plugins: &Arc<PluginHost>) -> BTreeMap<String, Vec<DecorationSet>> {
     plugins.decoration_sets()
+}
+
+/// Dismiss only the publication the user saw, across all windows.
+#[command(trust = trusted)]
+pub fn plugin_dismiss_editor_notice(plugins: &Arc<PluginHost>, plugin_id: String, token: String) -> IdeResult<()> {
+    plugins.shared.dismiss_editor_notice(&plugin_id, &token);
+    Ok(())
 }
 
 /// Languages that have a syntax-decoration provider. Does not load plugin code.
@@ -607,6 +649,7 @@ ide_command::domain!(
     plugin_answer_command,
     plugin_answer_commit,
     plugin_answer_prompt,
+    plugin_picker_action,
     plugin_cancel_task,
     plugin_choose_program,
     plugin_console_links,
@@ -617,6 +660,7 @@ ide_command::domain!(
     plugin_context_keys,
     plugin_debug_attach_target,
     plugin_decoration_sets,
+    plugin_dismiss_editor_notice,
     plugin_device_prepare,
     plugin_device_providers,
     plugin_devices,
@@ -627,6 +671,7 @@ ide_command::domain!(
     plugin_prepare_debug_run,
     plugin_project_view_modify,
     plugin_program,
+    plugin_reapprove_program,
     plugin_run_anything_run,
     plugin_run_anything_suggest,
     plugin_run_command,
@@ -636,6 +681,7 @@ ide_command::domain!(
     plugin_select_tests,
     plugin_set_active_file,
     plugin_set_ui_locale,
+    plugin_set_ui_appearance,
     plugin_status_items,
     plugin_syntax_decoration_languages,
     plugin_syntax_decorations,

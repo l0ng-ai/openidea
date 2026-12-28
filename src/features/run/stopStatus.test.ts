@@ -2,12 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
 
 const runStop = vi.hoisted(() => vi.fn(async () => ({ status: "ok" as const, data: null })));
+const runList = vi.hoisted(() => vi.fn(async (): Promise<{ id: number; running: boolean }[]> => []));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, runStop },
+    commands: { ...real.commands, runStop, runList },
     call: async (p: Promise<{ status: "ok"; data: unknown }>) => (await p).data,
   };
 });
@@ -65,6 +66,27 @@ describe("Stop keeps the tab live until the process is gone", () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(useRun.getState().sessions[0]?.status).toBe("finished");
     expect(isLive(useRun.getState().sessions[0]!)).toBe(false);
+  });
+
+  it("finishes when the backend no longer runs the process and its exit event never came", async () => {
+    vi.useFakeTimers();
+    try {
+      useRun.setState({ sessions: [{ ...session, runId: 17 as RunSession["runId"] }] });
+      runList.mockResolvedValue([{ id: 17, running: true }]);
+      await stopSession("s1");
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(useRun.getState().sessions[0]?.status).toBe("stopping");
+
+      runList.mockResolvedValue([{ id: 17, running: false }]);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(useRun.getState().sessions[0]?.status).toBe("finished");
+
+      const asked = runList.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(runList).toHaveBeenCalledTimes(asked);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a second Stop while stopping asks the server to kill it", async () => {

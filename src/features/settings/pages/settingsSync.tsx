@@ -3,12 +3,12 @@
  * clone URL works too) or a WebDAV collection — and what syncs. Sync Now runs
  * `file.syncSettings` in the project window.
  */
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction, useActions } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { Button, Input } from "@/ui";
+import { Button, IconButton, Input, Menu, type MenuItem } from "@/ui";
 import { Row, SearchLabel, SettingText } from "../components/Form";
 import { useAppliedSetting, useLabelMatch, useSetting } from "../components/context";
 import formStyles from "../components/Form.module.css";
@@ -28,12 +28,40 @@ function SyncNowRow() {
   const key = targetKey(backend);
   const [staged] = useSetting<string>(key);
   const applied = useAppliedSetting<string>(key).trim();
-  const pending = staged.trim() !== applied;
+  const [folder] = useSetting<string>("settingsSync.repositoryFolder");
+  const folderApplied = useAppliedSetting<string>("settingsSync.repositoryFolder");
+  const pending = staged.trim() !== applied || (backend !== "webdav" && folder.trim() !== folderApplied.trim());
+  const disabled = !canSync || pending || !applied;
+  const [open, setOpen] = useState(false);
+  const chevron = useRef<HTMLButtonElement>(null);
+  const items: MenuItem[] = [
+    { kind: "action", action: "file.syncSettingsReplaceLocal", icon: "download", disabled },
+    { kind: "action", action: "file.syncSettingsReplaceRemote", icon: "export", disabled },
+  ];
   return (
     <div className={clsx(styles.syncRow, matched && formStyles.matched)} data-search-match={matched || undefined}>
-      <Button disabled={!canSync || pending || !applied} onClick={() => void executeAction("file.syncSettings")}>
-        <SearchLabel text="Sync Now" />
-      </Button>
+      <span className={styles.syncSplit}>
+        <Button className={styles.syncMain} disabled={disabled} onClick={() => void executeAction("file.syncSettings")}>
+          <SearchLabel text="Sync Now" />
+        </Button>
+        <IconButton
+          ref={chevron}
+          icon="chevron-down"
+          className={styles.syncChevron}
+          disabled={disabled}
+          title="Overwrite Settings"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        />
+        <Menu
+          open={open}
+          onClose={() => setOpen(false)}
+          anchor={chevron}
+          items={items}
+          aria-label={tx("Overwrite Settings")}
+        />
+      </span>
       {(pending || !applied) && (
         <span className={styles.syncHint}>
           {pending
@@ -135,11 +163,18 @@ function BackendFields() {
       </>
     );
   return (
-    <SettingText
-      k="settingsSync.repository"
-      label="Repository URL"
-      hint="A Git repository only you can read and write. A secret Gist's clone URL works too, but anyone with its link can read it. Git signs in with your own credentials; OpenIDEA stores none."
-    />
+    <>
+      <SettingText
+        k="settingsSync.repository"
+        label="Repository URL"
+        hint="A Git repository only you can read and write. A secret Gist's clone URL works too, but anyone with its link can read it. Git signs in with your own credentials; OpenIDEA stores none."
+      />
+      <SettingText
+        k="settingsSync.repositoryFolder"
+        label="Folder"
+        hint="The folder of the repository the settings are kept in, such as openidea. Leave empty for the repository root, and for a Gist, which has no folders. Settings outside the folder are left as they are."
+      />
+    </>
   );
 }
 
@@ -163,7 +198,7 @@ export const SETTINGS_SYNC_PAGE: PageSpec = {
         {
           kind: "custom",
           label: "Repository URL",
-          keywords: ["server url", "username", "password", "webdav"],
+          keywords: ["server url", "username", "password", "webdav", "Folder", "Directory"],
           component: BackendFields,
         },
         {

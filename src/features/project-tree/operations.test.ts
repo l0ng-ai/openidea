@@ -15,7 +15,7 @@ import {
   topLevelPaths,
 } from "./operations";
 import { IpcError } from "@/platform/ipc";
-import { closeFileRefactorDialog, pendingFileRefactorDialog } from "./FileRefactorDialogs";
+import { closeFileRefactorDialog, pendingFileRefactorDialog } from "./fileRefactorState";
 import { useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { provideEditorService, provideNotificationService, type EditorService } from "@/workbench/contributions";
@@ -388,6 +388,35 @@ describe("OS file imports", () => {
     await transfer(["/p/local.txt"], "/p/target", "copy");
     expect(copied).toHaveBeenCalledWith("/p/local.txt", "/p/target/local.txt");
     expect(imported).not.toHaveBeenCalled();
+  });
+});
+
+describe("copies within the project", () => {
+  afterEach(() => {
+    setProjectFsForTests(null);
+    initProjectTree(null);
+  });
+
+  it("copies the selection in one request and names what failed", async () => {
+    fs = new MemoryFs({ "/p/a/A.java": "", "/p/b.txt": "", "/p/c.txt": "", "/p/target/c.txt": "" }, "/p");
+    setProjectFsForTests(fs, "/p");
+    initProjectTree("/p", "p");
+    await loadDir("/p");
+    provideNotificationService({ notify });
+    notify.mockClear();
+    askMock.mockResolvedValue({ button: "copy", checked: false });
+    const copyAll = vi
+      .spyOn(fs, "copyAll")
+      .mockResolvedValue([{ kind: "permissionDenied", message: "denied" }, null, null]);
+    expect(await transfer(["/p/a", "/p/b.txt", "/p/c.txt"], "/p/target", "copy")).toBe("/p/target/b.txt");
+    expect(copyAll.mock.calls.map(([copies]) => copies)).toEqual([
+      [
+        { from: "/p/a", to: "/p/target/a" },
+        { from: "/p/b.txt", to: "/p/target/b.txt" },
+        { from: "/p/c.txt", to: "/p/target/c copy.txt" },
+      ],
+    ]);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "a: denied" }));
   });
 });
 

@@ -49,7 +49,6 @@ import { DocView, DomContent } from "./DocView";
 import { renderCode } from "./markdown";
 import { describeSummary, type WorkspaceEditFileSummary } from "./workspaceEdit";
 import { searchInComments, setSearchInComments } from "./renameOptions";
-import { useUsagesStatus } from "./navigation";
 import { useFileColors } from "@/workbench/fileColors";
 import styles from "./Popups.module.css";
 import fieldsetStyles from "@/ui/DialogFieldset.module.css";
@@ -667,6 +666,28 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
   const [comments, setComments] = useState(searchInComments);
   const field = useId();
   const name = value.trim();
+  const [validation, setValidation] = useState<{ name: string; reason: string | null } | null>(null);
+  const validate = popup.validate;
+  const pending = !!validate && !!name && validation?.name !== name;
+  const reason = validation?.name === name ? validation.reason : null;
+  useEffect(() => {
+    if (!validate || !name) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void validate(name).then(
+        (reason) => {
+          if (current) setValidation({ name, reason });
+        },
+        (error: unknown) => {
+          if (current) setValidation({ name, reason: error instanceof Error ? error.message : String(error) });
+        },
+      );
+    }, 150);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [validate, name]);
   return (
     <Dialog
       open
@@ -679,8 +700,9 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
         {
           label: "Rename",
           role: "default",
-          disabled: !name,
+          disabled: !name || pending || !!reason,
           onClick: () => {
+            if (!name || pending || reason) return;
             closePopup();
             if (popup.commentsOption) setSearchInComments(comments);
             popup.onSubmit(name);
@@ -702,9 +724,22 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
             data-autofocus
             autoSelect
             value={value}
-            onChange={(e) => setValue(e.target.value)}
-            invalid={!name}
+            onChange={(e) => {
+              if (e.target.value.trim() !== name) setValidation(null);
+              setValue(e.target.value);
+            }}
+            invalid={!name || !!reason}
+            aria-describedby={validate ? `${field}-validation` : undefined}
           />
+          {validate && (
+            <div
+              id={`${field}-validation`}
+              className={clsx(styles.symbolRenameNote, reason && styles.symbolRenameError)}
+              aria-live="polite"
+            >
+              {pending ? tx("Checking…") : reason}
+            </div>
+          )}
           {popup.commentsOption && (
             <div className={styles.symbolRenameOption}>
               <Checkbox checked={comments} onChange={setComments} label="Search in comments and strings" />
@@ -1143,7 +1178,14 @@ function ReformatDialog({ popup }: { popup: Extract<LspPopup, { kind: "reformat"
 }
 
 function ImportsOnPasteDialog({ popup }: { popup: Extract<LspPopup, { kind: "importsOnPaste" }> }) {
-  const [selected, setSelected] = useState(() => popup.imports.map((_item, i) => i));
+  const [selected, setSelected] = useState(() => popup.imports.flatMap((item, i) => (item.choice === null ? [i] : [])));
+  const toggle = (i: number, checked: boolean) => {
+    const { choice } = popup.imports[i]!;
+    setSelected((current) => {
+      const others = current.filter((n) => n !== i && (choice === null || popup.imports[n]!.choice !== choice));
+      return checked ? [...others, i] : current.filter((n) => n !== i);
+    });
+  };
   return (
     <Dialog
       open
@@ -1165,30 +1207,17 @@ function ImportsOnPasteDialog({ popup }: { popup: Extract<LspPopup, { kind: "imp
           <T>Select imports to add to the pasted code:</T>
         </div>
         <div className={styles.pasteImportList}>
-          {popup.imports.map((label, i) => (
+          {popup.imports.map(({ title }, i) => (
             <Checkbox
-              key={label}
-              label={label}
+              key={title}
+              label={<span>{title}</span>}
               checked={selected.includes(i)}
-              onChange={(checked) =>
-                setSelected((current) => (checked ? [...current, i] : current.filter((n) => n !== i)))
-              }
+              onChange={(checked) => toggle(i, checked)}
             />
           ))}
         </div>
       </div>
     </Dialog>
-  );
-}
-
-/** Status bar text while ⌘⇧F7 usages are highlighted ("3 usages of 'x' found…"). */
-export function UsagesStatus() {
-  const text = useUsagesStatus((s) => s.text);
-  if (!text) return null;
-  return (
-    <span className={styles.statusMessage} role="status" title={text}>
-      {text}
-    </span>
   );
 }
 

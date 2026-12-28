@@ -10,6 +10,8 @@ pub trait SecretStore: Send + Sync {
     fn get(&self, plugin: &str, name: &str) -> Option<String>;
     /// Sets, or (`None`) deletes.
     fn set(&self, plugin: &str, name: &str, value: Option<&str>) -> Result<(), String>;
+    /// Every name the plugin currently has a value for, declared or dynamic.
+    fn names(&self, plugin: &str) -> Vec<String>;
 }
 
 /// Fallback [`SecretStore`]: one file per plugin, readable only by the user.
@@ -30,6 +32,10 @@ impl FileSecretStore {
 impl SecretStore for FileSecretStore {
     fn get(&self, plugin: &str, name: &str) -> Option<String> {
         self.load(plugin).remove(name)
+    }
+
+    fn names(&self, plugin: &str) -> Vec<String> {
+        self.load(plugin).into_keys().collect()
     }
 
     fn set(&self, plugin: &str, name: &str, value: Option<&str>) -> Result<(), String> {
@@ -81,6 +87,18 @@ impl CredentialSecretStore {
 impl SecretStore for CredentialSecretStore {
     fn get(&self, plugin: &str, name: &str) -> Option<String> {
         self.store.get(&Self::key(plugin, name)).or_else(|| self.fallback.get(plugin, name))
+    }
+
+    fn names(&self, plugin: &str) -> Vec<String> {
+        let prefix = format!("{plugin}/");
+        let mut names: Vec<String> =
+            self.store.keys().into_iter().filter_map(|k| k.strip_prefix(&prefix).map(str::to_owned)).collect();
+        for name in self.fallback.names(plugin) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
     }
 
     fn set(&self, plugin: &str, name: &str, value: Option<&str>) -> Result<(), String> {

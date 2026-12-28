@@ -18,18 +18,26 @@ import { maybeEditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { validateLanguages } from "@/platform/languageSettings";
 import type { ExternalFormatter, Settings } from "@/bindings";
-import { basicCompletion, smartTypeCompletion } from "./completion";
+import {
+  basicCompletion,
+  chooseLookupItemReplace,
+  LOOKUP_VISIBLE,
+  REPLACE_ACTION,
+  smartTypeCompletion,
+} from "./completion";
 import { SMART_TYPE_LANGUAGES } from "./smartCompletion";
 import { triggerSignatureHelp } from "./signature";
-import { quickDefinition, quickDocumentation } from "./hover";
+import { externalDocumentation, quickDefinition, quickDocumentation } from "./hover";
 import { expressionTypeInfo } from "./typeInfo";
 import { showMacroExpansion } from "./macroExpansion";
-import { gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
+import { findUsagesInFile, gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
 import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
+import { acceptImportHint } from "./importPopup";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
 import { alsoInDiff, docOf, lspRequest, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
 import type { GenerateEntry } from "./semantic/languages";
+import { openTypeFromJson } from "./semantic/go/generateFromJson";
 import { caretAnchor, openPopup } from "./popupStore";
 import { workflowSettings, type ActionsOnSaveValid } from "@/platform/workflowSettings";
 import { startRename } from "./rename";
@@ -38,18 +46,14 @@ import {
   formatAsFile,
   formatAttachedDocument,
   formatDocument,
+  reformatCode,
   reformatDialog,
+  snapshotImports,
   vcsChangedRanges,
   type FormatResult,
 } from "./format";
 import { showHint } from "./hint";
-import {
-  refactorThis,
-  runRefactoring,
-  safeDelete,
-  showNothingHere,
-  startHierarchyRefactoring,
-} from "@/editor/refactor";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { evaluateWhen } from "@/platform/context";
 import { isolateHistory } from "@codemirror/commands";
 import { textEditsToChanges } from "./positions";
@@ -85,7 +89,11 @@ const GENERATE_LANGUAGES = [
   "php",
   "python",
 ];
-export const GENERATE_KEY_WHEN = GENERATE_LANGUAGES.map((id) => `editorLangId == ${id}`).join(" || ");
+/** Markdown has a table of contents to generate, but only in the source: a preview has no caret to put it at. */
+export const GENERATE_KEY_WHEN = [
+  ...GENERATE_LANGUAGES.map((id) => `editorLangId == ${id}`),
+  "editorLangId == markdown && editorTextFocus",
+].join(" || ");
 
 function withEditor(run: (view: EditorView) => unknown): Action["run"] {
   return () => {
@@ -131,7 +139,7 @@ function inFile(run: (view: EditorView) => unknown): Action["run"] {
   };
 }
 
-const reformat = (v: EditorView) => formatDocument(v, { explicit: true });
+const reformat = (v: EditorView) => reformatCode(v);
 /** WebStorm's Fix ESLint Problems: vscode-eslint's fix-all for the whole file. */
 const fixEslintProblems = (v: EditorView) =>
   runKindAction(v, "source.fixAll.eslint", {
@@ -177,6 +185,15 @@ const optimizeImports = async (v: EditorView) => {
  * as the file it will be written to (`formatAsFile`), like Reformat Code there.
  */
 export async function optimizeSnapshotImports(view: EditorView, path: string): Promise<void> {
+  const incomplete = view.state
+    .facet(snapshotImports)
+    .map((s) => s.incomplete?.(view.state))
+    .find(Boolean);
+  if (incomplete) {
+    runSnapshotImports(view, "organize");
+    showHint(view, incomplete);
+    return;
+  }
   const start = view.state.doc;
   let text = start;
   let changes = ChangeSet.empty(start.length);
@@ -193,12 +210,25 @@ export async function optimizeSnapshotImports(view: EditorView, path: string): P
       text = step.apply(text);
     }
   } catch (e) {
-    reportLspError(view, e, true);
+    // Without the server, imports are still organized locally; report only when that changed nothing.
+    if (!runSnapshotImports(view, "organize")) reportLspError(view, e, true);
     return;
   }
   // Typed over while the server worked: the edits no longer fit.
-  if (view.state.doc !== start || changes.empty) return;
-  view.dispatch({ changes, userEvent: "input.format" });
+  if (view.state.doc === start && !changes.empty) view.dispatch({ changes, userEvent: "input.format" });
+  runSnapshotImports(view, "cleanUp");
+}
+
+/** Runs a local `snapshotImports` step on the current text; true when it changed it. */
+function runSnapshotImports(view: EditorView, step: "cleanUp" | "organize"): boolean {
+  let changed = false;
+  for (const imports of view.state.facet(snapshotImports)) {
+    const spec = imports[step]?.(view.state);
+    if (!spec) continue;
+    view.dispatch({ ...spec, userEvent: "input.format" });
+    changed = true;
+  }
+  return changed;
 }
 
 /** Languages Rearrange Code arranges (backend `doc_rearrange`). */
@@ -290,6 +320,13 @@ const generateItem = (e: GenerateEntry) => ({
 export const IMPLEMENT_TITLE =
   /\bimplement\b|\b(add|generate) (missing|unimplemented|all missing)\b|missing (members|methods|trait items)/i;
 export const OVERRIDE_TITLE = /\boverride\b/i;
+
+const refactorings = () => import("@/editor/refactor");
+const refactorThis = lazyFunction(refactorings, "refactorThis");
+const runRefactoring = lazyFunction(refactorings, "runRefactoring");
+const safeDelete = lazyFunction(refactorings, "safeDelete");
+const showNothingHere = lazyFunction(refactorings, "showNothingHere");
+const startHierarchyRefactoring = lazyFunction(refactorings, "startHierarchyRefactoring");
 
 function editorAction(
   id: string,
@@ -420,6 +457,10 @@ export function registerLspActions(): () => void {
       (v) => smartTypeCompletion(v),
       (v) => editableDiffDoc(v) && SMART_TYPE_LANGUAGES.has(docOf(v)!.language),
     ),
+    editorAction(REPLACE_ACTION, "Choose Lookup Item Replace", "Code Completion", chooseLookupItemReplace, {
+      when: `editorTextFocus && ${LOOKUP_VISIBLE}`,
+      keywords: ["accept suggestion", "Tab"],
+    }),
     alsoInDiff(
       editorAction("code.parameterInfo", "Parameter Info", "Code", (v) => triggerSignatureHelp(v, true)),
       (v) => triggerSignatureHelp(v, true),
@@ -427,6 +468,9 @@ export function registerLspActions(): () => void {
     ),
     editorAction("code.quickDocumentation", "Quick Documentation", "Code", quickDocumentation, {
       keywords: ["javadoc", "docs", "hover"],
+    }),
+    editorAction("code.externalDocumentation", "External Documentation", "Code", externalDocumentation, {
+      keywords: ["external docs", "manual", "browser", "shift+f1", "stdlib", "python"],
     }),
     editorAction("code.quickDefinition", "Quick Definition", "Code", quickDefinition),
     editorAction(
@@ -438,9 +482,15 @@ export function registerLspActions(): () => void {
         keywords: ["type declaration", "preview"],
       },
     ),
-    editorAction("code.showIntentions", "Show Context Actions", "Code", showIntentions, {
-      keywords: ["intention", "quick fix", "lightbulb"],
-    }),
+    editorAction(
+      "code.showIntentions",
+      "Show Context Actions",
+      "Code",
+      (v) => (acceptImportHint(v) ? undefined : showIntentions(v)),
+      {
+        keywords: ["intention", "quick fix", "lightbulb"],
+      },
+    ),
     editorAction("code.applyQuickFix", "Apply Quick Fix", "Code", applyQuickFix, {
       keywords: ["fix error", "problem", "lightbulb"],
     }),
@@ -538,6 +588,7 @@ export function registerLspActions(): () => void {
       keywords: ["problem", "warning", "tooltip"],
     }),
     editorAction("find.highlightUsages", "Highlight Usages in File", "Find", highlightUsages),
+    editorAction("find.usagesInFile", "Find Usages in File", "Find", findUsagesInFile),
     // Shares Next / Previous Occurrence's key on Windows (as in IDEA): that runs without highlighted usages.
     editorAction(
       "navigate.nextHighlightedUsage",
@@ -565,7 +616,7 @@ export function registerLspActions(): () => void {
         if (cell && evaluateWhen(EDITOR_WHEN, ctx)) return refactorThis(cell, startRename);
         const ed = activeEditor();
         if (ed && evaluateWhen(EDITOR_WHEN, ctx)) return refactorThis(ed.view, startRename);
-        showNothingHere();
+        return showNothingHere();
       },
     },
     editorAction("refactor.rename", "Rename…", "Refactor", startRename),
@@ -591,6 +642,7 @@ export function registerLspActions(): () => void {
       runRefactoring(v, "changeSignature"),
     ),
     editorAction("refactor.safeDelete", "Safe Delete…", "Refactor", safeDelete),
+    editorAction("refactor.invertBoolean", "Invert Boolean…", "Refactor", (v) => runRefactoring(v, "invertBoolean")),
     editorAction(
       "code.generate",
       "Generate…",
@@ -598,6 +650,7 @@ export function registerLspActions(): () => void {
       (v) =>
         runKindAction(v, "", {
           predicate: isGenerateAction,
+          range: languageSemantics(docOf(v)?.language)?.generateRange,
           none: "Nothing to generate here",
           label: tx("Generate"),
           compact: true,
@@ -621,6 +674,9 @@ export function registerLspActions(): () => void {
         }),
       { keyWhen: GENERATE_KEY_WHEN },
     ),
+    editorAction("code.generateGoTypeFromJson", "Generate Go Type from JSON…", "Code", openTypeFromJson, {
+      when: `${EDITOR_WHEN} && editorLangId == go && !editorReadOnly`,
+    }),
     editorAction("refactor.inline", "Inline…", "Refactor", (v) => runRefactoring(v, "inline")),
     editorAction("refactor.pullMembersUp", "Pull Members Up…", "Refactor", (v) =>
       startHierarchyRefactoring(v, "pullUp"),

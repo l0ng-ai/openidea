@@ -310,6 +310,14 @@ describe("validateSettings", () => {
     expect(v.general).toEqual(DEFAULT_SETTINGS.general);
   });
 
+  it("normalizes action abbreviations", () => {
+    const v = validateSettings({
+      actionAbbreviations: { " file.save ": [" cp ", "", "cp", 3], "test.empty": ["  "], "bad.id": "cp" },
+    });
+    expect(v.actionAbbreviations).toEqual({ "file.save": ["cp"] });
+    expect(validateSettings({ actionAbbreviations: "cp" }).actionAbbreviations).toEqual({});
+  });
+
   it("keeps valid values, including dark-hc", () => {
     const v = validateSettings({ appearance: { theme: "dark-hc", accent: "#C9A080", locale: "zh" } });
     expect(v.appearance).toMatchObject({ theme: "dark-hc", accent: "#c9a080", locale: "zh" });

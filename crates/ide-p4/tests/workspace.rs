@@ -31,7 +31,7 @@ fn server() -> Option<Server> {
     // SAFETY: set once, to the same value, before any test of this binary runs `p4`.
     ENV.call_once(|| unsafe { std::env::set_var("P4CONFIG", ".p4config") });
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     std::fs::create_dir_all(base.join("root")).unwrap();
     let port = format!("rsh:{} -r {} -L {} -i", p4d.display(), base.join("root").display(), base.join("log").display());
     Some(Server { _dir: dir, base, port })

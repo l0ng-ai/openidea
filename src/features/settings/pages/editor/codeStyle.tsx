@@ -14,7 +14,7 @@ import { choosePath } from "@/platform/choosePath";
 import {
   ENCODING_CHOICES,
   lineCommentDefaults,
-  sqlCaseOf,
+  sqlStyleOf,
   type LanguageCodeStyle,
   type SqlWordCase,
 } from "@/platform/editorSettings";
@@ -156,6 +156,34 @@ const COMMENTS = {
   label: "Comment Code",
   keywords: ["Line comment at first column", "Add a space at line comment start"],
 };
+const SQL_INDENTATION: SelectOption<"align" | "indent">[] = [
+  { value: "align", label: "Align after opening parenthesis" },
+  { value: "indent", label: "Indent" },
+];
+const SQL_INDENTS = {
+  ...INDENTS,
+  keywords: [
+    ...INDENTS.keywords,
+    "Indent size",
+    "Subquery indentation",
+    "CTE indentation",
+    "Closing parenthesis",
+    "JOIN indentation",
+  ],
+};
+const SQL_WRAPPING = {
+  ...WRAPPING,
+  keywords: [
+    ...WRAPPING.keywords,
+    "SELECT columns wrapping",
+    "Blank lines around UNION",
+    "Keep existing line breaks",
+    "Wrap columns",
+    "Wrap VALUES",
+    "Maximum line length",
+    "Align columns",
+  ],
+};
 const CASE = { id: "case", label: "Case", keywords: ["Keywords", "Identifiers", "To upper", "To lower"] };
 const IMPORTS = {
   id: "imports",
@@ -239,6 +267,9 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
   const [spaces] = useSetting<boolean>("editor.insertSpaces");
   const [wrap] = useSetting<number>("editor.codeStyle.hardWrapAt");
   const own = all?.[lang.id] ?? {};
+  const sql = lang.id === "sql" ? sqlStyleOf(own, wrap) : null;
+  const indentLabel = sql ? "Indent size" : "Indent";
+  const marginLabel = sql ? "Maximum line length" : "Hard wrap at";
   const base = { useTab: !(lang.indent?.insertSpaces ?? spaces), tabSize: lang.indent?.tabSize ?? tabSize };
   const eff = {
     useTab: own.useTab ?? base.useTab,
@@ -259,7 +290,7 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
   };
   const tabs: CodeStyleTab[] = [
     {
-      ...INDENTS,
+      ...(sql ? SQL_INDENTS : INDENTS),
       content: (
         <FormGroup>
           <Toggle checked={eff.useTab} onChange={(v) => set({ useTab: v })} label="Use tab character" />
@@ -273,33 +304,123 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
               aria-label="Tab size"
             />
           </Row>
-          <Row label="Indent">
+          <Row label={indentLabel}>
             <NumberInput
-              value={eff.indent}
+              value={sql?.indent ?? eff.indent}
               onChange={(n) => set({ indent: n })}
               min={1}
               max={16}
               integer
-              aria-label="Indent"
+              aria-label={indentLabel}
             />
           </Row>
+          {sql && (
+            <>
+              <Row label="Subquery indentation">
+                <Select
+                  aria-label="Subquery indentation"
+                  value={sql.subqueryIndentation}
+                  options={SQL_INDENTATION}
+                  onChange={(subqueryIndentation) => set({ subqueryIndentation })}
+                />
+              </Row>
+              <Row label="CTE indentation">
+                <Select
+                  aria-label="CTE indentation"
+                  value={sql.cteIndentation}
+                  options={SQL_INDENTATION}
+                  onChange={(cteIndentation) => set({ cteIndentation })}
+                />
+              </Row>
+              <Row label="Closing parenthesis">
+                <Select
+                  aria-label="Closing parenthesis"
+                  value={sql.closingParenthesis}
+                  options={[
+                    { value: "auto", label: "Automatic" },
+                    { value: "parent", label: "Align with parent" },
+                  ]}
+                  onChange={(closingParenthesis) => set({ closingParenthesis })}
+                />
+              </Row>
+              <Row label="JOIN indentation">
+                <Select
+                  aria-label="JOIN indentation"
+                  value={sql.joinIndentation}
+                  options={[
+                    { value: "indent", label: "Indented" },
+                    { value: "from", label: "Same as FROM" },
+                  ]}
+                  onChange={(joinIndentation) => set({ joinIndentation })}
+                />
+              </Row>
+            </>
+          )}
         </FormGroup>
       ),
     },
     {
-      ...WRAPPING,
+      ...(sql ? SQL_WRAPPING : WRAPPING),
       content: (
-        <Row label="Hard wrap at" hint="Shown as the right margin guide in the editor.">
-          <NumberInput
-            value={eff.hardWrapAt}
-            onChange={(n) => set({ hardWrapAt: n })}
-            min={1}
-            max={999}
-            integer
-            aria-label="Hard wrap at"
-            unit="columns"
-          />
-        </Row>
+        <>
+          <Row
+            label={marginLabel}
+            hint={
+              sql
+                ? "Wrap SELECT and INSERT lists at this margin where possible. Also sets the editor guide."
+                : "Shown as the right margin guide in the editor."
+            }
+          >
+            <NumberInput
+              value={sql?.hardWrapAt ?? eff.hardWrapAt}
+              onChange={(n) => set({ hardWrapAt: n })}
+              min={1}
+              max={999}
+              integer
+              aria-label={marginLabel}
+              unit="columns"
+            />
+          </Row>
+          {sql && (
+            <>
+              <Toggle
+                label="Keep existing line breaks"
+                checked={sql.keepExistingLineBreaks}
+                onChange={(keepExistingLineBreaks) => set({ keepExistingLineBreaks })}
+              />
+              <Row label="SELECT columns wrapping">
+                <Select
+                  aria-label="SELECT columns wrapping"
+                  value={sql.selectColumnsWrapping}
+                  options={[
+                    { value: "always", label: "One column per line" },
+                    { value: "ifLong", label: "Wrap if long" },
+                  ]}
+                  onChange={(selectColumnsWrapping) => set({ selectColumnsWrapping })}
+                />
+              </Row>
+              <Row label="Blank lines around UNION">
+                <Select
+                  aria-label="Blank lines around UNION"
+                  value={sql.blankLinesAroundUnion}
+                  options={[
+                    { value: "remove", label: "Remove" },
+                    { value: "preserve", label: "Preserve" },
+                  ]}
+                  onChange={(blankLinesAroundUnion) => set({ blankLinesAroundUnion })}
+                />
+              </Row>
+              <Toggle label="Wrap columns" checked={sql.wrapColumns} onChange={(wrapColumns) => set({ wrapColumns })} />
+              <Toggle label="Wrap VALUES" checked={sql.wrapValues} onChange={(wrapValues) => set({ wrapValues })} />
+              <Toggle
+                label="Align columns"
+                hint="Align wrapped items with the first item in each list."
+                checked={sql.alignColumns}
+                onChange={(alignColumns) => set({ alignColumns })}
+              />
+            </>
+          )}
+        </>
       ),
     },
   ];
@@ -446,15 +567,14 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
       },
     );
   }
-  if (lang.id === "sql") {
-    const wordCase = sqlCaseOf(own);
+  if (sql) {
     tabs.push({
       ...CASE,
       content: (
         <FormGroup>
           <Row label="Keywords">
             <Select
-              value={wordCase.keywords}
+              value={sql.keywords}
               options={WORD_CASES}
               onChange={(keywordCase) => set({ keywordCase })}
               aria-label="Keywords"
@@ -462,7 +582,7 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
           </Row>
           <Row label="Identifiers" hint="Unquoted table, column and alias names; ClickHouse names keep their case.">
             <Select
-              value={wordCase.identifiers}
+              value={sql.identifiers}
               options={WORD_CASES}
               onChange={(identifierCase) => set({ identifierCase })}
               aria-label="Identifiers"
@@ -602,10 +722,11 @@ export async function codeStyleLanguagePages(): Promise<PageSpec[]> {
       ...SCHEME_SCOPE,
       keywords: [
         "Scheme",
-        ...[INDENTS, WRAPPING, ...(lang.lineComment ? [COMMENTS] : [])].flatMap(({ label, keywords }) => [
-          label,
-          ...keywords,
-        ]),
+        ...[
+          lang.id === "sql" ? SQL_INDENTS : INDENTS,
+          lang.id === "sql" ? SQL_WRAPPING : WRAPPING,
+          ...(lang.lineComment ? [COMMENTS] : []),
+        ].flatMap(({ label, keywords }) => [label, ...keywords]),
         ...(lang.id === "java"
           ? [
               "Formatting profile",

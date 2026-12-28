@@ -3,6 +3,10 @@
  * line stay pinned at the top (IDEA 2023+ / VS Code). Scopes come from the
  * backend folding ranges, or from the syntax tree when there are none.
  * Clicking a sticky line scrolls to it, the caret where it was clicked.
+ *
+ * The browser scrolls ahead of scripts, so a row placed after each scroll event trails the
+ * text. Rows are `position: sticky` in a box as tall as their scope instead, prepared shortly
+ * before they stick: the browser holds them, and pushes them out at the end of the scope.
  * With rainbow brackets on, its brackets keep their colours from the editor.
  */
 import { EditorSelection, Facet, type EditorState, type Extension } from "@codemirror/state";
@@ -11,15 +15,19 @@ import { foldNodeProp, syntaxTree } from "@codemirror/language";
 import { backendFolds } from "./folding";
 import { LINE_INSET } from "./lineInset";
 import { bracketScanner } from "./rainbowBrackets";
-import { MAX_PREVIEW_LINE_LENGTH, previewHighlightSets, renderLineContent } from "./renderLineContent";
+import {
+  MAX_PREVIEW_LINE_LENGTH,
+  previewHighlightSets,
+  renderLineContent,
+  samePreviewHighlightSets,
+} from "./renderLineContent";
 import { editorLineNumber } from "./relativeLineNumbers";
 
-const sameSets = (a: readonly unknown[], b: readonly unknown[]) =>
-  a.length === b.length && a.every((set, i) => set === b[i]);
+const MAX_STICKY_LINES = 20;
 
 /** Maximum number of sticky lines (Settings › Editor › Code Editing). */
 export const stickyMaxLines = Facet.define<number, number>({
-  combine: (v) => (v.length ? Math.max(1, Math.min(20, v[0]!)) : 5),
+  combine: (v) => (v.length ? Math.max(1, Math.min(MAX_STICKY_LINES, v[0]!)) : 5),
 });
 
 type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]>;
@@ -160,32 +168,49 @@ export function stickyHeaderLine(state: EditorState, pos: number, custom = false
   return textHeaderLine(state, baseLine);
 }
 
-/** 1-based header line numbers of scopes that contain `lineNo` and start above it. */
-export function enclosingHeaders(state: EditorState, lineNo: number): number[] {
+interface Scope {
+  /** 1-based line of the header. */
+  header: number;
+  /** 1-based last line the scope encloses. */
+  last: number;
+}
+
+/** Scopes that contain `lineNo` and start above it, outermost first. */
+function enclosingScopes(state: EditorState, lineNo: number): Scope[] {
   const doc = state.doc;
   if (lineNo < 1 || lineNo > doc.lines) return [];
   const linePos = doc.line(lineNo).from;
-  const headers = new Set<number>();
+  const scopes = new Map<number, number>();
+  const add = (header: number, last: number) => {
+    if (header < lineNo) scopes.set(header, Math.max(last, scopes.get(header) ?? 0));
+  };
   const folds = state.field(backendFolds, false);
   if (folds?.length) {
     for (const f of folds) {
       if (f.from >= linePos) break;
       if (f.kind !== "region") continue;
-      if (f.to >= linePos) headers.add(stickyHeaderLine(state, f.from, Boolean(f.custom)));
+      if (f.to >= linePos) {
+        const last = doc.lineAt(Math.min(f.to, doc.length)).number;
+        add(stickyHeaderLine(state, f.from, Boolean(f.custom)), last);
+      }
     }
   } else {
     const tree = syntaxTree(state);
     for (let node: SyntaxNode | null = tree.resolveInner(linePos, 1); node; node = node.parent) {
       if (!node.type.prop(foldNodeProp) && !BODY_NODE_RE.test(node.type.name)) continue;
-      const start = stickyHeaderLine(state, node.from);
       const end = doc.lineAt(node.to).number;
-      if (start < lineNo && end > lineNo) headers.add(start);
+      if (end > lineNo) add(stickyHeaderLine(state, node.from), end - 1);
     }
   }
-  return [...headers]
-    .filter((n) => n < lineNo)
-    .sort((a, b) => a - b)
+  return [...scopes]
+    .map(([header, last]) => ({ header, last }))
+    .sort((a, b) => a.header - b.header)
     .slice(-state.facet(stickyMaxLines));
+}
+
+/** 1-based header line numbers of scopes that contain `lineNo` and start above it. */
+export function enclosingHeaders(state: EditorState, lineNo: number): number[] {
+  return enclosingScopes(state, lineNo).map((scope) => scope.header);
 }
 
 /** Character offset in a rendered sticky line closest to `clientX`. */
@@ -261,40 +286,96 @@ export function readEditorTopLayout(view: EditorView) {
   };
 }
 
+/** How long before a header sticks its row is prepared: longer than scripts trail the scrolling. */
+const LEAD_MS = 80;
+/** Without a scroll event for this long the view rests, and only rows that stick are kept. */
+const REST_MS = 150;
+
+interface StickyRow extends Scope {
+  /** Rows above it. */
+  depth: number;
+  /** Its scope in the scroller's coordinates. */
+  top: number;
+  height: number;
+}
+
+/**
+ * The rows to have in place with the document scrolled to `top`: those that stick there, those
+ * a scope's end is pushing out, and those that stick within the next `ahead` pixels (negative
+ * when scrolling up). `scopesAt(offset)` gives the scopes sticking at a scroll offset.
+ */
+export function rowsAround<T extends { header: number; bottom: number }>(
+  scopesAt: (offset: number) => T[],
+  top: number,
+  lineHeight: number,
+  ahead: number,
+): { row: T; depth: number }[] {
+  const rows = new Map<number, { row: T; depth: number }>();
+  const add = (row: T, depth: number) => {
+    if (!rows.has(row.header)) rows.set(row.header, { row, depth });
+  };
+  scopesAt(top).forEach(add);
+  scopesAt(top - lineHeight).forEach((row, depth) => {
+    if (row.bottom > top + depth * lineHeight) add(row, depth);
+  });
+  for (let moved = 0; moved < Math.abs(ahead);) {
+    moved = Math.min(moved + lineHeight, Math.abs(ahead));
+    scopesAt(top + Math.sign(ahead) * moved).forEach(add);
+  }
+  return [...rows.values()].sort((a, b) => a.depth - b.depth || a.row.header - b.row.header);
+}
+
+interface RenderedRow {
+  box: HTMLElement;
+  dom: HTMLElement;
+  text: string;
+  number: string | undefined;
+  depth: number;
+}
+
+function createRow(): Pick<RenderedRow, "box" | "dom"> {
+  const box = document.createElement("div");
+  box.className = "cm-openidea-stickyScope";
+  const dom = document.createElement("div");
+  dom.className = "cm-openidea-sticky";
+  box.appendChild(dom);
+  return { box, dom };
+}
+
 class StickyScroll {
   dom: HTMLElement;
-  private lines: number[] = [];
-  /** Header rows showing now. */
-  get rows(): number {
-    return this.lines.length;
-  }
+  /** Header lines that stick now. */
+  lines: readonly number[] = [];
+  private rendered = new Map<number, RenderedRow>();
   /**
-   * Text and syntax tree the rows were rendered from (re-render when either changes), and
-   * the document while bracket colours are on (an edit above may change their depth), and the
-   * semantic marks painted over the syntax colours.
+   * Syntax tree the rows were rendered from (re-render when it changes), and the document while
+   * bracket colours are on (an edit above may change their depth), and the semantic marks
+   * painted over the syntax colours.
    */
   private renderedFrom: {
-    texts: string[];
-    numbers: string[];
     tree: unknown;
     doc: unknown;
     scanner: unknown;
     highlights: readonly unknown[];
+    gutterWidth: number;
+    numberWidth: number;
+    numberLeft: number;
   } | null = null;
-  private gutterWidth = 0;
-  private numberWidth = 0;
-  private numberLeft = 0;
   private scheduled = false;
   private selectionDirty = true;
   private scrollLeft = 0;
+  private scrollTop = 0;
+  private scrolledAt = 0;
+  /** Pixels the view moves in `LEAD_MS` at its present speed. */
+  private ahead = 0;
+  private rest: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private view: EditorView) {
     this.dom = document.createElement("div");
-    this.dom.className = "cm-openidea-sticky";
-    this.dom.style.display = "none";
+    this.dom.className = "cm-openidea-stickyLayer";
     this.dom.setAttribute("aria-hidden", "true");
     this.dom.addEventListener("mousedown", this.onMouseDown);
-    view.dom.appendChild(this.dom);
+    view.scrollDOM.appendChild(this.dom);
     view.scrollDOM.addEventListener("scroll", this.onScroll, { passive: true });
     this.schedule();
   }
@@ -310,12 +391,27 @@ class StickyScroll {
       u.transactions.some((tr) => tr.reconfigured) ||
       syntaxTree(u.startState) !== syntaxTree(u.state) ||
       u.startState.field(backendFolds, false) !== u.state.field(backendFolds, false) ||
-      !sameSets(previewHighlightSets(u.startState), previewHighlightSets(u.state))
+      !samePreviewHighlightSets(previewHighlightSets(u.startState), previewHighlightSets(u.state))
     )
       this.schedule();
   }
 
-  private onScroll = () => this.schedule();
+  private onScroll = () => {
+    const { scrollTop, clientHeight } = this.view.scrollDOM;
+    const now = performance.now();
+    // The first event after a rest says nothing about the speed: take one 60 Hz frame.
+    const elapsed = now - this.scrolledAt < REST_MS ? Math.max(1, now - this.scrolledAt) : 1000 / 60;
+    const ahead = ((scrollTop - this.scrollTop) / elapsed) * LEAD_MS;
+    this.ahead = Math.max(-clientHeight, Math.min(clientHeight, ahead));
+    this.scrollTop = scrollTop;
+    this.scrolledAt = now;
+    clearTimeout(this.rest);
+    this.rest = setTimeout(() => {
+      this.ahead = 0;
+      this.schedule();
+    }, REST_MS);
+    this.schedule();
+  };
 
   private schedule() {
     if (this.scheduled) return;
@@ -325,109 +421,112 @@ class StickyScroll {
       read: (view) => {
         this.scheduled = false;
         const layout = readEditorTopLayout(view);
-        const scrollTop = view.scrollDOM.scrollTop;
-        const docOffset = view.documentTop - layout.viewport.top + scrollTop;
+        const { scrollTop, scrollLeft } = view.scrollDOM;
+        const docTop = view.contentDOM.offsetTop + view.documentPadding.top;
+        const top = scrollTop - docTop;
+        const width = Math.max(layout.width, layout.gutterWidth + view.contentDOM.offsetWidth);
+        if (top <= 0 && this.ahead <= 0) return { lines: [], rows: [], layout, width, scrollLeft: 0, scrollTop };
         const lh = view.defaultLineHeight;
-        if (scrollTop - docOffset <= 0) return { lines: [] as number[], layout, scrollLeft: 0 };
+        const scopes = new Map<number, (Scope & { bottom: number })[]>();
+        const scopesOf = (lineNo: number) => {
+          let found = scopes.get(lineNo);
+          if (!found) {
+            found = enclosingScopes(view.state, lineNo).map((scope) => ({
+              ...scope,
+              bottom: view.lineBlockAt(view.state.doc.line(scope.last).from).bottom,
+            }));
+            scopes.set(lineNo, found);
+          }
+          return found;
+        };
         // n sticky rows cover the first n visible lines; they show the n outermost
         // headers of the first line below them, as long as it has that many.
-        const lineBelow = (n: number) => {
-          const block = view.lineBlockAtHeight(Math.min(scrollTop - docOffset + n * lh + 1, view.contentHeight - 1));
-          return view.state.doc.lineAt(block.from).number;
+        const scopesAt = (offset: number) => {
+          let sticking: (Scope & { bottom: number })[] = [];
+          if (offset <= 0) return sticking;
+          for (let n = 1; n <= view.state.facet(stickyMaxLines); n++) {
+            const block = view.lineBlockAtHeight(Math.min(offset + n * lh + 1, view.contentHeight - 1));
+            const enclosing = scopesOf(view.state.doc.lineAt(block.from).number);
+            if (enclosing.length < n) break;
+            sticking = enclosing.slice(0, n);
+          }
+          return sticking;
         };
-        let headers: number[] = [];
-        for (let n = 1; n <= view.state.facet(stickyMaxLines); n++) {
-          const enclosing = enclosingHeaders(view.state, lineBelow(n));
-          if (enclosing.length < n) break;
-          headers = enclosing.slice(0, n);
-        }
-        return { lines: headers, layout, scrollLeft: view.scrollDOM.scrollLeft };
+        const rows = rowsAround(scopesAt, top, lh, this.ahead).map(({ row, depth }): StickyRow => {
+          const start = view.lineBlockAt(view.state.doc.line(row.header).from).top;
+          return { ...row, depth, top: docTop + start, height: row.bottom - start };
+        });
+        return { lines: scopesAt(top).map((scope) => scope.header), rows, layout, width, scrollLeft, scrollTop };
       },
-      write: ({ lines, layout, scrollLeft }) => {
+      write: ({ lines, rows, layout, width, scrollLeft, scrollTop }) => {
         const state = this.view.state;
-        const { top, left, width, rightInset, gutterWidth, numberWidth, numberLeft } = layout;
-        const texts = lines.map((n) => (n <= state.doc.lines ? state.doc.line(n).text : ""));
-        const numbers = numberWidth > 0 ? lines.map((n) => editorLineNumber(state, n)) : [];
-        const tree = syntaxTree(state);
+        const lh = this.view.defaultLineHeight;
+        const { gutterWidth, numberWidth, numberLeft } = layout;
         const scanner = bracketScanner(this.view);
-        const highlights = previewHighlightSets(state);
+        const from = {
+          tree: syntaxTree(state),
+          doc: scanner ? state.doc : null,
+          scanner,
+          highlights: previewHighlightSets(state),
+          gutterWidth,
+          numberWidth,
+          numberLeft,
+        };
         const prev = this.renderedFrom;
         const same =
-          lines.length === this.lines.length &&
-          lines.every((n, i) => n === this.lines[i]) &&
           !!prev &&
-          prev.tree === tree &&
-          prev.doc === (scanner ? state.doc : null) &&
+          prev.tree === from.tree &&
+          prev.doc === from.doc &&
           prev.scanner === scanner &&
-          sameSets(prev.highlights, highlights) &&
-          texts.every((t, i) => t === prev.texts[i]) &&
-          numbers.every((number, i) => number === prev.numbers[i]);
-        if (!lines.length) {
-          this.dom.style.display = "none";
-          this.lines = [];
-          this.renderedFrom = null;
-          return;
-        }
-        this.dom.style.display = "";
-        this.dom.style.top = `${top}px`;
-        this.dom.style.left = `${left}px`;
-        this.dom.style.width = `${width}px`;
-        this.dom.style.paddingRight = `${rightInset}px`;
+          samePreviewHighlightSets(prev.highlights, from.highlights) &&
+          prev.gutterWidth === gutterWidth &&
+          prev.numberWidth === numberWidth &&
+          prev.numberLeft === numberLeft;
+        this.lines = lines;
+        this.renderedFrom = from;
         if (this.dom.style.tabSize !== String(state.tabSize)) {
           this.dom.style.tabSize = String(state.tabSize);
           this.selectionDirty = true;
         }
-        const rebuild =
-          !same ||
-          gutterWidth !== this.gutterWidth ||
-          numberWidth !== this.numberWidth ||
-          numberLeft !== this.numberLeft;
-        if (rebuild) {
-          this.lines = lines;
-          this.renderedFrom = { texts, numbers, tree, doc: scanner ? state.doc : null, scanner, highlights };
-          this.gutterWidth = gutterWidth;
-          this.numberWidth = numberWidth;
-          this.numberLeft = numberLeft;
-          const frag = document.createDocumentFragment();
-          for (const [i, n] of lines.entries()) {
-            const row = document.createElement("div");
-            row.className = "cm-openidea-stickyLine";
-            row.dataset.line = String(n);
-            if (gutterWidth > 0) {
-              const gutter = document.createElement("span");
-              gutter.className = "cm-openidea-stickyGutter";
-              gutter.style.width = `${gutterWidth}px`;
-              if (numbers[i] !== undefined) {
-                const num = document.createElement("span");
-                num.className = "cm-openidea-stickyNumber";
-                num.style.width = `${numberWidth}px`;
-                num.style.marginLeft = `${numberLeft}px`;
-                num.textContent = numbers[i];
-                gutter.appendChild(num);
-              }
-              row.appendChild(gutter);
-            }
-            const text = document.createElement("span");
-            text.className = "cm-openidea-stickyText";
-            const inner = document.createElement("span");
-            inner.className = "cm-openidea-stickyInner";
-            inner.style.display = "inline-block";
-            inner.style.paddingLeft = `${LINE_INSET}px`;
-            const line = state.doc.line(n);
-            renderLineContent(
-              state,
-              n,
-              inner,
-              scanner?.marks(state, line.from, line.from + Math.min(MAX_PREVIEW_LINE_LENGTH, line.length)),
-              scanner?.colors,
-            );
-            text.appendChild(inner);
-            row.appendChild(text);
-            frag.appendChild(row);
+        const old = this.rendered;
+        this.rendered = new Map();
+        // The border and shadow go under the lowest row in place, not under one still scrolling there.
+        const edge = rows.findLast((row) => row.top <= scrollTop + row.depth * lh);
+        let changed = false;
+        for (const { header, depth, top, height } of rows) {
+          if (header > state.doc.lines) continue;
+          const text = state.doc.line(header).text;
+          const number = numberWidth > 0 ? editorLineNumber(state, header) : undefined;
+          let row = old.get(header);
+          if (!row || !same || row.text !== text || row.number !== number) {
+            const line = this.renderLine(header, number, scanner);
+            row = { ...(row ?? createRow()), text, number, depth };
+            // The syntax tree also changes as parsing goes on: a row that looks the same is not painted again.
+            if (!row.dom.firstElementChild?.isEqualNode(line)) row.dom.replaceChildren(line);
+            changed = true;
           }
-          this.dom.replaceChildren(frag);
+          row.depth = depth;
+          this.rendered.set(header, row);
+          row.box.style.top = `${top}px`;
+          row.box.style.height = `${height}px`;
+          row.box.style.width = `${width}px`;
+          // An outer row covers the inner one its scope's end pushes up.
+          row.box.style.zIndex = String(MAX_STICKY_LINES - depth);
+          row.dom.style.top = `${depth * lh}px`;
+          row.dom.style.width = `${layout.width}px`;
+          row.dom.style.paddingRight = `${layout.rightInset}px`;
+          row.dom.toggleAttribute("data-edge", header === edge?.header);
         }
-        if (rebuild || scrollLeft !== this.scrollLeft) {
+        // WebKitGTK paints a row put back into the document a frame late: leave those in place alone.
+        const boxes = [...this.rendered.values()].map((row) => row.box);
+        const keep = new Set<Element>(boxes);
+        for (const child of [...this.dom.children]) if (!keep.has(child)) child.remove();
+        let next = this.dom.firstElementChild;
+        for (const box of boxes) {
+          if (box === next) next = next.nextElementSibling;
+          else this.dom.insertBefore(box, next);
+        }
+        if (changed || scrollLeft !== this.scrollLeft) {
           for (const inner of this.dom.querySelectorAll<HTMLElement>(".cm-openidea-stickyInner"))
             inner.style.transform = scrollLeft ? `translateX(${-scrollLeft}px)` : "";
           this.selectionDirty = true;
@@ -439,6 +538,45 @@ class StickyScroll {
         }
       },
     });
+  }
+
+  private renderLine(header: number, number: string | undefined, scanner: ReturnType<typeof bracketScanner>) {
+    const state = this.view.state;
+    const { gutterWidth, numberWidth, numberLeft } = this.renderedFrom!;
+    const row = document.createElement("div");
+    row.className = "cm-openidea-stickyLine";
+    row.dataset.line = String(header);
+    if (gutterWidth > 0) {
+      const gutter = document.createElement("span");
+      gutter.className = "cm-openidea-stickyGutter";
+      gutter.style.width = `${gutterWidth}px`;
+      if (number !== undefined) {
+        const num = document.createElement("span");
+        num.className = "cm-openidea-stickyNumber";
+        num.style.width = `${numberWidth}px`;
+        num.style.marginLeft = `${numberLeft}px`;
+        num.textContent = number;
+        gutter.appendChild(num);
+      }
+      row.appendChild(gutter);
+    }
+    const text = document.createElement("span");
+    text.className = "cm-openidea-stickyText";
+    const inner = document.createElement("span");
+    inner.className = "cm-openidea-stickyInner";
+    inner.style.display = "inline-block";
+    inner.style.paddingLeft = `${LINE_INSET}px`;
+    const line = state.doc.line(header);
+    renderLineContent(
+      state,
+      header,
+      inner,
+      scanner?.marks(state, line.from, line.from + Math.min(MAX_PREVIEW_LINE_LENGTH, line.length)),
+      scanner?.colors,
+    );
+    text.appendChild(inner);
+    row.appendChild(text);
+    return row;
   }
 
   private paintSelection() {
@@ -489,13 +627,13 @@ class StickyScroll {
     const state = this.view.state;
     const line = state.doc.line(Math.min(Number(row.dataset.line), state.doc.lines));
     const offset = offsetAtX(inner, e.clientX);
-    const rowIndex = [...this.dom.children].indexOf(row);
+    const depth = this.rendered.get(Number(row.dataset.line))?.depth ?? 0;
     // The line takes the place of its sticky row, so the text stays under the pointer.
     this.view.dispatch({
       selection: EditorSelection.cursor(line.from + Math.min(offset, line.length)),
       effects: EditorView.scrollIntoView(line.from, {
         y: "start",
-        yMargin: Math.max(0, rowIndex) * this.view.defaultLineHeight,
+        yMargin: depth * this.view.defaultLineHeight,
       }),
       userEvent: "select.sticky",
     });
@@ -503,6 +641,7 @@ class StickyScroll {
   };
 
   destroy() {
+    clearTimeout(this.rest);
     this.view.scrollDOM.removeEventListener("scroll", this.onScroll);
     this.dom.remove();
   }
@@ -535,10 +674,15 @@ const stickyScrollPlugin: ViewPlugin<StickyScroll> = ViewPlugin.fromClass(Sticky
       const caretTop = view.lineBlockAt(view.state.selection.main.head).top;
       // In document coordinates, like the caret's block.
       const visibleTop = view.scrollDOM.getBoundingClientRect().top - view.documentTop;
-      const shown = (view.plugin(stickyScrollPlugin)?.rows ?? 0) * view.defaultLineHeight;
+      const shown = stickingLines(view).length * view.defaultLineHeight;
       return { top: stickyScrollMargin(caretTop, visibleTop, stickyTopMargin(view), shown) };
     }),
 });
+
+/** The header lines that stick to the top of the editor now. */
+export function stickingLines(view: EditorView): readonly number[] {
+  return view.plugin(stickyScrollPlugin)?.lines ?? [];
+}
 
 export const stickyScroll: Extension = stickyScrollPlugin;
 

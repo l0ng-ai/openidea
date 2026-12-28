@@ -48,6 +48,8 @@ jobs:
     env:
       OPENIDEA_OFFICIAL_PLUGIN_KEYS: ${{ needs.plugin-keys.outputs.keys }}
       OPENIDEA_BUILD: ${{ github.sha }}
+      # The account and plugin review service. Forks' builds offer no account.
+      OPENIDEA_CLOUD_URL: ${{ github.repository == 'l0ng-ai/openidea' && 'https://api.openidea.sh' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -215,7 +217,12 @@ jobs:
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, os: linux, arch: aarch64 }
           - { runner: macos-latest, target: aarch64-apple-darwin, os: macos, arch: aarch64 }
           - { runner: macos-latest, target: x86_64-apple-darwin, os: macos, arch: x86_64 }
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc, os: windows, arch: x86_64, ext: .exe }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, os: windows, arch: aarch64, ext: .exe }
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ env.TAG }}", persist-credentials: false }
@@ -238,7 +245,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ASSET: openidea-server-${{ matrix.os }}-${{ matrix.arch }}.gz
         run: |
-          gzip -9 -c target/${{ matrix.target }}/release/openidea-server > "$ASSET"
+          gzip -9 -c target/${{ matrix.target }}/release/openidea-server${{ matrix.ext }} > "$ASSET"
           if command -v sha256sum >/dev/null; then sha256sum "$ASSET"; else shasum -a 256 "$ASSET"; fi > "$ASSET.sha256"
           gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
 

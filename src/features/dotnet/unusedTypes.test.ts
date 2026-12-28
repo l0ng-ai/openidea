@@ -62,6 +62,12 @@ class OrderTests
     public void Works() { }
 }
 
+class WindowTests
+{
+    [WpfFact]
+    public void Opens() { }
+}
+
 enum Color { Red }
 
 internal class MappingProfile : Profile { }
@@ -144,6 +150,8 @@ class Payload
 class Indexed
 {
     public int First(int[] values) => values[0];
+    public Item[] All(Item catFact) =>
+        [catFact];
 }
 
 internal class Hidden
@@ -197,6 +205,7 @@ const classes = [
   ["class Notifications", "Notifications"],
   ["class Worker", "Worker"],
   ["class OrderTests", "OrderTests"],
+  ["class WindowTests", "WindowTests"],
   ["internal class MappingProfile", "MappingProfile"],
   ["class CreateOrderHandler", "CreateOrderHandler"],
   ["class OrderCreatedHandler", "OrderCreatedHandler"],
@@ -310,7 +319,7 @@ describe("unused C# types", () => {
   });
 
   it("leaves alone test classes and serialized types, whatever form their member attributes take", () => {
-    for (const name of ["OrderTests", "QualifiedTests", "TraitTests", "Payload"])
+    for (const name of ["OrderTests", "WindowTests", "QualifiedTests", "TraitTests", "Payload"])
       expect(usedImplicitly(declaration(name), text, false), name).toBe(true);
     // An indexer is no attribute.
     expect(usedImplicitly(declaration("Indexed"), text, false)).toBe(false);

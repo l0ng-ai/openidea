@@ -1,6 +1,6 @@
 /**
  * Find / Replace in file. Matching uses @codemirror/search's query + commands, with
- * Replace in Files' regex templates (./replacement.ts); the bar itself is a React component
+ * Replace in Files' regex templates (src/platform/replacement.ts); the bar itself is a React component
  * (view/FindBar.tsx). Highlighting is ours because CodeMirror only highlights
  * while its own panel is open. Match positions found by the bar's counter are
  * kept in `findMarks` for the overview lane. The search context (comments /
@@ -38,9 +38,15 @@ import {
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import type { LineMatch } from "@/platform/ipc";
+import {
+  changesCase,
+  expandReplacement,
+  literalReplacement,
+  parseReplacement,
+  type Replacement,
+} from "@/platform/replacement";
 import { contextAccepts, preserveCase, type SearchContext } from "@/platform/search";
 import { literalKindAt, literalsExtension } from "./literals";
-import { expandReplacement, literalReplacement, parseReplacement, type Replacement } from "./replacement";
 import styles from "./FindPreview.module.css";
 
 export const setFindOpen = StateEffect.define<boolean>();
@@ -451,9 +457,11 @@ export function findPrevious(view: EditorView): boolean {
   return true;
 }
 
-/** The text replacing `m`, keeping its case when `preserve` is set. */
+/** The text replacing `m`, keeping its case when `preserve` is set and the replacement doesn't change it. */
 function insertFor(state: EditorState, query: FindQuery, m: Match, preserve: boolean): string {
   const insert = query.replacementFor(m);
+  const { replacement } = query;
+  if (replacement.error === undefined && changesCase(replacement.parts)) return insert;
   return preserve ? preserveCase(state.sliceDoc(m.from, m.to), insert) : insert;
 }
 

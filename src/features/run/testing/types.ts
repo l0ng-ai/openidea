@@ -29,6 +29,8 @@ export type TestEvent =
       durationMs?: number;
       /** Name used by the test runner's XML report when it differs from the path's method identity. */
       reportName?: string;
+      /** Titles the test may have in the source when its printed name ends with tags (Playwright), longest first. */
+      titles?: string[];
       /** Expected and actual values the runner reported with a failure, for Show Diff. */
       comparison?: Comparison;
     }
@@ -75,19 +77,30 @@ export function formatDuration(ms: number | undefined): string {
 /**
  * Stdout of a runner that prints machine-readable records (`go test -json`, PHPUnit `--teamcity`):
  * feeds complete, unsplit lines to the test parser and returns their console text. A line shows as
- * stdout, or as a chunk of its own kind (a test's stderr reported on stdout, `testStdErr`).
+ * stdout, or as a chunk of its own kind (a test's stderr reported on stdout, `testStdErr`). With `mark`,
+ * the text that starts a record, an unfinished line shows at once up to where a record may start: progress
+ * dots, a debugger's prompt.
  */
 export class TestStdout {
   private pending = "";
+  /** How much of `pending` already shows. */
+  private shown = 0;
   constructor(
     private readonly feedLine: (line: string) => void,
     private readonly display: (line: string) => string | OutputChunk,
+    private readonly mark?: string,
   ) {}
   feed(text: string): OutputChunk[] {
     this.pending += text;
     const lines = this.pending.split("\n");
     this.pending = lines.pop()!;
-    return this.chunks(lines);
+    const out = this.chunks(lines);
+    const end = this.mark ? unmarkedLength(this.pending, this.mark) : 0;
+    if (end > this.shown) {
+      append(out, { kind: "stdout", text: this.pending.slice(this.shown, end) });
+      this.shown = end;
+    }
+    return out;
   }
   end(): OutputChunk[] {
     const pending = this.pending;
@@ -101,12 +114,26 @@ export class TestStdout {
       const line = raw.replace(/\r$/, "");
       this.feedLine(line);
       const shown = this.display(line);
-      const chunk = typeof shown === "string" ? { kind: "stdout" as const, text: shown } : shown;
-      if (!chunk.text) continue;
-      const last = out[out.length - 1];
-      if (last?.kind === chunk.kind) last.text += chunk.text;
-      else out.push({ ...chunk });
+      append(out, typeof shown === "string" ? { kind: "stdout", text: shown.slice(this.shown) } : shown);
+      this.shown = 0;
     }
     return out;
   }
+}
+
+/** Adds a chunk, to the last one when they are of one kind. */
+function append(out: OutputChunk[], chunk: OutputChunk) {
+  if (!chunk.text) return;
+  const last = out[out.length - 1];
+  if (last?.kind === chunk.kind) last.text += chunk.text;
+  else out.push({ ...chunk });
+}
+
+/** The length of an unfinished line up to `mark`, a beginning of it at the end, or the `\r` of a line break. */
+function unmarkedLength(line: string, mark: string): number {
+  const at = line.indexOf(mark);
+  if (at >= 0) return at;
+  for (let n = Math.min(mark.length - 1, line.length); n > 0; n--)
+    if (line.endsWith(mark.slice(0, n))) return line.length - n;
+  return line.endsWith("\r") ? line.length - 1 : line.length;
 }

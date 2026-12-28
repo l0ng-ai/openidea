@@ -2,14 +2,13 @@
  * IDEA's side-by-side diff without alignment padding: each pane scrolls on its
  * own, scrolling one carries the other along through the changes
  * (SyncScrollSupport), and the divider between them draws a curved band per
- * change (DiffDividerDrawUtil) with the ">>" / "<<" arrows on it. Changed lines
+ * change (DiffDividerDrawUtil). Changed lines
  * tint their gutters instead of showing a change bar.
  */
 import { RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { getChunks, type Chunk, type MergeView, uncollapseUnchanged } from "@codemirror/merge";
 import { changedLineGutters, chunkKind, type DiffKind } from "./cm";
-import { arrowButton } from "./diffControls";
 import styles from "./DiffEditor.module.css";
 import "./diffBands.css";
 
@@ -208,13 +207,10 @@ const gapMarks = ViewPlugin.fromClass(
 );
 
 const SVG = "http://www.w3.org/2000/svg";
-const ARROW_HEIGHT = 16;
 
 export interface UnalignedPanesOptions {
   /** Scrolling one pane carries the other along. */
   sync: boolean;
-  /** Divider arrows toward the editable sides; `apply` copies chunk `index` from `source`. */
-  arrows?: { toA: boolean; toB: boolean; apply(index: number, source: Side): void };
   /** Initial left-pane share (percent); defaults to the persisted value, then 50. */
   initialRatio?: number;
 }
@@ -486,7 +482,6 @@ export class UnalignedPanes implements DiffPanes {
   private readonly divider = document.createElement("div");
   private readonly svg = document.createElementNS(SVG, "svg");
   private readonly bandLayer = document.createElementNS(SVG, "g");
-  private readonly arrowEls = new Map<string, HTMLButtonElement>();
   /** Scroll position each pane was last moved to by the other one, to tell its echo from the user. */
   private readonly moved: Record<Side, { top: number | null; left: number | null }> = {
     a: { top: null, left: null },
@@ -509,7 +504,7 @@ export class UnalignedPanes implements DiffPanes {
   /** Left pane share (percent) of the side-by-side split; dragging the divider updates it. */
   private ratio: number;
 
-  constructor(private readonly opts: UnalignedPanesOptions) {
+  constructor(opts: UnalignedPanesOptions) {
     this.sync = opts.sync;
     this.ratio =
       opts.initialRatio != null && Number.isFinite(opts.initialRatio)
@@ -532,8 +527,6 @@ export class UnalignedPanes implements DiffPanes {
       }),
     ];
     this.divider.className = "cm-diffDivider";
-    // A lone arrow is centred in the divider; a pair keeps to the two edges.
-    this.divider.classList.toggle("cm-diffDivider-lone", !!opts.arrows && opts.arrows.toA !== opts.arrows.toB);
     this.divider.setAttribute("role", "separator");
     this.divider.setAttribute("aria-orientation", "vertical");
     this.divider.setAttribute("aria-label", "Resize diff panes");
@@ -857,11 +850,6 @@ export class UnalignedPanes implements DiffPanes {
     this.svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
     const offA = mv.a.documentTop - rect.top;
     const offB = mv.b.documentTop - rect.top;
-    const lineHeight = mv.a.defaultLineHeight;
-    const arrowTop = (y0: number, y1: number) =>
-      y1 - y0 < 2 ? y0 - ARROW_HEIGHT / 2 : y0 + (Math.min(lineHeight, y1 - y0) - ARROW_HEIGHT) / 2;
-    const arrows = this.opts.arrows;
-    const shown = new Set<string>();
     let paths = "";
     const { chunks } = mv;
     // Chunks run down both panes in order: start at the first one reaching into either.
@@ -881,29 +869,8 @@ export class UnalignedPanes implements DiffPanes {
       paths +=
         `<path class="cm-diffBand cm-diffBand-${kind}" d="${bandPath(w, a0, a1, b0, b1)}"/>` +
         `<path class="cm-diffBandLine cm-diffBand-${kind}" d="M0 ${mid}C${w * 0.3} ${mid} ${w * 0.7} ${midB} ${w} ${midB}"/>`;
-      if (arrows?.toB) this.placeArrow(shown, i, "a-to-b", arrowTop(a0, a1), h);
-      if (arrows?.toA) this.placeArrow(shown, i, "b-to-a", arrowTop(b0, b1), h);
     }
     this.bandLayer.innerHTML = paths;
-    for (const [key, el] of this.arrowEls)
-      if (!shown.has(key)) {
-        el.remove();
-        this.arrowEls.delete(key);
-      }
-  }
-
-  private placeArrow(shown: Set<string>, index: number, dir: "a-to-b" | "b-to-a", top: number, h: number) {
-    if (top < -ARROW_HEIGHT || top > h) return;
-    const key = `${index}${dir}`;
-    let el = this.arrowEls.get(key);
-    if (!el) {
-      el = arrowButton(dir, (i) => this.opts.arrows?.apply(i, dir === "a-to-b" ? "a" : "b"));
-      this.arrowEls.set(key, el);
-      this.divider.appendChild(el);
-    }
-    el.dataset.chunk = String(index);
-    el.style.top = `${top}px`;
-    shown.add(key);
   }
 }
 

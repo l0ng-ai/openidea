@@ -1,6 +1,7 @@
 //! Upload, download, delete and synchronise project files with a deployment
 //! server through a shared filesystem interface.
 
+use crate::local_writes::LocalWrites;
 use crate::mapping::{Excludes, Mappings, posix};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_ssh::RemoteFs;
@@ -144,6 +145,8 @@ pub struct Deployment<'a> {
     pub map: &'a Mappings,
     pub exclude: &'a Excludes,
     pub preserve_time: bool,
+    /// Told of the local files a download writes.
+    pub writes: Option<&'a LocalWrites>,
     pub cancel: CancellationToken,
 }
 
@@ -255,8 +258,19 @@ impl Deployment<'_> {
         progress: &mut (dyn FnMut(&str, usize, usize) + Send),
     ) -> TransferReport {
         let mut report = TransferReport::default();
-        let files = self.local_files(paths, &mut report);
-        for (i, local) in files.iter().enumerate() {
+        let files = self.local_files(paths, &mut report).into_iter().map(|p| (p.clone(), p)).collect::<Vec<_>>();
+        self.upload_contents(&files, report, progress).await
+    }
+
+    /// Uploads files whose content is read from another place: `(project file, content)` pairs. The
+    /// project file decides where it goes, and doesn't have to exist.
+    pub async fn upload_contents(
+        &self,
+        files: &[(PathBuf, PathBuf)],
+        mut report: TransferReport,
+        progress: &mut (dyn FnMut(&str, usize, usize) + Send),
+    ) -> TransferReport {
+        for (i, (local, content)) in files.iter().enumerate() {
             if self.cancel.is_cancelled() {
                 break;
             }
@@ -266,7 +280,7 @@ impl Deployment<'_> {
                 continue;
             };
             progress(&rel, i, files.len());
-            match self.upload_one(local, &remote).await {
+            match self.upload_one(content, &remote).await {
                 Ok(()) => report.files += 1,
                 Err(e) if Self::cancelled(&e) => break,
                 Err(e) => report.fail(rel, e),
@@ -450,10 +464,17 @@ impl Deployment<'_> {
     }
 
     async fn download_one(&self, remote: &str, local: &Path) -> IdeResult<()> {
-        match self.fs {
-            RemoteFs::Sftp(_) => self.fs.download_cancellable(remote, local, &self.cancel).await,
-            _ => self.fs.download(remote, local).await,
+        if let Some(writes) = self.writes {
+            writes.begin(local);
         }
+        let result = match self.fs {
+            RemoteFs::Sftp(_) | RemoteFs::Custom(_) => self.fs.download_cancellable(remote, local, &self.cancel).await,
+            _ => self.fs.download(remote, local).await,
+        };
+        if let Some(writes) = self.writes {
+            writes.finish(local);
+        }
+        result
     }
 
     /// Uploads what changed locally under `local` (new, newer or resized files): sync before a run.

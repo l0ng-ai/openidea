@@ -844,6 +844,13 @@
   font-size: var(--fs-small);
 }
 
+:global([data-agent-custom-chat]) .provenanceBanner {
+  --fs-ui: var(--agent-ui-fs);
+  --fs-small: var(--agent-ui-fs-small);
+  --fs-tiny: var(--agent-ui-fs-tiny);
+  font-family: var(--font-ui);
+}
+
 .provenanceLeft {
   display: flex;
   align-items: center;
@@ -856,26 +863,30 @@
 .provenanceActions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: var(--space-1);
 }
 
 .sessionSchedules {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  margin-bottom: 6px;
+  gap: var(--space-0-5);
+  padding: var(--space-1) var(--space-2);
 }
 
 .sessionScheduleRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-2);
-  padding: 4px 8px;
-  border-radius: var(--radius-control);
-  background: var(--bg-floating-toolbar);
-  box-shadow: inset 0 0 0 1px var(--border);
-  font-size: var(--fs-tiny);
+  gap: var(--space-1-5);
+  min-height: var(--h-row);
+  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-1);
+  border-radius: var(--radius-row);
+  font-size: var(--fs-small);
+}
+.sessionScheduleRow:hover {
+  background: var(--bg-tree-hover);
 }
 
 .sessionScheduleInfo {
@@ -885,6 +896,10 @@
   min-width: 0;
   flex: 1;
   overflow: hidden;
+}
+.sessionScheduleInfo strong {
+  color: var(--fg-secondary);
+  font-weight: 500;
 }
 
 .sessionSchedulePrompt {

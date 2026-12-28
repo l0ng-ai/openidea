@@ -13,13 +13,17 @@
 //! dynamic variables. `{{var}}` inside an override value is resolved without the
 //! override layer.
 //! Dynamic variables (`$uuid` / `$random.uuid`, `$timestamp`, `$isoTimestamp`,
-//! `$randomInt` / `$random.integer`, `$random.integer(from, to)`) are cached only for requests
-//! with pre-request scripts.
+//! `$randomInt` / `$random.integer`, `$random.integer(from, to)`, `$random.float`,
+//! `$random.float(from, to)`, `$random.alphabetic(length)`, `$random.alphanumeric(length)`,
+//! `$random.hexadecimal(length)`, `$random.email`) are cached only for requests with pre-request
+//! scripts. `$env.NAME` is a variable of the operating system.
 
-use ide_core::{IdeError, IdeResult};
+use ide_core::{IdeError, IdeResult, IpcPath};
+use serde::{Deserialize, Serialize};
+use specta::Type;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 pub const PUBLIC_FILE: &str = "http-client.env.json";
@@ -28,11 +32,283 @@ const SHARED: &str = "$shared";
 
 type EnvMap = BTreeMap<String, BTreeMap<String, String>>;
 
+/// The environment object of the private file that .
+const SSL_CONFIGURATION: &str = "SSLConfiguration";
+
+/// One parsed environment file.
+#[derive(Default)]
+struct EnvFile {
+    variables: EnvMap,
+    /// `SSLConfiguration.verifyHostCertificate` per environment, where it is written.
+    verify_certificate: BTreeMap<String, bool>,
+}
+
+/// Bounding roots and optional explicit source directory for HTTP Client environment lookup.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct EnvSearch<'a> {
+    /// Open project root (also the fallback for scratch files when the scratch mount has no env files).
+    pub project_root: Option<&'a Path>,
+    /// Scratch or attached content-root mount containing the request file, if any.
+    pub mount_root: Option<&'a Path>,
+    /// Explicitly selected environment directory (must lie on the file's search path).
+    pub env_dir: Option<&'a Path>,
+}
+
+/// One directory along a request file's ancestor chain that holds `http-client.env.json`
+/// and/or `http-client.private.env.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpEnvironmentSource {
+    /// Directory containing this source's environment file(s).
+    pub dir: IpcPath,
+    /// Path relative to the containing mount or project root (e.g. `requests/orders/http-client.env.json`).
+    pub label: String,
+    /// Environment names (excluding `$shared`) from this directory alone, sorted.
+    pub environments: Vec<String>,
+    /// Parse or read error for this directory's environment file(s), if any.
+    pub error: Option<String>,
+}
+
 /// The environment files that apply to a request file.
 #[derive(Debug, Default, Clone)]
 pub struct Environments {
     public: EnvMap,
     private: EnvMap,
+    /// `SSLConfiguration.verifyHostCertificate` of the private file's environments.
+    verify_certificate: BTreeMap<String, bool>,
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    let norm = lexical_normalize(path);
+    let mut cur = norm.as_path();
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(canon) = ide_core::canonicalize(cur) {
+            let mut out = canon;
+            for part in tail.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        let Some(name) = cur.file_name() else {
+            return norm;
+        };
+        tail.push(name.to_os_string());
+        match cur.parent() {
+            Some(p) if !p.as_os_str().is_empty() => cur = p,
+            _ => return norm,
+        }
+    }
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let na = lexical_normalize(a);
+    let nb = lexical_normalize(b);
+    na == nb || canonicalize_best_effort(&na) == canonicalize_best_effort(&nb)
+}
+
+/// Whether `file` (or its parent directory) lies inside `root`.
+pub fn contains_file(root: &Path, file: &Path) -> bool {
+    ancestors_up_to(Some(file), root).is_some()
+}
+
+fn walk_up_to(mut dir: PathBuf, stop: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    loop {
+        let done = dir == stop;
+        dirs.push(dir.clone());
+        if done {
+            break;
+        }
+        match dir.parent() {
+            Some(p) => dir = p.to_path_buf(),
+            None => break,
+        }
+    }
+    dirs
+}
+
+/// Ancestor directories from `file.parent()` up to and including `root`, plus the normalized `root`.
+fn ancestors_up_to(file: Option<&Path>, root: &Path) -> Option<(Vec<PathBuf>, PathBuf)> {
+    let file_dir = file.and_then(Path::parent)?;
+    let norm_dir = lexical_normalize(file_dir);
+    let norm_root = lexical_normalize(root);
+    if norm_dir.starts_with(&norm_root) {
+        return Some((walk_up_to(norm_dir, &norm_root), norm_root));
+    }
+    let canon_dir = canonicalize_best_effort(&norm_dir);
+    let canon_root = canonicalize_best_effort(&norm_root);
+    if canon_dir.starts_with(&canon_root) {
+        return Some((walk_up_to(canon_dir, &canon_root), canon_root));
+    }
+    None
+}
+
+fn has_public(dir: &Path) -> bool {
+    dir.join(PUBLIC_FILE).is_file()
+}
+
+fn has_private(dir: &Path) -> bool {
+    dir.join(PRIVATE_FILE).is_file()
+}
+
+fn has_any(dir: &Path) -> bool {
+    has_public(dir) || has_private(dir)
+}
+
+fn rel_label(dir: &Path, label_root: &Path, file_name: &str) -> String {
+    let rel =
+        lexical_normalize(dir).strip_prefix(lexical_normalize(label_root)).ok().map(Path::to_path_buf).or_else(|| {
+            canonicalize_best_effort(dir).strip_prefix(canonicalize_best_effort(label_root)).ok().map(Path::to_path_buf)
+        });
+    let mut parts: Vec<String> = rel
+        .as_deref()
+        .into_iter()
+        .flat_map(Path::components)
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    parts.push(file_name.to_owned());
+    parts.join("/")
+}
+
+struct CandidateDirs {
+    /// Directories to search for environment sources, nearest first.
+    dirs: Vec<PathBuf>,
+    /// Directories permitted as an explicit `env_dir` target.
+    allowed_dirs: Vec<PathBuf>,
+    /// Root against which source labels are computed.
+    label_root: PathBuf,
+    /// True when each directory is a self-contained source (never mixing public/private across dirs).
+    isolated_per_dir: bool,
+}
+
+fn candidate_dirs(file: Option<&Path>, search: EnvSearch<'_>) -> CandidateDirs {
+    if let Some(mount) = search.mount_root
+        && let Some((mount_dirs, norm_mount)) = ancestors_up_to(file, mount)
+    {
+        if mount_dirs.iter().any(|d| has_any(d)) {
+            return CandidateDirs {
+                allowed_dirs: mount_dirs.clone(),
+                dirs: mount_dirs,
+                label_root: norm_mount,
+                isolated_per_dir: true,
+            };
+        }
+        if let Some(proj) = search.project_root
+            && has_any(proj)
+        {
+            let norm_proj = lexical_normalize(proj);
+            let mut allowed_dirs = mount_dirs;
+            if !allowed_dirs.iter().any(|d| same_dir(d, &norm_proj)) {
+                allowed_dirs.push(norm_proj.clone());
+            }
+            return CandidateDirs {
+                dirs: vec![norm_proj.clone()],
+                allowed_dirs,
+                label_root: norm_proj,
+                isolated_per_dir: true,
+            };
+        }
+        return CandidateDirs {
+            allowed_dirs: mount_dirs.clone(),
+            dirs: mount_dirs,
+            label_root: norm_mount,
+            isolated_per_dir: true,
+        };
+    }
+
+    if let Some(proj) = search.project_root
+        && let Some((proj_dirs, norm_proj)) = ancestors_up_to(file, proj)
+    {
+        let mut pub_count = 0usize;
+        let mut priv_count = 0usize;
+        let mut first_pub = None;
+        let mut first_priv = None;
+        for (i, d) in proj_dirs.iter().enumerate() {
+            if has_public(d) {
+                pub_count += 1;
+                first_pub.get_or_insert(i);
+            }
+            if has_private(d) {
+                priv_count += 1;
+                first_priv.get_or_insert(i);
+            }
+        }
+        let child_public_parent_private =
+            matches!((first_pub, first_priv), (Some(pub_i), Some(priv_i)) if pub_i < priv_i);
+        let isolated_per_dir =
+            search.env_dir.is_some() || pub_count > 1 || priv_count > 1 || child_public_parent_private;
+        return CandidateDirs {
+            allowed_dirs: proj_dirs.clone(),
+            dirs: proj_dirs,
+            label_root: norm_proj,
+            isolated_per_dir,
+        };
+    }
+
+    let file_dir = file.and_then(Path::parent).map(lexical_normalize);
+    if let Some(dir) = file_dir {
+        if has_any(&dir) {
+            return CandidateDirs {
+                allowed_dirs: vec![dir.clone()],
+                dirs: vec![dir.clone()],
+                label_root: dir,
+                isolated_per_dir: true,
+            };
+        }
+        if let Some(proj) = search.project_root {
+            let norm_proj = lexical_normalize(proj);
+            let mut allowed_dirs = vec![dir];
+            if !allowed_dirs.iter().any(|d| same_dir(d, &norm_proj)) {
+                allowed_dirs.push(norm_proj.clone());
+            }
+            return CandidateDirs {
+                dirs: vec![norm_proj.clone()],
+                allowed_dirs,
+                label_root: norm_proj,
+                isolated_per_dir: true,
+            };
+        }
+        return CandidateDirs {
+            allowed_dirs: vec![dir.clone()],
+            dirs: vec![dir.clone()],
+            label_root: dir,
+            isolated_per_dir: true,
+        };
+    }
+
+    if let Some(proj) = search.project_root {
+        let norm_proj = lexical_normalize(proj);
+        return CandidateDirs {
+            allowed_dirs: vec![norm_proj.clone()],
+            dirs: vec![norm_proj.clone()],
+            label_root: norm_proj,
+            isolated_per_dir: true,
+        };
+    }
+
+    CandidateDirs { dirs: Vec::new(), allowed_dirs: Vec::new(), label_root: PathBuf::new(), isolated_per_dir: true }
 }
 
 /// Folders searched for env files: the request file's folder and its
@@ -59,14 +335,14 @@ fn search_dirs(file: Option<&Path>, root: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-fn parse_env(text: &str) -> IdeResult<EnvMap> {
+fn parse_env(text: &str) -> IdeResult<EnvFile> {
     use serde_json::value::RawValue;
 
     let invalid = |e| IdeError::invalid(format!("invalid environment file: {e}"));
     // Editors on Windows (Notepad) save UTF-8 with a byte order mark, which serde_json rejects.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let value: Box<RawValue> = serde_json::from_str(text).map_err(invalid)?;
-    let mut out = EnvMap::new();
+    let mut out = EnvFile::default();
     if !value.get().starts_with('{') {
         return Ok(out);
     }
@@ -79,16 +355,22 @@ fn parse_env(text: &str) -> IdeResult<EnvMap> {
         let mut map = BTreeMap::new();
         for (k, v) in vars {
             let raw = v.get();
+            if k == SSL_CONFIGURATION
+                && let Ok(ssl) = serde_json::from_str::<serde_json::Value>(raw)
+                && let Some(verify) = ssl.get("verifyHostCertificate").and_then(serde_json::Value::as_bool)
+            {
+                out.verify_certificate.insert(env.clone(), verify);
+            }
             let s = match raw.as_bytes().first() {
                 Some(b'"') => serde_json::from_str::<String>(raw).map_err(invalid)?,
                 // Keep numeric tokens: Value::Number would round decimals and large integers.
                 _ if is_variable(raw) => raw.to_owned(),
-                // Objects configure SSL / auth in IDEA; not variables.
+                // Objects configure SSL and auth; not variables.
                 _ => continue,
             };
             map.insert(k, s);
         }
-        out.insert(env, map);
+        out.variables.insert(env, map);
     }
     Ok(out)
 }
@@ -98,22 +380,96 @@ fn is_variable(value: &str) -> bool {
     matches!(value.as_bytes().first(), Some(b'"' | b'-' | b'0'..=b'9' | b't' | b'f'))
 }
 
+fn read_in_dir(dir: &Path, name: &str, budget: &crate::budget::Budget) -> IdeResult<EnvFile> {
+    let p = dir.join(name);
+    if !p.is_file() {
+        return Ok(EnvFile::default());
+    }
+    let bytes = budget.read_limited(&p, ide_vfs::MAX_OPEN_SIZE)?;
+    let text = ide_vfs::decode_text(&bytes, None)
+        .ok_or_else(|| IdeError::invalid(format!("{}: invalid environment file", p.display())))?;
+    budget.check()?;
+    parse_env(&text).map_err(|e| IdeError::invalid(format!("{}: {}", p.display(), e.message)))
+}
+
 /// The nearest `name` in `dirs`, decoded like the editor opens it (a BOM, UTF-16, or a
 /// legacy encoding such as GBK from Notepad's ANSI), so a file that shows fine in the editor
 /// is never skipped as unreadable.
-fn read_first(dirs: &[PathBuf], name: &str, budget: &crate::budget::Budget) -> IdeResult<EnvMap> {
+fn read_first(dirs: &[PathBuf], name: &str, budget: &crate::budget::Budget) -> IdeResult<EnvFile> {
     for d in dirs {
-        let p = d.join(name);
-        if !p.is_file() {
-            continue;
+        if d.join(name).is_file() {
+            return read_in_dir(d, name, budget);
         }
-        let bytes = budget.read_limited(&p, ide_vfs::MAX_OPEN_SIZE)?;
-        let text = ide_vfs::decode_text(&bytes, None)
-            .ok_or_else(|| IdeError::invalid(format!("{}: invalid environment file", p.display())))?;
-        budget.check()?;
-        return parse_env(&text).map_err(|e| IdeError::invalid(format!("{}: {}", p.display(), e.message)));
     }
-    Ok(EnvMap::new())
+    Ok(EnvFile::default())
+}
+
+fn resolve_explicit_dir<'a>(allowed: &'a [PathBuf], env_dir: &Path) -> IdeResult<&'a Path> {
+    allowed
+        .iter()
+        .find(|d| same_dir(d, env_dir))
+        .map(PathBuf::as_path)
+        .ok_or_else(|| IdeError::invalid("selected environment directory is outside this request's search path"))
+}
+
+/// Environment sources discovered along the ancestor chain of `file` up to its bounding root,
+/// ordered nearest first.
+pub fn environment_sources(file: Option<&Path>, search: EnvSearch<'_>) -> Vec<HttpEnvironmentSource> {
+    let budget = crate::budget::Budget::default();
+    let cand = candidate_dirs(file, EnvSearch { env_dir: None, ..search });
+    if !cand.isolated_per_dir {
+        let Some(first) = cand.dirs.iter().find(|d| has_any(d)) else {
+            return Vec::new();
+        };
+        let file_name = if has_public(first) { PUBLIC_FILE } else { PRIVATE_FILE };
+        let label = rel_label(first, &cand.label_root, file_name);
+        return match read_first(&cand.dirs, PUBLIC_FILE, &budget)
+            .and_then(|public| Ok(Environments::new(public, read_first(&cand.dirs, PRIVATE_FILE, &budget)?)))
+        {
+            Ok(envs) => vec![HttpEnvironmentSource {
+                dir: first.clone().into(),
+                label,
+                environments: envs.names(),
+                error: None,
+            }],
+            Err(err) => vec![HttpEnvironmentSource {
+                dir: first.clone().into(),
+                label,
+                environments: Vec::new(),
+                error: Some(err.message),
+            }],
+        };
+    }
+
+    cand.dirs
+        .iter()
+        .filter(|d| has_any(d))
+        .map(|d| {
+            let file_name = if has_public(d) { PUBLIC_FILE } else { PRIVATE_FILE };
+            let label = rel_label(d, &cand.label_root, file_name);
+            match Environments::load_in_dir(d, &budget) {
+                Ok(envs) => {
+                    HttpEnvironmentSource { dir: d.clone().into(), label, environments: envs.names(), error: None }
+                }
+                Err(err) => HttpEnvironmentSource {
+                    dir: d.clone().into(),
+                    label,
+                    environments: Vec::new(),
+                    error: Some(err.message),
+                },
+            }
+        })
+        .collect()
+}
+
+fn open_or_create_env_file(dir: &Path, name: &str) -> IdeResult<PathBuf> {
+    let path = dir.join(name);
+    if path.is_file() {
+        return Ok(path);
+    }
+    std::fs::write(&path, "{\n  \"dev\": {\n    \"name\": \"value\"\n  }\n}\n")
+        .map_err(|e| IdeError::internal(format!("cannot create {}: {e}", path.display())))?;
+    Ok(path)
 }
 
 /// The public (or private) environment file that applies to `file`: the nearest existing one,
@@ -124,23 +480,32 @@ pub fn environment_file(file: &Path, root: Option<&Path>, private: bool) -> IdeR
         return Ok(found);
     }
     let dir = file.parent().ok_or_else(|| IdeError::invalid("the request file has no folder"))?;
-    let path = dir.join(name);
-    std::fs::write(&path, "{\n  \"dev\": {\n    \"name\": \"value\"\n  }\n}\n")
-        .map_err(|e| IdeError::internal(format!("cannot create {}: {e}", path.display())))?;
-    Ok(path)
+    open_or_create_env_file(dir, name)
 }
 
-/// Where `{{name}}` is defined in the environment files that apply to `file`: the key `name`
-/// in each environment (and `$shared`) of the nearest private file, then of the nearest public
-/// file — the lookup order. With `env`, only the key a request run in that environment reads.
-/// Positions are 0-based lines and UTF-16 columns of the key, quotes included.
-pub fn variable_definitions(
-    file: &Path,
-    root: Option<&Path>,
-    name: &str,
-    env: Option<&str>,
-) -> Vec<ide_core::Location> {
-    let dirs = search_dirs(Some(file), root);
+/// Mount- and source-aware variant of [`environment_file`].
+pub fn environment_file_for(file: &Path, search: EnvSearch<'_>, private: bool) -> IdeResult<PathBuf> {
+    let name = if private { PRIVATE_FILE } else { PUBLIC_FILE };
+    let cand = candidate_dirs(Some(file), search);
+    if let Some(env_dir) = search.env_dir {
+        let dir = resolve_explicit_dir(&cand.allowed_dirs, env_dir)?;
+        return open_or_create_env_file(dir, name);
+    }
+    if cand.isolated_per_dir {
+        if let Some(dir) = cand.dirs.iter().find(|d| has_any(d)) {
+            return open_or_create_env_file(dir, name);
+        }
+        let dir = file.parent().ok_or_else(|| IdeError::invalid("the request file has no folder"))?;
+        return open_or_create_env_file(dir, name);
+    }
+    if let Some(found) = cand.dirs.iter().map(|d| d.join(name)).find(|p| p.is_file()) {
+        return Ok(found);
+    }
+    let dir = file.parent().ok_or_else(|| IdeError::invalid("the request file has no folder"))?;
+    open_or_create_env_file(dir, name)
+}
+
+fn variable_definitions_in_dirs(dirs: &[PathBuf], name: &str, env: Option<&str>) -> Vec<ide_core::Location> {
     let mut keys = Vec::new();
     for file_name in [PRIVATE_FILE, PUBLIC_FILE] {
         let Some(path) = dirs.iter().map(|d| d.join(file_name)).find(|p| p.is_file()) else { continue };
@@ -159,6 +524,43 @@ pub fn variable_definitions(
         keys = used.map(|i| keys.swap_remove(i)).into_iter().collect();
     }
     keys.into_iter().map(|(_, location)| location).collect()
+}
+
+/// Where `{{name}}` is defined in the environment files that apply to `file`: the key `name`
+/// in each environment (and `$shared`) of the nearest private file, then of the nearest public
+/// file — the lookup order. With `env`, only the key a request run in that environment reads.
+/// Positions are 0-based lines and UTF-16 columns of the key, quotes included.
+pub fn variable_definitions(
+    file: &Path,
+    root: Option<&Path>,
+    name: &str,
+    env: Option<&str>,
+) -> Vec<ide_core::Location> {
+    let dirs = search_dirs(Some(file), root);
+    variable_definitions_in_dirs(&dirs, name, env)
+}
+
+/// Mount- and source-aware variant of [`variable_definitions`].
+pub fn variable_definitions_for(
+    file: &Path,
+    search: EnvSearch<'_>,
+    name: &str,
+    env: Option<&str>,
+) -> Vec<ide_core::Location> {
+    let cand = candidate_dirs(Some(file), search);
+    if let Some(env_dir) = search.env_dir {
+        let Ok(dir) = resolve_explicit_dir(&cand.allowed_dirs, env_dir) else {
+            return Vec::new();
+        };
+        return variable_definitions_in_dirs(&[dir.to_path_buf()], name, env);
+    }
+    if cand.isolated_per_dir {
+        let Some(dir) = cand.dirs.iter().find(|d| has_any(d)) else {
+            return Vec::new();
+        };
+        return variable_definitions_in_dirs(std::slice::from_ref(dir), name, env);
+    }
+    variable_definitions_in_dirs(&cand.dirs, name, env)
 }
 
 /// The environment and range of keys equal to `name` one level inside the top-level object (an
@@ -227,8 +629,30 @@ fn environment_keys(text: &str, name: &str) -> Vec<(String, ide_core::Range)> {
 }
 
 impl Environments {
+    /// Only the private file configures TLS: a shared file must not turn a check off for everyone.
+    fn new(public: EnvFile, private: EnvFile) -> Self {
+        Self { public: public.variables, private: private.variables, verify_certificate: private.verify_certificate }
+    }
+
+    /// Whether requests run in `env` check the server's certificate: `verifyHostCertificate` of
+    /// the environment, else of `$shared`, else on.
+    pub fn verifies_certificate(&self, env: Option<&str>) -> bool {
+        env.and_then(|env| self.verify_certificate.get(env))
+            .or_else(|| self.verify_certificate.get(SHARED))
+            .copied()
+            .unwrap_or(true)
+    }
+
     pub fn load(file: Option<&Path>, root: Option<&Path>) -> IdeResult<Self> {
         Self::load_with_budget(file, root, &Default::default())
+    }
+
+    pub fn load_for(file: Option<&Path>, search: EnvSearch<'_>) -> IdeResult<Self> {
+        Self::load_for_with_budget(file, search, &Default::default())
+    }
+
+    pub(crate) fn load_in_dir(dir: &Path, budget: &crate::budget::Budget) -> IdeResult<Self> {
+        Ok(Self::new(read_in_dir(dir, PUBLIC_FILE, budget)?, read_in_dir(dir, PRIVATE_FILE, budget)?))
     }
 
     pub(crate) fn load_with_budget(
@@ -237,12 +661,31 @@ impl Environments {
         budget: &crate::budget::Budget,
     ) -> IdeResult<Self> {
         let dirs = search_dirs(file, root);
-        Ok(Self { public: read_first(&dirs, PUBLIC_FILE, budget)?, private: read_first(&dirs, PRIVATE_FILE, budget)? })
+        Ok(Self::new(read_first(&dirs, PUBLIC_FILE, budget)?, read_first(&dirs, PRIVATE_FILE, budget)?))
+    }
+
+    pub(crate) fn load_for_with_budget(
+        file: Option<&Path>,
+        search: EnvSearch<'_>,
+        budget: &crate::budget::Budget,
+    ) -> IdeResult<Self> {
+        let cand = candidate_dirs(file, search);
+        if let Some(env_dir) = search.env_dir {
+            let dir = resolve_explicit_dir(&cand.allowed_dirs, env_dir)?;
+            return Self::load_in_dir(dir, budget);
+        }
+        if cand.isolated_per_dir {
+            let Some(dir) = cand.dirs.iter().find(|d| has_any(d)) else {
+                return Ok(Self::default());
+            };
+            return Self::load_in_dir(dir, budget);
+        }
+        Ok(Self::new(read_first(&cand.dirs, PUBLIC_FILE, budget)?, read_first(&cand.dirs, PRIVATE_FILE, budget)?))
     }
 
     pub fn from_json(public: &str, private: &str) -> IdeResult<Self> {
-        let p = |s: &str| if s.trim().is_empty() { Ok(EnvMap::new()) } else { parse_env(s) };
-        Ok(Self { public: p(public)?, private: p(private)? })
+        let p = |s: &str| if s.trim().is_empty() { Ok(EnvFile::default()) } else { parse_env(s) };
+        Ok(Self::new(p(public)?, p(private)?))
     }
 
     /// Environment names (excluding `$shared`), sorted.
@@ -276,24 +719,80 @@ fn dynamic(name: &str) -> Option<String> {
         "$timestamp" => Some(now.as_secs().to_string()),
         "$isoTimestamp" => Some(iso8601(now.as_secs())),
         "$randomInt" | "$random.integer" | "$random.integer()" => Some(random_in(0, 1000)),
-        _ => random_integer_in(name),
+        "$random.float" | "$random.float()" => Some(random_float(0.0, 1000.0)),
+        // example.com is reserved: mail to it reaches nobody.
+        "$random.email" => Some(format!("{}@example.com", random_text(b"abcdefghijklmnopqrstuvwxyz0123456789", 12))),
+        _ => name.strip_prefix("$env.").map_or_else(|| random_call(name), os_variable),
     }
 }
 
-/// `$random.integer(from, to)` with integer bounds and `from < to`; `None` for any other form.
-fn random_integer_in(name: &str) -> Option<String> {
-    let args = name.strip_prefix("$random.integer(")?.strip_suffix(')')?;
+/// A variable of the operating system, as a process started from the IDE sees it: with those the
+/// login shell sets, which an app opened from the Dock lacks. `None` when unset or not UTF-8.
+pub(crate) fn os_variable(name: &str) -> Option<String> {
+    ide_core::process::host_var_os(name)?.into_string().ok()
+}
+
+/// The longest text `$random.alphabetic(length)` and the like generate. Each 10 characters or fewer
+/// cost a call to the system's random source, and a pre-request script has 500 ms in all.
+const MAX_RANDOM_TEXT: usize = 1 << 16;
+
+/// `$random.<function>(<arguments>)`; `None` for an unknown function or arguments it does not take.
+fn random_call(name: &str) -> Option<String> {
+    let (function, args) = name.strip_prefix("$random.")?.strip_suffix(')')?.split_once('(')?;
+    let text = |alphabet| {
+        let len = args.trim().parse().ok()?;
+        (1..=MAX_RANDOM_TEXT).contains(&len).then(|| random_text(alphabet, len))
+    };
+    match function {
+        "integer" => {
+            let (from, to) = bounds::<i64>(args)?;
+            Some(random_in(from, to))
+        }
+        "float" => {
+            let (from, to) = bounds::<f64>(args)?;
+            (from.is_finite() && to.is_finite()).then(|| random_float(from, to))
+        }
+        "alphabetic" => text(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"),
+        "alphanumeric" => text(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"),
+        "hexadecimal" => text(b"0123456789abcdef"),
+        _ => None,
+    }
+}
+
+/// `from, to` with `from < to`.
+fn bounds<T: std::str::FromStr + PartialOrd>(args: &str) -> Option<(T, T)> {
     let (from, to) = args.split_once(',')?;
-    let (from, to) = (from.trim().parse::<i64>().ok()?, to.trim().parse::<i64>().ok()?);
-    (from < to).then(|| random_in(from, to))
+    let (from, to) = (from.trim().parse().ok()?, to.trim().parse().ok()?);
+    (from < to).then_some((from, to))
+}
+
+/// 62 random bits: the low 64 bits of a v4 UUID start with two fixed variant bits.
+fn random_bits() -> u64 {
+    uuid::Uuid::new_v4().as_u128() as u64 & ((1 << 62) - 1)
+}
+
+/// `len` characters of `alphabet`, which has at most 64, each equally likely.
+fn random_text(alphabet: &[u8], len: usize) -> String {
+    std::iter::repeat_with(random_bits)
+        .flat_map(|bits| (0..10).map(move |i| (bits >> (6 * i) & 63) as usize))
+        .filter_map(|i| alphabet.get(i).map(|&c| char::from(c)))
+        .take(len)
+        .collect()
+}
+
+/// A random number in `[from, to)`. Needs finite `from < to`.
+fn random_float(from: f64, to: f64) -> String {
+    // 53 bits, the precision of an f64, as a fraction in [0, 1).
+    let at = (random_bits() >> 9) as f64 / (1_u64 << 53) as f64;
+    // Weighted rather than `from + at * (to - from)`: the span of two finite bounds can overflow.
+    // Rounding can reach `to`.
+    (from * (1.0 - at) + to * at).clamp(from, to.next_down()).to_string()
 }
 
 /// A random integer in `[from, to)`. Needs `from < to`.
 fn random_in(from: i64, to: i64) -> String {
-    // The low 64 bits of a v4 UUID start with two fixed variant bits: take the 62 random bits
-    // below them from two UUIDs, so a span up to 2^64 is covered evenly.
-    const LOW_62: u128 = (1 << 62) - 1;
-    let bits = (uuid::Uuid::new_v4().as_u128() & LOW_62) << 62 | uuid::Uuid::new_v4().as_u128() & LOW_62;
+    // Bits of two UUIDs, so a span up to 2^64 is covered evenly.
+    let bits = u128::from(random_bits()) << 62 | u128::from(random_bits());
     let span = (i128::from(to) - i128::from(from)) as u128;
     (i128::from(from) + (bits % span) as i128).to_string()
 }
@@ -420,6 +919,15 @@ impl Resolver<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn env_reads_a_variable_of_the_operating_system() {
+        let path = std::env::var("PATH").unwrap();
+        assert_eq!(dynamic("$env.PATH").as_deref(), Some(path.as_str()));
+        for unset in ["$env.OPENIDEA_NO_SUCH_VARIABLE", "$env.", "$env", "$env.A=B"] {
+            assert_eq!(dynamic(unset), None, "{unset}");
+        }
+    }
 
     #[test]
     fn preserves_exact_numeric_environment_tokens() {
@@ -614,6 +1122,32 @@ mod tests {
     }
 
     #[test]
+    fn the_private_file_turns_certificate_checks_off() {
+        let off = r#"{"SSLConfiguration":{"verifyHostCertificate":false},"host":"h"}"#;
+        let envs = Environments::from_json("", &format!(r#"{{"dev":{off},"prod":{{}}}}"#)).unwrap();
+        assert!(!envs.verifies_certificate(Some("dev")));
+        assert!(envs.verifies_certificate(Some("prod")));
+        assert!(envs.verifies_certificate(None));
+        assert!(!envs.variables(Some("dev")).contains_key("SSLConfiguration"));
+
+        let shared = Environments::from_json(
+            "",
+            &format!(r#"{{"$shared":{off},"prod":{{"SSLConfiguration":{{"verifyHostCertificate":true}}}}}}"#),
+        )
+        .unwrap();
+        assert!(!shared.verifies_certificate(None));
+        assert!(!shared.verifies_certificate(Some("dev")));
+        assert!(shared.verifies_certificate(Some("prod")));
+
+        // The public file is committed, so it cannot; neither can a value that is not a boolean.
+        let public = Environments::from_json(&format!(r#"{{"dev":{off}}}"#), "").unwrap();
+        assert!(public.verifies_certificate(Some("dev")));
+        let text =
+            Environments::from_json("", r#"{"dev":{"SSLConfiguration":{"verifyHostCertificate":"false"}}}"#).unwrap();
+        assert!(text.verifies_certificate(Some("dev")));
+    }
+
+    #[test]
     fn substitutes_file_env_and_dynamic_variables() {
         let file_vars =
             vec![("host".to_owned(), "localhost".to_owned()), ("base".to_owned(), "https://{{host}}".to_owned())];
@@ -734,7 +1268,66 @@ mod tests {
     }
 
     #[test]
-    fn random_integer_with_bounds_is_substituted_and_bad_bounds_are_reported_missing() {
+    fn random_float_stays_in_the_half_open_range() {
+        let float = |name: &str| dynamic(name).unwrap().parse::<f64>().unwrap();
+        for _ in 0..200 {
+            assert!((10.5..20.3).contains(&float("$random.float(10.5, 20.3)")));
+            assert!((-3.0..-1.0).contains(&float("$random.float( -3 ,-1 )")));
+            assert!((0.0..1000.0).contains(&float("$random.float")));
+            assert!((0.0..1000.0).contains(&float("$random.float()")));
+            // Adjacent numbers: only `from` is in the range.
+            assert_eq!(float(&format!("$random.float(1, {})", 1_f64.next_up())), 1.0);
+            // The span is above f64::MAX.
+            assert!(float("$random.float(-1.7e308, 1.7e308)").is_finite());
+        }
+        // The value is written without an exponent, and both halves of the range are reached.
+        let halves: BTreeSet<bool> = (0..64).map(|_| float("$random.float(0, 1)") < 0.5).collect();
+        assert_eq!(halves.len(), 2);
+        assert!(!dynamic("$random.float(1e-20, 2e-20)").unwrap().contains(['e', 'E']));
+        for bad in ["(5, 5)", "(9.5, 1)", "(1)", "(1, 2, 3)", "(a, 10)", "(NaN, 1)", "(0, inf)", "(0, 1e999)", "(1, 10"]
+        {
+            assert_eq!(dynamic(&format!("$random.float{bad}")), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn random_text_has_the_length_and_characters_of_its_kind() {
+        type Kind = (&'static str, usize, fn(char) -> bool);
+        let kinds: [Kind; 3] = [
+            ("alphabetic", 52, |c| c.is_ascii_alphabetic()),
+            ("alphanumeric", 63, |c| c.is_ascii_alphanumeric() || c == '_'),
+            ("hexadecimal", 16, |c| matches!(c, '0'..='9' | 'a'..='f')),
+        ];
+        for (kind, characters, allowed) in kinds {
+            let text = |args: &str| dynamic(&format!("$random.{kind}{args}"));
+            for len in [1, 9, 10, 11, 64] {
+                assert_eq!(text(&format!("({len})")).unwrap().len(), len, "{kind}");
+            }
+            let long = text("( 20000 )").unwrap();
+            assert!(long.chars().all(allowed), "{kind}");
+            assert_eq!(long.chars().collect::<BTreeSet<_>>().len(), characters, "{kind}");
+            assert_ne!(text("(32)"), text("(32)"), "{kind}");
+            assert_eq!(text(&format!("({MAX_RANDOM_TEXT})")).unwrap().len(), MAX_RANDOM_TEXT);
+            let too_long = format!("({})", MAX_RANDOM_TEXT + 1);
+            for bad in ["", "()", "(0)", "(-1)", "(1.5)", "(a)", "(1, 2)", "(5", "(99999999999999999999)", &too_long] {
+                assert_eq!(text(bad), None, "{kind}{bad}");
+            }
+        }
+        assert_eq!(dynamic("$random.unknown(5)"), None);
+    }
+
+    #[test]
+    fn random_email_is_a_new_address_at_example_com() {
+        let email = dynamic("$random.email").unwrap();
+        let local = email.strip_suffix("@example.com").unwrap();
+        assert_eq!(local.len(), 12);
+        assert!(local.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9')), "{email}");
+        assert_ne!(dynamic("$random.email").unwrap(), email);
+        assert_eq!(dynamic("$random.email(5)"), None);
+    }
+
+    #[test]
+    fn random_values_are_substituted_and_bad_bounds_are_reported_missing() {
         let empty = HashMap::new();
         let r = Resolver {
             overrides: &[],
@@ -749,6 +1342,12 @@ mod tests {
         let mut missing = BTreeSet::new();
         let page: i64 = r.substitute("{{ $random.integer(1, 3) }}", &mut missing).parse().unwrap();
         assert!((1..3).contains(&page), "{page}");
+        assert!(missing.is_empty());
+        let body =
+            r.substitute(r#"{"id": "{{$random.hexadecimal(8)}}", "price": {{$random.float(1, 2)}}}"#, &mut missing);
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["id"].as_str().unwrap().len(), 8);
+        assert!((1.0..2.0).contains(&body["price"].as_f64().unwrap()), "{body}");
         assert!(missing.is_empty());
         assert_eq!(r.substitute("n={{$random.integer(3, 1)}}", &mut missing), "n={{$random.integer(3, 1)}}");
         assert_eq!(missing.into_iter().collect::<Vec<_>>(), vec!["$random.integer(3, 1)"]);
@@ -952,7 +1551,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(prepared.body.unwrap().display(), seen);
+        assert_eq!(prepared.0.body.unwrap().display(), seen);
         assert!(seen.starts_with("id="), "{seen}");
         assert!(!seen.contains("{{"));
         assert_eq!(seen, format!("id={}", dynamic.borrow()["$uuid"]));
@@ -1081,6 +1680,9 @@ mod tests {
                 env: Some("dev"),
                 overrides: &[],
                 env_file: Some(&caller),
+                env_mount: None,
+                env_dir: None,
+                cookies: None,
             },
             &HashMap::new(),
             &ide_core::CancellationToken::new(),
@@ -1092,5 +1694,160 @@ mod tests {
         let logs = prepared.pre_result.expect("pre-request ran").logs;
         assert_eq!(logs, vec!["signed".to_owned()]);
         assert!(matches!(prepared.handlers.last(), Some(crate::parse::Script::File(path)) if path == "./handler.js"));
+    }
+
+    #[test]
+    fn discovers_nested_mount_sources_nearest_first_skipping_siblings_and_stopping_at_mount_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outer = tmp.path();
+        let mount = outer.join("scratches");
+        let requests = mount.join("requests");
+        let orders = requests.join("orders");
+        let billing = requests.join("billing");
+        let project = outer.join("project");
+        for dir in [&orders, &billing, &project] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        // Outside mount (must never be discovered) and sibling (must be skipped).
+        std::fs::write(outer.join(PUBLIC_FILE), r#"{"outside":{"host":"outside.test"}}"#).unwrap();
+        std::fs::write(billing.join(PUBLIC_FILE), r#"{"billing":{"host":"billing.test"}}"#).unwrap();
+        std::fs::write(project.join(PUBLIC_FILE), r#"{"project":{"host":"project.test"}}"#).unwrap();
+        std::fs::write(project.join(PRIVATE_FILE), r#"{"dev":{"token":"project-secret"}}"#).unwrap();
+        // Inside mount: mount root, requests (public + private), orders (public only).
+        std::fs::write(mount.join(PUBLIC_FILE), r#"{"rootOnly":{"host":"root.test"}}"#).unwrap();
+        std::fs::write(requests.join(PUBLIC_FILE), r#"{"dev":{"host":"shared.test","sharedOnly":"yes"}}"#).unwrap();
+        std::fs::write(requests.join(PRIVATE_FILE), r#"{"dev":{"token":"shared-secret"}}"#).unwrap();
+        std::fs::write(orders.join(PUBLIC_FILE), r#"{"dev":{"host":"orders.test"}}"#).unwrap();
+        let list = orders.join("list.http");
+        std::fs::write(&list, "GET https://{{host}}/orders\n").unwrap();
+
+        let search = EnvSearch { project_root: Some(&project), mount_root: Some(&mount), env_dir: None };
+        let sources = environment_sources(Some(&list), search);
+        let labels: Vec<&str> = sources.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["requests/orders/http-client.env.json", "requests/http-client.env.json", "http-client.env.json"]
+        );
+        assert_eq!(sources[0].environments, vec!["dev"]);
+        assert_eq!(sources[1].environments, vec!["dev"]);
+        assert_eq!(sources[2].environments, vec!["rootOnly"]);
+
+        // Default (no choice made): nearest directory only, no private override mixed from `requests` or `project`.
+        let default_envs = Environments::load_for(Some(&list), search).unwrap();
+        let default_vars = default_envs.variables(Some("dev"));
+        assert_eq!(default_vars.get("host").map(String::as_str), Some("orders.test"));
+        assert!(!default_vars.contains_key("sharedOnly"));
+        assert!(!default_vars.contains_key("token"));
+
+        // Explicit choice (`requests`): public + private from `requests` only, never `orders`.
+        let shared_search = EnvSearch { env_dir: Some(&requests), ..search };
+        let shared_envs = Environments::load_for(Some(&list), shared_search).unwrap();
+        let shared_vars = shared_envs.variables(Some("dev"));
+        assert_eq!(shared_vars.get("host").map(String::as_str), Some("shared.test"));
+        assert_eq!(shared_vars.get("sharedOnly").map(String::as_str), Some("yes"));
+        assert_eq!(shared_vars.get("token").map(String::as_str), Some("shared-secret"));
+
+        // Variable definitions follow the active source without leaking across directories.
+        let default_host = variable_definitions_for(&list, search, "host", Some("dev"));
+        assert_eq!(default_host.len(), 1);
+        assert_eq!(default_host[0].path.0, orders.join(PUBLIC_FILE));
+        assert!(variable_definitions_for(&list, search, "token", Some("dev")).is_empty());
+
+        let shared_token = variable_definitions_for(&list, shared_search, "token", Some("dev"));
+        assert_eq!(shared_token.len(), 1);
+        assert_eq!(shared_token[0].path.0, requests.join(PRIVATE_FILE));
+
+        // Sibling and outside-mount directories are refused as explicit env_dir.
+        assert!(Environments::load_for(Some(&list), EnvSearch { env_dir: Some(&billing), ..search }).is_err());
+        assert!(Environments::load_for(Some(&list), EnvSearch { env_dir: Some(outer), ..search }).is_err());
+        assert!(
+            variable_definitions_for(&list, EnvSearch { env_dir: Some(&billing), ..search }, "host", Some("dev"))
+                .is_empty()
+        );
+
+        // `environment_file_for` targets the selected directory.
+        assert_eq!(environment_file_for(&list, shared_search, false).unwrap(), requests.join(PUBLIC_FILE));
+        assert_eq!(environment_file_for(&list, shared_search, true).unwrap(), requests.join(PRIVATE_FILE));
+        assert_eq!(environment_file_for(&list, search, true).unwrap(), orders.join(PRIVATE_FILE));
+    }
+
+    #[test]
+    fn never_mixes_public_and_private_across_directories_in_mount() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mount = tmp.path().join("scratches");
+        let requests = mount.join("requests");
+        let orders = requests.join("orders");
+        std::fs::create_dir_all(&orders).unwrap();
+        std::fs::write(requests.join(PRIVATE_FILE), r#"{"dev":{"token":"parent-secret"}}"#).unwrap();
+        std::fs::write(orders.join(PUBLIC_FILE), r#"{"dev":{"host":"orders.test"}}"#).unwrap();
+        let list = orders.join("list.http");
+        std::fs::write(&list, "GET https://{{host}}/orders\n").unwrap();
+
+        let search = EnvSearch { project_root: None, mount_root: Some(&mount), env_dir: None };
+        let sources = environment_sources(Some(&list), search);
+        let labels: Vec<&str> = sources.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, vec!["requests/orders/http-client.env.json", "requests/http-client.private.env.json"]);
+
+        let orders_vars = Environments::load_for(Some(&list), search).unwrap().variables(Some("dev"));
+        assert_eq!(orders_vars.get("host").map(String::as_str), Some("orders.test"));
+        assert!(!orders_vars.contains_key("token"));
+
+        let parent_vars = Environments::load_for(Some(&list), EnvSearch { env_dir: Some(&requests), ..search })
+            .unwrap()
+            .variables(Some("dev"));
+        assert_eq!(parent_vars.get("token").map(String::as_str), Some("parent-secret"));
+        assert!(!parent_vars.contains_key("host"));
+    }
+
+    #[test]
+    fn empty_mount_falls_back_to_project_root_while_populated_mount_stays_inside_mount() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mount = tmp.path().join("scratches");
+        let project = tmp.path().join("project");
+        let orders = mount.join("requests/orders");
+        std::fs::create_dir_all(&orders).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join(PUBLIC_FILE), r#"{"dev":{"host":"project.test"}}"#).unwrap();
+        std::fs::write(project.join(PRIVATE_FILE), r#"{"dev":{"token":"project-secret"}}"#).unwrap();
+        let list = orders.join("list.http");
+        std::fs::write(&list, "GET https://{{host}}/orders\n").unwrap();
+
+        let search = EnvSearch { project_root: Some(&project), mount_root: Some(&mount), env_dir: None };
+        let fallback_sources = environment_sources(Some(&list), search);
+        assert_eq!(fallback_sources.len(), 1);
+        assert_eq!(fallback_sources[0].dir.0, project);
+        assert_eq!(Environments::load_for(Some(&list), search).unwrap().variables(Some("dev"))["host"], "project.test");
+
+        // Once the mount itself has an env file, never leave the mount or pull project private overrides.
+        std::fs::write(mount.join("requests").join(PUBLIC_FILE), r#"{"dev":{"host":"scratch.test"}}"#).unwrap();
+        let mount_sources = environment_sources(Some(&list), search);
+        assert_eq!(mount_sources.len(), 1);
+        assert_eq!(mount_sources[0].label, "requests/http-client.env.json");
+        let vars = Environments::load_for(Some(&list), search).unwrap().variables(Some("dev"));
+        assert_eq!(vars.get("host").map(String::as_str), Some("scratch.test"));
+        assert!(!vars.contains_key("token"));
+    }
+
+    #[test]
+    fn invalid_json_in_one_source_does_not_hide_valid_sources_and_dot_dot_cannot_escape_mount() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mount = tmp.path().join("scratches");
+        let requests = mount.join("requests");
+        let orders = requests.join("orders");
+        std::fs::create_dir_all(&orders).unwrap();
+        std::fs::write(orders.join(PUBLIC_FILE), "{ broken").unwrap();
+        std::fs::write(requests.join(PUBLIC_FILE), r#"{"dev":{"host":"shared.test"}}"#).unwrap();
+        let list = orders.join("list.http");
+
+        let sources =
+            environment_sources(Some(&list), EnvSearch { project_root: None, mount_root: Some(&mount), env_dir: None });
+        assert_eq!(sources.len(), 2);
+        assert!(sources[0].error.is_some());
+        assert!(sources[0].environments.is_empty());
+        assert!(sources[1].error.is_none());
+        assert_eq!(sources[1].environments, vec!["dev"]);
+
+        let escaped = mount.join("requests").join("..").join("..").join("outside.http");
+        assert!(!contains_file(&mount, &escaped));
     }
 }

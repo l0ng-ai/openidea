@@ -94,8 +94,6 @@ function configItems(items: readonly ServiceTreeItem[] | undefined): ServiceTree
   return (items ?? []).flatMap((item) => (item.key.startsWith(FOLDER_PREFIX) ? (item.children ?? []) : [item]));
 }
 const STORAGE_KEY = "openidea.services.runTypes:";
-/** Docker run kinds whose containers/deployments are already shown under the Docker provider in Services. */
-const DOCKER_PROVIDER_KINDS: ReadonlySet<string> = new Set(["docker-compose", "docker-dockerfile", "docker-image"]);
 /** Run configuration kinds shown in Services by default when no saved Services type list exists yet. */
 const DEFAULT_SERVICE_TYPES: readonly string[] = ["spring-boot", "tomcat"];
 // ---------------------------------------------------------------------------
@@ -276,10 +274,10 @@ async function pickForKind(kind: string) {
 /**
  * How many services the window lists are running: one per configuration (a run
  * and its attached debugger are one service), hidden configurations excluded.
- * Docker kinds are left out: their containers show under the Docker provider.
+ * The Docker provider's containers are not counted, so a Docker run counts once.
  */
 export function runningServiceCount(): number | null {
-  const kinds = currentTypes().filter((kind) => !DOCKER_PROVIDER_KINDS.has(kind));
+  const kinds = currentTypes();
   if (!kinds.length) return null;
   const hidden = currentHidden();
   const executions = serviceSessions(useRun.getState().sessions, useDebugRunSessions.getState().serviceSessions);
@@ -383,9 +381,8 @@ export function runServiceItems(
 ): ServiceTreeItem[] {
   const executions = serviceSessions(sessions, debug);
   const latest = currentServiceSessions(executions);
-  const kinds = added.filter((kind) => !DOCKER_PROVIDER_KINDS.has(kind));
   const shown = (s: ServiceSession) => liveServiceSession(s) || !removed(s.config.id);
-  return kinds.flatMap((kind) => {
+  return added.flatMap((kind) => {
     const entries: RunConfig[] = configs.filter((c) => c.kind === kind);
     for (const s of latest.values())
       if (s.config.kind === kind && shown(s) && !entries.some((c) => c.id === s.config.id)) entries.push(s.config);
@@ -565,7 +562,12 @@ function groupConfigs(kind: string, folder?: string): RunConfig[] {
   });
 }
 
-/** Starts the group's stopped configurations in order: run (restarting the running ones first) or debug. */
+const MAX_CONCURRENT_LAUNCHES = 5;
+
+/**
+ * Starts the group's stopped configurations in display order, a few at a time: run (restarting the
+ * running ones first) or debug. Configurations that share a before-launch task start one after another.
+ */
 async function startAll(kind: string, restart: boolean, folder?: string, debug = false): Promise<void> {
   const root = useProject.getState().project?.root;
   const entries = groupConfigs(kind, folder).filter((c) => debug || !isDebugOnly(c));
@@ -580,20 +582,34 @@ async function startAll(kind: string, restart: boolean, folder?: string, debug =
       null,
     );
   }
-  for (const config of entries) {
-    if (useProject.getState().project?.root !== root) return;
-    const running = serviceSessions(useRun.getState().sessions, useDebugRunSessions.getState().serviceSessions);
-    if (running.some((s) => s.config.id === config.id && liveServiceSession(s))) continue;
-    try {
-      // oxlint-disable-next-line no-await-in-loop -- project changes cancel the loop and each iteration rechecks live sessions before starting
-      await (debug
-        ? executeActionOrThrow("run.debugConfig", { config, show: false })
-        : startRun(config, undefined, undefined, { show: false }));
-    } catch (e) {
-      const title = debug ? tx`Cannot debug '${config.name}'` : tx`Cannot run '${config.name}'`;
-      notifications().notify({ group: "run", level: "error", title, body: String(e) });
+  const pending = entries.map((config) => ({
+    config,
+    tasks: (config.beforeLaunch ?? []).map((t) => JSON.stringify([t.kind, t.target ?? "", t.projectDir ?? ""])),
+  }));
+  const activeTasks = new Set<string>();
+  const worker = async () => {
+    while (useProject.getState().project?.root === root) {
+      const index = pending.findIndex(({ tasks }) => tasks.every((task) => !activeTasks.has(task)));
+      // The rest wait for tasks that are running: the workers running them go on with the rest.
+      if (index === -1) return;
+      const { config, tasks } = pending.splice(index, 1)[0]!;
+      const running = serviceSessions(useRun.getState().sessions, useDebugRunSessions.getState().serviceSessions);
+      if (running.some((s) => s.config.id === config.id && liveServiceSession(s))) continue;
+      for (const task of tasks) activeTasks.add(task);
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- each worker starts one configuration at a time
+        await (debug
+          ? executeActionOrThrow("run.debugConfig", { config, show: false })
+          : startRun(config, undefined, undefined, { show: false }));
+      } catch (e) {
+        const title = debug ? tx`Cannot debug '${config.name}'` : tx`Cannot run '${config.name}'`;
+        notifications().notify({ group: "run", level: "error", title, body: String(e) });
+      } finally {
+        for (const task of tasks) activeTasks.delete(task);
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENT_LAUNCHES, entries.length) }, worker));
 }
 
 function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[] {
@@ -690,7 +706,7 @@ function itemActions(item: ServiceTreeItem): ServiceItemAction[] {
     {
       id: "run",
       title: live ? "Rerun" : "Run",
-      icon: live ? "rerun" : "run",
+      icon: !live ? "run" : debugging ? "restart-debug" : "rerun",
       shortcut: shortcutLabel(live ? "run.rerun" : "run.run"),
       disabled: debugging ? !debugging.rerun : isDebugOnly(r.config),
       run: () => run(r),
@@ -827,7 +843,7 @@ function rowActions(item: ServiceTreeItem): ServiceItemAction[] {
       {
         id: "run",
         title: "Rerun",
-        icon: "rerun",
+        icon: debugging ? "restart-debug" : "rerun",
         shortcut: shortcutLabel("run.rerun"),
         disabled: debugging ? !debugging.rerun : isDebugOnly(r.config),
         run: () => run(r),
@@ -1166,9 +1182,7 @@ function addMenu(): MenuItem[] {
   const added = currentTypes();
   const used = [...new Set(useRun.getState().configs.map((c) => c.kind))];
   const known = [...KIND_OPTIONS.map((o) => o.value), ...useRunConfigTypes.getState().types.keys()];
-  const kinds = [...new Set([...used, ...known])].filter(
-    (k) => k !== "compound" && !DOCKER_PROVIDER_KINDS.has(k) && !added.includes(k),
-  );
+  const kinds = [...new Set([...used, ...known])].filter((k) => k !== "compound" && !added.includes(k));
   /** A leaf item: the type's own label; grouped types live in their group's submenu. */
   const item = (kind: string): MenuItem => ({
     label: useRunConfigTypes.getState().types.get(kind)?.label ?? kindLabel(kind),

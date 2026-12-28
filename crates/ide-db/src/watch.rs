@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn reports_project_and_global_files_and_a_config_folder_created_later() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let (project, global) = (root.join("p"), root.join("app"));
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&global).unwrap();
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn ignores_source_reads_and_unrelated_writes() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let config = root.join(".openidea");
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(config.join(FILE), "").unwrap();

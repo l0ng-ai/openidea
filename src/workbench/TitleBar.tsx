@@ -21,14 +21,18 @@ import {
   editableToolbar,
   entryAction,
   isActionEntry,
+  isSeparatorEntry,
+  NO_ICON,
   PROJECT_WIDGET,
   resolveToolbar,
   saveToolbar,
   SEARCH_ENTRY,
   toggleWidget,
+  useEntryIcon,
   useMainToolbarSettings,
   VCS_WIDGET,
   widgetTitle,
+  withoutLooseSeparators,
 } from "./mainToolbar";
 import { WindowControls } from "./WindowControls";
 import { captionButtons } from "./windowButtons";
@@ -177,7 +181,7 @@ export function customizeToolbarItems(
     ...(shown.center ?? []),
     ...shown.right,
     ...hidden.filter((id) => !isActionEntry(id)),
-  ];
+  ].filter((id) => !isSeparatorEntry(id));
   return [
     ...entries.map<MenuItem>((id) => ({
       id: `toolbar.${id}`,
@@ -242,7 +246,17 @@ export function gearMenuItems(
 function useToolbar() {
   const map = useContributions((s) => s.titleItems);
   const saved = useMainToolbarSettings();
-  const shown = useMemo(() => resolveToolbar(saved, map.values()), [saved, map]);
+  const actions = useActions((s) => s.actions);
+  const shown = useMemo(() => {
+    const { left, center, right } = resolveToolbar(saved, map.values());
+    const shows = (id: string) =>
+      isActionEntry(id) ? actions.has(entryAction(id)) : id === PROJECT_WIDGET || id === VCS_WIDGET || map.has(id);
+    const settled = (entries: string[]) => {
+      const visible = new Set(withoutLooseSeparators(entries, shows));
+      return entries.filter((id) => !isSeparatorEntry(id) || visible.has(id));
+    };
+    return { left: settled(left), center: settled(center), right: settled(right) };
+  }, [saved, map, actions]);
   const toggle = (id: string) => {
     const layout = editableToolbar(saved, map.values());
     const side = map.get(id)?.align ?? (id === SEARCH_ENTRY ? "right" : "left");
@@ -297,19 +311,20 @@ function GearButton({ customize }: { customize: MenuItem[] }) {
 function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, TitleItemContribution> }) {
   const actions = useActions((s) => s.actions);
   const iconSize = useChromeIconSize();
+  const action = isActionEntry(id) ? actions.get(entryAction(id)) : undefined;
+  const icon = useEntryIcon(useMainToolbarSettings()?.icons?.[id], action?.icon ?? NO_ICON);
   if (id === PROJECT_WIDGET) return <ProjectButton />;
+  if (isSeparatorEntry(id))
+    return <span className={styles.entrySeparator} role="separator" aria-orientation="vertical" />;
   const item = items.get(id);
   if (item) return <TitleItem item={item} />;
   if (id === VCS_WIDGET) return <VcsFallback />;
-  if (!isActionEntry(id)) return null;
-  const action = actions.get(entryAction(id));
   if (!action) return null;
   return (
     <div className={styles.tools}>
       <IconButton
-        icon={action.icon ?? "run"}
+        icon={icon}
         action={action.id}
-        title={action.title}
         shortcut={shortcutLabel(action.id) ?? (action.id === "navigate.searchEverywhere" ? "⇧⇧" : undefined)}
         iconSize={iconSize}
         className={styles.tool}
@@ -335,7 +350,7 @@ function CompactTitle({ title }: { title?: string }) {
  * the caption buttons. `dialog`: a dialog window's bar (Settings), close button only; with
  * `maximize` (the diff window) also the maximize button.
  * `lightEdit`: a LightEdit window's bar, its title and the menu but no toolbar widgets.
- * `compact`: IDEA's compact header (Distraction Free, View › Appearance › Toolbar off).
+ * `compact`: IDEA's compact header (Distraction Free, Presentation Mode, View › Appearance › Toolbar off).
  * `bare`: the window frame only.
  */
 export function TitleBar({

@@ -31,6 +31,7 @@ async fn a_commands_trust_class_decides_where_it_runs() {
         (TrustClass::Always, true, true, true),
         (TrustClass::OutsideRestricted, true, false, true),
         (TrustClass::OutsideProject, true, false, true),
+        (TrustClass::TrustedFile, true, false, false),
         (TrustClass::Trusted, true, false, false),
     ] {
         assert_eq!(allowed("other", class), in_trusted, "{class:?} in a trusted project");
@@ -135,7 +136,7 @@ fn persists_user_decisions_locations_revocation_and_one_time_migration() {
     assert!(!trust.trusted(&b).unwrap(), "revocation overrides a trusted location");
     let trust = TrustStore::load(&config, &data);
     assert!(!trust.trusted(&b).unwrap());
-    trust.remove_location(&dunce::canonicalize(a.parent().unwrap()).unwrap()).unwrap();
+    trust.remove_location(&ide_core::canonicalize(a.parent().unwrap()).unwrap()).unwrap();
     assert!(trust.trusted(&a).unwrap());
     trust.decide(&a, false, false).unwrap();
     assert!(!TrustStore::load(&config, &data).trusted(&a).unwrap());
@@ -173,7 +174,7 @@ fn script(root: &Path, name: &str, marker: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn malicious_project_stays_editable_then_starts_in_place_after_trust() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("malicious");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("malicious");
     std::fs::create_dir_all(root.join(".openidea")).unwrap();
     script(&root, "hook", "hook.marker");
     script(&root, "server", "lsp.marker");
@@ -201,6 +202,7 @@ async fn malicious_project_stays_editable_then_starts_in_place_after_trust() {
             vec![],
             None,
             ops::Channel::new(|_| {}),
+            false,
             false,
         )
     };
@@ -233,7 +235,7 @@ async fn malicious_project_stays_editable_then_starts_in_place_after_trust() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restricted_terminal_keeps_user_input_but_ignores_project_startup_commands() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let host = host(&tmp.path().join("app"), false);
     host.global_settings
@@ -285,7 +287,7 @@ fn trusted_locations_use_canonical_directory_boundaries() {
     assert!(!trust.trusted(&other).unwrap());
     let alias = root.parent().unwrap().join("escape/project");
     assert!(!trust.trusted(&alias).unwrap());
-    assert_eq!(trust.status(&alias).unwrap().root.as_ref(), dunce::canonicalize(&other).unwrap());
+    assert_eq!(trust.status(&alias).unwrap().root.as_ref(), ide_core::canonicalize(&other).unwrap());
 }
 
 #[test]
@@ -316,7 +318,7 @@ fn add_location_trusts_every_project_under_it() {
 async fn restricted_git_views_ignore_project_executables_and_mutations_cannot_run_hooks() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(root.join(".openidea")).unwrap();
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
@@ -370,7 +372,7 @@ async fn revocation_still_applies_when_a_project_folder_was_removed() {
 fn attached_member_trust_is_required_after_restart_and_revocation() {
     let tmp = tempfile::tempdir().unwrap();
     let (config, data) = (tmp.path().join("config"), tmp.path().join("data"));
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("primary");
     let other = base.join("other");
     for path in [&root, &other] {
@@ -425,9 +427,9 @@ async fn a_project_created_with_new_project_is_trusted() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn attached_container_member_trust_change_emits_event_for_workspace() {
+async fn a_restricted_project_restricts_the_workspace_it_is_in() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let container = base.join("ws");
     let member_a = base.join("member-a");
     let member_b = base.join("member-b");
@@ -446,15 +448,17 @@ async fn attached_container_member_trust_change_emits_event_for_workspace() {
     });
     let host = Arc::new(Host::new(cfg));
 
+    // Projects without a decision of their own are covered by the workspace's.
     host.trust.decide(&container, true, false).unwrap();
     host.trust.decide(&member_a, true, false).unwrap();
-    host.trust.decide(&member_b, true, false).unwrap();
-    host.open_project("main", &container).unwrap();
+    let window = host.open_project("main", &container).unwrap();
+    assert!(window.is_trusted());
+    host.set_project_trust(&member_b, true, false).await.unwrap();
     events.lock().clear();
 
-    // Revoking trust on an attached-only member keeps the container window trusted, yet still emits
-    // ProjectTrustChanged for that member so open previews recheck its trust immediately.
     host.set_project_trust(&member_b, false, false).await.unwrap();
+    assert!(!window.is_trusted());
+    assert!(!host.trust.window_trusted(&container).unwrap());
     assert!(
         events.lock().iter().any(|ev| matches!(
             ev,
@@ -465,7 +469,10 @@ async fn attached_container_member_trust_change_emits_event_for_workspace() {
     );
 
     events.lock().clear();
+    host.set_project_trust(&container, true, false).await.unwrap();
+    assert!(!window.is_trusted(), "trusting the workspace again does not trust the restricted project");
     host.set_project_trust(&member_b, true, false).await.unwrap();
+    assert!(window.is_trusted());
     assert!(
         events.lock().iter().any(|ev| matches!(
             ev,

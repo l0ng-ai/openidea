@@ -1,9 +1,15 @@
 import { registerActions, type ActionContext } from "@/platform/actions";
-import { getContext, setContext } from "@/platform/context";
+import { getContext, setContext, type ContextKeys } from "@/platform/context";
 import { writeClipboardText } from "@/platform/clipboard";
 import { aggregateText, defaultAggregate, type Aggregates } from "./resultView";
 
 export type CellCopy = "tsv" | "csv" | "onerow" | "header" | "rowsTsv" | "rowsCsv";
+
+/** The Copy Reference surface of a grid, or a context-menu target for one column. */
+export interface CopyReferenceTarget {
+  canCopyReference(column?: number): boolean;
+  copyReference(column?: number): void;
+}
 
 export interface CellActions {
   canToggle(): boolean;
@@ -19,7 +25,10 @@ export interface CellActions {
   editCell(): void;
   hasSelection(): boolean;
   copy(kind: CellCopy): void;
-  /** Rows of the selection, top to bottom. */
+  /** Whether Copy Reference can name the given column, or the selected cell's column when omitted. */
+  canCopyReference(column?: number): boolean;
+  copyReference(column?: number): void;
+  /** Rows of the selection, top to bottom, as the loaded rows the editor's row actions take. */
   selectedRows(): number[];
   /** The Aggregates panel's figures for the selected cells; null without a selection. */
   aggregates(): Aggregates | null;
@@ -35,9 +44,9 @@ export function copyAggregate(grid: CellActions, key?: keyof Aggregates): void {
 const grids = new WeakMap<Element, CellActions>();
 let active: CellActions | null = null;
 
-/** The focused grid (not while a text field in it has focus). */
-export function activeCellGrid(): CellActions | null {
-  return getContext().dbCellGridFocus ? active : null;
+/** The grid that has focus in `ctx` (not while a text field in it has focus). */
+export function activeCellGrid(ctx: ContextKeys = getContext()): CellActions | null {
+  return ctx.dbCellGridFocus ? active : null;
 }
 
 const COPIES: Array<[CellCopy, string, string]> = [
@@ -74,8 +83,7 @@ export function installCellActions(): () => void {
     setContext("dbCellGridFocus", !!active);
   };
   document.addEventListener("focusin", onFocus);
-  const handle = ({ arg, ctx }: ActionContext) =>
-    (arg as CellActions | undefined) ?? (ctx.dbCellGridFocus ? active : null);
+  const handle = ({ arg, ctx }: ActionContext) => (arg as CellActions | undefined) ?? activeCellGrid(ctx);
   const dispose = registerActions([
     {
       id: "db.toggleBooleanCell",

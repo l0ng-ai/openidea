@@ -83,6 +83,53 @@ class Calls(private val rest: RestTemplate) {
       ),
     ).toEqual([]);
     expect(restCalls(`class Plain { void run() { map.put("/users", value); } }`)).toEqual([]);
+    expect(
+      shape(`class C { RestTemplate rest; Map<String, String> cache; void run(RestTemplate other) {
+        cache.put("/users/7", "v"); rest.put("/users/7", body); other.delete("/users/7"); } }`).map((c) => c.url),
+    ).toEqual(["/users/7", "/users/7"]);
     expect(restCalls(`class K(val rest: RestTemplate) { fun f() = rest.getForObject("/users/$id") }`)).toEqual([]);
+  });
+
+  it("drops put only on a receiver whose declaration in scope is a map", () => {
+    const urls = (src: string) => shape(src).map((c) => c.url);
+    // A parameter shadows a field, both ways.
+    expect(urls(`class C { RestTemplate x; void f(Map<String, String> x) { x.put("/users/7", "v"); } }`)).toEqual([]);
+    expect(urls(`class C { Map<String, String> x; void f(RestTemplate x) { x.put("/users/7", "v"); } }`)).toEqual([
+      "/users/7",
+    ]);
+    // A local or lambda parameter the declarations do not show keeps the call.
+    expect(
+      urls(
+        `class C { Map<String, String> client; void f() { RestTemplate client = new RestTemplate(); client.put("/users/7", "v"); } }`,
+      ),
+    ).toEqual(["/users/7"]);
+    expect(
+      urls(
+        `class C { Map<String, String> m; RestTemplate r; void f() { list.forEach(m -> m.put("/users/7", "v")); } }`,
+      ),
+    ).toEqual(["/users/7"]);
+    expect(
+      urls(
+        `class K { val client = mutableMapOf<String, String>(); fun f() { val client = RestTemplate(); client.put("/users/7", "v") } }`,
+      ),
+    ).toEqual(["/users/7"]);
+    // A qualified receiver is not resolved: kept.
+    expect(
+      urls(`class C { RestTemplate client; void f(Map<String, String> client) { this.client.put("/users/7", "v"); } }`),
+    ).toEqual(["/users/7"]);
+    // A subclass of RestTemplate, and other methods on a map-typed name, are kept.
+    expect(
+      urls(
+        `class C { Api api; void f() { api.put("/users/7", "v"); api.delete("/users/7"); } } class Api extends RestTemplate {}`,
+      ),
+    ).toEqual(["/users/7", "/users/7"]);
+    expect(urls(`class C { Map<String, String> m; RestTemplate r; void f() { m.delete("/users/7"); } }`)).toEqual([
+      "/users/7",
+    ]);
+    // Kotlin top-level map and constructor property.
+    expect(
+      urls(`val cache = HashMap<String, String>()
+      class K(val rest: RestTemplate, val seen: MutableMap<String, String>) { fun f() { seen.put("/users/7", "v") } }`),
+    ).toEqual([]);
   });
 });

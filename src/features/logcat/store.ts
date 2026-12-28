@@ -38,6 +38,8 @@ interface LogcatState {
   level: LogcatLevel;
   /** Filter expression: `tag:`, `message:`, `-term`, … (see `query.ts`). */
   query: string;
+  /** Bumped to apply an unchanged filter again: `age:` then counts back from now. */
+  applied: number;
   /** Filters used before, newest first; ↑/↓ and the toolbar list walk it. */
   history: string[];
   /** Freeze the view: lines keep arriving but are only applied when resumed. */
@@ -57,6 +59,7 @@ export const useLogcat = create<LogcatState>(() => ({
   serial: null,
   level: "verbose",
   query: "",
+  applied: 0,
   history: loadFilters(),
   paused: false,
   follow: true,

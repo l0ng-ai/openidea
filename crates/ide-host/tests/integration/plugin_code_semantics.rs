@@ -60,7 +60,7 @@ impl Handler for SemanticServer {
 #[tokio::test(flavor = "multi_thread")]
 async fn code_semantics_enforces_capability_trust_and_location_confinement() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("project");
     let outside = base.join("outside.txt");
     std::fs::create_dir(&root).unwrap();

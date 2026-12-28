@@ -184,7 +184,8 @@ function filterTree(nodes: readonly TestNode[], keep: (n: TestNode) => boolean):
       continue;
     }
     const children = filterTree(n.children, keep);
-    if (children.length > 0) out.push({ ...n, children });
+    // A suite whose set-up or tear-down failed shows even when all its tests are hidden.
+    if (children.length > 0 || n.own === "failed") out.push({ ...n, children });
   }
   return out;
 }
@@ -575,6 +576,7 @@ export function TestTreeView({
               disabled: !canExport,
               run: () => setExporting(true),
             },
+            { kind: "action", action: "run.importTestResults" },
             { kind: "separator" },
             ...(rerunAutomatically?.delayed
               ? [

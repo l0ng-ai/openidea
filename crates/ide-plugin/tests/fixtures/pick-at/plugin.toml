@@ -1,10 +1,14 @@
 id = "test.pick-at"
 name = "Pick-at fixture"
 version = "0.1.0"
-engines.openidea = "^1.22"
+engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 
 [[contributes.commands]]
 id = "pick-at"
 title = "Anchored pick"
+
+[[contributes.commands]]
+id = "pick-search"
+title = "Search reviewers"

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { ContextMenuHost } from "@/ui";
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -55,16 +56,31 @@ const diff = (path: string) =>
   }) as unknown as EditorInput;
 
 describe("the diff of a working-copy file against its base (Review #2)", () => {
-  it("offers Revert Change but not Git's Stage Change", async () => {
-    const git = render(<DiffEditor input={diff(gitFile)} />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Stage Change (git add hunk)" })).toBeInTheDocument(),
-    );
-    git.unmount();
-
-    const svn = render(<DiffEditor input={diff(svnFile)} />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Revert Change" })).toBeInTheDocument());
-    expect(screen.queryByRole("button", { name: "Stage Change (git add hunk)" })).toBeNull();
-    svn.unmount();
-  });
+  it.each([
+    [gitFile, true],
+    [svnFile, false],
+  ] as const)(
+    "keeps staging off the toolbar and offers it only for Git in the context menu (%s)",
+    async (path, isGit) => {
+      const view = render(
+        <>
+          <DiffEditor input={diff(path)} />
+          <ContextMenuHost />
+        </>,
+      );
+      try {
+        await waitFor(() => expect(view.container.querySelectorAll(".cm-editor")).toHaveLength(2));
+        const toolbar = screen.getByRole("toolbar", { name: "Diff" });
+        expect(within(toolbar).queryByRole("button", { name: "Stage Change (git add hunk)" })).toBeNull();
+        expect(within(toolbar).queryByRole("button", { name: "Unstage Change" })).toBeNull();
+        fireEvent.contextMenu(view.container.querySelector(".cm-merge-b .cm-content")!);
+        const menu = await screen.findByRole("menu", { name: "Context menu" });
+        if (isGit)
+          expect(within(menu).getByRole("menuitem", { name: "Stage Change (git add hunk)" })).toBeInTheDocument();
+        else expect(within(menu).queryByRole("menuitem", { name: "Stage Change (git add hunk)" })).toBeNull();
+      } finally {
+        view.unmount();
+      }
+    },
+  );
 });

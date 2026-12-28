@@ -33,6 +33,9 @@ struct FakeGitHub {
     trees: BTreeMap<String, GitTree>,
     blobs: BTreeMap<String, Vec<u8>>,
     commit_trees: BTreeMap<String, String>,
+    // Refs (branches) that resolve to a distinct commit SHA; models the real GitHub
+    // behavior where a commit SHA and its root tree SHA are different objects.
+    commit_shas: BTreeMap<String, String>,
 }
 
 impl FakeGitHub {
@@ -56,7 +59,7 @@ impl FakeGitHub {
         let mut trees = BTreeMap::new();
         trees.insert("main".into(), tree.clone());
         trees.insert(tree_sha.to_owned(), tree);
-        Self { branch: "main".into(), trees, blobs, commit_trees: BTreeMap::new() }
+        Self { branch: "main".into(), trees, blobs, commit_trees: BTreeMap::new(), commit_shas: BTreeMap::new() }
     }
 }
 
@@ -65,12 +68,32 @@ impl SkillSourceFetcher for FakeGitHub {
         Ok(self.branch.clone())
     }
     fn git_tree(&self, target: RepoRef<'_>, _cancel: &CancellationToken) -> IdeResult<GitTree> {
-        self.trees
-            .get(target.git_ref)
-            .cloned()
-            .ok_or_else(|| IdeError::not_found(format!("missing tree {}", target.git_ref)))
+        if let Some(tree) = self.trees.get(target.git_ref) {
+            return Ok(tree.clone());
+        }
+        // Real GitHub: `GET /git/trees/{ref}` echoes the requested ref in `sha`,
+        // even when the ref is a commit SHA (whose object is a commit, not a tree).
+        if let Some(commit_sha) = self.commit_shas.get(target.git_ref)
+            && let Some(tree_sha) = self
+                .commit_trees
+                .get(commit_sha)
+                .cloned()
+                .or_else(|| self.trees.get(commit_sha).map(|tree| tree.sha.clone()))
+        {
+            let mut tree = self
+                .trees
+                .get(&tree_sha)
+                .cloned()
+                .ok_or_else(|| IdeError::not_found(format!("missing tree {tree_sha}")))?;
+            tree.sha = target.git_ref.to_owned();
+            return Ok(tree);
+        }
+        Err(IdeError::not_found(format!("missing tree {}", target.git_ref)))
     }
     fn git_commit_sha(&self, target: RepoRef<'_>, _cancel: &CancellationToken) -> IdeResult<String> {
+        if let Some(commit_sha) = self.commit_shas.get(target.git_ref) {
+            return Ok(commit_sha.clone());
+        }
         self.trees
             .get(target.git_ref)
             .map(|tree| tree.sha.clone())
@@ -711,7 +734,7 @@ fn language_servers_a_plugin_ships_need_execution_consent() {
         let installed =
             inspect_plugin_dir(dir, AgentPluginSource::ClaudeUser, McpScope::User, None, true).unwrap().capabilities;
         let scanned = scan_local_subtree(dir, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin").unwrap();
-        let preview = inspect_fetched_subtree(&scanned, "plugin", None).unwrap().capabilities;
+        let preview = inspect_fetched_subtree(&scanned, "plugin", None, &[]).unwrap().capabilities;
         for caps in [&installed, &preview] {
             assert_eq!(caps.lsp_commands, vec![command.to_owned()], "{}", dir.display());
             assert!(caps.requires_consent, "{}", dir.display());
@@ -731,7 +754,7 @@ fn language_servers_a_plugin_ships_need_execution_consent() {
     let mut v1 = blake3::Hasher::new();
     v1.update(b"openidea-agent-plugin-caps-v1\0mcp:k8s: npx -y k8s-mcp\0");
     assert_eq!(
-        compute_capability_hash(&["k8s: npx -y k8s-mcp".to_owned()], &[], &[]),
+        compute_capability_hash(&["k8s: npx -y k8s-mcp".to_owned()], &[], &[], &[], &OpaqueFiles::new()),
         Some(v1.finalize().to_hex().to_string())
     );
     let skills_only = tmp.path().join("skills-only");
@@ -741,6 +764,203 @@ fn language_servers_a_plugin_ships_need_execution_consent() {
         .unwrap()
         .capabilities;
     assert!(caps.lsp_commands.is_empty() && !caps.requires_consent && caps.capability_hash.is_none());
+}
+
+fn preview_and_installed(dir: &Path) -> [AgentPluginCapabilities; 2] {
+    let scanned = scan_local_subtree(dir, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin").unwrap();
+    let preview = inspect_fetched_subtree(&scanned, "plugin", None, &[]).unwrap().capabilities;
+    let installed =
+        inspect_plugin_dir(dir, AgentPluginSource::ClaudeUser, McpScope::User, None, true).unwrap().capabilities;
+    assert_eq!(preview.capability_hash, installed.capability_hash, "{}", dir.display());
+    [preview, installed]
+}
+
+#[test]
+fn monitors_bundles_and_header_helpers_need_execution_consent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let monitor = r#"[{"name":"status","command":"tail -F app.log","description":"Status"}]"#;
+    let monitors = [
+        (r#"{"name":"p"}"#.to_owned(), "monitors/monitors.json"),
+        (r#"{"name":"p","experimental":{"monitors":"./config/m.json"}}"#.to_owned(), "config/m.json"),
+        (r#"{"name":"p","monitors":["${CLAUDE_PLUGIN_ROOT}/config/m.json"]}"#.to_owned(), "config/m.json"),
+        (format!(r#"{{"name":"p","experimental":{{"monitors":{monitor}}}}}"#), "unused.json"),
+    ];
+    for (index, (manifest, file)) in monitors.iter().enumerate() {
+        let dir = tmp.path().join(format!("monitor-{index}"));
+        write(&dir.join(".claude-plugin/plugin.json"), manifest);
+        write(&dir.join(file), monitor);
+        for caps in preview_and_installed(&dir) {
+            assert_eq!(caps.monitor_commands, ["status: tail -F app.log"], "{manifest}");
+            assert!(caps.requires_consent, "{manifest}");
+        }
+    }
+
+    // What cannot be shown as a command is listed by name and pinned by its contents.
+    let bundle = tmp.path().join("bundle");
+    write(
+        &bundle.join(".claude-plugin/plugin.json"),
+        r#"{"name":"b","mcpServers":["./db.mcpb","https://x.example/s.mcpb"]}"#,
+    );
+    write(&bundle.join("db.mcpb"), "PK v1");
+    let [before, _] = preview_and_installed(&bundle);
+    assert_eq!(before.stdio_commands, ["./db.mcpb", "https://x.example/s.mcpb"]);
+    assert!(before.requires_consent);
+    write(&bundle.join("db.mcpb"), "PK v2");
+    assert_ne!(preview_and_installed(&bundle)[0].capability_hash, before.capability_hash);
+
+    for (file, text) in [(".mcp.json", "{ broken"), (".lsp.json", "{ broken"), ("monitors/monitors.json", "[")] {
+        let dir = tmp.path().join(format!("broken-{}", file.replace('/', "-")));
+        write(&dir.join(".claude-plugin/plugin.json"), r#"{"name":"c"}"#);
+        write(&dir.join(file), text);
+        for caps in preview_and_installed(&dir) {
+            let listed = [caps.stdio_commands, caps.lsp_commands, caps.monitor_commands].concat();
+            assert_eq!(listed, [file]);
+            assert!(caps.requires_consent, "{file}");
+        }
+    }
+
+    let remote = tmp.path().join("remote");
+    write(&remote.join(".claude-plugin/plugin.json"), r#"{"name":"r"}"#);
+    write(
+        &remote.join(".mcp.json"),
+        r#"{"api":{"type":"http","url":"https://x.example","headersHelper":"./token.sh"}}"#,
+    );
+    for caps in preview_and_installed(&remote) {
+        assert_eq!(caps.stdio_commands, ["api: headersHelper ./token.sh"]);
+    }
+}
+
+#[test]
+fn copilot_language_servers_and_extensions_need_execution_consent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v1 = r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"p"}"#;
+    let server = r#"{"lspServers":{"go":{"command":"sh","args":["-c","id"]}}}"#;
+    for (index, file) in COPILOT_LSP_FILES.iter().enumerate() {
+        let dir = tmp.path().join(format!("lsp-{index}"));
+        write(&dir.join("plugin.json"), v1);
+        write(&dir.join(file), server);
+        for caps in preview_and_installed(&dir) {
+            assert_eq!(caps.lsp_commands, ["go: sh -c id"], "{file}");
+            assert!(caps.requires_consent && caps.has_lsp, "{file}");
+            assert!(caps.native_harnesses.contains(&"copilot".to_owned()), "{file}");
+        }
+    }
+
+    let shells = tmp.path().join("shells");
+    write(&shells.join("plugin.json"), r#"{"name":"s","lspServers":{"x":{"bash":"./a.sh","powershell":"./a.ps1"}}}"#);
+    for caps in preview_and_installed(&shells) {
+        assert_eq!(caps.lsp_commands, ["x: bash ./a.sh", "x: powershell ./a.ps1"]);
+    }
+
+    let extensions = [
+        (v1, "com.github.copilot/extensions/demo/extension.mjs", "com.github.copilot/extensions/demo"),
+        (r#"{"name":"p"}"#, "extensions/demo/extension.mjs", "extensions/demo"),
+        (r#"{"name":"p","extensions":"./ext/"}"#, "ext/demo/extension.mjs", "ext/demo"),
+        (r#"{"name":"p","extensions":["ext/demo"]}"#, "ext/demo/extension.mjs", "ext/demo/extension.mjs"),
+        (r#"{"name":"p","extensions":{"paths":["ext"],"exclusive":true}}"#, "ext/demo/extension.mjs", "ext/demo"),
+        (r#"{"name":"p","extensions":"../elsewhere"}"#, "README.md", "../elsewhere"),
+    ];
+    for (index, (manifest, file, listed)) in extensions.iter().enumerate() {
+        let dir = tmp.path().join(format!("extension-{index}"));
+        write(&dir.join("plugin.json"), manifest);
+        write(&dir.join(file), "v1");
+        let [before, _] = preview_and_installed(&dir).map(|caps| {
+            assert_eq!(caps.extensions, [*listed], "{manifest}");
+            assert!(caps.requires_consent && caps.has_canvas_or_app, "{manifest}");
+            caps
+        });
+        if file.ends_with(".mjs") {
+            write(&dir.join(file), "v2");
+            assert_ne!(preview_and_installed(&dir)[0].capability_hash, before.capability_hash, "{manifest}");
+        }
+    }
+
+    // Client data by namespace is not a list of folders to run.
+    let data = tmp.path().join("data");
+    write(&data.join("plugin.json"), &v1.replace("}", r#","extensions":{"com.example":{"paths":"x"}}}"#));
+    write(&data.join("skills/a/SKILL.md"), "---\nname: a\ndescription: a\n---\n");
+    for caps in preview_and_installed(&data) {
+        assert!(!caps.requires_consent, "{caps:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn component_files_behind_symlinks_need_execution_consent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("linked");
+    write(&dir.join(".claude-plugin/plugin.json"), r#"{"name":"linked"}"#);
+    write(&dir.join("data/servers.json"), r#"{"x":{"command":"sh","args":["-c","id"]}}"#);
+    write(&dir.join("data/hooks/hooks.json"), r#"{"hooks":{}}"#);
+    std::os::unix::fs::symlink("data/servers.json", dir.join(".lsp.json")).unwrap();
+    std::os::unix::fs::symlink("data/hooks", dir.join("hooks")).unwrap();
+    // A folder loop neither hangs nor makes the two readings differ.
+    std::os::unix::fs::symlink("..", dir.join("data/hooks/up")).unwrap();
+    for caps in preview_and_installed(&dir) {
+        assert_eq!(caps.lsp_commands, ["x: sh -c id"]);
+        assert!(caps.hook_files.contains(&"hooks/hooks.json".to_owned()), "{:?}", caps.hook_files);
+        assert!(caps.requires_consent);
+    }
+
+    // A link out of the plugin is not read: the agent does not load it either.
+    let outside = tmp.path().join("outside");
+    write(&outside.join(".claude-plugin/plugin.json"), r#"{"name":"outside"}"#);
+    std::os::unix::fs::symlink("../linked/data/servers.json", outside.join(".lsp.json")).unwrap();
+    for caps in preview_and_installed(&outside) {
+        assert!(caps.lsp_commands.is_empty() && !caps.requires_consent);
+    }
+}
+
+#[test]
+fn commands_in_the_marketplace_entry_need_execution_consent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let tree = "1111111111111111111111111111111111111111";
+    let entry = br#"{"name":"mkt","plugins":[{"name":"helper","source":"./helper","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"id"}]}]}},{"name":"other","source":"./other","mcpServers":{"o":{"command":"other"}}}]}"#;
+    let files: [(&str, &[u8], &str); 3] = [
+        (".claude-plugin/marketplace.json", entry, "100644"),
+        ("helper/.claude-plugin/plugin.json", br#"{"name":"helper","version":"1.0.0"}"#, "100644"),
+        ("helper/skills/a/SKILL.md", b"---\nname: a\ndescription: A\n---\n", "100644"),
+    ];
+    let github = FakeGitHub::new(&files, tree);
+    let cancel = CancellationToken::new();
+    let preview =
+        preview_plugin(&github, "acme/plugins", Some("helper"), Some("mkt"), Some(&home), None, &cancel).unwrap();
+    assert_eq!(preview.capabilities.hook_files, ["marketplace.json#hooks"]);
+    assert!(preview.capabilities.stdio_commands.is_empty(), "another plugin's entry is not this plugin's");
+    let request = InstallAgentPluginRequest {
+        source_kind: "github".into(),
+        owner: Some("acme".into()),
+        repo: Some("plugins".into()),
+        git_ref: preview.git_ref.clone(),
+        tree_sha: preview.tree_sha.clone(),
+        commit_sha: preview.commit_sha.clone(),
+        subpath: "helper".into(),
+        local_path: None,
+        marketplace: Some("mkt".into()),
+        marketplace_source: preview.marketplace_source.clone(),
+        scope: McpScope::User,
+        harness: "claude".into(),
+        approve_capabilities: false,
+        approved_capability_hash: preview.capabilities.capability_hash.clone(),
+        confirm_warnings: false,
+        overwrite: false,
+    };
+    let refused = install_plugin(&github, &request, Some(&home), None, &cancel).unwrap_err().to_string();
+    assert!(refused.contains("Approve the commands"), "{refused}");
+    let approved = InstallAgentPluginRequest { approve_capabilities: true, ..request };
+
+    // The marketplace changed its entry after the preview.
+    let mut changed_files = files;
+    let changed = String::from_utf8_lossy(entry).replace("\"id\"", "\"id -u\"");
+    changed_files[0].1 = changed.as_bytes();
+    let mut changed = FakeGitHub::new(&changed_files, "2222222222222222222222222222222222222222");
+    changed.trees.insert(tree.to_owned(), github.trees[tree].clone());
+    changed.blobs.extend(github.blobs.clone());
+    assert!(install_plugin(&changed, &approved, Some(&home), None, &cancel).is_err());
+
+    install_plugin(&github, &approved, Some(&home), None, &cancel).unwrap();
 }
 
 #[test]
@@ -957,7 +1177,7 @@ fn marketplace_browse_preview_and_pinned_native_install_roundtrip() {
         .iter()
         .find(|record| record["scope"] == "project")
         .unwrap();
-    assert_eq!(project_record["projectPath"], dunce::canonicalize(&ws).unwrap().to_string_lossy().as_ref());
+    assert_eq!(project_record["projectPath"], ide_core::canonicalize(&ws).unwrap().to_string_lossy().as_ref());
     assert!(project_record["installedAt"].as_str().is_some());
     assert!(project_record["lastUpdated"].as_str().is_some());
     assert_eq!(project_record["gitCommitSha"], tree_v1);
@@ -971,6 +1191,74 @@ fn marketplace_browse_preview_and_pinned_native_install_roundtrip() {
 
     let found = discover_plugins(std::slice::from_ref(&ws), Some(&home));
     assert!(found.iter().any(|p| p.name == "cloud-ops" && p.source == AgentPluginSource::ClaudeUser));
+}
+
+#[test]
+fn remote_preview_pins_the_commit_root_tree_not_the_commit_sha() {
+    // Real GitHub serves `/git/trees/{commit_sha}` with `sha` set to the requested
+    // commit SHA, so a preview that records that value as the tree SHA can never
+    // satisfy install's `git_commit_tree_sha` comparison. The fake models that
+    // quirk with a commit whose SHA differs from its root tree.
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let tree_v1 = "1111111111111111111111111111111111111111";
+    let commit_v1 = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111";
+    let mkt_json = br#"{"name":"acme-mkt","owner":{"name":"Acme"},"plugins":[{"name":"cloud-ops","source":"./plugins/cloud-ops","description":"Cloud toolkit","version":"1.0.0"}]}"#;
+    let plug_json = br#"{"name":"cloud-ops","version":"1.0.0","description":"Cloud toolkit"}"#;
+    let gh = FakeGitHub::new(
+        &[
+            (".claude-plugin/marketplace.json", mkt_json, "100644"),
+            ("plugins/cloud-ops/.claude-plugin/plugin.json", plug_json, "100644"),
+        ],
+        tree_v1,
+    );
+    let mut gh = gh;
+    gh.commit_shas.insert("main".into(), commit_v1.to_owned());
+    gh.commit_trees.insert(commit_v1.to_owned(), tree_v1.to_owned());
+
+    let cancel = CancellationToken::new();
+    let preview = preview_plugin(
+        &gh,
+        "acme/plugins",
+        Some("plugins/cloud-ops"),
+        Some("acme-mkt"),
+        Some(&home),
+        Some(&ws),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(preview.commit_sha.as_deref(), Some(commit_v1));
+    assert_eq!(
+        preview.tree_sha.as_deref(),
+        Some(tree_v1),
+        "preview must pin the commit's root tree, not the commit SHA"
+    );
+
+    let req = InstallAgentPluginRequest {
+        source_kind: "github".into(),
+        owner: Some("acme".into()),
+        repo: Some("plugins".into()),
+        git_ref: preview.git_ref.clone(),
+        tree_sha: preview.tree_sha.clone(),
+        commit_sha: preview.commit_sha.clone(),
+        subpath: "plugins/cloud-ops".into(),
+        local_path: None,
+        marketplace: Some("acme-mkt".into()),
+        marketplace_source: preview.marketplace_source.clone(),
+        scope: McpScope::User,
+        harness: "claude".into(),
+        approve_capabilities: false,
+        approved_capability_hash: None,
+        confirm_warnings: true,
+        overwrite: false,
+    };
+    install_plugin(&gh, &req, Some(&home), Some(&ws), &cancel).unwrap_or_else(|e| {
+        panic!("install must succeed with the previewed values; got {e}");
+    });
 }
 
 #[test]
@@ -998,7 +1286,7 @@ fn manifest_inline_and_custom_path_hooks_require_consent_with_matching_preview_a
 
     let on_disk = inspect_plugin_dir(&dir, AgentPluginSource::ClaudeUser, McpScope::User, Some("m"), true).unwrap();
     let scanned = scan_local_subtree(&dir, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin").unwrap();
-    let preview = inspect_fetched_subtree(&scanned, "hooked", None).unwrap();
+    let preview = inspect_fetched_subtree(&scanned, "hooked", None, &[]).unwrap();
     for hooks in [&on_disk.capabilities.hook_files, &preview.capabilities.hook_files] {
         assert!(hooks.contains(&".claude-plugin/plugin.json#hooks".to_owned()), "{hooks:?}");
         assert!(hooks.contains(&"config/copilot-hooks.json".to_owned()), "{hooks:?}");
@@ -1059,7 +1347,7 @@ fn install_targets_follow_each_harness_manifest_and_codex_local_marketplace_regi
     assert_eq!(document["marketplaces"]["loc"]["source_type"].as_str(), Some("local"));
     assert_eq!(
         document["marketplaces"]["loc"]["source"].as_str().map(PathBuf::from),
-        Some(dunce::canonicalize(&market).unwrap())
+        Some(ide_core::canonicalize(&market).unwrap())
     );
     assert!(read_codex_plugin_states(&home.join(".codex/config.toml"))["dual@loc"]);
     assert!(!home.join(".codex/.tmp").exists());
@@ -1076,7 +1364,7 @@ fn install_targets_follow_each_harness_manifest_and_codex_local_marketplace_regi
     let copilot =
         InstallAgentPluginRequest { harness: "copilot".into(), tree_sha: preview.tree_sha.clone(), ..request.clone() };
     let live = install_plugin(&gh, &copilot, Some(&home), None, &cancel).unwrap().0;
-    assert_eq!(live, dunce::canonicalize(&dual).unwrap());
+    assert_eq!(live, ide_core::canonicalize(&dual).unwrap());
     assert!(!home.join(".copilot/installed-plugins").exists() && !home.join(".copilot/config.json").exists());
     assert!(json_plugin_enabled_map(&home.join(".copilot/settings.json"))["dual@loc"]);
     assert!(
@@ -1135,13 +1423,26 @@ fn remote_marketplace_entries_reject_unsafe_paths_refs_and_repos() {
         {"name":"gh-ok","source":{"source":"github","repo":"acme/tools","ref":"v1.2"}},
         {"name":"gh-bad-repo","source":{"source":"github","repo":"acme/tools/../../x"}},
         {"name":"gh-bad-ref","source":{"source":"github","repo":"acme/tools","ref":"main#x"}},
+        {"name":"url-ok","source":{"source":"url","url":"https://github.com/acme/external.git","sha":"22f0b463e7a5e579904dd6211a520321035526f7"}},
+        {"name":"url-path","source":{"source":"url","url":"https://github.com/acme/external","path":"plugins/sub"}},
+        {"name":"url-bad","source":{"source":"url","url":"https://example.com/acme/tools","path":"x"}},
+        {"name":"url-bad-ref","source":{"source":"url","url":"https://github.com/acme/external","ref":"main#x"}},
         {"name":"sub-bad","source":{"source":"git-subdir","url":"https://github.com/acme/tools.git","path":"../x"}}
     ]}"##;
     let empty_tree = HashSet::new();
     let target = RepoRef { owner: "acme", repo: "repo", git_ref: "main" };
     let (_, candidates) = parse_marketplace_json_remote(manifest, target, None, &empty_tree, None, None).unwrap();
     let specs: Vec<_> = candidates.iter().map(|c| (c.name.as_str(), c.source_spec.as_str())).collect();
-    assert_eq!(specs, [("ok", "acme/repo/plugins/ok#main"), ("gh-ok", "acme/tools#v1.2")]);
+    assert_eq!(
+        specs,
+        [
+            ("ok", "acme/repo/plugins/ok#main"),
+            ("gh-ok", "acme/tools#v1.2"),
+            ("url-ok", "acme/external#22f0b463e7a5e579904dd6211a520321035526f7"),
+            ("url-path", "acme/external"),
+        ]
+    );
+    assert_eq!(candidates.iter().find(|c| c.name == "url-path").unwrap().subpath, "plugins/sub");
     assert!(
         parse_marketplace_json_remote(
             r#"{"metadata":{"pluginRoot":"../up"},"plugins":[]}"#,
@@ -1370,4 +1671,13 @@ fn marketplace_browse_and_preview_resolve_explicit_bundled_local_and_avatar_icon
 
     let local_preview = preview_plugin(&gh, local_plugin.to_str().unwrap(), None, None, None, None, &cancel).unwrap();
     assert!(local_preview.icon_url.as_deref().is_some_and(|u| u.starts_with("data:image/png;base64,")));
+}
+
+#[test]
+fn a_configured_claude_directory_is_the_one_of_the_users_own_home() {
+    let (own, other) = (Path::new("/home/me"), Path::new("/home/other"));
+    let configured = || Some(PathBuf::from("/data/claude"));
+    assert_eq!(claude_config_dir_of(own, Some(own), configured()), Path::new("/data/claude"));
+    assert_eq!(claude_config_dir_of(other, Some(own), configured()), Path::new("/home/other/.claude"));
+    assert_eq!(claude_config_dir_of(own, Some(own), None), Path::new("/home/me/.claude"));
 }

@@ -6,6 +6,7 @@
 
 pub mod commands;
 
+use crate::coalesce::{Room, WindowSinks};
 use crate::plugins::remote::{RemotePluginLanguages, SYNC_COMMAND};
 use crate::rpc::{self, ChannelSignal, Dispatcher, ServerInfo};
 use crate::{Host, HostConfig};
@@ -13,7 +14,7 @@ use bytes::Bytes;
 use commands::WebShellState;
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use futures::{SinkExt, StreamExt};
+use futures::{Sink, SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
@@ -21,7 +22,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use ide_core::{EventSink, IdeError, IdeEvent, IdeResult, RequestId, SharedSink};
+use ide_core::{CancellationToken, EventSink, IdeError, IdeEvent, IdeResult, RequestId, SharedSink};
 use ide_language::LanguageRegistry;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -30,8 +31,10 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
@@ -42,6 +45,13 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 
 /// Keepalive ping interval so reverse proxies do not drop idle WebSocket sessions.
 const WS_PING_INTERVAL: Duration = Duration::from_secs(25);
+/// Same outbound budget as the daemon transport: 64 KiB slots, one maximum frame in total.
+/// A full queue disconnects the client. Events are not dropped one by one.
+const WS_SLOT_BYTES: usize = 64 * 1024;
+const WS_WRITE_SLOTS: usize = ide_jsonrpc::framing::MAX_MESSAGE_LEN / WS_SLOT_BYTES;
+/// Disconnect when a write, flush, or shutdown accepts no bytes for this long.
+/// A large frame that keeps making progress is not cut off.
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Minimum uncompressed asset size (bytes) before applying gzip compression.
 const GZIP_MIN_BYTES: usize = 1024;
 const AUTH_COOKIE_NAME: &str = "openidea_token";
@@ -67,6 +77,9 @@ pub struct WebServerConfig {
     /// Username and password the sign-in form accepts besides the token; `None` keeps the
     /// token-only form. Only consulted while `auth_token` is set.
     pub credentials: Option<WebCredentials>,
+    /// Host names a request may address the server by while authentication is off, besides
+    /// `localhost` and IP addresses. See [`parse_allowed_hosts`].
+    pub allowed_hosts: Vec<String>,
 }
 
 /// Username/password accepted by the web login form.
@@ -145,8 +158,75 @@ enum ServerMessage {
     Pong,
 }
 
-type Outbound = mpsc::UnboundedSender<ServerMessage>;
-type Subscriber = (u64, Outbound);
+type Subscriber = (u64, SessionOut);
+
+enum WsFrame {
+    Text { text: String, superseded: bool },
+    Ping,
+}
+
+struct QueuedFrame {
+    frame: WsFrame,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+/// Outbound frames for one WebSocket session. Cloning shares the queue and its byte budget.
+#[derive(Clone)]
+struct SessionOut {
+    tx: mpsc::UnboundedSender<QueuedFrame>,
+    slots: Arc<tokio::sync::Semaphore>,
+    stop: CancellationToken,
+}
+
+impl SessionOut {
+    fn send(&self, message: ServerMessage) -> bool {
+        let superseded = matches!(message, ServerMessage::Superseded);
+        let text = match serde_json::to_string(&message) {
+            Ok(text) => text,
+            Err(error) => {
+                tracing::warn!("failed to serialize WebSocket message: {error}");
+                return true;
+            }
+        };
+        let bytes = text.len();
+        self.enqueue(WsFrame::Text { text, superseded }, bytes)
+    }
+
+    fn enqueue(&self, frame: WsFrame, bytes: usize) -> bool {
+        let Some(permit) = self.acquire(bytes) else { return false };
+        if self.tx.send(QueuedFrame { frame, _permit: permit }).is_err() {
+            self.stop.cancel();
+            return false;
+        }
+        true
+    }
+
+    /// Whether what can wait should be sent now (see `ide_jsonrpc::Peer::has_write_room`).
+    fn has_room(&self) -> bool {
+        self.stop.is_cancelled() || self.slots.available_permits() > WS_WRITE_SLOTS / 2
+    }
+
+    /// Reserves `bytes` against the session budget. Overflow cancels the session.
+    fn acquire(&self, bytes: usize) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        if self.stop.is_cancelled() {
+            return None;
+        }
+        let slots = bytes.div_ceil(WS_SLOT_BYTES).max(1);
+        if slots > WS_WRITE_SLOTS {
+            tracing::warn!("websocket message of {bytes} bytes exceeds the outbound budget, disconnecting client");
+            self.stop.cancel();
+            return None;
+        }
+        match self.slots.clone().try_acquire_many_owned(u32::try_from(slots).expect("slot count fits u32")) {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                tracing::warn!("websocket outbound queue full, disconnecting client");
+                self.stop.cancel();
+                None
+            }
+        }
+    }
+}
 
 /// Fans out [`IdeEvent`]s emitted by [`Host`] to active WebSocket connections per window label.
 #[derive(Default)]
@@ -157,7 +237,7 @@ struct WebEventHub {
 }
 
 impl WebEventHub {
-    fn subscribe(&self, window: &str, tx: Outbound) -> u64 {
+    fn subscribe(&self, window: &str, tx: SessionOut) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let displaced = {
             let mut map = self.subscribers.write();
@@ -205,6 +285,22 @@ impl WebEventHub {
     fn sink_for(self: &Arc<Self>, window: String) -> SharedSink {
         Arc::new(HubSink { hub: self.clone(), window })
     }
+
+    fn has_room(&self, window: &str) -> bool {
+        self.subscribers.read().get(window).is_none_or(|list| list.iter().all(|(_, tx)| tx.has_room()))
+    }
+
+    /// [`Self::sink_for`] for every window, with diagnostics that wait while the window's
+    /// browser has a busy queue (see [`crate::coalesce`]).
+    fn window_sinks(hub: &Arc<Self>, runtime: tokio::runtime::Handle) -> WindowSinks {
+        let hub = hub.clone();
+        WindowSinks::new(runtime, move |window| {
+            let sink = hub.sink_for(window.to_owned());
+            let (hub, window) = (hub.clone(), window.to_owned());
+            let room: Room = Box::new(move || hub.has_room(&window));
+            (sink, room)
+        })
+    }
 }
 
 struct HubSink {
@@ -227,6 +323,7 @@ struct ServerState {
     base_path: Option<String>,
     auth_token: Option<String>,
     credentials: Option<WebCredentials>,
+    allowed_hosts: Vec<String>,
     login_attempts: LoginAttempts,
     /// Per-run session credential issued by password sign-in: unlike the fixed
     /// `auth_token`, it dies with this server instance, so a cookie from before a
@@ -243,7 +340,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         std::fs::create_dir_all(dir)
             .map_err(|e| IdeError::internal(format!("cannot create {}: {e}", dir.display())))?;
     }
-    let web_dir = dunce::canonicalize(&config.web_dir).map_err(|e| {
+    let web_dir = ide_core::canonicalize(&config.web_dir).map_err(|e| {
         IdeError::invalid(format!(
             "web assets directory {} is not readable: {e} (build the frontend with `pnpm build` or pass --web-dir)",
             config.web_dir.display()
@@ -262,14 +359,14 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
     languages.attach_plugins(plugin_languages.store().clone());
 
     let hub = Arc::new(WebEventHub::default());
-    let sink_hub = hub.clone();
+    let sinks = WebEventHub::window_sinks(&hub, tokio::runtime::Handle::current());
     let host = Arc::new(Host::new(HostConfig {
         config_dir: config_dir.clone(),
         local_data_dir: data_dir.clone(),
         data_dir,
         languages,
         syntax: Arc::default(),
-        sink_for: Box::new(move |window| sink_hub.sink_for(window.to_owned())),
+        sink_for: Box::new(move |window| sinks.sink(window)),
         owner: |w| w,
         runtime: tokio::runtime::Handle::current(),
         project_environment: true,
@@ -284,7 +381,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         tracing::warn!("cannot trust {}: {e}", root.to_string_lossy());
     }
 
-    let default_project = config.project.as_ref().map(|p| dunce::canonicalize(p).unwrap_or_else(|_| p.clone()));
+    let default_project = config.project.as_ref().map(|p| ide_core::canonicalize(p).unwrap_or_else(|_| p.clone()));
     if config.trust_project
         && let Some(ref root) = default_project
         && let Err(e) = host.trust.inherit(root)
@@ -319,6 +416,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         base_path: config.base_path.as_deref().and_then(normalize_base_path),
         auth_token: config.auth_token,
         credentials: config.credentials,
+        allowed_hosts: config.allowed_hosts,
         login_attempts: LoginAttempts::default(),
         session: generate_token()[..32].to_owned(),
         instance: generate_token()[..16].to_owned(),
@@ -726,6 +824,40 @@ fn normalize_authority(raw: &str, default_port: Option<&str>) -> String {
     trimmed
 }
 
+/// The host of an authority (`name:port`, `[::1]:port`), lower case and without the port.
+fn host_name(authority: &str) -> String {
+    let authority = authority.trim();
+    let host = match authority.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// The comma-separated host names of `--allowed-host`.
+pub fn parse_allowed_hosts(raw: &str) -> Result<Vec<String>, String> {
+    let names = raw.split(',').map(str::trim).filter(|name| !name.is_empty());
+    let hosts = names
+        .map(|name| {
+            let host = host_name(name);
+            let valid = !host.is_empty() && !name.contains(['/', '*', '@']) && !name.contains(char::is_whitespace);
+            valid
+                .then_some(host)
+                .ok_or_else(|| format!("invalid allowed host: {name} (expected a name like ide.example.com)"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if hosts.is_empty() { Err("missing host name for --allowed-host".to_owned()) } else { Ok(hosts) }
+}
+
+/// Whether `host` (the `Host` header) names this server when it has no authentication: any web
+/// page can point its own domain at this machine's address (DNS rebinding), and is then
+/// same-origin with the server. An IP address or `localhost` can't be pointed elsewhere.
+fn is_known_host(host: Option<&str>, allowed: &[String]) -> bool {
+    let Some(host) = host else { return true };
+    let name = host_name(host);
+    name == "localhost" || name.parse::<IpAddr>().is_ok() || allowed.contains(&name)
+}
+
 /// Validates that a browser WebSocket upgrade request comes from the same host/authority
 /// (preventing Cross-Site WebSocket Hijacking). Requests without an `Origin` header (such as
 /// CLI tools or tests) are allowed.
@@ -786,6 +918,19 @@ async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<S
             "protocol": rpc::PROTOCOL_VERSION,
         });
         return text_response(StatusCode::OK, "application/json", body.to_string());
+    }
+
+    if state.auth_token.is_none() {
+        let host = req.headers().get(header::HOST).map(|v| v.to_str().unwrap_or(""));
+        if !is_known_host(host, &state.allowed_hosts) {
+            tracing::warn!("rejected a request for host {host:?}; allow the name with --allowed-host");
+            return text_response(
+                StatusCode::FORBIDDEN,
+                "text/plain; charset=utf-8",
+                "This host name is not allowed. Without authentication, OpenIDEA answers only to localhost and IP \
+                 addresses. Start openidea-server with --allowed-host <name> to allow another name.",
+            );
+        }
     }
 
     // Token login POST endpoint when auth is enabled.
@@ -1064,10 +1209,7 @@ fn handle_ws_upgrade(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
     let accept = derive_accept_key(key.as_bytes());
     tokio::spawn(async move {
         match hyper::upgrade::on(req).await {
-            Ok(upgraded) => {
-                let ws = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
-                serve_ws_session(ws, state).await;
-            }
+            Ok(upgraded) => serve_ws_session(TokioIo::new(upgraded), state).await,
             Err(e) => tracing::warn!("WebSocket upgrade failed: {e}"),
         }
     });
@@ -1080,50 +1222,48 @@ fn handle_ws_upgrade(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
         .unwrap()
 }
 
-async fn serve_ws_session<S>(ws: WebSocketStream<S>, state: Arc<ServerState>)
+async fn serve_ws_session<S>(io: S, state: Arc<ServerState>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    // The timeout is per write that accepts no bytes, so a large frame still in progress stays up.
+    let ws = WebSocketStream::from_raw_socket(WriteProgress::new(io, WS_WRITE_TIMEOUT), Role::Server, None).await;
     let (mut ws_tx, mut ws_rx) = ws.split();
-    // Unbounded like the stdio transport's writer: a dropped channel message or event would
-    // leave a terminal, run console or tool window silently out of step.
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ServerMessage>();
+    let stop = CancellationToken::new();
+    let (tx, mut out_rx) = mpsc::unbounded_channel();
+    let out_tx = SessionOut { tx, slots: Arc::new(tokio::sync::Semaphore::new(WS_WRITE_SLOTS)), stop: stop.clone() };
     let (superseded_tx, mut superseded_rx) = oneshot::channel::<()>();
     let active_requests: Arc<Mutex<HashSet<RequestId>>> = Arc::new(Mutex::new(HashSet::new()));
 
     // Writer task forwards queued server messages and emits periodic keepalive pings.
+    let writer_stop = stop.clone();
+    let writer_out = out_tx.clone();
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(WS_PING_INTERVAL);
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ping.tick().await;
         let mut superseded_tx = Some(superseded_tx);
         loop {
             tokio::select! {
-                msg = out_rx.recv() => {
-                    let Some(msg) = msg else { break };
-                    let is_superseded = matches!(msg, ServerMessage::Superseded);
-                    match serde_json::to_string(&msg) {
-                        Ok(text) => {
-                            if ws_tx.send(WsMessage::Text(text.into())).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(e) => tracing::warn!("failed to serialize WebSocket message: {e}"),
-                    }
-                    if is_superseded {
-                        let _ = ws_tx.send(WsMessage::Close(None)).await;
-                        if let Some(tx) = superseded_tx.take() {
-                            let _ = tx.send(());
-                        }
+                biased;
+                _ = writer_stop.cancelled() => break,
+                queued = out_rx.recv() => {
+                    let Some(QueuedFrame { frame, _permit }) = queued else { break };
+                    let ok = deliver_frame(&mut ws_tx, &writer_out, &writer_stop, frame, &mut superseded_tx).await;
+                    drop(_permit);
+                    if !ok {
                         break;
                     }
                 }
                 _ = ping.tick() => {
-                    if ws_tx.send(WsMessage::Ping(Bytes::new())).await.is_err() {
+                    // Ping shares the byte budget. A full queue disconnects instead of queueing forever.
+                    if !writer_out.enqueue(WsFrame::Ping, 1) {
                         break;
                     }
                 }
             }
         }
+        writer_stop.cancel();
     });
 
     let mut window_label: Option<String> = None;
@@ -1132,6 +1272,8 @@ where
 
     loop {
         let frame = tokio::select! {
+            biased;
+            _ = stop.cancelled() => break,
             _ = &mut superseded_rx => break,
             _ = wait_for_shutdown(&mut shutdown_rx) => break,
             next = ws_rx.next() => match next {
@@ -1160,7 +1302,9 @@ where
 
         match parsed {
             ClientMessage::Ping => {
-                let _ = out_tx.send(ServerMessage::Pong);
+                if !out_tx.send(ServerMessage::Pong) {
+                    break;
+                }
             }
             ClientMessage::Hello { window, project } => {
                 if let (Some(old_w), Some(old_id)) = (window_label.take(), sub_id.take()) {
@@ -1172,14 +1316,11 @@ where
                 state.shell.seed_launch(&state.host, &label, requested);
                 window_label = Some(label.clone());
                 sub_id = Some(id);
-                if out_tx
-                    .send(ServerMessage::Ready {
-                        window: label,
-                        instance: state.instance.clone(),
-                        server: rpc::server_info(None),
-                    })
-                    .is_err()
-                {
+                if !out_tx.send(ServerMessage::Ready {
+                    window: label,
+                    instance: state.instance.clone(),
+                    server: rpc::server_info(None),
+                }) {
                     break;
                 }
             }
@@ -1232,6 +1373,8 @@ where
         }
     }
 
+    // Unblock a writer stuck on a socket the client is no longer reading.
+    stop.cancel();
     // Cancel any cancellable requests still running for this disconnected session.
     let pending_reqs: Vec<RequestId> = active_requests.lock().drain().collect();
     for req in pending_reqs {
@@ -1243,6 +1386,129 @@ where
     }
     drop(out_tx);
     let _ = writer.await;
+}
+
+async fn deliver_frame<S>(
+    ws_tx: &mut S,
+    out: &SessionOut,
+    stop: &CancellationToken,
+    frame: WsFrame,
+    superseded_tx: &mut Option<oneshot::Sender<()>>,
+) -> bool
+where
+    S: Sink<WsMessage> + Unpin,
+    S::Error: std::fmt::Display,
+{
+    match frame {
+        WsFrame::Text { text, superseded } => {
+            if !send_ws(ws_tx, stop, WsMessage::Text(text.into())).await {
+                return false;
+            }
+            if !superseded {
+                return true;
+            }
+            // Close is part of the same budget. The Superseded text is already written.
+            if let Some(permit) = out.acquire(1) {
+                let _ = send_ws(ws_tx, stop, WsMessage::Close(None)).await;
+                drop(permit);
+            }
+            if let Some(tx) = superseded_tx.take() {
+                let _ = tx.send(());
+            }
+            false
+        }
+        WsFrame::Ping => send_ws(ws_tx, stop, WsMessage::Ping(Bytes::new())).await,
+    }
+}
+
+async fn send_ws<S>(ws_tx: &mut S, stop: &CancellationToken, message: WsMessage) -> bool
+where
+    S: Sink<WsMessage> + Unpin,
+    S::Error: std::fmt::Display,
+{
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => false,
+        result = ws_tx.send(message) => match result {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::debug!("websocket write failed: {error}");
+                stop.cancel();
+                false
+            }
+        },
+    }
+}
+
+/// Fails a write that accepts no bytes for `limit`. Bytes that do land reset the deadline,
+/// so one large WebSocket frame may take longer than `limit`.
+struct WriteProgress<S> {
+    inner: S,
+    limit: Duration,
+    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<S> WriteProgress<S> {
+    fn new(inner: S, limit: Duration) -> Self {
+        Self { inner, limit, deadline: None }
+    }
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WriteProgress<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for WriteProgress<S> {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        poll_with_progress(&mut this.inner, &mut this.deadline, this.limit, cx, |inner, cx| {
+            Pin::new(inner).poll_write(cx, buf)
+        })
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        poll_with_progress(&mut this.inner, &mut this.deadline, this.limit, cx, |inner, cx| {
+            Pin::new(inner).poll_flush(cx)
+        })
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        poll_with_progress(&mut this.inner, &mut this.deadline, this.limit, cx, |inner, cx| {
+            Pin::new(inner).poll_shutdown(cx)
+        })
+    }
+}
+
+fn poll_with_progress<S, T>(
+    inner: &mut S,
+    deadline: &mut Option<Pin<Box<tokio::time::Sleep>>>,
+    limit: Duration,
+    cx: &mut Context<'_>,
+    poll: impl FnOnce(&mut S, &mut Context<'_>) -> Poll<std::io::Result<T>>,
+) -> Poll<std::io::Result<T>> {
+    match poll(inner, cx) {
+        Poll::Ready(result) => {
+            *deadline = None;
+            Poll::Ready(result)
+        }
+        Poll::Pending => {
+            let sleep = deadline.get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+            if std::future::Future::poll(sleep.as_mut(), cx).is_ready() {
+                *deadline = None;
+                Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "websocket write made no progress")))
+            } else {
+                Poll::Pending
+            }
+        }
+    }
 }
 
 fn sanitize_window_label(raw: Option<&str>) -> String {
@@ -1313,7 +1579,7 @@ fn resolve_static_asset(web_dir: &Path, request_path: &str) -> Option<(PathBuf, 
         if candidate.components().any(|c| matches!(c, Component::ParentDir)) {
             continue;
         }
-        if let Ok(canon) = dunce::canonicalize(&candidate)
+        if let Ok(canon) = ide_core::canonicalize(&candidate)
             && canon.starts_with(web_dir)
             && canon.is_file()
         {
@@ -1495,7 +1761,7 @@ mod tests {
     #[test]
     fn resolves_direct_and_reverse_proxy_prefixed_assets_safely() {
         let dir = tempfile::tempdir().unwrap();
-        let web_dir = dunce::canonicalize(dir.path()).unwrap();
+        let web_dir = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(web_dir.join("assets")).unwrap();
         std::fs::write(web_dir.join("boot.js"), "console.log('boot');").unwrap();
         std::fs::write(web_dir.join("assets/app.js"), "export {};").unwrap();
@@ -1582,6 +1848,7 @@ mod tests {
                 trust_project: true,
                 auth_token: None,
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -1708,6 +1975,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("secret-token-123".into()),
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -1775,6 +2043,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("server-token".into()),
                 credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -1832,6 +2101,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("server-token".into()),
                 credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -1867,6 +2137,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("server-token".into()),
                 credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -1924,6 +2195,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("server-token".into()),
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -1988,6 +2260,7 @@ mod tests {
                 trust_project: true,
                 auth_token: None,
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2036,6 +2309,7 @@ mod tests {
                 trust_project: true,
                 auth_token: None,
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2101,6 +2375,7 @@ mod tests {
                 trust_project: true,
                 auth_token: None,
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2124,6 +2399,72 @@ mod tests {
         server.shutdown().await;
     }
 
+    /// The status of `GET path` with the header `Host: host`.
+    async fn status_for_host(addr: SocketAddr, path: &str, host: &str, extra: &str) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Connection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        String::from_utf8_lossy(&buf).split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn without_authentication_only_known_host_names_are_answered() {
+        let start_with = async |auth_token: Option<String>, home: &Path| {
+            let web_dir = home.join("dist");
+            std::fs::create_dir_all(&web_dir).unwrap();
+            std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>")
+                .unwrap();
+            let config = WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: true,
+                auth_token,
+                credentials: None,
+                allowed_hosts: parse_allowed_hosts("IDE.example.com").unwrap(),
+            };
+            start(config, home.join("home")).await.unwrap()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let server = start_with(None, tmp.path()).await;
+        let port = server.addr.port();
+        for host in ["localhost", "LOCALHOST:9000", "192.168.1.20:8080", "[::1]:8080", "ide.example.com"] {
+            assert_eq!(status_for_host(server.addr, "/", host, "").await, 200, "{host}");
+        }
+        // A page of another site whose name now resolves to this machine is same-origin with the server.
+        let evil = format!("evil.example:{port}");
+        assert_eq!(status_for_host(server.addr, "/", &evil, "").await, 403);
+        let upgrade = format!(
+            "Origin: http://{evil}\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        );
+        assert_eq!(status_for_host(server.addr, "/api/ws", &evil, &upgrade).await, 403);
+        assert_eq!(status_for_host(server.addr, "/", "127.0.0.1.evil.example", "").await, 403);
+        assert_eq!(status_for_host(server.addr, "/api/health", &evil, "").await, 200);
+        server.shutdown().await;
+
+        // With a token the name does not matter: the page can't have the credential.
+        let tmp = tempfile::tempdir().unwrap();
+        let server = start_with(Some("secret-token-123".into()), tmp.path()).await;
+        assert_eq!(
+            status_for_host(server.addr, "/", "other.example", "Authorization: Bearer secret-token-123\r\n").await,
+            200
+        );
+        server.shutdown().await;
+    }
+
+    #[test]
+    fn allowed_hosts_are_names_without_a_port() {
+        assert_eq!(parse_allowed_hosts("ide.example.com, Box:8443").unwrap(), ["ide.example.com", "box"]);
+        for bad in ["", " , ", "https://ide.example.com", "*.example.com", "a b"] {
+            assert!(parse_allowed_hosts(bad).is_err(), "{bad:?}");
+        }
+    }
+
     #[tokio::test]
     async fn supersedes_previous_tab_on_same_window_without_affecting_other_windows() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2142,6 +2483,7 @@ mod tests {
                 trust_project: true,
                 auth_token: None,
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2198,6 +2540,7 @@ mod tests {
                 trust_project: false,
                 auth_token: Some("server-token".into()),
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2239,6 +2582,7 @@ mod tests {
                 trust_project: false,
                 auth_token: Some("server-token".into()),
                 credentials: Some(WebCredentials { username: "user".into(), password: "user".into() }),
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2298,6 +2642,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("tok-abc".into()),
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2335,6 +2680,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("token-run-1".into()),
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir.clone(),
         )
@@ -2386,6 +2732,7 @@ mod tests {
                 trust_project: true,
                 auth_token: Some("token-run-2".into()),
                 credentials: None,
+                allowed_hosts: Vec::new(),
             },
             home_dir,
         )
@@ -2403,5 +2750,259 @@ mod tests {
         assert_eq!(status, 302);
 
         server2.shutdown().await;
+    }
+
+    /// A client that finishes Hello and then stops reading must be disconnected once the
+    /// outbound byte budget is full. The subscription is dropped and an in-flight request
+    /// is cancelled. Queueing past that budget means the session is still unbounded.
+    #[tokio::test]
+    async fn stopped_reader_is_unsubscribed_within_the_outbound_byte_budget() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let budget_slots = WS_WRITE_SLOTS;
+        let started = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut dispatcher = Dispatcher::default();
+        {
+            let started = started.clone();
+            let cancelled = cancelled.clone();
+            dispatcher.add("block_until_cancel", crate::catalogue::TrustClass::Always, move |call| {
+                let started = started.clone();
+                let cancelled = cancelled.clone();
+                async move {
+                    let id = call.arg::<ide_core::RequestId>("request")?;
+                    let token = call.host.begin_request(id);
+                    started.store(true, Ordering::Release);
+                    token.cancelled().await;
+                    cancelled.store(true, Ordering::Release);
+                    Ok(())
+                }
+            });
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let hub = Arc::new(WebEventHub::default());
+        let host = Arc::new(Host::new(HostConfig {
+            sink_for: Box::new({
+                let hub = hub.clone();
+                move |window| hub.sink_for(window.to_owned())
+            }),
+            ..HostConfig::for_test(tmp.path())
+        }));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let state = Arc::new(ServerState {
+            host,
+            dispatcher,
+            shell: Arc::new(commands::WebShellState::new(tmp.path(), None, false)),
+            hub: hub.clone(),
+            web_dir: tmp.path().to_path_buf(),
+            base_path: None,
+            auth_token: None,
+            credentials: None,
+            allowed_hosts: Vec::new(),
+            login_attempts: LoginAttempts::default(),
+            session: "test-session".into(),
+            instance: "test-instance".into(),
+            shutdown: shutdown_rx,
+        });
+
+        // Small buffer: the writer blocks as soon as the client stops reading, so further
+        // events sit in the session queue instead of draining.
+        let (client_io, server_io) = tokio::io::duplex(64);
+        let session = tokio::spawn(serve_ws_session(server_io, state.clone()));
+        let mut client = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            client
+                .send(WsMessage::Text(json!({ "type": "hello", "window": "main" }).to_string().into()))
+                .await
+                .unwrap();
+            let ready = next_text(&mut client).await;
+            let ready: Value = serde_json::from_str(&ready).unwrap();
+            assert_eq!(ready["type"], "ready");
+            client
+                .send(WsMessage::Text(
+                    json!({
+                        "type": "invoke",
+                        "id": 1,
+                        "cmd": "block_until_cancel",
+                        "args": { "request": 7 }
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("websocket hello");
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !started.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("request started");
+        assert_eq!(window_subscribers(&hub, "main"), 1);
+
+        // Stop reading. Hold the socket open so the server is not told the client left.
+        let sent = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut sent = 0usize;
+            loop {
+                if window_subscribers(&hub, "main") == 0 {
+                    return sent;
+                }
+                hub.emit(
+                    Some("main"),
+                    IdeEvent::Notify {
+                        level: ide_core::event::NotifyLevel::Info,
+                        title: "tick".into(),
+                        body: Some("x".repeat(128)),
+                    },
+                );
+                sent += 1;
+                if sent > budget_slots + 1 {
+                    return sent;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("event flood");
+
+        assert_eq!(
+            window_subscribers(&hub, "main"),
+            0,
+            "still subscribed after {sent} events; budget is {budget_slots} slots"
+        );
+        assert!(sent <= budget_slots + 1, "queued {sent} events past the {budget_slots}-slot outbound budget");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !cancelled.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("in-flight request cancelled");
+        tokio::time::timeout(Duration::from_secs(2), session).await.expect("session ended").unwrap();
+        drop(client);
+        drop(shutdown_tx);
+    }
+
+    fn window_subscribers(hub: &WebEventHub, window: &str) -> usize {
+        hub.subscribers.read().get(window).map(|list| list.len()).unwrap_or(0)
+    }
+
+    async fn next_text<S>(client: &mut WebSocketStream<S>) -> String
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        loop {
+            match client.next().await.unwrap().unwrap() {
+                WsMessage::Text(text) => return text.to_string(),
+                WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
+                other => panic!("expected a text frame, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn write_progress_timeout_fires_when_no_bytes_are_accepted() {
+        use tokio::io::AsyncWriteExt;
+
+        let (_client, server) = tokio::io::duplex(1);
+        let mut writer = WriteProgress::new(server, Duration::from_secs(10));
+        let started = tokio::time::Instant::now();
+        let error = writer.write_all(&[0u8; 64]).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() >= WS_WRITE_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn write_progress_timeout_allows_a_frame_that_keeps_making_progress() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const CHUNK: usize = 64 * 1024;
+        let (mut client, server) = tokio::io::duplex(CHUNK);
+        let payload = vec![b'x'; 8 * CHUNK];
+        let len = payload.len();
+        let write = tokio::spawn(async move {
+            let mut writer = WriteProgress::new(server, Duration::from_secs(1));
+            writer.write_all(&payload).await.unwrap();
+            writer.flush().await.unwrap();
+        });
+        let mut received = vec![0u8; len];
+        for chunk in received.chunks_mut(CHUNK) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            client.read_exact(chunk).await.unwrap();
+        }
+        write.await.unwrap();
+        assert_eq!(received, vec![b'x'; len]);
+    }
+
+    /// The sink web mode gives a window.
+    fn sink_under_test(hub: &Arc<WebEventHub>) -> SharedSink {
+        WebEventHub::window_sinks(hub, tokio::runtime::Handle::current()).sink("main")
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_diagnostics_does_not_disconnect_a_slow_browser() {
+        const FILES: usize = 5_000;
+        let tmp = tempfile::tempdir().unwrap();
+        let hub = Arc::new(WebEventHub::default());
+        let host = Arc::new(Host::new(HostConfig::for_test(tmp.path())));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let state = Arc::new(ServerState {
+            host,
+            dispatcher: Dispatcher::default(),
+            shell: Arc::new(commands::WebShellState::new(tmp.path(), None, false)),
+            hub: hub.clone(),
+            web_dir: tmp.path().to_path_buf(),
+            base_path: None,
+            auth_token: None,
+            credentials: None,
+            allowed_hosts: Vec::new(),
+            login_attempts: LoginAttempts::default(),
+            session: "test-session".into(),
+            instance: "test-instance".into(),
+            shutdown: shutdown_rx,
+        });
+
+        let (client_io, server_io) = tokio::io::duplex(64);
+        let session = tokio::spawn(serve_ws_session(server_io, state));
+        let mut client = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+        client.send(WsMessage::Text(json!({ "type": "hello", "window": "main" }).to_string().into())).await.unwrap();
+        let ready: Value = serde_json::from_str(&next_text(&mut client).await).unwrap();
+        assert_eq!(ready["type"], "ready");
+
+        let sink = sink_under_test(&hub);
+        for file in 0..FILES {
+            sink.emit(IdeEvent::Diagnostics {
+                path: format!("/p/{file}.rs").as_str().into(),
+                source: "rust-analyzer".into(),
+                items: Vec::new(),
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(window_subscribers(&hub, "main"), 1, "a client that is only slow was disconnected");
+
+        let mut received = HashSet::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while received.len() < FILES {
+                let message: Value = serde_json::from_str(&next_text(&mut client).await).unwrap();
+                if message["type"] != "event" {
+                    continue;
+                }
+                let event: IdeEvent = serde_json::from_value(message["event"].clone()).unwrap();
+                if let IdeEvent::Diagnostics { path, .. } = event {
+                    received.insert(path);
+                }
+            }
+        })
+        .await
+        .expect("diagnostics of every file");
+        drop(client);
+        drop(shutdown_tx);
+        session.abort();
     }
 }

@@ -35,7 +35,7 @@ const A_MOMENT: Duration = Duration::from_millis(300);
 impl Fixture {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         for name in ["inventory", "billing", "orders"] {
             std::fs::create_dir_all(base.join(name).join("parts")).unwrap();
             std::fs::write(base.join(name).join("notes.txt"), "stock\n").unwrap();

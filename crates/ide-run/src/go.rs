@@ -21,6 +21,9 @@ pub fn plan(root: &Path, config: &RunConfig) -> IdeResult<Option<Plan>> {
     let get = |key: &str| p.get(key).map(String::as_str).unwrap_or("");
     let module = root.join(if get("module").is_empty() { "." } else { get("module") });
     let mut build = config.clone();
+    // Only the program runs elevated: the compiler does not need UAC and a build
+    // prompt would precede every run.
+    build.extras.elevated = false;
     build.cwd = Some(module.clone().into());
     let test = get("goKind") == "test";
     if get("scope") == "directory" {
@@ -270,7 +273,7 @@ pub fn prepare_test_file(root: &Path, config: &mut RunConfig) -> IdeResult<()> {
         .iter()
         .position(|a| a == target)
         .ok_or_else(|| IdeError::invalid("Go test file target is missing"))?;
-    config.args[at] = dunce::canonicalize(dir)?.to_string_lossy().into_owned();
+    config.args[at] = ide_core::canonicalize(dir)?.to_string_lossy().into_owned();
     exclude_tests(&mut config.args, &exclusions, false);
     Ok(())
 }

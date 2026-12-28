@@ -23,7 +23,7 @@ const severityIcons = [
   { severity: "error", icon: "error", tone: "error" },
   { severity: "warning", icon: "warning", tone: "warning" },
   { severity: "info", icon: "warning", tone: "weak" },
-  { severity: "typo", icon: "info", tone: "typo" },
+  { severity: "typo", icon: "typo", tone: "typo" },
 ] as const;
 const MIN_EXPANDED_WIDTH = 360;
 

@@ -13,8 +13,9 @@ use crate::server::{Running, Server};
 use crate::text::DocText;
 use crate::types::{HierarchyItem, ReferencesIncomplete};
 use crate::{DocSnap, LspManager, Target};
-use futures::{StreamExt, TryFutureExt};
+use futures::StreamExt;
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
+use ide_jsonrpc::{Peer, PreparedNotify};
 use lsp_types as lsp;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -30,6 +31,8 @@ pub const MAX_CANDIDATES: usize = 300;
 const MAX_SCOPE_CANDIDATES: usize = 5000;
 /// Larger files (generated code, bundles) are not opened.
 const MAX_CANDIDATE_BYTES: u64 = 1 << 20;
+/// Source text serialised into one `didOpen` batch outside the documents lock.
+const TRANSIENT_OPEN_BATCH_BYTES: usize = 4 << 20;
 /// How long a search that found nothing waits for a server to finish indexing.
 const INDEX_WAIT: Duration = Duration::from_secs(10);
 /// Optional server command: candidate URIs in, already analysed candidate URIs out.
@@ -136,24 +139,39 @@ impl LspManager {
     {
         let indexing = t.server.indexing();
         // gopls searches the view of the file asked about; files opened for it only get views of
-        // their own (see `go_scope`).
-        let word = search_word(snap, pos).filter(|_| t.caps().open_close && snap.language.as_str() != "go");
+        // their own (see `go_scope`). Roslyn with `--autoLoadProjects` already analyses the whole
+        // loaded solution/projects, and transiently opening hundreds of files triggers expensive
+        // FileBasedPrograms reloads and redundant references queries.
+        let roslyn_workspace =
+            t.server.name == crate::roslyn::NAME && t.run.workspace_projects.load(std::sync::atomic::Ordering::Acquire);
+        let word = search_word(snap, pos)
+            .filter(|_| t.caps().open_close && snap.language.as_str() != "go" && !roslyn_workspace);
         let tsserver_scope = self.tsserver_scope_target(t);
         let reports_scope = has_command(t, COVERED_FILES) || tsserver_scope.is_some();
         let limit = if reports_scope { MAX_SCOPE_CANDIDATES } else { MAX_CANDIDATES };
         let widening = word.is_some() && self.candidates_hook.read().is_some();
-        let initial = query().map_ok(|first| {
-            // A retry replaces the initial answer, including any virtual locations.
-            let retry = indexing && covered(&first).is_empty();
-            if widening && !retry && !cancel.is_cancelled() {
-                first_found(&first);
+        let candidates_cancel = cancel.child_token();
+        let _candidates_guard = candidates_cancel.clone().drop_guard();
+        let initial = async {
+            match query().await {
+                Ok(first) => {
+                    // A retry replaces the initial answer, including any virtual locations.
+                    let retry = indexing && covered(&first).is_empty();
+                    if widening && !retry && !cancel.is_cancelled() {
+                        first_found(&first);
+                    }
+                    Ok((first, retry))
+                }
+                Err(e) => {
+                    candidates_cancel.cancel();
+                    Err(e)
+                }
             }
-            (first, retry)
-        });
+        };
         let candidates = async {
             let w = word?;
-            let skip = if reports_scope { self.covered_roots(t, cancel).await } else { Vec::new() };
-            self.candidates(t, w, limit, skip, cancel).await
+            let skip = if reports_scope { self.covered_roots(t, &candidates_cancel).await } else { Vec::new() };
+            self.candidates(t, w, limit, skip, &candidates_cancel).await
         };
         let (first, candidates) = futures::join!(initial, candidates);
         let (mut first, retry) = first?;
@@ -222,8 +240,7 @@ impl LspManager {
         let roots: IdeResult<Vec<String>> =
             self.call(t, "workspace/executeCommand", params, Some(cancel), crate::DEFAULT_TIMEOUT).await;
         match roots {
-            // java-usages answers Java's `file:/p`.
-            Ok(roots) => roots.iter().filter_map(|uri| crate::jdtls::project_path(uri)).collect(),
+            Ok(roots) => roots.iter().filter_map(|uri| crate::uri::uri_to_path(uri)).collect(),
             Err(e) => {
                 tracing::debug!("{}: covered roots unavailable: {}", t.server.name, e.message);
                 Vec::new()
@@ -342,7 +359,7 @@ impl LspManager {
         let files = tokio::task::spawn_blocking(move || {
             let cancelled = || stop.is_cancelled();
             let read = |path: &Path| {
-                if let Some(text) = dunce::canonicalize(path).ok().and_then(|key| open.get(&key)) {
+                if let Some(text) = ide_core::canonicalize(path).ok().and_then(|key| open.get(&key)) {
                     return Some(text.as_str().to_owned());
                 }
                 std::fs::read_to_string(path).ok()
@@ -526,7 +543,7 @@ impl LspManager {
                     if cancel.is_cancelled() {
                         break;
                     }
-                    let canonical = dunce::canonicalize(&f).unwrap_or_else(|_| f.clone());
+                    let canonical = ide_core::canonicalize(&f).unwrap_or_else(|_| f.clone());
                     if open.contains(&canonical) {
                         continue;
                     }
@@ -550,30 +567,99 @@ impl LspManager {
         if cancel.is_cancelled() {
             return guard;
         }
-        let docs = self.docs.lock();
-        for (path, canonical, text) in read {
-            if docs.values().any(|d| d.canonical == canonical) {
-                continue;
+        let mut rest = read.into_iter();
+        loop {
+            if cancel.is_cancelled() || !same_generation(t) {
+                return guard;
             }
-            let uri = crate::uri::path_to_uri(&path);
-            let language = self.languages.detect(&path, text.lines().next());
-            if language.as_str() == "razor" && t.server.name == crate::razor::ROSLYN {
-                self.open_razor_document(uri.as_str(), false);
-                guard.razor.push(uri.clone());
-            }
-            if t.server.hold_transient(&path, t.run.generation) {
-                let language = self.languages.server_language_id(&language, &t.server.name);
-                let params = json!({
-                    "textDocument": { "uri": uri, "languageId": language, "version": 0, "text": text }
-                });
-                if let Err(e) = t.run.peer.notify("textDocument/didOpen", params) {
-                    tracing::debug!("{}: didOpen: {e}", t.server.name);
+            let mut batch = Vec::new();
+            let mut bytes = 0usize;
+            for (path, canonical, text) in rest.by_ref() {
+                bytes = bytes.saturating_add(text.len());
+                batch.push(prepare_transient_open(self, t, path, canonical, text));
+                if bytes >= TRANSIENT_OPEN_BATCH_BYTES {
+                    break;
                 }
             }
-            guard.files.push((path, uri));
+            if batch.is_empty() {
+                break;
+            }
+            // Recheck open state and generation, then enqueue the bytes prepared above.
+            // Sending after releasing `docs` without this recheck could put a transient
+            // `didOpen` after the user's `didClose`/`didOpen` of the same file.
+            let docs = self.docs.lock();
+            for prepared in batch {
+                if cancel.is_cancelled() || !same_generation(t) {
+                    break;
+                }
+                if docs.values().any(|d| d.canonical == prepared.canonical) {
+                    continue;
+                }
+                if prepared.language.as_str() == "razor" && t.server.name == crate::razor::ROSLYN {
+                    self.open_razor_document(prepared.uri.as_str(), false);
+                    guard.razor.push(prepared.uri.clone());
+                }
+                if t.server.hold_transient(&prepared.path, t.run.generation) {
+                    send_prepared_did_open(&t.run.peer, &t.server.name, prepared.message);
+                }
+                guard.files.push((prepared.path, prepared.uri));
+            }
         }
         guard
     }
+}
+
+fn same_generation(t: &Target) -> bool {
+    t.server.running().is_some_and(|run| run.generation == t.run.generation)
+}
+
+struct PreparedTransientOpen {
+    path: PathBuf,
+    canonical: PathBuf,
+    uri: lsp::Uri,
+    language: LanguageId,
+    message: Result<PreparedNotify, ide_jsonrpc::RpcError>,
+}
+
+fn prepare_transient_open(
+    mgr: &LspManager,
+    t: &Target,
+    path: PathBuf,
+    canonical: PathBuf,
+    text: String,
+) -> PreparedTransientOpen {
+    let uri = crate::uri::path_to_uri(&path);
+    let language = mgr.languages.detect(&path, text.lines().next());
+    let language_id = mgr.languages.server_language_id(&language, &t.server.name);
+    let params = json!({
+        "textDocument": { "uri": uri, "languageId": language_id, "version": 0, "text": text }
+    });
+    PreparedTransientOpen {
+        path,
+        canonical,
+        uri,
+        language,
+        message: Peer::prepare_notify("textDocument/didOpen", params),
+    }
+}
+
+fn send_prepared_did_open(peer: &Peer, server: &str, message: Result<PreparedNotify, ide_jsonrpc::RpcError>) {
+    match message.and_then(|prepared| peer.send_prepared(prepared)) {
+        Ok(()) => {}
+        Err(e) => tracing::debug!("{server}: didOpen: {e}"),
+    }
+}
+
+fn prepare_hold_open(
+    files: &TransientFiles<'_>,
+    path: &Path,
+    language: &LanguageId,
+    text: &str,
+) -> Result<PreparedNotify, ide_jsonrpc::RpcError> {
+    let uri = crate::uri::path_to_uri(path);
+    let language_id = files.mgr.languages.server_language_id(language, &files.server.name);
+    let params = json!({ "textDocument": { "uri": uri, "languageId": language_id, "version": 0, "text": text } });
+    Peer::prepare_notify("textDocument/didOpen", params)
 }
 
 /// A separate URI in the source directory, with the language's existing extension.
@@ -625,6 +711,7 @@ impl TransientFiles<'_> {
     /// server sees: not held by another request (which may have sent other text) nor opened
     /// by an editor. False when it was left alone.
     pub(crate) fn hold_alone(&mut self, path: &Path, language: &LanguageId, text: &str) -> bool {
+        let prepared = prepare_hold_open(self, path, language, text);
         let docs = self.mgr.docs.lock();
         let opened = docs.values().any(|d| {
             d.path == path && d.servers.iter().any(|a| a.server.id == self.server.id && a.opened_gen.is_some())
@@ -632,7 +719,10 @@ impl TransientFiles<'_> {
         if opened || self.server.holds_transient(path) {
             return false;
         }
-        self.hold_locked(path, language, text, false);
+        if self.server.running().is_none_or(|run| run.generation != self.run.generation) {
+            return false;
+        }
+        self.hold_locked(path, language, prepared, false);
         true
     }
 
@@ -643,8 +733,9 @@ impl TransientFiles<'_> {
         text: &str,
         diagnostics: bool,
     ) -> Option<tokio::sync::watch::Receiver<Vec<lsp::Diagnostic>>> {
+        let prepared = prepare_hold_open(self, path, language, text);
         let _docs = self.mgr.docs.lock();
-        self.hold_locked(path, language, text, diagnostics)
+        self.hold_locked(path, language, prepared, diagnostics)
     }
 
     /// [`Self::hold_file`] under the documents lock.
@@ -652,10 +743,14 @@ impl TransientFiles<'_> {
         &mut self,
         path: &Path,
         language: &LanguageId,
-        text: &str,
+        prepared: Result<PreparedNotify, ide_jsonrpc::RpcError>,
         diagnostics: bool,
     ) -> Option<tokio::sync::watch::Receiver<Vec<lsp::Diagnostic>>> {
         let uri = crate::uri::path_to_uri(path);
+        if self.server.running().is_none_or(|run| run.generation != self.run.generation) {
+            self.files.push((path.to_owned(), uri));
+            return diagnostics.then(|| self.server.watch_transient_diagnostics(path));
+        }
         if language.as_str() == "razor" && self.server.name == crate::razor::ROSLYN {
             self.mgr.open_razor_document(uri.as_str(), false);
             self.razor.push(uri.clone());
@@ -663,11 +758,7 @@ impl TransientFiles<'_> {
         let open = self.server.hold_transient(path, self.run.generation);
         let receiver = diagnostics.then(|| self.server.watch_transient_diagnostics(path));
         if open {
-            let language = self.mgr.languages.server_language_id(language, &self.server.name);
-            let params = json!({ "textDocument": { "uri": uri, "languageId": language, "version": 0, "text": text } });
-            if let Err(e) = self.run.peer.notify("textDocument/didOpen", params) {
-                tracing::debug!("{}: didOpen: {e}", self.server.name);
-            }
+            send_prepared_did_open(&self.run.peer, &self.server.name, prepared);
         }
         self.files.push((path.to_owned(), uri));
         receiver

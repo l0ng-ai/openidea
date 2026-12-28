@@ -89,16 +89,23 @@ function dataSourceElements(xml: string | undefined, components: string[]): Elem
     .flatMap((component) => Array.from(component.children).filter((node) => node.tagName === "data-source"));
 }
 
-function expandPath(value: string, home: string | undefined): string | null {
-  const path = home ? value.replaceAll("$USER_HOME$", () => home.replace(/[/\\]+$/, "")) : value;
+interface PathMacros {
+  home?: string;
+  projectDir?: string;
+}
+
+function expandPath(value: string, macros: PathMacros): string | null {
+  let path = value;
+  for (const [name, dir] of [
+    ["$USER_HOME$", macros.home],
+    ["$PROJECT_DIR$", macros.projectDir],
+  ] as const) {
+    if (dir) path = path.replaceAll(name, () => dir.replace(/[/\\]+$/, ""));
+  }
   return /\$[A-Za-z_][\w.-]*\$/.test(path) ? null : path;
 }
 
-function sqliteSource(
-  urlPath: string,
-  workingDir: string | null,
-  home: string | undefined,
-): Partial<DataSource> | null {
+function sqliteSource(urlPath: string, workingDir: string | null, macros: PathMacros): Partial<DataSource> | null {
   let file = urlPath;
   let readOnly = false;
   if (/^file:/i.test(file)) {
@@ -112,21 +119,27 @@ function sqliteSource(
       return null;
     }
   }
-  file = expandPath(file, home)?.replace(/^\/([A-Za-z]:[/\\])/, "$1") ?? "";
+  file = expandPath(file, macros)?.replace(/^\/([A-Za-z]:[/\\])/, "$1") ?? "";
   if (!file || file === ":memory:" || file.includes("\u0000")) return null;
   const absolute = /^(?:[/\\]|[A-Za-z]:[/\\])/;
   if (!absolute.test(file)) {
-    const directory = workingDir && expandPath(workingDir, home);
+    const directory = workingDir && expandPath(workingDir, macros);
     if (!directory || !absolute.test(directory) || /^[A-Za-z]:/.test(file)) return null;
     file = `${directory.replace(/[/\\]+$/, "")}/${file}`;
   }
   return { driver: "sqlite", file, readOnly };
 }
 
+/**
+ * Data sources of a JetBrains `dataSources.xml`: the IDE-wide one from exported settings, or a
+ * project's `.idea/dataSources.xml` when `projectDir` is given (`$PROJECT_DIR$` paths resolve against it
+ * and the sources stay project-scoped).
+ */
 export function parseJetbrainsDataSources(
   xml: string | undefined,
   localXml?: string,
   home?: string,
+  projectDir?: string,
 ): JetBrainsDataSourcesImport {
   const localUsers = new Map<string, string>();
   for (const el of dataSourceElements(localXml, ["dataSourceStorageLocal"])) {
@@ -146,7 +159,7 @@ export function parseJetbrainsDataSources(
     }
     const sqlite = /^(?:jdbc:)?sqlite3?:(.*)$/i.exec(url);
     const parsed = sqlite
-      ? sqliteSource(sqlite[1]!, childText(el, "working-dir"), home)
+      ? sqliteSource(sqlite[1]!, childText(el, "working-dir"), { home, projectDir })
       : (parseSourceUrl(url)?.source ?? { driver: "jdbc" as const, url, urlOnly: true });
     if (!parsed) {
       skipped++;
@@ -161,7 +174,7 @@ export function parseJetbrainsDataSources(
       name,
       user: localUsers.get(uuid) ?? sourceUser(el) ?? parsed.user ?? "",
       comment: childText(el, "remarks") ?? "",
-      global: true,
+      global: !projectDir,
     };
     sources.push(source);
   }

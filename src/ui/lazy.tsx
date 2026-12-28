@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useState, type ComponentType, type FunctionComponent } from "react";
 
 /** Loaders of the components that opted into `prefetch`, in registration order. */
 const prefetched: Array<() => Promise<unknown>> = [];
@@ -6,14 +6,14 @@ const prefetched: Array<() => Promise<unknown>> = [];
 type LazyOptions = {
   /**
    * Load this component's code in the background after start-up (see
-   * `prefetchLazyComponents`). Set it only for views most users open early, where
-   * a blank first frame would be noticeable; every prefetched chunk costs
-   * download, parse and heap in every window, opened or not.
+   * `prefetchLazyComponents`). Only for small popups opened by a shortcut and typed into at once:
+   * a prefetched chunk costs parse time and heap in every session, opened or not. A view with a
+   * button loads ahead with {@link preloadLazy} when the pointer reaches it.
    */
   prefetch?: boolean;
 };
 
-export type LazyComponent<P extends object = Record<string, never>> = ComponentType<P> & {
+export type LazyComponent<P extends object = Record<string, never>> = FunctionComponent<P> & {
   preload(): Promise<ComponentType<P>>;
 };
 
@@ -58,6 +58,12 @@ export function lazyComponent<P extends object>(
   return LazyComponent;
 }
 
+/** Starts loading `component`, if it is lazy, before the click that shows it. */
+export function preloadLazy(component: object | undefined): void {
+  // A failed load is tried again, and reported, when the component renders.
+  if (component && "preload" in component) (component as LazyComponent).preload().catch(() => {});
+}
+
 /**
  * A lazy component first mounted when `useShown()` holds (a dialog opens), so an
  * always-registered overlay doesn't load its code at start-up. It stays mounted
@@ -85,10 +91,25 @@ export function lazyWhen<P extends object>(
 export function prefetchLazyComponents(): () => void {
   let cancelled = false;
   let next = 0;
+  let stopWaiting: (() => void) | undefined;
   const idle = (f: () => void) =>
     typeof requestIdleCallback === "function" ? requestIdleCallback(f, { timeout: 10_000 }) : setTimeout(f, 200);
   const step = () => {
     if (cancelled || next >= prefetched.length) return;
+    // A hidden window pays no background download/parse/heap until it is actually shown.
+    if (document.hidden) {
+      if (!stopWaiting) {
+        const onVisible = () => {
+          if (document.hidden) return;
+          stopWaiting?.();
+          stopWaiting = undefined;
+          idle(step);
+        };
+        document.addEventListener("visibilitychange", onVisible);
+        stopWaiting = () => document.removeEventListener("visibilitychange", onVisible);
+      }
+      return;
+    }
     void prefetched[next++]!()
       .catch(() => {})
       .finally(() => idle(step));
@@ -96,5 +117,6 @@ export function prefetchLazyComponents(): () => void {
   idle(step);
   return () => {
     cancelled = true;
+    stopWaiting?.();
   };
 }

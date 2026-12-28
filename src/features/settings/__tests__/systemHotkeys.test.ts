@@ -129,6 +129,25 @@ describe("maybeWarnSystemHotkeys", () => {
     }
   });
 
+  it("doesn't probe once Don't Show Again muted its notification", async () => {
+    useKeymap.setState({ overrides: { "t.probe": ["Alt+Shift+R"] } });
+    systemProbeHotkeys.mockResolvedValue(ok(["Alt+Shift+R"]));
+    const settings = useProject.getState().settings;
+    useProject.setState({
+      settings: {
+        ...settings,
+        notifications: { muted: [{ id: SYSTEM_HOTKEY_KEY, title: "Some shortcuts are already used by another app" }] },
+      },
+    } as never);
+    try {
+      await maybeWarnSystemHotkeys();
+      expect(systemProbeHotkeys).not.toHaveBeenCalled();
+      expect(notes).toEqual([]);
+    } finally {
+      useProject.setState({ settings } as never);
+    }
+  });
+
   it("skips probing in secondary project windows and auxiliary windows", async () => {
     useKeymap.setState({ overrides: { "t.probe": ["Alt+Shift+R"] } });
     systemProbeHotkeys.mockResolvedValue(ok(["Alt+Shift+R"]));

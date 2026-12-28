@@ -15,30 +15,38 @@ The program runs in the Run tool window as usual. If the profiler is missing, a 
 
 ## Supported runtimes
 
-| Runtime         | Configurations                                                            | Profiler                                                                                        | Platforms    |
-| --------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------ |
-| Node.js         | `node`, `npx`, `tsx`, `ts-node` programs and npm, pnpm or yarn scripts    | `node --cpu-prof` (set through `NODE_OPTIONS`, so every Node.js process of the run is profiled) | All          |
-| Python          | scripts, modules, pytest                                                  | yappi, else `py-spy record`, else cProfile (see below)                                          | All          |
-| JVM             | configurations that start `java`, such as Application and JAR Application | async-profiler agent (set through `JAVA_TOOL_OPTIONS`)                                          | macOS, Linux |
-| .NET            | .NET Project configurations                                               | `dotnet-trace collect`                                                                          | All          |
-| Rust            | `cargo run`                                                               | `perf record -g`                                                                                | Linux        |
-| Native programs | native configurations                                                     | `perf record -g`                                                                                | Linux        |
+| Runtime         | Configurations                                                                          | Profiler                                                                                        | Platforms |
+| --------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------- |
+| Node.js         | `node`, `npx`, `tsx`, `ts-node` programs and npm, pnpm or yarn scripts                  | `node --cpu-prof` (set through `NODE_OPTIONS`, so every Node.js process of the run is profiled) | All       |
+| Python          | scripts, modules, pytest                                                                | yappi, else `py-spy record`, else cProfile (see below)                                          | All       |
+| JVM             | configurations that start `java`, such as Application and JAR Application               | async-profiler agent (set through `JAVA_TOOL_OPTIONS`), else Java Flight Recorder               | All       |
+| Gradle          | Gradle configurations that run programs, such as `run`, `bootRun` or Loom's `runClient` | Java Flight Recorder in each `JavaExec` task                                                    | All       |
+| .NET            | .NET Project configurations                                                             | `dotnet-trace collect`                                                                          | All       |
+| Rust            | `cargo run`                                                                             | `perf record -g`                                                                                | Linux     |
+| Native programs | native configurations                                                                   | `perf record -g`                                                                                | Linux     |
 
 Setting up the profilers:
 
 - **yappi**: when the run's interpreter can import it, Profile uses it (Settings › Python › Profiler › Automatic). It profiles every thread on the wall clock, so a coroutine's time includes its awaits, and the snapshot has a thread selector: **All threads merged** or one thread (the 64 busiest are listed). On the wall clock a thread that only waits counts as busy and threads overlap, so merged times can exceed the run's duration. Choosing yappi when it is missing offers `python -m pip install yappi`.
 - **py-spy**: the IDE looks next to the project's interpreter first, then on the search path. Without a package manager it offers `python -m pip install py-spy`.
-- **async-profiler**: unpack a release from [async-profiler releases](https://github.com/async-profiler/async-profiler/releases) and put its `bin/asprof` on the `PATH`, or set `ASYNC_PROFILER_HOME` to the unpacked folder. The IDE cannot install it for you.
+- **async-profiler**: unpack a release from [async-profiler releases](https://github.com/async-profiler/async-profiler/releases) and put its `bin/asprof` on the `PATH`, or set `ASYNC_PROFILER_HOME` to the unpacked folder. The IDE cannot install it for you. Profiling live objects needs it.
+- **Java Flight Recorder (JFR)**: part of the JDK (8u262, 11 and newer), so nothing needs installing. Profile uses it on Windows, where async-profiler does not run, and on macOS and Linux when async-profiler is not installed. The JVM writes the recording when the program exits. On Windows, where Stop ends the program at once, the IDE first asks the JVM to write the recording with `jcmd` from the program's JDK, so the samples recorded until Stop are shown; a program run with a JRE has no `jcmd`, so let it exit by itself. **Profile '…' Allocations** shows JFR's allocation samples, with sizes in bytes. For a Gradle configuration an init script adds the recording to every `JavaExec` task the build runs, not to Gradle's own JVMs or to `Test` tasks; it works with the configuration cache. When the build runs several such tasks, each writes its own recording and the snapshot merges them.
 - **dotnet-trace**: a .NET tool; when it is missing, the notification offers **Install**, which installs it from the tool registry (it needs the .NET 8 SDK or newer). A dotnet-trace already on `PATH` must be 9.0.661903 or newer. It samples every thread of the program; only time spent running .NET code counts, so a thread that waits or sleeps adds nothing. Frames are not linked to source files.
 - **perf**: install your distribution's `linux-tools` / `linux-perf` package.
 
-Not supported: Bun and Deno programs, JVM programs on Windows, native programs and `cargo run` on macOS and Windows, and Maven or Gradle configurations.
+Not supported: Bun and Deno programs, live objects of JVM programs on Windows, native programs and `cargo run` on macOS and Windows, Maven configurations, Gradle test runs, and live objects of Gradle runs.
 
 ## Profile Python allocations
 
 On macOS and Linux, **Profile '…' Allocations** runs a Python script, module or pytest configuration with [memray](https://github.com/bloomberg/memray) tracking its memory allocations. memray has to be installed in the project's interpreter; when it is missing, the notification offers the command that installs it. memray does not run on Windows.
 
 The snapshot shows what was allocated **at the moment memory use was highest**, by allocation stack, with sizes in bytes. Memory freed before that moment is not listed. Every Python object allocation is tracked, so the program runs slower than usual. Only the profiled process is tracked, not its child processes.
+
+## Open a snapshot file
+
+Profiles recorded outside the IDE open in the same views: V8 `.cpuprofile` files (`node --cpu-prof`, Chrome DevTools), cProfile `.pstats`, `.pstat` and `.prof` files, and Java Flight Recorder `.jfr` recordings (`java -XX:StartFlightRecording`, JDK Mission Control, a server). Run **Open Snapshot…** from Find Action, or right-click the files in the Project view and choose **Open in Profiler**. A `.jfr` file also opens in the Profiler when you open it from the Project view, **Go to File**, **File › Open** or by dropping it on the window, unless Settings › Editor › File Types associates `.jfr` with another application.
+
+A recording opens as a CPU snapshot (`jdk.ExecutionSample` events) and, when it also has allocation samples (`jdk.ObjectAllocationSample`, or the TLAB allocation events of JDK 15 and older), as an allocations snapshot beside it. The JDK's `default` and `profile` settings record both. A recording without them opens with a message naming the events it lacks. Classes of the open project link to their sources. A recording copied while the JVM was still writing it opens with the chunks before the unfinished one.
 
 ## Read the results
 

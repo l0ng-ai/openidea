@@ -19,6 +19,7 @@ import { ProviderAcquisitions } from "@/workbench/providerAcquisition";
 import { registerConversions } from "./convert";
 import { connectJupyterServer, JupyterServerDialog, removeJupyterServer } from "./jupyterServer";
 import { registerRunCellActions } from "./runCell";
+import { registerSplitMergeActions } from "./splitMerge";
 import {
   closeNotebook,
   existingNotebookSession,
@@ -68,6 +69,7 @@ export function activate(): () => void {
   const disposers = [
     registerConversions(),
     registerRunCellActions(),
+    registerSplitMergeActions(),
     registerToolWindow({
       id: VARIABLES,
       title: "Jupyter Variables",

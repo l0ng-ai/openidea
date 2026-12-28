@@ -29,6 +29,8 @@ export const intellijWindows: Record<string, string[]> = {
   "navigate.fileStructure": ["Ctrl+F12"],
   "navigate.nextError": ["F2"],
   "navigate.prevError": ["Shift+F2"],
+  "emmet.nextEditPoint": ["Alt+Shift+]"],
+  "emmet.previousEditPoint": ["Alt+Shift+["],
   "navigate.callHierarchy": ["Ctrl+Alt+H"],
   "navigate.typeHierarchy": ["Ctrl+H"],
   // Shared with Shelve Silently, which only takes it in the Commit and Git tool windows.
@@ -80,13 +82,16 @@ export const intellijWindows: Record<string, string[]> = {
   "find.inPath": ["Ctrl+Shift+F"],
   "find.replaceInPath": ["Ctrl+Shift+R"],
   "find.usages": ["Alt+F7"],
+  "find.usagesInFile": ["Ctrl+F7"],
   "find.showUsages": ["Ctrl+Alt+F7"],
   "find.recentUsages": [],
+  "find.usagesSettings": ["Ctrl+Alt+Shift+F7"],
   "find.highlightUsages": ["Ctrl+Shift+F7"],
 
   // Code
   "code.completion": ["Ctrl+Space"],
   "code.smartTypeCompletion": ["Ctrl+Shift+Space"],
+  "editor.chooseLookupItemReplace": ["Tab"],
   "editor.inlineCompletion.trigger": ["Alt+\\"],
   "editor.inlineCompletion.accept": ["Tab"],
   "editor.inlineCompletion.acceptWord": ["Ctrl+Right"],
@@ -95,6 +100,7 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.inlineCompletion.previous": ["Alt+["],
   "code.parameterInfo": ["Ctrl+P"],
   "code.quickDocumentation": ["Ctrl+Q"],
+  "code.externalDocumentation": ["Shift+F1"],
   "code.quickDefinition": ["Ctrl+Shift+I"],
   "code.showIntentions": ["Alt+Enter"],
   "code.applyQuickFix": ["Alt+Shift+Enter"],
@@ -247,6 +253,7 @@ export const intellijWindows: Record<string, string[]> = {
   "refactor.inline": ["Ctrl+Alt+N"],
   "refactor.move": ["F6"],
   "refactor.safeDelete": ["Alt+Delete"],
+  "refactor.invertBoolean": [],
   "refactor.extractInterface": [],
   "refactor.extractTypeAlias": [],
   "refactor.pullMembersUp": [],
@@ -289,6 +296,7 @@ export const intellijWindows: Record<string, string[]> = {
   "file.reloadFromDisk": ["Ctrl+Alt+Y"],
   // Before the project view's Ctrl+Shift+C (Copy Absolute Path), which wins there.
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": [],
   "editor.copyPathReference": ["Ctrl+Shift+C"],
@@ -343,6 +351,8 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.toggleZen": [],
   // ToggleZenMode has no default.
   "view.toggleZenMode": [],
+  // TogglePresentationMode has no default.
+  "view.togglePresentationMode": [],
   "editor.toggleLineNumbers": [],
   "editor.toggleRenderedDocsForAll": [],
   "editor.toggleIndentGuides": [],
@@ -401,6 +411,8 @@ export const intellijWindows: Record<string, string[]> = {
   "debug.attachToProcess": ["Ctrl+Alt+F5"],
   "debug.setValue": ["F2"],
   "debug.markObject": ["F11"],
+  "debug.pinToTop": [],
+  "debug.addInlineWatch": [],
   "debug.moveWatchUp": ["Alt+Shift+Up"],
   "debug.moveWatchDown": ["Alt+Shift+Down"],
   "debug.jumpToTypeSource": ["Shift+F4"],
@@ -419,6 +431,12 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.reformatCommitMessage": ["Ctrl+Alt+L"],
   "vcs.update": ["Ctrl+T"],
   "vcs.rollback": ["Ctrl+Alt+Z"],
+  // The agent's change at the caret (keyWhen).
+  "agents.review.undoChange": ["Alt+Shift+Backspace"],
+  "agents.review.keepChange": ["Alt+Shift+K"],
+  "agents.review.keepFile": ["Alt+Shift+S"],
+  "agents.review.nextChange": ["Alt+Shift+PageDown"],
+  "agents.review.previousChange": ["Alt+Shift+PageUp"],
   "vcs.addToVcs": ["Ctrl+Alt+A"],
   "vcs.showDiff": ["Ctrl+D"],
   "vcs.log.changes.showDiff": ["Ctrl+D"],
@@ -467,6 +485,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Diff viewer (after Debug: F7 / ⇧F7 / F4 there win while a diff is focused)
   "editor.resetFontSize": [],
   "editor.resetFontSizeAll": [],
+  "merge.apply": ["Ctrl+Enter"],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": jumpToSource,
@@ -490,6 +509,9 @@ export const intellijWindows: Record<string, string[]> = {
   "code.pasteAsPlainText": ["Ctrl+Alt+Shift+V"],
   "code.copyAsPlainText": [],
   "code.copyAsRichText": [],
+  "markdown.exportHtml": [],
+  "file.exportToHtml": [],
+  "xml.generateDtd": [],
   "code.expressionTypeInfo": ["Ctrl+Shift+P"],
   "code.implementMethods": ["Ctrl+I"],
   "code.overrideMethods": ["Ctrl+O"],
@@ -522,6 +544,8 @@ export const intellijWindows: Record<string, string[]> = {
   "notebook.runCell": ["Ctrl+Enter"],
   "notebook.runCellSelectBelow": ["Shift+Enter"],
   "notebook.runCellInsertBelow": [],
+  "notebook.runAboveCells": [],
+  "notebook.runCellAndBelow": [],
   "python.console.executeSelection": ["Alt+Shift+E"],
   "db.nextResultTab": ["Alt+Right"],
   "db.previousResultTab": ["Alt+Left"],
@@ -531,11 +555,13 @@ export const intellijWindows: Record<string, string[]> = {
   "db.revertChanges": ["Ctrl+Alt+Z"],
   // Data editor (table editor / result grid), IDEA's Console.TableResult.* defaults.
   "db.reloadPage": ["Ctrl+F5"],
+  "db.autoRefresh": [],
   "db.firstPage": [],
   "db.previousPage": ["Ctrl+Alt+Up"],
   "db.nextPage": ["Ctrl+Alt+Down"],
   "db.lastPage": [],
   "db.addRow": ["Alt+Insert"],
+  "db.duplicateRows": ["Ctrl+D"],
   "db.deleteRows": ["Ctrl+Y", "Alt+Delete"],
   "db.restoreRows": [],
   // Revert Selected takes ⌥⌘Z while the selected rows have changes; Revert (everything) otherwise.
@@ -544,6 +570,8 @@ export const intellijWindows: Record<string, string[]> = {
   "db.exportData": [],
   "db.goToRelatedRows": [],
   "db.editCell": [],
+  // Shares Stop's shortcut, as in IDEA: only while the focused table or console runs a statement (after `run.stop`).
+  "db.cancelRunningStatements": ["Ctrl+F2"],
   "db.showToolWindow": [],
   "agents.newTask": ["Ctrl+Alt+Shift+I"],
   // Git Log / File History (outside popups): before the Agents input, which yields to a panel claiming Ctrl+L.
@@ -607,10 +635,18 @@ export const intellijWindows: Record<string, string[]> = {
   "find.popup.previousResult": ["Shift+F3", "Ctrl+Shift+L"],
   "find.popup.openResult": jumpToSource,
   "find.popup.recentSearches": ["Alt+Down"],
+  // After Go to Declaration, Save As, Copy Path and Toggle Case, whose keys these take in a Markdown file.
+  "markdown.toggleBold": ["Ctrl+B"],
+  "markdown.toggleItalic": ["Ctrl+I"],
+  "markdown.toggleStrikethrough": ["Ctrl+Shift+S"],
+  "markdown.toggleCodeSpan": ["Ctrl+Shift+C"],
+  "markdown.createLink": ["Ctrl+Shift+U"],
   // Search fields (find bar, Find in Files): last, so they win over editor keys while one is focused.
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Ctrl+Shift+Enter"],
   "find.field.recentSearches": ["Alt+Down"],
+  // Keep the tools' existing paste / raw paste shortcuts.
+  "tool.pasteFromHistory": ["Ctrl+Alt+Shift+V"],
   "editor.pasteHistory.paste": ["Enter"],
   "editor.pasteHistory.remove": ["Delete", "Backspace"],
 };

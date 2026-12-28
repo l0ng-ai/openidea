@@ -1,11 +1,12 @@
 /** Commit tool window state shared with actions (selection, message draft). */
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
+import { auxiliaryWindow } from "@/platform/auxWindow";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { useRemote } from "@/platform/remote";
 import type { ChangedFile, Commit, CommitMessages } from "@/bindings";
-import type { CheckState } from "./changes";
+import { checkOf, type CheckState } from "./changes";
 import type { CommitCheckRun } from "./commitChecks";
 import type { EarlierAmend } from "./amendTargets";
 import {
@@ -13,6 +14,7 @@ import {
   appliedCommitList,
   changelistForCommit,
   DEFAULT_LIST_ID,
+  effectiveListChecks,
   updateChangelists,
   useChangelists,
 } from "./changelists";
@@ -20,7 +22,7 @@ import { gitPersonKey, readConfiguredGitIdentity } from "./gitIdentity";
 import { stagingAreaOn } from "./staging";
 import { currentPlan } from "./commitSelection";
 import { loadCommitInclusion, saveCommitInclusion } from "./commitInclusionStorage";
-import { useVcs, vcsKindOf } from "./store";
+import { logOf, useVcs, vcsKindOf } from "./store";
 
 export type AmendPreview =
   | { root: string; status: "loading" }
@@ -45,6 +47,8 @@ export interface CommitState extends CommitAuthorDetails {
   messageChangelist: string;
   amend: boolean;
   amendPreview: AmendPreview | null;
+  /** With several repositories: Amend is reading their last commit messages. */
+  amendLoading: boolean;
   amendTarget: EarlierAmend | null;
   signOff: boolean;
   /** Commit Options › Run Git hooks. */
@@ -92,6 +96,8 @@ export interface CommitState extends CommitAuthorDetails {
   historyTick: number;
   checkResult: (CommitCheckRun & { stale?: boolean }) | null;
   operation: "commit" | "check" | null;
+  /** Updating inclusion after a gutter commit must not switch the Commit window's draft. */
+  committingHunk: boolean;
   tab: CommitTab;
   /** Change list of the selected tree node (list actions without an argument). */
   selectedList: string | null;
@@ -113,6 +119,7 @@ export const useCommit = create<CommitState>(() => ({
   messageChangelist: DEFAULT_LIST_ID,
   amend: false,
   amendPreview: null,
+  amendLoading: false,
   amendTarget: null,
   signOff: false,
   ...DEFAULT_COMMIT_AUTHOR,
@@ -141,6 +148,7 @@ export const useCommit = create<CommitState>(() => ({
   historyTick: 0,
   checkResult: null,
   operation: null,
+  committingHunk: false,
   tab: "changes",
   selectedList: null,
   selectedShelf: null,
@@ -156,6 +164,7 @@ export function sameCommitDraft(a: CommitState, b: CommitState): boolean {
     a.amendPreview === b.amendPreview &&
     a.amendTarget === b.amendTarget &&
     a.checks === b.checks &&
+    a.dialogList === b.dialogList &&
     a.excludedStagedRepos === b.excludedStagedRepos &&
     a.groupByRepo === b.groupByRepo &&
     a.excludedHunks === b.excludedHunks &&
@@ -441,6 +450,9 @@ function displayCommitDraft(update: Partial<CommitState>) {
 let amendData: { before: string; amend: string } | null = null;
 let amendAuthor: { before: CommitAuthorDetails; applied: string } | null = null;
 let amendRequest = 0;
+type Repositories = readonly (string | null)[];
+/** With several repositories: those whose message Amend loaded. */
+let amendSources: Repositories | null = null;
 
 /**
  * Amend checkbox, as in IDEA: checking it replaces the message
@@ -461,8 +473,10 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
     amend: on,
     amendPreview: on && previewRoot ? { root: previewRoot, status: "loading" } : null,
     amendTarget: on ? target : null,
+    amendLoading: on && !previewRoot,
     ...(on && { authorDate: null }),
   });
+  amendSources = null;
   if (!on) {
     const data = amendData;
     const original = amendAuthor;
@@ -480,28 +494,20 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
     setCommitAuthor(details);
     applyCommitMessages();
     if (data) scheduleDraft();
+    syncChangelist();
     return;
   }
   const current = () => request === amendRequest && useCommit.getState().amend && useVcs.getState().root === project;
   let head = target?.commit;
   let messages = head ? [head.message] : [];
+  let loaded: Repositories = [];
   if (!head) {
     // As IDEA: the single root's HEAD; with several, the HEAD of each repository the included
     // files belong to (their messages joined), and none while nothing is included.
     const sources = previewRoot ? [previewRoot] : amendedRepositories();
     const heads = await Promise.all(
       sources.map((repo) =>
-        call(
-          commands.vcsLog(repo, {
-            branch: "HEAD",
-            path: null,
-            author: null,
-            text: null,
-            range: null,
-            skip: 0,
-            limit: 1,
-          }),
-        ).then(
+        logOf("HEAD", 1, null, repo).then(
           ([commit]) => commit,
           // No commits yet.
           () => undefined,
@@ -509,13 +515,15 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
       ),
     );
     if (previewRoot) head = heads[0];
+    else loaded = sources.filter((repo, i) => heads[i] && vcsKindOf(repo) === "git");
     messages = heads.flatMap((commit) => (commit ? [commit.message] : []));
   }
   if (!current()) return;
+  if (loaded.length && messages.some((m) => m.trim())) amendSources = loaded;
   const last = [...new Set(messages.map((m) => m.replace(/\s+$/, "")).filter((m) => m.trim()))].join("\n");
   const beforeMessage = useCommit.getState().message;
   if (last && beforeMessage.trim() !== last.trim()) {
-    if (!amendData) rememberMessage(beforeMessage);
+    if (beforeMessage !== amendData?.amend) rememberMessage(beforeMessage);
     amendData = { before: amendData?.before ?? beforeMessage, amend: last };
     useCommit.setState((s) => ({ message: last, focusTick: s.focusTick + 1 }));
   }
@@ -548,7 +556,20 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
     });
     return;
   }
-  if (current()) useCommit.setState({ amendPreview: null });
+  if (current()) useCommit.setState({ amendPreview: null, amendLoading: false });
+}
+
+/**
+ * The repositories Amend would rewrite now, when they are not `expected` (by default those the message
+ * was loaded from). Null too for an empty message: each commit keeps its own.
+ */
+export function otherAmendTargets(expected = amendSources): { sources: Repositories; targets: Repositories } | null {
+  const { amend, message } = useCommit.getState();
+  if (!amend || !amendSources || !expected || !message.trim()) return null;
+  const targets = currentPlan().repositories.filter((repo) => vcsKindOf(repo) === "git");
+  if (!targets.length || (targets.length === expected.length && targets.every((repo) => expected.includes(repo))))
+    return null;
+  return { sources: amendSources, targets };
 }
 
 /** With several repositories, those holding the included files; none while nothing is included. */
@@ -557,12 +578,16 @@ function amendedRepositories(): Array<string | null> {
   return plan.included.length ? plan.repositories : [];
 }
 
-function resetAmendDraft() {
+/** Ends Amend with its message replaced: one edited meanwhile is kept in the message history. */
+function resetAmendDraft(root = useVcs.getState().root) {
+  const { message } = useCommit.getState();
+  if (amendData && message !== amendData.amend) rememberMessage(message, root);
   const author = amendAuthor?.before;
   amendData = null;
   amendAuthor = null;
+  amendSources = null;
   amendRequest++;
-  return { amend: false, amendPreview: null, amendTarget: null, ...author };
+  return { amend: false, amendPreview: null, amendLoading: false, amendTarget: null, ...author };
 }
 
 /** The messages supplied by the commit workflow rather than typed into the draft. */
@@ -581,8 +606,18 @@ export function messageAfterCommit(committed: string, clear: boolean): string {
 }
 
 export function captureCommitDraft() {
-  const { message, messageChangelist: list } = useCommit.getState();
-  return { root: useVcs.getState().root, list, message, text: draftText() };
+  const {
+    message,
+    amend,
+    dialogList,
+    messageChangelist: list,
+    excludedHunks,
+    excludedHunkLines,
+    fixupTarget,
+  } = useCommit.getState();
+  const { root } = useVcs.getState();
+  const amendInDialog = amend && dialogList !== null;
+  return { root, list, message, amendInDialog, excludedHunks, excludedHunkLines, fixupTarget, text: draftText() };
 }
 
 /** Takes the message from Undo Commit into the list receiving its restored changes. */
@@ -602,6 +637,8 @@ export function keepMessageAfterCommit(committed: string, clear: boolean, finish
   const current = captureCommitDraft();
   const active =
     current.root === finished.root && current.list === finished.list && current.message === finished.message;
+  // The message may stay in the field, but Commit and Rebase was offered for this commit only, as in IDEA.
+  if (current.fixupTarget === finished.fixupTarget) useCommit.setState({ fixupTarget: null });
   flushDraft();
   if (
     finished.root &&
@@ -610,7 +647,12 @@ export function keepMessageAfterCommit(committed: string, clear: boolean, finish
     // Clear drops it. Otherwise the message left in the field is the next draft, including after a restart.
     writeDraft(finished.root, finished.list, clear ? "" : messageAfterCommit(committed, false) || null);
   }
-  if (!active) return;
+  if (!active) {
+    // Amend was checked again over another list's draft while this commit ran: it is done all the same.
+    const again = finished.amendInDialog && current.root === finished.root && current.message === finished.message;
+    if (again && useCommit.getState().amend) void setAmend(false);
+    return;
+  }
   const message = messageAfterCommit(committed, clear);
   keptMessage = message || null;
   appliedMessage = null;
@@ -664,6 +706,52 @@ function includedChangelist(checks = useCommit.getState().checks): string {
   );
 }
 
+/** Whether a commit takes any file with `dialogList` chosen in the Commit dialog, or without the dialog. */
+function includesFiles(dialogList: string | null): boolean {
+  const { root, status } = useVcs.getState();
+  const { checks } = useCommit.getState();
+  const lists = useChangelists.getState().state;
+  const effective = effectiveListChecks(status, root ?? "", lists, checks, dialogList);
+  const byDefault = workflowSettings().vcs.commit.includeChangesByDefault;
+  return status.some((f) => checkOf(f, effective, byDefault) !== "none");
+}
+
+/** The list of the checked files when the draft was last matched to its changelist. */
+let checkedList = DEFAULT_LIST_ID;
+
+/** Shows the draft of the list the commit takes: the one chosen in the Commit dialog, else the checked files'. */
+function syncChangelist(previousList = useCommit.getState().dialogList) {
+  if (useCommit.getState().committingHunk) return;
+  const { root, roots } = useVcs.getState();
+  const { amend, dialogList, messageChangelist } = useCommit.getState();
+  if (!root) return;
+  // Amend checked with nothing included has no message of the repositories a list chosen now commits.
+  const newlyIncluded =
+    amend &&
+    dialogList !== null &&
+    roots.length > 1 &&
+    !amendSources &&
+    !includesFiles(previousList) &&
+    includesFiles(dialogList);
+  const checked = includedChangelist();
+  const moved = checked !== checkedList;
+  checkedList = checked;
+  const list = dialogList ?? checked;
+  // Otherwise choosing a list in the dialog keeps Amend: the draft follows once Amend is off.
+  if (amend ? !moved && !newlyIncluded : list === messageChangelist) return;
+  flushDraft();
+  keptMessage = null;
+  appliedMessage = null;
+  displayCommitDraft({
+    ...resetAmendDraft(),
+    ...savedCommitAuthor(root, list),
+    fixupTarget: null,
+    messageChangelist: list,
+    message: savedDraft(root, list),
+  });
+  applyCommitMessages();
+}
+
 /** Prefills and restores Git's messages around operations while preserving the draft. */
 export function installCommitMessages(): () => void {
   const repoFor = (s: ReturnType<typeof useVcs.getState>) =>
@@ -703,28 +791,15 @@ export function installCommitMessages(): () => void {
       if (pending) void commands.cancelRequest(request).catch(() => undefined);
     };
   };
-  const syncChangelist = () => {
-    const root = useVcs.getState().root;
-    const list = includedChangelist();
-    if (!root || list === useCommit.getState().messageChangelist) return;
-    flushDraft();
-    keptMessage = null;
-    appliedMessage = null;
-    displayCommitDraft({
-      ...resetAmendDraft(),
-      ...savedCommitAuthor(root, list),
-      fixupTarget: null,
-      messageChangelist: list,
-      message: savedDraft(root, list),
-    });
-    applyCommitMessages();
-  };
   const offDraft = useCommit.subscribe((s, prev) => {
     if (displayingDraft) return;
     if (s.message !== prev.message) scheduleDraft();
-    if (s.checks !== prev.checks) syncChangelist();
+    if (s.checks !== prev.checks || s.dialogList !== prev.dialogList) syncChangelist(prev.dialogList);
   });
   const target = () => useRemote.getState().session?.target ?? null;
+  // A diff window reports its checkboxes to its project window, which saves them. What it holds
+  // itself has the other changelists' files as excluded.
+  const saves = auxiliaryWindow()?.kind !== "diff";
   const offInclusion = useCommit.subscribe((s, prev) => {
     if (
       s.checks === prev.checks &&
@@ -734,7 +809,7 @@ export function installCommitMessages(): () => void {
     )
       return;
     const root = useVcs.getState().root;
-    if (root) saveCommitInclusion(root, target(), s);
+    if (root && saves) saveCommitInclusion(root, target(), s);
   });
   const initialRoot = useVcs.getState().root;
   if (initialRoot) {
@@ -747,6 +822,7 @@ export function installCommitMessages(): () => void {
     const loaded = empty ? loadCommitInclusion(initialRoot, target()) : null;
     const checks = loaded ? loaded.checks : current.checks;
     const list = includedChangelist(checks);
+    checkedList = list;
     displayCommitDraft({
       ...savedCommitAuthor(initialRoot, list),
       messageChangelist: list,
@@ -762,6 +838,12 @@ export function installCommitMessages(): () => void {
   watchMessages(useVcs.getState());
   const offLists = useChangelists.subscribe((s, prev) => {
     if (s.loaded !== prev.loaded) syncAppliedCommit();
+    if (s.root && s.root === prev.root && s.loaded && prev.loaded && s.state.lists !== prev.state.lists) {
+      // The message of a list that is gone stays reachable in the message history.
+      flushDraft();
+      for (const { id } of prev.state.lists)
+        if (!s.state.lists.some((item) => item.id === id)) rememberMessage(savedDraft(s.root, id), s.root);
+    }
     syncChangelist();
     if (s.root !== prev.root || s.state.lists !== prev.state.lists) applyCommitMessages();
   });
@@ -796,8 +878,9 @@ export function installCommitMessages(): () => void {
       appliedMessage = null;
       const inclusion = loadCommitInclusion(s.root, target());
       const list = includedChangelist(inclusion.checks);
+      checkedList = list;
       displayCommitDraft({
-        ...resetAmendDraft(),
+        ...resetAmendDraft(prev.root),
         ...savedCommitAuthor(s.root, list),
         messageChangelist: list,
         message: s.root ? savedDraft(s.root, list) : "",

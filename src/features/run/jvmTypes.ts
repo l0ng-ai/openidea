@@ -12,7 +12,7 @@ import { useBuildPresentation } from "@/platform/projectPresentation";
 import type { RunConfigTypeContribution, RunConfigTypeField } from "@/workbench/contributions";
 import { formatArgs, parseArgs } from "./configs";
 import { commandName } from "./commandName";
-import { isGradleTestTask } from "./gradleModuleTests";
+import { isGradleTestTask } from "@/platform/buildModel";
 import { updatePolicyDefaults, updatePolicyFields } from "./updatePolicies";
 
 /** Whether this window's commands run on Windows: the remote server's OS in a remote window, else the desktop's. */
@@ -83,7 +83,7 @@ const jreField: RunConfigTypeField = {
  * JetBrains Runtime's `-XX:+AllowEnhancedClassRedefinition` for Debug, so Reload Changed Classes can add or
  * remove methods and fields. The host adds it only on JetBrains Runtime (other JVMs refuse to start with it).
  */
-const enhancedRedefinitionField: RunConfigTypeField = {
+export const enhancedRedefinitionField: RunConfigTypeField = {
   key: "enhancedClassRedefinition",
   label: "Enhanced class redefinition",
   control: "checkbox",
@@ -261,8 +261,7 @@ const isSpringBootRun = (goal: string) =>
 const isMavenTestGoal = (goal: string) =>
   /^(test|verify|integration-test|surefire:test|failsafe:integration-test)$/.test(goal);
 const isBootRun = (task: string) => /(^|:)bootRun$/.test(task);
-const isGradleJvmTask = (task: string) =>
-  isGradleTestTask(task) || /(^|:)(bootRun|run|integrationTest|check)$/.test(task);
+const isGradleJvmTask = (task: string) => isGradleTestTask(task) || /(^|:)(bootRun|run|check)$/.test(task);
 
 /** What a build tool configuration does with VM options and Spring Boot profiles. */
 export interface ForkedJvm {

@@ -1,12 +1,43 @@
-//! Python requirements in `requirements*.txt` and `pyproject.toml`. Whether one is
+//! Python requirements in requirements files and `pyproject.toml`. Whether one is
 //! satisfied is up to the interpreter (`ide-sdk`): markers depend on it.
 use super::ManifestDependency;
 use std::path::Path;
 use toml_edit::{Document, Item, TableLike};
 
-/// `requirements.txt`, `requirements-dev.txt`, `requirements_test.txt`.
-pub fn is_requirements_file(name: &str) -> bool {
-    name.starts_with("requirements") && name.ends_with(".txt")
+/// `requirements.txt`, `requirements-dev.txt`, `dev-requirements.txt`.
+fn is_requirements_name(name: &str) -> bool {
+    name.strip_suffix(".txt").is_some_and(|stem| {
+        stem.match_indices("requirements").any(|(at, _)| at == 0 || stem[..at].ends_with(['-', '_', '.']))
+    })
+}
+
+/// A `.txt` in a `requirements` folder (`requirements/base.txt`) that isn't a constraints file.
+fn in_requirements_folder(path: &Path, name: &str) -> bool {
+    path.parent().and_then(Path::file_name).is_some_and(|dir| dir == "requirements")
+        && name.strip_suffix(".txt").is_some_and(|stem| !stem.is_empty() && !stem.contains("constraints"))
+}
+
+/// Whether every line can be pip's: a `requirements` folder may hold specifications in prose instead.
+fn reads_as_requirements(text: &str) -> bool {
+    logical_lines(text).iter().all(|(line, _)| {
+        let line = strip_comment(line).trim_start();
+        if let Some(option) = line.strip_prefix('-') {
+            return option.strip_prefix('-').unwrap_or(option).starts_with(|c: char| c.is_ascii_alphabetic());
+        }
+        // `--hash` and other options of the requirement, not a dash in a sentence.
+        let options = line.match_indices(" --").find(|(at, _)| line[at + 3..].starts_with(|c: char| c.is_alphabetic()));
+        let requirement = options.map_or(line, |(at, _)| &line[..at]);
+        if named(requirement).is_none() {
+            // Nothing, or an environment variable, an archive, a path or a URL.
+            return line.is_empty()
+                || requirement.starts_with("${")
+                || requirement.contains(['/', '\\'])
+                || ARCHIVES.iter().any(|ext| requirement.to_ascii_lowercase().ends_with(ext));
+        }
+        let rest = requirement.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "-_.".contains(c));
+        let rest = rest.trim_start();
+        rest.is_empty() || rest.starts_with(['[', '(', '@', ';', '<', '>', '=', '!', '~'])
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -32,7 +63,7 @@ pub fn manifest(path: &Path, text: &str, read: &dyn Fn(&Path) -> Option<String>)
     let dir = path.parent().unwrap_or(Path::new(""));
     if name == "pyproject.toml" {
         pyproject(text)
-    } else if is_requirements_file(name) {
+    } else if is_requirements_name(name) || in_requirements_folder(path, name) && reads_as_requirements(text) {
         let mut manifest = PythonManifest::default();
         requirements_txt(text, dir, read, 0, &mut manifest);
         manifest
@@ -485,10 +516,52 @@ mod tests {
 
     #[test]
     fn requirements_files_by_name() {
-        assert!(is_requirements_file("requirements.txt"));
-        assert!(is_requirements_file("requirements-dev.txt"));
-        assert!(!is_requirements_file("constraints.txt"));
+        for path in [
+            "/p/requirements.txt",
+            "/p/requirements-dev.txt",
+            "/p/dev-requirements.txt",
+            "/p/test_requirements.txt",
+            "/p/requirements/base.txt",
+            "/p/requirements/dev-requirements.txt",
+        ] {
+            assert_eq!(manifest(Path::new(path), "django\n", &no_files).requirements.len(), 1, "{path}");
+        }
+        for path in [
+            "/p/constraints.txt",
+            "/p/myrequirements.txt",
+            "/p/dev-requirements.in",
+            "/p/requirements/constraints.txt",
+            "/p/requirements/base.in",
+            "/p/requirements/old/base.txt",
+            "/p/dev-requirements/base.txt",
+        ] {
+            assert!(manifest(Path::new(path), "django\n", &no_files).requirements.is_empty(), "{path}");
+        }
         assert!(manifest(Path::new("/p/notes.txt"), "django\n", &no_files).requirements.is_empty());
+    }
+
+    #[test]
+    fn prose_in_a_requirements_folder_is_no_manifest() {
+        let count = |text: &str| manifest(Path::new("/p/requirements/login.txt"), text, &no_files).requirements.len();
+        for prose in [
+            "Overview\n\nThe user signs in with an email.\n",
+            "Security\n--------\n",
+            "Overview\n- sign in\n",
+            "Overview:\nSecurity\n",
+            "Overview\n* sign in\n",
+            "Login - user signs in\nLogout -- user signs out\n",
+            "Overview\n\u{6982}\u{8ff0}\n",
+        ] {
+            assert_eq!(count(prose), 0, "{prose}");
+        }
+        let text = "# Base\n-r common.txt\n--no-binary :all:\n-e .\n./libs/own\nown-1.0.tar.gz\n${OWN_PACKAGE}\n\
+            git+https://example.com/a.git#egg=a\n\
+            django >= 5 ; python_version > '3.9'  # web\nuvicorn[standard]\nflask (>=3)\n\
+            pip @ https://example.com/pip.whl\nattrs==25.1.0 \\\n    --hash=sha256:0\n";
+        assert_eq!(count(text), 5);
+        // A file called requirements needs no such proof.
+        let named = manifest(Path::new("/p/requirements.txt"), "django\nnot a requirement\n", &no_files);
+        assert_eq!(named.requirements.len(), 2);
     }
 
     #[test]

@@ -454,6 +454,20 @@ describe("regex replacement templates", () => {
     ["a", "(a)", "\\n\\t\\w\\", "\n\t\\w\\"],
     ["a", "(a)", "US$ $", "US$ $"],
     ["a", "(a)", "${ ${} ${x.y} ${1", "${ ${} ${x.y} ${1"],
+    // Case changes; Unicode letters may change the length.
+    ["foo_bar", "_(\\w)", "\\u$1", "fooBar"],
+    ["FooBar", "^(\\w+)", "\\l$1", "fooBar"],
+    ["max size", "(\\w+) (\\w+)", "\\U$1_$2\\E = $1", "MAX_SIZE = max"],
+    ["MAX SIZE", "(\\w+) (\\w+)", "\\L$1\\U-$2", "max-SIZE"],
+    ["nAME", "(\\w+)", "\\u\\L$1", "Name"],
+    ["nAME", "(\\w+)", "\\L\\u$1", "Name"],
+    ["nAME", "(\\w+)", "\\U\\l$1", "nAME"],
+    ["ab", "(a)(x)?(b)", "\\u$2$3$1", "Ba"],
+    ["a", "(a)", "\\ubc \\Ubc\\E \\u\\E$1\\u", "Bc BC a"],
+    ["a", "(a)", "\\l\\u$1 \\U\\n$1", "A \nA"],
+    ["a", "(a)", "\\\\u$1 \\\\U$1", "\\ua \\Ua"],
+    ["straße éa ǆ", "(\\S+) (\\S+) (\\S+)", "\\U$1\\E \\u$2 \\u$3", "STRASSE Éa Ǆ"],
+    ["𐐨𐐨", "(.+)", "\\u$1", "𐐀𐐨"],
   ];
 
   it.each(cases)("%s s/%s/%s/", (text, search, replace, expected) => {
@@ -500,6 +514,12 @@ describe("regex replacement templates", () => {
     const v = make("GETNAME", { search: "get(name)", regexp: true, replace: "fetch$1Value" });
     replaceAll(v, true);
     expect(v.state.doc.toString()).toBe("FETCHNAMEVALUE");
+  });
+
+  it("changes the case as the template says with Preserve Case on", () => {
+    const v = make("foo_bar", { search: "_(\\w)", regexp: true, replace: "\\u$1" });
+    replaceAll(v, true);
+    expect(v.state.doc.toString()).toBe("fooBar");
   });
 });
 

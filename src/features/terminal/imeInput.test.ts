@@ -357,6 +357,53 @@ describe("ownTerminalInput with xterm", () => {
     expect(sent.join("")).toBe("ông" + expected);
   });
 
+  // Text first: `replay` waits between the steps, and xterm reads how far the text goes a task after
+  // `compositionupdate`. A browser fires both in one task.
+  const update = (text: string): Step[] => [
+    ["input", "insertCompositionText", text, text],
+    ["compositionupdate", text],
+  ];
+  const cmd: Step[] = [
+    ["keydown", "Meta", 91, true],
+    ["keyup", "Meta", 91],
+  ];
+  const commit = (text: string): Step[] => [
+    ["input", "insertFromComposition", text, text],
+    ["compositionend", text],
+  ];
+
+  it.each<[string, Step[], string]>([
+    ["Cmd", [...update("你"), ...cmd, ...commit("你")], "你"],
+    ["Cmd twice", [...update("你"), ...cmd, ...update("你好"), ...cmd, ...commit("你好")], "你好"],
+    // Zhuyin: the letters are not final yet.
+    ["Cmd before the letters are converted", [...update("ㄋㄧ"), ...cmd, ...update("你"), ...commit("你")], "你"],
+    ["Cmd after a dead key", [...update("´"), ...cmd, ...commit("é")], "é"],
+    [
+      "Cmd+V, which the input method takes",
+      [...update("你"), ["keydown", "Meta", 91, true], ["keydown", "v", 229, true], ...commit("你")],
+      "你",
+    ],
+    // Dictation: no text was typed, so the spaces stay.
+    ["Cmd during dictation", [...update("git status"), ...cmd, ...commit("git status")], "git status"],
+    [
+      "Cmd+Shift during dictation",
+      [...update("git status"), ["keydown", "Meta", 91, true], ["keydown", "Shift", 16, true], ...commit("git status")],
+      "git status",
+    ],
+  ])("sends the commit once after %s", async (_, steps, expected) => {
+    const sent = await replay([["compositionstart", ""], ...steps]);
+    expect(sent.join("")).toBe(expected);
+  });
+
+  it("hands Cmd to xterm again once the composition has ended", () => {
+    const { textarea, reached } = setup();
+    composition(textarea, "compositionstart", "");
+    keydown(textarea, { key: "Meta", keyCode: 91, isComposing: true });
+    composition(textarea, "compositionend", "你");
+    keydown(textarea, { key: "Meta", keyCode: 91 });
+    expect(reached).toEqual(["compositionstart", "compositionend", "keydown"]);
+  });
+
   function composeThenSwitch(before: string, shown: string[]): Step[] {
     const steps: Step[] = [["compositionstart", ""]];
     for (const text of shown) {

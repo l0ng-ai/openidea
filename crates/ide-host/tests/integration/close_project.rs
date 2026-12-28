@@ -24,7 +24,7 @@ fn options(root: &std::path::Path) -> ide_terminal::TerminalOptions {
 #[test]
 fn closing_a_project_closes_its_terminals_and_keeps_other_windows() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     runtime.block_on(async {
@@ -54,7 +54,7 @@ fn closing_a_project_closes_its_terminals_and_keeps_other_windows() {
 #[test]
 fn detached_close_returns_while_runtime_workers_wait_for_the_closing_thread() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
     let _guard = runtime.enter();
@@ -100,7 +100,7 @@ fn closing_a_project_frees_its_documents() {
 
 fn assert_close_frees_documents(detached: bool) {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let _guard = runtime.enter();
@@ -136,7 +136,7 @@ fn assert_close_frees_documents(detached: bool) {
 #[test]
 fn detached_close_returns_while_workspace_edit_holds_operations() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let _guard = runtime.enter();
@@ -175,7 +175,7 @@ fn detached_close_returns_while_workspace_edit_holds_operations() {
 #[test]
 fn switching_projects_closes_active_tasks_and_prompts_in_the_window() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let project_a = base.join("java-app");
     let project_b = base.join("branchlog");
     std::fs::create_dir_all(&project_a).unwrap();

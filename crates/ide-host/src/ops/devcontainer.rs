@@ -314,7 +314,7 @@ pub fn project_override_key(folder: &Path, config: &str) -> String {
     } else {
         folder.to_path_buf()
     };
-    let canonical = dunce::canonicalize(&target).unwrap_or(target);
+    let canonical = ide_core::canonicalize(&target).unwrap_or(target);
     ide_core::ipc_path::to_ipc(&canonical)
 }
 

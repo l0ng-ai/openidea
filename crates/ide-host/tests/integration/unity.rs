@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn opens_unity_without_generated_solutions_and_excludes_caches_from_the_index() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("Game");
     for name in ["Assets/Scripts", "Packages", "ProjectSettings", "Library/PackageCache", "Temp", "Logs"] {
         std::fs::create_dir_all(root.join(name)).unwrap();
@@ -140,7 +140,7 @@ async fn controls_the_running_editor_and_refreshes_it_after_a_save() {
     use ide_workspace::{settings::SettingsScope, unity::editor::UnityCommand};
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("Game");
     for name in ["Assets", "ProjectSettings", "Library"] {
         std::fs::create_dir_all(root.join(name)).unwrap();
@@ -194,7 +194,7 @@ async fn adds_the_package_to_the_manifest_and_undoes_it() {
     use ide_workspace::unity::package::UnityPackage;
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("Game");
     for name in ["Assets", "ProjectSettings", "Packages"] {
         std::fs::create_dir_all(root.join(name)).unwrap();
@@ -275,7 +275,7 @@ async fn adds_the_package_only_after_saving_the_manifest() {
     use ide_workspace::unity::package::UnityPackage;
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("Game");
     for name in ["Assets", "ProjectSettings", "Packages"] {
         std::fs::create_dir_all(root.join(name)).unwrap();
@@ -315,7 +315,7 @@ async fn exposes_the_project_model_and_assembly_graph() {
     use ide_workspace::unity::model::{UnityDiagnostic, UnityPackageSource, UnityReferenceKind};
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("Game");
     for name in ["Assets/Core", "Assets/UI", "Packages", "ProjectSettings"] {
         std::fs::create_dir_all(root.join(name)).unwrap();
@@ -602,7 +602,7 @@ async fn pipeline_status_and_recompile_publish_problems() {
     use ide_core::{IdeEvent, Severity};
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("Game");
     for name in ["Assets", "ProjectSettings", "Library"] {
         std::fs::create_dir_all(root.join(name)).unwrap();
@@ -662,7 +662,7 @@ async fn pipeline_test_run_emits_progress_and_publishes_failures() {
     use ide_core::{IdeEvent, Severity};
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("Game");
     for name in ["Assets/Tests", "ProjectSettings", "Library"] {
         std::fs::create_dir_all(root.join(name)).unwrap();
@@ -743,7 +743,7 @@ async fn pipeline_console_publishes_and_clears_console_diagnostics() {
     use ide_core::{IdeEvent, Pos, Range, Severity};
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("Game");
     for name in ["Assets/Scripts", "Packages/com.game.runtime", "ProjectSettings", "Library"] {
         std::fs::create_dir_all(root.join(name)).unwrap();
@@ -846,7 +846,7 @@ async fn pipeline_capture_screenshot_writes_the_png_to_ide_temp_outside_the_proj
     use ide_core::event::UnityScreenshotView;
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("Game");
     for name in ["Assets", "ProjectSettings", "Library"] {
         std::fs::create_dir_all(root.join(name)).unwrap();

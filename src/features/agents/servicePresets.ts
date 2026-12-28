@@ -43,6 +43,39 @@ export function newService(preset: string, name: string): AiService {
     apiKey: null,
   };
 }
+const localSuffixes = [".localhost", ".local", ".home.arpa", ".internal", ".lan", ".localdomain"];
+
+function isLocalIpv4(a: number, b: number) {
+  return (
+    a === 127 ||
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+function isLocalIpv6(host: string) {
+  if (host === "[::1]" || /^\[f[cd][0-9a-f]{2}:/.test(host)) return true;
+  const mappedHex = /^\[::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/.exec(host);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1]!, 16);
+    return isLocalIpv4(hi >> 8, hi & 0xff);
+  }
+  const mappedQuad = /^\[::ffff:(\d+)\.(\d+)\.\d+\.\d+\]$/.exec(host);
+  return !!mappedQuad && isLocalIpv4(Number(mappedQuad[1]), Number(mappedQuad[2]));
+}
+
+function isLocalHttpHost(host: string) {
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
+  if (v4) return isLocalIpv4(Number(v4[1]), Number(v4[2]));
+  if (host.startsWith("[")) return isLocalIpv6(host);
+  if (!host || host.startsWith(".") || host.includes("..")) return false;
+  if (!host.includes(".")) return true;
+  const fqdn = host.endsWith(".") ? host.slice(0, -1) : host;
+  return !fqdn.endsWith(".") && (fqdn === "localhost" || localSuffixes.some((s) => fqdn.endsWith(s)));
+}
+
 export function validEndpoint(value: string) {
   try {
     const url = new URL(value);
@@ -51,8 +84,7 @@ export function validEndpoint(value: string) {
       !/[{}\\\s?#]/.test(value) &&
       !url.username &&
       !url.password &&
-      (url.protocol === "https:" ||
-        (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
+      (url.protocol === "https:" || (url.protocol === "http:" && isLocalHttpHost(url.hostname)))
     );
   } catch {
     return false;

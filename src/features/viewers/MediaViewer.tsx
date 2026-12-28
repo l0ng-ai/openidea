@@ -13,6 +13,7 @@ import { IconButton, T } from "@/ui";
 import { binaryInput, formatDuration, formatSize, type MediaInputData } from "./fileKinds";
 import { loadMediaUncached, mediaMime } from "./previewMedia";
 import { useForwardFocus } from "./forwardFocus";
+import { loadError } from "./loadError";
 import styles from "./Viewers.module.css";
 
 const OPEN_WITH_APP = "project.openWithAssociatedApp";
@@ -25,6 +26,7 @@ interface Metadata {
 
 export function MediaViewer({ input }: { input: EditorInput }) {
   const path = input.path!;
+  const tabKey = input.key;
   const data = input.data as MediaInputData | undefined;
   // Known from the extension before the file is read, so the element (and its focus) stays the same.
   const video = mediaMime(path)?.startsWith("video/") ?? false;
@@ -47,12 +49,12 @@ export function MediaViewer({ input }: { input: EditorInput }) {
         setSize(bytes.byteLength);
         setSrc(url);
       })
-      .catch((e: unknown) => current && setError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => current && setError(loadError(tabKey, e)));
     return () => {
       current = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [path, reload]);
+  }, [tabKey, path, reload]);
 
   const details = [video ? tx("Video") : tx("Audio"), formatSize(size)];
   if (meta && video && meta.width) details.push(`${meta.width}×${meta.height}`);

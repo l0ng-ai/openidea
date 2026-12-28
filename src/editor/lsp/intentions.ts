@@ -9,7 +9,15 @@ import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { forEachDiagnostic } from "@codemirror/lint";
 import { indentUnit } from "@codemirror/language";
 import { diff } from "@codemirror/merge";
-import { commands, isCancelled, type CodeAction, type Diagnostic } from "@/platform/ipc";
+import {
+  commands,
+  IpcError,
+  isCancelled,
+  nextRequestId,
+  type CodeAction,
+  type Diagnostic,
+  type Range,
+} from "@/platform/ipc";
 import {
   asyncIntentionProviders,
   contributedIntentions,
@@ -29,6 +37,7 @@ import { offsetsToRange } from "./positions";
 import { showHint } from "./hint";
 import { formatLines } from "./format";
 import { languageSemantics } from "./semantic";
+import type { LanguageSemantics } from "./semantic/languages";
 import {
   caretAnchor,
   closePopup,
@@ -55,7 +64,21 @@ const codeActionBackoff = featureBackoff();
 
 const isQuickFix = (a: CodeAction) => !!a.kind && (a.kind === "quickfix" || a.kind.startsWith("quickfix."));
 
-/** The red bulb is reserved for errors; other inspections use the ordinary bulb. */
+/**
+ * The red bulb is reserved for fixes of errors. An action is judged by the problems it says it
+ * fixes, at the severity the editor shows them with; when there are none, by the caret line.
+ */
+function fixesError(view: EditorView, a: CodeAction): boolean {
+  if (!isQuickFix(a)) return false;
+  const fixed: string[] = [];
+  if (a.diagnostics?.length)
+    forEachDiagnostic(view.state, (d: EditorDiagnostic) => {
+      if (d.problem && actionsForDiagnostic([a], d.problem).length) fixed.push(d.severity);
+    });
+  return fixed.length ? fixed.includes("error") : quickFixIcon(view) === "bulb-fix";
+}
+
+/** The red bulb when the caret line has an error, else the ordinary one. */
 export function quickFixIcon(view: EditorView): "bulb" | "bulb-fix" {
   const sel = view.state.selection.main;
   const line = view.state.doc.lineAt(sel.head);
@@ -71,12 +94,14 @@ const isFixItem = (item: ListPopupItem) => item.quickFix ?? item.icon === "bulb-
 /** Local and language-server fixes share icons and are grouped separately from other actions. */
 export function listedIntentions(view: EditorView, items: ListPopupItem[]): ListPopupItem[] {
   const rank = (item: ListPopupItem) => (item.disabled ? 4 : 0) + (isFixItem(item) ? 0 : 2) + (item.emphasis ? 0 : 1);
+  const lineIcon = quickFixIcon(view);
+  const icon = (item: ListPopupItem) => (item.errorFix === undefined ? lineIcon : item.errorFix ? "bulb-fix" : "bulb");
   return items
     .map((item) => {
       const fix = isFixItem(item);
       return {
         ...item,
-        ...(fix && { quickFix: true, icon: quickFixIcon(view) }),
+        ...(fix && { quickFix: true, icon: icon(item) }),
         section: item.section ?? { id: item.disabled ? "unavailable" : fix ? "quick-fixes" : "intentions" },
       };
     })
@@ -109,15 +134,51 @@ export function actionsForDiagnostic(actions: readonly CodeAction[], problem: Di
   );
 }
 
-async function fetchActions(view: EditorView, only: string[], whole = false): Promise<CodeAction[]> {
+function cancelled(): IpcError {
+  return new IpcError({ kind: "cancelled", message: "cancelled" });
+}
+
+/** Code actions through the cancellable host command; `signal` cancels the request there. */
+async function queryCodeActions(
+  doc: number,
+  range: Range,
+  only: string[],
+  signal?: AbortSignal,
+): Promise<CodeAction[]> {
+  if (signal?.aborted) throw cancelled();
+  const request = nextRequestId();
+  const cancel = () => void commands.cancelRequest(request).catch(() => {});
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const result = await lspRequest(
+      () => commands.lspCodeActionQuery(request, doc, range, only),
+      () => !signal?.aborted,
+    );
+    if (signal?.aborted) throw cancelled();
+    return result.actions;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+async function fetchActions(
+  view: EditorView,
+  only: string[],
+  whole = false,
+  rangeOf?: LanguageSemantics["generateRange"],
+  signal?: AbortSignal,
+): Promise<CodeAction[]> {
   const doc = docOf(view);
   if (!doc) return [];
   await whenSynced(view);
-  const sel = view.state.selection.main;
+  const target = rangeOf?.(view.state);
+  const sel = target ?? view.state.selection.main;
   const range = whole
     ? offsetsToRange(view.state.doc, 0, view.state.doc.length)
     : offsetsToRange(view.state.doc, sel.from, sel.to);
-  return lspRequest(() => commands.lspCodeActions(doc.doc, range, only));
+  const actions = await queryCodeActions(doc.doc, range, only, signal);
+  if (signal?.aborted) throw cancelled();
+  return target?.prepare ? target.prepare(view, actions) : actions;
 }
 
 interface PlacedProblem {
@@ -148,7 +209,7 @@ export function lineErrorsAwayFromCaret(
  * separate query the server answers independently, so waiting for the caret's
  * answer first would double the latency of every ⌥↵ on a broken line.
  */
-async function fetchIntentions(view: EditorView): Promise<CodeAction[]> {
+async function fetchIntentions(view: EditorView, signal?: AbortSignal): Promise<CodeAction[]> {
   const state = view.state;
   const doc = docOf(view);
   const sel = state.selection.main;
@@ -159,18 +220,25 @@ async function fetchIntentions(view: EditorView): Promise<CodeAction[]> {
 
   const lineFixes = async (): Promise<CodeAction[]> => {
     for (const p of errors) {
+      if (signal?.aborted) return [];
       // oxlint-disable-next-line no-await-in-loop -- returns the first line's fixes; a stale document stops the search entirely
-      const more = await lspRequest(() =>
-        commands.lspCodeActions(doc!.doc, offsetsToRange(state.doc, p.from, p.to), ["quickfix"]),
+      const more = await queryCodeActions(
+        doc!.doc,
+        offsetsToRange(state.doc, p.from, p.to),
+        ["quickfix"],
+        signal,
       ).catch(() => null);
-      if (more === null || view.state.doc !== state.doc) return [];
+      if (more === null || signal?.aborted || view.state.doc !== state.doc) return [];
       // Disabled ones and duplicates of the caret's actions are dropped below.
       if (more.some((a) => isQuickFix(a) && !a.disabledReason)) return more;
     }
     return [];
   };
 
-  const [main, more] = await Promise.all([fetchActions(view, []), errors.length ? lineFixes() : Promise.resolve([])]);
+  const [main, more] = await Promise.all([
+    fetchActions(view, [], false, undefined, signal),
+    errors.length ? lineFixes() : Promise.resolve([]),
+  ]);
   const actions = main.filter((a) => !a.disabledReason);
   if (view.state.doc !== state.doc) return actions;
   const titles = new Set(actions.map((a) => a.title));
@@ -454,8 +522,9 @@ function actionItems(
   return listedCodeActions(actions).map((a, i) => ({
     id: `lsp:${i}`,
     label: a.title,
-    icon: actionIcon?.(a) ?? (isQuickFix(a) ? quickFixIcon(view) : "bulb"),
+    icon: actionIcon?.(a) ?? (fixesError(view, a) ? "bulb-fix" : "bulb"),
     quickFix: isQuickFix(a),
+    errorFix: fixesError(view, a),
     emphasis: a.isPreferred,
     disabled: a.disabledReason,
     // The edit the preview already resolved is applied as is.
@@ -669,6 +738,7 @@ export async function runKindAction(
     title?: RegExp;
     predicate?: (action: CodeAction) => boolean;
     whole?: boolean;
+    range?: LanguageSemantics["generateRange"];
     none: string;
     label: string;
     compact?: boolean;
@@ -685,7 +755,7 @@ export async function runKindAction(
   let actions: CodeAction[];
   try {
     // An empty kind asks for every action (filtered by title only).
-    actions = await foreground(() => fetchActions(view, kind ? [kind] : [], opts.whole));
+    actions = await foreground(() => fetchActions(view, kind ? [kind] : [], opts.whole, opts.range));
   } catch (e) {
     if (!isCancelled(e) && opts.fallback && (await opts.fallback(isUnavailable(e) ? "notReady" : "error"))) return;
     reportLspError(view, e, true);
@@ -775,16 +845,22 @@ const bulbPlugin = ViewPlugin.fromClass(
         u.selectionSet ||
         (u.focusChanged && u.view.hasFocus) ||
         u.transactions.some((tr) => tr.effects.some((e) => e.is(intentionsChanged)))
-      )
+      ) {
+        this.abortLookup();
         this.lookup();
-      else if (u.focusChanged) {
+      } else if (u.focusChanged) {
         this.lookup.cancel();
+        this.abortLookup();
         // A blur dispatched from inside the update is not allowed.
         queueMicrotask(() => {
           if (!this.view.hasFocus && this.view.state.field(bulbField, false))
             this.view.dispatch({ effects: setBulb.of(null) });
         });
       }
+    }
+    private abortLookup() {
+      this.asked?.abort();
+      this.asked = null;
     }
     async run() {
       const doc = docOf(this.view);
@@ -801,13 +877,18 @@ const bulbPlugin = ViewPlugin.fromClass(
       let actions: CodeAction[] = [];
       if (!backoff) {
         try {
-          actions = await fetchIntentions(this.view);
+          actions = await fetchIntentions(this.view, asked.signal);
         } catch (e) {
-          if (isUnavailable(e)) codeActionBackoff.mark(doc.doc);
+          if (!asked.signal.aborted && isUnavailable(e)) codeActionBackoff.mark(doc.doc);
         }
       }
       const local = typoFix || ownFix || contributedIntentions(this.view).length > 0 || (await found).length > 0;
-      if (this.view.state.doc !== state.doc || !this.view.state.selection.eq(state.selection) || !this.view.hasFocus)
+      if (
+        asked.signal.aborted ||
+        this.view.state.doc !== state.doc ||
+        !this.view.state.selection.eq(state.selection) ||
+        !this.view.hasFocus
+      )
         return;
       const line = state.doc.lineAt(state.selection.main.head).number;
       const any = actions.some(lightsBulb) || local;
@@ -816,7 +897,8 @@ const bulbPlugin = ViewPlugin.fromClass(
           any
             ? {
                 line,
-                quickFix: (typoFix || ownFix || actions.some(isQuickFix)) && quickFixIcon(this.view) === "bulb-fix",
+                quickFix:
+                  (ownFix && quickFixIcon(this.view) === "bulb-fix") || actions.some((a) => fixesError(this.view, a)),
               }
             : null,
         ),
@@ -824,7 +906,7 @@ const bulbPlugin = ViewPlugin.fromClass(
     }
     destroy() {
       this.lookup.cancel();
-      this.asked?.abort();
+      this.abortLookup();
     }
   },
 );

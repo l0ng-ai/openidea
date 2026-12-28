@@ -213,8 +213,10 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
     // Variables go by name (`-e NAME`) so their values stay out of the command line
     // echoed in the console; the docker CLI reads them from its own environment.
     let mut env: BTreeMap<String, String> = run.file_env.clone();
-    if ide_run::is_python_kind(&config.kind) && !command.env.contains_key("PYTHONUNBUFFERED") {
-        env.insert("PYTHONUNBUFFERED".into(), "1".into());
+    if ide_run::is_python_kind(&config.kind) {
+        for (key, value) in ide_run::PYTHON_ENV {
+            env.entry(key.into()).or_insert_with(|| value.into());
+        }
     }
     if let Some(port) = run.xdebug {
         env.extend(xdebug_env(port).map(|(key, value)| (key.to_owned(), value)));
@@ -855,7 +857,7 @@ mod tests {
             out.args.join(" "),
             "run --rm --interactive --init --volume /work/proj:/workspaces/proj \
              --name openidea-app-1 --label openidea.run=app --workdir /workspaces/proj \
-             --env DATA --env PATH=/opt/bin --env PYTHONUNBUFFERED --env SECRET \
+             --env DATA --env PATH=/opt/bin --env PYCHARM_HOSTED --env PYTHONUNBUFFERED --env SECRET \
              --publish 8000:8000 --user 501:20 --network host --label a b \
              python:3.12 python3 -u /workspaces/proj/main.py"
         );
@@ -937,7 +939,7 @@ mod tests {
             out.args.join(" "),
             "compose --file /work/proj/compose.yaml --file /work/proj/compose.dev.yaml run --rm --no-TTY \
              --name openidea-app-1 --label openidea.run=app --workdir /app/backend \
-             --env DATA --env PYTHONUNBUFFERED --user 501:20 web python3 manage.py test"
+             --env DATA --env PYCHARM_HOSTED --env PYTHONUNBUFFERED --user 501:20 web python3 manage.py test"
         );
         assert_eq!(out.env["DATA"], "/app/data");
 

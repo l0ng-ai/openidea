@@ -8,13 +8,16 @@ const mocks = vi.hoisted(() => ({
   open: vi.fn(),
   notify: vi.fn(),
   confirm: vi.fn(),
+  ask: vi.fn(),
+  configChange: vi.fn(),
+  removeContainer: vi.fn(),
   checkRequirements: vi.fn(),
   readDir: vi.fn(),
   tauri: false,
 }));
 vi.mock("@/workbench/projectWindow", () => ({ openRemoteProject: mocks.open }));
 vi.mock("@/workbench/contributions", () => ({ notifications: () => ({ notify: mocks.notify }) }));
-vi.mock("@/workbench/messages", () => ({ confirm: mocks.confirm }));
+vi.mock("@/workbench/messages", () => ({ confirm: mocks.confirm, ask: mocks.ask }));
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
   return {
@@ -23,12 +26,19 @@ vi.mock("@/platform/ipc", async (original) => {
     commands: {
       ...actual.commands,
       remoteDevcontainerCheckRequirements: mocks.checkRequirements,
+      remoteDevcontainerConfigChange: mocks.configChange,
+      remoteDevcontainerRemove: mocks.removeContainer,
       fsReadDir: mocks.readDir,
     },
   };
 });
 
-import { installDevContainerNotifications, openDevContainer, reopenInContainer } from "./container";
+import {
+  askDevContainerRebuild,
+  installDevContainerNotifications,
+  openDevContainer,
+  reopenInContainer,
+} from "./container";
 
 const project = (root: string, trusted = true) => ({ root, name: "app", trusted }) as never;
 
@@ -169,4 +179,41 @@ it("warns before building when hostRequirements fall short and respects cancella
   mocks.open.mockResolvedValueOnce(true);
   await reopenInContainer();
   expect(mocks.open).toHaveBeenCalledOnce();
+});
+
+it("offers to rebuild a container whose configuration changed (#11349)", async () => {
+  mocks.tauri = true;
+  const answer = (button: string) => {
+    mocks.ask.mockResolvedValueOnce({ button, checked: false });
+    return askDevContainerRebuild("/Users/me/app", "");
+  };
+  mocks.configChange.mockResolvedValue({
+    status: "ok",
+    data: { container: "3f1c2b9a7d4e", files: [".devcontainer/Dockerfile", "compose.yaml"] },
+  });
+  mocks.removeContainer.mockResolvedValue({ status: "ok", data: null });
+
+  expect(await answer("cancel")).toBeNull();
+  expect(await answer("dismissed")).toBeNull();
+  await (await answer("open"))!();
+  expect(mocks.removeContainer).not.toHaveBeenCalled();
+  expect(mocks.ask).toHaveBeenLastCalledWith(
+    expect.objectContaining({ body: expect.stringContaining("• .devcontainer/Dockerfile\n• compose.yaml\n") }),
+  );
+
+  const rebuild = await answer("rebuild");
+  expect(mocks.removeContainer).not.toHaveBeenCalled();
+  await rebuild!();
+  expect(mocks.removeContainer).toHaveBeenCalledExactlyOnceWith("/Users/me/app", "", "3f1c2b9a7d4e");
+  mocks.removeContainer.mockResolvedValue({ status: "error", error: { kind: "unavailable", message: "in use" } });
+  await expect(rebuild!()).rejects.toThrow("in use");
+});
+
+it("opens an unchanged container, or one that can't be checked, without asking", async () => {
+  mocks.tauri = true;
+  mocks.configChange.mockResolvedValueOnce({ status: "ok", data: null });
+  expect(await askDevContainerRebuild("/Users/me/app", "")).not.toBeNull();
+  mocks.configChange.mockResolvedValueOnce({ status: "error", error: { kind: "unavailable", message: "no Docker" } });
+  expect(await askDevContainerRebuild("/Users/me/app", "")).not.toBeNull();
+  expect(mocks.ask).not.toHaveBeenCalled();
 });

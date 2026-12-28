@@ -114,13 +114,42 @@ pub fn npm_cmd_shim(text: &str) -> Option<(std::path::PathBuf, Vec<String>)> {
     if lower.contains("set \"_prog=") && !lower.contains("set \"_prog=node\"") {
         return None;
     }
-    let launch = text.lines().rev().find_map(|line| {
-        let line = line.trim_end().strip_suffix("%*")?;
-        let (_, args) = line.rsplit_once("\"%_prog%\"").or_else(|| line.rsplit_once(r#""%dp0%\node.exe""#))?;
-        Some(args.trim_end())
-    })?;
+    text.lines().rev().find_map(parse_npm_launch_line)
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.get(..prefix.len())?.eq_ignore_ascii_case(prefix).then(|| &text[prefix.len()..])
+}
+
+fn parse_npm_launch_line(line: &str) -> Option<(std::path::PathBuf, Vec<String>)> {
+    let line = line.trim();
+    if let Some((left, right)) = line.split_once(" || ") {
+        let right = right.trim();
+        if let Some(rest) = strip_prefix_ignore_ascii_case(right, "title %COMSPEC%")
+            && let Some(rest) = rest.trim_start().strip_prefix('&')
+        {
+            return parse_node_command(rest.trim_start());
+        }
+        let left = parse_node_command(left.trim())?;
+        let right = parse_node_command(right)?;
+        return (left == right).then_some(right);
+    }
+    parse_node_command(line)
+}
+
+fn parse_node_command(command: &str) -> Option<(std::path::PathBuf, Vec<String>)> {
+    let command = command.strip_prefix('@').unwrap_or(command).trim_start();
+    let command = command.strip_suffix("%*")?.trim_end();
+    let launch = ["\"%_prog%\"", "\"%~dp0\\node.exe\"", "\"%~dp0node.exe\"", "\"%dp0%\\node.exe\"", "node"]
+        .into_iter()
+        .find_map(|launcher| {
+            let rest = strip_prefix_ignore_ascii_case(command, launcher)?;
+            rest.starts_with(char::is_whitespace).then(|| rest.trim())
+        })?;
     let (flags, target) = launch.strip_suffix('"')?.split_once('"')?;
-    let target = target.strip_prefix("%dp0%\\")?;
+    let target = strip_prefix_ignore_ascii_case(target, "%dp0%\\")
+        .or_else(|| strip_prefix_ignore_ascii_case(target, "%~dp0\\"))
+        .or_else(|| strip_prefix_ignore_ascii_case(target, "%~dp0"))?;
     if target.is_empty() || target.contains(['%', ':', '"']) {
         return None;
     }
@@ -143,6 +172,7 @@ pub use mise::{MiseProgram, resolve_mise_program, resolve_mise_shim};
 /// to rebuild the command, so set cwd, args and environment first, and stdio,
 /// raw arguments and creation flags afterwards. Never use with `env_clear`.
 pub fn prepare_tool<'a>(cmd: &'a mut Command, cancel: Option<&crate::CancellationToken>) -> &'a mut Command {
+    keep_java_home(cmd);
     #[cfg(windows)]
     if let Some((program, expanded)) = resolve_mise_shim(cmd, cancel) {
         mise::apply(cmd, &program, expanded);
@@ -150,6 +180,26 @@ pub fn prepare_tool<'a>(cmd: &'a mut Command, cancel: Option<&crate::Cancellatio
     #[cfg(not(windows))]
     let _ = cancel;
     prepare(cmd)
+}
+
+/// See [`crate::version_managers::shim_java_version`].
+fn keep_java_home(cmd: &mut Command) {
+    let Some(dir) = cmd.get_current_dir() else { return };
+    let Some((_, Some(home))) = cmd.get_envs().find(|(k, _)| same_key(k, OsStr::new("JAVA_HOME"))) else { return };
+    let var = |key: &str| child_var(cmd, key);
+    if let Some(java) =
+        crate::version_managers::shim_java_version(&cmd.get_program().to_string_lossy(), home, dir, &var)
+    {
+        cmd.env(crate::version_managers::MISE_JAVA_VERSION, java);
+    }
+}
+
+/// What `key` is in the environment of `cmd`'s process.
+fn child_var(cmd: &Command, key: &str) -> Option<OsString> {
+    match cmd.get_envs().find(|(name, _)| same_key(name, OsStr::new(key))) {
+        Some((_, value)) => value.map(OsStr::to_owned),
+        None => host_var_os_for(cmd.get_current_dir(), OsStr::new(key)),
+    }
 }
 
 /// [`prepare_tool`] for async callers: the bounded mise queries can block.
@@ -202,6 +252,56 @@ pub fn prepare_windows_path(cmd: &mut Command, inherit_path: bool) {
     }
 }
 
+/// [`prepare_windows_path`] for a program the user runs (a run configuration): see
+/// [`windows_run_path`].
+#[cfg(windows)]
+pub fn prepare_windows_run_path(cmd: &mut Command, inherit_path: bool) {
+    let path = match cmd.get_envs().find(|(key, _)| key.eq_ignore_ascii_case("PATH")) {
+        Some((_, path)) => path.map(OsStr::to_owned),
+        None if inherit_path => std::env::var_os("PATH"),
+        None => None,
+    };
+    if let Some(path) = path
+        && let Some(path) = windows_run_path(&path)
+    {
+        cmd.env("PATH", path);
+    }
+}
+
+/// The PATH for a program the user runs. Whatever the program, its scripts may go through
+/// cmd.exe (npm, bun, `.cmd` shims), which ignores a PATH over its limit outright: past the
+/// limit, directories that don't exist (such as those of managed tools not installed) are
+/// left out and long ones take their 8.3 aliases.
+#[cfg(windows)]
+pub fn windows_run_path(path: &OsStr) -> Option<OsString> {
+    windows_run_path_with(path, short_path, |dir| dir.is_dir())
+}
+
+#[cfg(any(windows, test))]
+fn windows_run_path_with(
+    path: &OsStr,
+    shorten: impl Fn(&Path) -> Option<std::path::PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<OsString> {
+    let deduped = deduplicate_path(path);
+    if !exceeds_windows_cmd_limit(&deduped) {
+        return (deduped != path).then_some(deduped);
+    }
+    // Network shares are kept unchecked: probing one can take long.
+    let unc = |dir: &Path| dir.as_os_str().to_string_lossy().starts_with(r"\\");
+    let present = std::env::split_paths(&deduped).filter(|dir| !dir.is_absolute() || unc(dir) || exists(dir));
+    let pruned = std::env::join_paths(present).unwrap_or_else(|_| deduped.clone());
+    let compact = compact_path_list(&pruned, CMD_ENV_LIMIT, shorten).unwrap_or(pruned);
+    if exceeds_windows_cmd_limit(&compact) {
+        tracing::warn!(
+            path_length = path_width(&compact),
+            limit = CMD_ENV_LIMIT,
+            "PATH is too long for cmd.exe; scripts run through cmd.exe will not see it"
+        );
+    }
+    (compact != path).then_some(compact)
+}
+
 /// Normalizes the effective PATH before spawning a Windows child, including PTY children.
 #[cfg(windows)]
 pub fn windows_child_path(program: &OsStr, path: &OsStr) -> Option<OsString> {
@@ -239,7 +339,7 @@ fn windows_child_path_with(
 
 /// The 8.3 form of `dir`, when the volume has one.
 #[cfg(windows)]
-fn short_path(dir: &Path) -> Option<std::path::PathBuf> {
+pub(crate) fn short_path(dir: &Path) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 
@@ -1086,7 +1186,9 @@ pub fn host_var_os_in(dir: &Path, key: impl AsRef<OsStr>) -> Option<OsString> {
 fn host_var_os_for(dir: Option<&Path>, key: &OsStr) -> Option<OsString> {
     match child_env_changes(dir).into_iter().find(|(k, _)| same_key(k, key)) {
         Some((_, fixed)) => fixed,
-        None => std::env::var_os(key).or_else(|| shell_env_for(dir).find(|(k, _)| k == key).map(|(_, v)| v)),
+        // Not in the overlay or the project's environment either: both are in the changes.
+        None => std::env::var_os(key)
+            .or_else(|| login_env()?.iter().find(|(k, _)| k == key).map(|(_, value)| value.clone())),
     }
 }
 
@@ -1790,6 +1892,60 @@ mod tests {
         assert!(exceeds_windows_cmd_limit(&path));
         assert!(!exceeds_windows_cmd_limit(&deduplicated));
         (path, deduplicated)
+    }
+
+    #[test]
+    fn a_run_path_over_the_cmd_limit_leaves_out_missing_directories_first() {
+        let root = tempfile::tempdir().unwrap();
+        let present: Vec<std::path::PathBuf> = (0..3).map(|i| root.path().join(format!("present-{i}"))).collect();
+        for dir in &present {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let missing: Vec<std::path::PathBuf> =
+            (0..100).map(|i| root.path().join(format!("{}-{i}", "tool".repeat(20)))).collect();
+        let relative = std::path::PathBuf::from("relative");
+        let entries: Vec<&Path> = [present[0].as_path()]
+            .into_iter()
+            .chain(missing.iter().map(std::path::PathBuf::as_path))
+            .chain([present[1].as_path(), relative.as_path(), present[2].as_path()])
+            .collect();
+        let path = std::env::join_paths(&entries).unwrap();
+        assert!(exceeds_windows_cmd_limit(&path));
+        let no_alias = |_: &Path| None;
+        let kept = windows_run_path_with(&path, no_alias, |d| d.is_dir()).unwrap();
+        let expected = std::env::join_paths([&present[0], &present[1], &relative, &present[2]]).unwrap();
+        assert_eq!(kept, expected);
+
+        // Within the limit nothing is left out, missing directories included.
+        let short = std::env::join_paths([&present[0], &missing[0], &present[0]]).unwrap();
+        assert_eq!(
+            windows_run_path_with(&short, no_alias, |_| panic!("not over the limit")),
+            Some(std::env::join_paths([&present[0], &missing[0]]).unwrap())
+        );
+        let fits = std::env::join_paths([&present[0], &missing[0]]).unwrap();
+        assert_eq!(windows_run_path_with(&fits, no_alias, |_| panic!("not over the limit")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_script_run_through_cmd_keeps_its_path_when_missing_tool_dirs_overflow_it() {
+        let root = tempfile::tempdir().unwrap();
+        let tools = root.path().join("My Tools");
+        std::fs::create_dir(&tools).unwrap();
+        let script = root.path().join("dev.cmd");
+        std::fs::write(&script, "@echo off\r\nif not defined PATH exit /b 42\r\necho path=%PATH%\r\n").unwrap();
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let missing = (0..100).map(|i| root.path().join(format!("{}-{i}", "uninstalled".repeat(8))));
+        let path = std::env::join_paths([tools.clone(), system].into_iter().chain(missing)).unwrap();
+        assert!(exceeds_windows_cmd_limit(&path));
+        // The program is not cmd.exe: a script it starts is.
+        let mut cmd = Command::new(std::env::var_os("ComSpec").unwrap());
+        cmd.args(["/D", "/C"]).arg(&script).env("PATH", &path);
+        prepare_windows_run_path(&mut cmd, true);
+        let output = cmd.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let out = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+        assert!(out.contains(&tools.to_string_lossy().to_ascii_lowercase()), "{out}");
     }
 
     #[test]

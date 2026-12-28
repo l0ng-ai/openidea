@@ -65,13 +65,27 @@ describe("Bookmarks popup", () => {
     fireEvent.keyDown(list, { key: "Delete" });
     expect(useBookmarks.getState().items.map((b) => b.line)).toEqual([5, 0]);
     fireEvent.keyDown(list, { key: "F2" });
-    expect(useBookmarkPopups.getState().editing).toEqual({ path: "/p/a", line: 5 });
+    expect(useBookmarkPopups.getState().editing).toMatchObject({ path: "/p/a", line: 5 });
     expect(screen.getByText("Description:")).toBeInTheDocument();
     const input = screen.getByLabelText("Description");
     expect(input.closest("form")).toBeInTheDocument();
     fireEvent.change(input, { target: { value: "main" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(useBookmarks.getState().items[0]!.description).toBe("main");
+  });
+
+  it("greys out a bookmark that is not on disk; Enter keeps the popup open and Delete removes it", () => {
+    set([{ path: "/p/a", line: 1, text: "one", created: 1 }]);
+    render(<BookmarkPopupsOverlay />);
+    act(() => useBookmarks.setState({ missing: new Set(["/p/a"]) }));
+    act(() => useBookmarkPopups.setState({ list: true }));
+    const list = screen.getByRole("listbox", { name: "Bookmarks" });
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("oneunavailable2");
+    fireEvent.keyDown(list, { key: "Enter" });
+    expect(useBookmarkPopups.getState().list).toBe(true);
+    fireEvent.keyDown(list, { key: "Delete" });
+    expect(useBookmarks.getState().items).toEqual([]);
   });
 
   it("selects list headers and skips non-selectable file rows", () => {
@@ -154,6 +168,25 @@ describe("Bookmarks popup", () => {
 });
 
 describe("Bookmarks popup with file and folder bookmarks", () => {
+  it("Delete removes a folder's bookmark, not that of a file with its path", () => {
+    const at = { path: "/p/config", list: "default", created: 1 };
+    act(() =>
+      updateBookmarkData((d) => ({
+        ...d,
+        paths: [
+          { ...at, dir: true },
+          { ...at, dir: false },
+        ],
+      })),
+    );
+    render(<BookmarkPopupsOverlay />);
+    act(() => useBookmarkPopups.setState({ list: true }));
+    const list = screen.getByRole("listbox", { name: "Bookmarks" });
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    fireEvent.keyDown(list, { key: "Delete" });
+    expect(useBookmarks.getState().paths).toEqual([{ ...at, dir: false }]);
+  });
+
   it("groups by list: folders, then files with their line bookmarks; folders select in the project view", async () => {
     const actions = await import("@/platform/actions");
     const run = vi.spyOn(actions, "executeAction").mockResolvedValue(undefined as never);
@@ -177,11 +210,11 @@ describe("Bookmarks popup with file and folder bookmarks", () => {
       "l:default",
       "d:default:/p/src",
       "p:default:/p/a.ts",
-      "b:/p/a.ts:3",
+      "b:/p/a.ts:3:1",
       "l:list2",
       "p:list2:/p/b.ts",
       "f:list2:/p/c.ts",
-      "b:/p/c.ts:0",
+      "b:/p/c.ts:0:1",
     ]);
     render(<BookmarkPopupsOverlay />);
     act(() => useBookmarkPopups.setState({ list: true }));

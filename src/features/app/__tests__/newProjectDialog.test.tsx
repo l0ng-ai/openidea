@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useRemote } from "@/platform/remote";
 import type { Field, GeneratorInfo } from "@/bindings";
-import { NewProjectDialog, NewProjectOverlay, showNewProject } from "../NewProject";
+import { NewProjectDialog, NewProjectOverlay } from "../NewProject";
+import { showNewProject } from "../newProjectState";
 
 const mocks = vi.hoisted(() => ({
   freeName: vi.fn(),
@@ -16,6 +17,9 @@ const mocks = vi.hoisted(() => ({
   xcodeIcon: vi.fn(),
   requirements: vi.fn(),
   options: vi.fn(),
+  resolve: vi.fn(),
+  catalog: vi.fn(),
+  route: vi.fn(),
 }));
 const empty: GeneratorInfo = {
   id: "empty",
@@ -115,7 +119,7 @@ vi.mock("@/platform/ipc", async (original) => {
     isTauri: () => mocks.tauri,
     commands: {
       ...actual.commands,
-      scaffoldCatalog: () => Promise.resolve([empty, dotnet, dotnetNew, appleApp, appleFramework]),
+      scaffoldCatalog: mocks.catalog,
       scaffoldOptions: mocks.options,
       sdkDetect: mocks.detect,
       scaffoldRequirements: mocks.requirements,
@@ -123,9 +127,14 @@ vi.mock("@/platform/ipc", async (original) => {
       scaffoldTargetTaken: mocks.taken,
       scaffoldCreate: mocks.create,
       xcodeAppIcon: mocks.xcodeIcon,
+      wslResolve: mocks.resolve,
     },
   };
 });
+vi.mock("@/platform/remote", async (original) => ({
+  ...(await original<typeof import("@/platform/remote")>()),
+  routeNewProject: mocks.route,
+}));
 vi.mock("@/workbench/projectWindow", async (original) => ({
   ...(await original<typeof import("@/workbench/projectWindow")>()),
   openRemoteProject: mocks.remote,
@@ -142,6 +151,7 @@ vi.mock("../windows", async (original) => ({
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
 beforeEach(() => {
   mocks.requirements.mockImplementation(() => ok([]));
+  mocks.catalog.mockResolvedValue([empty, dotnet, dotnetNew, appleApp, appleFramework]);
 });
 const nameInput = () => screen.getByLabelText("Name:");
 const createButton = () => screen.getByRole("button", { name: "Create" });
@@ -158,6 +168,48 @@ describe("File › New Project… name and location", () => {
   afterEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+  });
+
+  it("creates a project on a WSL share in its distribution, with the SDKs found there", async () => {
+    localStorage.setItem("openidea.newProject.location", "C:/Work");
+    mocks.resolve.mockResolvedValue({ target: { kind: "wsl", distro: "Debian" }, path: "/home/test" });
+    mocks.detect.mockImplementation(() => ok([]));
+    mocks.create.mockImplementation(() => ok("/home/test/untitled2"));
+    const created = vi.fn(async () => {});
+    render(<NewProjectDialog standalone onClose={() => {}} onCreated={created} />);
+    fireEvent.click(await screen.findByRole("option", { name: ".NET" }));
+    await waitFor(() => expect(mocks.detect).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText("Location:"), {
+      target: { value: "\\\\wsl.localhost\\Debian\\home\\test" },
+    });
+    expect(createButton()).toBeDisabled();
+
+    expect(await screen.findByText("Project will be created in: /home/test/untitled2")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.detect).toHaveBeenCalledTimes(2));
+    expect(mocks.route).toHaveBeenLastCalledWith("Debian");
+    expect(mocks.route.mock.invocationCallOrder.at(-1)).toBeLessThan(mocks.detect.mock.invocationCallOrder[1] ?? 0);
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    fireEvent.click(createButton());
+    await waitFor(() => expect(created).toHaveBeenCalledWith("//wsl.localhost/Debian/home/test/untitled2"));
+    expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ location: "/home/test", name: "untitled2" });
+  });
+
+  it("says why the distribution cannot be reached and creates nothing", async () => {
+    mocks.resolve.mockResolvedValue({ target: { kind: "wsl", distro: "Debian" }, path: "/home/test" });
+    render(<NewProjectDialog standalone onClose={() => {}} onCreated={async () => {}} />);
+    await screen.findByRole("option", { name: ".NET" });
+    mocks.catalog.mockRejectedValue({ kind: "unavailable", message: "Debian is not installed", data: null });
+    fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "//wsl.localhost/Debian/home/test" } });
+    expect(await screen.findByText("Debian is not installed")).toBeInTheDocument();
+    expect(createButton()).toBeDisabled();
+  });
+
+  it("keeps a location on another network share on this machine", async () => {
+    localStorage.setItem("openidea.newProject.location", "//server/work");
+    mocks.resolve.mockResolvedValue(null);
+    render(<NewProjectDialog standalone onClose={() => {}} onCreated={async () => {}} />);
+    expect(await screen.findByText("Project will be created in: //server/work/untitled2")).toBeInTheDocument();
+    expect(mocks.route).not.toHaveBeenCalledWith(expect.any(String));
   });
 
   it("creates and opens an empty project on the connected WSL host without changing the local location", async () => {
@@ -514,5 +566,51 @@ describe("File › New Project… Xcode Project", () => {
     expect(await screen.findByLabelText("Organization Identifier:")).toHaveValue("org.last");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByRole("option", { name: "Framework" })).toHaveAttribute("aria-selected", "true");
+  });
+});
+
+describe("the wizard with one generator (a solution's Add New Project…)", () => {
+  const solutionField: Field = {
+    ...text("solution", "Create solution", "true"),
+    kind: { type: "checkbox" },
+  };
+  const preset = { title: "Add New Project", generator: "dotnet-new", values: { solution: "existing", sdk: "" } };
+  beforeEach(() => {
+    localStorage.clear();
+    mocks.freeName.mockImplementation(() => ok("untitled"));
+    mocks.taken.mockImplementation(() => ok(false));
+    mocks.options.mockImplementation(() =>
+      ok([choiceField("template", "Template:", [["classlib", "Class Library"]], "classlib"), solutionField]),
+    );
+    mocks.create.mockImplementation(() => ok("/work/shop/Lib"));
+  });
+  afterEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  it("shows only that generator's open fields and sends the fixed ones", async () => {
+    const onCreated = vi.fn(async () => {});
+    render(<NewProjectDialog preset={preset} location="/work/shop" onClose={() => {}} onCreated={onCreated} />);
+    expect(screen.getByRole("dialog", { name: "Add New Project" })).toBeTruthy();
+    await screen.findByText("Class Library");
+    expect(screen.queryByRole("listbox", { name: "Generators" })).toBeNull();
+    for (const label of ["Create solution", "Create Git repository"])
+      expect(screen.queryByRole("checkbox", { name: label })).toBeNull();
+    expect(screen.queryByText("SDK version:")).toBeNull();
+
+    fireEvent.change(nameInput(), { target: { value: "Lib" } });
+    await waitFor(() => expect(createButton().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(createButton());
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("/work/shop/Lib"));
+    expect(mocks.create.mock.calls[0]![0]).toEqual({
+      generator: "dotnet-new",
+      location: "/work/shop",
+      name: "Lib",
+      git: false,
+      values: { template: "classlib", solution: "existing", sdk: "" },
+    });
+    // The next New Project does not start in the solution's folder.
+    expect(localStorage.getItem("openidea.newProject.location")).toBeNull();
   });
 });

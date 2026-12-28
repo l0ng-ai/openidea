@@ -215,7 +215,7 @@ fn remotes_and_worktrees_are_managed() {
     repo.move_worktree(&wt, &moved).unwrap();
     assert!(!wt.exists() && moved.join("a.txt").exists());
     let list = repo.worktrees().unwrap();
-    assert_eq!(dunce::canonicalize(&list[1].path).unwrap(), dunce::canonicalize(&moved).unwrap());
+    assert_eq!(ide_core::canonicalize(&list[1].path).unwrap(), ide_core::canonicalize(&moved).unwrap());
     let wt = moved;
     repo.remove_worktree(&wt, false).unwrap();
     assert_eq!(repo.worktrees().unwrap().len(), 1);

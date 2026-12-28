@@ -15,12 +15,13 @@ import {
   type CSSProperties,
   type MouseEvent,
 } from "react";
-import { EditorContent, useEditor } from "@tiptap/react";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { EditorView } from "@codemirror/view";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
+import { WINDOWS_TEXT_CURSOR } from "@/editor/core/cm/theme";
 import { imageName, saveImage } from "@/editor/core/cm/markdownImages";
+import { usePlatform } from "@/platform/platformInfo";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
 import { openExternalUrl as openPlatformExternalUrl } from "@/platform/openUrl";
@@ -39,10 +40,20 @@ import {
   selectionMatchesInNode,
   usePreviewHighlights,
 } from "../highlight";
-import { forwardDraftFocus, stepMarkdownPreviewFontZoom, useLiveMarkdown } from "../live";
+import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
+import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
 import { headingLine, resolveLink } from "../render";
-import { draftSpacing, markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
+import { syncBalancedTableColumns } from "../tableAutoBalance";
+import {
+  matchSourceBlocks,
+  minimalTextDiff,
+  parseWithLayout,
+  tipTapDocToMarkdown,
+  type MarkdownBlockLineRange,
+  type SourceLayout,
+} from "./markdownCodec";
 import { RichEditorHostContext } from "./NodeViews";
+import { anchorOfRichScroll, offsetForRichAnchor } from "./richScroll";
 import { RichToolbar } from "./RichToolbar";
 import { createMarkdownTipTapExtensions } from "./schema";
 import styles from "./MarkdownRichEditor.module.css";
@@ -57,7 +68,7 @@ interface MarkdownRichEditorProps {
 }
 
 function openExternalUrl(url: string) {
-  void openPlatformExternalUrl(url).catch(() => {});
+  void openPlatformExternalUrl(url, { allowHandlers: true }).catch(() => {});
 }
 
 function allowedRootsFor(filePath: string): string[] {
@@ -107,6 +118,12 @@ function richEditorSelectionOf(root: HTMLElement): { text: string; range: Range 
   return { text, range: range.cloneRange() };
 }
 
+/** The nodes as loaded into the editor, with their source if every one of them has it. */
+function loadedSource(editor: Editor, layout: SourceLayout | undefined) {
+  const nodes = editor.state.doc.children;
+  return { editor, nodes, layout: layout?.blocks.length === nodes.length ? layout : undefined };
+}
+
 export function MarkdownRichEditor({ path, filePath, tabId, draftView }: MarkdownRichEditorProps) {
   const shown = usePaneShown();
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
@@ -117,6 +134,16 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
   const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
+  const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(
+    path,
+    scrollRef,
+    fontSize,
+    fontZoom,
+    () => {
+      const editable = proseHostRef.current?.querySelector<HTMLElement>("[contenteditable='true']");
+      (editable ?? scrollRef.current)?.focus();
+    },
+  );
 
   const findBackingEditor = useCallback(() => {
     if (draftView) return { view: draftView, readOnly: false };
@@ -137,16 +164,15 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   const readOnlyRef = useRef<boolean>(readOnly);
 
   const extensions = useMemo(() => createMarkdownTipTapExtensions(), []);
-  const [initial] = useState(() => {
-    const blocks: string[] | undefined = draftView ? [] : undefined;
-    const doc = markdownToTipTapDoc(currentSource, blocks);
-    return {
-      doc,
-      blocks,
-      spacing: blocks && draftSpacing(currentSource, blocks, doc),
-      originals: draftView ? new WeakMap<ProseMirrorNode, string>() : undefined,
-    };
-  });
+  const [initial] = useState(() => parseWithLayout(currentSource));
+  const blockLinesRef = useRef<MarkdownBlockLineRange[]>(initial.lines);
+  // The nodes as loaded, with their source: unchanged blocks are written back verbatim (e.g. /my_skill in a
+  // draft, or a table in a file) instead of being escaped or reformatted when the user edits a different block.
+  const loadedRef = useRef<ReturnType<typeof loadedSource>>(undefined);
+  const scrolledTo = useRef<number | null>(null);
+  const restoreRetry = useRef<number | null>(null);
+  const restoreAnchor = useRef<LiveMarkdown["previewAnchor"]>(undefined);
+  const dirtyAnchorRef = useRef(false);
 
   const syncToBackingEditor = useCallback(
     (nextMarkdown: string) => {
@@ -207,6 +233,20 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           "aria-label": tx("Rich Markdown editor"),
           "aria-readonly": readOnly ? "true" : "false",
           spellcheck: "false",
+          // On Windows use the editor's drawn I-beam like the code editor (#14301); the inline
+          // cursor beats the class rules, while links and controls keep their own cursors.
+          ...(usePlatform.getState().os === "windows" ? { style: `cursor: ${WINDOWS_TEXT_CURSOR}` } : {}),
+        },
+        handleDOMEvents: {
+          // Mod+Click opens the link and leaves the caret alone. ProseMirror would select the whole block, and
+          // a caret entering a table shows its toolbar, which moves the link away before the click.
+          mousedown(pmView, event) {
+            if (event.button !== 0 || !(event.metaKey || event.ctrlKey)) return false;
+            if (!(event.target as HTMLElement | null)?.closest("a[href]")) return false;
+            event.preventDefault();
+            pmView.focus();
+            return true;
+          },
         },
         handlePaste(pmView, event) {
           if (readOnlyRef.current || draftView) return false;
@@ -225,30 +265,49 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           return false;
         },
       },
-      onCreate({ editor: ed }) {
-        // ProseMirror reuses unchanged nodes. Preserve their literal instructions (e.g. /my_skill)
-        // instead of escaping or reformatting them when the user edits a different block.
-        const { blocks, originals } = initial;
-        if (!blocks || !originals) return;
-        ed.state.doc.forEach((node, _offset, i) => {
-          const raw = blocks[i];
-          if (raw !== undefined) originals.set(node, raw);
-        });
-      },
       onUpdate({ editor: ed }) {
         if (suppressEmitRef.current) return;
-        const { originals } = initial;
+        const loaded = loadedRef.current;
+        const nextBlockLines: MarkdownBlockLineRange[] = [];
         const nextMd = tipTapDocToMarkdown(
           ed.getJSON(),
           trailingNewlineRef.current,
-          originals ? (i) => originals.get(ed.state.doc.child(i)) : undefined,
-          initial.spacing,
+          loaded && {
+            layout: loaded.layout,
+            matches: matchSourceBlocks(ed.state.doc.children, loaded.nodes),
+            draft: Boolean(draftView),
+          },
+          nextBlockLines,
         );
+        blockLinesRef.current = nextBlockLines;
+        dirtyAnchorRef.current = true;
         syncToBackingEditorRef.current(nextMd);
+        if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
       },
     },
     [extensions],
   );
+
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !editor) return;
+    syncBalancedTableColumns(root);
+    if (!window.ResizeObserver) return;
+    let lastWidth = root.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = root.clientWidth;
+      if (nextWidth === lastWidth) return;
+      lastWidth = nextWidth;
+      syncBalancedTableColumns(root);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [editor, fontSize, fontZoom]);
+
+  useLayoutEffect(() => {
+    if (!editor || loadedRef.current?.editor === editor) return;
+    loadedRef.current = loadedSource(editor, initial.layout);
+  }, [editor, initial]);
 
   useEffect(() => {
     if (editor && draftView && shown) return forwardDraftFocus(editor.view.dom, () => editor.view.focus());
@@ -270,23 +329,122 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     if (latest === lastSyncedRef.current) return;
     lastSyncedRef.current = latest;
     trailingNewlineRef.current = latest.length === 0 || latest.endsWith("\n");
+    const next = parseWithLayout(latest);
+    blockLinesRef.current = next.lines;
     suppressEmitRef.current = true;
     try {
-      editor.commands.setContent(markdownToTipTapDoc(latest), { emitUpdate: false });
+      editor.commands.setContent(next.doc, { emitUpdate: false });
+      loadedRef.current = loadedSource(editor, next.layout);
+      if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
     } finally {
       suppressEmitRef.current = false;
     }
   }, [editor, liveText, findBackingEditor]);
 
+  const publishCurrentScroll = useCallback(() => {
+    const root = scrollRef.current;
+    if (!root || !editor || editor.isDestroyed || !shown) return;
+    const { top, anchor } = anchorOfRichScroll(root, editor, blockLinesRef.current);
+    dirtyAnchorRef.current = false;
+    publishPreviewTop(path, top, anchor);
+  }, [editor, path, shown]);
+
+  // Share the scroll position with Preview Only across mode switches and remounts.
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !editor) return;
+    const interrupt = () => {
+      if (restoreAnchor.current) restoreRetry.current = null;
+      restoreAnchor.current = undefined;
+    };
+    const onScroll = () => {
+      if (!shown || restoreAnchor.current) return;
+      // A clamped restore keeps the saved offset until it is applied in full.
+      if (restoreRetry.current !== null && Math.abs(root.scrollTop - (scrolledTo.current ?? -1)) < 1) return;
+      scrolledTo.current = null;
+      restoreRetry.current = null;
+      publishCurrentScroll();
+    };
+    const surface = root.parentElement?.parentElement ?? root.parentElement ?? root;
+    const events = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
+    for (const event of events) surface.addEventListener(event, interrupt, { capture: true, passive: true });
+    root.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      for (const event of events) surface.removeEventListener(event, interrupt, true);
+      root.removeEventListener("scroll", onScroll);
+    };
+  }, [editor, path, shown, publishCurrentScroll]);
+
+  useLayoutEffect(
+    () => () => {
+      if (dirtyAnchorRef.current && !restoreAnchor.current && scrollRef.current?.isConnected) {
+        publishCurrentScroll();
+      }
+    },
+    [publishCurrentScroll],
+  );
+
+  // Restore the saved reading position on mount (e.g. Preview Only -> Live Preview or tab remount).
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    restoreAnchor.current = undefined;
+    restoreRetry.current = null;
+    scrolledTo.current = null;
+    if (!root || !editor || !shown) return;
+    const state = useLiveMarkdown.getState()[path];
+    const saved = state?.previewTop ?? 0;
+    const anchor = saved > 0 ? state?.previewAnchor : undefined;
+    restoreAnchor.current = anchor;
+    if (saved <= 0) return;
+    const target = anchor ? (offsetForRichAnchor(root, editor, blockLinesRef.current, anchor) ?? saved) : saved;
+    root.scrollTop = target;
+    scrolledTo.current = root.scrollTop;
+    restoreRetry.current = root.scrollTop < target ? target : null;
+  }, [editor, path, shown]);
+
+  // Keep the restored block anchored while NodeViews, images, and diagrams finish laying out.
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    const content = proseHostRef.current;
+    if (!root || !content || !editor || !shown) return;
+    if (!restoreAnchor.current && restoreRetry.current === null) return;
+    const restore = () => {
+      if (!root.isConnected || editor.isDestroyed) return;
+      const anchor = restoreAnchor.current;
+      if (anchor) {
+        const target = offsetForRichAnchor(root, editor, blockLinesRef.current, anchor);
+        if (target === null) return;
+        root.scrollTop = target;
+        scrolledTo.current = root.scrollTop;
+        restoreRetry.current = root.scrollTop < target ? target : null;
+        return;
+      }
+      const saved = restoreRetry.current;
+      if (saved === null) return;
+      if (scrolledTo.current === null) {
+        restoreRetry.current = null;
+        return;
+      }
+      root.scrollTop = saved;
+      scrolledTo.current = root.scrollTop;
+      if (root.scrollTop >= saved) restoreRetry.current = null;
+    };
+    restore();
+    if (!window.ResizeObserver) return;
+    const observer = new ResizeObserver(restore);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [editor, path, shown, fontZoom, fontSize]);
+
   const handleLinkClick = useCallback(
     (e: MouseEvent<HTMLDivElement>) => {
-      const anchor = (e.target as HTMLElement | null)?.closest("a");
+      const anchor = (e.target as HTMLElement | null)?.closest("a[href]");
       if (!anchor) return;
+      e.preventDefault();
       if (!(e.metaKey || e.ctrlKey) && !readOnly) return;
       const rawHref = anchor.getAttribute("href") ?? "";
       const target = resolveLink(filePath, rawHref);
       if (!target) return;
-      e.preventDefault();
       e.stopPropagation();
 
       if (target.kind === "external") {
@@ -370,17 +528,17 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
       if ((e.target as Element | null)?.closest?.('[data-zoomed="true"]')) return;
       e.preventDefault();
       e.stopPropagation();
-      if (zoom) stepMarkdownPreviewFontZoom(path, root, zoom);
+      if (zoom) stepZoom(zoom);
     };
     root.addEventListener("wheel", onWheel, { capture: true, passive: false });
-    const release = registerFontZoomSurface(root, (delta) => stepMarkdownPreviewFontZoom(path, root, delta));
+    const release = registerFontZoomSurface(root, stepZoom);
     return () => {
       root.removeEventListener("wheel", onWheel, { capture: true });
       release();
       const focused = document.activeElement;
       if (!focused || focused === document.body || root.contains(focused)) setContext("markdownPreviewFocus", false);
     };
-  }, [path]);
+  }, [path, stepZoom]);
 
   const hostContext = useMemo(() => ({ filePath, readOnly }), [filePath, readOnly]);
   const surfaceStyle = {
@@ -408,6 +566,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
             </div>
           </div>
           <Scrollbar target={scrollRef} />
+          <MarkdownFontZoomIndicator indicator={zoomIndicator} />
         </div>
       </div>
     </RichEditorHostContext.Provider>

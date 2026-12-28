@@ -78,12 +78,12 @@ function SchemasView() {
   const tx = useTx();
   const root = useProject((s) => s.project?.root ?? "");
   const projects = useGraphQL((s) => s.projects);
-  const discovering = useGraphQL((s) => s.discovering);
+  const discovery = useGraphQL((s) => s.discovery);
   const expanded = useGraphQL((s) => s.expanded);
 
   useEffect(() => {
-    if (root && !projects && !discovering) void discoverSchemasNow();
-  }, [root, projects, discovering]);
+    if (root && !projects && discovery === "idle") void discoverSchemasNow();
+  }, [root, projects, discovery]);
 
   const paths = useMemo(() => (projects ?? []).flatMap((p) => p.files.map((f) => f.path)), [projects]);
   const diagnostics = useDiagnostics(paths);
@@ -104,7 +104,9 @@ function SchemasView() {
         return (
           <span className={styles.row}>
             <Icon name={p.configPath ? fileIconName(basename(p.configPath)) : "file-graphql"} size={16} />
-            <span className={styles.label}>{p.configPath ? basename(p.root) : tx("Default project-wide schema")}</span>
+            <span className={styles.label}>
+              {p.name ?? (p.configPath ? basename(p.root) : tx("Default project-wide schema"))}
+            </span>
             <span className={styles.muted}>{p.root}</span>
           </span>
         );
@@ -201,7 +203,7 @@ function SchemasView() {
   const labelOf = (n: SchemaNode): string => {
     switch (n.kind) {
       case "project":
-        return n.project.configPath ? basename(n.project.root) : tx("Default project-wide schema");
+        return n.project.name ?? (n.project.configPath ? basename(n.project.root) : tx("Default project-wide schema"));
       case "summary":
         return tx("Schema discovery summary");
       case "file":
@@ -241,7 +243,7 @@ function SchemasView() {
           size="small"
           iconSize={16}
           action="graphql.restartDiscovery"
-          disabled={discovering}
+          disabled={discovery === "running"}
         />
         <IconButton
           icon="help"

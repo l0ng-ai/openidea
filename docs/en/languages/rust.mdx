@@ -13,6 +13,8 @@ While rust-analyzer is still loading a project, it has no answers for navigation
 
 Diagnostics come from rust-analyzer's own analysis and from `cargo check` (or Clippy) after each save.
 
+In `Cargo.toml`, **Show Context Actions** (`⌥↵` / `Alt+Enter`) on a dependency such as `serde = "1.0"` offers **Expand dependency specification**, which writes it as `serde = { version = "1.0" }` so that you can add features or other keys. **Simplify dependency specification** turns a table that only has a `version` back into the string.
+
 ### Installing rust-analyzer
 
 If rust-analyzer is missing, OpenIDEA shows a **rust-analyzer is not installed** notification with an **Install** button. You can also install it, or select your own binary, in **Settings › Languages & Frameworks › Language Servers**.
@@ -39,6 +41,16 @@ If rust-analyzer is missing, OpenIDEA shows a **rust-analyzer is not installed**
 
 Crates and the Rust standard library appear under **External Libraries** in the Project view.
 
+### Cargo features
+
+In a `Cargo.toml` of the project, a checkbox in the gutter beside each entry of `[features]` shows whether code is analyzed with that feature. Click it, or use **Enable feature … in code analysis** from the context actions (`⌥↵` / `Alt+Enter`), to turn the feature on or off: code behind `#[cfg(feature = "…")]` then gets completion, navigation and diagnostics, or is greyed out as inactive.
+
+- By default the `default` feature is on. Turning a feature on also turns on what it lists; turning it off also turns off the features that list it.
+- The choice is saved for the project, per package, and rust-analyzer restarts with it. In a crate that is not part of a workspace with others, `cargo check` or Clippy after a save uses it too; in a workspace of several crates they keep the default features. Run configurations and builds don't follow it: pass `--features` there.
+- Features that another package or a dependency turns on are not shown as checked.
+- With Cargo's first dependency resolver, when the opened folder has a package of its own, the default features of other workspace members can't be turned off.
+- The checkboxes are not shown in a window with several projects attached.
+
 ## Run and test
 
 OpenIDEA reads `Cargo.toml` (and the members of a `[workspace]`) and detects:
@@ -54,7 +66,8 @@ In the editor, gutter icons run or debug:
 
 - `fn main` in `src/main.rs`, `src/bin/*.rs` and `examples/*.rs`,
 - functions marked `#[test]`, `#[tokio::test]`, `#[async_std::test]`, `#[actix_rt::test]`, `#[rstest]` or `#[test_case]`,
-- `mod tests` and modules marked `#[cfg(test)]`, which run every test inside.
+- functions marked `#[bench]`, which run as `cargo bench -- <path> --exact` and cannot be debugged (they need a nightly toolchain),
+- `mod tests` and modules marked `#[cfg(test)]`, which run every test inside (with `cargo bench` when all of them are benchmarks).
 
 A single test runs as `cargo test -- <path> --exact`. Results appear in the test tree; **Rerun Failed Tests** runs only the failures. See [Run configurations](/en/guide/run) and [Testing](/en/guide/testing).
 

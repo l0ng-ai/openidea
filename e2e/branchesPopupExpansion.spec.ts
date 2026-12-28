@@ -7,10 +7,10 @@ import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 const ROOT = "/dev/acme-api";
 
-async function openBranches(page: Page, tags: string[] = [], hasRemotes = true) {
+async function openBranches(page: Page, tags: string[] = [], hasRemotes = true, locals = ["develop"]) {
   await stubDesktop(page);
   await page.evaluate(
-    async ({ root, tags, hasRemotes }) => {
+    async ({ root, tags, hasRemotes, locals }) => {
       const h = window.__ipc.handlers;
       const branch = (name: string, remote: boolean, current = false) => ({
         name,
@@ -35,7 +35,7 @@ async function openBranches(page: Page, tags: string[] = [], hasRemotes = true) 
       h.vcs_tags = () => tags;
       h.vcs_branches = () => [
         branch("main", false, true),
-        branch("develop", false),
+        ...locals.map((name) => branch(name, false)),
         branch("origin/main", true),
         branch("origin/release", true),
       ];
@@ -48,7 +48,7 @@ async function openBranches(page: Page, tags: string[] = [], hasRemotes = true) 
       const { executeAction } = await import(/* @vite-ignore */ actionsModule);
       await executeAction("vcs.branches");
     },
-    { root: ROOT, tags, hasRemotes },
+    { root: ROOT, tags, hasRemotes, locals },
   );
   const popup = page.getByRole("dialog", { name: "Git Branches" });
   await expect(popup.getByRole("listbox", { name: "Branches" })).toBeVisible();
@@ -145,4 +145,29 @@ test("Fetch in Git Branches follows configured remotes and stays busy in place",
   await expect(idle).toBeEnabled();
   await expect(popup).toBeVisible();
   await expect(idle).toBeFocused();
+});
+
+test("A branch folder lines up with its sibling branches, its chevron hanging to the left", async ({
+  workbench: page,
+}) => {
+  const popup = await openBranches(page, [], true, ["develop", "feature/aaa"]);
+  const folder = popup.locator("[aria-expanded]").filter({ has: page.getByText("feature", { exact: true }) });
+  if ((await folder.getAttribute("aria-expanded")) !== "true") await folder.click();
+  const x = async (locator: ReturnType<Page["locator"]>) => {
+    const box = (await locator.boundingBox())!;
+    return { left: box.x, center: box.x + box.width / 2 };
+  };
+  const label = (of: ReturnType<Page["locator"]>, text: string) => x(of.getByText(text, { exact: true }));
+  // The row's icon: the branch star, the current-branch mark, or a folder's second icon.
+  const icon = async (of: ReturnType<Page["locator"]>, nth = 0) => (await x(of.locator(":scope > *").nth(nth))).center;
+
+  const current = popup.locator('[title="main"]');
+  const sibling = popup.locator('[title="develop"]');
+  const child = popup.locator('[title="feature/aaa"]');
+  const folderLabel = (await label(folder, "feature")).left;
+  expect(folderLabel).toBeCloseTo((await label(sibling, "develop")).left, 0);
+  expect(folderLabel).toBeCloseTo((await label(current, "main")).left, 0);
+  expect(await icon(folder, 1)).toBeCloseTo(await icon(sibling), 0);
+  expect((await x(folder.locator(":scope > *").first())).center).toBeLessThan(await icon(sibling));
+  expect((await label(child, "aaa")).left).toBeGreaterThan(folderLabel);
 });

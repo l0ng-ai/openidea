@@ -334,6 +334,29 @@ pub const PS_FORMAT: &str = concat!(
     r#""Mounts":{{json .Mounts}},"Networks":{{json .Networks}}}"#,
 );
 
+/// Whether docker refused [`PS_FORMAT`] because it has no `State` field yet (before 20.10).
+pub(crate) fn rejects_state_field(error: &str) -> bool {
+    error.contains("can't evaluate field State ")
+}
+
+/// [`PS_FORMAT`] for those versions: the state is then read from `Status`.
+pub(crate) fn ps_format_without_state() -> String {
+    PS_FORMAT.replace(r#""State":{{json .State}},"#, "")
+}
+
+/// The state behind a status text such as `Up 2 hours (Paused)` or `Exited (0) 3 days ago`.
+fn state_of_status(status: &str) -> &'static str {
+    match status.split_whitespace().next().unwrap_or_default() {
+        "Up" if status.ends_with("(Paused)") => "paused",
+        "Up" => "running",
+        "Restarting" => "restarting",
+        "Created" => "created",
+        "Removal" => "removing",
+        "Dead" => "dead",
+        _ => "exited",
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 struct RawContainer {
@@ -361,12 +384,9 @@ pub fn parse_containers(text: &str) -> Vec<DockerContainer> {
         .map(|r| {
             let all_labels = parse_labels(&r.labels);
             let files = all_labels.get(COMPOSE_FILES).map(|f| split_csv(f)).unwrap_or_default();
-            // Older docker versions derive `State` from nothing: fall back on the status text.
-            let state = if r.state.is_empty() {
-                if r.status.starts_with("Up") { "running".into() } else { "exited".into() }
-            } else {
-                r.state.to_ascii_lowercase()
-            };
+            // Docker before 20.10 has no `State`: fall back on the status text.
+            let state =
+                if r.state.is_empty() { state_of_status(&r.status).into() } else { r.state.to_ascii_lowercase() };
             DockerContainer {
                 name: r.names.split(',').next().unwrap_or_default().trim_start_matches('/').to_owned(),
                 id: r.id,
@@ -885,9 +905,7 @@ pub fn parse_cli_stats_sample(line: &str, timestamp_ms: u64) -> Option<DockerCon
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite() && *v >= 0.0)
-        .unwrap_or_else(|| {
-            if mem_limit_bytes > 0 { (mem_used_bytes as f64 / mem_limit_bytes as f64) * 100.0 } else { 0.0 }
-        });
+        .unwrap_or(if mem_limit_bytes > 0 { (mem_used_bytes as f64 / mem_limit_bytes as f64) * 100.0 } else { 0.0 });
     let (net_rx_bytes, net_tx_bytes) = parse_pair_bytes(&raw.net_io);
     let (disk_read_bytes, disk_write_bytes) = parse_pair_bytes(&raw.block_io);
     let pids = raw.pids.trim().parse::<u64>().unwrap_or(0);
@@ -1459,6 +1477,29 @@ mod tests {
         // Final stopped-container empty frame is ignored.
         let stopped = r#"{"read":"0001-01-01T00:00:00Z","cpu_stats":{},"memory_stats":{}}"#;
         assert_eq!(parse_engine_stats_frame(stopped, &mut state, 1234), None);
+    }
+
+    #[test]
+    fn docker_without_a_state_field_reads_the_state_from_the_status() {
+        let error = "Template parsing error: template: :1:110: executing \"\" at <.State>: \
+                     can't evaluate field State in type *formatter.containerContext";
+        assert!(rejects_state_field(error));
+        assert!(!rejects_state_field("Cannot connect to the Docker daemon"));
+        let format = ps_format_without_state();
+        assert!(!format.contains("State") && format.contains(r#""Status":{{json .Status}}"#), "{format}");
+
+        for (status, state) in [
+            ("Up 2 hours (healthy)", "running"),
+            ("Up 2 hours (Paused)", "paused"),
+            ("Restarting (1) 5 seconds ago", "restarting"),
+            ("Created", "created"),
+            ("Exited (0) 3 days ago", "exited"),
+            ("Removal In Progress", "removing"),
+            ("Dead", "dead"),
+        ] {
+            let line = format!(r#"{{"ID":"a","Names":"web","Status":"{status}"}}"#);
+            assert_eq!(parse_containers(&line)[0].state, state, "{status}");
+        }
     }
 
     #[test]

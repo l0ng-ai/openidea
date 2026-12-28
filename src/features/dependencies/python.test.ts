@@ -8,6 +8,7 @@ const pythonRequirements = vi.fn();
 const sdkPythonInstallRequirements = vi.fn();
 const cancelRequest = vi.fn(async () => {});
 const notify = vi.fn();
+const reloadLibraries = vi.fn();
 vi.mock("@tauri-apps/api/core", async (orig) => ({
   ...(await orig<object>()),
   Channel: class {
@@ -31,6 +32,7 @@ const { useRequirements } = await import("./python");
 const { editorContributions, contributedIntentions } = await import("@/editor/api");
 const { diagnosticsFor } = await import("@/editor/lsp/diagnostics");
 const { lspDoc } = await import("@/editor/lsp/lsp");
+const { registerAction } = await import("@/platform/actions");
 const { useProject } = await import("@/platform/project");
 const { useEditorBanners } = await import("@/workbench/contributions");
 
@@ -55,6 +57,7 @@ const result: PythonRequirements = {
   ],
 };
 let deactivate: () => void;
+let unregisterLibraries: () => void;
 const views: EditorView[] = [];
 beforeEach(() => {
   vi.useFakeTimers();
@@ -62,10 +65,16 @@ beforeEach(() => {
   sdkPythonInstallRequirements.mockResolvedValue({ status: "ok", data: null });
   useProject.setState({ project: { root: "/p" } as never, settings: {} as never });
   deactivate = activate();
+  unregisterLibraries = registerAction({
+    id: "libraries.reload",
+    title: "Reload External Libraries",
+    run: reloadLibraries,
+  });
 });
 afterEach(() => {
   views.splice(0).forEach((view) => view.destroy());
   deactivate();
+  unregisterLibraries();
   useProject.setState({ project: null, settings: null });
   vi.clearAllMocks();
   vi.useRealTimers();
@@ -96,7 +105,13 @@ function banner(path: string) {
 }
 
 describe("Python requirements", () => {
-  it.each(["/p/requirements.txt", "/p/requirements-dev.txt", "/p/pyproject.toml"])("checks %s", async (path) => {
+  it.each([
+    "/p/requirements.txt",
+    "/p/requirements-dev.txt",
+    "/p/dev-requirements.txt",
+    "/p/requirements/base.txt",
+    "/p/pyproject.toml",
+  ])("checks %s", async (path) => {
     editor(path);
     await settle();
     expect(pythonRequirements).toHaveBeenCalledWith(3, expect.any(Number));
@@ -111,8 +126,12 @@ describe("Python requirements", () => {
     ]);
   });
 
-  it("leaves other files alone", async () => {
+  it("leaves other files alone, also in a workspace member called requirements", async () => {
+    useProject.setState({
+      project: { root: "/w", workspace: { projects: ["/p", "/w/requirements"] } } as never,
+    });
     editor("/p/constraints.txt");
+    editor("/w/requirements/notes.txt");
     await settle();
     expect(pythonRequirements).not.toHaveBeenCalled();
   });
@@ -135,6 +154,7 @@ describe("Python requirements", () => {
     expect(pythonRequirements).toHaveBeenCalledTimes(2);
     expect(diagnosticsFor("/p/requirements.txt")).toEqual([]);
     expect(notify).not.toHaveBeenCalled();
+    expect(reloadLibraries).toHaveBeenCalledTimes(1);
   });
 
   it("offers no install for a requirement pip can't install faithfully", async () => {
@@ -174,6 +194,21 @@ describe("Python requirements", () => {
       level: "error",
       body: expect.stringContaining("no matching distribution"),
     });
+    expect(reloadLibraries).not.toHaveBeenCalled();
+  });
+
+  it("does not reload external libraries after a cancelled install", async () => {
+    sdkPythonInstallRequirements.mockResolvedValue({
+      status: "error",
+      error: { kind: "cancelled", message: "cancelled" },
+    });
+    const view = editor();
+    await settle();
+    await contributedIntentions(view)[0]!.run();
+    await vi.waitFor(() => expect(useRequirements.getState().installs).toBe(1));
+    expect(useRequirements.getState().installing.size).toBe(0);
+    expect(notify).not.toHaveBeenCalled();
+    expect(reloadLibraries).not.toHaveBeenCalled();
   });
 
   it("checks again when the interpreter changes, not for other settings", async () => {

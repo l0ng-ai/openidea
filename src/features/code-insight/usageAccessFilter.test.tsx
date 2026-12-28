@@ -10,6 +10,7 @@ import {
   useUsageAccessOptions,
   useUsageFileSets,
 } from "./UsageAccessFilter";
+import { setLibraryRoots } from "@/editor/api";
 import type { RootFolder } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
@@ -110,6 +111,25 @@ describe("file set", () => {
     expect(kept("all")).toHaveLength(3);
     expect(kept("production")).toEqual(["/p/src/main/java/A.java"]);
     expect(kept("test")).toEqual(["/p/src/test/java/ATest.java"]);
+  });
+
+  it("counts the files of a module linked from outside the project", () => {
+    const linked: RootFolder[] = [
+      { path: "lib/src/main/java", kind: "source", detectedFrom: "/lib/pom.xml" },
+      { path: "lib/src/test/java", kind: "test", detectedFrom: "/lib/pom.xml" },
+      { path: "lib/target", kind: "excluded", detectedFrom: "/lib/pom.xml" },
+    ];
+    const files = [at("/lib/src/main/java/B.java"), at("/lib/src/test/java/BTest.java"), at("/lib/target/C.java")];
+    const own = (set: "production" | "test") => filterUsageAccess(files, options, set, linked).map((u) => u.path);
+    useProject.setState({ project: { root: "/p" } as never });
+    useProjectRoots.setState({ root: "/p", librariesListed: true, detected: linked, linkedModules: ["/lib"] });
+    expect(own("production")).toEqual(["/lib/src/main/java/B.java"]);
+    expect(own("test")).toEqual(["/lib/src/test/java/BTest.java"]);
+    // A library kept in the module is none of its code.
+    const dispose = setLibraryRoots("test", ["/lib/src/main"]);
+    expect(own("production")).toEqual([]);
+    dispose();
+    useProjectRoots.setState({ linkedModules: [] });
   });
 
   it("remembers the choice per project and falls back to all on bad storage", () => {

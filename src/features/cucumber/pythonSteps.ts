@@ -14,8 +14,9 @@ export function pythonFramework(text: string): PythonFramework {
   return /^[ \t]*(?:from|import)[ \t]+pytest_bdd\b/m.test(text) ? "pytest-bdd" : "behave";
 }
 
-const DECORATOR = /@(?:given|when|then|step|Given|When|Then|Step)\s*\(\s*/g;
-const STEP_MATCHER = /\b(?:use_step_matcher|step_matcher)\s*\(\s*["'](\w+)["']\s*\)/g;
+// A decorator starts its line, so a commented one is not read.
+const DECORATOR = /^[ \t]*@(?:given|when|then|step|Given|When|Then|Step)\s*\(\s*/gm;
+const STEP_MATCHER = /^[^#\n]*\b(?:use_step_matcher|step_matcher)\s*\(\s*["'](\w+)["']\s*\)/gm;
 const PARSER = /^(?:parsers\.)?(parse|cfparse|re|string)\s*\(\s*/;
 
 /** The step definitions of a Python file. */
@@ -85,7 +86,13 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
 const NUMBER = "[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][-+]?\\d+)?";
 
-/** The `parse` library's field types (`{count:d}`); others, and untyped fields, match any text. */
+/** What precedes the type in a format spec: fill and alignment, sign, width, grouping, precision. */
+const SPEC_OPTIONS = /^(?:.?[<>=^])?[-+ ]?\d*[,_]?(?:\.\d*)?/;
+
+/**
+ * The `parse` library's field types (`{count:d}`). Others (dates, types registered with
+ * `register_type`) and untyped fields match any text.
+ */
 const PARSE_TYPES: Record<string, string> = {
   d: "[-+]?\\d+",
   n: "[-+]?\\d[\\d,]*",
@@ -118,7 +125,8 @@ export function parseFormatRegExp(format: string): RegExp | null {
       if (end < 0) return null;
       const field = format.slice(i + 1, end);
       const spec = field.includes(":") ? field.slice(field.indexOf(":") + 1) : "";
-      out += `(${PARSE_TYPES[spec.slice(-1)] && !/[?*+]$/.test(spec) ? PARSE_TYPES[spec.slice(-1)] : ".+?"})`;
+      const type = spec.replace(SPEC_OPTIONS, "");
+      out += `(${Object.hasOwn(PARSE_TYPES, type) ? PARSE_TYPES[type] : ".+?"})`;
       i = end;
     } else out += escapeRe(c);
   }

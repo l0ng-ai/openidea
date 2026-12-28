@@ -148,10 +148,26 @@ export function swarmNames(swarm: AgentSwarm): Set<string> {
 
 export const stopSwarm = (swarm: string) => call(commands.agentSwarmStop(swarm));
 export const resumeSwarm = (swarm: string) => call(commands.agentSwarmResume(swarm));
+export const renameSwarm = (swarm: string, title: string) => call(commands.agentSwarmRename(swarm, title));
 export const removeSwarmMember = (swarm: string, member: string) =>
   call(commands.agentSwarmRemoveMember(swarm, member));
 export const moveSwarmMember = (swarm: string, member: string, machine: string | null) =>
   call(commands.agentSwarmMoveMember(swarm, member, machine));
+export const switchSwarmMemberModel = (
+  swarm: string,
+  member: string,
+  opts: { agent?: string | null; model?: string | null; effort?: string | null; reason?: string | null },
+) =>
+  call(
+    commands.agentSwarmSwitchModel(
+      swarm,
+      member,
+      opts.agent ?? null,
+      opts.model ?? null,
+      opts.effort ?? null,
+      opts.reason ?? null,
+    ),
+  );
 
 /** This computer and the SSH configurations members may run on; empty without a backend. */
 export async function swarmMachines(): Promise<SwarmMachineInfo[]> {

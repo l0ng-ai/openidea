@@ -1,6 +1,7 @@
-use crate::events::{TauriSink, coalescing_sink};
+use crate::events::TauriSink;
 use ide_core::{EventSink, IdeEvent, IdeResult, SharedSink};
 use ide_host::OpenedProject;
+use ide_host::coalesce::coalescing_sink;
 use ide_language::{LanguageRegistry, Syntax};
 use ide_workspace::RecentProjects;
 use std::path::Path;
@@ -17,6 +18,8 @@ pub struct AppState {
     pub host: Arc<Host>,
     pub startup: Startup,
     pub updates: crate::updates::Updates,
+    /// The OpenIDEA account (`None`: this build has no account service).
+    pub account: Option<Arc<ide_account::Account>>,
     pub recent: RecentProjects,
     /// Plugins (`ide_host::plugins`), shared by all windows.
     pub plugins: Arc<ide_host::plugins::PluginHost>,
@@ -24,6 +27,7 @@ pub struct AppState {
     pub askpass: Option<ide_ssh::askpass::AskpassServer>,
     /// Remote development connections, by window label.
     pub remote_dev: crate::remote_dev::Connections,
+    pub new_project_hosts: crate::remote_dev::NewProjectHosts,
     /// Paired remote hosts reachable over iroh P2P.
     pub iroh: Arc<crate::remote_iroh::RemoteIroh>,
     /// Phones paired with this desktop, and their connections.
@@ -103,7 +107,7 @@ impl AppState {
         let tray_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let global_sink = with_tray_sync(
             app.clone(),
-            coalescing_sink(Arc::new(TauriSink::new(app.clone(), None)), runtime.clone()),
+            coalescing_sink(Arc::new(TauriSink { app: app.clone(), window: None }), runtime.clone()),
             tray_refresh.clone(),
         );
         let languages = Arc::new(LanguageRegistry::load(Some(&config_dir.join("languages")))?);
@@ -124,7 +128,7 @@ impl AppState {
                 with_tray_sync(
                     sink_app.clone(),
                     coalescing_sink(
-                        Arc::new(TauriSink::new(sink_app.clone(), Some(window.to_owned()))),
+                        Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
                         sink_runtime.clone(),
                     ),
                     tray_refresh.clone(),
@@ -149,14 +153,24 @@ impl AppState {
             // An encrypted SSH key's passphrase is asked for in the same dialog as `ssh`'s.
             host.ssh.set_auth_prompt(server.prompter());
         }
+        let iroh = Arc::new(crate::remote_iroh::RemoteIroh::new(&config_dir, &data_dir));
+        let iroh_fs = iroh.clone();
+        host.remote.set_iroh_fs(Arc::new(move |host_id: &str| {
+            let iroh = iroh_fs.clone();
+            let host_id = host_id.to_owned();
+            Box::pin(async move { iroh.open_fs(&host_id).await })
+        }));
         Ok(Self {
             recent: RecentProjects::load(&config_dir),
             updates: Default::default(),
+            account: ide_account::service_url()
+                .map(|url| Arc::new(ide_account::Account::new(url, data_dir.join("account.json")))),
             askpass,
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
-            iroh: Arc::new(crate::remote_iroh::RemoteIroh::new(&config_dir, &data_dir)),
+            new_project_hosts: Default::default(),
+            iroh,
             mobile,
             built_in_server: crate::built_in_server::BuiltInServer::default(),
             web_server: crate::web_server::DesktopWebServer::default(),
@@ -205,7 +219,15 @@ impl AppState {
         Ok(opened)
     }
 
+    /// Applies Settings › General › Project › recent projects limit (0 = the default cap),
+    /// trimming the stored list when the cap went down.
+    pub fn sync_recent_limit(&self) -> IdeResult<()> {
+        let limit = self.host.global_settings.effective().general.recent_projects_limit;
+        self.recent.set_max(if limit == 0 { ide_workspace::recent::MAX_RECENT_PROJECTS } else { limit as usize })
+    }
+
     pub fn record_project(&self, project: &Project) -> IdeResult<()> {
+        self.sync_recent_limit()?;
         ide_host::ops::project::record_recent(&self.recent, project)?;
         crate::jump_list::refresh(&self.app, self.recent.list());
         Ok(())
@@ -317,7 +339,7 @@ fn start_askpass(app: &AppHandle) -> Option<ide_ssh::askpass::AskpassServer> {
     let handle = app.clone();
     let on_prompt = Arc::new(move |p: ide_ssh::askpass::AskpassPrompt| {
         let window = crate::windows::target_window(&handle).map(|w| askpass_window(w.label()));
-        TauriSink::new(handle.clone(), window).emit(IdeEvent::Askpass {
+        TauriSink { app: handle.clone(), window }.emit(IdeEvent::Askpass {
             id: p.id,
             prompt: p.prompt,
             kind: p.kind,

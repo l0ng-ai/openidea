@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { OutlineItem } from "@/platform/ipc";
+import type { InheritedMember } from "../structure/inherited";
 import {
   allKeys,
   applyViewFilter,
   filterOutline,
+  groupByDefiningType,
   hasFields,
   hasVisibility,
   keyOutline,
@@ -12,6 +14,7 @@ import {
   sortOutline,
   symbolPathAt,
   visibleCount,
+  withInherited,
 } from "../structure/outline";
 
 const item = (
@@ -125,6 +128,80 @@ describe("outline helpers", () => {
     expect(visibleCount(nodes, new Set())).toBe(5);
     expect(visibleCount(nodes, new Set([nodes[0]!.key]))).toBe(2);
     expect(parentKeys(nodes).get(nodes[0]!.children[1]!.key)).toBe(nodes[0]!.key);
+  });
+});
+
+describe("Methods by Defining Type", () => {
+  const member = (
+    name: string,
+    kind: OutlineItem["kind"],
+    line: number,
+    owner: string,
+    path: string,
+  ): InheritedMember => ({
+    item: item(name, kind, line, line + 1),
+    path,
+    owner,
+    ownerKind: "class",
+    ownerSelection: { line: 0, col: 6 },
+  });
+  const dog = item("Dog", "class", 0, 20, [item("bark", "method", 2, 6), item("eat()", "method", 3, 7)]);
+  const nodes = groupByDefiningType(
+    withInherited(
+      keyOutline([dog]),
+      new Map([
+        [
+          "0:4",
+          [
+            member("eat(String)", "method", 40, "Animal", "/p/Animal.java"),
+            member("sleep()", "method", 41, "Animal", "/p/Animal.java"),
+            member("age", "field", 42, "Living", "/p/Living.java"),
+          ],
+        ],
+      ]),
+    ),
+  );
+
+  it("groups inherited members under the supertype declaring them", () => {
+    const children = nodes[0]!.children;
+    expect(children.map((n) => n.item.name)).toEqual(["bark", "eat()", "Animal", "Living"]);
+    const animal = children[2]!;
+    expect(animal.group).toEqual({
+      owner: "Animal",
+      path: "/p/Animal.java",
+      selection: { line: 0, col: 6 },
+    });
+    expect(animal.item.kind).toBe("class");
+    expect(animal.children.map((n) => [n.item.name, n.inherited?.owner])).toEqual([
+      ["eat(String)", "Animal"],
+      ["sleep()", "Animal"],
+    ]);
+    expect(children[3]!.children.map((n) => n.item.name)).toEqual(["age"]);
+  });
+
+  it("leaves trees without inherited members untouched", () => {
+    const plain = keyOutline([dog]);
+    expect(groupByDefiningType(plain)).toBe(plain);
+    expect(groupByDefiningType(nodes)).toBe(nodes);
+  });
+
+  it("keeps caret paths off synthetic groups and narrows through them", () => {
+    expect(symbolPathAt(nodes, { line: 0, col: 6 })).toEqual([nodes[0]!.key]);
+    const group = filterOutline(nodes, "Animal", true).nodes[0]!.children;
+    expect(group.map((n) => n.item.name)).toEqual(["Animal"]);
+    expect(group[0]!.children).toEqual([]);
+    const filtered = filterOutline(nodes, "sleep", true).nodes[0]!.children;
+    expect(filtered.map((n) => n.item.name)).toEqual(["Animal"]);
+    expect(filtered[0]!.children.map((n) => n.item.name)).toEqual(["sleep()"]);
+  });
+
+  it("sorts groups together with the type's own members", () => {
+    expect(sortOutline(nodes, true)[0]!.children.map((n) => n.item.name)).toEqual([
+      "Animal",
+      "bark",
+      "eat()",
+      "Living",
+    ]);
   });
 });
 

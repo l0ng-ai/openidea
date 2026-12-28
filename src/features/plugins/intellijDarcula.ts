@@ -24,6 +24,7 @@ export const DARCULA_TOKENS: Readonly<Record<string, string>> = {
   "--border-indent-guide-active": "#505050",
   "--bg-editor-selection": "#214283",
   "--fg-whitespace": "#606060",
+  "--bg-grid-row-hover": "#464a4d",
   "--bg-breakpoint-line": "#3a2323",
   "--ansi-black": "#000000",
   "--terminal-ansi-black": "#000000",

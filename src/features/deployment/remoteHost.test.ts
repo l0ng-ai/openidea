@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_DEPLOYMENT_SERVER, DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
-import { sshTargetId, type RemoteHostTarget } from "./model";
+import { p2pTargetId, sshTargetId, type RemoteHostTarget } from "./model";
 import {
   chooseUploadFiles,
   chooseUploadFolder,
@@ -73,7 +73,7 @@ vi.mock("@/platform/ipc", async (original) => ({
 }));
 
 beforeEach(() => {
-  useDeployment.setState({ trees: {}, customRoots: {} });
+  useDeployment.setState({ trees: {}, customRoots: {}, irohHosts: [] });
   vi.clearAllMocks();
   ipc.root.mockResolvedValue({ status: "ok", data: { root: "/srv", mappings: [] } });
   ipc.resolveRoot.mockResolvedValue({ status: "ok", data: "/home/dev" });
@@ -369,6 +369,42 @@ it("resolves home root and navigates custom folders for direct SSH targets", asy
     "/var/log",
     false,
     expect.any(Number),
+  );
+});
+
+it("resolves root, navigates folders, uploads, and reads bytes for paired P2P targets", async () => {
+  const host = { id: "iroh-devbox-1", name: "devbox", pairedAt: 100, sshConfig: null };
+  useDeployment.setState({ irohHosts: [host] });
+  const p2pTarget: RemoteHostTarget = {
+    kind: "p2p",
+    id: p2pTargetId(host.id),
+    label: "P2P: devbox",
+    host,
+  };
+  await ensureRoot(p2pTarget);
+  expect(ipc.resolveRoot).toHaveBeenCalledWith({ kind: "iroh", host: "iroh-devbox-1" }, "~");
+  expect(ipc.list).toHaveBeenCalledWith({ kind: "iroh", host: "iroh-devbox-1" }, "/home/dev");
+
+  ipc.resolveRoot.mockResolvedValueOnce({ status: "ok", data: "/home/dev/work" });
+  await navigateRoot(p2pTarget, "/home/dev/work");
+  expect(ipc.resolveRoot).toHaveBeenLastCalledWith({ kind: "iroh", host: "iroh-devbox-1" }, "/home/dev/work");
+  expect(ipc.list).toHaveBeenLastCalledWith({ kind: "iroh", host: "iroh-devbox-1" }, "/home/dev/work");
+
+  await uploadLocalInto(p2pTarget, ["/Users/dev/notes.md"], "/home/dev/work");
+  expect(ipc.upload).toHaveBeenCalledWith(
+    { kind: "iroh", host: "iroh-devbox-1" },
+    ["/Users/dev/notes.md"],
+    "/home/dev/work",
+    false,
+    expect.any(Number),
+  );
+
+  ipc.remoteReadBytes.mockResolvedValueOnce({ status: "ok", data: "T0s=" });
+  expect(await readRemoteFile(p2pTarget.id, "/home/dev/work/notes.md", 1024)).toEqual(Uint8Array.of(79, 75));
+  expect(ipc.remoteReadBytes).toHaveBeenCalledWith(
+    { kind: "iroh", host: "iroh-devbox-1" },
+    "/home/dev/work/notes.md",
+    1024,
   );
 });
 

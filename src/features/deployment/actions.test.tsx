@@ -4,7 +4,7 @@ import type { SyncEntry } from "@/platform/ipc";
 import { hasIcon } from "@/ui/icons";
 
 const mocks = vi.hoisted(() => ({
-  actions: [] as { id: string; icon?: string; hidden?: boolean; run: (context: { arg: string[] }) => unknown }[],
+  actions: [] as { id: string; icon?: string; hidden?: boolean; run: (context: { arg: unknown }) => unknown }[],
   servers: [] as DeploymentServerValid[],
   groups: [] as { id: string; name: string; servers: string[] }[],
   defaultServer: "one",
@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   choose: vi.fn(),
   notify: vi.fn(),
   upload: vi.fn(),
+  uploadRevisions: vi.fn(),
   compare: vi.fn(),
   probe: vi.fn(),
   entryKind: vi.fn(),
@@ -24,6 +25,9 @@ const mocks = vi.hoisted(() => ({
   attachedPaths: [] as string[],
   desktop: false,
   openWindow: vi.fn(),
+  info: vi.fn(),
+  settingsSet: vi.fn(),
+  autoUpload: "never",
 }));
 vi.mock("./windowBridge", () => ({ showDeploymentComparison: mocks.openWindow }));
 vi.mock("@/editor/api", () => ({
@@ -42,11 +46,16 @@ vi.mock("@/platform/openUrl", () => ({ openExternalUrl: vi.fn() }));
 vi.mock("@/platform/context", () => ({ getContext: () => ({}) }));
 vi.mock("@/platform/project", () => ({
   relativePath: (root: string, path: string) => path.replace(`${root}/`, ""),
-  useProject: { getState: () => ({ project: { root: "/project" } }) },
+  useProject: { getState: () => ({ project: { root: "/project" } }), setState: vi.fn() },
 }));
 vi.mock("@/platform/workflowSettings", () => ({
   workflowSettings: () => ({
-    deployment: { servers: mocks.servers, groups: mocks.groups, defaultServer: mocks.defaultServer },
+    deployment: {
+      servers: mocks.servers,
+      groups: mocks.groups,
+      defaultServer: mocks.defaultServer,
+      autoUpload: mocks.autoUpload,
+    },
   }),
 }));
 vi.mock("@/workbench/contributions", () => ({
@@ -65,12 +74,15 @@ vi.mock("@/platform/ipc", () => ({
   commands: {
     deployCoverage: async () => mocks.coverage,
     deployUpload: mocks.upload,
+    deployUploadRevisions: mocks.uploadRevisions,
     deployCompare: mocks.compare,
     fsProbe: mocks.probe,
     fsEntryKind: mocks.entryKind,
     remoteOpen: mocks.remoteOpen,
     fsReadText: mocks.readText,
     deploySync: mocks.sync,
+    deployInfo: mocks.info,
+    settingsSet: mocks.settingsSet,
   },
 }));
 import { compareRemoteFile, registerDeploymentActions, runSync } from "./actions";
@@ -89,6 +101,7 @@ beforeEach(() => {
   mocks.servers = ["one", "two"].map((id) => ({ id, name: id, kind: "local" }) as DeploymentServerValid);
   mocks.groups = [];
   mocks.defaultServer = "one";
+  mocks.autoUpload = "never";
   mocks.coverage = [
     {
       server: "one",
@@ -146,6 +159,68 @@ describe("server groups", () => {
     await run("deployment.uploadTo");
     await vi.waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(2));
     expect(mocks.upload.mock.calls.map((c) => c[1])).toEqual(["two", "one"]);
+  });
+});
+describe("files of a commit", () => {
+  const arg = {
+    paths: ["/project/a"],
+    revisions: [
+      { path: "/project/a", revision: "c1" },
+      { path: "/project/gone", revision: null },
+    ],
+  };
+  it.each(["deployment.uploadToDefault", "deployment.uploadTo"])(
+    "%s uploads their content in the commit",
+    async (id) => {
+      mocks.uploadRevisions.mockResolvedValue({ files: 1, skipped: 1, errors: [] });
+      mocks.choose.mockResolvedValue("one");
+      mocks.actions.find((action) => action.id === id)!.run({ arg });
+      await vi.waitFor(() => expect(mocks.uploadRevisions).toHaveBeenCalledExactlyOnceWith(arg.revisions, "one", 1));
+      expect(mocks.upload).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ level: "info" })));
+    },
+  );
+});
+describe("no default server", () => {
+  const start = (id: string) => mocks.actions.find((action) => action.id === id)!.run({ arg: ["/project/a"] });
+
+  it.each(
+    [
+      "deployment.uploadToDefault",
+      "deployment.downloadFromDefault",
+      "deployment.syncWithDefault",
+      "deployment.compareWithDefault",
+      "deployment.deleteFromServer",
+      "deployment.openInBrowser",
+    ].flatMap((id) => ["", "gone"].map((none) => [id, none] as const)),
+  )("asks for a server, even when there is only one (%s, default %j)", async (id, none) => {
+    mocks.servers = [mocks.servers[0]!];
+    mocks.defaultServer = none;
+    start(id);
+    await vi.waitFor(() => expect(mocks.choose).toHaveBeenCalledWith(expect.objectContaining({ items: ["one"] })));
+    // The chooser was cancelled: nothing ran.
+    for (const command of [mocks.upload, mocks.compare, mocks.info]) expect(command).not.toHaveBeenCalled();
+  });
+  it("uploads to the server chosen", async () => {
+    mocks.defaultServer = "";
+    mocks.choose.mockResolvedValue("one");
+    start("deployment.uploadToDefault");
+    await vi.waitFor(() => expect(mocks.upload).toHaveBeenCalledWith(["/project/a"], "one", 1));
+  });
+  it("does not turn automatic upload on, but still turns it off", async () => {
+    mocks.defaultServer = "";
+    start("deployment.toggleAutoUpload");
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Automatic upload needs a default server" }),
+    );
+    expect(mocks.settingsSet).not.toHaveBeenCalled();
+    mocks.autoUpload = "always";
+    start("deployment.toggleAutoUpload");
+    expect(mocks.settingsSet).toHaveBeenCalledWith("project", "deployment.autoUpload", '"never"');
+  });
+  it("turns automatic upload on with a default server", () => {
+    start("deployment.toggleAutoUpload");
+    expect(mocks.settingsSet).toHaveBeenCalledWith("project", "deployment.autoUpload", '"always"');
   });
 });
 describe("deployment eligibility", () => {

@@ -3,7 +3,13 @@
  * (plugins' default shortcuts count as the preset's), add / remove / reset,
  * conflict detection with `when` overlap, and shortcut search.
  */
-import { shortcutFamilies, shortcutOverride, shortcutParent } from "@/platform/keymaps/shortcutInheritance";
+import {
+  isShortcutGroup,
+  shortcutFamilies,
+  shortcutOverride,
+  shortcutParent,
+} from "@/platform/keymaps/shortcutInheritance";
+import type { ActionAbbreviations } from "@/platform/actionAbbreviations";
 import { allActions, type Action } from "@/platform/actions";
 import { evaluateWhen, type ContextKeys } from "@/platform/context";
 import {
@@ -72,6 +78,44 @@ export function switchPreset(draft: KeymapDraft, preset: string): KeymapDraft {
   const next: KeymapDraft = { preset, overrides: {} };
   for (const [id, keys] of Object.entries(draft.overrides)) next.overrides = withBindings(next, id, keys);
   return next;
+}
+
+/** Whether `actionId` already has `abbreviation` (trimmed, case-sensitive). */
+export function actionHasAbbreviation(
+  abbreviations: ActionAbbreviations,
+  actionId: string,
+  abbreviation: string,
+): boolean {
+  const code = abbreviation.trim();
+  return !!code && (abbreviations[actionId] ?? []).includes(code);
+}
+
+/** Adds `abbreviation` to `actionId`; trimmed, ignoring duplicates. */
+export function addAbbreviation(
+  abbreviations: ActionAbbreviations,
+  actionId: string,
+  abbreviation: string,
+): ActionAbbreviations {
+  const code = abbreviation.trim();
+  if (!code || actionHasAbbreviation(abbreviations, actionId, code)) return abbreviations;
+  return { ...abbreviations, [actionId]: [...(abbreviations[actionId] ?? []), code] };
+}
+
+/** Removes `abbreviation` from `actionId`; drops the action when it has none left. */
+export function removeAbbreviation(
+  abbreviations: ActionAbbreviations,
+  actionId: string,
+  abbreviation: string,
+): ActionAbbreviations {
+  const current = abbreviations[actionId];
+  if (!current) return abbreviations;
+  const code = abbreviation.trim();
+  const next = current.filter((existing) => existing !== code);
+  if (next.length === current.length) return abbreviations;
+  const out = { ...abbreviations };
+  if (next.length) out[actionId] = next;
+  else delete out[actionId];
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -150,6 +194,7 @@ export function whensOverlap(a: string | undefined, b: string | undefined): bool
 export interface Conflict {
   actionId: string;
   title: string;
+  verbatim?: boolean;
   category?: string;
   binding: string;
   /** `same`: identical binding; `prefix`: one is the first stroke of the other's chord. */
@@ -174,32 +219,34 @@ export function findConflicts(
   draft: KeymapDraft,
   binding: string,
   actionId: string,
-  actions: readonly Pick<Action, "id" | "title" | "category" | "when" | "keyWhen" | "sharedKeyWhen">[],
+  actions: readonly Pick<Action, "id" | "title" | "verbatim" | "category" | "when" | "keyWhen" | "sharedKeyWhen">[],
 ): Conflict[] {
   const b = normalizeBinding(binding);
-  // A parent only dispatches in the contexts of children that still follow it.
-  const scopes = shortcutFamilies.has(actionId)
-    ? actions.filter((a) => shortcutParent(a.id, draft.overrides) === actionId).map((a) => effectiveKeyWhen(a, draft))
-    : [
-        effectiveKeyWhen(
-          actions.find((a) => a.id === actionId),
-          draft,
-          b,
-        ),
-      ];
+  // A parent also dispatches in the contexts of children that still follow it, a group only there.
+  const scopes = actions
+    .filter((a) => shortcutFamilies.has(actionId) && shortcutParent(a.id, draft.overrides) === actionId)
+    .map((a) => effectiveKeyWhen(a, draft));
+  if (!isShortcutGroup(actionId))
+    scopes.push(
+      effectiveKeyWhen(
+        actions.find((a) => a.id === actionId),
+        draft,
+        b,
+      ),
+    );
   const out: Conflict[] = [];
   for (const other of actions) {
     const parent = shortcutParent(other.id, draft.overrides);
-    if (other.id === actionId || shortcutFamilies.has(other.id)) continue;
+    if (other.id === actionId || isShortcutGroup(other.id)) continue;
     if (parent && (parent === actionId || parent === shortcutParent(actionId))) continue;
     for (const ob of resolveBindings(draft, other.id)) {
       const kind = ob === b ? "same" : ob.startsWith(b + " ") || b.startsWith(ob + " ") ? "prefix" : null;
       if (!kind || !scopes.some((when) => whensOverlap(when, effectiveKeyWhen(other, draft, ob)))) continue;
       // Remove a shared assignment once, without pinning overrides on its children.
       const shared = parent && resolveBindings(draft, parent).includes(ob) && actions.find((a) => a.id === parent);
-      const { id, title, category } = shared || other;
+      const { id, title, verbatim, category } = shared || other;
       if (!out.some((c) => c.actionId === id && c.binding === ob))
-        out.push({ actionId: id, title, category, binding: ob, kind });
+        out.push({ actionId: id, title, verbatim, category, binding: ob, kind });
     }
   }
   return out.sort((x, y) => (x.kind === y.kind ? x.title.localeCompare(y.title) : x.kind === "same" ? -1 : 1));

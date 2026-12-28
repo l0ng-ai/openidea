@@ -348,7 +348,7 @@ fn library_builds(
         .into_iter()
         .take_while(|_| !cancel.is_cancelled())
         .map(|scope| {
-            let model = super::build::load(&scope.root, &scope.cache, &scope.settings);
+            let model = super::build::load(&scope);
             (scope, model)
         })
         .collect()
@@ -615,6 +615,19 @@ pub async fn sdk_python_package_index(
     result
 }
 
+/// Python type checkers; they read installed packages when they start.
+const PYTHON_CHECKERS: [&str; 4] = ["basedpyright", "pyright", "ty", "pyrefly"];
+
+/// Restarts the project's running Python type checkers after its packages changed, so they
+/// pick up the installed packages they read when they start.
+async fn restart_python_checkers(project: &crate::Project) {
+    for server in project.lsp.servers().into_iter().filter(|s| PYTHON_CHECKERS.contains(&s.name.as_str())) {
+        if let Err(e) = project.lsp.restart(server.id).await {
+            tracing::debug!("{}: restart after installing a package: {e}", server.name);
+        }
+    }
+}
+
 /// Installs (`uninstall = false`, in editable mode with `editable`) or removes a package; output
 /// streams through `on_output`.
 #[allow(clippy::too_many_arguments)]
@@ -634,6 +647,7 @@ pub async fn sdk_python_pip(
     let project = host.project(window).ok();
     let project_root = project.as_ref().map(|p| p.root.clone());
     let stubs_context = project
+        .as_ref()
         .filter(|_| !uninstall && !upgrade && !editable && requirement == "django-types")
         .map(|p| (p.root.clone(), p.settings.effective()));
     let local_data_dir = host.local_data_dir.clone();
@@ -662,7 +676,45 @@ pub async fn sdk_python_pip(
     })
     .await;
     host.end_request(request);
-    result
+    result?;
+    if let Some(project) = project {
+        restart_python_checkers(&project).await;
+    }
+    Ok(())
+}
+
+/// Installs package `name`, which an unresolved import in the file `path` names, for the interpreter
+/// that file uses (`uv add` in a uv project, else pip); output streams through `on_output`.
+/// The project's Python type checkers then restart: they read installed packages when they start.
+#[command(trust = trusted)]
+pub async fn sdk_python_add_package(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    name: String,
+    request: RequestId,
+    on_output: Channel<String>,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let config_dir = host.config_dir.clone();
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking({
+        let project = project.clone();
+        move || {
+            let python = effective_python(&config_dir, &project, Some(&path))
+                .ok_or_else(|| IdeError::unavailable("no Python interpreter is selected for this project"))?;
+            let dir = path.parent().unwrap_or(&project.root);
+            ide_sdk::python::add_package(&python, &name, dir, &project.root, &cancel, &|line| {
+                let _ = on_output.send(line);
+            })
+        }
+    })
+    .await;
+    host.end_request(request);
+    result?;
+    restart_python_checkers(&project).await;
+    Ok(())
 }
 
 /// Installs the lines of a requirements file (options and requirements); output streams through `on_output`.
@@ -676,6 +728,7 @@ pub async fn sdk_python_install_requirements(
     on_output: Channel<String>,
 ) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
+    let project = host.project(window).ok();
     let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
         ide_sdk::python::install_requirements(&python, &lines, &cancel, &|line| {
@@ -684,7 +737,11 @@ pub async fn sdk_python_install_requirements(
     })
     .await;
     host.end_request(request);
-    result
+    result?;
+    if let Some(project) = project {
+        restart_python_checkers(&project).await;
+    }
+    Ok(())
 }
 
 /// The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. SDKs
@@ -727,7 +784,7 @@ mod tests {
     #[tokio::test]
     async fn slow_classpaths_stream_known_dependencies_then_replace_the_selected_version() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let home = root.join("gradle-home");
         std::fs::write(root.join("build.gradle"), "dependencies { implementation 'g:lib:1' }").unwrap();
         let jar = |version: &str| {
@@ -768,7 +825,7 @@ mod tests {
     #[test]
     fn external_libraries_use_workspace_members_gradle_reports() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let member = root.join("member");
         let cache = root.join("cache");
         let config = root.join("config");
@@ -822,7 +879,7 @@ mod tests {
     async fn a_launch_takes_the_user_paths_of_the_interpreter_it_uses() {
         use crate::ops::python::{debug_python, with_user_paths};
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, bare, own) = (base.join("project"), base.join("bare"), base.join("own"));
         let (for_main, for_own) = (base.join("for-main"), base.join("for-own"));
         for dir in [&root, &bare, &own, &for_main, &for_own] {
@@ -872,6 +929,7 @@ mod tests {
             cwd: Some(bare.as_path().into()),
             env: Default::default(),
             extra_json: Some(serde_json::json!({ "python": text(&debug_interpreter) }).to_string()),
+            elevated: false,
         };
         assert_eq!(debug_python(&launch), Some(text(&debug_interpreter)));
         assert_eq!(paths(debug_python(&launch).as_deref(), &bare), [for_own]);
@@ -882,7 +940,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_hand_picked_venv_is_resolved_like_a_detected_interpreter() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
@@ -919,7 +977,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn registered_python_interpreters_remain_detectable_after_switch_and_reopen() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         let a = fake_venv(&root, ".venv");
         let b = fake_venv(&root, ".venv-alt");
@@ -958,7 +1016,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn another_projects_interpreter_is_listed_with_its_project() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         let other = base.join("shop");
         std::fs::create_dir_all(other.join(".openidea")).unwrap();
@@ -997,7 +1055,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn project_libraries_skip_excluded_folders_without_reopen() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         for dir in ["", "scratch/clone"] {
             let package = root.join(dir);
@@ -1042,7 +1100,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn project_libraries_follow_detected_roots_written_without_a_new_epoch() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         for dir in ["", "scratch/clone"] {
             std::fs::create_dir_all(root.join(dir).join("node_modules/dep")).unwrap();
@@ -1079,7 +1137,7 @@ mod tests {
     async fn excluded_folders_follow_a_pom_edit() {
         use std::time::{Duration, Instant};
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(root.join("a/child/target")).unwrap();
         std::fs::write(root.join("a/pom.xml"), "<project/>").unwrap();
@@ -1120,7 +1178,7 @@ mod tests {
     async fn a_member_excluded_in_its_own_window_reloads_the_workspace_window() {
         use std::time::{Duration, Instant};
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, nested) = (base.join("app"), base.join("app/mod"));
         for dir in [&root, &nested, &nested.join("scratch")] {
             std::fs::create_dir_all(dir.join("node_modules/dep")).unwrap();
@@ -1173,7 +1231,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn project_libraries_skip_folders_a_nested_workspace_project_excludes() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, nested) = (base.join("app"), base.join("app/mod"));
         for dir in [&root, &nested, &nested.join("scratch")] {
             std::fs::create_dir_all(dir.join("node_modules/dep")).unwrap();
@@ -1203,7 +1261,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(root.join("src/com")).unwrap();
 
@@ -1227,7 +1285,7 @@ mod tests {
             )
             .unwrap();
 
-        // Initially no `.java` files exist; `has_java_sources` caches `false` under the active watcher.
+        // Initially no `.java` files exist; `has_sources` caches `false` under the active watcher.
         let initial = sdk_project_libraries(&host, "main", RequestId(1), Channel::new(|_| {})).await.unwrap();
         assert!(!initial.iter().any(|g| g.kind == "jdk"), "{initial:?}");
 
@@ -1246,7 +1304,7 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(found_jdk, "watcher should invalidate cached has_java_sources for nested .java creation");
+        assert!(found_jdk, "watcher should invalidate cached has_sources for nested .java creation");
         host.close_project("main");
     }
 }
@@ -1273,6 +1331,7 @@ ide_command::domain!(
     sdk_python_packages,
     sdk_python_package_index,
     sdk_python_pip,
+    sdk_python_add_package,
     sdk_python_install_requirements,
     sdk_python_project_interpreters,
     sdk_python_sys_path,

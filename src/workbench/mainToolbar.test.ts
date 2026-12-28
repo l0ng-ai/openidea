@@ -3,12 +3,14 @@ import type { TitleItemContribution } from "./contributions";
 import {
   defaultToolbar,
   editableToolbar,
+  newSeparator,
   PROJECT_WIDGET,
   resolveToolbar,
   SEARCH_ENTRY,
   toggleWidget,
   VCS_WIDGET,
   widgetIcon,
+  withoutLooseSeparators,
 } from "./mainToolbar";
 
 const item = (id: string, align: "left" | "right", priority: number): TitleItemContribution => ({
@@ -84,5 +86,20 @@ describe("main toolbar layout", () => {
     // The "Version Control" fallback shown before a repository is detected.
     expect(widgetIcon(VCS_WIDGET, new Map())).toBe("branch");
     expect(widgetIcon("run.widget", byId)).toBe("main-menu");
+  });
+});
+
+describe("separators", () => {
+  const layout = { left: ["project", "separator:1", "action:a"], center: [], right: ["separator:3"], hidden: [] };
+
+  it("gives each new separator an id of its own", () => {
+    expect(newSeparator(layout)).toBe("separator:2");
+    expect(newSeparator({ ...layout, center: ["separator:2"] })).toBe("separator:4");
+  });
+
+  it("keeps saved separators and drops the ones that separate nothing", () => {
+    expect(resolveToolbar(layout, []).left).toContain("separator:1");
+    const entries = ["separator:1", "a", "separator:2", "gone", "separator:3", "b", "separator:4"];
+    expect(withoutLooseSeparators(entries, (id) => id !== "gone")).toEqual(["a", "separator:2", "b"]);
   });
 });

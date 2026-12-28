@@ -11,7 +11,8 @@ import { commands, type ClassInheritance, type Location, type OutlineItem } from
 import { lspRequest } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
 import { readManyFileLines } from "@/editor/lsp/files";
-import { openEditorPaths } from "@/editor/api";
+import { onEditorEvent, openEditorPaths } from "@/editor/api";
+import { followEdits } from "@/editor/resultPositions";
 import { useTasks } from "@/workbench/tasks";
 import { baseName } from "./structureNav";
 
@@ -22,10 +23,30 @@ import { baseName } from "./structureNav";
  */
 let cache: { root: string; promise: Promise<ClassInheritance[]> } | null = null;
 
+/** Python files edited since the cached graph read them. */
+const edited = new Set<string>();
+/** Python files edited since they were saved. */
+const unsaved = new Set<string>();
+/** Those of them whose unsaved classes the cached graph has: closed without a save, they would stay in it. */
+const ahead = new Set<string>();
+// Not `docChanged`, which is told only once the backend has the edit.
+followEdits((path) => {
+  if (!isPythonFile(path)) return [];
+  unsaved.add(path);
+  if (cache) edited.add(path);
+  return [];
+});
+onEditorEvent((e) => {
+  if (e.type !== "docSaved" && e.type !== "docClosed") return;
+  unsaved.delete(e.path);
+  if (ahead.delete(e.path) && e.type === "docClosed") forgetInheritanceGraph();
+});
+
 /** Forgets the cached graph and everything derived from it (files changed, a server settled, or tests). */
 export function forgetInheritanceGraph() {
   cache = null;
   indexCache = null;
+  ahead.clear();
 }
 
 // A partial graph can outlive the editor or Structure popup that requested it.
@@ -34,7 +55,7 @@ useTasks.subscribe((state, previous) => {
 });
 
 /** A Python source file: the only kind that changes the inheritance graph. */
-const isPythonFile = (path: string) => path.endsWith(".py") || path.endsWith(".pyi");
+export const isPythonFile = (path: string) => path.endsWith(".py") || path.endsWith(".pyi");
 
 /**
  * The changed files the graph was just patched for: the gutter and the inspections both hear one
@@ -67,15 +88,41 @@ export function updateInheritanceGraphForChanged(paths: readonly string[]) {
   });
   const { root, promise: previous } = cache;
   const changed = new Set(python);
-  const promise = Promise.all([previous, lspRequest(() => commands.navInheritanceOf(python))]).then(
-    ([graph, fresh]) => [...graph.filter((c) => !changed.has(c.path)), ...fresh],
-  );
+  const freshPromise = lspRequest(() => commands.navInheritanceOf(python));
+  const promise = Promise.all([previous, freshPromise]).then(([graph, fresh]) => [
+    ...graph.filter((c) => !changed.has(c.path)),
+    ...fresh,
+  ]);
   cache = { root, promise };
-  indexCache = null;
+  // Keep the project index across an open-file patch: replace the changed files' classes in it
+  // rather than rebuilding every map, read and module resolution from the whole graph.
+  if (indexCache?.source === previous) {
+    const next = Promise.all([indexCache.pending, freshPromise, promise]).then(([indexed, fresh, graph]) => {
+      const freshByPath = new Map<string, ClassInheritance[]>();
+      for (const cls of fresh) if (changed.has(cls.path)) addClass(freshByPath, cls.path, cls);
+      for (const [path, classes] of freshByPath) indexed.index.replaceClasses(path, classes);
+      for (const path of python) if (!freshByPath.has(path)) indexed.index.replaceClasses(path, []);
+      return { classes: graph, index: indexed.index, subclasses: indexed.subclasses };
+    });
+    indexCache = { source: promise, pending: next };
+    next.catch(() => {
+      if (indexCache?.pending === next) indexCache = null;
+    });
+  }
   // A failed patch must not stick: the next caller fetches the whole graph again.
   promise.catch(() => {
     if (cache?.promise === promise) cache = null;
   });
+}
+
+/** Brings the cached graph up to date with edits that aren't saved yet, for its lines to be those of the open files. */
+export function updateInheritanceGraphForEdits() {
+  // A closed file's save has been patched in already, or drops the graph once it is reported.
+  const open = openEditorPaths();
+  const paths = [...edited].filter((path) => open.includes(path));
+  edited.clear();
+  updateInheritanceGraphForChanged(paths);
+  for (const path of paths) if (unsaved.has(path)) ahead.add(path);
 }
 
 /** The project's classes and their base names, fetched once per project and invalidation. */
@@ -84,12 +131,31 @@ export function pythonInheritanceGraph(): Promise<ClassInheritance[]> {
   if (!cache || cache.root !== root) {
     const promise = lspRequest(() => commands.navInheritance());
     cache = { root, promise };
+    edited.clear();
     // A failed request must not stick: the next caller retries it.
     promise.catch(() => {
       if (cache?.promise === promise) cache = null;
     });
   }
   return cache.promise;
+}
+
+/**
+ * Paths of the Python files the loaded inheritance graph depends on: those declaring its classes
+ * and those whose imports resolved a base. Null when no graph is loaded (never fetched,
+ * forgotten, or its request failed). A change to one of these files can change another open
+ * document's inheritance checks; callers refresh everything when this is null because they
+ * cannot tell which documents the change affects.
+ */
+export function inheritanceGraphPaths(): Promise<ReadonlySet<string> | null> | null {
+  const loaded = cache;
+  if (!loaded) return null;
+  const indexed = indexCache?.source === loaded.promise ? indexCache.pending : null;
+  return Promise.all([loaded.promise, indexed]).then(
+    ([graph, project]) =>
+      cache === loaded ? new Set([...graph.map((cls) => cls.path), ...(project?.index.importSources ?? [])]) : null,
+    () => null,
+  );
 }
 
 /** Where a name written in a file comes from: the module of a `from` import and the name it is declared under there. */
@@ -143,10 +209,14 @@ export interface InheritanceIndex {
   byPath: ReadonlyMap<string, ClassInheritance[]>;
   /** Direct subclasses across the project, resolved and cached on first use. */
   subclasses(): Promise<Map<string, ClassInheritance[]>>;
+  /** Files whose imports were read to resolve a base, a package's re-exports among them. */
+  importSources: ReadonlySet<string>;
   /** Gutter lookups only consider bases named by declarations in this file. */
   subclassesIn(path: string): Promise<ReadonlyMap<string, ClassInheritance[]>>;
   /** Drop resolutions based on the previous text of an open file. */
   invalidateImports(path: string): void;
+  /** Replace the classes one file declares after the graph was patched from its live buffer. */
+  replaceClasses(path: string, classes: readonly ClassInheritance[]): void;
   /** A base declared in the subclass's own file. */
   exact(name: string, from: string): ClassInheritance[];
   /** Local declarations first, then imports, then a unique project class if there is no binding. */
@@ -159,6 +229,15 @@ function addClass(map: Map<string, ClassInheritance[]>, key: string, decl: Class
   const list = map.get(key);
   if (list) list.push(decl);
   else map.set(key, [decl]);
+}
+
+function removeClass(map: Map<string, ClassInheritance[]>, key: string, decl: ClassInheritance) {
+  const list = map.get(key);
+  if (!list) return;
+  const at = list.indexOf(decl);
+  if (at < 0) return;
+  list.splice(at, 1);
+  if (!list.length) map.delete(key);
 }
 
 /**
@@ -177,6 +256,8 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   let projectSubclasses: Promise<Map<string, ClassInheritance[]>> | undefined;
   const subclasses = new Map<string, Promise<ReadonlyMap<string, ClassInheritance[]>>>();
   const imports = new Map<string, Promise<Map<string, ImportBinding> | null>>();
+  const importSources = new Set<string>();
+  const moduleFiles = new Map<string, Promise<string | null>>();
   const answers = new Map<string, Map<string, Promise<ClassInheritance[]>>>();
   const exact = (name: string, from: string): ClassInheritance[] => {
     const found = byName.get(name) ?? [];
@@ -187,6 +268,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   const bindingsOf = (from: string): Promise<Map<string, ImportBinding> | null> => {
     let pending = imports.get(from);
     if (!pending) {
+      importSources.add(from);
       pending = deps
         .readFiles([from])
         .then((files) => {
@@ -195,6 +277,28 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
         })
         .catch(() => null);
       imports.set(from, pending);
+    }
+    return pending;
+  };
+  // Module resolution depends on the file layout, not on edited declarations: keep it so
+  // patching a file does not re-ask the server for every unchanged importer's module.
+  const moduleFileOf = (module: string, from: string): Promise<string | null> => {
+    const resolve = deps.moduleFile;
+    if (!resolve) return Promise.resolve(null);
+    const key = `${from}\0${module}`;
+    let pending = moduleFiles.get(key);
+    if (!pending) {
+      pending = resolve(module, from).then(
+        (file) => {
+          if (!file) moduleFiles.delete(key);
+          return file;
+        },
+        () => {
+          moduleFiles.delete(key);
+          return null;
+        },
+      );
+      moduleFiles.set(key, pending);
     }
     return pending;
   };
@@ -208,7 +312,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
     if (!remaining || !deps.moduleFile) return [];
     // `from . import X` names the package itself: resolve its `__init__`.
     const named = /^\.+$/.test(module) ? `${module}__init__` : module;
-    const file = await deps.moduleFile(named, from).catch(() => null);
+    const file = await moduleFileOf(named, from);
     if (file) {
       const declared = (byPath.get(file) ?? []).filter((decl) => decl.name === name);
       if (declared.length) return declared;
@@ -226,6 +330,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   const index: InheritanceIndex = {
     byName,
     byPath,
+    importSources,
     subclasses: () => (projectSubclasses ??= subclassMap(index)),
     subclassesIn: (path) => {
       let pending = subclasses.get(path);
@@ -250,6 +355,24 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       subclasses.clear();
       projectSubclasses = undefined;
     },
+    replaceClasses: (path, classes) => {
+      for (const cls of byPath.get(path) ?? []) {
+        removeClass(byName, cls.name, cls);
+        for (const base of new Set(cls.bases)) removeClass(byBase, base, cls);
+      }
+      byPath.delete(path);
+      for (const cls of classes) {
+        addClass(byName, cls.name, cls);
+        addClass(byPath, path, cls);
+        for (const base of new Set(cls.bases)) addClass(byBase, base, cls);
+      }
+      // The file's declarations changed: its imports may have too, and any cached
+      // resolution or subclass map may have named one of its classes.
+      imports.delete(path);
+      answers.clear();
+      subclasses.clear();
+      projectSubclasses = undefined;
+    },
     exact,
     readImports: async (paths) => {
       // Without a module lookup an import never resolves a base: nothing to read for it.
@@ -257,6 +380,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       if (!unread.length) return;
       const files = deps.readFiles(unread).catch(() => new Map<string, string[] | null>());
       for (const p of unread) {
+        importSources.add(p);
         imports.set(
           p,
           files.then((f) => {
@@ -271,7 +395,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       const found = exact(name, from);
       if (found.length) return Promise.resolve(found);
       const global = byName.get(name) ?? [];
-      const fallback = global.length === 1 ? global : [];
+      const fallback = global.length === 1 ? [...global] : [];
       if (!deps.moduleFile) return Promise.resolve(fallback);
       let resolved = answers.get(from);
       if (!resolved) answers.set(from, (resolved = new Map()));

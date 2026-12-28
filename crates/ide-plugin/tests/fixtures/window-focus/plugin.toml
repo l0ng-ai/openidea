@@ -1,0 +1,13 @@
+id = "test.window-focus"
+name = "Window focus fixture"
+version = "0.1.0"
+engines.openidea = "^1.26"
+wasm = "dist/plugin.wasm"
+activation = ["on-event:window-focused"]
+
+[capabilities]
+required = ["events", "project.read"]
+
+[[contributes.statusBar]]
+id = "project"
+text = "Never focused"

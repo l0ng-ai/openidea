@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { getAction } from "@/platform/actions";
 import { useFormFactor } from "@/platform/formFactor";
 import { useSettingsPages } from "@/workbench/contributions";
-import { activatePhoneFeatures } from "./index";
+import { activatePhoneFeatures } from "./phone";
 
 it("registers phone settings before More without starting their tool windows or background services", () => {
   const previous = useFormFactor.getState();

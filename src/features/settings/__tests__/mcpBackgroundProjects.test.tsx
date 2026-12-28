@@ -63,6 +63,7 @@ describe("Background projects settings section", () => {
   it("follows the server section with the mode, the folders, the limits and the live list", () => {
     expect(MCP_SERVER_PAGE.sections!.map((s) => s.title)).toEqual([
       undefined,
+      "Tool Exposure",
       "Connection",
       "Agent Tabs",
       "Background Projects",

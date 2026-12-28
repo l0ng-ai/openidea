@@ -1,13 +1,13 @@
 //! Windows: OLE `DoDragDrop` of a data object that serves the paths as `CF_HDROP`.
 
 use super::{Outcome, hdrop_file_list};
-use raw_window_handle::HasWindowHandle;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use windows::Win32::Foundation::{
     DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_NOTIMPL, GlobalFree, HGLOBAL,
-    OLE_E_ADVISENOTSUPPORTED, S_OK,
+    OLE_E_ADVISENOTSUPPORTED, POINT, S_OK,
 };
 use windows::Win32::System::Com::{
     DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC,
@@ -20,7 +20,20 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::{DROPFILES, SHCreateDataObject, SHCreateStdEnumFmtEtc};
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetCursorPos, WindowFromPoint};
 use windows::core::{BOOL, Error, HRESULT, Ref, Result, implement};
+
+pub fn pointer_over_other_window<W: HasWindowHandle>(window: &W) -> io::Result<bool> {
+    let RawWindowHandle::Win32(handle) =
+        window.window_handle().map_err(|error| io::Error::other(error.to_string()))?.as_raw()
+    else {
+        return Err(io::Error::other("not a Win32 window"));
+    };
+    let mut pointer = POINT::default();
+    unsafe { GetCursorPos(&mut pointer) }.map_err(io::Error::other)?;
+    let front = unsafe { GetAncestor(WindowFromPoint(pointer), GA_ROOT) };
+    Ok(front.0 as isize != handle.hwnd.get())
+}
 
 /// Drags `paths` (see [`super::local_paths`]) until the button is released, then calls
 /// `done` and returns. `DoDragDrop` runs its own message loop, so the window keeps painting.

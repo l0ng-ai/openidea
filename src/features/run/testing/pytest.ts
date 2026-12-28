@@ -60,16 +60,30 @@ type Outcome = "PASSED" | "FAILED" | "ERROR" | "SKIPPED" | "XFAIL" | "XPASS";
 const OUTCOME = String.raw`(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)`;
 /** `-vv` adds the file an inherited test is declared in. */
 const INHERITED = String.raw`(?: <- \S+\.py)?`;
+const INHERITED_RE = new RegExp(`${INHERITED}$`);
 // `tests/test_x.py::TestC::test_y[1] PASSED   [ 50%]`; a case's `[id]` may hold spaces and outcome words.
 const VERBOSE_RE = new RegExp(String.raw`^(\S+\.py::(?:[^[]+?|[^[]+\[.*?\]))${INHERITED}\s+${OUTCOME}(?:\s|$)`);
 // `[gw0] [ 50%] PASSED tests/test_x.py::test_add` (xdist)
 const XDIST_RE = new RegExp(String.raw`^\[gw\d+\]\s+(?:\[\s*\d+%\]\s+)?${OUTCOME}\s+(\S+\.py::.+?)${INHERITED}\s*$`);
 // Short summary: `FAILED tests/test_x.py::test_sub - msg`
 const SHORT_SUMMARY_RE = new RegExp(String.raw`^${OUTCOME}\s+(\S+\.py::.+?)\s*$`);
+/** What tells a test's subtests apart: `[msg]`, `(i=1)`, `[msg] (i=1)` or `(<subtest>)`. */
+const SUBTEST = String.raw`([[(].*?[\])])`;
+// `test_x.py::test_y SUBFAILED[msg] (i=1)   [ 50%]`; the pytest-subtests plugin (pytest < 9): `… [msg] (i=1) SUBFAIL`.
+// With `-s`, what the test printed may come before the word: that line isn't read.
+const VERBOSE_SUBTEST_RE = new RegExp(
+  String.raw`^(\S+\.py::[^[\s]+(?:\[.*?\])?)${INHERITED}\s+(?:SUBFAILED${SUBTEST}(?:\s+(?:\[[\s\d/]+%?\]|[\d.]+[a-z]+))?\s*$|SUB(?:PASSED|SKIPPED|XFAIL)[[(]|` +
+    String.raw`${SUBTEST} SUB(PASS|FAIL|SKIP|XFAIL|XPASS)(?:\s|$))`,
+);
+// xdist and the short summary put the id last: `SUBFAILED[msg] (i=1) test_x.py::test_y - msg`
+const FAILED_SUBTEST_RE = new RegExp(
+  String.raw`^(\[gw\d+\]\s+(?:\[\s*\d+%\]\s+)?)?(?:SUBFAILED${SUBTEST}|${SUBTEST} SUBFAIL) (\S+\.py::.+?)\s*$`,
+);
 // Short summary of a file that can't be collected: `ERROR tests/test_x.py - msg`
 const COLLECT_ERROR_RE = /^ERROR (\S+\.py)(?: - .*)?$/;
-// `tests/test_x.py .F.s                                   [100%]`
-const PROGRESS_RE = /^(\S+\.py) ([.FEsxX]+)\s*(?:\[\s*\d+%\])?$/;
+// `tests/test_x.py .F.s                                   [100%]`; `R` is a rerun, `u`, `,`, `-`, `y` and `Y` are subtests.
+// `run.py -x` is a command.
+const PROGRESS_RE = /^(\S+\.py) (?!-\w)([.FEsxXRu,yY-]+)\s*(?:\[\s*\d+%\])?$/;
 const SECTION_RE = /^(_+) (.+) (_+)$/;
 const LOCATION_RE = /^(\S+\.py):(\d+): /;
 const SUMMARY_RE = /^=+ (.*\b(?:passed|failed|error|errors|skipped|deselected|xfailed|xpassed|no tests ran)\b.*?) =+$/;
@@ -150,18 +164,18 @@ export function pytestParser(): TestOutputParser {
   let sections: Section[] = [];
   const titles = new Set<string>();
 
-  const add = (to: ReportedTests, outcome: Outcome, path: string[]): TestEvent[] => {
-    to.add(outcome, path);
+  const add = (to: ReportedTests, outcome: Outcome, path: string[], subtest?: string): TestEvent[] => {
+    to.add(outcome, path, subtest);
     const result = status(outcome);
     return [{ type: "result", path, status: result }, ...declarations(path, result)];
   };
 
   /** The id in `id - message`: the message, and a case's `[id]`, may hold ` - ` too. */
-  const summaryId = (text: string) => {
+  const summaryId = (text: string, subtest?: string) => {
     const ends = [...text.matchAll(/ - |$/g)].map((m) => text.slice(0, m.index)).reverse();
     return (
       ends.find((id) => live.ids.has(id)) ??
-      ends.find((id) => id.includes("[") && titles.has(titleOf(split(id)))) ??
+      ends.find((id) => id.includes("[") && titles.has(titleOf(split(id), subtest))) ??
       ends.reverse().find((id) => !id.includes("[", id.indexOf("::")) || id.endsWith("]")) ??
       text
     );
@@ -181,7 +195,9 @@ export function pytestParser(): TestOutputParser {
       group.forEach((s, i) => {
         const path = owners[i];
         if (!path) return unresolved.push(s);
-        reported.remove(outcome, path);
+        reported.remove(outcome, collecting ? "" : title, path);
+        // The test's output says which of its subtests failed.
+        if (!collecting && title !== titleOf(path)) events.push({ type: "output", path, line: title });
         events.push(...sectionEvents(s, path));
       });
     }
@@ -193,6 +209,17 @@ export function pytestParser(): TestOutputParser {
     feed(line) {
       const events: TestEvent[] = [];
       let m: RegExpExecArray | null;
+      // A failed subtest fails its test: pytest itself reports a `TestCase` method as passed.
+      if ((m = VERBOSE_SUBTEST_RE.exec(line))) {
+        const subtest = m[2] ?? (m[4] === "FAIL" ? m[3] : undefined);
+        return subtest ? add(live, "FAILED", split(m[1]!), subtest) : [];
+      }
+      if ((m = FAILED_SUBTEST_RE.exec(line))) {
+        const subtest = m[2] ?? m[3]!;
+        if (m[1]) return add(live, "FAILED", split(m[4]!.replace(INHERITED_RE, "")), subtest);
+        section = null;
+        return add(summary, "FAILED", split(summaryId(m[4]!, subtest)), subtest);
+      }
       if ((m = VERBOSE_RE.exec(line))) return add(live, m[2] as Outcome, split(m[1]!));
       if ((m = XDIST_RE.exec(line))) return add(live, m[1] as Outcome, split(m[2]!));
       if ((m = SHORT_SUMMARY_RE.exec(line))) {
@@ -200,9 +227,12 @@ export function pytestParser(): TestOutputParser {
         return add(summary, m[1] as Outcome, split(summaryId(m[2]!)));
       }
       if (shortSummary && (m = COLLECT_ERROR_RE.exec(line))) return add(summary, "ERROR", [m[1]!]);
-      if ((m = PROGRESS_RE.exec(line))) {
-        const failed = /[FE]/.test(m[2]!);
-        const allSkipped = /^[sx]+$/.test(m[2]!);
+      if (!section && (m = PROGRESS_RE.exec(line))) {
+        const tests = m[2]!.replace(/[Ru,yY-]/g, "");
+        const failed = /[FE]/.test(tests);
+        // `u` is a failed subtest, or with `verbosity_subtests` a passed one too: the short summary tells.
+        if (!failed && (!tests || m[2]!.includes("u"))) return events;
+        const allSkipped = /^[sx]+$/.test(tests);
         events.push({
           type: "result",
           path: [m[1]!],
@@ -220,6 +250,16 @@ export function pytestParser(): TestOutputParser {
           if (c[2] === "passed" || c[2] === "xfailed") counts.passed = (counts.passed ?? 0) + n;
           else if (c[2] === "skipped") counts.skipped = n;
           else counts.failed = (counts.failed ?? 0) + n;
+        }
+        // pytest counts a failed subtest as a failed test, and its test by the test's own outcome.
+        const { subtestOf } = summary.subtestOf.length ? summary : live;
+        counts.failed &&= counts.failed - subtestOf.length;
+        for (const id of new Set(subtestOf)) {
+          const own = summary.own.get(id) ?? live.own.get(id);
+          if (own && isFailure(own)) continue;
+          counts.failed = (counts.failed ?? 0) + 1;
+          if (own === "SKIPPED") counts.skipped &&= counts.skipped - 1;
+          else counts.passed &&= counts.passed - 1;
         }
         const d = / in ([\d.]+s)/.exec(m[1]!);
         events.push({
@@ -277,12 +317,19 @@ export function pytestParser(): TestOutputParser {
 class ReportedTests {
   readonly ids = new Set<string>();
   readonly outcomes = new Set<Outcome>();
+  /** Each test's last outcome, without its subtests. */
+  readonly own = new Map<string, Outcome>();
+  /** The test of each failed subtest. */
+  readonly subtestOf: string[] = [];
   private readonly byTitle = new Map<string, string[][]>();
 
-  add(outcome: Outcome, path: string[]) {
-    this.ids.add(pytestNodeId(path));
+  add(outcome: Outcome, path: string[], subtest?: string) {
+    const id = pytestNodeId(path);
+    this.ids.add(id);
     this.outcomes.add(outcome);
-    const key = `${outcome} ${titleOf(path)}`;
+    if (subtest) this.subtestOf.push(id);
+    else this.own.set(id, outcome);
+    const key = `${outcome} ${titleOf(path, subtest)}`;
     const paths = this.byTitle.get(key);
     if (paths) paths.push(path);
     else this.byTitle.set(key, [path]);
@@ -292,8 +339,8 @@ class ReportedTests {
     return this.byTitle.get(`${outcome} ${title}`) ?? [];
   }
 
-  remove(outcome: Outcome, path: string[]) {
-    const key = `${outcome} ${titleOf(path)}`;
+  remove(outcome: Outcome, title: string, path: string[]) {
+    const key = `${outcome} ${title}`;
     const paths = this.byTitle.get(key) ?? [];
     this.byTitle.set(
       key,
@@ -305,7 +352,7 @@ class ReportedTests {
 /** A test's details (traceback, captured output) under its title. */
 interface Section {
   outcome: Outcome;
-  /** `test_name`, `TestClass.test_name` or either with a case id (`test_name[1.5]`); the file when `collecting`. */
+  /** `test_name`, `TestClass.test_name` or either with a case id (`test_name[1.5]`) or a subtest; the file when `collecting`. */
   title: string;
   collecting: boolean;
   lines: string[];
@@ -322,10 +369,11 @@ function sectionTitle(line: string): string | null {
   return m[3]!.length === fill || m[3]!.length === fill + 1 ? m[2]! : null;
 }
 
-/** The title pytest gives the section of the test at `path`. */
-function titleOf(path: readonly string[]): string {
+/** The title pytest gives the section of the test at `path`, or of one of its subtests. */
+function titleOf(path: readonly string[], subtest?: string): string {
   const last = path[path.length - 1];
-  return isCase(last) ? `${path.slice(1, -1).join(".")}${last}` : path.slice(1).join(".");
+  const title = isCase(last) ? `${path.slice(1, -1).join(".")}${last}` : path.slice(1).join(".");
+  return subtest ? `${title} ${subtest}` : title;
 }
 
 function titleParts(title: string): string[] {
@@ -356,7 +404,9 @@ function ownersOf(group: readonly Section[], candidates: readonly string[][]): A
 
 function sectionEvents(section: Section, path: string[]): TestEvent[] {
   const events: TestEvent[] = section.lines.map((line) => ({ type: "output", path, line }));
-  if (section.location) events.push({ type: "location", path, location: section.location });
+  // A line in what a passing test printed isn't where it failed.
+  if (section.location && isFailure(section.outcome))
+    events.push({ type: "location", path, location: section.location });
   return events;
 }
 

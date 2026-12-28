@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { CodeAction } from "@/bindings";
-import { executeAction } from "@/platform/actions";
+import { executeAction, getAction } from "@/platform/actions";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { _setFocusedCellEditor } from "@/editor/api";
 import { registerLspActions } from "./actions";
@@ -23,6 +23,8 @@ const { formatDocument, showIntentions, runKindAction, refactorThis, requestInli
 vi.mock("./format", async (original) => ({
   ...(await original<typeof import("./format")>()),
   formatDocument,
+  // Reformat Code's scope is covered in format tests; here only its target matters.
+  reformatCode: (view: unknown) => formatDocument(view, { explicit: true }),
 }));
 vi.mock("./intentions", async (original) => ({
   ...(await original<typeof import("./intentions")>()),
@@ -63,6 +65,14 @@ afterEach(() => {
   useContextKeys.setState({}, true);
   _setFocusedCellEditor(null);
   vi.clearAllMocks();
+});
+
+it("registers External Documentation next to Quick Documentation", () => {
+  expect(getAction("code.externalDocumentation")).toMatchObject({
+    title: "External Documentation",
+    category: "Code",
+  });
+  expect(getAction("code.externalDocumentation")?.keywords).toContain("shift+f1");
 });
 
 /** Mounts the text editor of an open tab (a background text tab, as in a split with a notebook). */

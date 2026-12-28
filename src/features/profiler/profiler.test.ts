@@ -62,6 +62,10 @@ describe("profiler model", () => {
     expect(profilerSupports(cfg("cargo", ["run"]), true)).toBe(true);
     expect(profilerSupports(cfg("./app", [], "native"), true)).toBe(true);
     expect(profilerSupports(cfg("make", []), true)).toBe(false);
+    // Gradle runs record their JavaExec tasks with JFR; test runs are not recorded.
+    expect(profilerSupports(cfg("/p/gradlew", [":runClient"], "gradle"), false)).toBe(true);
+    expect(profilerSupports(cfg("gradle.bat", ["run"]), false)).toBe(true);
+    expect(profilerSupports({ ...cfg("/p/gradlew", ["test"], "gradle"), isTest: true }, false)).toBe(false);
     expect(profilerSupports(cfg("dotnet", ["run", "--project", "App.csproj"], "dotnet"), false)).toBe(true);
     expect(profilerSupports(cfg("dotnet", ["test"], "dotnet-test"), false)).toBe(false);
     expect(profilerSupports({ ...cfg("dotnet", ["run"], "dotnet"), target: "ssh-box" }, false)).toBe(false);
@@ -71,6 +75,8 @@ describe("profiler model", () => {
     expect(allocationProfilerSupports(cfg("java", ["-cp", "x", "A"]))).toBe(true);
     expect(allocationProfilerSupports(cfg("/opt/jdk/bin/java", ["-jar", "a.jar"]))).toBe(true);
     expect(allocationProfilerSupports(cfg("node", ["a.js"]))).toBe(false);
+    expect(allocationProfilerSupports(cfg("C:/p/gradlew.bat", [":runClient"], "gradle"), true)).toBe(true);
+    expect(liveObjectProfilerSupports(cfg("/p/gradlew", [":run"], "gradle"), false)).toBe(false);
     // Python (memray) except on Windows; live objects stay JVM only.
     expect(allocationProfilerSupports(cfg("python", ["main.py"]), false)).toBe(true);
     expect(allocationProfilerSupports(cfg("uv", ["run", "python", "main.py"]), false)).toBe(true);
@@ -78,7 +84,10 @@ describe("profiler model", () => {
     expect(allocationProfilerSupports(cfg("uv", ["sync"]), false)).toBe(false);
     expect(allocationProfilerSupports(cfg("python", ["main.py"]), true)).toBe(false);
     expect(allocationProfilerSupports(cfg("java", ["A"]), true)).toBe(true);
-    expect(liveObjectProfilerSupports(cfg("python", ["main.py"]))).toBe(false);
+    expect(liveObjectProfilerSupports(cfg("python", ["main.py"]), false)).toBe(false);
+    // Live objects need async-profiler, which has no Windows build; JFR covers CPU and allocations there.
+    expect(liveObjectProfilerSupports(cfg("java", ["A"]), false)).toBe(true);
+    expect(liveObjectProfilerSupports(cfg("java", ["A"]), true)).toBe(false);
   });
 
   it("formats byte weights with the Memory view's rounding", () => {

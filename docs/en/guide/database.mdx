@@ -3,7 +3,7 @@ title: "Databases"
 description: "Connect to SQL databases, browse schemas, run queries in a console, and view, edit, import and export data."
 ---
 
-The **Database** tool window connects to SQLite, PostgreSQL, MySQL/MariaDB, Microsoft SQL Server, Oracle, ClickHouse and Snowflake, plus databases that speak one of their protocols. These presets use built-in drivers. You can also connect with a vendor JDBC driver installed locally.
+The **Database** tool window connects to SQLite, PostgreSQL, MySQL/MariaDB, Microsoft SQL Server, Oracle, ClickHouse, Snowflake and MongoDB, plus databases that speak one of their protocols. These presets use built-in drivers. You can also connect with a vendor JDBC driver installed locally.
 
 Open it from **Tools › Database** or **View › Tool Windows › Database**. The **Tools** menu also has **New Data Source…** and **Open Query Console**.
 
@@ -19,6 +19,7 @@ Open it from **Tools › Database** or **View › Tool Windows › Database**. T
 | Oracle     | Oracle 19 or later (built-in thin driver, no client library)                                 |
 | ClickHouse | ClickHouse (over HTTP)                                                                       |
 | Snowflake  | Snowflake (over HTTPS, see below)                                                            |
+| MongoDB    | MongoDB (browsing only, see below)                                                           |
 | SQLite     | SQLite                                                                                       |
 | DuckDB     | DuckDB (official JDBC driver)                                                                |
 
@@ -42,7 +43,7 @@ To initialize an empty local lake, choose **Create New DuckLake…** and confirm
 
 For presets with a built-in driver, **Driver** defaults to **Built-in** in the **General** tab. Use **Manage Drivers…** to view or add JDBC profiles for that data source type. Select the profile from **Driver** to use JDBC while keeping the source type and icon. **Go to Driver** opens the selected profile and its JAR list. Choose **New › Data Source › Custom JDBC** for databases without a preset, or open its **Manage Drivers…** to see all profiles and change their associated types.
 
-Add a named profile with the vendor's driver JAR, any dependency JARs, the fully qualified driver class, and an optional JDBC URL template. OpenIDEA reads the driver classes declared in the selected JARs. You can choose a different class or enter its full name manually. Use `{host}`, `{port}`, `{database}` or `{file}` in a template to get matching connection fields, or edit the JDBC URL directly. Only import drivers you trust. OpenIDEA loads their code in a separate process using an installed Java 17 or newer runtime.
+Add a named profile with the vendor's driver JAR, any dependency JARs, the fully qualified driver class, and an optional JDBC URL template. OpenIDEA reads the driver classes declared in the selected JARs. You can choose a different class or enter its full name manually. Use `{host}`, `{port}`, `{database}` or `{file}` in a template to get matching connection fields, or edit the JDBC URL directly. Only import drivers you trust. OpenIDEA loads their code in a separate process on Java 17 or newer. It uses the project JDK, then the Java language server JDK, then an installed one, skipping any that is too old. To choose a specific runtime, set **JDK home** on the data source's **Advanced** tab; in a remote window it is a path on the remote host. A path that is missing, is not a Java home, or is older than 17 is reported instead of replaced.
 
 When switching to JDBC, configure TLS and driver-specific settings in the JDBC URL or **Advanced** properties. If the built-in source used an SSH tunnel, configure an equivalent route for the JDBC connection. JDBC uses auto-commit. Review the built-in startup script, default schema, and time zone, and configure equivalent settings supported by your JDBC driver or database. For enforced read-only access, use a database account with read-only privileges. Enter a separate JDBC password when converting a Snowflake source that used key pair, token, or browser authentication and your JDBC driver needs a password.
 
@@ -62,7 +63,7 @@ Click **+** in the Database tool window (or press `⌘N` / `Alt+Insert` there) a
 
 - **Data Source ›** a preset from the list above.
 - **Data Source from File…** to open a DuckDB (`.duckdb`) or SQLite file.
-- **Data Source from URL…** to paste a URL such as `postgresql://user@localhost:5432/db`. Schemes like `mysql://`, `mariadb://`, `sqlserver://`, `oracle://`, `clickhouse://`, `sqlite:path` and `jdbc:` URLs are accepted.
+- **Data Source from URL…** to paste a URL such as `postgresql://user@localhost:5432/db`. Schemes like `mysql://`, `mariadb://`, `sqlserver://`, `oracle://`, `clickhouse://`, `mongodb://`, `mongodb+srv://`, `sqlite:path` and `jdbc:` URLs are accepted.
 - **Import from Clipboard** to read a connection URL from the clipboard.
 
 The data source dialog has a name, an optional **Color:** (tints the tree and console tabs), **Global** (make it available in all projects) and a comment, then these tabs:
@@ -85,7 +86,7 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
   <Accordion title="SSH/SSL">
     **Use SSH tunnel** with a saved SSH configuration or custom fields (host or `~/.ssh/config` alias, port, user, and authentication by **OpenSSH config and authentication agent**, **Password** or **Key pair**).
 
-    SSL **Mode:** **Disable**, **Prefer**, **Require**, **Verify CA** or **Verify Full**, with optional **CA file:**, **Client certificate file:** and **Client key file:**. Not available for SQLite.
+    SSL **Mode:** **Disable**, **Prefer**, **Require**, **Verify CA** or **Verify Full**, with optional **CA file:**, **Client certificate file:** and **Client key file:**. Not available for SQLite. MongoDB has **Disable**, **Require** and **Verify Full** only.
 
   </Accordion>
   <Accordion title="Schemas">
@@ -103,6 +104,8 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
 - Global data sources: `data-sources.toml` in the IDE's data directory (see [Data directories](/en/reference/data-directories)).
 - You can edit these files by hand or have a coding agent edit them while the project is open: the Database tool window picks up the change, and connections of data sources whose settings changed or that were removed are closed.
 - Passwords are never written to these files. Saved passwords go to the OS credential store (Keychain, Windows Credential Manager or Secret Service). Unsaved ones are kept in memory for the session; OpenIDEA asks for them when it connects.
+
+A project that has a JetBrains `.idea/dataSources.xml` offers its data sources when it opens: **Import** adds the ones this project doesn't have yet as project data sources (user names from `.idea/dataSources.local.xml`, `$PROJECT_DIR$` paths resolved). Passwords stay in the JetBrains credential store, so OpenIDEA asks for each one at the first connection. **Ignore** stops offering those sources for this project.
 
 ## Browse the database
 
@@ -150,7 +153,7 @@ The console toolbar has:
 
 - **Execute** (`⌘Enter` / `Ctrl+Enter`): runs the selected statements, or the statement at the caret.
 - **Explain Plan**: shows the plan in a **Query Plan** tab. For a named DuckDB source, the tab shows DuckDB's operators, their inputs, and estimated row counts on the current connection.
-- **Cancel Running Statement**. Cancelling inside a manual transaction rolls it back.
+- **Cancel Running Statements** (`⌘F2` / `Ctrl+F2`). Cancelling inside a manual transaction rolls it back.
 - **Browse Query History**: the last 500 statements per data source, with search and **Paste**.
 - A row limit (100 to 50,000; default 500).
 - **Tx: Auto** / **Tx: Manual**. In manual mode **Commit** and **Roll Back** appear.
@@ -200,6 +203,13 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - **Search in results** and a per-column local filter on the loaded rows.
 - A side panel with **Record**, **Value** and **Aggregates** (count, distinct, nulls, sum, average, median, min, max).
 - JSON values get a JSON editor with **Reformat** and **Open in Window**. In a read-only grid, double-click a JSON cell or press `Enter` to view it.
+- **Alternate row colors** under **Settings** → **Tools** → **Database** shades every second row of every data grid, including query workspaces and CSV tables. **Alternate Row Colors** in Find Action toggles the same switch. It is off by default.
+- **Table Coloring Options** in the toolbar of a query result or a table shades cells by value, in every data grid, including query workspaces and CSV tables. It is off by default, and its choices are also in Find Action:
+  - **Table Color Mapping**: **Sequential** shades numeric cells in one color, strongest at the lowest value and faint at the highest. **Diverging** uses two colors, one growing toward the lowest value and one toward the highest, with none at the middle of the range.
+  - **Options**: **Whole Table** (the default) places a value in the range of all numeric columns, **Each Column Independently** in the range of its own column. A range covers the loaded rows (in a query workspace, the page shown), so a local filter or the search bar's **Filter rows** does not change the colors.
+  - **Color Boolean Columns** (on by default) also shades the true and false cells of boolean columns while a mapping is on.
+  - A selected cell, a search match and a cell with a pending change keep their own colors.
+- Every data grid shades each row that holds a selected cell, its row number included. With **Alternate row colors** on, that color differs from the stripes.
 
 ### Edit data
 
@@ -207,7 +217,10 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 
 - Double-click, `Enter` or `F2` edits a cell; `Shift+Enter` opens a larger editor. Pasting tab-separated text fills several cells.
 - **Add Row** (`⌘N` / `Alt+Insert`), **Delete Rows** (`Ctrl+Y` on Windows and Linux), **Set NULL** (`⌘⌫` / `Ctrl+Backspace`), **Set DEFAULT** (`⌘⇧⌫` / `Ctrl+Shift+Backspace`). `Space` toggles booleans.
+- **Add Row** and **Delete Rows** are also buttons on the toolbar. **Delete Rows** marks the selected rows; **Submit** deletes them.
 - **Reload Page** (`⌘R` / `Ctrl+F5`), **Previous Page** and **Next Page** (`⌘⌥↑` / `⌘⌥↓`, `Ctrl+Alt+Up` / `Ctrl+Alt+Down`). These, the copy commands and **Export Data** are actions: find them with **Find Action** and assign shortcuts in **Settings › Keymap**.
+- **Cancel Running Statements** (`⌘F2` / `Ctrl+F2`) on the toolbar stops loading rows, in the database too, and shows the rows the table had before.
+- **Auto-Refresh**, the clock button next to **Reload Page**, reloads the page every 5 seconds to 5 minutes, or at a **Custom…** interval, until you pick **Disabled**. Each table tab has its own interval and opens with none. It waits while the tab is not on screen, while a menu or dialog is open, and while you type a value. With changes to submit it asks whether to refresh, which drops them, or to pause. **Paused** in its menu pauses and resumes it, and picking an interval resumes it. A failed or cancelled load pauses it, and so does closing the connection, with **Deactivate** or by **Auto-disconnect after**. A dot on the clock is green while it runs and orange while it is paused.
 - **Submit** (`⌘Enter` / `Ctrl+Enter`) sends all pending changes in one transaction; **Revert** (`⌘⌥Z` / `Ctrl+Alt+Z`) discards them.
 
 Console results are editable the same way when the query is a plain select from one table that includes the primary key. Tables without a primary key, joins, aggregates, `UNION` queries, read-only data sources and ClickHouse results are read-only.
@@ -287,9 +300,23 @@ The tree shows databases, then schemas with their tables, views, routines, seque
 
 Limits: `TIMESTAMP_LTZ` values are shown in UTC; SSH tunnels are not offered; results are read in JSON.
 
+## MongoDB
+
+Choose **Data Source › MongoDB**. MongoDB data sources can be browsed; there is no query console or document view yet. Tested with MongoDB 4.4 to 8.
+
+- **One server:** fill in **Host:**, **Port:**, **User:** and **Password:**. The user signs in to the database in **Database:**, or to `admin` when it is empty. To sign in to another one, add `authSource` in the **Advanced** tab.
+- **MongoDB Atlas, an SRV record or a replica set:** paste the `mongodb+srv://` or `mongodb://` URL into **URL:**. The dialog switches to **URL only**. A password in the URL is moved out of it and handled like one typed in **Password:**, so it is not written to the data source file.
+
+**SSL Mode:** is **Disable** by default for `mongodb://` and **Verify Full** for `mongodb+srv://`. A connection never falls back to an unencrypted one. **Client certificate file:** is one PEM file with the certificate and its private key.
+
+An SSH tunnel reaches a single host, so it can't be used with an SRV record or several hosts. With a tunnel, choose **Require** instead of **Verify Full**.
+
+The tree shows databases with their collections and views, and the indexes and fields of each. MongoDB collections have no fixed fields: when you expand a collection, OpenIDEA reads a random sample of up to 100 documents, for at most 5 seconds, and lists the fields it finds as **inferred**. A field with several types shows all of them. A user with the `read` role is enough.
+
 ## Not supported
 
-- Native drivers for MongoDB, Redis and BigQuery.
+- Native drivers for Redis and BigQuery.
+- Queries, document viewing and editing for MongoDB.
 - SQL Server `GO` batch separators.
 - A "run the whole console" action (use a selection, or **Run SQL Script…**).
 - Exporting more than the loaded page.
