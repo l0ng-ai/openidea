@@ -87,6 +87,8 @@ pub(crate) struct Session {
     pub(crate) debugpy_version_unchecked: AtomicBool,
     pub suspended: Suspension,
     pub frame_sources: crate::frame_source::Sources,
+    /// Runtime scripts opened from `loadedSources`, by temporary path and sourceReference.
+    pub runtime_sources: crate::runtime_source::RuntimeSources,
     pub java_evaluate_frames: Mutex<crate::java_evaluate::Frames>,
     /// Pids signalled for the current stop: the reported pid and everything it started (an
     /// adapter may report the launcher shell, whose child is the program).
@@ -384,6 +386,7 @@ impl Session {
             debugpy_version_unchecked: AtomicBool::new(false),
             suspended: Suspension::default(),
             frame_sources: Default::default(),
+            runtime_sources: Default::default(),
             java_evaluate_frames: Mutex::default(),
             stop_pids: parking_lot::Mutex::new(Vec::new()),
             #[cfg(windows)]
@@ -518,6 +521,9 @@ impl Session {
         if self.core_dump {
             return false;
         }
+        if crate::runtime_source::is_runtime_path(path) {
+            return self.runtime_sources.contains(path);
+        }
         let path = path.to_string_lossy();
         !path.starts_with(crate::NOTEBOOK_CELL_SCHEME)
             || self.notebook_cells.as_deref().is_some_and(|cells| path.starts_with(cells))
@@ -556,12 +562,17 @@ impl Session {
             source_bps.push(json!({ "line": line + 1 }));
         }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let source = if let Some(runtime) = self.runtime_source(path) {
+            json!({ "sourceReference": runtime.reference, "name": runtime.name })
+        } else {
+            json!({ "path": self.adapter_path(path), "name": name })
+        };
         let body = self
             .conn
             .request_timeout(
                 "setBreakpoints",
                 json!({
-                    "source": { "path": self.adapter_path(path), "name": name },
+                    "source": source,
                     "breakpoints": source_bps,
                     "sourceModified": false,
                 }),

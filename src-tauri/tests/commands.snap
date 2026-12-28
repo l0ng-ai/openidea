@@ -187,6 +187,9 @@ android_run_targets                          trusted            desktop      bin
 android_sdk_status                           always             project_host bindings async
 android_stop_emulator                        trusted            desktop      bindings async
 android_uninstall                            trusted            desktop      bindings async
+android_webview_close                        trusted            desktop      bindings async
+android_webview_open                         trusted            desktop      bindings async
+android_webview_processes                    trusted            desktop      bindings async
 app_build_info                               always             desktop      bindings sync
 app_cancel_quit                              always             desktop      bindings sync
 app_check_update                             always             desktop      bindings async
@@ -349,6 +352,8 @@ debug_jvm_memory_instances                   trusted            project_host bin
 debug_jvm_memory_referrers                   trusted            project_host bindings async
 debug_jvm_thread_dump                        trusted            project_host bindings async
 debug_listen_for_jvm                         trusted            project_host bindings async
+debug_loaded_sources                         trusted            project_host bindings async
+debug_open_loaded_source                     trusted            project_host bindings async
 debug_pause                                  trusted            project_host bindings async
 debug_read_memory                            trusted            project_host bindings async
 debug_redefine_classes                       trusted            project_host bindings async
@@ -577,6 +582,7 @@ jdk_download_location                        always             project_host bin
 jdk_download_releases                        always             project_host bindings async
 jdk_download_vendors                         always             project_host bindings sync
 jdtls_required_java                          always             project_host bindings async
+js_cdp_targets                               trusted            desktop      bindings async
 jupyter_server_add                           trusted            project_host bindings async
 jupyter_server_remove                        always             project_host bindings sync
 jupyter_servers                              trusted            project_host bindings async

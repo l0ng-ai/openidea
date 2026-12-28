@@ -640,6 +640,14 @@ export function publishContext() {
   // .NET Counters and heap snapshots of the program netcoredbg debugs.
   setContext("debugSessionDotnet", !!s && isLive(s) && rootOf(s).adapter === "netcoredbg");
   setContext("debugHasJsPage", !!s && isLive(s) && sessionSupports("jsPage", s));
+  const hasLoadedScriptsPage =
+    !!s &&
+    isLive(s) &&
+    (sessionSupports("jsPage", s) ||
+      Object.values(useDebug.getState().sessions).some(
+        (x) => isLive(x) && sessionSupports("jsPage", x) && rootOf(x).id === rootOf(s).id,
+      ));
+  setContext("debugHasLoadedScripts", hasLoadedScriptsPage);
   setContext("debugStreamTracing", !!s && isTracing(s.id));
   setContext(
     "debugAnyStreamTracing",

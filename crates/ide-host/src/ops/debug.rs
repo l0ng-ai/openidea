@@ -730,6 +730,25 @@ pub async fn debug_replace_breakpoints(
     host.debugger.replace_breakpoints(host.owner_window(window), files).await
 }
 
+/// Scripts a JS page's debugger has loaded, including scripts without a local file (`blob:`,
+/// inline, eval). Runtime scripts are opened by `sourceReference` with `debug_open_loaded_source`.
+#[command(trust = trusted)]
+pub async fn debug_loaded_sources(host: &Host, session: DebugSessionId) -> IdeResult<Vec<ide_dap::LoadedSource>> {
+    host.debugger.loaded_sources(session).await
+}
+
+/// Copies a runtime script (`sourceReference` of `debug_loaded_sources`) to a temporary file and
+/// returns its path; breakpoints set in that file are sent to the adapter by the reference.
+#[command(trust = trusted)]
+pub async fn debug_open_loaded_source(
+    host: &Host,
+    session: DebugSessionId,
+    source_reference: i64,
+    name: String,
+) -> IdeResult<PathBuf> {
+    host.debugger.open_loaded_source(session, source_reference, name).await
+}
+
 #[command(trust = trusted)]
 pub async fn debug_threads(host: &Host, session: DebugSessionId) -> IdeResult<Vec<ThreadInfo>> {
     host.debugger.threads(session).await
@@ -1648,6 +1667,8 @@ ide_command::domain!(
     debug_jvm_memory_referrers,
     debug_jvm_thread_dump,
     debug_listen_for_jvm,
+    debug_loaded_sources,
+    debug_open_loaded_source,
     debug_pause,
     debug_read_memory,
     debug_redefine_classes,

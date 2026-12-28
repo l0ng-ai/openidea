@@ -425,6 +425,24 @@
   height: 260px;
 }
 
+.loadedScripts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  min-width: 0;
+}
+
+.loadedScriptsList {
+  height: 360px;
+}
+
+.loadedScriptsNote {
+  padding: var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
 .stepPopup {
   display: flex;
   flex-direction: column;

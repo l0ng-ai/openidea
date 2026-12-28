@@ -3,6 +3,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
+import { useContextKeys } from "@/platform/context";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily } from "@/platform/fonts";
 import { isImeKey } from "@/platform/ime";
@@ -119,7 +120,15 @@ function MoreActions() {
     return a && isLive(a) && a.caps?.jsPage ? a.id : null;
   });
   const recording = useJsProfile((s) => page != null && !!s.recording[page]);
-  const items = useMemo(() => [...MORE_ITEMS, ...pageProfileItems(page != null, recording)], [page, recording]);
+  const canShowLoadedScripts = useContextKeys((s) => !!s.debugHasLoadedScripts);
+  const items = useMemo(
+    () => [
+      ...MORE_ITEMS,
+      ...(canShowLoadedScripts ? [{ kind: "action" as const, action: "debug.loadedScripts", icon: "file-js" }] : []),
+      ...pageProfileItems(page != null, recording),
+    ],
+    [canShowLoadedScripts, page, recording],
+  );
   return (
     <>
       <IconButton

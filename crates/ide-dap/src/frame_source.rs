@@ -82,12 +82,29 @@ impl Sources {
             frame.adapter_source = false;
             return;
         }
+        // js-debug names a runtime script by a URL; fetch the script by its reference.
+        if session.adapter == crate::js_debug::ADAPTER && frame.path.as_deref().is_some_and(|p| !p.exists()) {
+            frame.path = None;
+        }
         // An adapter's pseudo-path (e.g. LLDB disassembly) is intentionally skipped by frame_from.
-        if frame.path.is_some() || source["path"].as_str().is_some() {
+        // js-debug also gives runtime scripts a URL-like path; let those be fetched by reference.
+        if frame.path.is_some() || (source["path"].as_str().is_some() && session.adapter != crate::js_debug::ADAPTER) {
             return;
         }
         let Some(id) = reference else { return };
+        if let Some(path) = session.runtime_source_path(id) {
+            frame.path = Some(path.into());
+            frame.adapter_source = true;
+            return;
+        }
+        let display_name = source["name"].as_str().unwrap_or_default().to_owned();
         if let Some((path, file)) = self.references.lock().get(&id) {
+            if session.adapter == crate::js_debug::ADAPTER {
+                session.runtime_sources.register(
+                    path.clone(),
+                    crate::runtime_source::RuntimeSource { reference: id, name: display_name.clone() },
+                );
+            }
             frame.path = Some(path.clone().into());
             frame.adapter_source = file.is_some();
             return;
@@ -95,12 +112,17 @@ impl Sources {
         let args = json!({"source": source, "sourceReference": id});
         let Ok(mut body) = session.conn.request_timeout("source", args, Duration::from_secs(3)).await else { return };
         let Some(Value::String(content)) = body.get_mut("content").map(Value::take) else { return };
-        let name = source["name"].as_str().unwrap_or_default().to_owned();
-        let Ok(Ok((dir, file))) = tokio::task::spawn_blocking(move || materialize(&name, &content)).await else {
+        let file_name = display_name.clone();
+        let Ok(Ok((dir, file))) = tokio::task::spawn_blocking(move || materialize(&file_name, &content)).await else {
             return;
         };
         let mut sources = self.references.lock();
         let (path, file) = sources.entry(id).or_insert((file, Some(dir)));
+        if session.adapter == crate::js_debug::ADAPTER {
+            session
+                .runtime_sources
+                .register(path.clone(), crate::runtime_source::RuntimeSource { reference: id, name: display_name });
+        }
         frame.path = Some(path.clone().into());
         frame.adapter_source = file.is_some();
     }

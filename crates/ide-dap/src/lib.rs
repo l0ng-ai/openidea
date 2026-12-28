@@ -31,6 +31,7 @@ mod lldb_server;
 mod memory;
 pub mod native;
 mod portable_pdb;
+mod runtime_source;
 mod session;
 mod stream_trace;
 mod swiftpm;
@@ -51,6 +52,7 @@ pub use js_debug::JsResponseBody;
 pub use jvm_memory::*;
 pub use memory::{MAX_READ, MemoryBlock};
 use parking_lot::Mutex;
+pub use runtime_source::LoadedSource;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use session::Session;
@@ -2337,6 +2339,13 @@ impl DebugManager {
         let kotlin_lsp = session.kotlin_lsp_quirks().is_some();
         let frame = |f: &Value| {
             let mut frame = frame_from(f);
+            let reference = f.pointer("/source/sourceReference").and_then(Value::as_i64).filter(|r| *r > 0);
+            if let Some(reference) = reference
+                && let Some(path) = session.runtime_source_path(reference)
+            {
+                frame.path = Some(path.into());
+                frame.adapter_source = true;
+            }
             if let Some(client) = frame.path.as_deref().and_then(|p| session.client_path(&p.to_string_lossy())) {
                 frame.path = Some(client.into());
             }

@@ -14,11 +14,13 @@ mod model;
 mod process;
 mod processes;
 pub mod run;
+mod webview;
 
 pub use avd::{Avd, avd_home, parse_avd_names, read_avd};
 pub use debug::AndroidDebugTarget;
 pub use ios::{BootedSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};
 pub use model::*;
+pub use webview::AndroidWebViewProcess;
 
 use ide_core::process::{own_group, prepare};
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -403,6 +405,29 @@ pub fn debug_start(
 pub fn debug_stop(sdk: Option<&Path>, serial: &str, app: &str, port: u16) -> IdeResult<()> {
     debug::stop_with(&adb_in(sdk)?, serial, app, port);
     Ok(())
+}
+
+/// Running processes on `serial` that expose a WebView DevTools socket. `filter` matches an
+/// application id and its sub-processes; empty lists every debuggable WebView process.
+pub fn webview_processes(
+    sdk: Option<&Path>,
+    serial: &str,
+    filter: &str,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<AndroidWebViewProcess>> {
+    webview::webview_processes_on(&adb_in(sdk)?, serial, filter, cancel)
+}
+
+/// Forwards WebView DevTools `socket` on `serial` to a free local port and returns that port.
+pub fn webview_forward(sdk: Option<&Path>, serial: &str, socket: &str, cancel: &CancellationToken) -> IdeResult<u16> {
+    webview::webview_forward_on(&adb_in(sdk)?, serial, socket, cancel)
+}
+
+/// Removes the local `port` forward; failures are ignored (a gone device took it along).
+pub fn webview_forward_remove(sdk: Option<&Path>, port: u16) {
+    if let Ok(adb) = adb_in(sdk) {
+        webview::webview_forward_remove_on(&adb, port);
+    }
 }
 
 fn start_emulator(emulator: &Path, avd: &str, cold_boot: bool) -> IdeResult<()> {

@@ -61,6 +61,7 @@ pub mod tools;
 pub mod unity;
 pub mod vcs;
 pub mod web;
+pub mod webview;
 pub mod xcode_bsp;
 pub mod xcode_clean;
 pub mod xcode_files;
