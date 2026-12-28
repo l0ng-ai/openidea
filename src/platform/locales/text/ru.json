@@ -4526,7 +4526,6 @@
   "docker.io, ghcr.io, registry.example.com:5000": "docker.io, ghcr.io, registry.example.com:5000",
   "Unchanged": "Без изменений",
   "Password or access token": "Пароль или токен доступа",
-  "Images from this registry are pulled with these credentials.": "Образы из этого реестра загружаются с этими учётными данными.",
   "not running": "не запущен",
   "Remove Docker Connection": "Удалить подключение Docker",
   "Remove Docker Registry": "Удалить реестр Docker",
