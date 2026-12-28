@@ -103,6 +103,8 @@ The **+** button in its toolbar installs a package from elsewhere: **Install fro
 
 Requirements files (`requirements.txt`, `requirements-dev.txt`, and other `.txt` files in a `requirements` folder, except constraints files) are highlighted as pip requirements. At the start of a requirement line, package-name completion suggests the packages installed in the project's Python interpreter, with their installed versions, without looking anything up on PyPI. In requirements files and the `[project].dependencies` of `pyproject.toml`, version completion lists releases from PyPI, and the **Newer dependency version available** inspection offers a quick fix to update a requirement.
 
+A `Pipfile`'s `[packages]` and `[dev-packages]` entries are checked too, whether a version specifier string (`requests = ">=2.31"`) or a table (`flask = {version = ">=2.0", extras = ["dotenv"]}`, optionally with `markers`): the requirement check, the newer-version inspection and quick fix, and version completion on the specifier all work there. The IDE does not install Pipfile entries itself; pipenv does (**Install Python Dependencies** on the Pipfile runs `pipenv install`). A `[[source]]` other than PyPI, or a package's `index` naming one, disables the PyPI lookups for that Pipfile as for other manifests, so private package names are not sent to pypi.org.
+
 Other options on the page:
 
 - **Activate virtualenv** (section **Terminal**): new terminal sessions run the virtualenv's activate script.
@@ -113,6 +115,10 @@ Other options on the page:
 Typing `(` after the name of a method adds its first parameter and leaves the caret behind it: `self`, or `cls` in a `@classmethod`, `__new__`, `__init_subclass__` or `__class_getitem__`; a `@staticmethod` gets none. A parameter you type right after it, such as `self` out of habit, replaces it. Turn it off with **Insert 'self' when defining a method** in **Settings › Editor › General › Smart Keys**, section **Python**.
 
 Enter in the middle of a statement keeps it one statement. Inside an expression, a tuple or the names of a `from … import`, it puts them in parentheses and aligns the new line: `total = price + tax` becomes `total = (price +` / `tax)`. Where parentheses cannot go, as in `assert` or between the items of a `with`, it ends the line with a backslash. Inside brackets, where Python joins lines itself, it only breaks the line. To always get a backslash, turn off **Use parentheses instead of backslashes for breaking lines** in **Settings › Editor › General › Smart Keys**, section **Python**.
+
+### Live templates
+
+Live templates for Python include `main`, `def`, `class`, `ifmain`, `with`, `try`, `for`, `prop` and `test` (a `pytest` test function); the Flask group adds `route`, which expands to an `@app.route('/')` decorator and a stub view `def index():`. Type the abbreviation and press `⇥` / `Tab`, or pick it from the completion list; the templates are listed under **Settings › Editor › Live Templates**.
 
 ### Formatting
 
@@ -188,7 +194,11 @@ With the caret inside a string literal, `⌥⏎` / `Alt+Enter` offers **Copy str
 
 ### Type comments
 
-With the caret on an assignment that ends in a type comment, `⌥⏎` / `Alt+Enter` offers **Convert to variable annotation**: `x = []  # type: List[int]` becomes `x: List[int] = []`. A comment after the type, such as `# type: ignore`, stays. Python evaluates the annotations of module and class variables, so a type that may fail there is put in quotes: one that uses a name not defined yet or imported only under `if TYPE_CHECKING:`, or syntax such as `int | None` that is newer than the oldest Python `requires-python` allows. The action is not offered for several targets (`a, b = …` or `a = b = …`), for a `global` name, or in a class where the annotation would add a field: a `NamedTuple`, a `msgspec.Struct` or a class with a decorator, such as a dataclass.
+With the caret on an assignment that ends in a type comment, `⌥⏎` / `Alt+Enter` offers **Convert to variable annotation**: `x = []  # type: List[int]` becomes `x: List[int] = []`. A comment after the type, such as `# type: ignore`, stays. Python evaluates the annotations of module and class variables, so a type that may fail there is put in quotes: one that uses a name not defined yet or imported only under `if TYPE_CHECKING:`, or syntax such as `int | None` that is newer than the oldest Python the project allows (`requires-python`, or in a Poetry project its `python` constraint). The action is not offered for several targets (`a, b = …` or `a = b = …`), for a `global` name, or in a class where the annotation would add a field: a `NamedTuple`, a `msgspec.Struct` or a class with a decorator, such as a dataclass.
+
+### Type hints from docstrings
+
+With the caret on a function name whose first statement is a docstring that gives types, `⌥⏎` / `Alt+Enter` offers **Add type hints from the docstring**, which copies the docstring's parameter and return types into the signature's annotations. reStructuredText (`:type x: int`, `:param int x:`, `:rtype: int`), Epytext (`@type x: int`, `@param int x:`, `@rtype: int`), Google (`Args:` entries `x (int): …` and `Returns:` entries `int: …`) and NumPy (`Parameters` and `Returns` entries `x : int` and `int`) are read. Parameters that already have an annotation, `*args` and `**kwargs`, and a first `self` or `cls` parameter are left alone, and only missing annotations are added, with spaces around `=` as in `x: int = 1`. The action reads only the syntax tree and works without a language server; it is not offered when the function header has a syntax error or the docstring has no type to add.
 
 ### Triple-quoted strings
 
@@ -198,7 +208,7 @@ With the caret inside a triple-quoted string that is not a docstring, `⌥⏎` /
 
 With the caret anywhere inside an f-string (including its prefix), `⌥⏎` / `Alt+Enter` offers **Convert f-string to t-string**: `f"Hello {name}"` becomes `t"Hello {name}"`, and `rf"{path}"` becomes `rt"{path}"` (`fr` becomes `tr`). With the caret inside a t-string, **Convert t-string to f-string** turns `t"{value}"` back into `f"{value}"`. The raw `r` prefix and the case of each letter are preserved. Only the prefix letters change: quotes, replacement fields, format specs, conversions and debug `=` stay exactly as written.
 
-The action requires Python 3.14: it is offered when the project's `requires-python` allows 3.14 or newer, or, when `requires-python` sets no lower bound, when the selected interpreter reports Python 3.14 or newer. Without such version information it is not offered.
+The action requires Python 3.14: it is offered when the project's `requires-python` (or, in a Poetry project without one, the `python` constraint in `[tool.poetry.dependencies]`) allows 3.14 or newer, or, when neither sets a lower bound, when the selected interpreter reports Python 3.14 or newer. Without such version information it is not offered.
 
 A template string is not an ordinary string: at runtime a t-string evaluates to a `string.templatelib.Template` object (PEP 750) rather than a `str`, keeping text and interpolations as separate parts instead of joining them into one formatted string. Code that expects a `str`, such as an f-string passed to an API that only accepts strings, needs to process the template explicitly after conversion. Converting back to an f-string restores the `str` result.
 
@@ -272,7 +282,9 @@ Functions without a docstring, plain docstrings without a recognised parameter s
 
 With the caret on the reported parameter or docstring name, `⌥⏎` / `Alt+Enter` offers **Add docstring parameter 'x'**, which inserts a new entry after the last parameter entry in the docstring's format, and **Remove docstring parameter 'x'**, which removes the entry's line and its continuation lines (only when the name is documented once). A docstring that mixes formats gets new entries in the first format found, in the order reStructuredText, Epytext, Google, NumPy; adding an entry is not offered in a docstring that is not triple-quoted, because a new line cannot go inside it. Use `# noinspection PyIncorrectDocstring` to suppress the inspection for a function.
 
-The check reads only the syntax tree and does not depend on basedpyright or Ruff. It is syntax only and does not offer PyCharm's **Fix docstring** or **Insert docstring stub** actions; the **Insert a documentation string stub** intention covers creating a docstring stub.
+With the caret on any finding of the function or anywhere inside its docstring, `⌥⏎` / `Alt+Enter` also offers **Fix docstring**, which applies all missing and unexpected parameter fixes of that function in one edit: unexpected entries are removed and missing entries are added in the docstring's format after the last remaining parameter entry, in signature order, keeping existing entries and their descriptions. Findings without a safe fix are skipped, and **Fix docstring** is not offered when nothing can be fixed safely, such as when the only problem is a missing parameter in a docstring that is not triple-quoted.
+
+The check reads only the syntax tree and does not depend on basedpyright or Ruff. It is syntax only and does not offer PyCharm's **Insert docstring stub** action; the **Insert a documentation string stub** intention covers creating a docstring stub.
 
 ### Nested decorators
 
@@ -342,7 +354,7 @@ OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `s
 
 Tools run through the project's manager: `uv run` when there is a `uv.lock`, `poetry run` with a `poetry.lock`, `pdm run` with a `pdm.lock`, the tools of `.venv` or `venv`, or `pixi run` for a pixi environment. When you select an interpreter in settings, the configurations use it directly.
 
-When that interpreter belongs to a conda environment, runs, tests and debug sessions get what `conda activate` sets: `CONDA_PREFIX`, `CONDA_DEFAULT_ENV` and the environment's folders at the front of `PATH` (on Windows also `Library\bin`, which holds the DLLs packages such as numpy load). The environment's `etc/conda/activate.d` scripts are not run, so variables they set (for example `GDAL_DATA` or `JAVA_HOME`) are missing; add them to the run configuration's environment variables.
+When that interpreter belongs to a conda environment, runs, tests and debug sessions get what `conda activate` sets: `CONDA_PREFIX`, `CONDA_DEFAULT_ENV`, the environment's folders at the front of `PATH` (on Windows also `Library\bin`, which holds the DLLs packages such as numpy load), and the variables the environment's `etc/conda/activate.d` scripts set or change (for example `GDAL_DATA` or `JAVA_HOME`). Variables you set in the run configuration keep your values.
 
 In the editor, gutter icons run or debug:
 
@@ -377,17 +389,21 @@ matplotlib figures from runs, debug sessions and the Python Console go to the **
 
 The **Python Console** tool window (bottom) runs an interactive interpreter of the project interpreter — the one the status bar shows, in a workspace the one of the active file's member — in the project root, with the project's source roots and the interpreter's added paths on `PYTHONPATH`. Open it from **View › Tool Windows › Python Console** or with **Python Console** in Find Action; until you first open it, it sits under the tool window stripe's **…** menu. A Docker or Compose interpreter runs the console in its container. Without an interpreter the window shows **No Python interpreter**, with **Interpreter Settings…** and **Retry**.
 
-The toolbar has **Restart Console** (starts a new interpreter and clears the output; the variables are lost), **Stop Console** (ends the process; disabled while stopped — the next command starts a new one, keeping the output), **Clear** (clears the output; the interpreter and its variables stay; also **Clear Console** in Find Action) and **Show Variables** (toggles the variables pane to the right of the output; shown by default, the choice is remembered; also in Find Action). The text beside the buttons shows the interpreter, such as `Python 3.12.1 (IPython 8.20.0)`, and adds the Django version when Django is set up.
+The toolbar has **Restart Console** (starts a new interpreter and clears the output; the variables are lost), **Stop Console** (ends the process; disabled while stopped — the next command starts a new one, keeping the output), **Clear** (clears the output; the interpreter and its variables stay; also **Clear Console** in Find Action) and **Show Variables** (toggles the variables pane to the right of the output; shown by default, the choice is remembered; also in Find Action). The text beside the buttons shows the interpreter, such as `Python 3.12.1 (IPython 8.20.0)`, and adds the Django or Flask version when that framework is set up.
 
 Type code in the box below the output and press `Enter` to run it; `Shift+Enter` adds a line. `↑` and `↓` recall earlier commands from the first and last line of the box while no code runs; the last 200 commands are kept, and a command repeated right after itself is stored once. `Tab` or `Ctrl+Space` completes names and attributes from the console's live namespace: `↑` / `↓` select an entry, `Enter` or `Tab` inserts it and `Esc` closes the list. Each command is echoed with `>>>` and `...` prompts, output keeps its ANSI colours, error output is red, and the exit code is shown when the process ends. While code runs, the box answers its `input()` prompts: press `Enter` to send the line. Commands sent with **Execute Selection in Python Console** while another runs wait in a queue. Click a file path or a `File "…", line N` link in the output to open it in the editor at that line, and click a URL to open it in the browser.
 
 The driver runs code in IPython when the interpreter's environment has IPython, so magics such as `%timeit` work; without it, it uses a plain interpreter with its own `__main__`, where a trailing expression prints its value as at the `>>>` prompt. `exit()` and `quit()` end the console process. matplotlib figures opened in the console go to the **Plots** tool window, as under [Plots](#plots).
 
-**Show Variables** lists the console's variables after each command, sorted by name, showing the name, type and a shortened `repr()` (strings to 200 characters). Names starting with `_`, modules, IPython's own names and names imported for Django whose value is unchanged are hidden; a failing `__repr__` is shown as an error.
+**Show Variables** lists the console's variables after each command, sorted by name, showing the name, type and a shortened `repr()` (strings to 200 characters). Names starting with `_`, modules, IPython's own names and names imported for Django or Flask whose value is unchanged are hidden; a failing `__repr__` is shown as an error.
 
 ### Django console
 
 In a project with a `manage.py` (the deepest one whose folder contains the active file, else the project's shallowest), the console is set up as a Django console. It puts `manage.py`'s folder first on the import path, sets `DJANGO_SETTINGS_MODULE` from the module `manage.py` names (`os.environ.setdefault(…)` or `os.environ[…] = …`) unless the environment already sets it, runs `django.setup()`, and imports the names `manage.py shell` provides (on Django 5.2+, the models; on 6.0+ also `settings`, `timezone`, functions and the rest). Those imports stay out of the variables pane until you assign over a name. When `manage.py` names no settings module, Django is set up only if the environment sets `DJANGO_SETTINGS_MODULE`. If setup fails, its traceback is printed and the console continues without Django.
+
+### Flask console
+
+In a project whose `app.py`, `wsgi.py`, `main.py` or `app/main.py` (also under `src/`) assigns `Flask(...)` (or `flask.Flask(...)`) at module level or defines a module-level `create_app` / `make_app` factory returning a Flask app, the console is set up as a Flask console: it imports the app (a module-level assignment wins over a factory), pushes an application context so `current_app`, `g`, `url_for` and the app's configuration work in the console, and exposes `app` (hidden from the variables pane until you assign over it). A `FLASK_APP` in the environment names the app instead; if setup fails, its traceback is printed and the console continues without Flask.
 
 ### Execute Selection in Python Console
 
@@ -487,6 +503,10 @@ The **Celery** configuration type (**Run › Edit Configurations…**) runs a wo
 - When **Celery app** is empty, a task is sent with its own module as the app (`-A proj.tasks`). Tasks declared with `@shared_task` in a module that doesn't import the app need **Celery app** set (`proj`).
 - On Windows the default prefork pool doesn't work: add `-P solo` to **Parameters**. Celery also refuses `-B` there, so run Beat as its own process (`celery -A proj beat`) instead of **Run Beat scheduler**.
 - Each pool process the debugger attaches to shows up as its own debug session. With `-P solo` tasks run in the worker process itself, so there is only one.
+
+### Sphinx
+
+The **Sphinx task** configuration type (**Run › Edit Configurations…**) builds documentation with `python -m sphinx -b <builder> <input> <output>`, the module form of `sphinx-build`, using the interpreter choice of Python configurations; it can be debugged. **Input directory** is the directory with `conf.py` (default `docs`), **Output directory** is where the output is written (default `docs/_build`), **Builder** is the Sphinx builder (`html`, `dirhtml`, `latexpdf`, `doctest`; default `html`), and **Additional options** go to `sphinx-build` after the directories (`-W --keep-going -n`). Sphinx has to be installed in the project interpreter.
 
 ## Limitations
 

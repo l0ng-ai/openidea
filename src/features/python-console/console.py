@@ -120,7 +120,9 @@ if os.environ.get("OPENIDEA_DJANGO_DIR"):
         sys.path.insert(0, os.environ["OPENIDEA_DJANGO_DIR"])  # where manage.py imports the settings from
     if not os.environ.get("DJANGO_SETTINGS_MODULE") and os.environ.get("OPENIDEA_DJANGO_SETTINGS"):
         os.environ["DJANGO_SETTINGS_MODULE"] = os.environ["OPENIDEA_DJANGO_SETTINGS"]  # as manage.py: the environment's wins
+_django_setup = False
 if os.environ.get("OPENIDEA_DJANGO_DIR") and os.environ.get("DJANGO_SETTINGS_MODULE"):
+    _django_setup = True
     try:
         import django
 
@@ -134,6 +136,61 @@ if os.environ.get("OPENIDEA_DJANGO_DIR") and os.environ.get("DJANGO_SETTINGS_MOD
         except Exception:
             pass
         namespace.update(_auto)
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+
+
+def _flask_app(spec):
+    """The Flask application named by `spec` (`module:attribute` or `module:factory()`)."""
+    import importlib
+
+    # FLASK_APP may name a file as well: `app.py`, `src/app.py:create_app()`.
+    module_name, _, target = spec.strip().partition(":")
+    if module_name.endswith(".py"):
+        module_name = os.path.normpath(module_name[:-3])
+        if os.path.isabs(module_name):
+            module_name = os.path.relpath(module_name)
+        module_name = module_name.replace(os.sep, ".")
+        if module_name.endswith(".__init__"):
+            module_name = module_name[: -len(".__init__")]
+    factory = target.endswith("()")
+    if factory:
+        target = target[:-2]
+    app = importlib.import_module(module_name)
+    if not target:  # as `flask` looks for it: an app under a usual name, else a factory
+        target = next((n for n in ("app", "application") if hasattr(app, n)), None)
+        if target is None:
+            target = next((n for n in ("create_app", "make_app") if hasattr(app, n)), "app")
+            factory = target != "app"
+    for name in target.split("."):
+        app = getattr(app, name)
+    if factory:
+        app = app()
+    if not hasattr(app, "app_context"):
+        raise TypeError("%r is not a Flask application" % spec)
+    return app
+
+
+# A Flask project (PyCharm's Flask Console): push an application context so current_app, g, url_for
+# and the app's configuration work in the console. OPENIDEA_FLASK_APP is set only when the IDE found
+# a Flask app in the project (an inherited FLASK_APP alone does not start Flask setup); when the
+# environment sets FLASK_APP, it names the app to use. Skipped when Django was set up.
+_flask_spec = os.environ.get("OPENIDEA_FLASK_APP")
+if _flask_spec and not _django_setup:
+    try:
+        _flask = _flask_app(os.environ.get("FLASK_APP") or _flask_spec)
+        _flask_ctx = _flask.app_context()  # kept alive for the whole session
+        _flask_ctx.push()
+        namespace["app"] = _flask
+        _auto["app"] = _flask  # hidden from the variables while it keeps its value
+        try:
+            import importlib.metadata
+
+            ready["flask"] = importlib.metadata.version("flask")
+        except Exception:
+            ready["flask"] = getattr(_flask, "name", None) or "Flask"
     except Exception:
         import traceback
 

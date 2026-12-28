@@ -150,7 +150,7 @@ pub struct Host {
     pub dependency_versions: Arc<ide_workspace::dependencies::VersionCache>,
     pub pypi_names: Arc<ide_workspace::dependencies::pypi::NameCache>,
     pub terminals: TerminalManager,
-    pub processes: ProcessManager,
+    pub processes: Arc<ProcessManager>,
     /// Debug sessions (adapters run on this machine, next to the project).
     pub debugger: Arc<ide_dap::DebugManager>,
     /// Heap snapshots open in any window, captured from a debug session or opened from a file.
@@ -387,7 +387,7 @@ impl Host {
             pypi_names: Arc::new(ide_workspace::dependencies::pypi::NameCache::new(data_dir.join("cache"))),
             // Sessions, runs and terminals report to the window that started them (`window_sink`).
             terminals: TerminalManager::new(),
-            processes: ProcessManager::new(),
+            processes: Arc::new(ProcessManager::new()),
             debugger: {
                 // Downloaded .NET symbols and Source Link files; ILSpy for assemblies without.
                 ide_dap::set_cache_root(local_data_dir.join("cache"));
