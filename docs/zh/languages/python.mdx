@@ -333,6 +333,7 @@ d['b'] = 2
 | 配置                  | 条件                                                                                                                                                                  |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `python -m <package>` | 项目根目录或 `src/` 下有包含 `__main__.py` 的包                                                                                                                       |
+| `python <script>`     | `pyproject.toml` 中的控制台脚本：`[project.scripts]`、`[project.gui-scripts]` 或 `[tool.poetry.scripts]`（Poetry 的 GUI 脚本除外）。这些配置只能运行，不能调试。      |
 | `pytest`              | 项目使用 pytest：存在 `pytest.ini`、`tox.ini`、`conftest.py`，`setup.cfg` 中有 `[tool:pytest]`，`pyproject.toml` 或 requirements 文件提到 pytest，或环境中装有 pytest |
 | `manage.py runserver` | 存在 `manage.py`（Django）                                                                                                                                            |
 | `manage.py test`      | 存在 `manage.py`（Django 测试）                                                                                                                                       |
