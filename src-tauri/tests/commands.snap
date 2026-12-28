@@ -451,6 +451,7 @@ file_dialog_needs_gtk                        always             desktop      bin
 file_trust_set                               always             project_host bindings async
 file_trust_status                            always             project_host bindings sync
 find_dirs                                    always             project_host bindings async
+find_file_at                                 always             project_host bindings async
 find_files                                   always             project_host bindings async
 find_files_named                             always             project_host bindings async
 find_library_files                           always             project_host bindings async
