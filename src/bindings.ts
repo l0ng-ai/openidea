@@ -20856,6 +20856,8 @@ export type PythonClassFacts = {
 	/**  Base names as written, a qualified name reduced to its last segment. */
 	bases: string[],
 	methods: PythonMethodFacts[],
+	/**  Names its methods assign on their receiver (`self.size = 0`), which the outline lacks. */
+	attributes: string[],
 };
 
 /**  Python Debugger (debugpy launch options). */
