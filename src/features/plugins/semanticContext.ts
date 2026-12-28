@@ -1,6 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import type { WorkbenchEvent } from "@/bindings";
-import { observeFocusedEditorContext, type FocusedEditorContext } from "@/editor/api";
+import { observeFocusedEditorContext, type FocusedEditorContext } from "@/editor/focusedContext";
 
 /**
  * Dispatch immediately when idle. If native IPC is busy, retain at most the
