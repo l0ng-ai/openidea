@@ -12,7 +12,7 @@ import type { Diagnostic, Severity } from "@/bindings";
 import { commands, ideEventsReady, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
-import { publishLocalDiagnostics } from "@/platform/localDiagnostics";
+import { publishLocalDiagnosticsBatch, type LocalDiagnosticPublication } from "@/platform/localDiagnostics";
 import { intentionsChanged, isLibraryPath, scrollbarMarks, shownAgain, type ScrollbarMark } from "@/editor/api";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { rangeToOffsets } from "./positions";
@@ -46,15 +46,30 @@ let lastStamp = 0;
 
 /** Diagnostics a UI-side inspection computed for `path` (shown in the editor and Problems). */
 export function setFileDiagnostics(path: string, source: string, items: Diagnostic[]) {
-  const had = byPath.get(path)?.has(source) ?? false;
-  storeDiagnostics(path, source, items);
-  // `server` names the producer for views that see the diagnostic alone (inspection controls).
-  if (items.length || had)
-    publishLocalDiagnostics(
-      path,
-      source,
-      items.map((d) => (d.server ? d : { ...d, server: source })),
-    );
+  setFileDiagnosticsBatch(path, [{ source, items }]);
+}
+
+/**
+ * Publishes one inspection pass's replacements for `path` at once: views of the file are
+ * notified once for the whole pass, and Problems receives one batch instead of one event per
+ * producer.
+ */
+export function setFileDiagnosticsBatch(path: string, publications: readonly DiagnosticPublication[]) {
+  if (!publications.length) return;
+  let changed = false;
+  const local: LocalDiagnosticPublication[] = [];
+  for (const { source, items } of publications) {
+    const had = byPath.get(path)?.has(source) ?? false;
+    if (storeSource(path, source, items, false).changed) changed = true;
+    // `server` names the producer for views that see the diagnostic alone (inspection controls).
+    if (items.length || had)
+      local.push({
+        producer: source,
+        items: items.map((d) => (d.server ? d : { ...d, server: source })),
+      });
+  }
+  if (changed) listeners.get(path)?.forEach((l) => l(undefined));
+  if (local.length) publishLocalDiagnosticsBatch(path, local);
 }
 
 /** Editor views showing the diagnostics of `source` for `path`, by both. */
@@ -78,13 +93,14 @@ export function holdFileDiagnostics(path: string, source: string): () => void {
   };
 }
 
-function storeDiagnostics(path: string, source: string, items: Diagnostic[], published = false) {
+/** Stores one source's replacement; `items` is empty for library paths. */
+function storeSource(path: string, source: string, items: Diagnostic[], published = false) {
   // A library source opens read-only: errors a server reports in it (an SDK interface it
   // generated, a dependency's code) are not the user's to fix.
   if (isLibraryPath(path)) items = [];
   let sources = byPath.get(path);
   if (!items.length) {
-    if (!sources?.delete(source) && !published) return;
+    if (!sources?.delete(source) && !published) return { changed: false, items };
     if (!sources?.size) byPath.delete(path);
     stamps.get(path)?.delete(source);
   } else {
@@ -98,7 +114,13 @@ function storeDiagnostics(path: string, source: string, items: Diagnostic[], pub
     );
     noteDiagnosticCodes(source, items);
   }
-  listeners.get(path)?.forEach((l) => l(published ? { source, items } : undefined));
+  return { changed: true, items };
+}
+
+function storeDiagnostics(path: string, source: string, items: Diagnostic[], published = false) {
+  const stored = storeSource(path, source, items, published);
+  if (!stored.changed) return;
+  listeners.get(path)?.forEach((l) => l(published ? { source, items: stored.items } : undefined));
 }
 
 /** Diagnostics of `path` under the inspection profile in effect. */
