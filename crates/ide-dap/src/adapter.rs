@@ -973,8 +973,9 @@ async fn spawn_adapter(
     start_timeout: Duration,
 ) -> IdeResult<AdapterIo> {
     let stderr = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    if spec.elevated {
-        return spawn_elevated_adapter(spec, binary, args, port, start_timeout, stderr).await;
+    let de_elevated = !spec.elevated && ide_core::elevated::should_de_elevate_children();
+    if spec.elevated || de_elevated {
+        return spawn_elevated_adapter(spec, binary, args, port, start_timeout, stderr, de_elevated).await;
     }
     let mut cmd = Command::new(binary);
     if let Some(path) = adapter_path(&spec.env, &spec.cwd) {
@@ -1197,6 +1198,7 @@ async fn elevated_adapter_process(
     binary: &Path,
     args: &[String],
     tcp_target: Option<u16>,
+    de_elevated: bool,
 ) -> IdeResult<Arc<ide_core::elevated::ElevatedProcess>> {
     let exe = std::env::current_exe()
         .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))?;
@@ -1212,7 +1214,11 @@ async fn elevated_adapter_process(
         tcp_target,
     };
     tokio::task::spawn_blocking(move || {
-        ide_core::elevated::ElevatedProcess::spawn_with_password(&exe, request, elevation_password.as_ref())
+        if de_elevated {
+            ide_core::elevated::ElevatedProcess::spawn_de_elevated(&exe, request)
+        } else {
+            ide_core::elevated::ElevatedProcess::spawn_with_password(&exe, request, elevation_password.as_ref())
+        }
     })
     .await
     .map_err(|e| IdeError::internal(format!("elevation helper task failed: {e}")))?
@@ -1226,12 +1232,13 @@ async fn spawn_elevated_adapter(
     port: Option<u16>,
     start_timeout: Duration,
     stderr: Arc<parking_lot::Mutex<Vec<String>>>,
+    de_elevated: bool,
 ) -> IdeResult<AdapterIo> {
     #[cfg(unix)]
     let tcp_target = port;
     #[cfg(not(unix))]
     let tcp_target: Option<u16> = None;
-    let helper = elevated_adapter_process(spec, binary, args, tcp_target).await?;
+    let helper = elevated_adapter_process(spec, binary, args, tcp_target, de_elevated).await?;
     let (program_sink, program_output) = if SHARES_STDIO.contains(&spec.adapter.as_str()) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         (Some(tx), Some(rx))

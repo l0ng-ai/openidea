@@ -655,6 +655,10 @@ impl ProcessManager {
         }
         crate::detect::cmake::prepare(config, &cwd)?;
         let extras = &config.extras;
+        // An administrator SSH session starts the remote server with the elevated token.
+        // Ordinary launches then run through the helper under the current user's filtered
+        // (medium-integrity) token; explicitly elevated launches keep the elevated path.
+        let de_elevated = !extras.elevated && ide_core::elevated::should_de_elevate_children();
         if extras.emulate_terminal && extras.stdin_file.is_some() {
             return Err(IdeError::invalid("input cannot be redirected from a file when emulating a terminal"));
         }
@@ -737,12 +741,26 @@ impl ProcessManager {
         if extras.elevated && followup.is_some() {
             return Err(IdeError::invalid("Go build and run cannot elevate the build step"));
         }
-        if extras.emulate_terminal {
+        if extras.emulate_terminal && !de_elevated {
             return self.start_pty(root, config, &inv, &cwd, &env, stop, options, sink, on_output, client, temp);
         }
-        if extras.elevated {
-            return self
-                .start_elevated(root, config, &inv, &cwd, &env, stop, options, sink, on_output, client, temp, notice);
+        if extras.elevated || de_elevated {
+            return self.start_elevated(
+                root,
+                config,
+                &inv,
+                &cwd,
+                &env,
+                stop,
+                options,
+                sink,
+                on_output,
+                client,
+                temp,
+                notice,
+                de_elevated,
+                followup.clone(),
+            );
         }
 
         let mut cmd = Command::new(&inv.program);
@@ -1038,7 +1056,8 @@ impl ProcessManager {
         Ok(entry.info())
     }
 
-    /// Starts a run as administrator through the elevation helper (pipes, not a PTY).
+    /// Starts a run through the helper: elevated for an elevated configuration, or under the
+    /// current user's filtered token when an elevated Windows server runs an ordinary launch.
     #[allow(clippy::too_many_arguments)]
     fn start_elevated(
         &self,
@@ -1054,15 +1073,21 @@ impl ProcessManager {
         client: RunClient,
         temp: TempFile,
         notice: Option<String>,
+        de_elevated: bool,
+        followup: Option<(RunConfig, PathBuf)>,
     ) -> IdeResult<RunInfo> {
-        let proc = Arc::new(spawn_elevated(
-            root,
-            inv,
-            cwd,
-            env,
-            config.extras.stdin_file.as_deref(),
-            options.elevation_password.as_ref(),
-        )?);
+        let proc = Arc::new(if de_elevated {
+            spawn_de_elevated(root, inv, cwd, env, config.extras.stdin_file.as_deref())?
+        } else {
+            spawn_elevated(
+                root,
+                inv,
+                cwd,
+                env,
+                config.extras.stdin_file.as_deref(),
+                options.elevation_password.as_ref(),
+            )?
+        });
         let id = RunId::next();
         let test_reports = options.junit_report_snapshot.clone();
         let redirected = config.extras.stdin_file.is_some();
@@ -1133,15 +1158,35 @@ impl ProcessManager {
         }
         let waiter_tx = tx;
         let waiter_proc = proc.clone();
+        let waiter_entry = entry.clone();
+        let waiter_root = root.to_path_buf();
+        let followup_password = options.elevation_password.clone();
         std::thread::Builder::new()
             .name(format!("openidea-run-wait-{}", id.0))
             .spawn(move || {
                 let code = waiter_proc.wait_code();
+                let exit = if code == 0
+                    && let Some((run, cwd)) = followup
+                {
+                    match run_followup(
+                        &waiter_root,
+                        &run,
+                        &cwd,
+                        &waiter_entry,
+                        &waiter_tx,
+                        followup_password.as_ref(),
+                    ) {
+                        Ok(exit) => exit,
+                        Err(e) => Exit::Pipes(Err(e)),
+                    }
+                } else {
+                    Exit::Code(code)
+                };
                 drop(temp);
-                let _ = waiter_tx.send(Msg::Exited(Exit::Code(code)));
+                let _ = waiter_tx.send(Msg::Exited(exit));
             })
             .map_err(|e| IdeError::internal(format!("failed to start waiter thread: {e}")))?;
-        tracing::debug!(%id, config = %config.id, pid = ?entry.pid, "elevated run started");
+        tracing::debug!(%id, config = %config.id, pid = ?entry.pid, de_elevated, "run started through helper");
         Ok(entry.info())
     }
 
@@ -1441,11 +1486,16 @@ fn run_followup(
     }
     let inv = invocation(config, cwd);
     let env = launch_env(root, config).map_err(|e| std::io::Error::other(e.to_string()))?;
-    if config.extras.elevated {
+    let de_elevated = !config.extras.elevated && ide_core::elevated::should_de_elevate_children();
+    if config.extras.elevated || de_elevated {
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
         let proc = Arc::new(
-            spawn_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref(), elevation_password)
-                .map_err(std::io::Error::other)?,
+            if de_elevated {
+                spawn_de_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref())
+            } else {
+                spawn_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref(), elevation_password)
+            }
+            .map_err(std::io::Error::other)?,
         );
         let mut pid = entry.pid.lock();
         if entry.stopping.load(Ordering::Acquire) {
@@ -1755,14 +1805,13 @@ fn elevated_env(cwd: &Path, env: &LaunchEnv) -> Vec<(String, String)> {
     vars.into_iter().collect()
 }
 
-fn spawn_elevated(
+fn launch_request(
     root: &Path,
     inv: &Invocation,
     cwd: &Path,
     env: &LaunchEnv,
     stdin_file: Option<&str>,
-    elevation_password: Option<&ide_core::elevated::ElevationPassword>,
-) -> IdeResult<ide_core::elevated::ElevatedProcess> {
+) -> IdeResult<ide_core::elevated::LaunchRequest> {
     let stdin_file = match stdin_file {
         Some(file) => {
             let path = resolve_cwd(root, Some(Path::new(file)));
@@ -1772,7 +1821,7 @@ fn spawn_elevated(
         }
         None => None,
     };
-    let request = ide_core::elevated::LaunchRequest {
+    Ok(ide_core::elevated::LaunchRequest {
         program: inv.program.to_string_lossy().into_owned(),
         args: inv.args.clone(),
         cwd: Some(cwd.to_string_lossy().into_owned()),
@@ -1781,10 +1830,37 @@ fn spawn_elevated(
         raw_args: inv.raw_args,
         stdin_file,
         tcp_target: None,
-    };
-    let exe = std::env::current_exe()
-        .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))?;
+    })
+}
+
+fn helper_exe() -> IdeResult<PathBuf> {
+    std::env::current_exe()
+        .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))
+}
+
+fn spawn_elevated(
+    root: &Path,
+    inv: &Invocation,
+    cwd: &Path,
+    env: &LaunchEnv,
+    stdin_file: Option<&str>,
+    elevation_password: Option<&ide_core::elevated::ElevationPassword>,
+) -> IdeResult<ide_core::elevated::ElevatedProcess> {
+    let request = launch_request(root, inv, cwd, env, stdin_file)?;
+    let exe = helper_exe()?;
     ide_core::elevated::ElevatedProcess::spawn_with_password(&exe, request, elevation_password)
+}
+
+fn spawn_de_elevated(
+    root: &Path,
+    inv: &Invocation,
+    cwd: &Path,
+    env: &LaunchEnv,
+    stdin_file: Option<&str>,
+) -> IdeResult<ide_core::elevated::ElevatedProcess> {
+    let request = launch_request(root, inv, cwd, env, stdin_file)?;
+    let exe = helper_exe()?;
+    ide_core::elevated::ElevatedProcess::spawn_de_elevated(&exe, request)
 }
 
 /// Runs `stop` and waits for it (bounded), echoing it and any error output to the console.

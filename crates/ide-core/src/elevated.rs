@@ -1136,7 +1136,29 @@ fn current_filtered_token() -> io::Result<std::os::windows::io::OwnedHandle> {
     if linked.LinkedToken.is_null() {
         return Err(io::Error::other("no filtered token is associated with the administrator token"));
     }
-    Ok(unsafe { OwnedHandle::from_raw_handle(linked.LinkedToken as _) })
+    let linked = unsafe { OwnedHandle::from_raw_handle(linked.LinkedToken as _) };
+    // The handle returned by TokenLinkedToken is suitable for querying; duplicate it as a
+    // primary token with the access rights CreateProcessWithTokenW requires.
+    use windows_sys::Win32::Security::{
+        DuplicateTokenEx, SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TokenPrimary,
+    };
+    let mut primary: HANDLE = std::ptr::null_mut();
+    let required = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY;
+    if unsafe {
+        DuplicateTokenEx(
+            linked.as_raw_handle() as HANDLE,
+            required,
+            std::ptr::null(),
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary,
+        )
+    } != 0
+        && !primary.is_null()
+    {
+        return Ok(unsafe { OwnedHandle::from_raw_handle(primary as _) });
+    }
+    Ok(linked)
 }
 
 #[cfg(windows)]
