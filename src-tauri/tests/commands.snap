@@ -1100,6 +1100,7 @@ term_attach                                  always             project_host bin
 term_available_shells                        always             project_host bindings async
 term_completions                             always             project_host bindings async
 term_default_shell                           always             project_host bindings sync
+term_history                                 always             project_host bindings async
 term_is_busy                                 always             project_host bindings async
 term_kill                                    always             project_host bindings sync
 term_list                                    always             project_host bindings async

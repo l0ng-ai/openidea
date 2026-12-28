@@ -6,7 +6,13 @@ import type { CompletionPopupState } from "./commandCompletion";
 import type { TerminalSession } from "./session";
 import styles from "./CompletionPopup.module.css";
 
-const ICONS = { command: "terminal", directory: "folder", file: "file" } as const;
+const ICONS = {
+  command: "terminal",
+  directory: "folder",
+  file: "file",
+  argument: "terminal",
+  history: "clock",
+} as const;
 
 /** The command completion popup of a terminal pane. Focus stays in the terminal, which gets the keys (keys.ts). */
 export function CompletionPopup({ session }: { session: TerminalSession | undefined }) {
@@ -53,9 +59,9 @@ function List({ session, state }: { session: TerminalSession; state: CompletionP
       className={styles.popup}
     >
       <div ref={list} className={styles.list} role="listbox" aria-label={tx("Completions")}>
-        {items.map(({ suggestion: { name, kind } }, i) => (
+        {items.map(({ name, kind, description }, i) => (
           <div
-            key={name}
+            key={`${kind} ${name}`}
             role="option"
             aria-selected={i === index}
             className={clsx(styles.item, i === index && styles.active)}
@@ -65,6 +71,7 @@ function List({ session, state }: { session: TerminalSession; state: CompletionP
           >
             <Icon name={ICONS[kind]} size={16} />
             <span className={styles.label}>{kind === "directory" ? `${name}/` : name}</span>
+            {description && <span className={styles.description}>{description}</span>}
           </div>
         ))}
       </div>

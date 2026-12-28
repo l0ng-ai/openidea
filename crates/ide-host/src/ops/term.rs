@@ -283,10 +283,18 @@ pub async fn term_agents(host: &Host, window: &str) -> IdeResult<Vec<TerminalAge
     Ok(agents::running(&host.terminals, &host.terminal_key(window), &processes))
 }
 
-/// What continues the word being typed at a prompt: programs on the shell's `PATH`, or paths.
+/// What continues the word being typed at a prompt: programs on the shell's `PATH` or paths, and
+/// in fish what its own completions offer.
 #[command(trust = always)]
 pub async fn term_completions(host: &Host, request: TerminalCompletionRequest) -> IdeResult<Vec<TerminalSuggestion>> {
-    host.blocking(move || Ok(ide_terminal::complete(&request))).await
+    let fish = request.fish.as_ref().and_then(|fish| host.terminals.fish_program(fish.terminal));
+    host.blocking(move || Ok(ide_terminal::complete(&request, fish.as_deref()))).await
+}
+
+/// The newest commands of a shell's history that start with `line`; `source` is what its integration reported.
+#[command(trust = always)]
+pub async fn term_history(host: &Host, source: String, line: String) -> IdeResult<Vec<String>> {
+    host.blocking(move || Ok(ide_terminal::history(&source, &line))).await
 }
 
 /// Shell used when Settings › Terminal › Shell path is empty.
@@ -341,6 +349,7 @@ ide_command::domain!(
     term_attach,
     term_available_shells,
     term_completions,
+    term_history,
     term_default_shell,
     term_is_busy,
     term_kill,

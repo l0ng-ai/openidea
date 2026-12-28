@@ -2,6 +2,8 @@
 //! such as an SSH shell. Rendering is xterm.js.
 
 mod completion;
+mod fish;
+mod history;
 mod integration;
 mod scrollback;
 
@@ -20,7 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-pub use completion::{TerminalCompletionRequest, TerminalSuggestion, TerminalSuggestionKind, complete};
+pub use completion::{FishLine, TerminalCompletionRequest, TerminalSuggestion, TerminalSuggestionKind, complete};
+pub use history::history;
 
 /// Output is flushed to the UI at most this long after the first unsent byte (Max FPS
 /// Unlimited; a lower setting batches longer, see `ide_core::output_rate`).
@@ -282,6 +285,8 @@ struct Session {
     /// The process started is a launcher of the real shell (see [`is_git_launcher`]).
     #[cfg_attr(not(windows), allow(dead_code))]
     launcher: bool,
+    /// The fish that was started here, when the shell is fish.
+    fish: Option<String>,
 }
 
 type Sessions = Arc<Mutex<HashMap<TerminalId, Arc<Session>>>>;
@@ -472,6 +477,7 @@ impl TerminalManager {
             started: Instant::now(),
             input_logged: AtomicBool::new(false),
             launcher: cfg!(windows) && is_git_launcher(&shell),
+            fish: (Path::new(&shell).file_name() == Some("fish".as_ref())).then(|| shell.clone()),
         });
         self.sessions.lock().insert(id, session);
 
@@ -544,6 +550,7 @@ impl TerminalManager {
             started: Instant::now(),
             input_logged: AtomicBool::new(false),
             launcher: false,
+            fish: None,
         });
         self.sessions.lock().insert(id, session);
         let receiver = feed.into_parts();
@@ -611,6 +618,10 @@ impl TerminalManager {
     /// (as IDEA does). On Unix: the PTY's foreground process
     /// group isn't the shell's, i.e. a job is in the foreground (background helpers
     /// such as prompt daemons don't count). On Windows: the shell has child processes.
+    pub fn fish_program(&self, id: TerminalId) -> Option<String> {
+        self.session(id).ok()?.fish.clone()
+    }
+
     pub fn is_busy(&self, id: TerminalId) -> IdeResult<bool> {
         let session = self.session(id)?;
         if session.exited.load(Ordering::Acquire) {
