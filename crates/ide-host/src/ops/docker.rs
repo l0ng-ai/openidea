@@ -433,10 +433,9 @@ pub async fn docker_set_registry_password(host: &Host, id: String, password: Opt
 }
 
 /// Tests `registry`: with a username, logs in with `password` (else the saved one) through
-/// `endpoint`'s daemon; with an empty username, probes `/v2/` anonymously and then with the
-/// Docker CLI's credentials already configured for that registry. The blank-username probe
-/// respects the selected endpoint and reports a limitation for remote daemons rather than
-/// substituting a local probe. Cancellable via `request`.
+/// `endpoint`'s daemon; with an empty username, checks anonymous `/v2/` access and otherwise
+/// runs `docker login <registry>` with the Docker CLI's own configuration through the selected
+/// connection. Cancellable via `request`.
 #[command(trust = trusted)]
 pub async fn docker_registry_login(
     host: &Host,
@@ -445,13 +444,13 @@ pub async fn docker_registry_login(
     registry: DockerRegistry,
     password: Option<String>,
 ) -> IdeResult<String> {
+    let endpoint = resolve(host, endpoint).await?;
     if registry.username.trim().is_empty() {
         return cancellable(host, request, move |cancel| {
             ide_docker::test_registry_connection_cancellable(&endpoint, &registry.address, "", None, cancel)
         })
         .await;
     }
-    let endpoint = resolve(host, endpoint).await?;
     let data_dir = host.data_dir.clone();
     cancellable(host, request, move |cancel| {
         let password = password

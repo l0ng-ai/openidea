@@ -4918,7 +4918,6 @@ dependencies = [
 name = "ide-docker"
 version = "0.1.63"
 dependencies = [
- "base64 0.22.1",
  "ide-core",
  "reqwest",
  "rustls",

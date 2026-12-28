@@ -95,7 +95,8 @@ describe("Docker registry dialog", () => {
       status: "error",
       error: {
         kind: "permissionDenied",
-        message: "Authentication required: registry.internal:5000 requires a username and password",
+        message:
+          "Authentication required: registry.internal:5000 does not allow anonymous access. Run docker login registry.internal:5000 or enter a username and password.",
         data: null,
       },
     });
@@ -105,7 +106,9 @@ describe("Docker registry dialog", () => {
     fireEvent.click(testButton);
     await vi.waitFor(() => expect(backend.login).toHaveBeenCalledOnce());
     await vi.waitFor(() =>
-      expect(dialog.queryByText(/Authentication required: registry\.internal:5000/)).not.toBeNull(),
+      expect(
+        dialog.queryByText(/Authentication required: registry\.internal:5000 does not allow anonymous access/),
+      ).not.toBeNull(),
     );
   });
 
