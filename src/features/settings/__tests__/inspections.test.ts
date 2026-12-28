@@ -94,6 +94,7 @@ describe("PHPStan inspections", () => {
       "builtin:php-traditional-array-literal",
       "builtin:php-unnecessary-double-quotes",
       "builtin:php-isset-nested-access",
+      "builtin:php-void-return-value",
       "builtin:php-array-push-single-element",
       "builtin:php-unnecessary-else-branch",
     ]);
@@ -123,7 +124,7 @@ describe("inspections tree", () => {
     expect(tree.map((g) => g.name)).toEqual([
       "C/C++",
       "C#",
-      "Cargo",
+      "Dependencies",
       "Django",
       "EditorConfig",
       "General",

@@ -1,4 +1,11 @@
 {
+  "Reports 'return <value>;' in a function, method or closure declared ': void', which PHP rejects with \"A void function must not return a value\". Alt+Enter offers 'Delete return argument', which leaves 'return;', and, when the syntax tells the value's type ('$this' in a class, 'new Foo()', literals, casts, '.' and comparisons), 'Change return type from 'void' to '<type>''. Arrow functions and incomplete code are left alone. The check reads only the syntax tree. It is off by default because Intelephense reports the same error; the quick fixes are offered on Intelephense's error too. Turn it on for the other PHP servers.": "报告在声明为 ': void' 的函数、方法或闭包中出现的 'return <value>;'，PHP 会以 \"A void function must not return a value\" 拒绝它。Alt+Enter 提供 '删除返回参数'（保留 'return;'），并在语法能确定值的类型时（类中的 '$this'、'new Foo()'、字面量、类型转换、'.' 和比较）提供 '将返回类型从 'void' 改为 '<type>''。箭头函数和不完整的代码不会被报告。此检查只读取语法树。它默认关闭，因为 Intelephense 会报告同样的错误；在 Intelephense 的错误上也提供这些快速修复。使用其他 PHP 服务器时可将其打开。",
+  "A void function must not return a value": "void 函数不能返回值",
+  "Change return type from 'void' to '{0}'": "将返回类型从 'void' 改为 '{0}'",
+  "Delete return argument": "删除返回参数",
+  "Value returned from a 'void' function": "从 'void' 函数返回值",
+  "Add PHPDoc": "添加 PHPDoc",
+  "Update PHPDoc": "更新 PHPDoc",
   "Resolve using Left": "使用左侧解决",
   "Resolve using Right": "使用右侧解决",
   "Discard changes made in Result and reload the conflict from disk?": "放弃在“结果”中所做的更改并从磁盘重新加载冲突？",

@@ -1269,6 +1269,8 @@ export const commands = {
 	fileTrustStatus: (path: string) => __TAURI_INVOKE<boolean>("file_trust_status", { path }),
 	/**  Folders holding indexed files, for `@` references. */
 	findDirs: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_dirs", { query, limit })),
+	/**  The file a pasted absolute or `~/` path names, in the project or not; `None` when there is none. */
+	findFileAt: (path: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("find_file_at", { path })),
 	findFiles: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_files", { query, limit })),
 	findFilesNamed: (name: string) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("find_files_named", { name })),
 	/**

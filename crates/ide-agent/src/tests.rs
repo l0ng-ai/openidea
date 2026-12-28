@@ -3421,6 +3421,63 @@ async fn stale_queue_actions_refresh_the_queue_without_starting_another_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn stop_keeps_queued_messages_when_the_agent_reports_a_normal_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let id = start_local_task(&mgr, None, "review").await;
+    mgr.prompt(&id, text("again"), false).await.unwrap();
+
+    // The agent returns end_turn when Stop cancels its permission request.
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+    assert_eq!(queued_texts(&mgr, &id), ["again"]);
+    assert_eq!(agent.prompts.lock().len(), 1);
+    assert!(!mgr.task_snapshot(&id).unwrap().unread);
+}
+
+#[tokio::test]
+async fn stop_after_send_now_keeps_the_message_queued() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let id = start_local_task(&mgr, None, "review").await;
+    mgr.prompt(&id, text("again"), false).await.unwrap();
+    let queued = mgr.task_snapshot(&id).unwrap().queue[0].id.clone();
+
+    mgr.send_queued_now(&id, &queued).await.unwrap();
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+    assert_eq!(queued_texts(&mgr, &id), ["again"]);
+    assert_eq!(agent.prompts.lock().len(), 1);
+}
+
+#[tokio::test]
+async fn stop_during_network_retry_leaves_the_next_prompt_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    agent.prompt_errors.lock().push_back((codes::INTERNAL_ERROR, "network error: connection reset by peer".into()));
+    let mgr = manager(tmp.path(), agent.clone());
+    mgr.set_network_probe(|_| false);
+    // Stop must wake the wait well before the next probe.
+    mgr.set_network_probe_delays(60_000, 60_000);
+    let task = mgr
+        .create(NewAgentTask { prompt: text("first"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    until(|| mgr.task_snapshot(&task.id).unwrap().retry.is_some()).await;
+    assert!(mgr.task_snapshot(&task.id).unwrap().retry.is_some());
+
+    mgr.cancel(&task.id, None).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(mgr.task_snapshot(&task.id).unwrap().retry.is_none());
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert_eq!(agent.prompts.lock().len(), 2);
+    assert_eq!(agent.prompts.lock()[1][0]["text"], "again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn messages_sent_while_busy_are_queued_and_send_now_interrupts() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());

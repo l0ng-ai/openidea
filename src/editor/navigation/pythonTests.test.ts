@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { OutlineItem } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import {
   pytestStubEdit,
   pythonImportPath,
@@ -92,7 +93,12 @@ describe("pythonTestClassName", () => {
   });
 });
 
+const setTestRunner = (testRunner: string) =>
+  useProject.setState({ settings: { languages: { python: { testRunner } } } } as never);
+
 describe("pythonTestDefaults", () => {
+  afterEach(() => useProject.setState({ settings: null } as never));
+
   it("uses the test file Go to Test found, or its conventional path, with pytest", () => {
     expect(pythonTestDefaults("/p/src/tasks/models.py", null, "/p/tests/tasks/test_models.py")).toEqual({
       directory: "/p/tests/tasks",
@@ -108,6 +114,58 @@ describe("pythonTestDefaults", () => {
       className: "TestModels",
       framework: "pytest",
     });
+  });
+
+  it("follows an explicit unittest or pytest test runner setting", () => {
+    setTestRunner("unittest");
+    expect(pythonTestDefaults("/p/src/tasks/models.py", null, "/p/tests/tasks/test_models.py")).toEqual({
+      directory: "/p/tests/tasks",
+      fileName: "test_models.py",
+      className: "TestModels",
+      framework: "unittest",
+    });
+    setTestRunner("pytest");
+    expect(
+      pythonTestDefaults(
+        "/p/src/tasks/models.py",
+        "/p/tests/test_models.py",
+        "/p/tests/tasks/test_models.py",
+        "import unittest\n\n\nclass TestModels(unittest.TestCase):\n    pass\n",
+      ),
+    ).toEqual({
+      directory: "/p/tests",
+      fileName: "test_models.py",
+      className: "TestModels",
+      framework: "pytest",
+    });
+  });
+
+  it("with Autodetect, defaults an existing unittest test file to unittest and pytest's to pytest", () => {
+    const unittestText = "import unittest\n\n\nclass TestModels(unittest.TestCase):\n    pass\n";
+    const pytestText = "import pytest\n\n\ndef test_models():\n    pass\n";
+    const defaults = (text: string) =>
+      pythonTestDefaults("/p/src/models.py", "/p/tests/test_models.py", "/p/tests/tasks/test_models.py", text);
+    expect(defaults(unittestText).framework).toBe("unittest");
+    const imported = defaults("from unittest import TestCase\n\n\nclass TestModels(TestCase):\n    pass\n");
+    expect(imported.framework).toBe("unittest");
+    expect(defaults(pytestText).framework).toBe("pytest");
+    expect(defaults(`${unittestText}${pytestText}`).framework).toBe("pytest");
+    // Autodetect only reads an existing file; without one the default stays pytest.
+    expect(pythonTestDefaults("/p/src/models.py", null, "/p/tests/tasks/test_models.py", unittestText).framework).toBe(
+      "pytest",
+    );
+  });
+
+  it("falls back to pytest when the existing test file's text is missing", () => {
+    setTestRunner("auto");
+    expect(
+      pythonTestDefaults("/p/src/tasks/models.py", "/p/tests/test_models.py", "/p/tests/tasks/test_models.py", null)
+        .framework,
+    ).toBe("pytest");
+    expect(
+      pythonTestDefaults("/p/src/tasks/models.py", "/p/tests/test_models.py", "/p/tests/tasks/test_models.py")
+        .framework,
+    ).toBe("pytest");
   });
 
   it("keeps the root slash of a test file at a Windows drive root", () => {
