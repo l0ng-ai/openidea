@@ -1442,7 +1442,7 @@ html[data-os="linux"] .formSettings {
   min-width: 0;
   min-height: 0;
   padding: 4px 0 0 8px;
-  background: var(--bg-island);
+  background: var(--bg-console);
 }
 
 /* Tomcat Server configuration tabs, sections, and Application Servers dialog */

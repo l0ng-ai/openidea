@@ -168,8 +168,8 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = NewTaskApprovals)]
     pub new_task_approvals: NewTaskApprovals,
-    /// Highlight an agent's edits in the editor, to undo them piece by piece, in the modes
-    /// that edit files without asking but ask before commands. User settings only.
+    /// Highlight an agent's edits in the editor, to undo them piece by piece, in the modes that
+    /// approve everything or edit files without asking but ask before commands. User settings only.
     #[serde(deserialize_with = "or_default")]
     #[specta(type = bool)]
     pub review_edits: bool,

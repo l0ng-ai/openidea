@@ -1,0 +1,309 @@
+/**
+ * PhpStorm's intentions for `if` statements and comparisons:
+ *
+ * - Merge 'else-if': `else { if ($b) … }` → `elseif ($b) …`; Split 'else-if' does the reverse for an
+ *   `elseif` or `else if`, moving the branches after it into the new `if`.
+ * - Split into 2 'if' statements: `if ($a && $b) …` → `if ($a) { if ($b) … }` at the caret's `&&`;
+ *   Join two 'if' statements does the reverse. Only for an `if` without `elseif` or `else`.
+ * - Flip comparison: `null === $x` → `$x === null`, `$a < $b` → `$b > $a`.
+ *
+ * Alternative syntax (`if (…):`), comments in the moved code, multi-line strings and incomplete code are
+ * left alone. The intentions read only the syntax tree.
+ */
+import { getIndentUnit, indentString, syntaxTree } from "@codemirror/language";
+import type { EditorState } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
+import type { ContributedIntention } from "@/editor/api";
+import { tx } from "@/platform/i18n";
+import { docOf } from "../../lsp";
+
+interface Rewrite {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+function childrenOf(node: SyntaxNode): SyntaxNode[] {
+  const out: SyntaxNode[] = [];
+  for (let child = node.firstChild; child; child = child.nextSibling) out.push(child);
+  return out;
+}
+
+/** Errors, or strings over several lines, which reindenting would change. */
+function unsafe(node: SyntaxNode, state: EditorState): boolean {
+  let found = false;
+  node.cursor().iterate(({ name, type, from, to }) => {
+    if (found) return false;
+    if (type.isError) found = true;
+    else if (name === "String" || name === "HeredocString") {
+      if (state.sliceDoc(from, to).includes("\n")) found = true;
+      return false;
+    }
+  });
+  return found;
+}
+
+function hasComment(node: SyntaxNode): boolean {
+  let found = false;
+  node.cursor().iterate(({ name }) => {
+    if (name === "LineComment" || name === "BlockComment") found = true;
+  });
+  return found;
+}
+
+const lineIndent = (state: EditorState, pos: number) => /^[ \t]*/.exec(state.doc.lineAt(pos).text)![0];
+
+/** `text` with each line after the first moved from `from` to `to` indentation. */
+function reindent(text: string, from: string, to: string): string {
+  return text
+    .split("\n")
+    .map((line, i) => {
+      if (i === 0 || !line.trim()) return i === 0 ? line : "";
+      return line.startsWith(from) ? to + line.slice(from.length) : line;
+    })
+    .join("\n");
+}
+
+const isAlternative = (statement: SyntaxNode) => !!statement.getChild("ColonBlock") || !!statement.getChild("endif");
+
+/** The `IfStatement`s around `pos`, innermost first. */
+function ifStatementsAt(state: EditorState, pos: number): SyntaxNode[] {
+  const out: SyntaxNode[] = [];
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent)
+    if (node.name === "IfStatement") out.push(node);
+  return out;
+}
+
+const within = (pos: number, node: SyntaxNode) => pos >= node.from && pos <= node.to;
+
+/** `else { if ($b) … }` with the caret on `else` → `elseif ($b) …`. */
+function mergeElseIf(state: EditorState, pos: number): Rewrite | null {
+  for (const statement of ifStatementsAt(state, pos)) {
+    const elseKeyword = statement.getChild("else");
+    const block = elseKeyword?.nextSibling;
+    if (!elseKeyword || !within(pos, elseKeyword) || block?.name !== "Block") continue;
+    const inside = childrenOf(block).filter((c) => c.name !== "{" && c.name !== "}");
+    const inner = inside[0];
+    if (inside.length !== 1 || inner!.name !== "IfStatement" || isAlternative(inner!)) return null;
+    if (unsafe(block, state) || isAlternative(statement)) return null;
+    const ifKeyword = inner!.firstChild!;
+    const text = state.sliceDoc(ifKeyword.to, inner!.to);
+    const insert = `elseif${reindent(text, lineIndent(state, inner!.from), lineIndent(state, elseKeyword.from))}`;
+    return { from: elseKeyword.from, to: block.to, insert };
+  }
+  return null;
+}
+
+/** `elseif ($b) …` or `else if ($b) …` with the caret on the keyword → `else { if ($b) … }`. */
+function splitElseIf(state: EditorState, pos: number): Rewrite | null {
+  const unit = indentString(state, getIndentUnit(state));
+  for (const statement of ifStatementsAt(state, pos)) {
+    if (isAlternative(statement)) continue;
+    for (const keyword of childrenOf(statement)) {
+      const nested =
+        keyword.name === "else" && keyword.nextSibling?.name === "IfStatement" ? keyword.nextSibling : null;
+      if (keyword.name === "elseif") {
+        if (!within(pos, keyword)) continue;
+      } else if (!nested || (!within(pos, keyword) && !within(pos, nested.firstChild!))) continue;
+      if (unsafe(statement, state)) return null;
+      // A comment between `else` and `if` would end up before the brace.
+      if (nested && state.sliceDoc(keyword.to, nested.from).trim()) return null;
+      const indent = lineIndent(state, keyword.from);
+      const inner = nested
+        ? state.sliceDoc(nested.from, statement.to)
+        : `if${state.sliceDoc(keyword.to, statement.to)}`;
+      const insert = `else {\n${indent}${unit}${reindent(inner, indent, indent + unit)}\n${indent}}`;
+      return { from: keyword.from, to: statement.to, insert };
+    }
+  }
+  return null;
+}
+
+/** Binds looser than `&&`, so it needs parentheses as its operand. */
+function looserThanAnd(node: SyntaxNode, state: EditorState): boolean {
+  if (node.name === "BinaryExpression") {
+    const op = node.getChild("LogicOp");
+    return !!op && /^(?:\|\||\?\?|and|or|xor)$/i.test(state.sliceDoc(op.from, op.to));
+  }
+  return LOOSE.has(node.name);
+}
+
+/** Expressions that bind looser than a comparison or `&&`. */
+const LOOSE = new Set([
+  "AssignmentExpression",
+  "ConditionalExpression",
+  "ArrowFunction",
+  "YieldExpression",
+  "PrintIntrinsic",
+  "IncludeExpression",
+  "RequireExpression",
+  "ThrowExpression",
+]);
+
+/** The expression inside `if (…)`. */
+const conditionOf = (statement: SyntaxNode) => {
+  const parens = statement.getChild("ParenthesizedExpression");
+  const inner = parens?.firstChild?.nextSibling;
+  return parens && inner && inner.nextSibling?.name === ")" ? { parens, inner } : null;
+};
+
+/** An `if` with just its own branch. */
+const single = (statement: SyntaxNode) =>
+  !statement.getChild("elseif") && !statement.getChild("else") && !isAlternative(statement);
+
+/** `if ($a && $b) …` with the caret on an `&&` of the condition → `if ($a) { if ($b) … }`. */
+function splitIf(state: EditorState, pos: number): Rewrite | null {
+  const unit = indentString(state, getIndentUnit(state));
+  for (const statement of ifStatementsAt(state, pos)) {
+    const condition = conditionOf(statement);
+    if (!condition || !within(pos, condition.inner)) continue;
+    let op: SyntaxNode | null = null;
+    for (let node = condition.inner; node.name === "BinaryExpression"; node = node.firstChild!) {
+      const candidate = node.getChild("LogicOp");
+      if (!candidate || state.sliceDoc(candidate.from, candidate.to) !== "&&") break;
+      if (within(pos, candidate)) op = candidate;
+    }
+    if (!op) return null;
+    if (!single(statement) || unsafe(statement, state) || hasComment(condition.inner)) return null;
+    const body = condition.parens.nextSibling!;
+    const indent = lineIndent(state, statement.from);
+    const left = state.sliceDoc(condition.inner.from, op.from).trimEnd();
+    const right = state.sliceDoc(op.to, condition.inner.to).trimStart();
+    const inner = `if (${right}) ${state.sliceDoc(body.from, body.to)}`;
+    const insert = `if (${left}) {\n${indent}${unit}${reindent(inner, indent, indent + unit)}\n${indent}}`;
+    return { from: statement.from, to: statement.to, insert };
+  }
+  return null;
+}
+
+/** `if ($a) { if ($b) … }` with the caret on either `if` → `if ($a && $b) …`. */
+function joinIf(state: EditorState, pos: number): Rewrite | null {
+  for (const statement of ifStatementsAt(state, pos)) {
+    const outer = statement.parent?.name === "Block" ? statement.parent.parent : statement.parent;
+    for (const candidate of [statement, outer]) {
+      if (candidate?.name !== "IfStatement") continue;
+      const body = conditionOf(candidate)?.parens.nextSibling;
+      const inside = body?.name === "Block" ? childrenOf(body).filter((c) => c.name !== "{" && c.name !== "}") : [body];
+      const inner = inside[0];
+      if (inside.length !== 1 || inner?.name !== "IfStatement") continue;
+      const keyword = candidate === statement ? candidate.firstChild! : inner.firstChild!;
+      if (candidate === outer && inner.from !== statement.from) continue;
+      if (!within(pos, keyword)) continue;
+      if (!single(candidate) || !single(inner) || unsafe(candidate, state)) return null;
+      const a = conditionOf(candidate)!.inner;
+      const b = conditionOf(inner);
+      if (!b || hasComment(a) || hasComment(b.inner)) return null;
+      const operand = (node: SyntaxNode) => {
+        const text = state.sliceDoc(node.from, node.to);
+        return looserThanAnd(node, state) ? `(${text})` : text;
+      };
+      const innerBody = b.parens.nextSibling!;
+      const text = reindent(
+        state.sliceDoc(innerBody.from, innerBody.to),
+        lineIndent(state, inner.from),
+        lineIndent(state, candidate.from),
+      );
+      return { from: candidate.from, to: candidate.to, insert: `if (${operand(a)} && ${operand(b.inner)}) ${text}` };
+    }
+  }
+  return null;
+}
+
+const FLIPPED: Record<string, string> = {
+  "==": "==",
+  "!=": "!=",
+  "<>": "<>",
+  "===": "===",
+  "!==": "!==",
+  "<": ">",
+  ">": "<",
+  "<=": ">=",
+  ">=": "<=",
+};
+
+const BODIES = new Set(["Block", "ArrowFunction", "FunctionExpression", "DeclarationList"]);
+const SIDE_EFFECTS = new Set(["CallExpression", "NewExpression", "UpdateExpression", "AssignmentExpression"]);
+
+function pure(node: SyntaxNode): boolean {
+  let ok = true;
+  node.cursor().iterate(({ name }) => {
+    if (SIDE_EFFECTS.has(name)) ok = false;
+  });
+  return ok;
+}
+
+interface Flip extends Rewrite {
+  operator: string;
+  flipped: string;
+}
+
+/** The comparison around `pos` with its operands swapped. */
+function flipAt(state: EditorState, pos: number): Flip | null {
+  let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1);
+  for (; node && !BODIES.has(node.name); node = node.parent)
+    if (node.name === "BinaryExpression" && node.getChild("CompareOp")) break;
+  if (!node || node.name !== "BinaryExpression" || unsafe(node, state)) return null;
+  const [left, op, right, ...rest] = childrenOf(node);
+  if (!left || !op || !right || rest.length) return null;
+  const operator = state.sliceDoc(op.from, op.to);
+  const flipped = FLIPPED[operator];
+  // Swapping two operands with side effects swaps the order they run in.
+  if (!flipped || (!pure(left) && !pure(right))) return null;
+  const first = state.sliceDoc(right.from, right.to);
+  const insert =
+    (LOOSE.has(right.name) ? `(${first})` : first) +
+    state.sliceDoc(left.to, op.from) +
+    flipped +
+    state.sliceDoc(op.to, right.from) +
+    state.sliceDoc(left.from, left.to);
+  return { from: node.from, to: node.to, insert, operator, flipped };
+}
+
+type Finder = (state: EditorState, pos: number) => Rewrite | null;
+
+function intention(view: EditorView, id: string, label: string, find: Finder): ContributedIntention[] {
+  const { state } = view;
+  if (!find(state, state.selection.main.head)) return [];
+  return [
+    {
+      id,
+      label,
+      icon: "bulb",
+      run: () => {
+        // The document may have changed while the popup waited for the language server.
+        const caret = view.state.selection.main.head;
+        const edit = find(view.state, caret);
+        if (!edit) return;
+        view.dispatch({
+          changes: edit,
+          selection: { anchor: Math.min(caret, edit.from + edit.insert.length) },
+          userEvent: "input",
+          scrollIntoView: true,
+        });
+      },
+    },
+  ];
+}
+
+export function phpIfStatementIntentions(view: EditorView): ContributedIntention[] {
+  const { state } = view;
+  if (state.readOnly || docOf(view)?.readOnly || !state.selection.main.empty) return [];
+  const flip = flipAt(state, state.selection.main.head);
+  return [
+    ...intention(view, "php.mergeElseIf", tx("Merge 'else-if'"), mergeElseIf),
+    ...intention(view, "php.splitElseIf", tx("Split 'else-if'"), splitElseIf),
+    ...intention(view, "php.splitIf", tx`Split into 2 'if' statements`, splitIf),
+    ...intention(view, "php.joinIf", tx`Join two 'if' statements`, joinIf),
+    ...(flip
+      ? intention(
+          view,
+          "php.flipComparison",
+          flip.operator === flip.flipped
+            ? tx`Flip '${flip.operator}'`
+            : tx`Flip '${flip.operator}' to '${flip.flipped}'`,
+          flipAt,
+        )
+      : []),
+  ];
+}

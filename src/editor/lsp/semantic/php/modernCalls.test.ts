@@ -163,6 +163,162 @@ describe("is_null()", () => {
   });
 });
 
+describe("get_class()", () => {
+  it.each([
+    ["class A { function f() { return get_class(); } }", "class A { function f() { return self::class; } }"],
+    ["trait T { function f() { return get_class($this); } }", "trait T { function f() { return static::class; } }"],
+    ["enum E { function f() { return \\get_class(); } }", "enum E { function f() { return self::class; } }"],
+    [
+      "class A { function f() { return fn() => get_class($this); } }",
+      "class A { function f() { return fn() => static::class; } }",
+    ],
+    ["$n = get_class($x);", "$n = $x::class;"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("needs a method for 'self' and '$this', and a variable argument", () => {
+    expect(rewrites("$n = get_class();")).toEqual([]);
+    expect(rewrites("$n = get_class($this);")).toEqual([]);
+    expect(rewrites("class A { function f() { function g() { return get_class(); } } }")).toEqual([]);
+    expect(rewrites("$n = get_class($a->b);")).toEqual([]);
+    expect(rewrites("$n = get_class($a, $b);")).toEqual([]);
+  });
+
+  it("needs PHP 5.5, and PHP 8.0 for a variable", () => {
+    const body = "class A { function f() { $a = get_class(); $b = get_class($o); } }";
+    setSettings("7.4");
+    expect(rewrites(body).map(([t]) => t)).toEqual(["get_class()"]);
+    setSettings("5.4");
+    expect(rewrites(body)).toEqual([]);
+  });
+});
+
+describe("type casts", () => {
+  it.each([
+    ["$i = intval($x);", "$i = (int) $x;"],
+    ["$f = floatval($a['k']);", "$f = (float) $a['k'];"],
+    ["$f = \\doubleval($o->p);", "$f = (float) $o->p;"],
+    ["$s = strval(f());", "$s = (string) f();"],
+    ["$b = BoolVal(-$x);", "$b = (bool) -$x;"],
+    ["$i = intval($a + $b);", "$i = (int) ($a + $b);"],
+    ["$i = intval($x) ** 2;", "$i = ((int) $x) ** 2;"],
+    ["$i = 2 ** intval($x);", "$i = 2 ** (int) $x;"],
+    ["$c = strval($x)[0];", "$c = ((string) $x)[0];"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("leaves a base, spread and named arguments alone", () => {
+    expect(rewrites("$i = intval($x, 16);")).toEqual([]);
+    expect(rewrites("$i = intval(...$a);")).toEqual([]);
+    expect(rewrites("$i = intval(value: $x);")).toEqual([]);
+    expect(rewrites("$i = $o->intval($x);")).toEqual([]);
+  });
+});
+
+describe("combined assignment", () => {
+  it.each([
+    ["$x = $x + 1;", "$x += 1;"],
+    ["$x = $x - $a * $b;", "$x -= $a * $b;"],
+    ["$this->n = $this->n * 2;", "$this->n *= 2;"],
+    ["$a['k'] = $a[ 'k' ] | 4;", "$a['k'] |= 4;"],
+    ["self::$c = self::$c % 3;", "self::$c %= 3;"],
+    ["$x = $x ** 2 ** 3;", "$x **= 2 ** 3;"],
+    ["$x = $x << 1;", "$x <<= 1;"],
+    ["$x = $x & $m;", "$x &= $m;"],
+    ["$s = $s . 'a';", "$s .= 'a';"],
+    ["$s = $s . 'a' . $b . 'c';", "$s .= 'a' . $b . 'c';"],
+    ["$x = $x ?? [];", "$x ??= [];"],
+    ["f($x = $x + 1);", "f($x += 1);"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("leaves other shapes alone", () => {
+    for (const body of [
+      "$x = 1 + $x;",
+      "$x = $x - $a - $b;",
+      "$x = $x && $y;",
+      "$x = $x == 1;",
+      "$x = $y + 1;",
+      "$a[$i++] = $a[$i++] + 1;",
+      "$a[f()] = $a[f()] + 1;",
+      "$x = $x /* c */ + 1;",
+      "$x += $x + 1;",
+      "$x = &$x;",
+    ]) {
+      expect(rewrites(body), body).toEqual([]);
+    }
+  });
+
+  it("needs PHP 7.4 for '??='", () => {
+    setSettings("7.3");
+    expect(rewrites("$x = $x ?? 1; $y = $y + 1;").map(([t]) => t)).toEqual(["$y = $y + 1"]);
+  });
+});
+
+describe("function aliases", () => {
+  it.each([
+    ["$n = sizeof($a);", "$n = count($a);"],
+    ["$s = JOIN(',', $a);", "$s = implode(',', $a);"],
+    ["$s = \\chop($s);", "$s = \\rtrim($s);"],
+    ["if (is_integer($x) || is_long($y)) {}", "if (is_int($x) || is_long($y)) {}"],
+    ["$k = key_exists('k', $a);", "$k = array_key_exists('k', $a);"],
+    ["fputs($h, $s);", "fwrite($h, $s);"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body)[0]?.[1]).toBe(result);
+  });
+
+  it("reports only the name, and only global calls", () => {
+    expect(rewrites("$n = sizeof($a);").map(([t]) => t)).toEqual(["sizeof"]);
+    expect(rewrites("$o->join($a); A::pos($b); Foo\\sizeof($c); $f = 'sizeof';")).toEqual([]);
+  });
+});
+
+describe("short ternary", () => {
+  it.each([
+    ["$v = $a ? $a : $b;", "$v = $a ?: $b;"],
+    ["$v = $o->p['k'] ? $o->p[ 'k' ] : 'd';", "$v = $o->p['k'] ?: 'd';"],
+    ["$v = $a ? $a : ($b ? 1 : 2);", "$v = $a ?: ($b ? 1 : 2);"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("leaves side effects and other values alone", () => {
+    expect(rewrites("$v = f() ? f() : 1;")).toEqual([]);
+    expect(rewrites("$v = $a[$i++] ? $a[$i++] : 1;")).toEqual([]);
+    expect(rewrites("$v = $a ? $b : $a;")).toEqual([]);
+    expect(rewrites("$v = $a ?: $b;")).toEqual([]);
+  });
+
+  it("needs PHP 5.3", () => {
+    setSettings("5.2");
+    expect(rewrites("$v = $a ? $a : $b;")).toEqual([]);
+  });
+});
+
+describe("redundant casts", () => {
+  it.each([
+    ["$i = (int) (int) $x;", "$i = (int) $x;"],
+    ["$i = (int)(integer)$x;", "$i = (integer)$x;"],
+    ["$i = (int) 5;", "$i = 5;"],
+    ["$f = (float) 1.5;", "$f = 1.5;"],
+    ['$s = (string) "a$b";', '$s = "a$b";'],
+    ["$b = (bool) ((boolean) $x);", "$b = ((boolean) $x);"],
+    ["$a = (array) [];", "$a = [];"],
+    ["$b = ( BOOL ) true;", "$b = true;"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("leaves casts that change the value alone", () => {
+    expect(rewrites("$i = (int) $x; $f = (float) 5; $s = (string) 5; $i = (int) (string) $x; $i = (int) -5;")).toEqual(
+      [],
+    );
+  });
+});
+
 describe("Alt+Enter and the inspection", () => {
   it("offers the fix at the caret, also with the inspection off", () => {
     const view = mount("<?php if (is_n¦ull($x)) {}");
