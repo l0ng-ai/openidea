@@ -258,6 +258,67 @@ describe("combined assignment", () => {
   });
 });
 
+describe("function aliases", () => {
+  it.each([
+    ["$n = sizeof($a);", "$n = count($a);"],
+    ["$s = JOIN(',', $a);", "$s = implode(',', $a);"],
+    ["$s = \\chop($s);", "$s = \\rtrim($s);"],
+    ["if (is_integer($x) || is_long($y)) {}", "if (is_int($x) || is_long($y)) {}"],
+    ["$k = key_exists('k', $a);", "$k = array_key_exists('k', $a);"],
+    ["fputs($h, $s);", "fwrite($h, $s);"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body)[0]?.[1]).toBe(result);
+  });
+
+  it("reports only the name, and only global calls", () => {
+    expect(rewrites("$n = sizeof($a);").map(([t]) => t)).toEqual(["sizeof"]);
+    expect(rewrites("$o->join($a); A::pos($b); Foo\\sizeof($c); $f = 'sizeof';")).toEqual([]);
+  });
+});
+
+describe("short ternary", () => {
+  it.each([
+    ["$v = $a ? $a : $b;", "$v = $a ?: $b;"],
+    ["$v = $o->p['k'] ? $o->p[ 'k' ] : 'd';", "$v = $o->p['k'] ?: 'd';"],
+    ["$v = $a ? $a : ($b ? 1 : 2);", "$v = $a ?: ($b ? 1 : 2);"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("leaves side effects and other values alone", () => {
+    expect(rewrites("$v = f() ? f() : 1;")).toEqual([]);
+    expect(rewrites("$v = $a[$i++] ? $a[$i++] : 1;")).toEqual([]);
+    expect(rewrites("$v = $a ? $b : $a;")).toEqual([]);
+    expect(rewrites("$v = $a ?: $b;")).toEqual([]);
+  });
+
+  it("needs PHP 5.3", () => {
+    setSettings("5.2");
+    expect(rewrites("$v = $a ? $a : $b;")).toEqual([]);
+  });
+});
+
+describe("redundant casts", () => {
+  it.each([
+    ["$i = (int) (int) $x;", "$i = (int) $x;"],
+    ["$i = (int)(integer)$x;", "$i = (integer)$x;"],
+    ["$i = (int) 5;", "$i = 5;"],
+    ["$f = (float) 1.5;", "$f = 1.5;"],
+    ['$s = (string) "a$b";', '$s = "a$b";'],
+    ["$b = (bool) ((boolean) $x);", "$b = ((boolean) $x);"],
+    ["$a = (array) [];", "$a = [];"],
+    ["$b = ( BOOL ) true;", "$b = true;"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("leaves casts that change the value alone", () => {
+    expect(rewrites("$i = (int) $x; $f = (float) 5; $s = (string) 5; $i = (int) (string) $x; $i = (int) -5;")).toEqual(
+      [],
+    );
+  });
+});
+
 describe("Alt+Enter and the inspection", () => {
   it("offers the fix at the caret, also with the inspection off", () => {
     const view = mount("<?php if (is_n¦ull($x)) {}");
