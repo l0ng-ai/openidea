@@ -4841,10 +4841,12 @@ name = "ide-dap"
 version = "0.1.64"
 dependencies = [
  "base64 0.22.1",
+ "criterion",
  "dirs 6.0.0",
  "flate2",
  "futures",
  "ide-core",
+ "ide-dap",
  "ide-heap",
  "ide-http",
  "ide-jdwp",

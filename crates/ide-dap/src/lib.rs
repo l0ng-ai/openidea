@@ -34,6 +34,8 @@ mod portable_pdb;
 mod session;
 mod stream_trace;
 mod swiftpm;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod unity;
 
 pub use dotnet_symbols::{fetch_source, set_cache_root, set_decompiler};
@@ -1173,7 +1175,7 @@ impl DebugManager {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn set_jvm_finder(&self, finder: jvm_memory::JvmFinder) {
         *self.jvm_finder.lock() = finder;
     }
