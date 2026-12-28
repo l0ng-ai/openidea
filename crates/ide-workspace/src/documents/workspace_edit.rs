@@ -538,6 +538,7 @@ impl Documents {
         if let Err(error) = self.apply_sequence(&edit, before_operation, &mut record.written, by_agent) {
             return Err(self.recover(record, error, Vec::new()));
         }
+        self.invalidate_closed_file_text(&roots);
         record.after = match self.fingerprints(&roots) {
             Ok(after) => after,
             Err(error) => return Err(self.recover(record, error, Vec::new())),
@@ -1098,6 +1099,7 @@ impl Documents {
         if let Err(error) = restored {
             return Err(self.recover(current, error, left));
         }
+        self.invalidate_closed_file_text(&roots);
         current.after = match self.fingerprints(&roots) {
             Ok(after) => after,
             Err(error) => return Err(self.recover(current, error, Vec::new())),
