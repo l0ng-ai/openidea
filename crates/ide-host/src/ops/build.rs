@@ -1455,10 +1455,20 @@ async fn refresh_library_archives(
     if let Err(e) = lsp.java_refresh_archives(updates, &archives).await {
         tracing::debug!("openidea.java.refreshArchives: {e}");
     }
+    lsp.invalidate_library_archives(&archives);
+    refresh_changed_classes(lsp, documents, archives).await;
+}
+
+/// Shows open decompiled classes again whose class file or archive changed since it was read, or
+/// whose archive is one of `archives`.
+pub(super) async fn refresh_changed_classes(
+    lsp: &Arc<ide_lsp::LspManager>,
+    documents: &Arc<ide_workspace::Documents>,
+    archives: HashSet<PathBuf>,
+) {
     let changed = {
         let (lsp, documents) = (lsp.clone(), documents.clone());
         tokio::task::spawn_blocking(move || {
-            lsp.invalidate_library_archives(&archives);
             documents
                 .open_documents()
                 .into_iter()
@@ -3043,6 +3053,7 @@ pub(crate) async fn run_menu_build(
     if matches!(outcome.system, ide_build::compile::BuildSystem::Maven | ide_build::compile::BuildSystem::Javac) {
         project.lsp.sync_maven_generated_sources(&project.root).await;
     }
+    refresh_changed_classes(&project.lsp, &project.documents, HashSet::new()).await;
     Ok(outcome)
 }
 
@@ -3203,6 +3214,7 @@ pub async fn build_compile_file(
     if matches!(outcome.system, ide_build::compile::BuildSystem::Maven | ide_build::compile::BuildSystem::Javac) {
         project.lsp.sync_maven_generated_sources(&scope_root).await;
     }
+    refresh_changed_classes(&project.lsp, &project.documents, HashSet::new()).await;
     Ok(outcome)
 }
 
@@ -3333,6 +3345,7 @@ async fn run_dotnet_plan(
     })
     .await;
     host.end_request(request);
+    refresh_changed_classes(&project.lsp, &project.documents, HashSet::new()).await;
     result
 }
 

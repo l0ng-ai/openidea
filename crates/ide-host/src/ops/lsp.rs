@@ -1914,7 +1914,10 @@ pub async fn lsp_library_sources(
 #[command(trust = trusted)]
 pub async fn lsp_resolve_class_file(host: &Host, window: &str, path: std::path::PathBuf) -> IdeResult<String> {
     let archive = ide_vfs::split_archive_path(&path);
-    host.project(window)?.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
+    let project = host.project(window)?;
+    // Its tab may show the class as it was before a build outside the IDE.
+    super::build::refresh_changed_classes(&project.lsp, &project.documents, Default::default()).await;
+    project.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
 }
 
 /// The Java server's document for a `.java` entry of a library archive (`src.zip`, a sources jar).

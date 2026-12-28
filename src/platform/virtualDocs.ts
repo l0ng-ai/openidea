@@ -180,7 +180,10 @@ export function virtualDocument(uri: string): Promise<VirtualDocument> {
     const fetched = (p = call(commands.lspVirtualDocument(uri)));
     fetched.then(
       (doc) => {
-        if (cache.get(uri) === fetched && doc.description) cachedDescriptions.set(uri, doc.description);
+        if (cache.get(uri) !== fetched) return;
+        if (doc.description) cachedDescriptions.set(uri, doc.description);
+        // A project's class file is built again at the same path: the backend knows when.
+        if (uri.startsWith("file:")) cache.delete(uri);
       },
       () => {
         if (cache.get(uri) === fetched) {
