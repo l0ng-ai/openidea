@@ -8,7 +8,6 @@ import { dirname, useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { AnsiStream, appendSpans, type Span } from "@/ui/ansi";
 import { editorService } from "@/workbench/contributions";
-import DRIVER from "./console.py?raw";
 import {
   completeRequest,
   fileRequest,
@@ -203,14 +202,17 @@ async function djangoEnv(near: string | null): Promise<Record<string, string>> {
   return { OPENIDEA_DJANGO_DIR: dirname(manage), ...(settings && { OPENIDEA_DJANGO_SETTINGS: settings }) };
 }
 
-function config(python: string, cwd: string, env: Record<string, string>): RunConfig {
+let driverSource: Promise<string> | null = null;
+const loadDriver = () => (driverSource ??= import("./console.py?raw").then((m) => m.default));
+
+function config(python: string, cwd: string, env: Record<string, string>, driver: string): RunConfig {
   return {
     id: `${PREFIX}${crypto.randomUUID()}`,
     name: "Python Console",
     // "python" puts the project's source roots on PYTHONPATH and unbuffers output.
     kind: "python",
     command: python,
-    args: ["-u", "-c", DRIVER],
+    args: ["-u", "-c", driver],
     cwd,
     env,
     detected: true,
@@ -256,8 +258,9 @@ export async function startConsole() {
       // "system" chunks echo the command line, which is the driver's source here.
     };
     const env = await djangoEnv(active);
+    const driver = await loadDriver();
     if (mine !== generation) return;
-    const info = await call(commands.runStart(config(python, root, env), channel, null));
+    const info = await call(commands.runStart(config(python, root, env, driver), channel, null));
     if (mine !== generation) void call(commands.runStop(info.id)).catch(() => {});
     else {
       runId = info.id;
