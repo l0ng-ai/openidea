@@ -14006,6 +14006,8 @@ export type GitSettings = {
 	showBranchInProjectView?: boolean,
 	/**  Also show incoming/outgoing commit counts and the working-tree marker beside the branch. */
 	showSyncDetailsInProjectView?: boolean,
+	/**  Count untracked files in the Project view's working-tree marker. */
+	includeUntrackedInProjectView?: boolean,
 	/**  Branch operations from the branches popup act on every repository of the project. */
 	syncBranchOperations?: boolean,
 	/**  Path to the git executable; empty = auto-detect. */
