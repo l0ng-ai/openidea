@@ -806,9 +806,23 @@ fn list_packages_now(python: &Path, outdated: bool, cancel: &CancellationToken) 
     Ok(packages)
 }
 
+/// Whether every package `python` sees is in its own site-packages folders: a virtualenv without
+/// the system's packages. Another interpreter also has the user's (`pip install --user`) and, on
+/// Debian, `/usr/local/lib`, which its installation does not name.
+fn has_only_own_packages(python: &Path) -> bool {
+    let config = venv_of(python).and_then(|venv| std::fs::read_to_string(venv.join("pyvenv.cfg")).ok());
+    let shares_system = |config: &str| {
+        config.lines().filter_map(|line| line.split_once('=')).any(|(key, value)| {
+            key.trim() == "include-system-site-packages" && value.trim().eq_ignore_ascii_case("true")
+        })
+    };
+    config.is_some_and(|config| !shares_system(&config))
+}
+
 /// Returns the installed package list, reusing a cached list while the interpreter, `PYTHONPATH`
-/// / `PYTHONHOME` and its site-packages folders are unchanged. Shims and interpreters whose
-/// metadata cannot be read are asked every time; failures and cancellations are not cached.
+/// / `PYTHONHOME` and its site-packages folders are unchanged. Interpreters that also see
+/// packages elsewhere, shims and ones whose metadata cannot be read are asked every time;
+/// failures and cancellations are not cached.
 fn cached_list_packages(
     python: &Path,
     cancel: &CancellationToken,
@@ -826,7 +840,10 @@ fn cached_list_packages_in(
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    let Some(fingerprint) = crate::discover::fingerprint(python).filter(|_| !crate::discover::is_shim(python)) else {
+    let cacheable = !crate::discover::is_shim(python)
+        && std::env::var_os("PYTHONPATH").is_none_or(|path| path.is_empty())
+        && has_only_own_packages(python);
+    let Some(fingerprint) = crate::discover::fingerprint(python).filter(|_| cacheable) else {
         return run();
     };
     let env = (std::env::var_os("PYTHONPATH"), std::env::var_os("PYTHONHOME"));
@@ -2270,6 +2287,25 @@ mod package_cache_tests {
         assert!(crate::discover::is_shim(&shim));
         cached_list_packages_in(&cache, &shim, &cancel, || counted(&runs, "3", None)).unwrap();
         cached_list_packages_in(&cache, &shim, &cancel, || counted(&runs, "4", None)).unwrap();
+        assert_eq!(runs.get(), 4);
+    }
+
+    #[test]
+    fn interpreters_that_see_other_folders_are_asked_every_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Mutex::new(PackagesCache::new());
+        let cancel = CancellationToken::new();
+        let runs = Cell::new(0);
+
+        // A virtualenv that shares the system's packages, then an installation without a virtualenv.
+        let (home, python, _site) = fake_venv(tmp.path());
+        std::fs::write(home.join("pyvenv.cfg"), "home = /usr\ninclude-system-site-packages = true\n").unwrap();
+        cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "1", None)).unwrap();
+        cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "2", None)).unwrap();
+        assert_eq!(runs.get(), 2);
+        std::fs::remove_file(home.join("pyvenv.cfg")).unwrap();
+        cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "3", None)).unwrap();
+        cached_list_packages_in(&cache, &python, &cancel, || counted(&runs, "4", None)).unwrap();
         assert_eq!(runs.get(), 4);
     }
 
