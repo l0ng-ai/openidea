@@ -9854,6 +9854,10 @@ impl Task {
             self.finish_turn_seq(&mut s);
             let approval_mode = config::approval_fingerprint(&s.task.config);
             s.requeue_steering();
+            // Meant for this turn: left set, the next message would be taken for a stopped one.
+            self.explicit_stop.store(false, Ordering::Release);
+            self.cancel_pending.store(false, Ordering::Release);
+            self.send_now.store(false, Ordering::Release);
             s.busy = false;
             s.autonomous = AutonomousTurn::Idle;
             s.active_scheduled_turn = None;
