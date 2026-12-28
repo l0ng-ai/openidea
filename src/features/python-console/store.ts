@@ -8,9 +8,17 @@ import { dirname, useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { AnsiStream, appendSpans, type Span } from "@/ui/ansi";
 import { editorService } from "@/workbench/contributions";
-import { fileRequest, request, stdoutParser, type ConsoleMessage, type ConsoleVariable } from "./protocol";
+import {
+  completeRequest,
+  fileRequest,
+  request,
+  stdoutParser,
+  type ConsoleMessage,
+  type ConsoleVariable,
+} from "./protocol";
 
 export type ConsoleStatus = "stopped" | "starting" | "idle" | "busy";
+export type ConsoleCompletion = { start: number; items: string[] };
 
 interface ConsoleState {
   status: ConsoleStatus;
@@ -84,6 +92,17 @@ type Queued = { code: string } | { file: string };
 const queue: Queued[] = [];
 /** Exits that arrived before their start call returned (an interpreter that fails at once). */
 const earlyExits = new Map<RunId, number | null>();
+const pendingCompletions = new Map<
+  number,
+  { cursor: number; generation: number; resolve: (completion: ConsoleCompletion) => void }
+>();
+let nextCompletionId = 0;
+
+function cancelCompletions() {
+  const pending = [...pendingCompletions.values()];
+  pendingCompletions.clear();
+  for (const { cursor, resolve } of pending) resolve({ start: cursor, items: [] });
+}
 
 /** The last `max` characters of `spans`. */
 export function tail(spans: Span[], max = MAX_CHARS): Span[] {
@@ -149,6 +168,14 @@ function next() {
 }
 
 function onMessage(message: ConsoleMessage) {
+  if ("completions" in message) {
+    const { id, start, items } = message.completions;
+    const pending = pendingCompletions.get(id);
+    if (!pending) return;
+    pendingCompletions.delete(id);
+    pending.resolve(pending.generation === generation ? { start, items } : { start: pending.cursor, items: [] });
+    return;
+  }
   if ("ready" in message) {
     const { version, ipython, django } = message.ready;
     const extras = [ipython, django && `Django ${django}`].filter(Boolean).join(", ");
@@ -281,9 +308,29 @@ export function sendInput(line: string) {
   void call(commands.runStdin(runId, `${line}\n`)).catch(() => {});
 }
 
+/** Asks the driver to complete `code` before `cursor` (a UTF-16 offset) without running it. */
+export function complete(code: string, cursor: number): Promise<ConsoleCompletion> {
+  if (runId === null || useConsole.getState().status !== "idle") {
+    return Promise.resolve({ start: cursor, items: [] });
+  }
+  const id = ++nextCompletionId;
+  const target = runId;
+  const mine = generation;
+  return new Promise((resolve) => {
+    pendingCompletions.set(id, { cursor, generation: mine, resolve });
+    void call(commands.runStdin(target, completeRequest(id, code, cursor))).catch(() => {
+      const pending = pendingCompletions.get(id);
+      if (!pending) return;
+      pendingCompletions.delete(id);
+      pending.resolve({ start: cursor, items: [] });
+    });
+  });
+}
+
 export function stopConsole() {
   generation++;
   queue.length = 0;
+  cancelCompletions();
   const id = runId;
   runId = null;
   if (id !== null) void call(commands.runStop(id)).catch(() => {});
@@ -327,6 +374,7 @@ function onExit(id: RunId, code: number | null) {
   if (id !== runId) return;
   runId = null;
   queue.length = 0;
+  cancelCompletions();
   useConsole.setState({ status: "stopped" });
   note(`${tx`\n[Process finished with exit code ${String(code ?? "?")}]`}\n`);
 }

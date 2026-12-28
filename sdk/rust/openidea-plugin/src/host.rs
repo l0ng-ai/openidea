@@ -379,6 +379,11 @@ mod imp {
         p.read_file(path).map_err(error)
     }
 
+    pub fn project_read_files(p: &ProjectRes, paths: &[&str]) -> Result<Vec<Option<String>>, Error> {
+        let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+        p.read_files(&paths).map_err(error)
+    }
+
     pub fn project_read_bytes(p: &ProjectRes, path: &str) -> Result<Vec<u8>, Error> {
         p.read_bytes(path).map_err(error)
     }
@@ -2360,6 +2365,15 @@ impl Project {
     /// Needs `project.read`.
     pub fn read_file(&self, path: &str) -> Result<String, Error> {
         imp::project_read(&self.inner, path)
+    }
+
+    /// Reads several UTF-8 files inside the project (API 1.27), in order, each
+    /// as [`Self::read_file`] reads it: unsaved editor contents win and a
+    /// missing, unreadable, refused or over-16-MiB path is `None`. At most 512
+    /// paths and 16 MiB of text per call; a larger batch is `Error::Invalid`.
+    /// Needs `project.read`.
+    pub fn read_files(&self, paths: &[&str]) -> Result<Vec<Option<String>>, Error> {
+        imp::project_read_files(&self.inner, paths)
     }
 
     /// Reads the bytes of a file inside the project (absolute or

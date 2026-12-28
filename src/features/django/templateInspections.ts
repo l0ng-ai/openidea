@@ -18,7 +18,9 @@ import {
   createTemplate,
   createTemplatePath,
   forgetTemplates,
+  isTemplateFilesChange,
   isTemplateName,
+  isTemplateRootSource,
   templateFiles,
   templatesElsewhere,
 } from "@/editor/templateResolution";
@@ -165,8 +167,12 @@ export function templateInspectionExtension(ctx: EditorDocContext): Extension {
 
     offFs = onIdeEvent("fsChanged", (event) => {
       const changed = [...event.created, ...event.modified, ...event.removed].map(String);
-      if (!changed.some((p) => /[\\/]templates[\\/]/.test(p))) return;
-      if ([...event.created, ...event.removed].some((p) => /[\\/]templates[\\/]/.test(String(p)))) forgetTemplates();
+      if (!changed.some((p) => isTemplateFilesChange(p))) return;
+      if (
+        [...event.created, ...event.removed].some((p) => isTemplateFilesChange(String(p))) ||
+        event.modified.some((p) => isTemplateRootSource(String(p)))
+      )
+        forgetTemplates();
       schedule(DELAY_MS);
     });
     offIndex = onIndexListChanged(() => {

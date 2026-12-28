@@ -464,6 +464,12 @@ export const PHP_TYPE_CAST_PRODUCER = "php-type-cast";
 export const PHP_TYPE_CAST_INSPECTION = "builtin:php-type-cast";
 export const PHP_COMBINED_ASSIGNMENT_PRODUCER = "php-combined-assignment";
 export const PHP_COMBINED_ASSIGNMENT_INSPECTION = "builtin:php-combined-assignment";
+export const PHP_ALIAS_FUNCTION_PRODUCER = "php-alias-function";
+export const PHP_ALIAS_FUNCTION_INSPECTION = "builtin:php-alias-function";
+export const PHP_SHORT_TERNARY_PRODUCER = "php-short-ternary";
+export const PHP_SHORT_TERNARY_INSPECTION = "builtin:php-short-ternary";
+export const PHP_REDUNDANT_CAST_PRODUCER = "php-redundant-cast";
+export const PHP_REDUNDANT_CAST_INSPECTION = "builtin:php-redundant-cast";
 
 /** PhpStorm's unnecessary else branch inspection (`editor/lsp/semantic/php/unnecessaryElseBranch.ts`). */
 export const PHP_UNNECESSARY_ELSE_BRANCH_PRODUCER = "php-unnecessary-else-branch";
@@ -1520,6 +1526,33 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "PHP",
     description:
       "Reports assignments such as '$x = $x + 1' that a combined assignment operator spells as '$x += 1', for the arithmetic, bitwise, '.' and, from PHP 7.4, '??' operators; '$s = $s . 'a' . 'b'' becomes '$s .= 'a' . 'b''. Alt+Enter offers 'Replace with '+='' (or the other operator). The assigned variable, property or array element must be the left operand, and it must not contain calls, 'new', '++'/'--' or assignments, which would run twice. Comments inside and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_ALIAS_FUNCTION_INSPECTION,
+    producer: PHP_ALIAS_FUNCTION_PRODUCER,
+    name: "Function alias usage",
+    group: "PHP",
+    description:
+      "Reports calls of function aliases, such as 'sizeof()', 'join()', 'chop()', 'is_integer()', 'is_long()', 'is_double()', 'is_writeable()', 'key_exists()', 'fputs()', 'strchr()', 'pos()', 'ini_alter()', 'show_source()' and 'diskfreespace()', and replaces the name with the function's own: 'count()', 'implode()', 'rtrim()' and so on. Alt+Enter offers 'Replace with 'count()''. Only global calls are reported. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_SHORT_TERNARY_INSPECTION,
+    producer: PHP_SHORT_TERNARY_PRODUCER,
+    name: "Ternary can be replaced with '?:'",
+    group: "PHP",
+    description:
+      "Reports ternaries such as '$a ? $a : $b' whose condition and value are the same expression, which the short ternary spells as '$a ?: $b'. Alt+Enter offers 'Replace with '?:''. Conditions with calls, 'new', '++'/'--' or assignments, which the short form would run once instead of twice, comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 5.3. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_REDUNDANT_CAST_INSPECTION,
+    producer: PHP_REDUNDANT_CAST_PRODUCER,
+    name: "Redundant cast",
+    group: "PHP",
+    description:
+      "Reports casts that change nothing: a cast of the same cast, such as '(int) (int) $x', and a cast of a literal that already has the type, such as '(int) 5', '(string) 'a'', '(bool) true' or '(array) []'. Alt+Enter offers 'Remove redundant cast'. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
   },
   {
