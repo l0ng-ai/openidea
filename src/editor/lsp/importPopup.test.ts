@@ -377,6 +377,20 @@ describe("import popup", () => {
     expect(hint()).toBeNull();
   });
 
+  it("does not query when no unresolved-name error covers the caret", async () => {
+    const { doc } = mount("p = Pa|th()\n");
+    await publish([
+      diagnosticFor(doc, { range: range(0, 0, 1), message: '"p" is not defined' }),
+      diagnosticFor(doc, { severity: "warning" }),
+    ]);
+    await settle();
+    expect(mocks.query).not.toHaveBeenCalled();
+    expect(hint()).toBeNull();
+    await publish([]);
+    await settle();
+    expect(mocks.query).not.toHaveBeenCalled();
+  });
+
   it("waits while completion is open and shows after completion closes", async () => {
     const { view, doc } = mount("p = Pa|th()\n", {
       extensions: [autocompletion({ override: [() => new Promise<null>(() => {})] })],
