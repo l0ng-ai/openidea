@@ -91,6 +91,7 @@ interface Mount {
 interface Frame {
   func: Func;
   args: Expr[];
+  call: Call;
   outer: Frame | null;
   evaluated: Map<object, Router[]>;
   served: Map<string | null, Map<object, Served[]>>;
@@ -130,6 +131,10 @@ const SAME_ROUTER: Record<GoFramework, Set<string>> = {
   Chi: new Set(["With", "Group"]),
   Gorilla: new Set(["StrictSlash", "SkipClean", "UseEncodedPath"]),
 };
+/** How many functions of the project may lie between a registration and the call that gives its path. */
+const MAX_WRAPPERS = 4;
+/** More routes than this for one registration are not worked out. */
+const MAX_ROUTES = 2000;
 /** More routers than this for one expression is a program this reading doesn't fit. */
 const MAX_ROUTERS = 64;
 const MAX_DEPTH = 40;
@@ -162,6 +167,12 @@ class Linker {
     other: new Map<object, (string | null)[]>(),
   };
   private depth = 0;
+  /** The item each list being ranged over is at, while the routes of a registration are read. */
+  private readonly item = new Map<Expr, Item>();
+  /** A list met on the way whose items have to be gone through one by one. */
+  private ranged: { element: Expr; items: Item[] } | null = null;
+  /** The outermost call that gave a part of the text read. */
+  private givenBy: Frame | null = null;
 
   constructor(private readonly files: GoFile[]) {
     for (const file of files) this.declare(file);
@@ -236,20 +247,35 @@ class Linker {
       const { found, unknown } = this.registered(call);
       const handler = this.handlerOf(call);
       add(call, handler, found);
-      const func = call.within;
-      if (!unknown || !func) continue;
       // `func (a *App) Get(path string, h http.HandlerFunc) { a.router.HandleFunc(path, h) }`: a route for each call.
-      for (const caller of this.callers.get(func) ?? []) {
-        const frame = "call" in caller ? enter(func, caller.call.args, null) : null;
-        if (!frame || !("call" in caller)) continue;
-        const wrapped = call.args.some((arg) => arg !== handler && this.fromParameter(arg));
-        const passed = handler?.kind === "local" && handler.variable.param && argument(handler.variable.param, frame);
-        const inner = this.registered(call, frame).found;
-        add(wrapped ? caller.call : call, passed ? passed.arg : handler, inner);
-      }
+      if (unknown) this.wrapped(call, [], (at, frame, inner) => add(at, given(handler, frame), inner));
     }
     for (const found of routes.values()) found.sort((a, b) => a.line - b.line || a.col - b.col);
     return [...routes.values()].flat();
+  }
+
+  /**
+   * The routes of a registration that depends on what its function is called with: for each call of
+   * the function, and of the function that one is in while something is still missing.
+   */
+  private wrapped(
+    call: Call,
+    inside: { func: Func; call: Call }[],
+    add: (at: Call, frame: Frame, found: Registered[]) => void,
+    budget = { calls: MAX_ROUTES },
+  ) {
+    const func = (inside.at(-1)?.call ?? call).within;
+    if (!func || inside.some((each) => each.func === func)) return;
+    for (const caller of this.callers.get(func) ?? []) {
+      if (!("call" in caller)) continue;
+      // Each function in between multiplies the ways through it.
+      if (inside.length && budget.calls-- <= 0) return;
+      const through = [...inside, { func, call: caller.call }];
+      const frame = through.reduceRight<Frame | null>((outer, each) => enter(each.func, each.call, outer), null)!;
+      const { found, unknown } = this.registered(call, frame);
+      for (const each of found) add(each.at ?? call, frame, [each]);
+      if (unknown && through.length < MAX_WRAPPERS) this.wrapped(call, through, add, budget);
+    }
   }
 
   // --- Declarations and calls -------------------------------------------------------------
@@ -347,7 +373,7 @@ class Linker {
         const made = this.concrete(fn.of).flatMap((each) => this.method(each, fn.name));
         if (made.length) return { funcs: [...new Set(made)], certain: true };
         const candidates = (this.methods.get(fn.name) ?? []).filter(
-          (func) => func.params.length === args && (type?.name !== null || func.dir === type.dir),
+          (func) => takes(func, args) && (type?.name !== null || func.dir === type.dir),
         );
         return { funcs: candidates, certain: candidates.length === 1 };
       }
@@ -668,7 +694,7 @@ class Linker {
     if (!funcs.length) return fn.kind === "member" && !index ? derived(this.embedded(fn.of, fn.name)) : [];
     if (!certain) return [];
     return funcs.flatMap((func) => {
-      const inner = returnsRouter(func, index) ? enter(func, args, frame) : null;
+      const inner = returnsRouter(func, index) ? enter(func, call, frame) : null;
       const values = inner ? func.returns.flatMap((each) => (each[index] ? [each[index]] : [])) : [];
       return values
         .flatMap((value) => this.routers(value, inner))
@@ -783,7 +809,8 @@ class Linker {
       return values.flatMap((value) => (this.fromParameter(value) ? [] : inside(value, null)));
     }
     if (handler.kind !== "call") return [];
-    const { fn, args } = handler;
+    const call = handler;
+    const { fn, args } = call;
     if (fn.kind === "imported" && fn.pkg === "net/http" && fn.name === "StripPrefix" && args[1]) {
       const prefix = this.text(args[0], frame);
       return inside(args[1], frame, stripped === null || prefix === null ? null : stripped + prefix);
@@ -791,7 +818,7 @@ class Linker {
     const { funcs, certain } = this.callees(fn, args.length);
     if (!funcs.length) return args.flatMap((arg) => inside(arg));
     return funcs.flatMap((func) => {
-      const inner = returnsRouter(func, 0) ? enter(func, args, frame) : null;
+      const inner = returnsRouter(func, 0) ? enter(func, call, frame) : null;
       if (!inner) return [];
       const returned = func.returns.flatMap(([value]) =>
         value ? inside(value, inner, certain ? stripped : null) : [],
@@ -871,21 +898,43 @@ class Linker {
     const { name } = call.fn;
     let unknown = false;
     const found = this.registrars(call, frame).flatMap((router) => {
-      const route = this.registration(router, name, call, frame);
-      if (!route) return [];
       const { framework } = router;
-      const { path, methods } = route;
-      unknown ||= path === null || router.prefix === null || methods.includes(null);
-      return this.prefixes(router).flatMap((prefix) => {
-        if (prefix === null || path === null) return [];
-        const url = normalize(framework, joinPath(framework, prefix, path));
-        return methods.flatMap((method) => (method ? [{ framework, method, url }] : []));
+      return this.registrations(router, name, call, frame).flatMap(({ path, methods, at }) => {
+        unknown ||= path === null || router.prefix === null || methods.includes(null);
+        return this.prefixes(router).flatMap((prefix) => {
+          if (prefix === null || path === null) return [];
+          const url = normalize(framework, joinPath(framework, prefix, path));
+          return methods.flatMap((method) => (method ? [{ framework, method, url, at }] : []));
+        });
       });
     });
     if (!found.length) return { found, unknown };
     // A router in the handler's place has its own routes.
     const others = this.served(handler, frame).some(({ router }) => !router.base || !this.loops.has(router.base));
     return others ? none : { found, unknown };
+  }
+
+  /** What `registration` says, for each item of the lists its arguments come from: `for _, path := range paths`. */
+  private registrations(
+    router: Router,
+    name: string,
+    call: Call,
+    frame: Frame | null,
+    ways = 1,
+  ): { methods: (string | null)[]; path: string | null; at?: Call }[] {
+    this.startReading();
+    const route = this.registration(router, name, call, frame);
+    const { ranged, givenBy } = this;
+    if (!route) return [];
+    if (!ranged) return [{ ...route, at: givenBy?.call }];
+    const { element, items } = ranged;
+    if (ways * items.length > MAX_ROUTES) return [{ methods: [null], path: null }];
+    return items.flatMap((item) => {
+      this.item.set(element, item);
+      const found = this.registrations(router, name, call, frame, ways * items.length);
+      this.item.delete(element);
+      return found;
+    });
   }
 
   private registration(
@@ -983,7 +1032,10 @@ class Linker {
       case "local": {
         const { param, values } = expr.variable;
         const passed = param && argument(param, frame);
-        if (passed) return this.text(passed.arg, passed.frame, depth + 1);
+        if (passed) {
+          this.note(passed.by);
+          return this.text(passed.arg, passed.frame, depth + 1);
+        }
         return param || values.length !== 1 ? null : this.text(values[0], frame, depth + 1);
       }
       case "name":
@@ -993,9 +1045,47 @@ class Linker {
         const dir = this.packageDir(expr.pkg, expr.dir);
         return dir === null ? null : this.text(this.packages.get(dir)?.consts.get(expr.name), null, depth + 1);
       }
+      case "element": {
+        if (expr.index) return null;
+        const item = this.item.get(expr);
+        if (item) {
+          if (item.by) this.note(item.by);
+          return this.text(item.value, item.frame, depth + 1);
+        }
+        const items = this.itemsOf(expr.of, frame);
+        if (items) this.ranged ??= { element: expr, items };
+        return null;
+      }
       default:
         return null;
     }
+  }
+
+  /** The items of a list written out in the code; null when some may only be known at runtime. */
+  private itemsOf(list: Expr, frame: Frame | null, by: Frame | null = null, depth = 0): Item[] | null {
+    if (depth > MAX_DEPTH) return null;
+    if (list.kind === "list") return list.items.map((value) => ({ value, frame, by }));
+    let values: Expr[] = [];
+    if (list.kind === "local") {
+      const { param } = list.variable;
+      const passed = param && argument(param, frame);
+      if (passed) return passed.arg ? this.itemsOf(passed.arg, passed.frame, passed.by, depth + 1) : null;
+      if (!param) ({ values } = list.variable);
+    } else if (list.kind === "name" || list.kind === "imported") {
+      values = this.variable(list)?.values ?? [];
+      frame = null;
+    }
+    return values.length === 1 ? this.itemsOf(values[0]!, frame, by, depth + 1) : null;
+  }
+
+  private startReading() {
+    this.ranged = null;
+    this.givenBy = null;
+  }
+
+  private note(by: Frame) {
+    for (let at: Frame | null = by; at; at = at.outer) if (at === this.givenBy) return;
+    this.givenBy = by;
   }
 }
 
@@ -1003,6 +1093,15 @@ interface Registered {
   framework: GoFramework;
   method: string;
   url: string;
+  /** The call its path was given in, when that isn't the registration itself. */
+  at?: Call;
+}
+
+/** An item of a list, where it is to be read, and the call that handed the list on. */
+interface Item {
+  value: Expr;
+  frame: Frame | null;
+  by: Frame | null;
 }
 
 interface Callees {
@@ -1046,14 +1145,30 @@ interface Served {
 
 /** What a parameter stands for in the call being looked into, and where that is to be read. */
 function argument({ func, index }: { func: Func; index: number }, frame: Frame | null) {
-  for (let at = frame; at; at = at.outer) if (at.func === func) return { arg: at.args[index], frame: at.outer };
+  for (let at = frame; at; at = at.outer) if (at.func === func) return { arg: at.args[index], frame: at.outer, by: at };
   return null;
 }
 
+/** What a value from outside the function is in the calls that lead to it. */
+function given(expr: Expr | undefined, frame: Frame | null): Expr | undefined {
+  while (expr?.kind === "local" && expr.variable.param) {
+    const passed = argument(expr.variable.param, frame);
+    if (!passed) break;
+    ({ arg: expr, frame } = passed);
+  }
+  return expr;
+}
+
+const takes = ({ params, variadic }: Func, args: number) =>
+  variadic ? args >= params.length - 1 : args === params.length;
+
 /** A look into a call of `func`; null when it is already being looked into. */
-function enter(func: Func, args: Expr[], outer: Frame | null): Frame | null {
+function enter(func: Func, call: Call, outer: Frame | null): Frame | null {
   for (let at = outer; at; at = at.outer) if (at.func === func) return null;
-  return { func, args, outer, evaluated: new Map(), served: new Map() };
+  let { args } = call;
+  const last = func.params.length - 1;
+  if (func.variadic && !call.spread) args = [...args.slice(0, last), { kind: "list", items: args.slice(last) }];
+  return { func, args, call, outer, evaluated: new Map(), served: new Map() };
 }
 
 /** By its declared type, so that calls that have nothing to do with routers are not looked into. */
