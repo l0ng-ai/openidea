@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Text } from "@codemirror/state";
 import type { Location } from "@/bindings";
 
 const files = vi.hoisted(() => ({ readFileLines: vi.fn() }));
@@ -84,6 +85,38 @@ describe("import statement of a documented Python symbol", () => {
     expect(await statement("def f(ra|te): ...", "def f(|rate): ...")).toBeNull();
     expect(await pythonImportStatement("/a.py", "total", 1, async () => null)).toBeNull();
     expect(await pythonImportStatement("/a.py", "1 + 2", 1, async () => null)).toBeNull();
+  });
+
+  it("parses a document snapshot's imports once across repeated resolutions", async () => {
+    const source = Text.of(["from shop import total", "total(1)"]);
+    const pos = source.toString().indexOf("total(1)") + 2;
+    files.readFileLines.mockResolvedValue(["def total(x): ..."]);
+    const loc: Location = { path: "/shop/pricing.py", range: { start: { line: 0, col: 4 }, end: { line: 0, col: 4 } } };
+    const scans = vi.spyOn(Text.prototype, "iterLines");
+    try {
+      expect(await pythonImportStatement("/shop/app.py", source, pos, async () => loc)).toBe("from shop import total");
+      expect(await pythonImportStatement("/shop/app.py", source, pos, async () => loc)).toBe("from shop import total");
+      expect(files.readFileLines).toHaveBeenCalledTimes(1);
+      expect(scans).toHaveBeenCalledTimes(1);
+    } finally {
+      scans.mockRestore();
+    }
+  });
+
+  it("parses imports again after the document snapshot changes", async () => {
+    const before = Text.of(["from shop import total", "total(1)"]);
+    const after = Text.of(["from other import total", "total(1)"]);
+    const pos = before.toString().indexOf("total(1)") + 2;
+    files.readFileLines.mockResolvedValue(["def total(x): ..."]);
+    const loc: Location = { path: "/shop/pricing.py", range: { start: { line: 0, col: 4 }, end: { line: 0, col: 4 } } };
+    const scans = vi.spyOn(Text.prototype, "iterLines");
+    try {
+      expect(await pythonImportStatement("/shop/app.py", before, pos, async () => loc)).toBe("from shop import total");
+      expect(await pythonImportStatement("/shop/app.py", after, pos, async () => loc)).toBe("from other import total");
+      expect(scans).toHaveBeenCalledTimes(2);
+    } finally {
+      scans.mockRestore();
+    }
   });
 });
 

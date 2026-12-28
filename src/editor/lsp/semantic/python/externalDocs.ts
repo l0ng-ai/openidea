@@ -4,7 +4,7 @@
  * docs.python.org, a table of common third-party packages, and the user's
  * prefix → URL mappings, which take precedence.
  */
-import type { EditorState } from "@codemirror/state";
+import type { EditorState, Text } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
 import type { ExternalDocMapping } from "@/platform/externalDocsSettings";
@@ -382,21 +382,28 @@ export function resolvePythonExternalDoc(
   return builtinDocsUrl(bare) ?? stdlibDocsUrl(bare) ?? thirdPartyDocsUrl(bare);
 }
 
-/** Local import bindings (`np` → `numpy`, `date` → `datetime.date`) of a Python source file. */
-export function pythonImportBindings(source: string): Map<string, string> {
-  return new Map(pythonImports(source).filter(([, target]) => !target.startsWith(".")));
+interface PythonImportsEntry {
+  imports: readonly [name: string, target: string][];
+  bindings?: Map<string, string>;
 }
 
-/** Every name an import binds with what it stands for, in order; relative ones keep their dots (`.models.Order`). */
-export function pythonImports(source: string): [name: string, target: string][] {
+const pythonImportsCache = new WeakMap<Text, PythonImportsEntry>();
+
+function parsePythonImports(lines: Iterator<string>): [name: string, target: string][] {
   const out: [string, string][] = [];
-  const lines = source.split(/\r\n?|\n/);
-  for (let i = 0; i < lines.length; i++) {
-    let text = lines[i]!;
+  const nextLine = () => {
+    const next = lines.next();
+    return next.done ? undefined : next.value;
+  };
+  for (let line = nextLine(); line !== undefined; line = nextLine()) {
+    let text = line;
     if (!/^\s*(?:from|import)\s/.test(text)) continue;
     // `from m import a, \` + `b` and `import os, \` + `sys`: one statement.
-    while (text.trimEnd().endsWith("\\") && i + 1 < lines.length)
-      text = text.trimEnd().slice(0, -1) + " " + lines[++i]!;
+    while (text.trimEnd().endsWith("\\")) {
+      const continuation = nextLine();
+      if (continuation === undefined) break;
+      text = text.trimEnd().slice(0, -1) + " " + continuation;
+    }
     text = text.replace(/#.*$/, "").trim();
     const from = /^from\s+(\S+)\s+import\s+([\s\S]*)$/.exec(text);
     if (from) {
@@ -404,7 +411,11 @@ export function pythonImports(source: string): [name: string, target: string][] 
       let names = from[2]!;
       // `from m import (a,\n    b)`.
       if (names.includes("(")) {
-        while (!names.includes(")") && i + 1 < lines.length) names += " " + lines[++i]!.replace(/#.*$/, "");
+        while (!names.includes(")")) {
+          const continuation = nextLine();
+          if (continuation === undefined) break;
+          names += " " + continuation.replace(/#.*$/, "");
+        }
       }
       for (const part of names.replace(/[()]/g, "").split(",")) {
         const m = /^\s*(\w+)(?:\s+as\s+(\w+))?\s*$/.exec(part);
@@ -429,8 +440,54 @@ export function pythonImports(source: string): [name: string, target: string][] 
   return out;
 }
 
+function importsOfDoc(doc: Text): PythonImportsEntry {
+  let entry = pythonImportsCache.get(doc);
+  if (!entry) {
+    entry = { imports: parsePythonImports(doc.iterLines()) };
+    pythonImportsCache.set(doc, entry);
+  }
+  return entry;
+}
+
+/** Local import bindings (`np` → `numpy`, `date` → `datetime.date`) of a Python source file. */
+export function pythonImportBindings(source: string): Map<string, string>;
+export function pythonImportBindings(source: Text): ReadonlyMap<string, string>;
+export function pythonImportBindings(source: string | Text): Map<string, string> | ReadonlyMap<string, string> {
+  if (typeof source === "string") {
+    return new Map(pythonImports(source).filter(([, target]) => !target.startsWith(".")));
+  }
+  const entry = importsOfDoc(source);
+  let bindings = entry.bindings;
+  if (!bindings) {
+    bindings = new Map(entry.imports.filter(([, target]) => !target.startsWith(".")));
+    entry.bindings = bindings;
+  }
+  return bindings;
+}
+
+/** Every import binding of an immutable document snapshot, parsed once per snapshot. */
+export function pythonImportsOf(doc: Text): readonly [name: string, target: string][] {
+  return importsOfDoc(doc).imports;
+}
+
+/**
+ * Every name an import binds with what it stands for, in order; relative ones keep their dots (`.models.Order`).
+ * A document snapshot is parsed once and reused until the text changes.
+ */
+export function pythonImports(source: string): [name: string, target: string][];
+export function pythonImports(source: Text): readonly [name: string, target: string][];
+export function pythonImports(source: string | Text): readonly [name: string, target: string][] {
+  if (typeof source !== "string") return pythonImportsOf(source);
+  return parsePythonImports(source.split(/\r\n?|\n/)[Symbol.iterator]());
+}
+
 /** The dotted identifier chain ending at the token under `pos` (`np.array` from `np.array(...)`). */
-export function pythonDottedChainAt(source: string, pos: number): string | null {
+export function pythonDottedChainAt(source: string | Text, pos: number): string | null {
+  if (typeof source !== "string") {
+    if (pos < 0 || pos > source.length) return null;
+    const line = source.lineAt(pos);
+    return pythonDottedChainAt(line.text, pos - line.from);
+  }
   if (pos < 0 || pos > source.length) return null;
   const isPart = (ch: string | undefined) => ch !== undefined && /[A-Za-z0-9_]/.test(ch);
   const isDigit = (ch: string | undefined) => ch !== undefined && /[0-9]/.test(ch);
@@ -510,5 +567,7 @@ export function pythonExternalDocUrl(
   mappings: readonly ExternalDocMapping[] = [],
 ): string | undefined {
   if (literalAt(state, pos)) return undefined;
-  return pythonExternalDocUrlInText(state.doc.toString(), pos, mappings);
+  const chain = pythonDottedChainAt(state.doc, pos);
+  if (!chain) return undefined;
+  return resolvePythonChain(chain, pythonImportBindings(state.doc), mappings);
 }

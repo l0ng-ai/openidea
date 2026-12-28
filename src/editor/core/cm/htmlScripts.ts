@@ -48,7 +48,12 @@ export const HTML_SCRIPT_TYPES: NestedLanguages = [
   },
   {
     tag: "style",
-    attrs: (a) => (!a.lang || a.lang === "css") && (!a.type || /^(text\/)?(x-)?(stylesheet|css)$/i.test(a.type)),
+    attrs: (a) => {
+      const lang = a.lang?.toLowerCase();
+      return (
+        (!lang || lang === "css" || lang === "postcss") && (!a.type || /^(text\/)?(x-)?(stylesheet|css)$/i.test(a.type))
+      );
+    },
     parser: cssParser,
   },
 ];
