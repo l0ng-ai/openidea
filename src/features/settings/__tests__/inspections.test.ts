@@ -97,6 +97,7 @@ describe("PHPStan inspections", () => {
       "builtin:php-void-return-value",
       "builtin:php-array-push-single-element",
       "builtin:php-unnecessary-else-branch",
+      "builtin:php-switch-match",
     ]);
     const phpstan = find(tree, "PHP/builtin:phpstan")!;
     expect(phpstan.children.map((n) => [n.id, n.name])).toEqual([

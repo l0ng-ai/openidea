@@ -53,6 +53,7 @@ import { stringConcatenationExtension } from "./semantic/javascript/stringConcat
 import { traditionalArrayLiteralExtension } from "./semantic/php/traditionalArrayLiteral";
 import { phpUnnecessaryDoubleQuotesExtension } from "./semantic/php/unnecessaryDoubleQuotes";
 import { phpUnnecessaryElseBranchExtension } from "./semantic/php/unnecessaryElseBranch";
+import { phpSwitchMatchExtension } from "./semantic/php/switchMatch";
 import { phpIssetNestedAccessExtension } from "./semantic/php/issetNestedAccess";
 import { arrayPushSingleElementExtension } from "./semantic/php/arrayPushSingleElement";
 import { phpVoidReturnValueExtension } from "./semantic/php/voidReturnValue";
@@ -190,6 +191,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
           traditionalArrayLiteralExtension(),
           phpUnnecessaryDoubleQuotesExtension(),
           phpUnnecessaryElseBranchExtension(),
+          phpSwitchMatchExtension(),
           phpIssetNestedAccessExtension(),
           arrayPushSingleElementExtension(),
           phpVoidReturnValueExtension(),
