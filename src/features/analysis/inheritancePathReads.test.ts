@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   docPythonOutlineAt: vi.fn<(path: string) => Promise<unknown>>(),
   docOpen: vi.fn<(path: string) => Promise<unknown>>(),
   docClose: vi.fn<(doc: number) => Promise<unknown>>(),
+  projectPythonIndex: vi.fn<() => void>(),
   graphLoaded: true,
   graphPaths: new Set<string>(),
   settleListeners: [] as (() => void)[],
@@ -70,7 +71,10 @@ vi.mock("@/editor/navigation/inheritanceGraph", async (orig) => {
   const project = { classes: mocks.graph, index, subclasses: index.subclasses };
   return {
     ...real,
-    projectPythonIndex: async () => project,
+    projectPythonIndex: async () => {
+      mocks.projectPythonIndex();
+      return project;
+    },
     inheritanceGraphPaths: () => (mocks.graphLoaded ? Promise.resolve(new Set(mocks.graphPaths)) : null),
   };
 });
@@ -246,6 +250,7 @@ beforeEach(() => {
     mocks.docPythonOutlineAt,
     mocks.docOpen,
     mocks.docClose,
+    mocks.projectPythonIndex,
   ])
     fn.mockReset();
   mocks.graphLoaded = true;
@@ -408,15 +413,18 @@ it("does not re-read outlines or facts when an unrelated Python file changes", a
 it("refreshes a document when its own file changes even if the graph knows no paths", async () => {
   await runInitial();
   mocks.graphPaths = new Set();
-  mocks.docPythonFacts.mockResolvedValue(CHILD_FACTS_TWO_METHODS);
   let publications = 0;
   const off = subscribeDiagnostics(PATH, () => {
     publications++;
   });
   try {
     emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [PATH], removed: [] });
-    await vi.waitFor(() => expect(publications).toBe(1), { timeout: 3000 });
-    expect(diagnosticsFor(PATH)).toHaveLength(2);
+    await vi.waitFor(() => expect(mocks.projectPythonIndex).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await wait(300);
+    // The unchanged text reuses its facts and outline, so the re-run finds the same
+    // diagnostics and does not publish them again.
+    expect(publications).toBe(0);
+    expect(diagnosticsFor(PATH)).toHaveLength(1);
     expect(mocks.docOutline).toHaveBeenCalledTimes(1);
     expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(1);
   } finally {
@@ -427,15 +435,16 @@ it("refreshes a document when its own file changes even if the graph knows no pa
 it("refreshes open documents when the inheritance graph is unknown", async () => {
   await runInitial();
   mocks.graphLoaded = false;
-  mocks.docPythonFacts.mockResolvedValue(CHILD_FACTS_TWO_METHODS);
   let publications = 0;
   const off = subscribeDiagnostics(PATH, () => {
     publications++;
   });
   try {
     emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/p/other.py"], removed: [] });
-    await vi.waitFor(() => expect(publications).toBe(1), { timeout: 3000 });
-    expect(diagnosticsFor(PATH)).toHaveLength(2);
+    await vi.waitFor(() => expect(mocks.projectPythonIndex).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await wait(300);
+    expect(publications).toBe(0);
+    expect(diagnosticsFor(PATH)).toHaveLength(1);
     expect(mocks.docOutline).toHaveBeenCalledTimes(1);
     expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(1);
   } finally {
