@@ -131,9 +131,8 @@ fn python() -> LanguageId {
 
 type Layer = (PathBuf, Arc<PytestModule>);
 
-/// A project's non-open layers: the parsed modules of installed pytest/plugin files and closed
-/// project files (`conftest.py`, `pytest_plugins` modules, imports), reused for a short TTL so
-/// each fixture request does not canonicalize and stat every installed pytest module.
+/// A project's installed layers: the parsed modules of pytest and its plugins, reused for a short
+/// TTL so each fixture request does not canonicalize and stat every one of them.
 struct CachedLayers {
     /// The tail the modules were read for; a rebuilt tail is a new `Arc`.
     tail: Arc<Vec<PathBuf>>,
@@ -171,7 +170,7 @@ fn open_document_paths(project: &Project) -> HashSet<PathBuf> {
 }
 
 /// Module lookups of one [`Scope::layers`] call: open documents come from their editor buffers,
-/// closed and installed files from the layer cache (or parsed and cached on a miss).
+/// installed files from the layer cache (or parsed and cached on a miss), project files from disk.
 struct LayerModules<'a> {
     project: &'a Project,
     syntax: &'a Syntax,
@@ -181,6 +180,10 @@ struct LayerModules<'a> {
 
 impl LayerModules<'_> {
     fn module(&mut self, path: &Path) -> Option<Arc<PytestModule>> {
+        // The user edits these, also outside the IDE: a request after a change must see it.
+        if is_project_file(self.project, path) {
+            return module_of(self.project, self.syntax, path);
+        }
         if self.open.contains(path) {
             // Do not keep an open buffer's text in the closed-file cache: once the document
             // closes, pytest reads the file (whose edits may not have been saved).
@@ -1361,16 +1364,14 @@ mod tests {
             assert!(Arc::ptr_eq(&a.1, &b.1));
         }
 
-        // Closed-file edits are not statted again within the TTL: the cached modules answer until
-        // it expires, then the edits are picked up.
+        // An edited installed file is not statted again within the TTL; a project file is.
         let edited_conftest = "import pytest\n\n\n@pytest.fixture\ndef db2():\n    return 2\n";
         let edited_tail = "import pytest\n\n\n@pytest.fixture\ndef installed2():\n    return 2\n";
         write_file(&conftest, edited_conftest);
         write_file(&tail, edited_tail);
         let cached = scope.layers_at(&project, &syntax, &path, own.clone(), now + Duration::from_millis(1));
-        assert!(Arc::ptr_eq(&first[1].1, &cached[1].1));
         assert!(Arc::ptr_eq(&first[2].1, &cached[2].1));
-        assert_eq!(fixture_names(&cached[1].1), ["db"]);
+        assert_eq!(fixture_names(&cached[1].1), ["db2"]);
         assert_eq!(fixture_names(&cached[2].1), ["installed"]);
 
         let refreshed = scope.layers_at(&project, &syntax, &path, own, now + TAIL_STAMP_TTL);
