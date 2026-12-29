@@ -155,3 +155,28 @@ export function trapTab(e: KeyboardEvent, root: HTMLElement): boolean {
   }
   return false;
 }
+
+let dialogs = 0;
+const dialogListeners = new Set<() => void>();
+
+/** Marks a dialog shown in the main window's page, which detached tool windows must not cover. */
+export function trackDialog(): () => void {
+  const change = (by: number) => {
+    dialogs += by;
+    for (const listener of dialogListeners) listener();
+  };
+  change(1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    change(-1);
+  };
+}
+
+export const isDialogShown = (): boolean => dialogs > 0;
+
+export function onDialogsChange(listener: () => void): () => void {
+  dialogListeners.add(listener);
+  return () => void dialogListeners.delete(listener);
+}
