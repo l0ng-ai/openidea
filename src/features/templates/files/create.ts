@@ -5,11 +5,14 @@ import { notifyFileOperation } from "@/platform/fileOps";
 import { EditorSelection, Text } from "@codemirror/state";
 import { executeAction } from "@/platform/actions";
 import { call, commands, isErrorKind, isTauri, type FileEdit } from "@/platform/ipc";
+import { isArchivePath } from "@/platform/paths";
 import { basename, dirname, projectFolder, useProject } from "@/platform/project";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { currentRoots } from "@/platform/projectRoots";
 import {
   activeEditor,
   editorsFor,
+  isLibraryPath,
   offsetsToRange,
   whenAllSynced,
   whenSynced,
@@ -243,7 +246,8 @@ function waitForEditor(path: string, timeoutMs = 4000): Promise<TextEditorHandle
 /** Default target directory: the active file's folder, else the project root. */
 export function defaultDirectory(): string | null {
   const path = maybeEditorService()?.activePath();
-  return path ? dirname(path) : (useProject.getState().project?.root ?? null);
+  if (path && !isVirtualUri(path) && !isLibraryPath(path) && !isArchivePath(path)) return dirname(path);
+  return useProject.getState().project?.root ?? null;
 }
 
 /** Whether a non-text editor opens `path`; the probe's acquisitions are released. */
