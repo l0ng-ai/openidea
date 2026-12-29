@@ -1632,9 +1632,10 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join(".hermes/config.yaml");
-        // As long as the limit allows: turning memory off makes it longer.
+        // As long as the limit allows where a block is 1 KB (512 bytes elsewhere): turning memory
+        // off makes it longer.
         let mut before = String::from("memory:\n  memory_enabled: true\nmodel:\n  default: ");
-        before.push_str(&"m".repeat(8 * 512 - before.len() - 1));
+        before.push_str(&"m".repeat(8 * 1024 - before.len() - 1));
         before.push('\n');
         write(&config, &before);
 

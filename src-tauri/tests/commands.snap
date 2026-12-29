@@ -224,6 +224,7 @@ caches_schedule_invalidation                 always             desktop      bin
 caches_set_local_data_dir                    outside_restricted desktop      bindings sync
 cancel_request                               always             project_host bindings sync
 cancel_task                                  always             project_host bindings sync
+cargo_dependency_features                    trusted            project_host bindings async
 clear_caches                                 always             desktop      bindings async
 clipboard_file_list                          always             desktop      bindings async
 clipboard_has_files                          always             desktop      bindings sync

@@ -141,3 +141,70 @@ fn replaces_encoded_and_multiline_strings_without_damaging_quotes() {
         assert_eq!(edited.matches('\'').count(), text.matches('\'').count());
     }
 }
+
+#[test]
+fn a_feature_string_belongs_to_its_dependency() {
+    let text = r#"# 😀
+[dependencies]
+serde = { version = "1.0", features = ["derive", "rc"] }
+local = { path = "../local", features = [""] }
+renamed = { package = "real", version = "2", features = ["a"] }
+
+[dev-dependencies.tokio]
+workspace = true
+features = [
+    "full",
+]
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29", features = ["fs"] }
+
+[features]
+default = ["serde"]
+"#;
+    let at = |needle: &str| {
+        let byte = text.find(needle).unwrap();
+        feature_at(text, text[..byte].encode_utf16().count() as u32 + 1)
+    };
+    let derive = at("\"derive\"").unwrap();
+    assert_eq!((derive.key.as_str(), derive.source.requirement.as_deref()), ("serde", Some("1.0")));
+    assert_eq!(derive.listed, ["rc"]);
+    let units: Vec<u16> = text.encode_utf16().collect();
+    assert_eq!(String::from_utf16(&units[derive.from as usize..derive.to as usize]).unwrap(), "derive");
+    let empty = at("\"\"]").unwrap();
+    assert_eq!(empty.from, empty.to);
+    assert_eq!(empty.source.path.as_deref(), Some("../local"));
+    assert_eq!(at("\"a\"").unwrap().source.package, "real");
+    let tokio = at("\"full\"").unwrap();
+    assert!(tokio.source.inherited && tokio.key == "tokio");
+    assert_eq!(at("\"fs\"").unwrap().key, "nix");
+    assert!(at("\"1.0\"").is_none(), "a version");
+    assert!(at("\"serde\"").is_none(), "the package's own feature");
+    assert!(feature_at("[dependencies\n", 3).is_none());
+    let root = "[workspace.dependencies]\ntokio = \"1.40\"\nown = { path = \"crates/own\" }\n";
+    assert_eq!(workspace_dependency(root, "tokio").unwrap().requirement.as_deref(), Some("1.40"));
+    assert_eq!(workspace_dependency(root, "own").unwrap().path.as_deref(), Some("crates/own"));
+    assert!(workspace_dependency(root, "serde").is_none());
+}
+
+#[test]
+fn features_include_those_of_optional_dependencies() {
+    let text = r#"[package]
+name = "demo"
+
+[features]
+default = ["std"]
+std = []
+json = ["dep:serde_json", "std"]
+
+[dependencies]
+serde_json = { version = "1", optional = true }
+log = { version = "0.4", optional = true }
+libc = "0.2"
+"#;
+    let found = features(text);
+    assert_eq!(found.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["default", "std", "json", "log"]);
+    assert_eq!(found[2].enables, ["dep:serde_json", "std"]);
+    assert_eq!(found[2].range, Range { start: Pos::new(6, 0), end: Pos::new(6, 4) });
+    assert_eq!(found[3].range.start, Pos::new(10, 0));
+}
