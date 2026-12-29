@@ -33,6 +33,8 @@ followEdits((path) => found.filter((f) => f.path === path).map((f) => f.results)
 let memory: ReturnType<typeof createMemoryBackend>;
 let manager: DocumentManager;
 afterEach(() => {
+  manager?.get(PATH)?.slots.forEach((slot) => slot.dispose());
+  manager?.releaseProjectDocuments();
   manager?.stop();
   found = [];
 });
