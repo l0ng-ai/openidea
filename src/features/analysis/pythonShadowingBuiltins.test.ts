@@ -7,8 +7,9 @@ import { diagnosticsFor, setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { PYTHON_SHADOWING_BUILTINS_INSPECTION as ID, PYTHON_SHADOWING_BUILTINS_PRODUCER } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts, Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { completedSyntaxState } from "@/test/syntax";
-import { pythonShadowingBuiltinsExtension, shadowingBuiltinFindings } from "./pythonShadowingBuiltins";
+import { completedSyntaxState, completedSyntaxTree } from "@/test/syntax";
+import { defaultArgumentFindings } from "./pythonDefaultArgument";
+import { collectBindings, pythonShadowingBuiltinsExtension, shadowingBuiltinFindings } from "./pythonShadowingBuiltins";
 
 const mocks = vi.hoisted(() => ({
   docPythonFacts: vi.fn<(doc: number) => Promise<unknown>>(),
@@ -137,6 +138,70 @@ describe("shadowing built-in names", () => {
 
   it("reports a method parameter that repeats a class attribute", () => {
     expect(found("class C:\n    list = 1\n    def f(self, list):\n        pass\n")).toEqual(["list"]);
+  });
+});
+
+describe("collectBindings", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("returns the same bindings for the same tree and fresh bindings for a new parse", () => {
+    const source = "list = []\ndef f(max):\n    id = max\n";
+    const state = stateOf(source);
+    const tree = completedSyntaxTree(state);
+    const bindings = collectBindings(tree, state.doc);
+    expect(bindings.map((binding) => binding.name)).toEqual(["list", "f", "max", "id"]);
+    expect(collectBindings(tree, state.doc)).toBe(bindings);
+
+    const fresh = stateOf(source);
+    const freshTree = completedSyntaxTree(fresh);
+    expect(freshTree).not.toBe(tree);
+    const freshBindings = collectBindings(freshTree, fresh.doc);
+    expect(freshBindings).not.toBe(bindings);
+    expect(freshBindings.map((binding) => binding.name)).toEqual(["list", "f", "max", "id"]);
+  });
+
+  it("skips the walk on a cache hit and walks again for a new parse", () => {
+    const source = "list = []\n";
+    const state = stateOf(source);
+    const tree = completedSyntaxTree(state);
+    const slice = vi.spyOn(state.doc, "sliceString");
+    expect(collectBindings(tree, state.doc).map((binding) => binding.name)).toEqual(["list"]);
+    const calls = slice.mock.calls.length;
+    expect(calls).toBeGreaterThan(0);
+    collectBindings(tree, state.doc);
+    expect(slice).toHaveBeenCalledTimes(calls);
+
+    const fresh = stateOf(source);
+    const freshTree = completedSyntaxTree(fresh);
+    const freshSlice = vi.spyOn(fresh.doc, "sliceString");
+    collectBindings(freshTree, fresh.doc);
+    expect(freshSlice.mock.calls.length).toBeGreaterThan(0);
+  });
+
+  it("walks the bindings once when both inspections run on the same tree", () => {
+    const source = "def f(list=[], max=dict()):\n    pass\n";
+    const shadowState = stateOf(source);
+    const shadowTree = completedSyntaxTree(shadowState);
+    const shadowSlice = vi.spyOn(shadowState.doc, "sliceString");
+    shadowingBuiltinFindings(shadowState, shadowTree);
+    const walkCalls = shadowSlice.mock.calls.length;
+    expect(walkCalls).toBeGreaterThan(0);
+
+    const defaultState = stateOf(source);
+    const defaultTree = completedSyntaxTree(defaultState);
+    const defaultSlice = vi.spyOn(defaultState.doc, "sliceString");
+    defaultArgumentFindings(defaultState, defaultTree);
+    const defaultCalls = defaultSlice.mock.calls.length;
+
+    const bothState = stateOf(source);
+    const bothTree = completedSyntaxTree(bothState);
+    const bothSlice = vi.spyOn(bothState.doc, "sliceString");
+    shadowingBuiltinFindings(bothState, bothTree);
+    defaultArgumentFindings(bothState, bothTree);
+    expect(bothSlice.mock.calls.length).toBe(defaultCalls);
+    expect(bothSlice.mock.calls.length).toBeLessThan(walkCalls + defaultCalls);
   });
 });
 
