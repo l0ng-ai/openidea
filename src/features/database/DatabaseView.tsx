@@ -217,6 +217,7 @@ export function DatabaseView() {
   const folders = st.separateProceduresAndFunctions ? SEPARATE_FOLDERS : FOLDERS;
   const tree = useRef<TreeHandle>(null);
   const treeHost = useRef<HTMLDivElement>(null);
+  const retrying = useRef(new Set<string>());
   const [dropFolder, setDropFolder] = useState<string | null>(null);
   useEffect(() => {
     if (!st.loaded) void loadSources();
@@ -514,6 +515,25 @@ export function DatabaseView() {
       await loadSchemas(n.id, n.catalog);
     } else if (n.kind === "schema") await loadTables(n.id, n.schema, n.catalog);
     else if (n.kind === "table") await loadDetails(n.id, n.schema, n.table.name, n.catalog);
+  };
+
+  const failed = (n: Node): boolean => {
+    if (n.kind === "source") {
+      const id = n.source.id ?? "";
+      return (listsTreeDatabases(n.source) ? st.databases[id] : st.schemas[id])?.status === "error";
+    }
+    return n.kind === "database" && st.schemas[schemasKey(n.id, n.catalog)]?.status === "error";
+  };
+  /** Connects a node whose last connection failed again, once at a time: a retry may be asking for a password. */
+  const retry = async (n: Node) => {
+    if (retrying.current.has(n.key)) return;
+    retrying.current.add(n.key);
+    useDatabase.setState((s) => ({ treeExpanded: new Set(s.treeExpanded).add(n.key) }));
+    try {
+      await load(n);
+    } finally {
+      retrying.current.delete(n.key);
+    }
   };
 
   const picker = (n: Node, lead: boolean) => {
@@ -923,6 +943,7 @@ export function DatabaseView() {
           }
           onActivate={(n) => {
             if (n.kind === "workspace") void executeAction("db.queryWorkspace");
+            else if (failed(n)) void retry(n);
             else if (isMongo(nodeTarget(n) ?? "")) return;
             else if (n.kind === "table") openTableData(n.id, n.schema, n.table.name, n.catalog);
             else if (n.kind === "column") openTableData(n.id, n.schema, n.table, n.catalog, n.column.name);
@@ -933,7 +954,7 @@ export function DatabaseView() {
               if (o) void openObjectDdl(o.id, o.schema, o.kind, o.name);
             }
           }}
-          activateExpandable={(n) => n.kind === "table" && !isMongo(n.id)}
+          activateExpandable={(n) => (n.kind === "table" && !isMongo(n.id)) || failed(n)}
           onContextMenu={(n, selection, e) => {
             const items = nodeMenu(n, shownNodes(selection));
             if (items.length) showContextMenu(e, items);

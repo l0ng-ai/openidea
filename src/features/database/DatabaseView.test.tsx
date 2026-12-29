@@ -975,3 +975,41 @@ describe("rendering", () => {
     expect(commits).toBe(0);
   });
 });
+
+describe("double-clicking a data source whose connection failed", () => {
+  const source = () => within(screen.getByRole("tree", { name: "Data sources" })).getByText("PostgreSQL");
+  const spies = () => ({
+    connect: vi.spyOn(commands, "dbConnect"),
+    schemas: vi.spyOn(commands, "dbSchemas").mockResolvedValue({ status: "ok", data: ["public"] }),
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("connects again, once at a time, and folds as usual when connected", async () => {
+    useDatabase.setState({ schemas: { pg: { status: "error", message: "Cannot connect" } }, treeExpanded: new Set() });
+    const { connect } = spies();
+    let finish = () => {};
+    connect.mockReturnValue(new Promise((resolve) => (finish = () => resolve({ status: "ok", data: null }))));
+    render(<DatabaseView />);
+    fireEvent.doubleClick(source());
+    fireEvent.doubleClick(source());
+    expect(connect).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    await vi.waitFor(() => expect(useDatabase.getState().schemas.pg?.status).toBe("ok"));
+    expect(source().closest('[role="treeitem"]')).toHaveAttribute("aria-expanded", "true");
+    fireEvent.doubleClick(source());
+    expect(source().closest('[role="treeitem"]')).toHaveAttribute("aria-expanded", "false");
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("can be tried again after another failure", async () => {
+    useDatabase.setState({ schemas: { pg: { status: "error", message: "Cannot connect" } } });
+    const { connect } = spies();
+    connect.mockResolvedValue({ status: "error", error: { kind: "internal", message: "refused", data: null } });
+    render(<DatabaseView />);
+    fireEvent.doubleClick(source());
+    await act(async () => {});
+    fireEvent.doubleClick(source());
+    await act(async () => {});
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+});
