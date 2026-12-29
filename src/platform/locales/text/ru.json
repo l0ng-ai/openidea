@@ -5570,6 +5570,7 @@
   "Terminating": "Завершение",
   "Waiting for process detach": "Ожидание отсоединения от процесса",
   "Stopping… (click to kill)": "Остановка… (нажмите, чтобы завершить принудительно)",
+  "<Click to see difference>": "<Нажмите, чтобы увидеть различия>",
   "Comparison Failure: {name}": "Ошибка сравнения: {name}",
   "Process '{name}' Is Running": "Процесс '{name}' запущен",
   "'{name}' is not allowed to run in parallel.\nWould you like to stop {count} running instances?": "Параллельный запуск '{name}' запрещён.\nОстановить запущенные экземпляры ({count})?",

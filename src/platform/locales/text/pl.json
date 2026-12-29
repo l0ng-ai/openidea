@@ -4068,6 +4068,7 @@
   "Stop ({count} running)": "Zatrzymaj (uruchomione: {count})",
   "Rerun '{name}'": "Uruchom ponownie '{name}'",
   "Stop '{name}'": "Zatrzymaj '{name}'",
+  "<Click to see difference>": "<Kliknij, aby zobaczyć różnicę>",
   "Comparison Failure: {name}": "Błąd porównania: {name}",
   "Process '{name}' Is Running": "Proces '{name}' jest uruchomiony",
   "Do you want to terminate the process '{name}'?": "Czy chcesz zakończyć proces '{name}'?",

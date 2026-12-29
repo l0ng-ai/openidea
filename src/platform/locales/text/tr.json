@@ -6712,6 +6712,7 @@
   "Stop ({count} running)": "Durdur ({count} çalışıyor)",
   "Rerun '{name}'": "'{name}' yeniden çalıştır",
   "Stop '{name}'": "'{name}' durdur",
+  "<Click to see difference>": "<Farkı görmek için tıklayın>",
   "Comparison Failure: {name}": "Karşılaştırma Başarısız: {name}",
   "Process '{name}' Is Running": "'{name}' İşlemi Çalışıyor",
   "'{name}' is not allowed to run in parallel.\nWould you like to stop {count} running instances?": "'{name}' eşzamanlı çalıştırılamaz.\nÇalışan {count} örneği durdurmak ister misiniz?",

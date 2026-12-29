@@ -315,6 +315,7 @@
   "8192 MB in Vue hybrid mode, else the server default": "8192 MB in modalità ibrida Vue, altrimenti il valore predefinito del server",
   "<No interpreter>": "<Nessun interprete>",
   "<Project>": "<Progetto>",
+  "<Click to see difference>": "<Fai clic per vedere la differenza>",
   "<data source>": "<origine dati>",
   "<no author>": "<nessun autore>",
   "<no comment>": "<nessun commento>",
