@@ -112,6 +112,13 @@ pub fn filters(template: &str) -> Vec<String> {
 #[cfg(test)]
 pub const FILTERS: &[&str] = &["path", "ident", "kebab", "snake", "pascal", "lower", "json", "c99", "bundle"];
 
+/// Whether `name` is a filter the templates may use: a [`FILTERS`] entry, or `part:<n>`.
+#[cfg(test)]
+pub fn known_filter(name: &str) -> bool {
+    FILTERS.contains(&name)
+        || name.strip_prefix("part:").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
 fn expand(expr: &str, values: &Values) -> String {
     let mut parts = expr.split('|').map(str::trim);
     let name = parts.next().unwrap_or_default();
@@ -183,7 +190,11 @@ fn apply(filter: &str, value: &str) -> String {
             let quoted = serde_json::to_string(value).unwrap_or_default();
             quoted[1..quoted.len() - 1].to_owned()
         }
-        _ => value.to_owned(),
+        // The Nth `:`-separated segment, 0-based: `g:a:v` with `part:1` → `a`. Empty past the end.
+        _ => match filter.strip_prefix("part:").map(|n| n.parse::<usize>()) {
+            Some(Ok(i)) => value.split(':').nth(i).unwrap_or_default().to_owned(),
+            _ => value.to_owned(),
+        },
     }
 }
 
@@ -214,6 +225,19 @@ mod tests {
         assert_eq!(render("a {{ unclosed", &v), "a {{ unclosed");
         assert_eq!(render("{{name|ident}}", &values(&[("name", "1app")])), "_1app");
         assert_eq!(render("{{name|kebab}}", &values(&[("name", "myApp2")])), "my-app2");
+    }
+
+    #[test]
+    fn part_filter_splits_colon_segments() {
+        let v = values(&[("gav", "org.apache:maven-archetype-quickstart:1.5")]);
+        assert_eq!(render("{{gav|part:0}}", &v), "org.apache");
+        assert_eq!(render("{{gav|part:1}}", &v), "maven-archetype-quickstart");
+        assert_eq!(render("{{gav|part:2}}", &v), "1.5");
+        assert_eq!(render("{{gav|part:3}}", &v), "");
+        // Not a segment index: an unknown filter leaves the value as it is.
+        assert_eq!(render("{{gav|part:x}}", &v), "org.apache:maven-archetype-quickstart:1.5");
+        assert_eq!(render("{{missing|part:0}}", &v), "");
+        assert!(known_filter("part:0") && !known_filter("part:") && !known_filter("part:x"));
     }
 
     #[test]
