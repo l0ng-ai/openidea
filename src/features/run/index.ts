@@ -110,7 +110,7 @@ import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
 import { configurationChecks } from "./configurationChecks";
 import { runBeforeLaunch } from "./beforeLaunch";
-import { compoundChildren, createdConfigs } from "./configs";
+import { compoundChildren, configLabel, createdConfigs } from "./configs";
 import { targetDebuggable, remoteDebugBlocked } from "./remote";
 import { debugOnTarget } from "./targetDebug";
 import { isDebugOnly, registerBuiltinTypes, typeForConfig } from "./types";
@@ -574,7 +574,7 @@ function stopAction(arg?: unknown) {
   const debug = useDebugRunSessions.getState().sessions;
   const items = [
     ...withoutAttachedDebug(running, useDebugRunSessions.getState().serviceSessions).map((s): MenuItem => ({
-      label: s.config.name,
+      label: configLabel(s.config, useRun.getState().configs),
       verbatim: true,
       icon: "run",
       run: () => void stopSession(s.id),

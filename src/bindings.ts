@@ -12822,6 +12822,12 @@ export type EditorSettings_Deserialize = {
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
 	 */
 	docstringFormat?: string,
+	/**
+	 *  Settings › Python › Docstrings › Insert type placeholders in the documentation comment
+	 *  stub: write the signature's parameter and return annotations into the docstring stub.
+	 *  Off by default: the annotation in the signature already says the type.
+	 */
+	docstringTypePlaceholders?: boolean,
 	/**  Color Scheme › Language Defaults › Rainbow brackets: `()`, `[]`, `{}` coloured by depth. */
 	rainbowBrackets?: boolean,
 	/**  The bracket kinds rainbow brackets colour. */
@@ -12897,6 +12903,12 @@ export type EditorSettings_Serialize = {
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
 	 */
 	docstringFormat: string,
+	/**
+	 *  Settings › Python › Docstrings › Insert type placeholders in the documentation comment
+	 *  stub: write the signature's parameter and return annotations into the docstring stub.
+	 *  Off by default: the annotation in the signature already says the type.
+	 */
+	docstringTypePlaceholders: boolean,
 	/**  Color Scheme › Language Defaults › Rainbow brackets: `()`, `[]`, `{}` coloured by depth. */
 	rainbowBrackets: boolean,
 	/**  The bracket kinds rainbow brackets colour. */

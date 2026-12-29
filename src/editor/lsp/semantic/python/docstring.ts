@@ -101,7 +101,14 @@ function insertPythonDocstring(view: EditorView): void {
   const indent = docstringIndent(view, target);
   const lines = [
     indent + '"""',
-    ...pythonDocstringLines(state.doc.toString(), target.owner, editorPrefs().docstringFormat, indent, '"""'),
+    ...pythonDocstringLines(
+      state.doc.toString(),
+      target.owner,
+      editorPrefs().docstringFormat,
+      indent,
+      '"""',
+      editorPrefs().docstringTypePlaceholders,
+    ),
   ];
   const stub = lines.join(state.lineBreak);
   const headerLine = state.doc.lineAt(target.body.from);

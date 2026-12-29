@@ -2,6 +2,7 @@ package ai.openidea.javac;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -137,6 +138,24 @@ final class Origins {
      */
     static Processor wrap(Processor processor) {
         return processor.getClass().getName().startsWith("lombok.") ? processor : new Wrapped(processor);
+    }
+
+    /**
+     * The one source file among {@code originatingFiles}, else null: no originating files, or
+     * several distinct ones (an aggregating processor).
+     */
+    static FileObject single(FileObject... originatingFiles) {
+        if (originatingFiles == null || originatingFiles.length == 0) return null;
+        Set<URI> uris = new LinkedHashSet<>();
+        FileObject source = null;
+        for (FileObject file : originatingFiles) {
+            if (file == null) return null;
+            URI uri = file.toUri();
+            if (uri == null) return null;
+            if (uris.add(uri) && uris.size() > 1) return null;
+            source = file;
+        }
+        return uris.size() == 1 ? source : null;
     }
 
     /** The one source file the top-level types of {@code elements} come from, else null. */
