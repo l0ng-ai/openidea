@@ -4,7 +4,6 @@
  * see them (PyCharm's own type engine reads docstring types; external engines such as Pyrefly,
  * Pyright and ty read type hints). Syntax only: no language server is needed.
  */
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { ChangeSpec, EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
@@ -13,6 +12,7 @@ import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { hasError } from "./deMorgan";
 import { stringExpression } from "./docstring";
+import { pythonSyntax } from "./syntax";
 
 interface DocTypes {
   params: Map<string, string>;
@@ -415,7 +415,7 @@ function planAt(view: EditorView): ChangeSpec[] | null {
   const doc = docOf(view);
   const selection = state.selection.main;
   if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !selection.empty) return null;
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const tree = pythonSyntax(state);
   const fn = functionAtCaret(tree, selection.head);
   if (!fn || headerHasError(fn)) return null;
   return docstringTypesPlan(state, fn);
