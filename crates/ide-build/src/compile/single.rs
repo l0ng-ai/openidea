@@ -548,6 +548,7 @@ fn run_probe(
     step.env = top.env.clone();
     if let Some(m) = &model.maven {
         offer_local_parents(m, top, &mut step)?;
+        super::linked::enable_if_linked(&mut step)?;
     }
     if compile_first && targets.iter().any(|target| has_reactor_test_jar(root, model, &target.module)) {
         add_test_jar_extension(&mut step)?;

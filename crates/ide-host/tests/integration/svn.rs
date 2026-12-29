@@ -166,6 +166,59 @@ async fn creating_and_copying_files_waits_for_version_control_confirmation() {
     );
 }
 
+/// A committed file or folder deleted in the IDE is removed from Subversion only when the
+/// "Remove File from SVN" confirmation accepts it: cancelled, it stays missing (`!`) and a
+/// file another program puts back at the same path is clean or modified by its content.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_schedules_the_removal_only_when_confirmed() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    for name in ["same.txt", "changed.txt", "confirmed.txt"] {
+        std::fs::write(root.join(name), "base\n").unwrap();
+    }
+    for dir in ["keep-dir", "remove-dir"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("inside.txt"), "base\n").unwrap();
+    }
+    fx.svn(&root, &["add", "-q", "same.txt", "changed.txt", "confirmed.txt", "keep-dir", "remove-dir"]);
+    fx.svn(&root, &["commit", "-q", "-m", "files"]);
+    let (host, _project) = open(&fx.base, &root).await;
+    let delete = |path: PathBuf| ide_host::ops::fs::fs_delete_with_undo(&host, "main", path, Some(true));
+    let status = |name: &str| fx.svn(&root, &["status", name]);
+    let rows = || async { kinds(&vcs::vcs_status(&host, "main").await.unwrap()) };
+
+    // Cancelled: the deletion is not scheduled.
+    delete(root.join("same.txt")).await.unwrap();
+    assert_eq!(status("same.txt"), "!       same.txt\n");
+    assert!(rows().await.contains(&("same.txt".into(), ChangeKind::Deleted)));
+    // Another program generates the same file again: it matches the base and leaves Local Changes.
+    std::fs::write(root.join("same.txt"), "base\n").unwrap();
+    assert_eq!(status("same.txt"), "");
+    assert!(rows().await.iter().all(|(path, _)| path != "same.txt"));
+
+    // Cancelled, then rewritten with other content: modified.
+    delete(root.join("changed.txt")).await.unwrap();
+    assert_eq!(status("changed.txt"), "!       changed.txt\n");
+    std::fs::write(root.join("changed.txt"), "changed\n").unwrap();
+    assert_eq!(status("changed.txt"), "M       changed.txt\n");
+    assert!(rows().await.contains(&("changed.txt".into(), ChangeKind::Modified)));
+
+    // Accepted: the deletion is scheduled.
+    delete(root.join("confirmed.txt")).await.unwrap();
+    assert_eq!(status("confirmed.txt"), "!       confirmed.txt\n");
+    vcs::vcs_stage(&host, "main", vec![root.join("confirmed.txt")]).await.unwrap();
+    assert_eq!(status("confirmed.txt"), "D       confirmed.txt\n");
+
+    // Folders follow the same confirmation.
+    delete(root.join("keep-dir")).await.unwrap();
+    let kept = status("keep-dir");
+    assert!(kept.lines().all(|l| l.starts_with("!       ")), "{kept}");
+    assert!(kept.lines().any(|l| l.ends_with("keep-dir/inside.txt")), "{kept}");
+    delete(root.join("remove-dir")).await.unwrap();
+    vcs::vcs_stage(&host, "main", vec![root.join("remove-dir")]).await.unwrap();
+    assert_eq!(status("remove-dir"), "D       remove-dir\n");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_working_copy_through_the_shared_commands() {
     let Some(fx) = fixture() else { return };
@@ -847,8 +900,8 @@ async fn a_folder_refresh_includes_a_nested_working_copy() {
     assert!(rows.iter().any(|f| f.path.0 == inner.join("sub/s.txt")), "{rows:?}");
 }
 
-/// The project tree's Delete schedules a file for deletion; its Undo brings the file back and
-/// takes the deletion back, keeping the restored content. (Review A4.)
+/// The project tree's Delete leaves a file missing until the confirmation schedules it; its
+/// Undo brings the file back and takes the deletion back, keeping the restored content. (Review A4.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undo_of_a_delete_takes_the_deletion_back() {
     let Some(fx) = fixture() else { return };
@@ -874,7 +927,7 @@ async fn undo_of_a_delete_takes_the_deletion_back() {
 
     // A folder: every file in it comes back, none scheduled for deletion.
     let undo = delete(root.join("docs")).await.unwrap();
-    assert!(fx.svn(&root, &["status", "docs"]).lines().all(|l| l.starts_with('D')));
+    assert!(fx.svn(&root, &["status", "docs"]).lines().all(|l| l.starts_with("!       ")));
     ide_host::ops::fs::fs_undo_delete(&host, "main", undo).await.unwrap();
     assert_eq!(std::fs::read_to_string(root.join("docs/b.txt")).unwrap(), "b\n");
     assert_eq!(fx.svn(&root, &["status", "docs"]), "", "the folder is as committed");

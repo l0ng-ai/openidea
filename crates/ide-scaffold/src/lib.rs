@@ -6,6 +6,7 @@
 mod catalog;
 mod dotnet_new;
 mod engine;
+mod maven_archetype;
 mod model;
 mod providers;
 mod template;
