@@ -159,10 +159,12 @@ export async function updateApplication(
             }));
           if (!dispatched && !automatic) await reload();
         }
-      } else if (mode === "resources" && debugging && synced && synced.reload) {
-        // A resource inside a dependency module's archive changed: the running class loader keeps
-        // serving the old archive until the webapp reloads. A frame deactivation never restarts
-        // the webapp under the user.
+      } else if (synced && synced.reload) {
+        // The deployment changed in a way the running app cannot pick up by itself: a class was
+        // added or removed, or an archive was rewritten. Without HotSwap (a resource update in
+        // debug, or a run started without the debugger) the class loader keeps serving the old
+        // archive until the webapp reloads. A frame deactivation never restarts the webapp under
+        // the user.
         if (!automatic) await reload();
       } else {
         notifications().notify({ group: "run", level: "info", title: "Application updated" });
