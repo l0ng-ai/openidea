@@ -101,7 +101,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 # Wayland detection and the client size without GTK's CSD shadow (linux_window_state.rs).
 gtk = "0.19"
 # WebKit settings and release of the web views (linux_webkit.rs).
-webkit2gtk = "3"
+webkit2gtk = { version = "3", features = ["v2_20"] }
 webkit2gtk-sys = "3"
 
 [target.'cfg(windows)'.dependencies]
