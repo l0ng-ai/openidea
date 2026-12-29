@@ -484,6 +484,23 @@ fn outline_python_lists_attributes_assigned_on_self() {
 }
 
 #[test]
+fn outline_python_without_classes_keeps_utf16_ranges() {
+    let src = "# 😀 é\ncafé = 1\n\ndef run(value):\n    total = value\n    return total\n";
+    let items = syntax().outline(&lang("python"), src);
+    assert_eq!(
+        items.iter().map(|item| (item.kind, item.name.as_str())).collect::<Vec<_>>(),
+        [(SymbolKind::Variable, "café"), (SymbolKind::Function, "run")]
+    );
+    let variable = &items[0];
+    assert_eq!(variable.range, ide_core::Range::new(Pos::new(1, 0), Pos::new(1, 8)));
+    assert_eq!(variable.selection_range, ide_core::Range::new(Pos::new(1, 0), Pos::new(1, 4)));
+    let run = &items[1];
+    assert_eq!(run.range.start, Pos::new(3, 0));
+    assert_eq!(run.selection_range, ide_core::Range::new(Pos::new(3, 4), Pos::new(3, 7)));
+    assert!(run.children.is_empty());
+}
+
+#[test]
 fn outline_go() {
     let src = r#"package main
 
