@@ -39,8 +39,9 @@ pub fn surefire_config(
     let project = model.projects.iter().find(|p| same(&root.join(&p.dir), module))?;
     let pom = root.join(&project.pom);
     let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let entries = std::fs::read_dir(cache_dir).into_iter().flatten().flatten();
     // A cache written before the POM last changed would apply an old configuration.
-    let effective = std::fs::read_dir(cache_dir).ok()?.flatten().map(|e| e.path()).find_map(|path| {
+    let effective = entries.map(|e| e.path()).find_map(|path| {
         let name = path.file_name()?.to_str()?;
         if !(name.starts_with("effective-pom-") && name.ends_with(".xml")) || modified(&path) < modified(&pom) {
             return None;
@@ -193,6 +194,19 @@ mod tests {
 
     fn model(dir: &Path) -> MavenModel {
         crate::maven::load(dir)
+    }
+
+    #[test]
+    fn reads_surefire_from_the_module_before_the_cache_directory_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cache = root.join("cache");
+        std::fs::write(root.join("pom.xml"), POM).unwrap();
+        let model = crate::load(root, &cache, None).maven.unwrap();
+        let config = surefire_config(root, &cache, &model, root, None).unwrap();
+        assert_eq!(config.system_properties["openidea.fail"], "true");
+        assert_eq!(config.environment["TZ"], "UTC");
+        assert!(!cache.exists());
     }
 
     #[test]
