@@ -72,9 +72,8 @@ typedef NS_ENUM(NSUInteger, OIReleaseMode) {
     // Bound key delivery, not an already acknowledged navigation's command.
     // A late command may still switch the same editor, but never replay keys.
     BOOL keep = !navigationEvent && self.ownsEditor && !selectedSource && self.initialSourceIsCurrent;
-    for (NSEvent *key in pending) {
-        if (key.type == NSEventTypeKeyDown && key.keyCode >= 123 && key.keyCode <= 126) keep = NO;
-    }
+    // A queued move can land in the same context (no new plugin event).
+    // The semantic observer retires this generation if the destination changes.
     [self releasePending:keep ? OIKeepCommand : OIDeliver];
 }
 
@@ -152,9 +151,19 @@ typedef NS_ENUM(NSUInteger, OIReleaseMode) {
         navigationStarted(current);
         return nil;
     }
-    // Shortcuts, editing commands and function keys must not overtake typing.
+    // An edit following buffered text belongs to that same input sequence.
+    // A lone edit (even after an arrow key-up) should still run immediately.
+    BOOL edit = event.keyCode == 48 || event.keyCode == 36 || event.keyCode == 51 || event.keyCode == 76;
+    if (edit && pending.count < 32) {
+        for (NSEvent *key in pending) {
+            if (key.type == NSEventTypeKeyDown && (key.keyCode < 123 || key.keyCode > 126)) {
+                [pending addObject:event];
+                return nil;
+            }
+        }
+    }
     if ((event.modifierFlags & NSEventModifierFlagFunction) || event.keyCode == 53 ||
-        event.keyCode == 48 || event.keyCode == 36 || event.keyCode == 51 || pending.count >= 32) {
+        edit || pending.count >= 32) {
         [self finish:YES];
         return event;
     }

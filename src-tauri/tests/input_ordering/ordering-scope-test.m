@@ -62,7 +62,27 @@ static void expiryRegression(NSView *owner) {
         [gate unchangedInEditor:owner navigation:7];
         assert([[gate valueForKey:@"pending"] isEqual:events]);
         [gate expire:8];
+        assert([gate canExecuteNavigation:8 inEditor:owner] == prepared);
+        // A different semantic destination retires the old command.
+        [gate unchangedInEditor:owner navigation:8];
         assert(![gate canExecuteNavigation:8 inEditor:owner]);
+        assert(![gate valueForKey:@"pending"]);
+    }
+
+    for (NSNumber *code in @[@36, @48, @51, @76]) {
+        prime(gate, owner, 10);
+        for (NSNumber *key in @[@45, code]) {
+            for (int up = 0; up <= 1; up++) {
+                NSEvent *event = [NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown
+                    location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                    windowNumber:0 context:nil characters:@"n" charactersIgnoringModifiers:@"n"
+                    isARepeat:NO keyCode:key.unsignedShortValue];
+                assert([gate filter:event] == nil);
+                assert([[gate valueForKey:@"pending"] lastObject] == event);
+            }
+        }
+        assert([[gate valueForKey:@"pending"] count] == 4);
+        [gate unchangedInEditor:owner navigation:10];
         assert(![gate valueForKey:@"pending"]);
     }
 
