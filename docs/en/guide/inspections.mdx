@@ -31,6 +31,8 @@ A light bulb appears on the caret line when something can be done there. **Show 
 
 **Apply Quick Fix** applies the preferred (or first) fix of the most severe problem at the caret or on the caret line, without opening the list.
 
+Fixes tied to a diagnostic with a stable code can also be applied across a scope. The fix's right-arrow menu offers **Apply in File**, **Apply in Folder**, **Apply in Project** and, when an active `.sln`/`.slnx` (or Unity) solution is resolved, **Apply in Solution**. The engine replays the same quick fix for matching diagnostics in those files, skips ambiguous occurrences instead of guessing, and applies all changes as one undoable edit. Naming fixes collect matching symbols first and show a checklist; selected symbols go through Rename so references follow across the solution. Progress and cancellation are in **Background Tasks**, and cancel or failure rolls back the whole scope.
+
 From the submenu of a problem's entry (`→`) you can also open the inspection's settings, disable the inspection, or change its severity. These changes are written to the inspection profile in effect.
 
 In CSS, Sass and Less code, including `<style>` blocks and `style` attributes, **Replace with shorthand** on one of `padding-top`, `padding-right`, `padding-bottom` and `padding-left` combines the four into `padding`. It works the same for the other properties whose shorthand takes one value for each, when the full set is written together.
@@ -118,5 +120,6 @@ The commit dialog can run **Analyze code** and **Check TODO** on the changed fil
 ## Limits
 
 - Inspections come from language servers and a few built-in checks. There is no large set of IDE-side inspections like IntelliJ IDEA's; what you see depends on the servers configured for the language.
+- Scoped fixes require a diagnostic with a stable code and a code action that can be matched at other occurrences; interactive fixes and actions needing a server prompt are skipped. Local inspections opt in through the scoped-fix provider API, and native server fix-all adapters can be added incrementally.
 - Exported inspection profiles use OpenIDEA's JSON format rather than JetBrains XML, so profiles exported from IntelliJ IDEA or PyCharm cannot be imported directly.
 - Inspect Code, Run Inspection by Name and Code Cleanup skip files with no language server.

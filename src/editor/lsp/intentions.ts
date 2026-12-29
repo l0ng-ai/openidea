@@ -58,6 +58,8 @@ import { inspectionsAt, type EditorDiagnostic } from "./diagnostics";
 import { SPELLING_INSPECTION, type InspectionRef } from "@/platform/inspections";
 import { editInspectionSettings, intentionControls } from "@/platform/inspectionControls";
 import { runInteractiveCodeAction } from "./interactiveCommand";
+import { lspActionScopedEligible, scopedFixMenuForAction, scopedFixMenuForLocal } from "./scopedFix";
+import type { MenuItem } from "@/ui/Menu";
 import { tx, txPart } from "@/platform/i18n";
 
 const codeActionBackoff = featureBackoff();
@@ -513,23 +515,45 @@ export function listedCodeActions(actions: readonly CodeAction[]): CodeAction[] 
   return sortCodeActions(actions).filter((a) => !seen.has(a.title) && !!seen.add(a.title));
 }
 
+function triggerDiagnostic(view: EditorView, action: CodeAction): Diagnostic | undefined {
+  const line = view.state.doc.lineAt(view.state.selection.main.head);
+  let found: Diagnostic | undefined;
+  forEachDiagnostic(view.state, (d, from, to) => {
+    if (found) return;
+    if (!action.diagnostics?.length && (to < line.from || from > line.to)) return;
+    const problem = (d as EditorDiagnostic).problem;
+    if (problem && actionsForDiagnostic([action], problem).length) found = problem;
+  });
+  return found;
+}
+
+function localIntentionItem(view: EditorView, item: ContributedIntention): ListPopupItem {
+  const menu = item.scopedFix ? scopedFixMenuForLocal(view, item.scopedFix) : null;
+  return menu ? { ...item, submenu: menu } : item;
+}
+
 function actionItems(
   view: EditorView,
   actions: CodeAction[],
   resolved?: Map<CodeAction, Promise<CodeAction>>,
   actionIcon?: (action: CodeAction) => string,
 ): ListPopupItem[] {
-  return listedCodeActions(actions).map((a, i) => ({
-    id: `lsp:${i}`,
-    label: a.title,
-    icon: actionIcon?.(a) ?? (fixesError(view, a) ? "bulb-fix" : "bulb"),
-    quickFix: isQuickFix(a),
-    errorFix: fixesError(view, a),
-    emphasis: a.isPreferred,
-    disabled: a.disabledReason,
-    // The edit the preview already resolved is applied as is.
-    run: async () => applyCodeAction(view, (await resolved?.get(a)?.catch(() => a)) ?? a),
-  }));
+  return listedCodeActions(actions).map((a, i) => {
+    const problem = triggerDiagnostic(view, a);
+    const scoped = problem && lspActionScopedEligible(a, problem) ? scopedFixMenuForAction(view, a, problem) : null;
+    return {
+      id: `lsp:${i}`,
+      label: a.title,
+      icon: actionIcon?.(a) ?? (fixesError(view, a) ? "bulb-fix" : "bulb"),
+      quickFix: isQuickFix(a),
+      errorFix: fixesError(view, a),
+      emphasis: a.isPreferred,
+      disabled: a.disabledReason,
+      ...(scoped ? { submenu: scoped } : {}),
+      // The edit the preview already resolved is applied as is.
+      run: async () => applyCodeAction(view, (await resolved?.get(a)?.catch(() => a)) ?? a),
+    };
+  });
 }
 
 function isLazyPluginAction(action: CodeAction): boolean {
@@ -599,14 +623,19 @@ export function withInspectionControls(view: EditorView, items: ListPopupItem[])
     (i) => i.id !== SPELLING_INSPECTION,
   );
   if (!inspections.length) return items;
-  const fixes = items.filter((i) => isFixItem(i) && !i.submenu);
-  const controls = (inspection: InspectionRef) => [
+  const fixes = items.filter((i) => isFixItem(i));
+  const controls = (inspection: InspectionRef): MenuItem[] => [
     ...intentionControls(inspection),
     ...view.state.facet(inspectionControlProviders).flatMap((provide) => provide(view, inspection.id)),
   ];
+  const separator: MenuItem = { kind: "separator" };
+  const withControls = (item: ListPopupItem, extra: MenuItem[]): ListPopupItem => ({
+    ...item,
+    submenu: item.submenu?.length ? [...item.submenu, separator, ...extra] : extra,
+  });
   if (inspections.length === 1 && fixes.length) {
     const submenu = controls(inspections[0]!);
-    return items.map((i) => (fixes.includes(i) ? { ...i, submenu } : i));
+    return items.map((i) => (fixes.includes(i) ? withControls(i, submenu) : i));
   }
   return [
     ...items,
@@ -640,7 +669,10 @@ export const INTENTIONS_POPUP_DELAY_MS = 100;
 export async function showIntentions(view: EditorView) {
   const state = view.state;
   // Local inspections need no language server.
-  const local: ListPopupItem[] = [...spellingIntentions(view), ...contributedIntentions(view)];
+  const local: ListPopupItem[] = [
+    ...spellingIntentions(view),
+    ...contributedIntentions(view).map((item) => localIntentionItem(view, item)),
+  ];
   const anchor: PopupPoint = caretAnchor(view, state.selection.main.head);
   const resolved = new Map<CodeAction, Promise<CodeAction>>();
   const previews = new Map<string, CodeAction>();
@@ -705,7 +737,7 @@ export async function showIntentions(view: EditorView) {
       }),
       contributedIntentionsAsync(view, asked.signal),
     ]);
-    local.push(...withoutSuperseded(found, actions ?? []));
+    local.push(...withoutSuperseded(found, actions ?? []).map((item) => localIntentionItem(view, item)));
     clearTimeout(timer);
     const items = actions ? itemsFor(actions) : withInspectionControls(view, listedIntentions(view, local));
     if (!items.length) {

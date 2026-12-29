@@ -5,6 +5,7 @@ import type { CSSProperties } from "react";
 import type { Location, Markup } from "@/bindings";
 import type { MenuItem } from "@/ui";
 import type { WorkspaceEditSummary } from "./workspaceEdit";
+import type { ScopedRenameCandidate } from "@/platform/scopedFix";
 
 export interface PopupPoint {
   x: number;
@@ -181,6 +182,13 @@ export type LspPopup =
       validate?: (name: string) => Promise<string | null>;
       themeClasses: string;
       onSubmit: (name: string) => void;
+    }
+  | {
+      kind: "scopedRename";
+      title: string;
+      candidates: ScopedRenameCandidate[];
+      skipped?: number;
+      onConfirm: (selected: ScopedRenameCandidate[]) => void;
     }
   | {
       kind: "preview";

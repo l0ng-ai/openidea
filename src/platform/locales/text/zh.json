@@ -16765,5 +16765,16 @@
   "Upload paused because the remote file changed": "远程文件已更改，上传已暂停",
   "Overwrite Remote": "覆盖远程文件",
   "Deployment settings changed. Upload the file again.": "部署设置已更改。请重新上传文件。",
-  "html": "html"
+  "html": "html",
+  "Apply in File": "在文件中应用",
+  "Apply in Folder": "在文件夹中应用",
+  "Apply in Project": "在项目中应用",
+  "Apply in Solution": "在解决方案中应用",
+  "Fix in Scope": "在范围内修复",
+  "No fixes to apply in this scope": "此范围内没有可应用的修复",
+  "Fixes applied; some occurrences were skipped": "已应用修复；部分出现位置已跳过",
+  "Fixes applied in the selected scope": "已在所选范围内应用修复",
+  "Select the items to rename": "选择要重命名的项",
+  "Items to rename": "要重命名的项",
+  "Some items were skipped": "部分项已跳过"
 }
