@@ -34,6 +34,7 @@ import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirr
 import type { LanguageDescription } from "@codemirror/language";
 import type { HunkKind } from "@/bindings";
 import type { CodeAction, LineEnding } from "@/platform/ipc";
+import type { ScopedFixContribution } from "@/platform/scopedFix";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { maybeEditorService, type EditorInput, type MenuGroupContext } from "@/workbench/contributions";
@@ -777,6 +778,8 @@ export interface ContributedIntention {
   run: () => void | Promise<void>;
   /** A fallback for what the language server may offer itself: left out of ⌥↵ when one of its actions matches. */
   supersededBy?: (action: CodeAction) => boolean;
+  /** Opt-in headless runner letting this local fix be applied across a scope. */
+  scopedFix?: ScopedFixContribution;
 }
 
 /** A background provider has new context actions for the current document. */

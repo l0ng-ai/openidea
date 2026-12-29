@@ -10044,5 +10044,17 @@
   "Upload paused because the remote file changed": "Upload paused because the remote file changed",
   "Overwrite Remote": "Overwrite Remote",
   "Deployment settings changed. Upload the file again.": "Deployment settings changed. Upload the file again.",
-  "html": "html"
+  "html": "html",
+  "Apply in File": "Apply in File",
+  "Apply in Folder": "Apply in Folder",
+  "Apply in Project": "Apply in Project",
+  "Apply in Solution": "Apply in Solution",
+  "Fix in Scope": "Fix in Scope",
+  "No fixes to apply in this scope": "No fixes to apply in this scope",
+  "Fixes applied; some occurrences were skipped": "Fixes applied; some occurrences were skipped",
+  "Fixes applied in the selected scope": "Fixes applied in the selected scope",
+  "Select the items to rename": "Select the items to rename",
+  "Items to rename": "Items to rename",
+  "Some items were skipped": "Some items were skipped",
+  "Rename": "Rename"
 }

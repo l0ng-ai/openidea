@@ -53,6 +53,7 @@ import { manageUserSecrets } from "./userSecrets";
 import { T4_RUN, isT4Template, runT4 } from "./t4";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { activateTree } from "./tree";
+import { registerDotnetSolutionScope } from "./solutionScope";
 import { assemblyActions } from "./assembly/actions";
 import { ASSEMBLY_KIND, assemblyInput, isAssemblyCandidate } from "./assembly/model";
 
@@ -453,6 +454,7 @@ export function activate() {
     }),
     // #5635: discovered solutions and projects as Project view nodes.
     activateTree(),
+    registerDotnetSolutionScope(),
     // A .NET assembly opens as its type tree (#8836); native binaries keep the hex view.
     registerEditorKind({
       kind: ASSEMBLY_KIND,

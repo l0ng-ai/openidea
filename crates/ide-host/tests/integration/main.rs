@@ -122,6 +122,8 @@ mod roslyn_unity;
 mod rpc;
 mod run_configs;
 mod sbt_linkage;
+#[cfg(unix)] // Its fake language server is an executable Node script.
+mod scoped_fix;
 mod search_encoding;
 mod settings_file_watch;
 mod settings_folder_events;

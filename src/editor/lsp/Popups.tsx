@@ -948,6 +948,72 @@ function PreviewFileLabel({ root, entry }: { root: string; entry: WorkspaceEditF
   );
 }
 
+function ScopedRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "scopedRename" }> }) {
+  const [selected, setSelected] = useState<ReadonlySet<number>>(
+    () => new Set(popup.candidates.map((_, index) => index)),
+  );
+  const toggle = (index: number, on: boolean) => {
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (on) next.add(index);
+      else next.delete(index);
+      return next;
+    });
+  };
+  const chosen = popup.candidates.filter((_, index) => selected.has(index));
+  return (
+    <Dialog
+      open
+      onClose={closePopup}
+      title={popup.title}
+      aria-label={popup.title}
+      width={560}
+      minWidth={400}
+      minHeight={220}
+      maxHeight={480}
+      buttons={[
+        {
+          label: tx("Rename"),
+          role: "default",
+          autoFocus: true,
+          disabled: !chosen.length,
+          onClick: () => {
+            closePopup();
+            popup.onConfirm(chosen);
+          },
+        },
+        { label: "Cancel", role: "cancel" },
+      ]}
+    >
+      <div className={styles.previewSummary}>
+        {tx("Select the items to rename")}
+        {popup.skipped ? ` ${tx("Some items were skipped")}` : ""}
+      </div>
+      <ul className={styles.previewList} aria-label={tx("Items to rename")}>
+        {popup.candidates.map((candidate, index) => (
+          <li
+            key={`${candidate.path}:${candidate.range.start.line}:${candidate.range.start.col}`}
+            className={styles.previewRow}
+          >
+            <Checkbox
+              className={styles.previewFileCheck}
+              checked={selected.has(index)}
+              onChange={(on) => toggle(index, on)}
+              aria-label={`${tx("Rename")} ${candidate.oldName} → ${candidate.newName}`}
+              label={
+                <span title={candidate.path}>
+                  <b>{candidate.oldName}</b> → <b>{candidate.newName}</b>{" "}
+                  <span className={styles.previewDirectory}>{basename(candidate.path)}</span>
+                </span>
+              }
+            />
+          </li>
+        ))}
+      </ul>
+    </Dialog>
+  );
+}
+
 function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }> }) {
   const rename = popup.renameThemeClasses !== undefined;
   const root = useProject((s) => s.project?.root ?? "");
@@ -1243,6 +1309,8 @@ export function LspPopups() {
       return <FilePreviewPopup key={seq} popup={popup} />;
     case "preview":
       return <PreviewDialog key={seq} popup={popup} />;
+    case "scopedRename":
+      return <ScopedRenameDialog key={seq} popup={popup} />;
     case "reformat":
       return <ReformatDialog key={seq} popup={popup} />;
   }

@@ -1914,6 +1914,8 @@ export const commands = {
 	 *  other builds expect the list from that one.
 	 */
 	lspRootedTypeHierarchy: (request: RequestId, doc: DocId, pos: Pos, direction: HierarchyDirection) => typedError<TypeHierarchy, IdeError>(__TAURI_INVOKE("lsp_rooted_type_hierarchy", { request, doc, pos, direction })),
+	lspScopedFix: (request: RequestId, doc: DocId, diagnostic: Diagnostic, action: CodeAction, scope: ScopedFixScope, onProgress: Channel<ScopedFixProgress>) => typedError<ScopedFixOutcome, IdeError>(__TAURI_INVOKE("lsp_scoped_fix", { request, doc, diagnostic, action, scope, onProgress })),
+	lspScopedFixRenames: (request: RequestId, candidates: ScopedRenameCandidate[], onProgress: Channel<ScopedFixProgress>) => typedError<ScopedFixOutcome, IdeError>(__TAURI_INVOKE("lsp_scoped_fix_renames", { request, candidates, onProgress })),
 	lspSemanticTokens: (doc: DocId) => typedError<{
 	/**  Flattened `[line, col, len, typeIdx, modifierBits]` quintuples (absolute). */
 	data: number[],
@@ -22601,6 +22603,24 @@ export type SearchSummary = {
 export type SearchedDoc = {
 	id: DocId,
 	version: number,
+};
+
+export type ScopedFixOutcome = { type: "applied"; fixed: number; skipped: number; filesChanged: number } | { type: "rename"; candidates: ScopedRenameCandidate[]; skipped: number };
+
+export type ScopedFixProgress = {
+	done: number,
+	total: number,
+	path: IpcPath | null,
+};
+
+export type ScopedFixScope = { type: "file"; path: IpcPath } | { type: "folder"; path: IpcPath } | { type: "project" } | { type: "directories"; paths: IpcPath[] };
+
+export type ScopedRenameCandidate = {
+	path: IpcPath,
+	range: Range,
+	oldName: string,
+	newName: string,
+	label: string,
 };
 
 /**  Decoded semantic tokens (absolute positions) with the server legend applied. */
