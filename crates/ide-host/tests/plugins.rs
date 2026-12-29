@@ -449,6 +449,7 @@ impl Fixture {
             global_settings: false,
             git_action: None,
             confirmed_tool_call: false,
+            input_ordering_navigation: None,
         }
     }
 
@@ -6843,6 +6844,7 @@ fn view_message_follows_the_invoking_window() {
         global_settings: false,
         git_action: None,
         confirmed_tool_call: false,
+        input_ordering_navigation: None,
     };
     f.host.view_event("jobs", "jobs", ide_plugin::ViewEvent::Message { text: "tick".into() }, background).unwrap();
     let events = f.take_events();

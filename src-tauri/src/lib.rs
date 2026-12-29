@@ -29,6 +29,8 @@ mod linux_window_state;
 mod logging;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_input_ordering;
 mod menu;
 mod mobile;
 #[cfg(target_os = "macos")]
@@ -214,9 +216,30 @@ pub fn run() {
     let setup_opens = early_opens.clone();
     let typed_invoke = builder.invoke_handler();
     // Raw Response is not a JSON/Specta type; keep the binary command out of generated bindings.
-    let raw_invoke: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![commands::fonts::user_font_data];
+    let raw_invoke: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+        commands::fonts::user_font_data,
+        commands::input_method::input_ordering_arm,
+        commands::input_method::input_ordering_prepare,
+        commands::input_method::input_ordering_complete,
+        commands::input_method::input_ordering_execute,
+        commands::plugin::plugin_input_ordering_eligible,
+        commands::plugin::plugin_post_ordered_context,
+    ];
     let invoke = Arc::new(move |request: tauri::ipc::Invoke| {
-        if request.message.command() == "user_font_data" { raw_invoke(request) } else { typed_invoke(request) }
+        if matches!(
+            request.message.command(),
+            "user_font_data"
+                | "input_ordering_arm"
+                | "input_ordering_prepare"
+                | "input_ordering_complete"
+                | "input_ordering_execute"
+                | "plugin_input_ordering_eligible"
+                | "plugin_post_ordered_context"
+        ) {
+            raw_invoke(request)
+        } else {
+            typed_invoke(request)
+        }
     });
     app.invoke_handler(move |request| {
         ipc_trace::note_command(request.message.command());

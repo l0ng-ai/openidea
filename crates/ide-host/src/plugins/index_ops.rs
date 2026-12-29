@@ -205,6 +205,7 @@ pub async fn plugin_navigation_index(
                     global_settings: false,
                     git_action: None,
                     confirmed_tool_call: false,
+                    input_ordering_navigation: None,
                 },
                 Some(&cancel),
             ) {

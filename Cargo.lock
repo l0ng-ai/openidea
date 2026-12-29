@@ -8279,6 +8279,7 @@ dependencies = [
  "block2 0.6.2",
  "brotli",
  "brotli-decompressor",
+ "cc",
  "dirs 6.0.0",
  "dunce",
  "flate2",

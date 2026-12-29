@@ -6,7 +6,10 @@ import { observeFocusedEditorContext, type FocusedEditorContext } from "@/editor
  * Dispatch immediately when idle. If native IPC is busy, retain at most the
  * newest transition and a focus-loss barrier, never one promise per move.
  */
-export function trackSemanticContext(post: (events: WorkbenchEvent[]) => Promise<void>): {
+export function trackSemanticContext(
+  post: (events: WorkbenchEvent[], navigation?: string) => Promise<void>,
+  observe?: (sample: FocusedEditorContext | null) => string | undefined,
+): {
   wanted(on: boolean): void;
   reset(): void;
   windowFocus(on: boolean): void;
@@ -14,6 +17,7 @@ export function trackSemanticContext(post: (events: WorkbenchEvent[]) => Promise
 } {
   let off: (() => void) | null = null;
   let pending: FocusedEditorContext | undefined;
+  let pendingNavigation: string | undefined;
   let invalidate = false;
   let windowBlurred = false;
   let busy = false;
@@ -27,11 +31,13 @@ export function trackSemanticContext(post: (events: WorkbenchEvent[]) => Promise
       const { path, context, language, documentVersion } = pending;
       events.push({ kind: "editorContextChanged", value: { path, context, language, documentVersion } });
     }
+    const navigation = events.some((e) => e.kind === "editorContextChanged" && e.value) ? pendingNavigation : undefined;
     pending = undefined;
+    pendingNavigation = undefined;
     invalidate = false;
     if (!events.length) return;
     busy = true;
-    void post(events)
+    void (navigation ? post(events, navigation) : post(events))
       .catch(() => {})
       .finally(() => {
         busy = false;
@@ -42,9 +48,13 @@ export function trackSemanticContext(post: (events: WorkbenchEvent[]) => Promise
     if (sample && (windowBlurred || sample.view === blockedView)) return;
     blockedView = null;
     active = sample;
-    if (sample) pending = sample;
-    else {
+    const navigation = observe?.(sample);
+    if (sample) {
+      pending = sample;
+      pendingNavigation = navigation;
+    } else {
       pending = undefined;
+      pendingNavigation = undefined;
       invalidate = true;
     }
     flush();

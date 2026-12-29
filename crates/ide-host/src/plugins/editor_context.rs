@@ -76,9 +76,14 @@ impl FocusedContexts {
         true
     }
     fn current(&self, client: &str, root: &Path, snapshot: &EditorSyntaxSnapshot) -> bool {
-        self.windows
-            .get(client)
-            .is_some_and(|(project, s)| project == root && s.admission == snapshot.admission && s == snapshot)
+        self.windows.get(client).is_some_and(|(project, s)| {
+            project == root
+                && s.admission == snapshot.admission
+                && s.path == snapshot.path
+                && s.context == snapshot.context
+                && s.language == snapshot.language
+                && s.document_version == snapshot.document_version
+        })
     }
 }
 

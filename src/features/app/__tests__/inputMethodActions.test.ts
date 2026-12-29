@@ -33,6 +33,15 @@ describe("input-method actions", () => {
     });
   });
 
+  it("uses the token-checked native action only for an internally associated navigation", async () => {
+    const action = appActions().find((a) => a.id === "inputMethod.switchToChinese");
+    await action!.run({ ctx: getContext(), arg: "EN=0409", inputOrderingNavigation: "7" });
+    expect(ipc.callDesktop).toHaveBeenCalledWith("input_ordering_execute", {
+      navigation: "7",
+      action: "CN",
+    });
+  });
+
   it("uses the toggle command with an empty layout argument", async () => {
     const action = appActions().find((a) => a.id === "inputMethod.toggle");
     await action!.run({ ctx: getContext() });

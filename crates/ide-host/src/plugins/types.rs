@@ -382,7 +382,19 @@ pub enum PluginEvent {
     RevealOutput { plugin_id: String, channel: String, text: String },
     /// Execute an action through the receiving window and answer over IPC.
     #[serde(rename_all = "camelCase")]
-    ExecuteCommand { request_id: String, id: String, arg: Option<String>, chain: Vec<String> },
+    ExecuteCommand {
+        request_id: String,
+        id: String,
+        arg: Option<String>,
+        chain: Vec<String>,
+        // Only the desktop ordering protocol reads this; it is not a guest API.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(skip)]
+        input_ordering_navigation: Option<String>,
+    },
+    /// An ordered semantic callback finished; the frontend can retire its navigation.
+    #[serde(rename_all = "camelCase")]
+    InputOrderingFinished { id: String, plugin_id: String },
     /// Cached document associations were disposed (reload, disable or failure).
     DocumentIndexesChanged,
     /// The plugin's line markers may have changed in one file or throughout the project.
@@ -622,6 +634,7 @@ impl PluginEvent {
             | Self::EditorOpen { .. }
             | Self::EditorRanges { .. }
             | Self::ExecuteCommand { .. }
+            | Self::InputOrderingFinished { .. }
             | Self::DocumentIndexesChanged
             | Self::UpdatesAvailable { .. }
             | Self::SubscriptionsChanged

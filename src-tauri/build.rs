@@ -22,6 +22,14 @@ fn main() {
     #[cfg(target_os = "macos")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         build_dock_tile(&manifest_dir);
+        let native = manifest_dir.join("src/input_ordering");
+        println!("cargo:rerun-if-changed={}", native.display());
+        cc::Build::new()
+            .files([native.join("ordered-input.m"), native.join("bridge.m")])
+            .flag("-fobjc-arc")
+            .compile("openidea_input_ordering");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=WebKit");
     }
     // Tauri embeds the development Dock icon and the default window icon in the binary.
     println!("cargo:rerun-if-changed=icons/icon.icns");

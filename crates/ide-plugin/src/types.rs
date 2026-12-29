@@ -38,6 +38,8 @@ pub struct EditorContext {
 pub struct Invocation {
     /// Plugin instances waiting on this command chain; never re-enter one.
     pub command_chain: Vec<String>,
+    /// Desktop-only association with the navigation whose context was delivered.
+    pub input_ordering_navigation: Option<String>,
     pub client: Option<String>,
     pub workspace_root: Option<PathBuf>,
     /// Settings actions can read the global layer while retaining their project context.
@@ -597,6 +599,10 @@ pub struct EditorSyntaxSnapshot {
     #[serde(skip)]
     #[specta(skip)]
     pub admission: u64,
+    /// Private host metadata; not sent to the guest or accepted over IPC.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub input_ordering_navigation: Option<String>,
 }
 
 /// One UTF-16 replacement in a locally edited editor document.
