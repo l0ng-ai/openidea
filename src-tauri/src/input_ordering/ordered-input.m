@@ -84,8 +84,8 @@
     NSUInteger navigation = generation;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (navigation != self->generation || !self->initialSource) return;
-        if (!self->pending) {
-            if (observed != self->origin || ![self->initialSource isEqualToString:source]) [self finish:NO];
+        if (!self->selectedSource) {
+            if (observed != self->origin || ![self->initialSource isEqualToString:source]) [self finish:YES];
             return;
         }
         if (observed != self->origin) return;
@@ -172,16 +172,10 @@
     dispatching = NO;
 }
 
-- (BOOL)isPreparedNavigation:(NSUInteger)navigation inEditor:(NSView *)view {
-    return pending && !navigationEvent && navigation == generation && editor == view && self.ownsEditor &&
-        NSProcessInfo.processInfo.systemUptime < deadline;
-}
-
 - (BOOL)canExecuteNavigation:(NSUInteger)navigation inEditor:(NSView *)view {
     if (navigation != generation || editor != view || !initialSource || navigationEvent || !self.ownsEditor) return NO;
     if (pending && NSProcessInfo.processInfo.systemUptime >= deadline) [self expire:navigation];
-    if (navigation != generation || !initialSource || !self.ownsEditor) return NO;
-    return pending ? [self isPreparedNavigation:navigation inEditor:view] : self.initialSourceIsCurrent;
+    return navigation == generation && self.ownsEditor && self.initialSourceIsCurrent;
 }
 
 - (void)selectedSource:(NSString *)source navigation:(NSUInteger)navigation inEditor:(NSView *)view {

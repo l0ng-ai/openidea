@@ -44,6 +44,13 @@ static void expiryRegression(NSView *owner) {
         (void)navigation;
         (void)event;
     }];
+    prime(gate, owner, 9);
+    [gate setValue:@(NSProcessInfo.processInfo.systemUptime + 1) forKey:@"deadline"];
+    assert([gate canExecuteNavigation:9 inEditor:owner]);
+    gate.sourceValid = NO;
+    assert(![gate canExecuteNavigation:9 inEditor:owner]);
+    [gate unchangedInEditor:owner navigation:9];
+    assert(![gate valueForKey:@"pending"]);
     prime(gate, owner, 1);
     [gate expire:1];
     assert(![gate valueForKey:@"pending"]);
