@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { editorService, type EditorInput, type EditorService } from "@/workbench/contributions";
 import { executeAction } from "@/platform/actions";
+import { emptyDraft, type ComposerDraft } from "./composerModel";
 import {
   activateTaskWindows,
   moveTaskToWindow,
@@ -14,7 +15,7 @@ const CHILD = "editor-main-3";
 const backend = vi.hoisted(() => ({
   label: "main",
   serviceOverride: undefined as EditorService | undefined,
-  subscribers: new Set<() => void>(),
+  subscribers: new Set<(state?: unknown, prev?: unknown) => void>(),
   receive: undefined as ((event: { payload: unknown }) => void) | undefined,
   destroyed: undefined as (() => void) | undefined,
   focusChanged: undefined as ((event: { payload: boolean }) => void) | undefined,
@@ -25,7 +26,7 @@ const backend = vi.hoisted(() => ({
     error: null as string | null,
     entries: new Map<string, unknown[]>([["running-task", []]]),
     entryLoads: new Map<string, { error: string | null }>(),
-    composers: new Map(),
+    composers: new Map<string, ComposerDraft>(),
     tasks: new Map([["running-task", { status: "running", title: "Fix the build" }]]),
     docked: null as string | null,
     unread: new Set<string>(),
@@ -101,13 +102,13 @@ vi.mock("@/workbench/contributions", () => ({
   notifications: () => ({ notify: backend.notify }),
 }));
 vi.mock("./store", () => ({
-  composerDraft: () => backend.draft,
+  composerDraft: (key: string) => backend.state.composers.get(key) ?? backend.draft,
   updateComposer: backend.updateComposer,
   loadEntries: backend.loadEntries,
   openTask: backend.openTask,
   openHome: backend.openHome,
   useAgents: {
-    subscribe: (fn: () => void) => {
+    subscribe: (fn: (state?: unknown, prev?: unknown) => void) => {
       backend.subscribers.add(fn);
       return () => backend.subscribers.delete(fn);
     },
@@ -119,6 +120,7 @@ vi.mock("./store", () => ({
 let stop: () => void;
 beforeEach(async () => {
   vi.clearAllMocks();
+  backend.updateComposer.mockReset();
   backend.label = "main";
   backend.serviceOverride = undefined;
   backend.subscribers.clear();
@@ -126,6 +128,7 @@ beforeEach(async () => {
   backend.state.error = null;
   backend.state.entries = new Map([["running-task", []]]);
   backend.state.entryLoads = new Map();
+  backend.state.composers = new Map();
   backend.state.docked = null;
   backend.state.unread = new Set();
   backend.destroyed = undefined;
@@ -373,6 +376,72 @@ describe("preparing the child's conversation", () => {
     const draft = { ...backend.draft, text: "Typed in the child @a.ts" };
     receive({ type: "draftSnapshot", task: "running-task", draft });
     expect(backend.updateComposer).toHaveBeenCalledWith("running-task", draft);
+    expect(backend.emit).not.toHaveBeenCalled();
+  });
+
+  function mirrorComposerStore() {
+    backend.updateComposer.mockImplementation((task: string, patch: Partial<ComposerDraft>) => {
+      const previous = { ...backend.state };
+      const composers = new Map(backend.state.composers);
+      composers.set(task, { ...(composers.get(task) ?? emptyDraft()), ...patch });
+      backend.state.composers = composers;
+      backend.subscribers.forEach((fn) => fn(backend.state, previous));
+    });
+  }
+
+  const roundTrip = (draft: ComposerDraft) => JSON.parse(JSON.stringify(draft)) as ComposerDraft;
+  const staleDraft = (): ComposerDraft => ({
+    text: "Stale draft",
+    files: [],
+    images: [],
+    swarm: true,
+    targetProvider: "codex",
+    targetConfig: [{ id: "model", value: "o3" }],
+    removedEditor: { path: "/project/old.ts", untilSend: true },
+  });
+
+  it("applies the parent snapshot over a preloaded localStorage draft and clears omitted options", async () => {
+    await child();
+    const stale = staleDraft();
+    const image = { mimeType: "image/png", data: "base64png", name: "shot.png", inlineNumber: 1 };
+    const snapshot = roundTrip({
+      ...emptyDraft(),
+      text: "[Image #1] Fresh parent draft",
+      files: [{ path: "/project/b.ts", rel: "b.ts" }],
+      images: [image],
+    });
+    backend.state.composers.set("running-task", stale);
+    mirrorComposerStore();
+    stop = activateTaskWindows();
+    backend.emit.mockClear();
+    backend.activeInput?.({ ...input, data: { task: "running-task", draft: snapshot } });
+    expect(backend.updateComposer).toHaveBeenCalledOnce();
+    expect(backend.state.composers.get("running-task")).toEqual({ ...emptyDraft(), ...snapshot });
+    expect(backend.emit).toHaveBeenCalledOnce();
+    expect(backend.emit).toHaveBeenCalledWith("main", TASK_WINDOW, {
+      type: "draft",
+      task: "running-task",
+      label: CHILD,
+      draft: snapshot,
+    });
+    backend.updateComposer.mockClear();
+    backend.activeInput?.({ ...input, data: { task: "running-task", draft: stale } });
+    expect(backend.updateComposer).not.toHaveBeenCalled();
+  });
+
+  it("keeps preloaded draft when snapshot is absent and clears omitted fields on later draftSnapshot", async () => {
+    await child();
+    const stale = staleDraft();
+    backend.state.composers.set("running-task", stale);
+    mirrorComposerStore();
+    stop = activateTaskWindows();
+    backend.activeInput?.({ kind: "agent-session", key: "agent:running-task", data: { task: "running-task" } });
+    expect(backend.updateComposer).not.toHaveBeenCalled();
+    expect(backend.state.composers.get("running-task")).toEqual(stale);
+    backend.emit.mockClear();
+    const next = roundTrip({ ...emptyDraft(), text: "Cleared @a.ts" });
+    receive({ type: "draftSnapshot", task: "running-task", draft: next });
+    expect(backend.state.composers.get("running-task")).toEqual({ ...emptyDraft(), ...next });
     expect(backend.emit).not.toHaveBeenCalled();
   });
 
