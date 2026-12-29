@@ -21136,6 +21136,8 @@ export type PythonSettings = {
 	 *  unless the run sets it); off: matplotlib's own window.
 	 */
 	showPlotsInToolWindow?: boolean,
+	/**  Run the Python Console in IPython when the interpreter has it installed; off: a plain interpreter. */
+	useIpython?: boolean,
 };
 
 /**  A name that shadows a binding from an enclosing scope. */
