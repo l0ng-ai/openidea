@@ -32,10 +32,20 @@ import {
   type EditorDocContext,
   type TextEditorHandle,
 } from "@/editor/api";
+import { updateFocusedContext, clearFocusedContext, type FocusedEditorContext } from "@/editor/focusedContext";
+import { insertionContext } from "../cm/literals";
 import { showContextMenu } from "@/ui";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { usePlatform } from "@/platform/platformInfo";
 import { alignScrollOnWayland } from "../cm/alignScrollOnWayland";
-import { appearanceEffects, baseExtensions, compartments, contributionExtensions, prefsOf } from "../cm/setup";
+import {
+  appearanceEffects,
+  baseExtensions,
+  compartments,
+  contributionExtensions,
+  prefsOf,
+  type BuiltContributions,
+} from "../cm/setup";
 import {
   effectiveAppearance,
   fontZoomVersion,
@@ -51,6 +61,7 @@ import { keepRevealed, revealAnchor } from "../cm/revealAnchor";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
 import { isRemote } from "../cm/lineMarks";
+import { followLinkedSaveCleanup } from "../cm/saveCleanupHistory";
 import { restoresVcsText, type DocModel } from "./document";
 import { TransientDoc } from "./transient";
 import type { WorkspaceHistoryTarget } from "./workspaceHistory";
@@ -142,6 +153,7 @@ export class EditorSlot {
   /** First visible line (0-based) when the view was last unmounted. */
   private savedTopLine: number | undefined;
   private contributionsVersion: number;
+  private readonly contributions: BuiltContributions = new Map();
   disposed = false;
   /** Focus the view as soon as it is mounted. */
   wantsFocus = false;
@@ -187,6 +199,7 @@ export class EditorSlot {
           wrapOverride: model.softWrapOverride,
           renderedDocsOverride: model.renderedDocsOverride,
           extra: this.slotExtensions(),
+          contributions: contributionExtensions(model.ctx(), this.contributions),
         }),
       ],
     });
@@ -266,6 +279,21 @@ export class EditorSlot {
     return true;
   }
 
+  private readonly readContext = (): FocusedEditorContext | null | undefined => {
+    const view = this.view;
+    if (!view?.hasFocus || this.disposed || this.model.closed || this.model.virtual || isVirtualUri(this.model.path))
+      return null;
+    if (this.transient.active) return undefined;
+    return {
+      view,
+      doc: this.model.doc,
+      path: this.model.path,
+      language: this.model.getMeta().language,
+      context: insertionContext(view.state, view.state.selection.main.head),
+      documentVersion: this.model.changeCounter,
+    };
+  };
+
   private slotExtensions() {
     return [
       usePlatform.getState().os === "linux" ? alignScrollOnWayland : [],
@@ -274,8 +302,14 @@ export class EditorSlot {
       EditorView.updateListener.of((u) => {
         for (const l of this.listeners) l(u);
         if (u.focusChanged) {
-          if (u.view.hasFocus) this.host.onFocus(this);
-          else this.host.onBlur(this);
+          if (u.view.hasFocus) {
+            this.host.onFocus(this);
+            // Document updates publish after the model accepts this transaction below.
+            if (!u.docChanged) updateFocusedContext(this.readContext);
+          } else {
+            clearFocusedContext(this.readContext);
+            this.host.onBlur(this);
+          }
         }
       }),
       Prec.highest(keymap.of([{ key: "Escape", run: () => this.host.onEscape?.(this) ?? false }])),
@@ -283,6 +317,7 @@ export class EditorSlot {
       // Ahead of the shared `document.body` parent (the tooltip space still comes from it).
       this.tooltipLayer ? Prec.highest(tooltips({ parent: this.tooltipLayer })) : [],
       EditorView.domEventObservers({
+        blur: () => clearFocusedContext(this.readContext),
         scroll: (_e, view) => {
           if (view === this.view) this.scrollPos = { top: view.scrollDOM.scrollTop, left: view.scrollDOM.scrollLeft };
         },
@@ -371,6 +406,7 @@ export class EditorSlot {
   unmount(keep = true) {
     const view = this.view;
     if (!view) return;
+    clearFocusedContext(this.readContext);
     this.restoreTransient(view);
     if (this.handle) _removeEditor(this.handle);
     this.handle = null;
@@ -462,7 +498,14 @@ export class EditorSlot {
       if (tr.selection || tr.docChanged) selection = true;
     }
     if (reindented) this.model.redetectIndent();
+    // After model.onLocal (so a changed buffer has its actual revision), not
+    // the animation-frame status notification. Async parser/reconfiguration
+    // transactions can resolve unknown or change language without moving.
+    if (view === this.view && view.hasFocus && !trs.some((tr) => tr.annotation(transientChange))) {
+      updateFocusedContext(this.readContext);
+    }
     if (selection) this.host.onSelection(this, navigatedFrom, vimOnlyJump);
+    followLinkedSaveCleanup(trs, view);
   }
 
   /** Applies a transaction as if the user made it (synced, undoable). */
@@ -475,6 +518,7 @@ export class EditorSlot {
     this.stored = tr.state;
     if (tr.docChanged) this.model.onLocal(tr.changes, this, restoresVcsText(tr), isRemote(tr));
     if (rewritesIndents(tr)) this.model.redetectIndent();
+    followLinkedSaveCleanup([tr], { state: this.stored, dispatch: (next) => this.dispatchLocal(next) });
   }
 
   /** Removes a composition's temporary preedit before the view is detached or discarded. */
@@ -508,12 +552,15 @@ export class EditorSlot {
     if (this.handle) this.handle.ctx = this.model.ctx();
   }
 
-  /** Re-applies editor contributions if the registry changed since this state was built. */
+  /** Applies what was registered and removed since; `force` rebuilds all, for a changed document context. */
   syncContributions(force = false) {
     const version = this.model.manager.contributionsVersion;
     if (!force && version === this.contributionsVersion) return;
     this.contributionsVersion = version;
-    this.reconfigure([compartments.contributions.reconfigure(contributionExtensions(this.model.ctx()))]);
+    if (force) this.contributions.clear();
+    this.reconfigure([
+      compartments.contributions.reconfigure(contributionExtensions(this.model.ctx(), this.contributions)),
+    ]);
   }
 
   // --- selection --------------------------------------------------------------

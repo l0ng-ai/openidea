@@ -16,14 +16,6 @@ import { checkoutBranch, checkoutDetached, newBranch, rebaseOnto } from "./branc
 import { openUrl } from "./issueLinks";
 import { commitWebUrl } from "./model";
 import { remoteWebSource } from "./remoteUrl";
-import {
-  commitChangelist,
-  deleteChangelist,
-  editChangelist,
-  newChangelist,
-  setActiveChangelist,
-  showMoveToChangelist,
-} from "./changelistsUi";
 import { useChangelists } from "./changelists";
 import { commitWindowFocused, currentChangeTree } from "./actions";
 import { selectedChangeNodes, stagingPatchEntries } from "./changes";
@@ -53,39 +45,48 @@ import {
   showResetDialog,
   showTagDialog,
 } from "./operations";
-import {
-  dropCommits,
-  editCommitMessage,
-  interactivelyRebaseFrom,
-  prepareFixup,
-  squashCommits,
-  undoCommit,
-} from "./rebase";
-import {
-  copyChangesAsPatch,
-  showApplyPatch,
-  showCreatePatchForChanges,
-  showCreatePatchForCommits,
-  type PatchSelection,
-} from "./patches";
-import {
-  copyShelfPatch,
-  createShelfPatch,
-  deleteShelf,
-  importShelfPatches,
-  loadShelves,
-  renameShelf,
-  shelveChanges,
-  shelveSilently,
-  shelfTarget,
-  showShelf,
-  showShelfDiff,
-  unshelve,
-  unshelveSilently,
-} from "./shelf";
+import type { PatchSelection } from "./patches";
+import { shelfTarget } from "./shelfState";
 import { currentRepo, currentRepoRoot, focusRepo, useVcs } from "./store";
 import { refreshLogView } from "./logRefresh";
 import type { PatchDiffRequest } from "./patchDiff";
+import { loadShelves } from "./shelfLoading";
+import { lazyFunction } from "@/platform/lazyFunction";
+
+const changelistsUiModule = () => import("./changelistsUi");
+const commitChangelist = lazyFunction(changelistsUiModule, "commitChangelist");
+const deleteChangelist = lazyFunction(changelistsUiModule, "deleteChangelist");
+const editChangelist = lazyFunction(changelistsUiModule, "editChangelist");
+const newChangelist = lazyFunction(changelistsUiModule, "newChangelist");
+const setActiveChangelist = lazyFunction(changelistsUiModule, "setActiveChangelist");
+const showMoveToChangelist = lazyFunction(changelistsUiModule, "showMoveToChangelist");
+
+const rebaseModule = () => import("./rebase");
+const dropCommits = lazyFunction(rebaseModule, "dropCommits");
+const editCommitMessage = lazyFunction(rebaseModule, "editCommitMessage");
+const interactivelyRebaseFrom = lazyFunction(rebaseModule, "interactivelyRebaseFrom");
+const prepareFixup = lazyFunction(rebaseModule, "prepareFixup");
+const squashCommits = lazyFunction(rebaseModule, "squashCommits");
+const undoCommit = lazyFunction(rebaseModule, "undoCommit");
+
+const patchesModule = () => import("./patches");
+const copyChangesAsPatch = lazyFunction(patchesModule, "copyChangesAsPatch");
+const showApplyPatch = lazyFunction(patchesModule, "showApplyPatch");
+const showCreatePatchForChanges = lazyFunction(patchesModule, "showCreatePatchForChanges");
+const showCreatePatchForCommits = lazyFunction(patchesModule, "showCreatePatchForCommits");
+
+const shelfModule = () => import("./shelf");
+const copyShelfPatch = lazyFunction(shelfModule, "copyShelfPatch");
+const createShelfPatch = lazyFunction(shelfModule, "createShelfPatch");
+const deleteShelf = lazyFunction(shelfModule, "deleteShelf");
+const importShelfPatches = lazyFunction(shelfModule, "importShelfPatches");
+const renameShelf = lazyFunction(shelfModule, "renameShelf");
+const shelveChanges = lazyFunction(shelfModule, "shelveChanges");
+const shelveSilently = lazyFunction(shelfModule, "shelveSilently");
+const showShelf = lazyFunction(shelfModule, "showShelf");
+const showShelfDiff = lazyFunction(shelfModule, "showShelfDiff");
+const unshelve = lazyFunction(shelfModule, "unshelve");
+const unshelveSilently = lazyFunction(shelfModule, "unshelveSilently");
 
 const VCS = "vcsAvailable";
 const IN_GIT_LOG = "(vcsAvailable || projectOpen) && (activeToolWindow == git || vcsLogFocus)";

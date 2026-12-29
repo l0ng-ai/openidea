@@ -82,6 +82,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "terminal.overrideIdeShortcuts",
   "terminal.highlightHyperlinks",
   "terminal.runCommandsUsingIde",
+  "terminal.completionPopup",
   "terminal.optionAsMeta",
   "terminal.escapeToEditor",
   "terminal.cursorShape",

@@ -331,6 +331,95 @@ fn storage_quota_counts_utf8_keys_and_values_and_preserves_data_on_failure() {
 }
 
 #[test]
+fn settings_get_caches_schema_by_ui_revision_and_uses_single_key_lookup() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct CountingWorkspace {
+        full_map_calls: AtomicUsize,
+        single_key_calls: AtomicUsize,
+        value: Mutex<serde_json::Value>,
+    }
+
+    impl PluginWorkspace for CountingWorkspace {
+        fn projects(&self) -> Vec<PathBuf> {
+            Vec::new()
+        }
+        fn buffer_text(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn document(&self, _: &Path) -> Option<(u64, String)> {
+            None
+        }
+        fn apply_edits(&self, _: &Path, _: u64, _: &[TextEdit], _: bool) -> Result<u64, HostError> {
+            Err(HostError::NotFound("unused".into()))
+        }
+        fn trusted(&self, _: &Path) -> bool {
+            true
+        }
+        fn project_of(&self, _: &str) -> Option<PathBuf> {
+            None
+        }
+        fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+            Ok(())
+        }
+        fn plugin_settings(&self, _: &str, _: Option<&Path>) -> serde_json::Map<String, serde_json::Value> {
+            self.full_map_calls.fetch_add(1, Ordering::Relaxed);
+            serde_json::Map::new()
+        }
+        fn plugin_setting(&self, _: &str, _: Option<&Path>, key: &str) -> Option<serde_json::Value> {
+            self.single_key_calls.fetch_add(1, Ordering::Relaxed);
+            (key == "enabled").then(|| self.value.lock().clone())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let api = api(tmp.path(), Arc::default());
+    let workspace = Arc::new(CountingWorkspace {
+        full_map_calls: AtomicUsize::new(0),
+        single_key_calls: AtomicUsize::new(0),
+        value: Mutex::new(serde_json::json!(true)),
+    });
+    *api.shared.workspace.write() = Some(workspace.clone());
+
+    let decl = |default_val: bool| ide_extension::UiContribution {
+        plugin_id: api.id().into(),
+        point: super::super::ui_points::SETTINGS.into(),
+        key: "settings".into(),
+        decl: serde_json::json!({
+            "properties": [
+                {
+                    "key": "enabled",
+                    "type": "boolean",
+                    "title": "Enabled",
+                    "default": default_val
+                },
+                {
+                    "key": "fallback",
+                    "type": "boolean",
+                    "title": "Fallback",
+                    "default": default_val
+                }
+            ]
+        }),
+    };
+
+    let first_guard = api.shared.ui.insert(decl(false));
+    assert_eq!(api.setting(None, "enabled").as_deref(), Some("true"));
+    assert_eq!(api.setting(None, "fallback").as_deref(), Some("false"));
+    assert_eq!(workspace.full_map_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(workspace.single_key_calls.load(Ordering::Relaxed), 2);
+    let rev1 = api.shared.setting_schemas.read().get(api.id()).unwrap().0;
+    assert_eq!(rev1, api.shared.ui.revision());
+
+    // Dropping and re-registering bumps UiStore revision and refreshes the cached schema.
+    drop(first_guard);
+    let _second_guard = api.shared.ui.insert(decl(true));
+    assert_eq!(api.setting(None, "fallback").as_deref(), Some("true"));
+    let rev2 = api.shared.setting_schemas.read().get(api.id()).unwrap().0;
+    assert_ne!(rev1, rev2);
+}
+
+#[test]
 fn notification_actions_run_the_plugins_own_commands() {
     let tmp = tempfile::tempdir().unwrap();
     let api = api(tmp.path(), Arc::default());
@@ -719,6 +808,29 @@ fn run_process_returns_output_when_descendant_holds_pipe() {
     assert_eq!(out.status, Some(0));
     assert_eq!(out.stdout.trim(), "done");
     assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+/// Only new variables may be added: the IDE's own PAC proxy must not take a proxy's name.
+#[cfg(unix)]
+#[test]
+fn a_process_call_may_name_a_proxy_over_the_pac_forwarder() {
+    use ide_core::proxy_settings::{ProxyMode, ProxySettings, set_proxy};
+    let _alone = crate::shell_env::tests::PROXY.lock();
+    crate::shell_env::tests::use_forwarder();
+    let tmp = tempfile::tempdir().unwrap();
+    let run = || {
+        let mut cmd = shell("echo $HTTPS_PROXY $https_proxy");
+        cmd.env = vec![("HTTPS_PROXY".into(), "http://mine:1".into())];
+        shell_api(tmp.path()).run_process(cmd, None, None, &CancellationToken::new(), Duration::from_secs(5))
+    };
+    // The user's manual proxy is not the plugin's to replace.
+    set_proxy(ProxySettings { mode: ProxyMode::Manual, host: "manual".into(), ..Default::default() });
+    let refused = run();
+    set_proxy(ProxySettings::default());
+    assert!(matches!(&refused, Err(HostError::Invalid(why)) if why.contains("already exists")), "{refused:?}");
+    if !ide_core::proxy_settings::PROXY_ENV.iter().any(|n| ide_core::process::host_var_os(n).is_some()) {
+        assert_eq!(run().unwrap().stdout, "http://mine:1\n");
+    }
 }
 
 #[cfg(unix)]

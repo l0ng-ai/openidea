@@ -166,7 +166,7 @@ export interface ActionItem {
   category?: string;
   icon?: string;
   /** Provider-owned activation; does not look up a potentially colliding global action ID. */
-  run?: (ctx: import("@/platform/context").ContextKeys) => void | Promise<void>;
+  run?: (ctx: import("@/platform/context").ContextKeys) => void | Promise<unknown>;
   description?: string;
   enabled: boolean;
   indices: number[];

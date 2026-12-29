@@ -335,6 +335,82 @@ describe("postfix target", () => {
     expect(await target("typescript", "foo")).toBeNull();
     expect(await target("typescript", "  .if")).toBeNull();
     expect(await target("typescript", "x = 1.")).toBeNull();
+    expect(await target("python", "def is_prime(origin_number):\n    origin_number < 2.")).toBeNull();
+  });
+
+  it("widens expressions ending with a numeric literal when a postfix key follows (#14275)", async () => {
+    const pyIf = postfixTemplatesFor("python").find((x) => x.key === "if")!;
+    const pyBooleanIf: PostfixTemplate = { ...pyIf, expressionTypes: ["boolean"] };
+    const pyTargets = await Promise.all(
+      ["i", "if"].map((suffix) => target("python", `def is_prime(origin_number):\n    origin_number < 2.${suffix}`)),
+    );
+    for (const pyTarget of pyTargets) {
+      expect(pyTarget?.candidates.map((c) => [c.text, c.statement, c.expressionType])).toEqual([
+        ["2", false, "number"],
+        ["origin_number < 2", true, "boolean"],
+      ]);
+      expect(candidatesFor(pyIf, pyTarget!).map((c) => c.text)).toEqual(["origin_number < 2"]);
+      expect(candidatesFor(pyBooleanIf, pyTarget!).map((c) => c.text)).toEqual(["origin_number < 2"]);
+    }
+
+    const javaIf = postfixTemplatesFor("java").find((x) => x.key === "if")!;
+    const javaBooleanIf: PostfixTemplate = { ...javaIf, expressionTypes: ["boolean"] };
+    const javaTargets = await Promise.all(
+      ["i", "if"].map((suffix) => target("java", `class A { void f(int x) {\n  x < 2.${suffix}`)),
+    );
+    for (const javaTarget of javaTargets) {
+      expect(javaTarget?.candidates.map((c) => [c.text, c.statement, c.expressionType])).toEqual([
+        ["2", false, "number"],
+        ["x < 2", true, "boolean"],
+      ]);
+      expect(candidatesFor(javaIf, javaTarget!).map((c) => c.text)).toEqual(["x < 2"]);
+      expect(candidatesFor(javaBooleanIf, javaTarget!).map((c) => c.text)).toEqual(["x < 2"]);
+    }
+
+    const tsTarget = await target("typescript", "x < 2.if");
+    expect(tsTarget?.candidates.map((c) => [c.text, c.statement, c.expressionType])).toEqual([
+      ["2", false, "number"],
+      ["x < 2", true, "boolean"],
+    ]);
+
+    const goTarget = await target("go", "func f(x int) {\n\tx < 2.if");
+    expect(goTarget?.candidates.map((c) => [c.text, c.statement, c.expressionType])).toEqual([
+      ["2", false, "number"],
+      ["x < 2", true, "boolean"],
+    ]);
+
+    const rustTarget = await target("rust", "fn f(x: i32) {\n    x < 2.if");
+    expect(rustTarget?.candidates.map((c) => [c.text, c.statement, c.expressionType])).toEqual([
+      ["2", false, "number"],
+      ["x < 2", true, "boolean"],
+    ]);
+
+    const kotlinTarget = await target("kotlin", "fun f(x: Int) {\n  x < 2.if");
+    expect(kotlinTarget?.candidates.map((c) => [c.text, c.statement, c.expressionType])).toEqual([
+      ["2", false, "number"],
+      ["x < 2", true, "boolean"],
+    ]);
+
+    // Trailing lines after the caret must not prevent widening when the lexer reads `2.` as a float.
+    const pySupport = await findLanguageDescription("Python", "")!.load();
+    const pyPrefix = "def is_prime(origin_number):\n    origin_number < 2.if";
+    const pyWithAfter = completedSyntaxState(
+      EditorState.create({ doc: `${pyPrefix}\n    return True`, extensions: [pySupport] }),
+    );
+    expect(findPostfixTarget(pyWithAfter, pyPrefix.length, "python")?.candidates.map((c) => c.text)).toEqual([
+      "2",
+      "origin_number < 2",
+    ]);
+
+    const javaSupport = await findLanguageDescription("Java", "")!.load();
+    const javaPrefix = "class A { void f(int x) {\n  x < 2.if";
+    const javaWithAfter = completedSyntaxState(
+      EditorState.create({ doc: `${javaPrefix}\n  return;\n} }`, extensions: [javaSupport] }),
+    );
+    expect(findPostfixTarget(javaWithAfter, javaPrefix.length, "java")?.candidates.map((c) => c.text)).toEqual([
+      "2",
+      "x < 2",
+    ]);
   });
 
   it("expands with $EXPR$ and a suggested name", () => {

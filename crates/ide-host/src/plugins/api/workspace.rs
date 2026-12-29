@@ -49,6 +49,28 @@ impl HostWorkspace {
     fn open_document(&self, path: &Path) -> Option<(Arc<crate::project::Project>, ide_core::DocId)> {
         self.projects().into_iter().find_map(|p| p.documents.by_path(path).map(|doc| (p, doc)))
     }
+
+    fn read_effective_settings<R>(
+        &self,
+        root: Option<&Path>,
+        read: impl FnOnce(&ide_core::settings::Settings) -> R,
+    ) -> Option<R> {
+        let host = self.0.upgrade()?;
+        let Some(root) = root else {
+            return Some(host.global_settings.read_effective(read));
+        };
+        let projects = host.projects();
+        if let Some(project) = projects.iter().find(|project| project.root == root) {
+            return Some(project.settings.read_effective(read));
+        }
+        if let Some(project) = projects
+            .iter()
+            .find(|project| crate::project::workspace_member_roots(&project.root).iter().any(|member| member == root))
+        {
+            return Some(project.settings.read_effective(read));
+        }
+        Some(host.global_settings.read_effective(read))
+    }
 }
 
 impl PluginWorkspace for HostWorkspace {
@@ -667,16 +689,14 @@ impl PluginWorkspace for HostWorkspace {
     }
 
     fn plugin_settings(&self, plugin: &str, root: Option<&Path>) -> serde_json::Map<String, serde_json::Value> {
-        let Some(host) = self.0.upgrade() else { return serde_json::Map::new() };
-        // A member root reads the settings of the group's project, like the
-        // group's own root does.
-        let settings = match root.and_then(|r| host.projects().into_iter().find(|p| p.root == r)) {
-            Some(p) => p.settings.effective(),
-            None => match root.map(|r| HostWorkspace::project_covering(self, r)) {
-                Some(Some(p)) => p.settings.effective(),
-                _ => host.global_settings.effective(),
-            },
-        };
-        settings.plugins.get(plugin).cloned().unwrap_or_default()
+        self.read_effective_settings(root, |settings| settings.plugins.get(plugin).cloned().unwrap_or_default())
+            .unwrap_or_default()
+    }
+
+    fn plugin_setting(&self, plugin: &str, root: Option<&Path>, key: &str) -> Option<serde_json::Value> {
+        self.read_effective_settings(root, |settings| {
+            settings.plugins.get(plugin).and_then(|entries| entries.get(key)).cloned()
+        })
+        .flatten()
     }
 }

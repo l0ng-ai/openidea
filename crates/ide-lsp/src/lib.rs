@@ -39,6 +39,7 @@ mod notebook;
 mod phoxite;
 mod plugin_requests;
 mod pull;
+mod python_lsp;
 mod razor;
 mod roslyn;
 mod scope;
@@ -153,6 +154,9 @@ fn did_change_content(
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a request waits for a server that is still initializing.
 const START_WAIT: Duration = Duration::from_secs(10);
+/// Once a matching server is ready, how much longer a request waits for still-starting
+/// siblings so a nearly-ready one can contribute to the merged result.
+const READY_GRACE: Duration = Duration::from_millis(200);
 /// File moves may start a server (jdtls takes a while to import).
 const FILE_OP_START_WAIT: Duration = Duration::from_secs(20);
 /// Files of a moved folder looked at to find the languages involved.
@@ -2084,7 +2088,28 @@ impl LspManager {
         if self.shutting_down.load(Ordering::Acquire) {
             return;
         }
+        // Read the stderr of this instance before `on_closed` retires it: a new instance may
+        // start and clear the buffer before the notice below is emitted.
+        let python_out_of_memory = python_lsp::SERVERS.contains(&server.name.as_str())
+            && server.stderr_contains(python_lsp::HEAP_OUT_OF_MEMORY);
         let Some(delay) = server.on_closed(generation, &self.sink, code) else { return };
+        if server.name == jdtls::SERVER
+            && code == Some(jdtls::OUT_OF_MEMORY_EXIT)
+            && self.first_message(&server.name, jdtls::OUT_OF_MEMORY)
+        {
+            self.sink.emit(ide_core::IdeEvent::Notify {
+                level: ide_core::event::NotifyLevel::Error,
+                title: "Java language server ran out of memory".into(),
+                body: Some(jdtls::OUT_OF_MEMORY.into()),
+            });
+        }
+        if python_out_of_memory && self.first_message(&server.name, python_lsp::OUT_OF_MEMORY) {
+            self.sink.emit(ide_core::IdeEvent::Notify {
+                level: ide_core::event::NotifyLevel::Error,
+                title: "Python language server ran out of memory".into(),
+                body: Some(python_lsp::OUT_OF_MEMORY.into()),
+            });
+        }
         self.file_watch_roots_changed();
         if server.config.dynamic_documents {
             self.document_selectors_changed();
@@ -2564,12 +2589,20 @@ impl LspManager {
     /// Sends the documents open on instance `generation` of `server` again, as a `didChange`
     /// with their unchanged text, so the server parses them with the settings it just read.
     pub(crate) fn resync_documents(&self, server: &Server, generation: u64) {
+        self.resync_documents_except(server, generation, None);
+    }
+
+    /// [`Self::resync_documents`] without `except`, which was just saved and already notified.
+    fn resync_documents_except(&self, server: &Server, generation: u64, except: Option<DocId>) {
         let Some(run) = server.running_gen(generation) else { return };
         if run.caps.read().sync == SyncKind::None {
             return;
         }
         let mut docs = self.docs.lock();
-        for d in docs.values_mut().filter(|d| d.notebook.is_none()) {
+        for (id, d) in docs.iter_mut() {
+            if Some(*id) == except || d.notebook.is_some() {
+                continue;
+            }
             if !d.servers.iter().any(|a| a.server.id == server.id && a.opened_gen == Some(generation)) {
                 continue;
             }
@@ -2581,6 +2614,24 @@ impl LspManager {
             if let Err(e) = run.peer.notify("textDocument/didChange", params) {
                 tracing::debug!("{}: didChange: {e}", server.name);
             }
+        }
+    }
+
+    /// Re-sends the open documents of servers attached to an editor over TCP (Godot's) when an
+    /// IDE window regains focus. Such an editor scans the project when its window is focused and
+    /// only publishes diagnostics for the documents it receives.
+    pub fn recheck_editor_attached_documents(&self) {
+        let servers: Vec<Arc<Server>> = self.servers.lock().clone();
+        for server in servers {
+            if server.config.connect.is_none() {
+                continue;
+            }
+            let Some(run) = server.running() else { continue };
+            if run.caps.read().has("diagnosticProvider") {
+                continue;
+            }
+            let generation = run.generation;
+            self.resync_documents(&server, generation);
         }
     }
 
@@ -2626,10 +2677,16 @@ impl LspManager {
         if d.text.as_str() != text {
             Arc::make_mut(&mut d.text).set(text);
         }
+        let mut recheck = Vec::new();
         for a in &d.servers {
             let Some(run) = a.server.running() else { continue };
             if a.opened_gen != Some(run.generation) {
                 continue;
+            }
+            // An editor-attached server (Godot) only publishes diagnostics for the documents
+            // it is sent; after a save the other open files may now be valid.
+            if a.server.config.connect.is_some() && !run.caps.read().has("diagnosticProvider") {
+                recheck.push((a.server.clone(), run.generation));
             }
             let Some(include_text) = run.caps.read().save else { continue };
             let mut params = json!({ "textDocument": { "uri": d.uri } });
@@ -2642,6 +2699,9 @@ impl LspManager {
         }
         let asmdef_path = ide_language::unity_asmdef::kind_for_path(&d.path).is_some().then(|| d.path.clone());
         drop(docs);
+        for (server, generation) in recheck {
+            self.resync_documents_except(&server, generation, Some(doc));
+        }
         if let Some(path) = asmdef_path {
             self.bump_workspace_revision();
             self.publish_asmdef_diagnostics(&path, text);
@@ -2772,6 +2832,42 @@ impl LspManager {
         servers.iter().zip(ready).filter_map(|(s, run)| Self::matching_target(s, run?, doc, &pred)).collect()
     }
 
+    /// [`Self::targets_for`] for popups at the caret, which the user asks for again with the next
+    /// key or pointer move: a server still starting [`READY_GRACE`] after the first match is left
+    /// out. Requests whose result stays or is applied (usages, rename, symbols) need every server.
+    async fn popup_targets_for(
+        &self,
+        servers: &[Arc<Server>],
+        doc: Option<(&LanguageId, &Path)>,
+        pred: impl Fn(&ServerCaps) -> bool,
+    ) -> Vec<Target> {
+        let mut waits: futures::stream::FuturesUnordered<_> = servers
+            .iter()
+            .enumerate()
+            .map(|(index, server)| async move { (index, server.wait_ready(START_WAIT).await) })
+            .collect();
+        let mut found: Vec<(usize, Target)> = Vec::new();
+        let mut deadline: Option<tokio::time::Instant> = None;
+        loop {
+            let next = match deadline {
+                Some(deadline) => match tokio::time::timeout_at(deadline, waits.next()).await {
+                    Ok(next) => next,
+                    Err(_) => break,
+                },
+                None => waits.next().await,
+            };
+            let Some((index, run)) = next else { break };
+            let Some(run) = run else { continue };
+            let Some(target) = Self::matching_target(&servers[index], run, doc, &pred) else { continue };
+            found.push((index, target));
+            if deadline.is_none() {
+                deadline = Some(tokio::time::Instant::now() + READY_GRACE);
+            }
+        }
+        found.sort_by_key(|(index, _)| *index);
+        found.into_iter().map(|(_, target)| target).collect()
+    }
+
     async fn doc_targets(
         &self,
         doc: DocId,
@@ -2779,6 +2875,23 @@ impl LspManager {
         pred: impl Fn(&ServerCaps) -> bool,
     ) -> IdeResult<(DocSnap, Vec<Target>)> {
         self.doc_targets_impl(doc, feature, pred, true).await
+    }
+
+    /// [`Self::doc_targets`] for a popup at the caret ([`Self::popup_targets_for`]).
+    async fn popup_targets(
+        &self,
+        doc: DocId,
+        feature: &str,
+        pred: impl Fn(&ServerCaps) -> bool,
+    ) -> IdeResult<(DocSnap, Vec<Target>)> {
+        self.restore_revision(doc);
+        let snap = self.snapshot(doc)?;
+        let about = Some((&snap.language, snap.path.as_path()));
+        let targets = self.popup_targets_for(&snap.servers, about, pred).await;
+        if targets.is_empty() {
+            return Err(unsupported(&snap.servers, feature));
+        }
+        Ok((snap, targets))
     }
 
     async fn doc_targets_impl(
@@ -2877,7 +2990,7 @@ impl LspManager {
         {
             return Ok(list);
         }
-        let (snap, targets) = match self.doc_targets(doc, "completion", |c| c.has("completionProvider")).await {
+        let (snap, targets) = match self.popup_targets(doc, "completion", |c| c.has("completionProvider")).await {
             Ok(found) => found,
             Err(_error) if asmdef.is_some() => return Ok(asmdef.expect("checked above")),
             Err(error) => return Err(error),
@@ -3026,7 +3139,7 @@ impl LspManager {
                 return Ok(Some(hover));
             }
         }
-        let (snap, targets) = self.doc_targets(doc, "hover", |c| c.has("hoverProvider")).await?;
+        let (snap, targets) = self.popup_targets(doc, "hover", |c| c.has("hoverProvider")).await?;
         let mut out = Outcome::new();
         for t in targets.iter().filter(|t| snap.asks(t, pos)) {
             let r: IdeResult<Option<lsp::Hover>> =
@@ -3056,7 +3169,7 @@ impl LspManager {
     }
 
     pub async fn signature_help(&self, doc: DocId, pos: Pos) -> IdeResult<Option<SignatureHelp>> {
-        let (snap, targets) = self.doc_targets(doc, "signature help", |c| c.has("signatureHelpProvider")).await?;
+        let (snap, targets) = self.popup_targets(doc, "signature help", |c| c.has("signatureHelpProvider")).await?;
         let mut out = Outcome::new();
         for t in targets.iter().filter(|t| snap.asks(t, pos)) {
             let mut params = snap.pos_params(t, pos);
@@ -4509,6 +4622,20 @@ impl LspManager {
         self.workspace_symbols_of(servers, query, cancel).await
     }
 
+    pub(crate) async fn target_symbols(
+        &self,
+        t: &Target,
+        query: &str,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> IdeResult<Vec<WorkspaceSymbol>> {
+        let params = json!({ "query": query });
+        let r = self
+            .call::<_, Option<lsp::WorkspaceSymbolResponse>>(t, "workspace/symbol", params, Some(cancel), timeout)
+            .await?;
+        Ok(r.map(|r| convert::workspace_symbols(&self.conv(t.enc()), r)).unwrap_or_default())
+    }
+
     pub(crate) async fn workspace_symbols_of(
         &self,
         servers: Vec<Arc<Server>>,
@@ -4521,29 +4648,14 @@ impl LspManager {
         }
         let requests = targets.iter().map(|t| {
             let cancel = &cancel;
-            async move {
-                let r = self
-                    .call::<_, Option<lsp::WorkspaceSymbolResponse>>(
-                        t,
-                        "workspace/symbol",
-                        json!({ "query": query }),
-                        Some(cancel),
-                        DEFAULT_TIMEOUT,
-                    )
-                    .await;
-                (t, r)
-            }
+            async move { (t, self.target_symbols(t, query, cancel, DEFAULT_TIMEOUT).await) }
         });
         let mut out = Outcome::new();
         for (t, r) in join_all(requests).await {
             match r {
-                Ok(r) => {
-                    let acc = out.value.get_or_insert_with(Vec::new);
-                    if let Some(r) = r {
-                        let syms = convert::workspace_symbols(&self.conv(t.enc()), r);
-                        self.note_virtual(&t.server, syms.iter().map(|s| s.location.uri.as_deref()));
-                        acc.extend(syms);
-                    }
+                Ok(syms) => {
+                    self.note_virtual(&t.server, syms.iter().map(|s| s.location.uri.as_deref()));
+                    out.value.get_or_insert_with(Vec::new).extend(syms);
                 }
                 Err(e) => out.fail(e),
             }
@@ -4556,6 +4668,18 @@ impl LspManager {
 
     pub async fn code_actions(&self, doc: DocId, range: Range, only: Vec<String>) -> IdeResult<Vec<CodeAction>> {
         self.query_code_actions(doc, range, only, None).await.map(|q| q.actions)
+    }
+
+    /// Like [`Self::code_actions`], only from servers that are already running and ready: never
+    /// waits for a server that is still starting.
+    pub async fn code_actions_now(&self, doc: DocId, range: Range, only: Vec<String>) -> IdeResult<Vec<CodeAction>> {
+        self.restore_revision(doc);
+        let snap = self.snapshot(doc)?;
+        let targets = self.doc_ready_now_targets(&snap, &snap.servers, |c| c.has("codeActionProvider"));
+        if targets.is_empty() {
+            return Err(unsupported(&snap.servers, "code actions"));
+        }
+        self.code_actions_for_targets(doc, &snap, &targets, range, &only, None).await.map(|q| q.actions)
     }
 
     /// Like [`Self::code_actions`], cancellable, with the servers' advertised kinds.
@@ -4581,6 +4705,18 @@ impl LspManager {
         cancel: Option<&CancellationToken>,
     ) -> IdeResult<CodeActionQuery> {
         let (snap, targets) = self.doc_targets(doc, "code actions", |c| c.has("codeActionProvider")).await?;
+        self.code_actions_for_targets(doc, &snap, &targets, range, &only, cancel).await
+    }
+
+    async fn code_actions_for_targets(
+        &self,
+        doc: DocId,
+        snap: &DocSnap,
+        targets: &[Target],
+        range: Range,
+        only: &[String],
+        cancel: Option<&CancellationToken>,
+    ) -> IdeResult<CodeActionQuery> {
         let advertised_kinds = targets.iter().try_fold(Vec::<String>::new(), |mut acc, t| {
             for k in t.caps().code_action_kinds()? {
                 if !acc.contains(&k) {
@@ -4589,7 +4725,7 @@ impl LspManager {
             }
             Some(acc)
         });
-        let with_diagnostics = !source_actions_only(&only);
+        let with_diagnostics = !source_actions_only(only);
         let requests = targets.iter().map(|t| {
             let lsp_range = snap.range(t, range);
             let diagnostics: Vec<lsp::Diagnostic> = if with_diagnostics {
@@ -5842,7 +5978,8 @@ impl LspManager {
             self.call(target, "textDocument/formatting", params, None, DEFAULT_TIMEOUT).await?;
         let text = Arc::new(DocText::new(text));
         let converter = Conv::new(target.enc(), |_| Some(text.clone()));
-        Ok(converter.text_edits(&path_to_snapshot, edits.unwrap_or_default()))
+        let edits = converter.text_edits(&path_to_snapshot, edits.unwrap_or_default());
+        Ok(jdtls::keep_first_column_comments(&target.server.effective_config(), text.as_str(), edits))
     }
 
     pub async fn format(&self, doc: DocId, range: Option<Range>, options: FormatOptions) -> IdeResult<Vec<TextEdit>> {
@@ -5871,7 +6008,8 @@ impl LspManager {
         }
         let timeout = if options.lsp_only { ON_TYPE_FORMAT_TIMEOUT } else { DEFAULT_TIMEOUT };
         let edits: Option<Vec<lsp::TextEdit>> = self.call(t, method, params, None, timeout).await?;
-        Ok(self.conv(t.enc()).text_edits(&snap.path, edits.unwrap_or_default()))
+        let edits = self.conv(t.enc()).text_edits(&snap.path, edits.unwrap_or_default());
+        Ok(jdtls::keep_first_column_comments(&t.server.effective_config(), snap.text.as_str(), edits))
     }
 
     pub async fn inlay_hints(&self, doc: DocId, range: Range) -> IdeResult<Vec<InlayHint>> {
@@ -6496,8 +6634,8 @@ impl LspManager {
         Ok(found)
     }
 
-    /// Whether the archive behind a cached library class changed since it was read.
-    /// Stats the archive: call from a blocking worker.
+    /// Whether the archive (or class file) behind a cached class changed since it was read.
+    /// Stats it: call from a blocking worker.
     pub fn library_class_changed(&self, uri: &str) -> bool {
         let Some(stamp) = self.virtual_stamps.lock().get(uri).copied() else { return false };
         virtual_doc::archive_modified(uri) != Some(stamp)
@@ -6565,6 +6703,8 @@ impl LspManager {
             cache.remove(uri);
             self.jdt_text_servers.lock().remove(uri);
         }
+        // jdtls keeps the class it decompiled from this path before.
+        let recompiled = virtual_doc::class_file(uri).is_some() && self.virtual_stamps.lock().contains_key(uri);
         let jar_class = scheme == "jar" && library_source::parse(uri).is_some_and(|e| e.entry.ends_with(".class"));
         if scheme == "jar" {
             let found = {
@@ -6598,6 +6738,9 @@ impl LspManager {
                 .await
                 .map(|v| v.and_then(|v| v.get("text").and_then(Value::as_str).map(str::to_owned)))
             } else if class_file && languages.iter().any(|l| l.as_str() == "java") {
+                if recompiled && t.server.name == jdtls::SERVER {
+                    self.clear_decompiled(t).await;
+                }
                 self.call::<_, Option<String>>(t, "java/classFileContents", json!({ "uri": uri }), None, LONG_TIMEOUT)
                     .await
             } else if scheme == "csharp" && t.server.name == "csharp-ls" {
@@ -8144,5 +8287,149 @@ mod stale_generation_state_tests {
             Some("// Text // Center"),
             "a closed generation must not overwrite the stored closing labels"
         );
+    }
+}
+
+#[cfg(test)]
+mod ready_targets_tests {
+    use super::*;
+    use ide_jsonrpc::{NoopHandler, Peer};
+
+    fn manager() -> Arc<LspManager> {
+        LspManager::new(
+            PathBuf::from("/p"),
+            Arc::new(LanguageRegistry::load(None).unwrap()),
+            Arc::new(|_: ide_core::IdeEvent| {}),
+        )
+    }
+
+    fn server(name: &str) -> Arc<Server> {
+        let cfg: LanguageServerConfig = toml::from_str(&format!("name = \"{name}\"\ncommand = \"{name}\"")).unwrap();
+        Arc::new(Server::new(cfg, PathBuf::from("/p"), LanguageId::new("python")))
+    }
+
+    fn running(generation: u64, caps: Value) -> Running {
+        Running {
+            generation,
+            peer: Peer::connect(tokio::io::empty(), tokio::io::sink(), Arc::new(NoopHandler)),
+            caps: Arc::new(RwLock::new(ServerCaps::parse(caps))),
+            watchers: Default::default(),
+            documents: Default::default(),
+            opened_projects: Default::default(),
+            workspace_projects: Default::default(),
+            roslyn_projects_loaded: Default::default(),
+        }
+    }
+
+    fn make_ready(server: &Arc<Server>, caps: Value) {
+        let generation = server.begin_start().unwrap();
+        assert!(server.mark_ready(generation, running(generation, caps)));
+        server.announce_ready(generation);
+    }
+
+    fn complete_start(server: &Arc<Server>, generation: u64, caps: Value) {
+        assert!(server.mark_ready(generation, running(generation, caps)));
+        server.announce_ready(generation);
+    }
+
+    fn hover_caps() -> Value {
+        json!({ "hoverProvider": true })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ready_matching_server_does_not_wait_for_starting_sibling() {
+        let manager = manager();
+        let ready = server("basedpyright");
+        make_ready(&ready, hover_caps());
+        let starting = server("ruff");
+        let _generation = starting.begin_start().unwrap();
+        let servers = [ready.clone(), starting];
+
+        let targets = tokio::time::timeout(
+            Duration::from_secs(1),
+            manager.popup_targets_for(&servers, None, |caps| caps.has("hoverProvider")),
+        )
+        .await
+        .expect("a ready hover server must answer without waiting for its starting sibling");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].server.id, ready.id);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ready_non_matching_server_does_not_shortcut_a_starting_matching_server() {
+        let manager = manager();
+        let ready = server("ruff");
+        make_ready(&ready, json!({ "formattingProvider": true }));
+        let starting = server("basedpyright");
+        let generation = starting.begin_start().unwrap();
+        let finishing = starting.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            complete_start(&finishing, generation, hover_caps());
+        });
+        let servers = [ready, starting.clone()];
+
+        let targets = tokio::time::timeout(
+            Duration::from_secs(2),
+            manager.popup_targets_for(&servers, None, |caps| caps.has("hoverProvider")),
+        )
+        .await
+        .expect("the request must keep waiting for the only matching server");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].server.id, starting.id);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_whose_result_stays_waits_for_every_server() {
+        let manager = manager();
+        let ready = server("basedpyright");
+        make_ready(&ready, json!({ "referencesProvider": true }));
+        let starting = server("ruff");
+        let generation = starting.begin_start().unwrap();
+        let finishing = starting.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(READY_GRACE * 3).await;
+            complete_start(&finishing, generation, json!({ "referencesProvider": true }));
+        });
+        let servers = [ready.clone(), starting.clone()];
+
+        let targets = manager.ready_targets(&servers, |caps| caps.has("referencesProvider")).await;
+        assert_eq!(targets.iter().map(|t| t.server.id).collect::<Vec<_>>(), vec![ready.id, starting.id]);
+    }
+
+    #[tokio::test]
+    async fn matching_targets_keep_input_server_order() {
+        let manager = manager();
+        let first = server("first");
+        make_ready(&first, hover_caps());
+        let second = server("second");
+        make_ready(&second, hover_caps());
+        let servers = [first.clone(), second.clone()];
+
+        let targets = manager.popup_targets_for(&servers, None, |caps| caps.has("hoverProvider")).await;
+        assert_eq!(targets.iter().map(|t| t.server.id).collect::<Vec<_>>(), vec![first.id, second.id]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sibling_becoming_ready_within_grace_is_included() {
+        let manager = manager();
+        let ready = server("basedpyright");
+        make_ready(&ready, hover_caps());
+        let starting = server("ruff");
+        let generation = starting.begin_start().unwrap();
+        let finishing = starting.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            complete_start(&finishing, generation, hover_caps());
+        });
+        let servers = [ready.clone(), starting.clone()];
+
+        let targets = tokio::time::timeout(
+            Duration::from_secs(2),
+            manager.popup_targets_for(&servers, None, |caps| caps.has("hoverProvider")),
+        )
+        .await
+        .expect("the sibling becoming ready within the grace should merge into the result");
+        assert_eq!(targets.iter().map(|t| t.server.id).collect::<Vec<_>>(), vec![ready.id, starting.id]);
     }
 }

@@ -12,7 +12,7 @@ import type { EditorInput } from "@/workbench/contributions";
 import { DiffEditor } from "./DiffEditor";
 import { clearDiffSurfaceFontZoom, DiffFontZoomProvider } from "./diffFontZoom";
 import { diffInput, diffTitle, type DiffData } from "./diffInput";
-import { openDialog } from "./dialogs";
+import { showFront } from "./diffFront";
 import { GitMergeDiff } from "./GitMergeDiff";
 import { currentStagedDiffPath, stagedDocumentAtPath } from "./stagedDocument";
 
@@ -36,34 +36,9 @@ export function saveDiffDialogSize(size: { w: number; h: number }) {
   }
 }
 
-/** The open diff dialog's close function (one diff window at a time, as in IDEA). */
-let shown: (() => void) | null = null;
-
-/** Shows `render`'s window, replacing the open diff window instead of stacking another on top. */
-export function showFront(render: (onClose: () => void) => ReactNode): () => void {
-  shown?.();
-  shown = null;
-  const close = openDialog((c) =>
-    render(() => {
-      if (shown === close) shown = null;
-      c();
-    }),
-  );
-  shown = close;
-  return () => {
-    if (shown === close) shown = null;
-    close();
-  };
-}
-
 /** Opens `data` in a front dialog; returns its close function. */
 export function openDiffDialog(data: DiffData): () => void {
   return showFront((onClose) => <DiffDialog data={data} onClose={onClose} />);
-}
-
-/** Closes the open diff dialog, if any: the diff moved to a window or an editor tab. */
-export function closeOpenDiffDialog() {
-  shown?.();
 }
 
 /** Opens a merge commit's file (parent ↔ merge result ↔ parent, a `git-merge-diff` input) in front. */

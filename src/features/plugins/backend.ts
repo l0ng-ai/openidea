@@ -89,6 +89,12 @@ export interface PluginsBackend {
   approveNetSetting(id: string, setting: string, http: boolean, host: string): Promise<PluginInfo>;
   /** Drops the approved host of a `net:setting:` grant (revoked, or the setting cleared). */
   forgetNetSetting(id: string, setting: string, http: boolean): Promise<PluginInfo>;
+  /** The folder path a `fs.read:setting:` grant derives from `value`; an error refuses it. */
+  fsReadSettingPath(id: string, setting: string, value: string): Promise<string>;
+  /** Approves `path` for a `fs.read:setting:` grant; refused when the setting no longer holds it. */
+  approveFsReadSetting(id: string, setting: string, path: string): Promise<PluginInfo>;
+  /** Drops the approved folder path of a `fs.read:setting:` grant (revoked, or the setting cleared). */
+  forgetFsReadSetting(id: string, setting: string): Promise<PluginInfo>;
   /** Validated assets (icon theme mapping and SVGs) whose id starts with `prefix`. */
   assets(pluginId: string, prefix: string): Promise<[string, string][]>;
   /** `language` / `file` / `view` activation events. */
@@ -221,8 +227,12 @@ export interface PluginsBackend {
     onError: (message: string) => void,
     onExit: (code: number | null) => void,
   ): () => void;
-  /** The URL of a web view's page (`web = …`), under the `openidea-plugin` scheme. */
-  webPageUrl(pluginId: string, view: string): Promise<string>;
+  /**
+   * The URL of a web view's page (`web = …`). In a detached window on Windows it is a
+   * loopback URL of that frame, valid until `releaseWebPage`; otherwise it uses the scheme.
+   */
+  webPageUrl(pluginId: string, view: string, detachedFrame?: string): Promise<string>;
+  releaseWebPage(detachedFrame: string): Promise<void>;
   /** Save dialog for a web view's `openidea.saveFile`; the path written, or `null` when cancelled. */
   saveWebFile(name: string, filters: FileFilter[] | undefined, bytes: Uint8Array): Promise<string | null>;
   /** Open dialog for a web view's `openidea.openFile`; `null` when cancelled. */
@@ -259,6 +269,15 @@ export interface FileFilter {
  * custom schemes (WebView2 maps them onto `http://<scheme>.localhost`).
  */
 export const webSchemeUrl = sandboxFrameUrl;
+
+/**
+ * The URL of a plugin web view page. The desktop serves the page from a
+ * loopback HTTP server on Windows (WebView2 cannot load a cross-origin
+ * iframe's files from a custom protocol inside a `window.open()` popup) and
+ * returns that absolute URL; elsewhere the page path is relative to the scheme.
+ */
+export const pluginPageUrl = (path: string): string =>
+  /^http:\/\/127\.0\.0\.1:\d+\//.test(path) ? path : webSchemeUrl(path);
 
 let windowEventChain: Promise<void> = Promise.resolve();
 
@@ -299,6 +318,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   netSettingHost: (id, setting, value) => call(commands.pluginNetSettingHost(id, setting, value)),
   approveNetSetting: (id, setting, http, host) => call(commands.pluginApproveNetSetting(id, setting, http, host)),
   forgetNetSetting: (id, setting, http) => call(commands.pluginForgetNetSetting(id, setting, http)),
+  fsReadSettingPath: (id, setting, value) => call(commands.pluginFsReadSettingPath(id, setting, value)),
+  approveFsReadSetting: (id, setting, path) => call(commands.pluginApproveFsReadSetting(id, setting, path)),
+  forgetFsReadSetting: (id, setting) => call(commands.pluginForgetFsReadSetting(id, setting)),
   assets: (pluginId, prefix) => call(commands.pluginAssets(pluginId, prefix)),
   activationEvent: async (kind, value) => {
     await call(commands.pluginActivationEvent(kind, value));
@@ -456,9 +478,12 @@ export const tauriPluginsBackend: PluginsBackend = {
     });
     return () => void commands.cancelRequest(request);
   },
-  webPageUrl: async (pluginId, view) => {
-    const page = await call(commands.pluginWebPage(pluginId, view));
-    return webSchemeUrl(page.path);
+  webPageUrl: async (pluginId, view, detachedFrame) => {
+    const page = await call(commands.pluginWebPage(pluginId, view, detachedFrame ?? null));
+    return pluginPageUrl(page.path);
+  },
+  releaseWebPage: async (detachedFrame) => {
+    await commands.pluginWebPageRelease(detachedFrame);
   },
   saveWebFile: async (name, filters, bytes) => {
     const { save } = await import("@/platform/dialog");
@@ -587,6 +612,7 @@ function samplePlugins(): PluginInfo[] {
     capabilities: [],
     netHosts: [],
     netSettings: [],
+    fsReadSettings: [],
     contributions: [],
     activation: [],
     warnings: [],
@@ -831,6 +857,32 @@ export function createMemoryPluginsBackend(
       emit({ type: "commandsChanged" });
       return { ...p };
     },
+    fsReadSettingPath: async (_id, _setting, value) => {
+      const trimmed = value.trim();
+      const driveRoot = /^[A-Za-z]:[\\/]*$/.test(trimmed);
+      const unixRoot = /^[/\\]+$/.test(trimmed);
+      const absolute = trimmed.startsWith("/") || trimmed.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(trimmed);
+      const hasParent = trimmed.split(/[/\\]/).some((segment) => segment.trimEnd() === "..");
+      if (!trimmed || (!absolute && !trimmed.startsWith("~")) || hasParent || driveRoot || unixRoot) {
+        throw new IpcError({ kind: "invalidInput", message: `${value}: enter an absolute folder path (or ~/…)` });
+      }
+      return trimmed;
+    },
+    approveFsReadSetting: async (id, setting, path) => {
+      const p = find(id);
+      p.fsReadSettings = [
+        ...(p.fsReadSettings ?? []).filter((entry) => entry.setting !== setting),
+        { setting, path, pending: null },
+      ];
+      emit({ type: "commandsChanged" });
+      return { ...p };
+    },
+    forgetFsReadSetting: async (id, setting) => {
+      const p = find(id);
+      p.fsReadSettings = (p.fsReadSettings ?? []).filter((entry) => entry.setting !== setting);
+      emit({ type: "commandsChanged" });
+      return { ...p };
+    },
     assets: async () => [],
     activationEvent: async () => {},
     catalog: async () => catalog.map((c) => ({ ...c })),
@@ -939,6 +991,7 @@ export function createMemoryPluginsBackend(
     webPageUrl: async (pluginId, view) => {
       throw new IpcError({ kind: "unavailable", message: `${pluginId} · ${view}: web views need the desktop app` });
     },
+    releaseWebPage: async () => {},
     saveWebFile: async () => null,
     openWebFile: async () => null,
     readFileBytes: async () => {

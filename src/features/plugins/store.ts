@@ -313,6 +313,20 @@ export function forgetPluginNetSetting(id: string, setting: string, http: boolea
   );
 }
 
+export function approvePluginFsReadSetting(id: string, setting: string, path: string): Promise<boolean> {
+  const name = nameOf(id);
+  return withBusy(id, tx`Could not approve the folder of the ${setting} setting for ${name}`, () =>
+    pluginsBackend().approveFsReadSetting(id, setting, path),
+  );
+}
+
+export function forgetPluginFsReadSetting(id: string, setting: string): Promise<boolean> {
+  const name = nameOf(id);
+  return withBusy(id, tx`Could not revoke the folder of the ${setting} setting for ${name}`, () =>
+    pluginsBackend().forgetFsReadSetting(id, setting),
+  );
+}
+
 export async function refreshCatalog(): Promise<void> {
   try {
     usePlugins.setState({ catalog: await pluginsBackend().catalog(), catalogError: null });

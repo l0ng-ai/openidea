@@ -154,7 +154,11 @@
   margin: 0;
   padding-inline-start: 34px;
 }
-.codeCopy {
+.codeBlock:has(> .codeRun) > :global(pre) {
+  padding-inline-start: 60px;
+}
+.codeCopy,
+.codeRun {
   position: absolute;
   inset-block-start: 4px;
   inset-inline-start: 4px;
@@ -174,17 +178,25 @@
   -webkit-user-select: none;
   user-select: none;
 }
+.codeRun {
+  inset-inline-start: 30px;
+}
 .codeBlock:hover > .codeCopy,
+.codeBlock:hover > .codeRun,
 .preview :global([data-mermaid]):hover > .codeCopy,
+.preview :global([data-mermaid]):hover > .codeRun,
 .codeCopy:focus-visible,
+.codeRun:focus-visible,
 .codeCopy[data-copied] {
   opacity: 1;
   pointer-events: auto;
 }
-.codeCopy:hover {
+.codeCopy:hover,
+.codeRun:hover {
   background: var(--bg-toolbar-hover);
 }
-.codeCopy:focus-visible {
+.codeCopy:focus-visible,
+.codeRun:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }

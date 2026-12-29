@@ -201,6 +201,17 @@ it("replays a task event that is older than the snapshot", async () => {
   expect(useAgents.getState().tasks.get("one")?.updatedMs).toBe(1_000);
 });
 
+it("ignores a late imported task update after removal", async () => {
+  const imported = task("one", { imported: true });
+  backend.tasks = [imported];
+  backend.during = [
+    { type: "removed", id: "one" },
+    { type: "task", task: imported },
+  ];
+  await connect();
+  expect(useAgents.getState().tasks.has("one")).toBe(false);
+});
+
 it("applies a repeated removal without restoring the task", async () => {
   backend.tasks = [task("one", { status: "ready", unread: true })];
   backend.during = [

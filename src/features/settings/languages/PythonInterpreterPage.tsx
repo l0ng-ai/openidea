@@ -7,9 +7,10 @@
  * read in place in the WSL distribution.
  */
 import { isCancelled } from "@/platform/ipc";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
-import { Button, Icon, IconButton, Input, Spinner, showContextMenu, T } from "@/ui";
+import { Button, HighlightedText, Icon, IconButton, Input, Spinner, showContextMenu, T } from "@/ui";
+import { TableSpeedSearch, useRowSpeedSearch } from "@/ui/TableSpeedSearch";
 import { useProject } from "@/platform/project";
 import { usePythonPackages } from "@/platform/pythonPackages";
 import { Section, SettingToggle, Toggle } from "../components/Form";
@@ -235,17 +236,13 @@ export function PythonInterpreterPage() {
     ]);
   };
 
-  const onRowKey = (e: KeyboardEvent<HTMLTableRowElement>, i: number) => {
-    const next = e.key === "ArrowDown" ? i + 1 : e.key === "ArrowUp" ? i - 1 : -1;
-    if (next >= 0 && next < shown.length) {
-      e.preventDefault();
-      setSelected(shown[next]!.name);
-      (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
-    } else if ((e.key === "Delete" || e.key === "Backspace") && selected) {
-      e.preventDefault();
-      run("uninstall", selected);
-    }
-  };
+  const speed = useRowSpeedSearch(
+    shown.map((pkg) => pkg.name),
+    {
+      index: shown.findIndex((pkg) => pkg.name === selected),
+      select: (index) => setSelected(shown[index]!.name),
+    },
+  );
 
   const autoDetail = auto ? tildify(auto) : "No virtualenv in the project";
   const current = detected?.find((s) => s.path === python);
@@ -339,6 +336,7 @@ export function PythonInterpreterPage() {
             disabled={(!python && !target) || loading}
             onClick={reload}
           />
+          <TableSpeedSearch search={speed} />
           <span className={styles.spacer} />
           {(loading || job || checking) && (
             <Spinner
@@ -402,14 +400,22 @@ export function PythonInterpreterPage() {
               {shown.map((p, i) => (
                 <tr
                   key={p.name}
-                  tabIndex={selected === p.name || (!selected && i === 0) ? 0 : -1}
-                  aria-selected={selected === p.name}
+                  {...speed.rowProps(i, (e) => {
+                    if (!speed.query && (e.key === "Delete" || e.key === "Backspace") && selected) {
+                      e.preventDefault();
+                      run("uninstall", selected);
+                    }
+                  })}
                   className={clsx(selected === p.name && styles.selected)}
-                  onMouseDown={() => setSelected(p.name)}
+                  onMouseDown={() => {
+                    speed.clear();
+                    setSelected(p.name);
+                  }}
                   onContextMenu={(e) => (target ? undefined : menu(e, p))}
-                  onKeyDown={(e) => onRowKey(e, i)}
                 >
-                  <td>{p.name}</td>
+                  <td>
+                    <HighlightedText text={p.name} indices={speed.matches[i] ?? undefined} />
+                  </td>
                   <td className={styles.versionCell}>{p.version}</td>
                   {!target && <td className={styles.versionCell}>{latestCell(p, newer)}</td>}
                 </tr>

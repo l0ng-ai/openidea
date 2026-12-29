@@ -65,6 +65,7 @@ import {
   type MarkerGroup,
 } from "./lineMarkers";
 import { overridersInType, superMethodTargets, type SuperDeps } from "./structureNav";
+import { isPythonPath } from "./pythonHierarchy";
 import {
   classLocation,
   declarationKey,
@@ -1220,7 +1221,9 @@ export function markerDeps(
           outlines.set(
             path,
             (p = askClosedFile(`outline:${path}`, path, () =>
-              withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc), wanted)),
+              ctx.language === "python" && isPythonPath(path) && !editorsFor(path).length
+                ? lspRequest(() => commands.docPythonOutlineAt(path), wanted)
+                : withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc), wanted)),
             )),
           );
         return p;

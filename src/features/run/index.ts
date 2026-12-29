@@ -45,7 +45,7 @@ import {
   selectFlutterDevice,
   useFlutterDevices,
 } from "@/workbench/flutterDevices";
-import { chooserJustClosed, ConfigChooserOverlay } from "./ConfigChooser";
+import { chooserJustClosed } from "./chooserClosed";
 import {
   discover,
   resetUnitTests,
@@ -79,6 +79,7 @@ import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
 import { watchJetbrainsImportOffer } from "./importOffer";
+import { registerUnlinkedProject } from "./unlinkedProject";
 import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
 import { registerInstallDependencies } from "./installDependencies";
@@ -103,7 +104,7 @@ import {
   runServiceSelection,
   watchServiceRunningCount,
 } from "./services";
-import { tomcatDebugExtension } from "./TomcatSessionPanel";
+import { tomcatDebugExtension } from "./tomcatDebug";
 import { liveServiceSession, serviceSessions, withoutAttachedDebug } from "./serviceSessions";
 import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
@@ -145,7 +146,8 @@ import { syncClangdDatabase } from "./clangdDatabase";
 import { launchSettingsGutter } from "./launchSettingsGutter";
 import { terraformGutter } from "./terraformGutter";
 import { runGutter } from "./runGutter";
-import { markdownCommandGutter } from "./markdownCommands";
+import { previewBlockCommands } from "@/platform/markdownCommands";
+import { commandMenuItems, markdownCommandGutter, type CommandEntry } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
 import { activateTestImport } from "./importedTests";
@@ -191,6 +193,11 @@ import { loadDeviceProviders, onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, UNITY_TEST_KIND, showUnityAttach } from "./unity";
 import { registerUnityTestActions } from "./unityActions";
+
+const ConfigChooserOverlay = lazyWhen(
+  () => useRun((s) => s.chooserOpen),
+  () => import("./ConfigChooser").then((m) => m.ConfigChooserOverlay),
+);
 
 function trackFailedTestSelection(): () => void {
   let signature = "";
@@ -777,6 +784,7 @@ export function activate(): () => void {
     registerCocoaPodsActions(),
     registerRunTabActions(),
     registerComposerInstall(),
+    registerUnlinkedProject(),
     registerNpmInstall(),
     registerInstallDependencies(),
     syncClangdDatabase(),
@@ -849,6 +857,31 @@ export function activate(): () => void {
       prepare: prepareMenu,
     }),
     registerActions([
+      {
+        id: "run.markdownBlock",
+        title: "Run Markdown Code Block",
+        category: "Run",
+        hidden: true,
+        run: async ({ arg }) => {
+          if (!arg || typeof arg !== "object") return;
+          const { language, source, path, x, y } = arg as {
+            language?: string | null;
+            source?: string;
+            path?: string;
+            x?: number;
+            y?: number;
+          };
+          if (!path || typeof source !== "string") return;
+          const commands = previewBlockCommands(typeof language === "string" ? language : null, source);
+          if (!commands.length) return;
+          const entry: CommandEntry = { kind: "block", name: "preview", line: 0, lines: commands };
+          const items = await commandMenuItems(entry, path);
+          const first = items.length === 1 ? items[0] : undefined;
+          if (first && "run" in first) first.run?.();
+          else if (items.length > 1)
+            showContextMenu({ clientX: typeof x === "number" ? x : 0, clientY: typeof y === "number" ? y : 0 }, items);
+        },
+      },
       {
         id: "run.updateApplication",
         title: "Update Application",
@@ -1677,6 +1710,8 @@ export function activate(): () => void {
     onIdeEvent("settingsChanged", (e) => {
       if (
         !e.key ||
+        // `run.local.toml` was edited; Git ignores it, so `fsChanged` leaves it out.
+        e.key === "run.local" ||
         e.key === "languages" ||
         e.key.startsWith("languages.") ||
         e.key === "cmake" ||

@@ -215,10 +215,10 @@ fn direct_reason(dep: &Dependency, found: Option<&Node<'_>>) -> Option<Blocked> 
 }
 
 /// Plugin id → the plugin ids it requires.
-type Graph<'a> = BTreeMap<&'a str, Vec<&'a str>>;
+pub(crate) type Graph<'a> = BTreeMap<&'a str, Vec<&'a str>>;
 
 /// Strongly connected components (Tarjan) of `graph`.
-fn components<'a>(graph: &Graph<'a>) -> Vec<Vec<&'a str>> {
+pub(crate) fn components<'a>(graph: &Graph<'a>) -> Vec<Vec<&'a str>> {
     struct State<'a, 'g> {
         index: usize,
         stack: Vec<&'a str>,
@@ -269,7 +269,7 @@ fn components<'a>(graph: &Graph<'a>) -> Vec<Vec<&'a str>> {
 }
 
 /// One cycle through `component`, from its smallest id back to it.
-fn ring_of(component: &[&str], graph: &Graph<'_>) -> Vec<String> {
+pub(crate) fn ring_of(component: &[&str], graph: &Graph<'_>) -> Vec<String> {
     let start = component[0];
     let mut ring = vec![start.to_owned()];
     let mut current = start;

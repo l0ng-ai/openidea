@@ -16,7 +16,12 @@ import {
 import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
 import { locationItems, navigateTo } from "@/editor/lsp/navigation";
 import { openPopup } from "@/editor/lsp/popupStore";
-import { forgetTemplates, templateFiles } from "@/editor/templateResolution";
+import {
+  forgetTemplates,
+  isTemplateFilesChange,
+  isTemplateRootSource,
+  templateFiles,
+} from "@/editor/templateResolution";
 import { isCancelled, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { gutterIconMarkup } from "@/ui";
@@ -52,10 +57,8 @@ const marksField = StateField.define<PlacedMark[]>({
   },
 });
 
-const isTemplatePath = (path: string) => /[\\/]templates(?:[\\/]|$)/.test(path);
-
 const watchesPath = (language: string, path: string) =>
-  language === "python" ? isTemplatePath(path) : path.endsWith(".py") || isTemplatePath(path);
+  language === "python" ? isTemplateFilesChange(path) : path.endsWith(".py") || isTemplateFilesChange(path);
 
 function mergeMarks(marks: TemplateMarkSpec[]): TemplateMarkSpec {
   if (marks.length === 1) return marks[0]!;
@@ -241,7 +244,11 @@ export function djangoTemplateGutter(ctx: EditorDocContext): Extension {
           const offFiles = onIdeEvent("fsChanged", (event) => {
             const changed = [...event.created, ...event.modified, ...event.removed].map(String);
             if (!changed.some((path) => watchesPath(ctx.language, path))) return;
-            if ([...event.created, ...event.removed].some((path) => isTemplatePath(String(path)))) forgetTemplates();
+            if (
+              [...event.created, ...event.removed].some((path) => isTemplateFilesChange(String(path))) ||
+              event.modified.some((path) => isTemplateRootSource(String(path)))
+            )
+              forgetTemplates();
             forgetTemplateData();
             this.refreshSoon(500);
           });

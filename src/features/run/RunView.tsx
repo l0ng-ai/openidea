@@ -55,7 +55,8 @@ import { runWithExecutor } from "./executors";
 import { rerunFailedConfigs } from "./testing/rerun";
 import { formatDuration, frameworkFor, nodeOutput } from "./testing";
 import { TestStatusBar, TestTreeView } from "./TestTreeView";
-import { StackTracePanel, useStackTraces, type StackTraceTab } from "./stackTrace";
+import { useStackTraces, type StackTraceTab } from "./stackTrace";
+import { StackTracePanel } from "./StackTraceViews";
 import { ThreadDumpPanel } from "./threadDump/ThreadDumpPanel";
 import { isJvmRun } from "./threadDump/actions";
 import { isDotnetRun } from "./dotnetDiagnostics/actions";
@@ -573,6 +574,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 cwd={cwd}
                 module={session.config.module}
                 container={container}
+                goPackages={!rt.pluginTests && frameworkFor(session.config) === "go"}
                 running={testsRunning}
                 name={session.config.name}
                 selected={selectedTest}

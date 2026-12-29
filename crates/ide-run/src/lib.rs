@@ -316,7 +316,10 @@ pub const PYTHON_ENV: [(&str, &str); 2] = [("PYTHONUNBUFFERED", "1"), ("PYCHARM_
 /// Kinds whose command is a Python interpreter (or a runner of one): they get the project
 /// interpreter, `PYTHON_ENV` and the interpreter paths on `PYTHONPATH`.
 pub fn is_python_kind(kind: &str) -> bool {
-    matches!(kind, "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery")
+    matches!(
+        kind,
+        "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery" | "sphinx"
+    )
 }
 
 /// Whether the project at `root` lists no detected configuration of `kind` (see `detect`).
@@ -361,12 +364,14 @@ pub fn detect_cmake(
     cmake: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
     skip_dir: &dyn Fn(&Path) -> bool,
+    linked: &[PathBuf],
 ) -> Vec<RunConfig> {
-    detect::detect_cmake_only(root, cmake, toolchains, skip_dir)
+    detect::detect_cmake_only(root, cmake, toolchains, &detect::Search::new(skip_dir, linked))
 }
 
 /// Like [`detect_with_cmake`], skipping subdirectories for which `skip_dir` returns `true`
 /// (user-excluded folders, Project Structure excludes, and detected linked worktrees).
+/// The projects in `linked` folders are listed too, wherever they are.
 /// Pass `None` for `excluded_poms` to skip Maven discovery entirely.
 pub fn detect_with_cmake_skipping(
     root: &Path,
@@ -374,8 +379,9 @@ pub fn detect_with_cmake_skipping(
     cmake: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
     skip_dir: &dyn Fn(&Path) -> bool,
+    linked: &[PathBuf],
 ) -> Vec<RunConfig> {
-    detect::detect_with_cmake_skipping(root, excluded_poms, cmake, toolchains, skip_dir)
+    detect::detect_with_cmake_skipping(root, excluded_poms, cmake, toolchains, &detect::Search::new(skip_dir, linked))
 }
 
 /// Saved configurations (and removed ids) of the active CMake profile that still carry the ids
@@ -421,6 +427,16 @@ pub fn refresh_saved_cmake_profiles(saved: &mut [RunConfig], detected: &[RunConf
 /// Configurations of the Maven / Gradle builds a user linked explicitly, at any depth below `root` or outside it.
 pub fn detect_builds(root: &Path, maven: &[PathBuf], gradle: &[PathBuf]) -> Vec<RunConfig> {
     detect::detect_builds(root, maven, gradle)
+}
+
+/// Configurations linking `dir` (Project Structure's `linkedProjects`) would add, whatever is linked now.
+pub fn detect_linkable(
+    root: &Path,
+    dir: &Path,
+    cmake: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+) -> Vec<RunConfig> {
+    detect::detect_linkable(root, dir, cmake, toolchains)
 }
 
 /// Reads `<root>/.openidea/run.toml`; a missing file yields no configs.
@@ -500,6 +516,11 @@ pub fn user_configs_path(root: &Path) -> PathBuf {
     config::config_path(root)
 }
 
+/// The project's local run configurations, which Git ignores (`run.local.toml`).
+pub fn local_configs_path(root: &Path) -> PathBuf {
+    config::local_path(root)
+}
+
 #[cfg(test)]
 mod linkage_tests {
     #[test]
@@ -517,5 +538,17 @@ mod linkage_tests {
                 .filter(|c| c.kind == "maven")
                 .all(|c| c.cwd.as_ref().is_some_and(|d| d.as_ref() == std::path::Path::new("b")))
         );
+    }
+}
+
+#[cfg(test)]
+mod python_kind_tests {
+    use super::is_python_kind;
+
+    #[test]
+    fn sphinx_is_a_python_kind() {
+        assert!(is_python_kind("sphinx"));
+        assert!(is_python_kind("celery"));
+        assert!(!is_python_kind("cargo"));
     }
 }

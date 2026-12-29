@@ -6,18 +6,18 @@ use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::statusline::{input, run};
 use ide_agent::{
-    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBatchCreated, AgentChange, AgentChanges,
-    AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage,
-    AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
-    AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
-    AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecordedChange, AgentRecoveryReport,
-    AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun,
-    AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus,
-    CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession,
-    InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource,
-    McpImportSelection, McpProbeResult, McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport,
-    NewAgentBatch, NewAgentBatchTarget, NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult,
-    PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
+    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBackgroundOutput, AgentBatchCreated, AgentChange,
+    AgentChanges, AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand,
+    AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog,
+    AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview,
+    AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued,
+    AgentRecordedChange, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentStagedAttachment,
+    AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot, AutomationTrigger,
+    AutomationWorkspace, ClaudeAuthStatus, CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput,
+    CustomAgentInput, ExternalSession, InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch,
+    McpExternalSource, McpImportSelection, McpProbeResult, McpRegistryPage, McpScope, McpServer, McpServerInput,
+    McpTransport, NewAgentBatch, NewAgentBatchTarget, NewAgentTask, ObservabilityCatalog, ObservabilityScope,
+    OtelExportResult, PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
     SessionObservabilityReport, SessionSchedule, SessionScope, SkillsPolicy, WorkspaceObservabilityFilter,
     WorkspaceObservabilityReport,
 };
@@ -1003,6 +1003,13 @@ pub async fn agent_import_session(
     blocking(move || agents.import_session(&provider, &session_id)).await
 }
 
+/// Re-read the agent's recording of an imported task.
+#[command(trust = trusted)]
+pub async fn agent_refresh_session(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.refresh_session(&task).await
+}
+
 /// Forks a recorded external session into a new task: its first turn continues the recording
 /// as the agent's own fork, under an id the host chooses. `cwd` must be where it was recorded.
 #[command(trust = trusted)]
@@ -1591,6 +1598,18 @@ pub async fn agent_reconcile_interrupted(host: &Host, window: &str) -> IdeResult
 #[command(trust = always)]
 pub async fn agent_stop_background(host: &Host, window: &str, task: String, background: String) -> IdeResult<()> {
     host.automations.route_stop_background(host, window, task, background).await
+}
+
+/// What one of the task's background tasks printed after byte `from`; `null`: its last part.
+#[command(trust = always)]
+pub async fn agent_background_output(
+    host: &Host,
+    window: &str,
+    task: String,
+    background: String,
+    from: Option<f64>,
+) -> IdeResult<AgentBackgroundOutput> {
+    host.automations.route_background_output(host, window, task, background, from.map(|from| from as u64)).await
 }
 
 /// Answers a permission request; `option: null` cancels it.
@@ -4568,6 +4587,7 @@ ide_command::domain!(
     agent_grouped_changes,
     agent_hermes_profiles,
     agent_import_session,
+    agent_refresh_session,
     agent_judge_batch,
     agent_login_spawn,
     agent_mark_read,
@@ -4646,6 +4666,7 @@ ide_command::domain!(
     agent_skills_set_mode,
     agent_statusline,
     agent_stop_background,
+    agent_background_output,
     agent_subscribe,
     agent_subscribe_mobile,
     agent_swarm_available,

@@ -2,15 +2,20 @@
  * Logcat tool window: the device picker, the level and text filters, and the
  * streaming log below them (virtualised, following the tail until scrolled up).
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Channel } from "@tauri-apps/api/core";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
-import { Input, IconButton, Select, T, EmptyState, showContextMenu, type MenuItem } from "@/ui";
-import { FILTER_LEVELS, LEVEL_CLASS, filterLines, shortTime } from "./model";
+import { formatBinding, hasPrimaryModifier, hostBinding } from "@/platform/keymap";
+import { HighlightedText, Input, IconButton, Popup, Select, T, EmptyState, showContextMenu, type MenuItem } from "@/ui";
+import { PopupDocument } from "@/ui/popupDocument";
+import { copySelectionOnKeyDown, copyText } from "@/ui/selectableText";
+import { useConsoleSelection } from "@/ui/useConsoleSelection";
+import { applyLogcatCompletion, logcatCompletions, type LogcatCompletion } from "./completion";
+import { FILTER_LEVELS, LEVEL_CLASS, filterLines, formatLogcatLine, shortTime } from "./model";
 import { compileQuery, mineUse, withMine } from "./query";
 import { MessageText } from "./MessageText";
 import { initAndroidModules, useAndroidModules } from "@/platform/android";
@@ -95,10 +100,19 @@ export function LogcatView() {
   }, [refreshDevices]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const filterInputRef = useRef<HTMLInputElement>(null);
+  const ownerDoc = useContext(PopupDocument) ?? document;
   /** The scrollTop we last wrote: only the user can move the view above it. */
   const written = useRef(0);
   /** Where ↑/↓ are in the history; `null` while the box holds freshly typed text. */
   const browse = useRef<{ index: number; draft: string } | null>(null);
+  const [completionState, setCompletionState] = useState<{
+    open: boolean;
+    explicit: boolean;
+    cursor: number;
+    activeIndex: number;
+  }>({ open: false, explicit: false, cursor: 0, activeIndex: 0 });
 
   /** ↑ walks back in time, ↓ returns to what was typed (−1 is that draft). */
   const recall = (step: 1 | -1) => {
@@ -171,14 +185,105 @@ export function LogcatView() {
   const noMine = !mine.length && mineFilter !== "none";
   /** Android Studio's default filter: the project's own app, whatever its PID is now. */
   const filterToApp = () => applyFilter(withMine(query));
+
+  // New lines must not change an open list, only what is typed.
+  const latestLines = useRef(lines);
+  useEffect(() => {
+    latestLines.current = lines;
+  }, [lines]);
+  const suggestions = useMemo(
+    () =>
+      completionState.open
+        ? logcatCompletions(query, completionState.cursor, latestLines.current, mine, completionState.explicit)
+        : [],
+    [completionState.open, completionState.cursor, completionState.explicit, query, mine],
+  );
+  const completionVisible = completionState.open && suggestions.length > 0;
+  const activeCompletionIndex = suggestions.length ? completionState.activeIndex % suggestions.length : 0;
+
+  const acceptCompletion = (item: LogcatCompletion) => {
+    const result = applyLogcatCompletion(query, item);
+    browse.current = null;
+    useLogcat.setState({ query: result.query });
+    // After inserting a key (`tag:`), keep the popup open so value suggestions appear immediately.
+    setCompletionState({
+      open: item.kind === "key",
+      explicit: false,
+      cursor: result.cursor,
+      activeIndex: 0,
+    });
+    // After React has put the text in the box, before the next key: a frame later a fast typist is already ahead.
+    queueMicrotask(() => {
+      const input = filterInputRef.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(result.cursor, result.cursor);
+    });
+  };
+
+  const { rangeExtractor, selecting } = useConsoleSelection(scrollRef, () => useLogcat.setState({ follow: false }));
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
+    rangeExtractor,
     // Rows are identified by their line, not by position: the buffer drops old lines.
     getItemKey: (index) => rows.at(index)!.id,
     overscan: 16,
   });
+
+  // Rows are virtualized, so Select All selects the rows container and copies from the filtered rows.
+  const selectAllLog = () => {
+    const canvas = canvasRef.current;
+    if (canvas) canvas.ownerDocument.getSelection()?.selectAllChildren(canvas);
+  };
+  const allLogSelected = () => {
+    const canvas = canvasRef.current;
+    const selection = canvas?.ownerDocument.getSelection();
+    return (
+      !!canvas &&
+      !!selection &&
+      !selection.isCollapsed &&
+      selection.anchorNode === canvas &&
+      selection.focusNode === canvas &&
+      selection.anchorOffset === 0 &&
+      selection.focusOffset === canvas.childNodes.length
+    );
+  };
+  const allLogText = () => {
+    const formatted: string[] = [];
+    for (let index = 0; index < rows.length; index++) {
+      formatted.push(formatLogcatLine(rows.at(index)!));
+    }
+    return formatted.join("\n");
+  };
+  const selectedLogText = (selection: Selection | null = canvasRef.current?.ownerDocument.getSelection() ?? null) => {
+    if (allLogSelected()) return allLogText();
+    const canvas = canvasRef.current;
+    if (
+      !canvas ||
+      !selection ||
+      selection.isCollapsed ||
+      !canvas.contains(selection.anchorNode) ||
+      !canvas.contains(selection.focusNode)
+    )
+      return "";
+    return selection.toString();
+  };
+
+  // macOS routes Cmd+A through the native Edit menu (no keydown reaches the webview); redirect
+  // body `selectstart` to the log rows when the log area holds focus so the filter bar stays unselected.
+  useEffect(() => {
+    const onSelectStart = (event: Event) => {
+      const logElement = scrollRef.current;
+      if (event.target !== ownerDoc.body || !logElement || !logElement.contains(ownerDoc.activeElement)) return;
+      event.preventDefault();
+      const canvas = canvasRef.current;
+      if (canvas) ownerDoc.getSelection()?.selectAllChildren(canvas);
+    };
+    ownerDoc.addEventListener("selectstart", onSelectStart, true);
+    return () => ownerDoc.removeEventListener("selectstart", onSelectStart, true);
+  }, [ownerDoc]);
 
   // Wrapping changes every row's height; following lands on the end again below.
   useLayoutEffect(() => virtualizer.measure(), [softWrap, virtualizer]);
@@ -232,15 +337,52 @@ export function LogcatView() {
           onChange={(value) => useLogcat.setState({ level: value })}
         />
         <Input
+          ref={filterInputRef}
           className={styles.search}
           placeholder="Filter, e.g. tag:glide -message:bitmap level:error"
           aria-label={"Filter log lines"}
+          aria-expanded={completionVisible}
+          aria-autocomplete="list"
           title={
             "tag: · package: · package:mine · process: · message: · pid: · level: · age:5m · is:crash · is:stacktrace · -term · a|b · (a|b) -c · message~:regex · ↑ for history"
           }
           invalid={filterError !== null}
           value={query}
           onKeyDown={(e) => {
+            if (e.ctrlKey && !e.metaKey && !e.altKey && e.code === "Space") {
+              e.preventDefault();
+              const cursor = e.currentTarget.selectionStart ?? query.length;
+              setCompletionState({ open: true, explicit: true, cursor, activeIndex: 0 });
+              return;
+            }
+            if (completionVisible) {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setCompletionState((state) => ({
+                  ...state,
+                  activeIndex: (state.activeIndex + 1) % suggestions.length,
+                }));
+                return;
+              }
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setCompletionState((state) => ({
+                  ...state,
+                  activeIndex: (state.activeIndex - 1 + suggestions.length) % suggestions.length,
+                }));
+                return;
+              }
+              if (e.key === "Tab" || e.key === "Enter") {
+                e.preventDefault();
+                acceptCompletion(suggestions[activeCompletionIndex]!);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setCompletionState((state) => ({ ...state, open: false, explicit: false }));
+                return;
+              }
+            }
             if (e.key === "Enter") {
               applyFilter(query);
             } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
@@ -248,11 +390,50 @@ export function LogcatView() {
               recall(e.key === "ArrowUp" ? 1 : -1);
             }
           }}
+          onBlur={() =>
+            setCompletionState((state) => (state.open ? { ...state, open: false, explicit: false } : state))
+          }
           onChange={(e) => {
             browse.current = null;
-            useLogcat.setState({ query: e.target.value });
+            const nextValue = e.target.value;
+            const cursor = e.target.selectionStart ?? nextValue.length;
+            useLogcat.setState({ query: nextValue });
+            setCompletionState({ open: true, explicit: false, cursor, activeIndex: 0 });
           }}
         />
+        <Popup
+          open={completionVisible}
+          onClose={() => setCompletionState((state) => ({ ...state, open: false, explicit: false }))}
+          anchor={filterInputRef}
+          placement="bottom-start"
+          matchWidth
+          autoFocus={false}
+          restoreFocus={false}
+          role="listbox"
+          aria-label="Filter log lines"
+          className={styles.completionPopup}
+        >
+          {suggestions.map((item, index) => (
+            <button
+              key={`${item.kind}:${item.label}`}
+              type="button"
+              role="option"
+              aria-selected={index === activeCompletionIndex}
+              className={clsx(styles.completionItem, index === activeCompletionIndex && styles.completionActive)}
+              onMouseDown={(event) => {
+                // Keep focus on the filter input while applying the clicked completion.
+                event.preventDefault();
+                acceptCompletion(item);
+              }}
+              onMouseEnter={() => setCompletionState((state) => ({ ...state, activeIndex: index }))}
+            >
+              <HighlightedText className={styles.completionLabel} text={item.label} indices={item.indices} />
+              {item.detail && (
+                <span className={styles.completionDetail}>{item.kind === "key" ? tx(item.detail) : item.detail}</span>
+              )}
+            </button>
+          ))}
+        </Popup>
         <IconButton
           icon="package"
           title="Show only the project's app (package:mine)"
@@ -316,16 +497,51 @@ export function LogcatView() {
           role="log"
           aria-label={"Device log"}
           tabIndex={0}
+          onKeyDown={(e) => {
+            if (hasPrimaryModifier(e) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a") {
+              e.preventDefault();
+              selectAllLog();
+              return;
+            }
+            copySelectionOnKeyDown(e, (selection) => selectedLogText(selection));
+          }}
+          onCopy={(e) => {
+            // Native copy (Edit menu, macOS) would take only the mounted rows when all are selected.
+            if (!allLogSelected()) return;
+            e.preventDefault();
+            e.clipboardData.setData("text/plain", allLogText());
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            const selected = selectedLogText();
+            showContextMenu({ clientX: e.clientX, clientY: e.clientY }, [
+              {
+                label: "Copy",
+                icon: "copy",
+                shortcut: formatBinding(hostBinding("Meta+C")),
+                disabled: !selected,
+                run: () => void copyText(selected, ownerDoc),
+              },
+              {
+                label: "Select All",
+                shortcut: formatBinding(hostBinding("Meta+A")),
+                disabled: rows.length === 0,
+                run: selectAllLog,
+              },
+              { kind: "separator" },
+              { label: "Clear", icon: "trash", disabled: lines.length === 0, run: clearLines },
+            ]);
+          }}
           onScroll={(e) => {
             const el = e.currentTarget;
             // Our own writes always end at the bottom, so a move upwards is the user's:
             // scrolling up stops following, and only the toolbar arrow resumes it.
             const up = el.scrollTop < written.current - 4;
             written.current = el.scrollTop;
-            if (up && follow) useLogcat.setState({ follow: false });
+            if (up && follow && !selecting) useLogcat.setState({ follow: false });
           }}
         >
-          <div className={styles.canvas} style={{ height: virtualizer.getTotalSize() }}>
+          <div ref={canvasRef} className={styles.canvas} style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((item) => {
               const line = rows.at(item.index)!;
               return (

@@ -37,6 +37,19 @@ const changed = (kind: "created" | "modified" | "removed", path: string) =>
   emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [], [kind]: [ipcPath(path)] });
 
 describe("the Flask / FastAPI / Django endpoint provider", () => {
+  it("reads the project for a file only when it may declare a route", async () => {
+    dispose = registerPythonEndpointProvider();
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [{ path: ipcPath("/p/app/main.py"), text: "from fastapi import FastAPI\napp = FastAPI()\n" }],
+    });
+    expect(await pythonEndpointsOf("/p", "/p/app/util.py", "import os\nprint(os.getcwd())\n")).toEqual([]);
+    expect(scanSources).not.toHaveBeenCalled();
+    // On an app of another module, without naming the framework.
+    const text = 'from app.main import app\n\n@app.get("/ping")\ndef ping(): ...\n';
+    expect(await pythonEndpointsOf("/p", "/p/app/ping.py", text)).toMatchObject([{ method: "GET", url: "/ping" }]);
+  });
+
   it("scans once, then reads only the changed files again", async () => {
     dispose = registerPythonEndpointProvider();
     scanSources.mockResolvedValue({

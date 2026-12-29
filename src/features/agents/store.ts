@@ -30,6 +30,8 @@ import type {
 } from "@/bindings";
 import { useChangesOptions } from "./changesOptions";
 import { auxiliaryWindow, windowLabel } from "@/platform/auxWindow";
+import { isMuted } from "@/workbench/notificationStore";
+import { playAgentSound } from "./agentSounds";
 import { flashTaskbarForRequest } from "./taskbarFlash";
 import { routeToWindow, taskWindowDraft, taskWindowFocused, updateTaskWindowDraft } from "./taskWindowRouting";
 import { clearAgentTaskFontZoom, resetAllAgentFontZoom } from "./fontZoom";
@@ -79,7 +81,7 @@ import { highestImageNumber, prependImagePrompt, retainedImages } from "./compos
 import { withQuote } from "./conversation";
 import { asksInCard } from "./permission";
 import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
-import { loadReview, receiveReview, resetReview } from "./review/store";
+import { loadReview, receiveReview, resetReview, warnLeftOut } from "./review/store";
 import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from "./organizationSync";
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
 import {
@@ -116,6 +118,7 @@ import {
   MAX_STASHES,
   PINNED_MODELS_KEY,
   SESSION_LOCATION_KEY,
+  cancelPendingComposerDrafts,
   draftStorageKey,
   draftWorkspace,
   flushComposerDrafts,
@@ -131,7 +134,7 @@ import {
   saveComposerDraftsImmediate,
   saveStashes,
   savedDraft,
-  scheduleSaveComposerDrafts,
+  scheduleSaveComposerDraft,
   setDraftWorkspace,
   type Draft,
   type QueuedEditState,
@@ -424,8 +427,8 @@ export function updateComposer(key: string, patch: Partial<ComposerDraft>) {
     composers.set(key, next);
     if (!key.startsWith("edit:")) {
       const empty = !next.text.trim() && !next.files.some((f) => f.attached);
-      if (empty) saveComposerDraftsImmediate(composers);
-      else scheduleSaveComposerDrafts(composers);
+      if (empty) saveComposerDraftsImmediate(composers, [key]);
+      else scheduleSaveComposerDraft(key, next);
     }
     return {
       composers,
@@ -444,64 +447,60 @@ export function removeComposerDraft(key: string) {
   });
 }
 
-/** Clears any active queued-message edit state for `task` (e.g. when composer is consumed or stashed). */
-export function clearQueuedEdit(task: string) {
+/** Clear only the draft we stashed or scheduled, bringing back any draft behind a queued edit. */
+export function clearConsumedDraft(task: string, draft: ComposerDraft) {
+  if (composerDraft(task) !== draft) return;
+  const preserved = useAgents.getState().queuedEdits.get(task)?.stashed;
   useAgents.setState((s) => {
     if (!s.queuedEdits.has(task)) return s;
     const queuedEdits = new Map(s.queuedEdits);
     queuedEdits.delete(task);
     return { queuedEdits };
   });
+  updateComposer(task, { ...emptyDraft(), ...preserved });
 }
 
-/** Stashes the current draft from composer `key` and clears the composer. */
-export function stashComposerDraft(key: string): StashedPrompt | null {
-  const draft = composerDraft(key);
-  if (!draft.text.trim() && !draft.files.some((f) => f.attached) && draft.images.length === 0) return null;
+function stashEntry(draft: ComposerDraft): StashedPrompt {
   const id =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const entry: StashedPrompt = {
+  return {
     id,
     text: draft.text,
     files: draft.files,
     ...(draft.images.length > 0 ? { images: draft.images } : {}),
     savedAtMs: Date.now(),
   };
+}
+
+/** Stashing a queued edit brings back the draft that was in the composer before the edit. */
+export function stashComposerDraft(key: string): StashedPrompt | null {
+  const draft = composerDraft(key);
+  if (!canSend(draft)) return null;
+  const entry = stashEntry(draft);
   useAgents.setState((s) => {
     const stashes = [entry, ...s.stashes].slice(0, MAX_STASHES);
     saveStashes(stashes);
-    const queuedEdits = s.queuedEdits.has(key) ? new Map(s.queuedEdits) : s.queuedEdits;
-    queuedEdits.delete(key);
-    return { stashes, queuedEdits };
+    return { stashes };
   });
-  updateComposer(key, emptyDraft());
+  clearConsumedDraft(key, draft);
   focusComposer(key);
   return entry;
 }
 
 /** Restores a stashed prompt into composer `key`, stashing any existing unsent draft first. */
 export function restoreStashedPrompt(key: string, stashId: string): boolean {
-  const target = useAgents.getState().stashes.find((s) => s.id === stashId);
+  const state = useAgents.getState();
+  const target = state.stashes.find((s) => s.id === stashId);
   if (!target) return false;
-  const current = composerDraft(key);
-  const swap: StashedPrompt | null =
-    current.text.trim() || current.files.some((f) => f.attached) || current.images.length > 0
-      ? {
-          id:
-            typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-              ? crypto.randomUUID()
-              : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          text: current.text,
-          files: current.files,
-          ...(current.images.length > 0 ? { images: current.images } : {}),
-          savedAtMs: Date.now(),
-        }
-      : null;
+  const drafts = [composerDraft(key)];
+  const preserved = state.queuedEdits.get(key)?.stashed;
+  if (preserved) drafts.push(preserved);
+  const swap = drafts.filter(canSend).map(stashEntry);
   useAgents.setState((s) => {
     const remaining = s.stashes.filter((entry) => entry.id !== stashId);
-    const stashes = (swap ? [swap, ...remaining] : remaining).slice(0, MAX_STASHES);
+    const stashes = [...swap, ...remaining].slice(0, MAX_STASHES);
     saveStashes(stashes);
     const queuedEdits = s.queuedEdits.has(key) ? new Map(s.queuedEdits) : s.queuedEdits;
     queuedEdits.delete(key);
@@ -540,7 +539,7 @@ function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: 
         removedEditor: { path: submitted.removedEditor.path, untilSend: false },
       });
     }
-    saveComposerDraftsImmediate(composers);
+    saveComposerDraftsImmediate(composers, [key]);
     return { composers, queuedEdits };
   });
 }
@@ -583,7 +582,7 @@ function takeSubmittedComposer(key: string, submitted: ComposerDraft) {
               ],
             };
       const composers = new Map(s.composers).set(key, restored);
-      saveComposerDraftsImmediate(composers);
+      saveComposerDraftsImmediate(composers, [key]);
       const queuedEdits =
         queuedEdit && !s.queuedEdits.has(key) ? new Map(s.queuedEdits).set(key, queuedEdit) : s.queuedEdits;
       return { composers, queuedEdits };
@@ -624,8 +623,8 @@ function markUnread(task: string) {
   if (current && current.status !== "archived" && !viewing(task) && !quietTasks.has(task)) setUnread(task, true);
 }
 
-// A cancelled turn can finish after deletion. Only internal, single-use task ids are never reopened.
-const retiredQuietTasks = new Set<string>();
+// A cancelled turn or refresh can deliver a late task snapshot after deletion.
+const retiredTasks = new Set<string>();
 
 /** Internal turns stay observable by their caller, outside the task list and notifications. */
 export function runQuietly(task: string): () => void {
@@ -635,7 +634,7 @@ export function runQuietly(task: string): () => void {
     const s = useAgents.getState();
     if (!s.quietTasks.has(task)) return;
     // The delete reply can arrive before the removal event.
-    retiredQuietTasks.add(task);
+    retiredTasks.add(task);
     const tasks = new Map(s.tasks);
     tasks.delete(task);
     const quietTasks = new Set(s.quietTasks);
@@ -1251,7 +1250,7 @@ function leaveWorkspace() {
 }
 
 export function disconnect() {
-  retiredQuietTasks.clear();
+  retiredTasks.clear();
   for (const restore of [...pendingRestores]) restore();
   leaveWorkspace();
   stopOrganizationSync();
@@ -1304,12 +1303,13 @@ function onEvent(e: AgentEvent) {
   switch (e.type) {
     case "review":
       receiveReview(e.files);
+      if (e.leftOut && !auxiliaryWindow()) warnLeftOut();
       break;
     case "taskOrganization":
       receiveOrganization(e.revision, e.organization);
       break;
     case "task": {
-      if (retiredQuietTasks.has(e.task.id)) return;
+      if (retiredTasks.has(e.task.id)) return;
       const prev = s.tasks.get(e.task.id);
       useAgents.setState({ tasks: new Map(s.tasks).set(e.task.id, e.task) });
       if (
@@ -1341,17 +1341,20 @@ function onEvent(e: AgentEvent) {
       break;
     }
     case "attention": {
-      if (retiredQuietTasks.has(e.task)) return;
+      if (retiredTasks.has(e.task)) return;
       markUnread(e.task);
-      notifyAttention(e.task, e.reason);
+      notifyAttention(e.task, e.eventId, e.reason);
       break;
     }
     case "notice": {
-      if (auxiliaryWindow() || retiredQuietTasks.has(e.task) || s.quietTasks.has(e.task)) return;
+      if (auxiliaryWindow() || retiredTasks.has(e.task) || s.quietTasks.has(e.task)) return;
       const level = e.severity === "error" || e.severity === "warning" ? e.severity : "info";
       notifications().notify({
         level,
-        title: e.title,
+        title:
+          e.title === "Files saved in the IDE were kept during rollback"
+            ? tx("Files saved in the IDE were kept during rollback")
+            : e.title,
         body: e.description ?? undefined,
         group: "tools",
         verbatim: true,
@@ -1359,7 +1362,7 @@ function onEvent(e: AgentEvent) {
       break;
     }
     case "removed": {
-      if (s.quietTasks.has(e.id)) retiredQuietTasks.add(e.id);
+      if (s.quietTasks.has(e.id) || s.tasks.get(e.id)?.imported) retiredTasks.add(e.id);
       clearTaskMaps(e.id);
       clearAgentDiffComments(e.id);
       const tasks = new Map(s.tasks);
@@ -1370,8 +1373,9 @@ function onEvent(e: AgentEvent) {
       const batch = s.tasks.get(e.id)?.batch?.id;
       const gone = batch && ![...tasks.values()].some((t) => t.batch?.id === batch) ? [compareKey(batch)] : [];
       for (const key of gone) composers.delete(key);
-      saveComposerDraftsImmediate(composers);
-      announceRemoved([e.id, ...gone]);
+      const removed = [e.id, ...gone];
+      saveComposerDraftsImmediate(composers, removed);
+      announceRemoved(removed);
       const queuedEdits = new Map(s.queuedEdits);
       queuedEdits.delete(e.id);
       const unread = new Set(s.unread);
@@ -1467,7 +1471,7 @@ function onEvent(e: AgentEvent) {
 }
 
 /** In-app balloon for an Attention event; OS delivery goes through the general balloon path. */
-function notifyAttention(taskId: string, reason: "finished" | "input" | "failed") {
+function notifyAttention(taskId: string, eventId: string, reason: "finished" | "input" | "failed") {
   // The project window remains responsible for task notifications.
   if (auxiliaryWindow() || useActiveWorkspace.getState().current) return;
   if (viewing(taskId) || useAgents.getState().quietTasks.has(taskId)) return;
@@ -1485,12 +1489,16 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
       : reason === "failed"
         ? (task?.error ?? "The agent stopped")
         : "Finished";
+  const key = `agent:${taskId}`;
+  // Whatever the popup type of the group; only muting the notification itself silences it.
+  const silent = !isMuted({ key }) && playAgentSound(eventId, reason);
   notifications().notify({
     level: reason === "failed" ? "error" : "info",
     icon,
     title,
     body,
-    key: `agent:${taskId}`,
+    key,
+    silent,
     group: "tools",
     sticky: reason !== "finished",
     actions: [
@@ -1649,9 +1657,9 @@ export async function loadEarlierEntries(
 }
 
 /** Loads the entries of the task's conversation, or of its subagent `subagent`'s. */
-export async function loadEntries(task: string, subagent: string | null = null): Promise<void> {
+export async function loadEntries(task: string, subagent: string | null = null, replacePending = false): Promise<void> {
   const key = entriesKey(task, subagent);
-  if (useAgents.getState().entryLoads.get(key)?.error === null) return;
+  if (!replacePending && useAgents.getState().entryLoads.get(key)?.error === null) return;
   const load = { error: null };
   useAgents.setState((s) => ({
     entryLoads: new Map(s.entryLoads).set(key, load),
@@ -2407,6 +2415,18 @@ export async function sendComparisonPrompt(
   remember(composer.text.trim());
   clearSubmittedComposer(composerKey, composer, started);
 }
+
+export async function refreshSession(task: string) {
+  const started = generation;
+  try {
+    await call(commands.agentRefreshSession(task));
+    if (started === generation && useAgents.getState().tasks.has(task)) await loadEntries(task, null, true);
+  } catch (error) {
+    if (started === generation && useAgents.getState().tasks.has(task))
+      await showError(tx("Couldn't refresh the session"), error instanceof Error ? error.message : String(error));
+  }
+}
+
 export async function refreshExternalSessions(scope: SessionScope = useAgents.getState().externalScope) {
   const started = generation;
   try {
@@ -2617,6 +2637,7 @@ export function trackRemovedElsewhere(): () => void {
   const onStorage = (e: StorageEvent) => {
     if (e.key !== REMOVED_KEY || !e.newValue) return;
     const { keys } = JSON.parse(e.newValue) as { keys: string[] };
+    cancelPendingComposerDrafts(keys);
     const owned = (key: string) => keys.some((k) => key === k || key.startsWith(`edit:${k}:`));
     useAgents.setState((s) => {
       if (![...s.composers.keys()].some(owned)) return s;
@@ -3361,6 +3382,9 @@ export function sendAgentDiffComments(taskId: string): number {
 export const cancelTask = (task: string, subagent: string | null = null) => call(commands.agentCancel(task, subagent));
 export const stopBackgroundTask = (task: string, background: string) =>
   call(commands.agentStopBackground(task, background));
+/** What a background task printed after byte `from`; `null`: its last part. */
+export const backgroundOutput = (task: string, background: string, from: number | null) =>
+  call(commands.agentBackgroundOutput(task, background, from));
 export const respond = (task: string, permission: number, option: string | null) =>
   call(commands.agentRespond(task, permission, option));
 

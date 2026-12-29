@@ -19,7 +19,7 @@ interface TopNode {
   isError: boolean;
 }
 
-interface JavaImportLayout {
+interface ImportLayout {
   source: string;
   regionStart: number;
   regionEnd: number;
@@ -35,7 +35,7 @@ function isPlainImport(node: SyntaxNode): boolean {
   return plain;
 }
 
-function analyzeJavaImports(raw: string): JavaImportLayout {
+function analyzeJavaImports(raw: string): ImportLayout {
   const source = raw.replace(/\r\n?/g, "\n");
   const top = javaLanguage.parser.parse(source).topNode;
   let regionStart = 0;
@@ -76,7 +76,7 @@ function normalizeImport(statement: string): string {
  * complete, valid `ImportDeclaration` statements plus whitespace. Returns their source texts,
  * or `null` if the range touches non-import code, comments, or syntax errors.
  */
-function extractPureImports(layout: JavaImportLayout, from: number, to: number): string[] | null {
+function extractPureImports(layout: ImportLayout, from: number, to: number): string[] | null {
   if (from < layout.regionStart || to > layout.regionEnd || from > to) return null;
   const matched: TopNode[] = [];
   for (const node of layout.nodes) {
@@ -107,9 +107,9 @@ function trailingBlankSuffix(slice: string): string {
 
 function conflictImports(
   change: MergeChange,
-  left: JavaImportLayout,
-  right: JavaImportLayout,
-  result: JavaImportLayout,
+  left: ImportLayout,
+  right: ImportLayout,
+  result: ImportLayout,
 ): string[] | null {
   const leftImports = extractPureImports(left, change.leftRange[0], change.leftRange[1]);
   const rightImports = extractPureImports(right, change.rightRange[0], change.rightRange[1]);
@@ -141,14 +141,52 @@ function renderImportConflict(change: MergeChange, statements: readonly string[]
   return `${leading}${merged.join("\n")}${needsNewline ? "\n" : ""}${trailingBlank}`;
 }
 
-/**
- * Resolves every unresolved conflict in `state` that lies wholly within the Java import block
- * to the deduplicated union of both sides' imports, without the base imports either side removed.
- */
-export function resolveJavaImportConflicts(state: EditorState, ours: string, theirs: string): TransactionSpec | null {
-  const left = analyzeJavaImports(ours);
-  const right = analyzeJavaImports(theirs);
-  const result = analyzeJavaImports(state.doc.toString());
+// Kotlin's CodeMirror mode is a tokenizer. Only handle complete, unambiguous
+// directives in the file header. Leave comments, escaped names and wildcards to the user.
+function analyzeKotlinImports(raw: string): ImportLayout {
+  const source = raw.replace(/\r\n?/g, "\n");
+  const imports: TopNode[] = [];
+  let regionStart = 0;
+  let regionEnd = 0;
+  for (const line of source.split("\n")) {
+    const text = line.trim();
+    if (text && !imports.length && /^(?:package\s+[\w.]+;?|\/\/.*)$/.test(text)) {
+      regionStart = regionEnd + line.length;
+    } else if (text) {
+      if (!/^import[ \t]+[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?:[ \t]+as[ \t]+[A-Za-z_]\w*)?;?$/.test(text)) break;
+      const from = regionEnd + line.indexOf(text);
+      imports.push({ name: "ImportDeclaration", from, to: from + text.length, isError: false });
+    }
+    regionEnd += line.length + 1;
+  }
+  return { source, regionStart, regionEnd, nodes: imports, imports };
+}
+
+function hasAmbiguousNames(layouts: ImportLayout[]): boolean {
+  const names = new Map<string, string>();
+  for (const { imports, source } of layouts) {
+    for (const { from, to } of imports) {
+      const directive = normalizeImport(source.slice(from, to)).replace(/;$/, "");
+      const name = directive.split(/[. ]/).at(-1)!;
+      if (names.has(name) && names.get(name) !== directive) return true;
+      names.set(name, directive);
+    }
+  }
+  return false;
+}
+
+/** Only merge complete imports, preserving removals from the base on either side. */
+export function resolveImportConflicts(
+  state: EditorState,
+  ours: string,
+  theirs: string,
+  kotlin = false,
+): TransactionSpec | null {
+  const analyze = kotlin ? analyzeKotlinImports : analyzeJavaImports;
+  const left = analyze(ours);
+  const right = analyze(theirs);
+  const result = analyze(state.doc.toString());
+  if (kotlin && hasAmbiguousNames([left, right, result])) return null;
   return resolveConflictsWith(state, (changes) => {
     const candidates = changes.flatMap((change) => {
       const statements = conflictImports(change, left, right, result);

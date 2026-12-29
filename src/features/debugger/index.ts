@@ -212,7 +212,7 @@ export function activate(): () => void {
     useProject.subscribe((s, prev) => {
       const root = s.project?.root ?? null;
       if (root !== (prev.project?.root ?? null) || s.project?.trusted !== prev.project?.trusted) {
-        useOverlays.setState({ attach: null, markObject: null });
+        useOverlays.setState({ attach: null, evaluate: null, markObject: null });
         resetSessions();
         loadWatches(root);
         loadPinnedFields(root);

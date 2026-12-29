@@ -33,7 +33,16 @@ function Option({ o, disabled }: { o: OptionSpec; disabled?: boolean }) {
         />
       );
     case "select":
-      return <SettingSelect k={o.key} label={o.label} hint={o.hint} options={o.options} disabled={disabled} />;
+      return (
+        <SettingSelect
+          k={o.key}
+          label={o.label}
+          hint={o.hint}
+          options={o.options}
+          disabled={disabled}
+          onPick={o.onPick}
+        />
+      );
     case "text":
       return <SettingText k={o.key} label={o.label} hint={o.hint} placeholder={o.placeholder} disabled={disabled} />;
     case "custom": {

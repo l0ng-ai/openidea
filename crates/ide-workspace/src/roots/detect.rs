@@ -388,6 +388,27 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
     out
 }
 
+/// Whether `dir` (a `src` folder) only groups modules (`src/api`, `src/services/web`) instead of
+/// holding sources: no file down to a folder with a build file, at most `depth` levels below.
+fn groups_modules(dir: &Path, depth: usize) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => {
+                if !ide_core::project_roots::is_skipped_dir(&entry.file_name().to_string_lossy()) {
+                    dirs.push(entry.path());
+                }
+            }
+            _ if entry.file_name().to_string_lossy().starts_with('.') => {}
+            _ => return false,
+        }
+    }
+    dirs.iter().any(|dir| {
+        BUILD_FILES.iter().any(|name| dir.join(name).is_file()) || depth > 1 && groups_modules(dir, depth - 1)
+    })
+}
+
 fn join(rel: &str, name: &str) -> String {
     if rel.is_empty() { name.to_owned() } else { format!("{rel}/{name}") }
 }
@@ -497,7 +518,9 @@ fn module_roots(root: &Path, rel: &str, files: &[String], dirs: &[String], out: 
     if has("package.json") {
         // A JVM build's `src` holds source sets, not JavaScript.
         if !has("pom.xml") && !GRADLE_FILES.iter().any(|f| has(f)) {
-            add("src", RootKind::Source, "package.json");
+            if !groups_modules(&dir.join("src"), 2) {
+                add("src", RootKind::Source, "package.json");
+            }
             // Served at `/` by Vite, Next and Create React App: `href="/logo.svg"` resolves here.
             add("public", RootKind::Resources, "package.json");
             for t in ["test", "tests", "__tests__"] {
@@ -753,6 +776,37 @@ mod tests {
                 "src/test/resources=TestResources@build.gradle.kts",
             ]
         );
+    }
+
+    #[test]
+    fn modules_grouped_in_src_below_a_root_package_json() {
+        let dir = tree(&[
+            "package.json",
+            "src/.editorconfig",
+            "src/api/build.gradle.kts",
+            "src/api/src/main/java/",
+            "src/api/src/test/java/",
+            "src/web/package.json",
+            "src/web/src/main.ts",
+            "src/web/node_modules/",
+        ]);
+        assert_eq!(
+            summary(&detect(dir.path())),
+            vec![
+                "src/api/src/main/java=Source@src/api/build.gradle.kts",
+                "src/api/src/test/java=Test@src/api/build.gradle.kts",
+                "src/web/node_modules=Excluded@src/web/package.json",
+                "src/web/src=Source@src/web/package.json",
+            ]
+        );
+        let dir = tree(&["package.json", "src/services/mail/pom.xml", "src/services/mail/src/main/java/"]);
+        assert_eq!(
+            summary(&detect(dir.path())),
+            vec!["src/services/mail/src/main/java=Source@src/services/mail/pom.xml"]
+        );
+        // Sources next to a folder with its own `package.json` (an ES module entry point).
+        let dir = tree(&["package.json", "src/index.ts", "src/button/package.json"]);
+        assert_eq!(summary(&detect(dir.path())), vec!["src=Source@package.json"]);
     }
 
     #[test]

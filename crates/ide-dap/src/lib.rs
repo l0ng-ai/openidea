@@ -114,6 +114,8 @@ pub struct Breakpoint {
 #[serde(rename_all = "camelCase")]
 pub struct FunctionBreakpoint {
     pub name: String,
+    /// The source file it was set in (`None`: added by name).
+    pub path: Option<String>,
     pub condition: Option<String>,
     pub hit_condition: Option<String>,
     pub enabled: bool,
@@ -125,6 +127,8 @@ pub struct FunctionBreakpoint {
 #[serde(rename_all = "camelCase")]
 pub struct DataBreakpoint {
     pub data_id: String,
+    /// The source file it was set in (`None`: added from a value in the debugger).
+    pub path: Option<String>,
     /// `read`, `write` or `readWrite` (adapter default when unset).
     pub access_type: Option<String>,
     pub condition: Option<String>,
@@ -958,11 +962,33 @@ fn unsent(breakpoints: &[Breakpoint]) -> Vec<BreakpointState> {
         .collect()
 }
 
-/// States for breakpoints no session has verified yet.
-fn unverified(enabled: impl Iterator<Item = bool>) -> Vec<BreakpointState> {
+// Literals: the UI looks them up in the text catalogs.
+const METHODS_UNSUPPORTED: &str = "Method breakpoints are not supported by this debugger";
+const FIELDS_UNSUPPORTED: &str = "Field watchpoints are not supported by this debugger";
+
+/// States for breakpoints no session has verified yet; `reason`: why the enabled ones can't stop.
+fn unverified(enabled: impl Iterator<Item = bool>, reason: Option<&str>) -> Vec<BreakpointState> {
     enabled
-        .map(|e| BreakpointState { line: 0, verified: false, message: (!e).then(|| "Disabled".to_owned()) })
+        .map(|e| BreakpointState {
+            line: 0,
+            verified: false,
+            message: if e { reason.map(str::to_owned) } else { Some("Disabled".to_owned()) },
+        })
         .collect()
+}
+
+/// Says in java-analyzer's Debug console which enabled breakpoints of Java files it can't stop at:
+/// a short program is over before their icons show it.
+fn report_unsupported<'a>(s: &Session, kind: &str, enabled: impl Iterator<Item = (&'a str, Option<&'a str>)>) {
+    if s.adapter != adapter::JAVA_ANALYZER {
+        return;
+    }
+    let names: Vec<&str> =
+        enabled.filter(|(_, path)| path.is_some_and(|p| p.ends_with(".java"))).map(|(name, _)| name).collect();
+    if !names.is_empty() {
+        let output = format!("{kind} are not supported by {}: {}\n", s.adapter, names.join(", "));
+        s.emit(ide_core::event::DebugEvent::Output { category: "console".into(), output });
+    }
 }
 
 /// A step request's outcome; a failed one leaves no step pending, so the next stop keeps its reason.
@@ -1231,6 +1257,21 @@ impl DebugManager {
         exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
         cancel: ide_core::CancellationToken,
     ) -> IdeResult<DebugSessionId> {
+        self.start_with_cancel_and_password(config, owner, custom_command, exception_classes, cancel, None).await
+    }
+
+    /// [`start_with_cancel`](Self::start_with_cancel), passing a one-shot sudo password for
+    /// elevated launches on Remote Dev hosts.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_with_cancel_and_password(
+        &self,
+        config: LaunchConfig,
+        owner: SessionOwner,
+        custom_command: impl FnOnce(&str) -> Option<String>,
+        exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
+        cancel: ide_core::CancellationToken,
+        elevation_password: Option<ide_core::elevated::ElevationPassword>,
+    ) -> IdeResult<DebugSessionId> {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -1330,6 +1371,7 @@ impl DebugManager {
                 ));
             }
             spec.elevated = true;
+            spec.elevation_password = elevation_password;
         }
         if config.adapter == "gdb" && config.request == "launch" && debug_server.is_none() {
             // GDB's DAP env replaces the entire inferior environment. Ordinary run overrides
@@ -1449,6 +1491,7 @@ impl DebugManager {
             install_hint: None,
             cwd: PathBuf::new(),
             env: Vec::new(),
+            launch_env: Vec::new(),
             server_host: None,
             server_preamble: None,
             connect: None,
@@ -1456,6 +1499,7 @@ impl DebugManager {
             resolve_lazy_variables: false,
             shared: false,
             elevated: false,
+            elevation_password: None,
         };
         let cancel = ide_core::CancellationToken::new();
         self.start_session(
@@ -1543,6 +1587,8 @@ impl DebugManager {
             && adapter_name == "lldb-dap"
             && request == "attach"
             && arguments.get(RUN_LINK).is_some();
+        // A child session keeps its parent's: the parent's program started it.
+        spec.launch_env.extend(session::launch_env_names(&arguments));
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -1870,15 +1916,19 @@ impl DebugManager {
             }
         }
         let functions = self.function_breakpoints(&s.owner.key);
-        if !functions.is_empty()
-            && s.supports("supportsFunctionBreakpoints")
+        if !s.supports("supportsFunctionBreakpoints") {
+            let enabled = functions.iter().filter(|b| b.enabled).map(|b| (b.name.as_str(), b.path.as_deref()));
+            report_unsupported(s, "Method breakpoints", enabled);
+        } else if !functions.is_empty()
             && let Err(e) = s.send_function_breakpoints(&functions).await
         {
             tracing::debug!("setFunctionBreakpoints failed: {e}");
         }
         let data = self.data_breakpoints(&s.owner.key);
-        if !data.is_empty()
-            && s.supports("supportsDataBreakpoints")
+        if !s.supports("supportsDataBreakpoints") {
+            let enabled = data.iter().filter(|b| b.enabled).map(|b| (b.data_id.as_str(), b.path.as_deref()));
+            report_unsupported(s, "Field watchpoints", enabled);
+        } else if !data.is_empty()
             && let Err(e) = s.send_data_breakpoints(&data).await
         {
             tracing::debug!("setDataBreakpoints failed: {e}");
@@ -3077,6 +3127,18 @@ impl DebugManager {
         Ok(hot_swap_result(&body))
     }
 
+    /// `owner`'s sessions that can still stop at a method breakpoint or field watchpoint, and
+    /// whether there are any but none has `capability`. One whose program has ended stays
+    /// configured until its adapter disconnects.
+    fn stopping_sessions(&self, owner: &str, capability: &str) -> (Vec<Arc<Session>>, bool) {
+        let mut sessions = self.configured_sessions(owner);
+        sessions.retain(|s| !s.terminated.load(Ordering::Acquire));
+        let running = !sessions.is_empty();
+        sessions.retain(|s| s.supports(capability));
+        let unsupported = running && sessions.is_empty();
+        (sessions, unsupported)
+    }
+
     /// Stores `owner`'s method breakpoints (kept without a session, sent on start) and sends them
     /// to each of its configured sessions whose adapter supports them. States from the first one.
     pub async fn set_function_breakpoints(
@@ -3086,10 +3148,8 @@ impl DebugManager {
     ) -> IdeResult<Vec<BreakpointState>> {
         self.breakpoints.lock().entry(owner.to_owned()).or_default().functions = list.clone();
         let mut result = None;
-        for s in self.configured_sessions(owner) {
-            if !s.supports("supportsFunctionBreakpoints") {
-                continue;
-            }
+        let (sessions, unsupported) = self.stopping_sessions(owner, "supportsFunctionBreakpoints");
+        for s in sessions {
             match s.send_function_breakpoints(&list).await {
                 Ok(states) => {
                     result.get_or_insert(states);
@@ -3097,7 +3157,8 @@ impl DebugManager {
                 Err(e) => tracing::debug!("setFunctionBreakpoints on session {} failed: {e}", s.id.0),
             }
         }
-        Ok(result.unwrap_or_else(|| unverified(list.iter().map(|b| b.enabled))))
+        let reason = unsupported.then_some(METHODS_UNSUPPORTED);
+        Ok(result.unwrap_or_else(|| unverified(list.iter().map(|b| b.enabled), reason)))
     }
 
     /// Stores `owner`'s field watchpoints and sends them to each of its configured sessions that
@@ -3109,10 +3170,8 @@ impl DebugManager {
     ) -> IdeResult<Vec<BreakpointState>> {
         self.breakpoints.lock().entry(owner.to_owned()).or_default().data = list.clone();
         let mut result = None;
-        for s in self.configured_sessions(owner) {
-            if !s.supports("supportsDataBreakpoints") {
-                continue;
-            }
+        let (sessions, unsupported) = self.stopping_sessions(owner, "supportsDataBreakpoints");
+        for s in sessions {
             match s.send_data_breakpoints(&list).await {
                 Ok(states) => {
                     result.get_or_insert(states);
@@ -3120,7 +3179,8 @@ impl DebugManager {
                 Err(e) => tracing::debug!("setDataBreakpoints on session {} failed: {e}", s.id.0),
             }
         }
-        Ok(result.unwrap_or_else(|| unverified(list.iter().map(|b| b.enabled))))
+        let reason = unsupported.then_some(FIELDS_UNSUPPORTED);
+        Ok(result.unwrap_or_else(|| unverified(list.iter().map(|b| b.enabled), reason)))
     }
 
     /// Whether (and how) `name` in the variables container `container` can be watched.

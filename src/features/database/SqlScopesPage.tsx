@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { call, commands, type DataSource } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { IconButton, Input, Select, T, type SelectOption } from "@/ui";
+import { TableSpeedSearch, useRowSpeedSearch } from "@/ui/TableSpeedSearch";
 import { useSettingsForm } from "@/workbench/contributions";
 import { scopePath, validateResolutionScopes, type SqlResolutionScope } from "./resolutionScopes";
 import { sourceIcon } from "./model";
@@ -54,6 +55,7 @@ export function SqlScopesPage() {
   const projectIndex = scopes.findIndex((s) => !s.path);
   const project = scopes[projectIndex];
   const rows = scopes.map((scope, index) => ({ scope, index })).filter(({ index }) => index !== projectIndex);
+  const speed = useRowSpeedSearch([tx("Project"), ...rows.map(({ scope }) => scope.path)]);
   const empty = (): SqlResolutionScope => ({ path: "", dataSource: NONE, schema: "" });
 
   const patch = (index: number, p: Partial<SqlResolutionScope>) =>
@@ -70,7 +72,7 @@ export function SqlScopesPage() {
         </T>
       </p>
       <div className={styles.list} role="table" aria-label={tx("SQL Resolution Scopes")}>
-        <div className={styles.head} role="row">
+        <div className={styles.head} role="row" onClick={speed.focusRow}>
           <span role="columnheader">
             <T>Path</T>
           </span>
@@ -82,7 +84,7 @@ export function SqlScopesPage() {
           </span>
           <span />
         </div>
-        <div className={styles.row} role="row">
+        <div className={styles.row} role="row" {...speed.rowProps(0)}>
           <span className={styles.project} role="cell">
             <T>Project</T>
           </span>
@@ -101,8 +103,8 @@ export function SqlScopesPage() {
           />
           <span />
         </div>
-        {rows.map(({ scope, index }) => (
-          <div key={index} className={styles.row} role="row">
+        {rows.map(({ scope, index }, i) => (
+          <div key={index} className={styles.row} role="row" {...speed.rowProps(i + 1)}>
             <Input
               mono
               value={scope.path}
@@ -110,6 +112,7 @@ export function SqlScopesPage() {
               invalid={!scopePath(scope.path)}
               onChange={(e) => patch(index, { path: e.target.value })}
               aria-label={tx("Path")}
+              data-search-label
             />
             <Select
               value={scope.dataSource}
@@ -141,6 +144,7 @@ export function SqlScopesPage() {
           // The first row without a path is the project's: keep one ahead of the new row.
           onClick={() => set([...(project ? [] : [empty()]), ...scopes, empty()])}
         />
+        <TableSpeedSearch search={speed} />
       </div>
       <p className={styles.hint}>
         <T>Paths are relative to the project root. The deepest folder or file that contains a file applies to it.</T>

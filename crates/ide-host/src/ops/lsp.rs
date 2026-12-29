@@ -1751,6 +1751,10 @@ pub(super) async fn virtual_document_content(
         let document = crate::ops::vcs::revision_virtual_document(host, window, uri, None).await?;
         return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
     }
+    if uri.starts_with("effective-pom:") {
+        let document = crate::ops::build::effective_pom_virtual_document(host, window, uri).await?;
+        return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
+    }
     if crate::ops::java::bytecode::is_bytecode_uri(uri) {
         let document = crate::ops::java::bytecode::bytecode_virtual_document(host, window, uri).await?;
         return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
@@ -1910,7 +1914,10 @@ pub async fn lsp_library_sources(
 #[command(trust = trusted)]
 pub async fn lsp_resolve_class_file(host: &Host, window: &str, path: std::path::PathBuf) -> IdeResult<String> {
     let archive = ide_vfs::split_archive_path(&path);
-    host.project(window)?.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
+    let project = host.project(window)?;
+    // Its tab may show the class as it was before a build outside the IDE.
+    super::build::refresh_changed_classes(&project.lsp, &project.documents, Default::default()).await;
+    project.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
 }
 
 /// The Java server's document for a `.java` entry of a library archive (`src.zip`, a sources jar).
@@ -3365,7 +3372,17 @@ pub async fn lsp_snapshot_diagnostics(
     }
     let language = project.documents.language_of(&path, text.lines().next()).language;
     let cancel = host.begin_project_read_request(window, request);
-    let result = project.lsp.snapshot_diagnostics(&path, &language, &text, &cancel).await;
+    let on_disk = if project.documents.by_path(&path).is_none() {
+        let (documents, path) = (project.documents.clone(), path.clone());
+        let max = documents.max_code_insight_bytes() as usize;
+        let loaded = blocking(move || documents.load_file_bounded(&path, max)).await;
+        loaded.is_ok_and(|disk| {
+            !disk.binary && ide_text::normalize_line_endings(&disk.text) == ide_text::normalize_line_endings(&text)
+        })
+    } else {
+        false
+    };
+    let result = project.lsp.snapshot_diagnostics(&path, &language, &text, on_disk, &cancel).await;
     host.end_request(request);
     result
 }

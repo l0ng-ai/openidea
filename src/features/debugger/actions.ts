@@ -845,6 +845,7 @@ export function registerDebugActions(): () => void {
               process,
               runConfig: arg.runConfig,
               rerunnable: false,
+              ...(isJavaAttachTarget(arg) ? { attached: arg.attached } : {}),
               show: (arg as { show?: boolean }).show,
               ...(isAttachableTarget(arg) && arg.retry ? { retry: arg.retry } : {}),
             });
@@ -1100,7 +1101,7 @@ export function registerDebugActions(): () => void {
       id: "debug.rerun",
       title: "Rerun",
       category: "Debug",
-      icon: "rerun",
+      icon: "restart-debug",
       when: "debugCanRerun",
       // ⌘R / Ctrl+F5 rerun only in the Debug tool window (⌘R is Replace in the editor).
       keyWhen: "activeToolWindow == 'debug'",

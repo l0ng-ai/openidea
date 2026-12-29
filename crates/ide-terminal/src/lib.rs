@@ -1,6 +1,9 @@
 //! Integrated terminal sessions over a native PTY, or over a [`TerminalChannel`]
 //! such as an SSH shell. Rendering is xterm.js.
 
+mod completion;
+mod fish;
+mod history;
 mod integration;
 mod scrollback;
 
@@ -18,6 +21,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
+
+pub use completion::{FishLine, TerminalCompletionRequest, TerminalSuggestion, TerminalSuggestionKind, complete};
+pub use history::history;
 
 /// Output is flushed to the UI at most this long after the first unsent byte (Max FPS
 /// Unlimited; a lower setting batches longer, see `ide_core::output_rate`).
@@ -279,6 +285,8 @@ struct Session {
     /// The process started is a launcher of the real shell (see [`is_git_launcher`]).
     #[cfg_attr(not(windows), allow(dead_code))]
     launcher: bool,
+    /// The fish that was started here, when the shell is fish.
+    fish: Option<String>,
 }
 
 type Sessions = Arc<Mutex<HashMap<TerminalId, Arc<Session>>>>;
@@ -405,7 +413,7 @@ impl TerminalManager {
         // block and CreateProcessW fails with os error 87 (#6806). Build the
         // child's environment from sanitized host vars instead.
         cmd.env_clear();
-        for (k, v) in ide_core::process::spawnable_host_vars_in(&cwd) {
+        for (k, v) in ide_core::process::spawnable_launch_vars_in(&cwd, env.keys()) {
             cmd.env(k, v);
         }
         for (k, v) in env {
@@ -469,6 +477,7 @@ impl TerminalManager {
             started: Instant::now(),
             input_logged: AtomicBool::new(false),
             launcher: cfg!(windows) && is_git_launcher(&shell),
+            fish: (Path::new(&shell).file_name() == Some("fish".as_ref())).then(|| shell.clone()),
         });
         self.sessions.lock().insert(id, session);
 
@@ -541,6 +550,7 @@ impl TerminalManager {
             started: Instant::now(),
             input_logged: AtomicBool::new(false),
             launcher: false,
+            fish: None,
         });
         self.sessions.lock().insert(id, session);
         let receiver = feed.into_parts();
@@ -604,14 +614,24 @@ impl TerminalManager {
         Ok(())
     }
 
+    /// The fish a terminal was started with; none when its shell is another one.
+    pub fn fish_program(&self, id: TerminalId) -> Option<String> {
+        self.session(id).ok()?.fish.clone()
+    }
+
     /// Whether the shell is running a command, so closing its tab should ask first
     /// (as IDEA does). On Unix: the PTY's foreground process
     /// group isn't the shell's, i.e. a job is in the foreground (background helpers
-    /// such as prompt daemons don't count). On Windows: the shell has child processes.
+    /// such as prompt daemons don't count). On Windows: child processes or a Git Bash
+    /// command reported by shell integration.
     pub fn is_busy(&self, id: TerminalId) -> IdeResult<bool> {
         let session = self.session(id)?;
         if session.exited.load(Ordering::Acquire) {
             return Ok(false);
+        }
+        // Git Bash can emit OSC 133;C before the MSYS process appears in the Windows snapshot.
+        if session.launcher && session.output.lock().scrollback.command_running {
+            return Ok(true);
         }
         Ok(busy_sessions(std::slice::from_ref(&session))[0])
     }
@@ -1767,6 +1787,40 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_profiles_proxy_replaces_the_ides() {
+        thread_local! {
+            static FORWARDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        // The forwarder is never used where the environment names a proxy.
+        let inherited = ide_core::proxy_settings::PROXY_ENV.iter().any(|name| std::env::var_os(name).is_some());
+        ide_core::process::set_auto_proxy(|| FORWARDER.get().then(|| "http://127.0.0.1:1".to_owned()));
+        FORWARDER.set(true);
+        use ide_core::proxy_settings::{ProxyMode, ProxySettings, set_proxy};
+        let manual = ProxySettings { mode: ProxyMode::Manual, host: "ours".into(), port: 1, ..Default::default() };
+        for (proxy, own, expected) in [
+            (ProxySettings::default(), "OPENIDEA_X", "<http://127.0.0.1:1|http://127.0.0.1:1>"),
+            (ProxySettings::default(), "HTTPS_PROXY", "<mine|>"),
+            (manual.clone(), "OPENIDEA_X", "<http://ours:1|http://ours:1>"),
+            (manual.clone(), "HTTPS_PROXY", "<mine|>"),
+            (manual, "https_proxy", "<|mine>"),
+        ] {
+            if inherited && !proxy.manual() {
+                continue;
+            }
+            set_proxy(proxy);
+            let h = harness();
+            let mut opts = sh("printf '<%s|%s>' \"$HTTPS_PROXY\" \"$https_proxy\"");
+            opts.env.insert(own.into(), "mine".into());
+            let (info, rx) = spawn_collect(&h, opts);
+            assert_eq!(wait_exit(&h, info.id), Some(0));
+            let out: String = rx.try_iter().collect();
+            set_proxy(ProxySettings::default());
+            assert!(out.contains(expected), "{out:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn activation_precedes_the_first_prompt_without_echo_or_history() {
         let home = std::env::temp_dir().join(format!("openidea-activation-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
@@ -2755,8 +2809,11 @@ mod windows_busy {
         pump(&manager, info.id, &rx, "", Duration::from_millis(500));
         assert!(!manager.is_busy(info.id).unwrap());
         manager.write(info.id, "ping -n 20 127.0.0.1\r").unwrap();
-        pump(&manager, info.id, &rx, "", Duration::from_millis(500));
-        assert!(manager.is_busy(info.id).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !manager.is_busy(info.id).unwrap() {
+            assert!(Instant::now() < deadline, "cmd never reported the running ping");
+            pump(&manager, info.id, &rx, "", Duration::from_millis(50));
+        }
         let _ = manager.kill(info.id);
     }
 }

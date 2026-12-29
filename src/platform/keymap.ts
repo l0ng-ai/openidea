@@ -674,7 +674,7 @@ const DOUBLE_TAP_STEP_MS = 300;
 const DOUBLE_TAP_TYPING_GUARD_MS = 100;
 const WHEEL_GESTURE_GAP_MS = 150;
 
-function isDiscreteWheelEvent(e: WheelEvent): boolean {
+export function isDiscreteWheelEvent(e: WheelEvent): boolean {
   // WebViews also send mouse notches in pixel mode, with legacy ticks in units of 120.
   const ticks = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
   return e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || (!!ticks && ticks % 120 === 0);
@@ -877,7 +877,9 @@ function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   // keep their shortcuts.
   const editor = el?.closest(".cm-editor");
   if (editor && !editor.hasAttribute("data-editor-text-field")) return ctx;
-  if (!isPlainTextField(node) && !ctx.popupOpen && !(editor && ctx.diffEditorFocus)) return ctx;
+  // A dialog beside the workbench (`Dialog`'s `modeless="window"`) opens no popup layer.
+  const ownWindow = el?.closest("[data-modeless-window]");
+  if (!isPlainTextField(node) && !ctx.popupOpen && !ownWindow && !(editor && ctx.diffEditorFocus)) return ctx;
   return {
     ...ctx,
     editorTextFocus: false,
@@ -1279,6 +1281,8 @@ export function installKeyboardDispatcher(
       reset();
       if (KEY_MODIFIER[e.key]) return;
     }
+    // While the phone app's on-screen keyboard is up, Shift only changes the letter case.
+    if (KEY_MODIFIER[e.key] && document.documentElement.hasAttribute("data-keyboard")) return;
     if (doubleModifier.keyDown(e, restricted ? undefined : heldAction)) return;
     if (isImeKey(e)) return;
     const stroke = strokeOf(e);
@@ -1465,8 +1469,8 @@ export function installKeyboardDispatcher(
     const stroke = mouseStrokeOf(e);
     if (!stroke) return;
     if (e.button === 0) {
-      // The editor sets the caret under the pointer before dispatching the action.
-      if (e.target instanceof Element && e.target.closest(".cm-content")) return;
+      // The editor sets the caret under the pointer before dispatching the action; rich text opens its own links.
+      if (e.target instanceof Element && e.target.closest(".cm-content, [contenteditable='true'] a[href]")) return;
       if (!dispatchMouseShortcut(e)) return;
       e.preventDefault();
       e.stopPropagation();

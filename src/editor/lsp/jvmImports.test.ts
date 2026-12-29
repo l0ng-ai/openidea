@@ -57,6 +57,12 @@ describe("narrowByImports", () => {
     ]);
   });
 
+  it("reads names in any script", () => {
+    expect(packageOf("package com.範例;\n")).toBe("com.範例");
+    expect(importedNames("import com.範例.École;\n", "École")).toEqual(["com.範例.École"]);
+    expect(importedNames("import com.example.{École => É}\n", "É")).toEqual(["com.example.École"]);
+  });
+
   it("reads an import with a comment after it", () => {
     expect(narrow("package other;\nimport com.example.a.User; // the old one\n")).toEqual(["com.example.a.User"]);
     expect(narrow("package other\nimport com.example.a.User /* old */\n", "kotlin")).toEqual(["com.example.a.User"]);

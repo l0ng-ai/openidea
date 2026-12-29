@@ -36,6 +36,11 @@ export function previewHighlightSets(state: EditorState): DecorationSet[] {
   return state.facet(previewHighlights).map((source) => source(state));
 }
 
+/** Whether two {@link previewHighlightSets} results carry the same decorations. */
+export function samePreviewHighlightSets(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((set, index) => set === b[index]);
+}
+
 /** The classed marks of the {@link previewHighlights} sources within `from..to`. */
 export function previewMarks(state: EditorState, from: number, to: number): ClassMark[] {
   const out: ClassMark[] = [];

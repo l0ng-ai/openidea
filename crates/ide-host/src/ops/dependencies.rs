@@ -1,11 +1,12 @@
 //! Repository version lookups for manifest inspections and completion.
 use super::build::workspace::pom_scope;
 use crate::Host;
+use ide_build::pom_edit::ArtifactKey;
 use ide_command::command;
-use ide_core::{CancellationToken, DocId, IdeError, IdeResult, RequestId};
+use ide_core::{CancellationToken, DocId, FileEdit, IdeError, IdeResult, RequestId, WorkspaceEdit};
 use ide_workspace::dependencies::{
-    DependencyVersionSource, DependencyVersions, PythonRequirements, UnsatisfiedRequirement, cargo, go, gradle, maven,
-    npm, pypi, python,
+    DependencyVersionSource, DependencyVersions, ManifestDependency, PythonRequirements, UnsatisfiedRequirement, cargo,
+    go, gradle, maven, npm, pypi, python,
 };
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -304,6 +305,57 @@ pub(crate) fn is_declared_gradle_catalog(settings_text: &str, path: &Path) -> bo
     settings_text.contains(name) || settings_text.contains(&path.to_string_lossy().replace('\\', "/"))
 }
 
+/// Upgrades `group_id:artifact_id` to the latest published version, editing the POM that
+/// declares its version (or adding a `<dependencyManagement>` entry for a transitive dependency).
+/// Returns the new version, or `None` when no newer version is available.
+#[command(trust = trusted)]
+pub async fn maven_update_dependency_version(
+    host: &Host,
+    window: &str,
+    pom: String,
+    group_id: String,
+    artifact_id: String,
+    current_version: String,
+    request: RequestId,
+) -> IdeResult<Option<String>> {
+    let project = host.project(window)?;
+    let config = host.config_dir.clone();
+    let cache = host.dependency_versions.clone();
+    let public_registries = !host.configured_registries_only();
+    let cancel = host.begin_project_request(window, request);
+    let result = host
+        .blocking(move || {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            if !public_registries {
+                return Err(IdeError::invalid("Maven Central is not used: only the configured package registries are"));
+            }
+            let package = format!("{group_id}:{artifact_id}");
+            let central = MavenRepository { id: "maven-central-versions", base: maven::MAVEN_CENTRAL };
+            let versions = cache.versions(&central, &package, &cancel)?;
+            let Some(update) = gradle::update(&current_version, &versions) else { return Ok(None) };
+            let key = ArtifactKey::new(&group_id, &artifact_id);
+            let poms = super::build::pom_and_parents(&project, &config, &pom)?;
+            let texts: Vec<&str> = poms.iter().map(|(_, text)| text.as_str()).collect();
+            let Some((at, edit)) = ide_build::pom_edit::update_version(&texts, &key, &update.latest) else {
+                return Err(IdeError::not_found(format!(
+                    "The version of {key} is not defined in a pom.xml of this project"
+                )));
+            };
+            let path = &poms[at].0;
+            let changes = WorkspaceEdit {
+                files: vec![FileEdit::Edit { path: path.clone().into(), edits: vec![edit], version: None }],
+                ..Default::default()
+            };
+            project.documents.apply_workspace_edit(&changes)?;
+            Ok(Some(update.latest))
+        })
+        .await;
+    host.end_request(request);
+    result
+}
+
 /// Version lookups for Gradle catalogs: Google Maven for Android/Google groups, the plugin
 /// portal for plugin markers, and Maven Central as the general fallback.
 fn gradle_versions(
@@ -382,6 +434,42 @@ impl DependencyVersionSource for NpmRegistry {
             .accept("application/vnd.npm.install-v1+json")
             .get_text_limited(&format!("https://registry.npmjs.org/{path}"), Some(32 * 1024 * 1024), cancel)?;
         npm::registry_versions(&text).ok_or_else(|| IdeError::internal("invalid registry metadata"))
+    }
+}
+
+/// PyPI, unless the project installs from another index: a private package may have a public
+/// namesake, and its name is not sent anywhere unasked.
+struct PypiSource<'a> {
+    /// Asked before the first request only; it can start pip.
+    private_index: &'a (dyn Fn() -> IdeResult<bool> + Sync),
+}
+impl DependencyVersionSource for PypiSource<'_> {
+    fn id(&self) -> &'static str {
+        "pypi"
+    }
+
+    /// PEP 503 names may contain dots or underscores, so hash the normalized name.
+    fn cache_key(&self, package: &str) -> Option<String> {
+        Some(hashed_key(self.id(), &pypi::normalize(package)))
+    }
+
+    fn fetch(&self, package: &str, cancel: &CancellationToken) -> IdeResult<Vec<String>> {
+        if (self.private_index)()? {
+            return Err(IdeError::unavailable("the project installs packages from another index than PyPI"));
+        }
+        let url = pypi::project_url(package).ok_or_else(|| IdeError::internal("invalid package name"))?;
+        let search_path = std::env::var_os("PATH").unwrap_or_default();
+        let text = ide_tools::Http::new(&search_path)?.https_only().get_text_limited_or_empty_on_404(
+            &url,
+            16 * 1024 * 1024,
+            cancel,
+        )?;
+        // The helper's body for a 404.
+        if text == "[]" {
+            return Ok(Vec::new());
+        }
+        let project = pypi::parse_project(&text).ok_or_else(|| IdeError::internal("invalid PyPI response"))?;
+        Ok(pypi::sorted_versions(&project.versions))
     }
 }
 
@@ -500,6 +588,77 @@ pub async fn dependency_versions(
                 let versions = cache.versions(&source, &dependency.package, &cancel)?;
                 return Ok(vec![DependencyVersions { dependency, versions, update: None }]);
             }
+            if snap.path.file_name().and_then(|name| name.to_str()).is_some_and(ide_build::maven::pom_name_ok) {
+                if !public_registries {
+                    return Ok(Vec::new());
+                }
+                let central = MavenRepository { id: "maven-central-versions", base: maven::MAVEN_CENTRAL };
+                let mut out = Vec::new();
+                let declared = ide_build::maven::pom_dependency_versions(&snap.text);
+                let wanted =
+                    declared.into_iter().filter(|dep| offset.is_none_or(|pos| (dep.from..=dep.to).contains(&pos)));
+                for dep in wanted {
+                    if cancel.is_cancelled() {
+                        return Err(IdeError::cancelled());
+                    }
+                    let package = format!("{}:{}", dep.group_id, dep.artifact_id);
+                    let mut versions = cache.versions(&central, &package, &cancel)?;
+                    versions.sort_by(|a, b| maven::compare_versions(b, a));
+                    let update = gradle::update(&dep.version, &versions);
+                    out.push(DependencyVersions {
+                        dependency: ManifestDependency {
+                            package,
+                            requirement: dep.version,
+                            from: dep.from,
+                            to: dep.to,
+                        },
+                        versions,
+                        update,
+                    });
+                }
+                return Ok(out);
+            }
+            let manifest = python::manifest(snap.path.as_ref(), &snap.text, &|path| std::fs::read_to_string(path).ok());
+            if !manifest.requirements.is_empty() {
+                if !public_registries || python::names_index(&snap.text) {
+                    return Ok(Vec::new());
+                }
+                let private = std::sync::OnceLock::new();
+                let private_index = || -> IdeResult<bool> {
+                    if let Some(known) = private.get() {
+                        return Ok(*known);
+                    }
+                    // Asking pip runs the project's interpreter.
+                    project.require_trust()?;
+                    let found = match super::sdk::effective_python(&config_dir, &project, Some(snap.path.as_ref())) {
+                        Some(python) => {
+                            ide_sdk::python::configured_index(&python, Some(&project.root), &cancel)?.is_some()
+                        }
+                        None => false,
+                    };
+                    Ok(*private.get_or_init(|| found))
+                };
+                let source = PypiSource { private_index: &private_index };
+                let mut out = Vec::new();
+                for python::PythonRequirement { dependency, specifier, .. } in manifest.requirements {
+                    if offset.is_some_and(|pos| pos < dependency.from || pos > dependency.to) {
+                        continue;
+                    }
+                    if !python::registry_requirement(&dependency.requirement) {
+                        continue;
+                    }
+                    if cancel.is_cancelled() {
+                        return Err(IdeError::cancelled());
+                    }
+                    let versions = cache.versions(&source, &dependency.package, &cancel)?;
+                    let update = match specifier.as_deref() {
+                        Some(specifier) => python::update_specifier(specifier, &versions),
+                        None => python::update(&dependency.requirement, &versions),
+                    };
+                    out.push(DependencyVersions { dependency, versions, update });
+                }
+                return Ok(out);
+            }
             if !snap.path.file_name().is_some_and(|name| name == "Cargo.toml")
                 && snap
                     .path
@@ -572,8 +731,8 @@ pub async fn dependency_versions(
     result
 }
 
-/// The requirements of a `requirements*.txt` / `pyproject.toml` the project's interpreter
-/// doesn't satisfy; `None` for other files, or with no local interpreter to ask.
+/// The requirements of a `requirements*.txt`, `pyproject.toml` or `Pipfile` the project's
+/// interpreter doesn't satisfy; `None` for other files, or with no local interpreter to ask.
 #[command(trust = trusted)]
 pub async fn python_requirements(
     host: &Host,
@@ -772,6 +931,25 @@ mod tests {
         host.close_project("main");
     }
 
+    struct CachedPypi;
+    impl DependencyVersionSource for CachedPypi {
+        fn id(&self) -> &'static str {
+            "pypi"
+        }
+        fn cache_key(&self, package: &str) -> Option<String> {
+            PypiSource { private_index: &|| Ok(false) }.cache_key(package)
+        }
+        fn fetch(&self, package: &str, _: &CancellationToken) -> IdeResult<Vec<String>> {
+            Ok(match pypi::normalize(package).as_str() {
+                "requests" => vec!["3.0.0".into(), "2.32.3".into()],
+                "django" => vec!["5.1.0".into(), "4.2.10".into(), "4.2.0".into()],
+                "typing-extensions" => vec!["4.12.2".into()],
+                "pytest" => vec!["8.3.0".into()],
+                _ => vec![],
+            })
+        }
+    }
+
     struct CachedNpm;
     impl DependencyVersionSource for CachedNpm {
         fn id(&self) -> &'static str {
@@ -900,6 +1078,245 @@ localRepository = "{}"
         assert!(dependency_versions(&host, "main", info.id, Some(2), RequestId(422)).await.unwrap().is_empty());
         host.close_project("main");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pom_xml_inspects_newer_versions_and_completes_at_the_cursor() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let text = "<project>\n  <dependencies>\n    <dependency>\n      <groupId>org.apache.commons</groupId>\n      <artifactId>commons-lang3</artifactId>\n      <version>1.9.0</version>\n    </dependency>\n    <dependency>\n      <groupId>g</groupId>\n      <artifactId>prop</artifactId>\n      <version>${ver}</version>\n    </dependency>\n  </dependencies>\n</project>\n";
+        let path = root.join("pom.xml");
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        host.dependency_versions
+            .versions(&CachedMavenCentral, "org.apache.commons:commons-lang3", &CancellationToken::new())
+            .unwrap();
+        let all = dependency_versions(&host, "main", info.id, None, RequestId(440)).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].dependency.package, "org.apache.commons:commons-lang3");
+        assert_eq!(all[0].dependency.requirement, "1.9.0");
+        assert_eq!(all[0].update.as_ref().unwrap().replacement, "2.1.0");
+        assert_eq!(all[0].versions, ["2.1.0", "2.0.0"]);
+        assert_eq!(&text[all[0].dependency.from as usize..all[0].dependency.to as usize], "1.9.0");
+        let at_cursor = dependency_versions(&host, "main", info.id, Some(all[0].dependency.from + 1), RequestId(441))
+            .await
+            .unwrap();
+        assert_eq!(at_cursor.len(), 1);
+        assert!(dependency_versions(&host, "main", info.id, Some(0), RequestId(442)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn requirements_txt_inspects_newer_versions_and_completes_at_the_cursor() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let text = "# 中文 😀\nrequests[socks]>=2.31 ; python_version >= \"3.10\"\nDjango>=4.2,<5\nlocal @ https://example.com/local.whl\n";
+        let path = root.join("requirements.txt");
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        // `django` differs from the manifest's `Django` in case: the cache key normalizes names.
+        for package in ["requests", "django"] {
+            host.dependency_versions.versions(&CachedPypi, package, &CancellationToken::new()).unwrap();
+        }
+        let all = dependency_versions(&host, "main", info.id, None, RequestId(460)).await.unwrap();
+        assert_eq!(all.len(), 2);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let span = |from: u32, to: u32| String::from_utf16(&units[from as usize..to as usize]).unwrap();
+        let requests = &all[0];
+        assert_eq!(requests.dependency.package, "requests");
+        assert_eq!(requests.dependency.requirement, "requests[socks]>=2.31 ; python_version >= \"3.10\"");
+        assert_eq!(span(requests.dependency.from, requests.dependency.to), requests.dependency.requirement);
+        assert_eq!(requests.versions, ["3.0.0", "2.32.3"]);
+        assert_eq!(requests.update.as_ref().unwrap().latest, "3.0.0");
+        assert_eq!(
+            requests.update.as_ref().unwrap().replacement,
+            "requests[socks]>=3.0.0 ; python_version >= \"3.10\""
+        );
+        let django = &all[1];
+        assert_eq!(django.dependency.package, "Django");
+        assert_eq!(django.dependency.requirement, "Django>=4.2,<5");
+        assert_eq!(span(django.dependency.from, django.dependency.to), "Django>=4.2,<5");
+        assert_eq!(django.update.as_ref().unwrap().latest, "4.2.10");
+        assert_eq!(django.update.as_ref().unwrap().replacement, "Django>=4.2.10,<5");
+        let at_cursor = dependency_versions(&host, "main", info.id, Some(django.dependency.from + 7), RequestId(461))
+            .await
+            .unwrap();
+        assert_eq!(at_cursor.len(), 1);
+        assert_eq!(at_cursor[0].dependency.package, "Django");
+        assert!(dependency_versions(&host, "main", info.id, Some(0), RequestId(462)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pyproject_toml_inspects_project_dependencies_without_being_a_gradle_toml() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let text = "[project]\nname = \"demo\"\ndependencies = [\n  \"requests>=2.31\",\n  \"typing_extensions[extra]>=4.0 ; python_version < '3.11'\",\n  \"local @ https://example.com/local.whl\",\n]\n";
+        let path = root.join("pyproject.toml");
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        for package in ["requests", "typing_extensions"] {
+            host.dependency_versions.versions(&CachedPypi, package, &CancellationToken::new()).unwrap();
+        }
+        let all = dependency_versions(&host, "main", info.id, None, RequestId(470)).await.unwrap();
+        assert_eq!(all.len(), 2);
+        let requests = all.iter().find(|d| d.dependency.package == "requests").unwrap();
+        assert_eq!(requests.update.as_ref().unwrap().replacement, "requests>=3.0.0");
+        assert_eq!(&text[requests.dependency.from as usize..requests.dependency.to as usize], "requests>=2.31");
+        let typing = all.iter().find(|d| d.dependency.package == "typing_extensions").unwrap();
+        assert_eq!(typing.dependency.requirement, "typing_extensions[extra]>=4.0 ; python_version < '3.11'");
+        assert_eq!(
+            typing.update.as_ref().unwrap().replacement,
+            "typing_extensions[extra]>=4.12.2 ; python_version < '3.11'"
+        );
+        let at_cursor = dependency_versions(&host, "main", info.id, Some(typing.dependency.from + 2), RequestId(471))
+            .await
+            .unwrap();
+        assert_eq!(at_cursor.len(), 1);
+        assert_eq!(at_cursor[0].dependency.package, "typing_extensions");
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pipfile_inspects_packages_and_completes_the_specifier() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let text = "[[source]]\nurl = \"https://pypi.org/simple\"\nname = \"pypi\"\n\n\
+            [packages]\nrequests = \">=2.31\"\nDjango = {version = \">=4.2,<5\", extras = [\"argon2\"]}\n\
+            [dev-packages]\npytest = \"*\"\n";
+        let path = root.join("Pipfile");
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        for package in ["requests", "django", "pytest"] {
+            host.dependency_versions.versions(&CachedPypi, package, &CancellationToken::new()).unwrap();
+        }
+        let all = dependency_versions(&host, "main", info.id, None, RequestId(490)).await.unwrap();
+        assert_eq!(all.len(), 3);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let span = |from: u32, to: u32| String::from_utf16(&units[from as usize..to as usize]).unwrap();
+        let requests = &all[0];
+        assert_eq!(requests.dependency.package, "requests");
+        assert_eq!(requests.dependency.requirement, "requests>=2.31");
+        assert_eq!(span(requests.dependency.from, requests.dependency.to), ">=2.31");
+        assert_eq!(requests.versions, ["3.0.0", "2.32.3"]);
+        assert_eq!(requests.update.as_ref().unwrap().latest, "3.0.0");
+        assert_eq!(requests.update.as_ref().unwrap().replacement, ">=3.0.0");
+        let django = &all[1];
+        assert_eq!(django.dependency.package, "Django");
+        assert_eq!(django.dependency.requirement, "Django[argon2]>=4.2,<5");
+        assert_eq!(span(django.dependency.from, django.dependency.to), ">=4.2,<5");
+        assert_eq!(django.update.as_ref().unwrap().latest, "4.2.10");
+        assert_eq!(django.update.as_ref().unwrap().replacement, ">=4.2.10,<5");
+        let pytest = &all[2];
+        assert_eq!(pytest.dependency.package, "pytest");
+        assert_eq!(pytest.dependency.requirement, "pytest");
+        assert_eq!(span(pytest.dependency.from, pytest.dependency.to), "*");
+        assert_eq!(pytest.versions, ["8.3.0"]);
+        assert!(pytest.update.is_none());
+        let at_cursor = dependency_versions(&host, "main", info.id, Some(django.dependency.from + 3), RequestId(491))
+            .await
+            .unwrap();
+        assert_eq!(at_cursor.len(), 1);
+        assert_eq!(at_cursor[0].dependency.package, "Django");
+        assert!(dependency_versions(&host, "main", info.id, Some(0), RequestId(492)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[test]
+    fn a_private_index_keeps_package_names_from_pypi() {
+        let source = PypiSource { private_index: &|| Ok(true) };
+        let error = source.fetch("acme-internal", &CancellationToken::new()).unwrap_err();
+        assert!(error.message.contains("another index"), "{error:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn configured_registries_only_skips_pypi_lookups() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(base.join("config")).unwrap();
+        std::fs::write(base.join("config/settings.toml"), "[toolDownloads]\nconfiguredRegistriesOnly = true\n")
+            .unwrap();
+        let path = root.join("requirements.txt");
+        std::fs::write(&path, "requests>=2.31\n").unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        // With no cache entry, reaching PypiSource would ask the network.
+        assert!(dependency_versions(&host, "main", info.id, None, RequestId(480)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn analyzer_updates_declared_version_and_managed_transitive_version() {
+        use crate::HostConfig;
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("pom.xml");
+        let text = "<project>\n  <dependencies>\n    <dependency>\n      <groupId>org.apache.commons</groupId>\n      <artifactId>commons-lang3</artifactId>\n      <version>1.9.0</version>\n    </dependency>\n  </dependencies>\n</project>\n";
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        host.dependency_versions
+            .versions(&CachedMavenCentral, "org.apache.commons:commons-lang3", &CancellationToken::new())
+            .unwrap();
+        host.dependency_versions
+            .versions(&CachedMavenCentral, "org.example:transitive", &CancellationToken::new())
+            .unwrap();
+
+        let updated = maven_update_dependency_version(
+            &host,
+            "main",
+            "pom.xml".into(),
+            "org.apache.commons".into(),
+            "commons-lang3".into(),
+            "1.9.0".into(),
+            RequestId(450),
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.as_deref(), Some("2.1.0"));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("<version>2.1.0</version>"));
+
+        // A transitive dependency is not declared directly: add a dependencyManagement entry.
+        let managed = maven_update_dependency_version(
+            &host,
+            "main",
+            "pom.xml".into(),
+            "org.example".into(),
+            "transitive".into(),
+            "1.0.0".into(),
+            RequestId(451),
+        )
+        .await
+        .unwrap();
+        assert_eq!(managed.as_deref(), Some("2.1.0"));
+        let pom = std::fs::read_to_string(&path).unwrap();
+        assert!(pom.contains("<dependencyManagement>"));
+        assert!(pom.contains("<artifactId>transitive</artifactId>"));
+        assert_eq!(pom.matches("<version>2.1.0</version>").count(), 2);
+        host.close_project("main");
+    }
 }
 
-ide_command::domain!(dependencies: dependency_versions, python_requirements, pypi_package, pypi_search);
+ide_command::domain!(dependencies: dependency_versions, maven_update_dependency_version, python_requirements, pypi_package, pypi_search);

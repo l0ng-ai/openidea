@@ -1476,6 +1476,81 @@ fn warm_start_detects_changed_ignore_rules_above_the_project() {
     assert_eq!(symbols(&idx, "a", SymbolFilter::All), ["a"], "unignored contents are re-parsed unchanged");
 }
 
+/// `proj` with a repository and an ordinary folder, below a repository with `rules`.
+fn below_a_repository_with(rules: &str) -> Fixture {
+    let f = Fixture::new(&[
+        ("mod/.git/HEAD", "ref: refs/heads/main\n"),
+        ("mod/.gitignore", "gen/\n"),
+        ("mod/src/a.rs", "fn a() {}\n"),
+        ("mod/gen/c.rs", "fn c() {}\n"),
+        ("plain/b.rs", "fn b() {}\n"),
+        ("plain/build/d.rs", "fn d() {}\n"),
+    ]);
+    let repo = f.root.parent().unwrap();
+    std::fs::create_dir(repo.join(".git")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), rules).unwrap();
+    f
+}
+
+#[test]
+fn a_repository_in_the_project_is_indexed_whatever_the_outer_one_ignores() {
+    for (rules, plain) in [("/proj/*\nbuild/\n", false), ("/proj/mod/\nbuild/\n", true)] {
+        let f = below_a_repository_with(rules);
+        let idx = f.open();
+        assert_eq!(symbols(&idx, "a", SymbolFilter::All), ["a"], "{rules:?}");
+        assert_eq!(symbols(&idx, "b", SymbolFilter::All).len(), usize::from(plain), "{rules:?}");
+        assert_filename_only(&idx, "mod/gen/c.rs");
+        assert_filename_only(&idx, "plain/build/d.rs");
+        drop(idx);
+        std::thread::sleep(Duration::from_millis(20));
+        let (idx, walked) = reopen(&f);
+        assert!(!walked, "{rules:?}: the snapshot is reused");
+        assert_eq!(symbols(&idx, "a", SymbolFilter::All), ["a"], "{rules:?}");
+        // The files a change names are told apart by the same rules.
+        let path = f.write("mod/src/new.rs", "fn fresh() {}\n");
+        idx.update(&[path], &[]);
+        assert!(idx.wait_idle(WAIT));
+        assert_eq!(symbols(&idx, "fresh", SymbolFilter::All), ["fresh"], "{rules:?}");
+    }
+}
+
+#[test]
+fn warm_start_detects_changed_rules_and_kind_of_a_repository_the_outer_one_ignores() {
+    let f = below_a_repository_with("/proj/*\n");
+    let reopened = |f: &Fixture| {
+        std::thread::sleep(Duration::from_millis(20));
+        let (idx, _) = reopen(f);
+        symbols(&idx, "a", SymbolFilter::All).len()
+    };
+    assert_eq!(symbols(&f.open(), "a", SymbolFilter::All), ["a"]);
+    f.write("mod/.git/info/exclude", "src/\n");
+    assert_eq!(reopened(&f), 0, "its own exclude file");
+    f.write("mod/.git/info/exclude", "");
+    assert_eq!(reopened(&f), 1);
+    // Also that of a repository in it, which the snapshot now holds.
+    f.write("mod/src/.git/HEAD", "ref: refs/heads/main\n");
+    assert_eq!(reopened(&f), 1);
+    f.write("mod/src/.git/info/exclude", "a.rs\n");
+    assert_eq!(reopened(&f), 0, "the exclude file of a nested repository");
+    std::fs::remove_dir_all(f.root.join("mod/src/.git")).unwrap();
+    // Another checkout of a repository follows the outer rules.
+    std::fs::remove_dir_all(f.root.join("mod/.git")).unwrap();
+    f.write("mod/.git", "gitdir: ../../.git/worktrees/mod\n");
+    assert_eq!(reopened(&f), 0, "a linked worktree");
+    // Both have the exclude file of the same Git directory.
+    let common = f.root.parent().unwrap().join("common");
+    for file in ["HEAD", "worktrees/mod/HEAD"] {
+        std::fs::create_dir_all(common.join(file).parent().unwrap()).unwrap();
+        std::fs::write(common.join(file), "ref: refs/heads/main\n").unwrap();
+    }
+    std::fs::write(common.join("worktrees/mod/commondir"), common.to_str().unwrap()).unwrap();
+    f.write("mod/.git", &format!("gitdir: {}\n", common.display()));
+    assert_eq!(reopened(&f), 1, "its Git directory is elsewhere");
+    f.write("mod/.git", "gitdir: ../../common/worktrees/mod\n");
+    assert_eq!(reopened(&f), 0, "a linked worktree with the same exclude file");
+}
+
 #[test]
 fn warm_start_detects_a_changed_exclude_file_of_a_linked_worktree() {
     // The project is a linked worktree: its `.git` file points into the main repository,

@@ -13,6 +13,7 @@ import { validateLanguages } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
 import { isRemoteWindow, useRemote } from "@/platform/remote";
+import { effectivePomUri } from "@/platform/virtualDocs";
 import {
   registerEditorKind,
   registerMenuGroup,
@@ -21,19 +22,24 @@ import {
   notifications,
   registerToolWindow,
   toolWindowService,
+  editorService,
 } from "@/workbench/contributions";
 import { lazyComponent } from "@/ui";
-import { GradleView, MavenView } from "./BuildToolView";
 import { SbtView, sbtExpandableKeys, useSbtTree } from "./SbtView";
 import { EditStartersHost, springPom } from "./EditStarters";
 import { ExecutePopupHost } from "./ExecutePopup";
+import { downloadArtifactArg, downloadMavenArtifact } from "./downloadArtifact";
+import { generateMavenWrapper } from "./generateWrapper";
 import { pomCompletionExtension } from "./pomCompletion";
 import { pomDuplicateDependenciesExtension } from "./pomDuplicateDependencies";
+import { pomModelInspectionsExtension } from "./pomModelInspections";
+import { pomUndefinedPropertiesExtension } from "./pomUndefinedProperties";
 import { pomNavigationExtension } from "./pomNavigation";
 import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
 import { unresolvedCatalogReferences } from "./unresolvedCatalogReferences";
 import { versionCatalogExtension } from "./versionCatalog";
 import { registerBuildReloadBanner } from "./reloadBanner";
+import { registerUnlinkedBuilds } from "./unlinkedBuild";
 import { registerUnlinkedPom } from "./unlinkedPom";
 import { openMavenSettingsXml } from "./settingsXml";
 import {
@@ -80,6 +86,9 @@ import {
   toggleSkipTests,
   useBuild,
 } from "./store";
+
+const GradleView = lazyComponent(() => import("./BuildToolView").then((m) => m.GradleView));
+const MavenView = lazyComponent(() => import("./BuildToolView").then((m) => m.MavenView));
 
 export const MAVEN_WHEN = "projectOpen && build.maven";
 export const GRADLE_WHEN = "projectOpen && build.gradle";
@@ -333,9 +342,18 @@ export function activate(): () => void {
       id: "build-tools.pomDuplicateDependencies",
       extensions: pomDuplicateDependenciesExtension,
     }),
+    registerEditorContribution({
+      id: "build-tools.pomUndefinedProperties",
+      extensions: pomUndefinedPropertiesExtension,
+    }),
+    registerEditorContribution({
+      id: "build-tools.pomModelInspections",
+      extensions: pomModelInspectionsExtension,
+    }),
     registerRunAnythingProvider(buildToolsRunAnything),
     registerBuildToolLaunch(beforeLaunchBuildConfig),
     registerUnlinkedPom(),
+    registerUnlinkedBuilds(),
     registerBuildReloadBanner(),
     registerEditorKind({
       kind: ANALYZER_KIND,
@@ -371,6 +389,7 @@ export function activate(): () => void {
         if (!pom) return [];
         return [
           { kind: "action", action: "maven.analyzeDependencies", arg: { pom }, label: "Analyze Dependencies…" },
+          { kind: "action", action: "maven.showEffectivePom", arg: { pom }, label: "Show Effective POM" },
           ...(isRemoteWindow() ? [] : [{ kind: "action" as const, action: "maven.openSettingsXml" }]),
         ];
       },
@@ -507,6 +526,43 @@ export function activate(): () => void {
         run: ({ arg }) => {
           const pom = (arg as { pom?: unknown } | null | undefined)?.pom;
           return generateSources(typeof pom === "string" ? pom : null);
+        },
+      },
+      {
+        id: "maven.generateWrapper",
+        title: "Generate Maven Wrapper",
+        description: "Writes mvnw, mvnw.cmd and .mvn/wrapper into the project (mvn -N wrapper:wrapper)",
+        category: "Maven",
+        icon: "maven-goal",
+        when: MAVEN_WHEN,
+        keywords: ["maven", "wrapper", "mvnw", "generate"],
+        run: ({ arg }) => generateMavenWrapper(analyzerPom(arg)),
+      },
+      {
+        id: "maven.showEffectivePom",
+        title: "Show Effective POM",
+        description: "Opens the effective POM of a Maven project from the last sync in a read-only editor",
+        category: "Maven",
+        icon: "file-maven",
+        when: MAVEN_WHEN,
+        keywords: ["maven", "effective", "pom", "effective-pom"],
+        run: ({ arg }) => {
+          const { model, current } = useBuild.getState();
+          const given = (arg as { pom?: unknown } | null | undefined)?.pom;
+          const pom = typeof given === "string" ? given : (current.maven ?? model?.maven?.projects[0]?.pom ?? null);
+          if (!pom) return;
+          return editorService().openFile(effectivePomUri(pom), { focus: true });
+        },
+      },
+      {
+        id: "maven.downloadArtifact",
+        title: "Download Sources / Documentation",
+        category: "Maven",
+        hidden: true,
+        when: MAVEN_WHEN,
+        run: ({ arg }) => {
+          const parsed = downloadArtifactArg(arg);
+          return parsed ? downloadMavenArtifact(parsed) : undefined;
         },
       },
       {

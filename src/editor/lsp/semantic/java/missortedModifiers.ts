@@ -72,7 +72,7 @@ const MODIFIER_ORDER = [
 ];
 const MODIFIER_RANK = new Map(MODIFIER_ORDER.map((modifier, index) => [modifier, index]));
 /** Direct modifier token children of `Modifiers`; `non-sealed` is combined separately. */
-const KEYWORD_MODIFIERS = new Set([
+export const KEYWORD_MODIFIERS = new Set([
   "public",
   "protected",
   "private",

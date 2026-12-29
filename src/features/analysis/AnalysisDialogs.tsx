@@ -23,7 +23,8 @@ import {
 } from "@/platform/inspections";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { Button, Checkbox, Dialog, Input, List, listNavigate, Select, Spinner, T } from "@/ui";
-import { ScopeFields, openDialog } from "./dialogs";
+import { openDialog } from "./dialogStack";
+import { ScopeFields } from "./dialogs";
 import { locateDuplicates, loadDuplicateOptions } from "./duplicates";
 import { runInspection, type InspectionTarget } from "./inspect";
 import { runCodeCleanup, runReformat, type CleanupOptions, type ReformatOptions, type ReformatTarget } from "./cleanup";

@@ -290,6 +290,11 @@ pub trait PluginWorkspace: Send + Sync {
     fn plugin_settings(&self, _plugin: &str, _root: Option<&Path>) -> serde_json::Map<String, serde_json::Value> {
         serde_json::Map::new()
     }
+    /// One user value of `plugin`'s setting `key`: the project's at `root`
+    /// (over global), or global.
+    fn plugin_setting(&self, plugin: &str, root: Option<&Path>, key: &str) -> Option<serde_json::Value> {
+        self.plugin_settings(plugin, root).remove(key)
+    }
 }
 /// Largest body after filling a plugin request template.
 const MAX_REQUEST_BODY: usize = 8 << 20;
@@ -1151,6 +1156,13 @@ fn env_name_eq(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
     }
 }
 
+/// Readies `command` for a call that adds `env`, which may name a proxy in place of the Auto mode's
+/// forwarder but not of the user's manual one ([`append_process_env`] refuses a name that is set).
+fn prepare_process(command: &mut StdCommand, env: &[(String, String)]) {
+    let manual = ide_core::proxy_settings::proxy().manual();
+    ide_core::process::prepare_with(command, env.iter().map(|(name, _)| name).filter(|_| !manual));
+}
+
 /// Validates against the environment after `prepare`, then freezes that snapshot
 /// so only new keys are added, including when the host environment changes later.
 fn append_process_env(command: &mut StdCommand, env: &[(String, String)]) -> Result<(), HostError> {
@@ -1224,6 +1236,9 @@ pub(super) struct Shared {
     /// Setting-derived approvals kept for the session only (remote hosts),
     /// plugin → `net:setting:` grant → its approved host.
     pub(super) session_setting_hosts: Mutex<HashMap<String, BTreeMap<String, String>>>,
+    /// Setting-derived folder approvals kept for the session only (remote hosts),
+    /// plugin → `fs.read:setting:` grant → its approved folder path.
+    pub(super) session_setting_fs_paths: Mutex<HashMap<String, BTreeMap<String, String>>>,
     pub(super) next_prompt: AtomicU64,
     pub(super) run_configurations: super::run_detectors::DynamicConfigurations,
     pub(super) dev_roots: RwLock<HashMap<String, PathBuf>>,
@@ -1259,6 +1274,8 @@ pub(super) struct Shared {
     /// plugin → files it shows problems for, withdrawn when it stops.
     diagnostics: Mutex<HashMap<String, BTreeSet<PathBuf>>>,
     project_generations: Mutex<HashMap<PathBuf, u64>>,
+    /// How often each project was closed. Its generation also moves on with every file change.
+    project_closes: Mutex<HashMap<PathBuf, u64>>,
     pub secrets: RwLock<Arc<dyn SecretStore>>,
     pub path_var: RwLock<super::PathVar>,
     pub languages: Arc<super::PluginLanguages>,
@@ -1268,6 +1285,7 @@ pub(super) struct Shared {
     /// looks up and records "always allow" hosts right where a request runs.
     pub ledger: Arc<Mutex<Ledger>>,
     pub project_pins: ProjectPins,
+    pub(super) focused_contexts: Mutex<super::editor_context::FocusedContexts>,
     pub event_editors: RwLock<HashMap<String, ide_plugin::EditorContext>>,
     providers: Arc<super::providers::Providers>,
     /// Validated UI declarations (settings schemas, declared views).
@@ -1283,17 +1301,31 @@ pub(super) struct Shared {
     /// (plugin, window) → the log tabs its code opened there, oldest first:
     /// what a tab may run when it starts.
     log_tabs: Mutex<HashMap<(String, String), LogTabs>>,
+    /// plugin → (UiStore revision, parsed setting schemas) so `settings.get` avoids re-parsing JSON.
+    setting_schemas: RwLock<HashMap<String, (u64, Arc<SettingSchemaMap>)>>,
 }
+
+type SettingSchemaMap = HashMap<String, super::ui_points::SettingSchema>;
 
 /// A window's log tabs of one plugin: key → what it runs, oldest first.
 type LogTabs = Vec<(String, ide_plugin::ServiceLog)>;
 
-/// The settings key a `net:setting:` grant derives its host from.
+/// The settings key a `net:setting:` or `fs.read:setting:` grant derives its value from.
 fn setting_key(cap: &Capability) -> String {
     match cap {
-        Capability::NetSetting { key, .. } => key.clone(),
+        Capability::NetSetting { key, .. } | Capability::FsReadSetting(key) => key.clone(),
         _ => String::new(),
     }
+}
+
+/// The folder path a setting value names for `fs.read:setting:<key>`: absolute
+/// (or `~/…`), no `..`, and not a filesystem root. `Ok(None)` when empty.
+pub(super) fn setting_fs_path(value: &str) -> Result<Option<String>, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    ide_extension::valid_fs_setting_path(trimmed).map(Some)
 }
 
 /// The host a setting value names: a bare host, or a URL the user pasted
@@ -1344,6 +1376,7 @@ impl Shared {
             ledger,
             project_pins: Arc::default(),
             event_editors: RwLock::default(),
+            focused_contexts: Mutex::default(),
             data_dir,
             tasks: Mutex::default(),
             next_task: AtomicU64::new(1),
@@ -1361,6 +1394,7 @@ impl Shared {
             net_hosts_session_only: AtomicBool::new(false),
             session_net_hosts: Mutex::default(),
             session_setting_hosts: Mutex::default(),
+            session_setting_fs_paths: Mutex::default(),
             next_prompt: AtomicU64::new(1),
             run_configurations: Arc::default(),
             dev_roots: RwLock::default(),
@@ -1387,7 +1421,9 @@ impl Shared {
             timers: Mutex::default(),
             diagnostics: Mutex::default(),
             project_generations: Mutex::default(),
+            project_closes: Mutex::default(),
             log_tabs: Mutex::default(),
+            setting_schemas: RwLock::default(),
         })
     }
 
@@ -1410,7 +1446,14 @@ impl Shared {
     /// Moves a closed project's generation on rather than forgetting it, so a handle
     /// taken before the close stays stale if the project is opened again.
     pub(super) fn close_project_generation(&self, root: &Path) {
+        *self.project_closes.lock().entry(root.to_path_buf()).or_default() += 1;
         self.bump_project_generation(root);
+    }
+
+    /// Stays the same while `root` is open, and differs once it was closed and opened again.
+    fn project_closes(&self, root: &Path) -> Result<u64, HostError> {
+        self.project_generation(root)?;
+        Ok(self.project_closes.lock().get(root).copied().unwrap_or_default())
     }
 
     pub(super) fn workspace(&self) -> Option<Arc<dyn PluginWorkspace>> {
@@ -1543,6 +1586,7 @@ impl Shared {
         self.content_tabs.lock().retain(|(_, window, _), _| window != client);
         self.content_requests.lock().retain(|(_, window, _), _| window != client);
         self.event_editors.write().remove(client);
+        self.focused_contexts.lock().clear(client);
         self.setting_snapshots.lock().retain(|(window, _), _| window.as_deref() != Some(client));
         let mine: Vec<_> = {
             let mut processes = self.processes.lock();
@@ -1693,6 +1737,7 @@ impl Shared {
         self.program_reviews.lock().retain(|(id, _, _), _| id != plugin);
         self.session_net_hosts.lock().remove(plugin);
         self.session_setting_hosts.lock().remove(plugin);
+        self.session_setting_fs_paths.lock().remove(plugin);
         let removed: Vec<(Option<String>, String)> = {
             let mut contexts = self.contexts.lock();
             let keys: Vec<_> = contexts.keys().filter(|(_, p, _)| p == plugin).cloned().collect();
@@ -2166,11 +2211,11 @@ impl PluginApi {
         let key = cap.to_string();
         let denied = || HostError::Denied(format!("{cap}: {reason}"));
         let window_root = self.shared.project_of(review.client);
-        let generation = root.map(|r| self.shared.project_generation(r)).transpose()?;
+        let closes = root.map(|r| self.shared.project_closes(r)).transpose()?;
         let check = || {
             if review.cancel.is_cancelled()
                 || self.shared.client_closed(review.client)
-                || generation != root.map(|r| self.shared.project_generation(r)).transpose()?
+                || closes != root.map(|r| self.shared.project_closes(r)).transpose()?
                 || window_root != self.shared.project_of(review.client)
             {
                 return Err(HostError::Cancelled);
@@ -2581,6 +2626,54 @@ impl PluginApi {
                     .find(|host| current.as_deref() == Some(host))
                     .map(str::to_owned);
                 let pending = current.filter(|host| approved.as_deref() != Some(host));
+                (cap, approved, pending)
+            })
+            .collect()
+    }
+
+    /// The plugin's `fs.read:setting:` grants whose folder path is approved, each with the
+    /// `fs.read:<path>` capability it stands for.
+    pub(super) fn approved_setting_fs_paths(&self, subject: &Subject) -> Vec<(Capability, Capability)> {
+        self.fs_read_setting_paths(subject)
+            .into_iter()
+            .filter_map(|(cap, approved, _pending)| {
+                let path = approved?;
+                Some((cap, Capability::FsRead(path)))
+            })
+            .collect()
+    }
+
+    /// The plugin's `fs.read:setting:` grants with their folder paths: the approved path
+    /// while the setting still holds it, and the pending one to approve otherwise
+    /// (`None` when the value is unset or not a valid folder path).
+    pub(super) fn fs_read_setting_paths(&self, subject: &Subject) -> Vec<(Capability, Option<String>, Option<String>)> {
+        let derived: Vec<Capability> = self
+            .pkg
+            .manifest
+            .capabilities
+            .all()
+            .filter(|c| matches!(c, Capability::FsReadSetting(_)))
+            .cloned()
+            .collect();
+        if derived.is_empty() {
+            return Vec::new();
+        }
+        let ledger = self.shared.ledger.lock();
+        let grant = ledger.get(subject).filter(|g| g.confirmed);
+        let session = self.shared.session_setting_fs_paths.lock().get(self.id()).cloned().unwrap_or_default();
+        derived
+            .into_iter()
+            .map(|cap| {
+                let current = self.setting_value(&setting_key(&cap)).and_then(|v| setting_fs_path(&v).ok()).flatten();
+                let record = grant.and_then(|g| g.setting_fs_paths.get(&cap.to_string())).map(String::as_str);
+                let session_path = session.get(&cap.to_string()).map(String::as_str);
+                // An approval covers reads only while the setting still holds that exact path.
+                let approved = [record, session_path]
+                    .into_iter()
+                    .flatten()
+                    .find(|path| current.as_deref() == Some(path))
+                    .map(str::to_owned);
+                let pending = current.filter(|path| approved.as_deref() != Some(path));
                 (cap, approved, pending)
             })
             .collect()
@@ -5039,7 +5132,7 @@ impl HostApi for PluginApi {
         stages.approve = stages.lap();
         let cwd = self.spawn_dir(cwd);
         let mut command = StdCommand::new(&binary);
-        ide_core::process::prepare(&mut command);
+        prepare_process(&mut command, &cmd.env);
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
         stages.prepare = stages.lap();
@@ -5226,7 +5319,7 @@ impl HostApi for PluginApi {
             }
         }
         let mut command = StdCommand::new(&binary);
-        ide_core::process::prepare(&mut command);
+        prepare_process(&mut command, &cmd.env);
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
         let mut child = command
@@ -5740,16 +5833,38 @@ impl HostApi for PluginApi {
     }
 
     fn setting(&self, root: Option<&Path>, key: &str) -> Option<String> {
-        let schema: Vec<super::ui_points::SettingSchema> = self
-            .shared
-            .ui
-            .items(super::ui_points::SETTINGS, Some(self.id()))
-            .into_iter()
-            .find_map(|i| serde_json::from_value(i.decl.get("properties")?.clone()).ok())?;
-        let setting = schema.into_iter().find(|s| s.key == key)?;
-        let user = self.shared.workspace().map(|w| w.plugin_settings(self.id(), root)).unwrap_or_default();
-        let value = user.get(key).filter(|v| setting.accepts(v)).cloned().unwrap_or(setting.default);
-        serde_json::to_string(&value).ok()
+        let revision = self.shared.ui.revision();
+        let schema = {
+            let cached = self.shared.setting_schemas.read();
+            cached.get(self.id()).filter(|(rev, _)| *rev == revision).map(|(_, map)| map.clone())
+        };
+        let schema = match schema {
+            Some(cached) => cached,
+            None => {
+                let parsed: SettingSchemaMap = self
+                    .shared
+                    .ui
+                    .items(super::ui_points::SETTINGS, Some(self.id()))
+                    .into_iter()
+                    .find_map(|item| {
+                        serde_json::from_value::<Vec<super::ui_points::SettingSchema>>(
+                            item.decl.get("properties")?.clone(),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|setting| (setting.key.clone(), setting))
+                    .collect();
+                let parsed = Arc::new(parsed);
+                self.shared.setting_schemas.write().insert(self.id().to_owned(), (revision, parsed.clone()));
+                parsed
+            }
+        };
+        let setting = schema.get(key)?;
+        let user = self.shared.workspace().and_then(|workspace| workspace.plugin_setting(self.id(), root, key));
+        let value = user.as_ref().filter(|v| setting.accepts(v)).unwrap_or(&setting.default);
+        serde_json::to_string(value).ok()
     }
 
     fn plugin_dir(&self) -> Result<PathBuf, HostError> {

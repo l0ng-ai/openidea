@@ -53,13 +53,7 @@ import {
   type FormatResult,
 } from "./format";
 import { showHint } from "./hint";
-import {
-  refactorThis,
-  runRefactoring,
-  safeDelete,
-  showNothingHere,
-  startHierarchyRefactoring,
-} from "@/editor/refactor";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { evaluateWhen } from "@/platform/context";
 import { isolateHistory } from "@codemirror/commands";
 import { textEditsToChanges } from "./positions";
@@ -326,6 +320,13 @@ const generateItem = (e: GenerateEntry) => ({
 export const IMPLEMENT_TITLE =
   /\bimplement\b|\b(add|generate) (missing|unimplemented|all missing)\b|missing (members|methods|trait items)/i;
 export const OVERRIDE_TITLE = /\boverride\b/i;
+
+const refactorings = () => import("@/editor/refactor");
+const refactorThis = lazyFunction(refactorings, "refactorThis");
+const runRefactoring = lazyFunction(refactorings, "runRefactoring");
+const safeDelete = lazyFunction(refactorings, "safeDelete");
+const showNothingHere = lazyFunction(refactorings, "showNothingHere");
+const startHierarchyRefactoring = lazyFunction(refactorings, "startHierarchyRefactoring");
 
 function editorAction(
   id: string,
@@ -615,7 +616,7 @@ export function registerLspActions(): () => void {
         if (cell && evaluateWhen(EDITOR_WHEN, ctx)) return refactorThis(cell, startRename);
         const ed = activeEditor();
         if (ed && evaluateWhen(EDITOR_WHEN, ctx)) return refactorThis(ed.view, startRename);
-        showNothingHere();
+        return showNothingHere();
       },
     },
     editorAction("refactor.rename", "Rename…", "Refactor", startRename),

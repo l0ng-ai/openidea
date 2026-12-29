@@ -2,7 +2,7 @@
 //! types and the implementation of every import. Capabilities are checked
 //! here; a missing one returns `error::denied` (the plugin can degrade).
 
-use crate::runtime::{CallerDeadline, MAX_TITLE, SettingsTarget, StoreData, clip};
+use crate::runtime::{CallerDeadline, HostApi, MAX_TITLE, SettingsTarget, StoreData, clip};
 use crate::sandbox;
 use crate::types::{
     EditorContext, EventKind, HostError, HttpRequest, MAX_PICK_ITEMS, NotificationLevel, PickItem, ProcessChunk,
@@ -11,6 +11,7 @@ use crate::types::{
 use ide_core::ipc_path::to_ipc;
 use ide_extension::Capability;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use wasmtime::component::Resource;
 
@@ -1320,7 +1321,7 @@ impl storage::Host for StoreData {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.get", |this| this.host.storage_get(&key)).map_err(to_wit))
+        Ok(self.trace_lookup("storage.get", |this| this.host.storage_get(&key)).map_err(to_wit))
     }
 
     fn set(&mut self, key: String, value: String) -> Fallible<()> {
@@ -1341,7 +1342,7 @@ impl storage::Host for StoreData {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.keys", |this| this.host.storage_keys(&prefix)).map_err(to_wit))
+        Ok(self.trace_lookup("storage.keys", |this| this.host.storage_keys(&prefix)).map_err(to_wit))
     }
 }
 
@@ -1357,7 +1358,7 @@ impl workspace::Host for StoreData {
     }
 
     fn project_of(&mut self, path: String) -> wasmtime::Result<Option<Resource<ProjectRes>>> {
-        self.trace_host("workspace.project-of", |this| this.host.project_of(Path::new(&path)))
+        self.trace_lookup("workspace.project-of", |this| this.host.project_of(Path::new(&path)))
             .map(|root| {
                 let generation = self.host.project_generation(&root).unwrap_or(0);
                 self.push(ProjectRes { root, generation })
@@ -1380,12 +1381,85 @@ impl workspace::Host for StoreData {
             return Ok(Err(e));
         }
         let mut out = Vec::new();
-        for root in self.trace_host("workspace.projects", |this| this.host.projects()) {
+        for root in self.trace_lookup("workspace.projects", |this| this.host.projects()) {
             let generation = self.host.project_generation(&root).unwrap_or(0);
             out.push(self.push(ProjectRes { root, generation })?);
         }
         Ok(Ok(out))
     }
+}
+
+/// Most paths one `workspace.read-files` call accepts.
+const MAX_BATCH_READ_FILES: usize = 512;
+/// Most total text one `workspace.read-files` call returns.
+const MAX_BATCH_READ_BYTES: usize = sandbox::MAX_READ_BYTES as usize;
+
+/// `resolve_in_project` for a host reference usable from worker threads.
+fn resolve_in_project_roots(host: &dyn HostApi, root: &Path, path: &str) -> Result<PathBuf, String> {
+    sandbox::resolve_in_root(root, path)
+        .or_else(|root_error| sandbox::resolve_in_roots(&host.member_roots(root), path).map_err(|_| root_error))
+}
+
+/// Reads one project file as `read-file` does: sandbox resolution, then the
+/// unsaved editor text, then the disk. Any refusal or failure is `None`.
+fn read_project_file(host: &dyn HostApi, root: &Path, path: &str) -> Option<String> {
+    let real = resolve_in_project_roots(host, root, path).ok()?;
+    if let Some(text) = host.buffer_text(&real) {
+        return Some(text);
+    }
+    sandbox::read_text(&real).ok()
+}
+
+/// `read` for each of `items` on a few threads, preserving order. `Err` when
+/// the texts read exceed `budget`; `None` for a file that could not be read or
+/// a panicking worker.
+fn read_each_within<T: Sync>(
+    items: &[T],
+    budget: usize,
+    read: impl Fn(&T) -> Option<String> + Sync,
+) -> Result<Vec<Option<String>>, ()> {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let chunk = items.len().div_ceil(workers).max(1);
+    let used = AtomicUsize::new(0);
+    let over = AtomicBool::new(false);
+    let read = &read;
+    let chunks: Vec<Vec<Option<String>>> = std::thread::scope(|scope| {
+        let parts: Vec<_> = items
+            .chunks(chunk)
+            .map(|part| {
+                let used = &used;
+                let over = &over;
+                (
+                    part.len(),
+                    scope.spawn(move || {
+                        part.iter()
+                            .map(|item| {
+                                if over.load(Ordering::Relaxed) {
+                                    return None;
+                                }
+                                let text = read(item)?;
+                                let total = used.fetch_add(text.len(), Ordering::Relaxed) + text.len();
+                                if total > budget {
+                                    over.store(true, Ordering::Relaxed);
+                                    None
+                                } else {
+                                    Some(text)
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+            })
+            .collect();
+        parts
+            .into_iter()
+            .map(|(len, handle)| handle.join().unwrap_or_else(|_| std::iter::repeat_with(|| None).take(len).collect()))
+            .collect()
+    });
+    if over.load(Ordering::Relaxed) {
+        return Err(());
+    }
+    Ok(chunks.into_iter().flatten().collect())
 }
 
 impl workspace::HostProject for StoreData {
@@ -1442,7 +1516,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.read-file", |this| {
+        Ok(self.trace_lookup("workspace.read-file", |this| {
             let real = match this.resolve_in_project(&root, &path) {
                 Ok(real) => real,
                 Err(e) => {
@@ -1457,12 +1531,33 @@ impl workspace::HostProject for StoreData {
         }))
     }
 
+    fn read_files(&mut self, this: Resource<ProjectRes>, paths: Vec<String>) -> Fallible<Vec<Option<String>>> {
+        if let Err(e) = self.require(Capability::ProjectRead) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&this)?.root.clone();
+        if paths.len() > MAX_BATCH_READ_FILES {
+            return Ok(Err(wit::Error::Invalid(format!(
+                "read-files accepts at most {MAX_BATCH_READ_FILES} paths per call; split into smaller batches"
+            ))));
+        }
+        Ok(self.trace_lookup("workspace.read-files", |this| {
+            let host = this.host.as_ref();
+            read_each_within(&paths, MAX_BATCH_READ_BYTES, |path| read_project_file(host, &root, path)).map_err(|()| {
+                wit::Error::Invalid(format!(
+                    "read-files returns at most {} MiB of text per call; split into smaller batches",
+                    MAX_BATCH_READ_BYTES >> 20
+                ))
+            })
+        }))
+    }
+
     fn read_bytes(&mut self, this: Resource<ProjectRes>, path: String) -> Fallible<Vec<u8>> {
         if let Err(e) = self.require(Capability::ProjectRead) {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.read-bytes", |this| {
+        Ok(self.trace_lookup("workspace.read-bytes", |this| {
             let real = match this.resolve_in_project(&root, &path) {
                 Ok(real) => real,
                 Err(e) => {
@@ -1480,7 +1575,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.exists", |this| match this.inside_project(&root, &path) {
+        Ok(self.trace_lookup("workspace.exists", |this| match this.inside_project(&root, &path) {
             Err(e) => Err(wit::Error::Invalid(e)),
             Ok(false) => Err(wit::Error::Invalid(format!("{path}: access outside the project root is not allowed"))),
             Ok(true) => {
@@ -1501,7 +1596,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.stat", |this| {
+        Ok(self.trace_lookup("workspace.stat", |this| {
             let real = match this.resolve_in_project(&root, &path) {
                 Ok(real) => real,
                 Err(e) => {
@@ -1764,9 +1859,7 @@ impl StoreData {
     /// LSP resolve them). When no root accepts the path, the resource root's own
     /// refusal is the error, as if there were no members.
     fn resolve_in_project(&self, root: &Path, path: &str) -> Result<PathBuf, String> {
-        sandbox::resolve_in_root(root, path).or_else(|root_error| {
-            sandbox::resolve_in_roots(&self.host.member_roots(root), path).map_err(|_| root_error)
-        })
+        resolve_in_project_roots(self.host.as_ref(), root, path)
     }
     /// [`Self::resolve_in_project`] for a content write's destination.
     fn resolve_writable_in_project(&self, root: &Path, path: &str) -> Result<PathBuf, String> {
@@ -2475,6 +2568,11 @@ impl events::Host for StoreData {
         }
         if kind == EventKind::InputMethodChanged
             && let Err(e) = self.host.require_api(kind.name(), 25)
+        {
+            return Ok(Err(to_wit(e)));
+        }
+        if kind == EventKind::EditorContextChanged
+            && let Err(e) = self.host.require_api(kind.name(), 27)
         {
             return Ok(Err(to_wit(e)));
         }
@@ -4134,7 +4232,7 @@ impl views::Host for StoreData {
 impl settings::Host for StoreData {
     fn get(&mut self, key: String) -> wasmtime::Result<Option<String>> {
         let root = if self.invocation.global_settings { None } else { self.invocation.workspace_root.clone() };
-        Ok(self.trace_host("settings.get", |this| this.host.setting(root.as_deref(), &clip(key, 128))))
+        Ok(self.trace_lookup("settings.get", |this| this.host.setting(root.as_deref(), &clip(key, 128))))
     }
 
     fn open(&mut self, page: Option<String>) -> Fallible<()> {
@@ -4196,11 +4294,11 @@ impl From<sandbox::Refusal> for wit::Error {
 /// `fs.write:<path>` grants.
 impl fs::Host for StoreData {
     fn plugin_dir(&mut self) -> Fallible<String> {
-        Ok(self.trace_host("fs.plugin-dir", |this| this.host.plugin_dir()).map(|dir| to_ipc(&dir)).map_err(to_wit))
+        Ok(self.trace_lookup("fs.plugin-dir", |this| this.host.plugin_dir()).map(|dir| to_ipc(&dir)).map_err(to_wit))
     }
 
     fn read_file(&mut self, path: String) -> Fallible<String> {
-        Ok(self.trace_host("fs.read-file", |this| {
+        Ok(self.trace_lookup("fs.read-file", |this| {
             let real = this.granted_file(&path)?;
             this.host.read_text_file(&real, sandbox::MAX_READ_BYTES as usize).map_err(to_wit)
         }))
@@ -4208,7 +4306,7 @@ impl fs::Host for StoreData {
 
     fn read_bytes(&mut self, path: String) -> Fallible<Vec<u8>> {
         use std::io::Read;
-        Ok(self.trace_host("fs.read-bytes", |this| {
+        Ok(self.trace_lookup("fs.read-bytes", |this| {
             let real = this.granted_file(&path)?;
             let max = sandbox::MAX_READ_BYTES;
             let read = std::fs::File::open(&real).and_then(|file| {
@@ -4230,13 +4328,13 @@ impl fs::Host for StoreData {
     }
 
     fn stat(&mut self, path: String) -> Fallible<workspace::FileStat> {
-        Ok(self.trace_host("fs.stat", |this| this.granted_file(&path).and_then(|real| file_stat(&real, &path))))
+        Ok(self.trace_lookup("fs.stat", |this| this.granted_file(&path).and_then(|real| file_stat(&real, &path))))
     }
 
     fn read_range(&mut self, path: String, offset: u64, max: u32) -> Fallible<fs::ByteRange> {
         use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
 
-        Ok(self.trace_host("fs.read-range", |this| {
+        Ok(self.trace_lookup("fs.read-range", |this| {
             let real = this.granted_file(&path)?;
             let read = std::fs::metadata(&real).and_then(|meta| {
                 if !meta.is_file() {

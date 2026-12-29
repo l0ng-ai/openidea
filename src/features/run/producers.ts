@@ -30,11 +30,11 @@ import {
   implicitPythonTests,
   projectPython,
   PYTHON_KINDS,
-  pythonTestRunner,
   testBasesFor,
   testConfigFor,
   relToCwd as relativeToCwd,
 } from "./context";
+import { pythonTestRunner } from "@/platform/pythonTestRunner";
 import { djangoLabel, djangoTestsOf, hasDjangoTests } from "./djangoTypes";
 import { dotnetProjectProduction, isDotnetProjectFile } from "./dotnetTypes";
 import { firstTopLevelType, scanJvmTargets, simpleClassName } from "./jvmTargets";

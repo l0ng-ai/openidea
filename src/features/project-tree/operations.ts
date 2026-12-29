@@ -19,7 +19,7 @@ import { deleteNotice, deleteToTrash, overwriteNotice } from "@/workbench/trashD
 import { hostTrash, type TrashSupport } from "@/platform/trash";
 import { osClipboard } from "./clipboard";
 import { lastFileRefactoring, nextFileOperation, runFileRefactoring, undoFileRefactoring } from "./fileRefactor";
-import { openFileRefactorDialog, rememberedOptions } from "./FileRefactorDialogs";
+import { openFileRefactorDialog, rememberedOptions } from "./fileRefactorState";
 import { beginCopy, beginDelete, beginLocalImport, projectFs } from "./fs";
 import { renameCopiedJavaType } from "./javaCopy";
 import { javaPackageAt, pastedJavaClass, withJavaPackage } from "./javaPaste";
@@ -654,9 +654,9 @@ export async function undoDelete(): Promise<boolean> {
 // ---------------------------------------------------------------------------
 // Clipboard / move / copy
 
-export function copySelection(cut: boolean) {
+export function copySelection(cut: boolean, nodes?: ProjectNode[]) {
   const paths = topLevelPaths(
-    selectedNodes().filter((n) => (cut ? mutable(n) : !n.root && !n.group && !isUnavailablePath(n.path))),
+    (nodes ?? selectedNodes()).filter((n) => (cut ? mutable(n) : !n.root && !n.group && !isUnavailablePath(n.path))),
   );
   if (!paths.length) return;
   // Remote paths are useful as text, but do not name files on the client.

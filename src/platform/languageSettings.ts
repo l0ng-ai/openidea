@@ -276,6 +276,8 @@ export interface LanguagesValid {
     };
     maven: {
       runnerJre: string;
+      /** JVM options for Maven itself (`MAVEN_OPTS`, or `MVND_OPTS` with the Maven Daemon); empty = the environment's. */
+      vmOptions: string;
       home: string;
       userSettings: string;
       toolchains: string;
@@ -325,6 +327,8 @@ export interface ProjectStructureValid {
   excluded: string[];
   /** Auto-detected roots the user unmarked. */
   unmarked: string[];
+  /** Folders whose build files are loaded besides the discovered ones. */
+  linkedProjects: string[];
   /** Content roots besides the project folder (absolute paths). */
   contentRoots: string[];
   /** Other projects (absolute paths) this project depends on; indexed and navigable with it. */
@@ -427,6 +431,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     gradle: { linkedProjects: null, jvm: "", distribution: "wrapper", home: "", userHome: "", runUsing: "gradle" },
     maven: {
       runnerJre: "",
+      vmOptions: "",
       home: "",
       userSettings: "",
       toolchains: "",
@@ -463,6 +468,7 @@ export const DEFAULT_PROJECT_STRUCTURE: ProjectStructureValid = {
   testResourceRoots: [],
   excluded: [],
   unmarked: [],
+  linkedProjects: [],
   contentRoots: [],
   dependencies: [],
   memberDependencies: {},
@@ -698,6 +704,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       },
       maven: {
         runnerJre: text(maven.runnerJre, d.java.maven.runnerJre),
+        vmOptions: text(maven.vmOptions, d.java.maven.vmOptions),
         home: text(maven.home, d.java.maven.home),
         userSettings: text(maven.userSettings, d.java.maven.userSettings),
         toolchains: text(maven.toolchains, d.java.maven.toolchains),
@@ -881,6 +888,7 @@ export function validateProjectStructure(raw: unknown): ProjectStructureValid {
     testResourceRoots: folders(p.testResourceRoots),
     excluded: folders(p.excluded),
     unmarked: folders(p.unmarked),
+    linkedProjects: folders(p.linkedProjects),
     contentRoots: Array.isArray(p.contentRoots)
       ? [...new Set(p.contentRoots.filter((x): x is string => typeof x === "string" && !!x.trim()))]
       : [],

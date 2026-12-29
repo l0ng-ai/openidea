@@ -11,7 +11,7 @@ vi.mock("@/editor/refactor/introduce", async (original) => ({
   ...(await original<typeof import("@/editor/refactor/introduce")>()),
   hoistRefusal: vi.fn(async () => null),
 }));
-vi.mock("../emmet/AbbreviationDialog", () => ({ promptAbbreviation: vi.fn() }));
+vi.mock("../emmet/abbreviationPrompt", () => ({ promptAbbreviation: vi.fn() }));
 import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
@@ -37,11 +37,11 @@ import {
   saveAsLiveTemplate,
   surroundWith,
   templateCompletionSource,
-  templateDoc,
   templateEditorExtension,
   templatesAt,
 } from "../editor";
-import { promptAbbreviation } from "../emmet/AbbreviationDialog";
+import { templateDoc } from "../target";
+import { promptAbbreviation } from "../emmet/abbreviationPrompt";
 import { loadEmmet } from "../emmet/model";
 import { updateEmmetSettings } from "../emmet/store";
 import { userNameFromPath } from "../userName";
@@ -1795,11 +1795,81 @@ describe("completion source", () => {
     },
   );
 
+  it.each([
+    ["for", "for", ["forEach", "format"]],
+    // A member can be named like any other key.
+    ["log", "log", ["log", "logAll"]],
+  ])("lists the postfix template %s where it belongs", async (key, typed, members) => {
+    const items = members.map((label) => ({
+      label,
+      insertText: label,
+      kind: "method",
+      additionalEdits: [],
+      commitCharacters: [],
+      server: 1,
+    }));
+    setInvokeRoute((cmd) => Promise.resolve(cmd === "lsp_completion" ? { isIncomplete: false, items } : null));
+    try {
+      const v = await editor("typescript", "items.", undefined, [
+        lspDoc.of({ doc: 1, path: "/p/a.ts", language: "typescript", uiMode: "TypeScript", readOnly: false }),
+        completionExtension(),
+      ]);
+      const order = () => currentCompletions(v.state).map((c) => `${c.type === "snippet" ? "postfix " : ""}${c.label}`);
+      const typeIn = (insert: string) => v.dispatch({ ...v.state.replaceSelection(insert), userEvent: "input.type" });
+      const own = items.map((item) => item.label);
+      typeIn(typed.slice(0, 2));
+      await vi.waitFor(() => expect(order().slice(0, own.length + 1)).toEqual([...own, `postfix ${key}`]));
+      typeIn(typed.slice(2));
+      const expected = key === "for" ? [`postfix ${key}`, ...own] : [...own, `postfix ${key}`];
+      await vi.waitFor(() => expect(order().slice(0, expected.length)).toEqual(expected));
+      typeIn("E");
+      await vi.waitFor(() => expect(order().filter((label) => label === `postfix ${key}`)).toEqual([]));
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
   it("offers postfix templates after a dot", async () => {
     const v = await editor("typescript", "items.");
     const r = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, false));
     expect(r?.from).toBe(6);
     expect(r?.options.map((o) => o.label)).toContain("for");
+  });
+
+  it("offers and expands .if on a comparison ending with a numeric literal in Python and Java (#14275)", async () => {
+    const pyPrefix = "def is_prime(origin_number):\n    origin_number < 2";
+    const pyView = await editor("python", `${pyPrefix}\n    return True`, pyPrefix.length, [completionExtension()]);
+    const typeIn = (targetView: EditorView, insert: string) =>
+      targetView.dispatch({ ...targetView.state.replaceSelection(insert), userEvent: "input.type" });
+
+    // Bare `.` after a number stays quiet so typing a decimal like `2.5` is not interrupted.
+    typeIn(pyView, ".");
+    await tick();
+    expect(currentCompletions(pyView.state)).toEqual([]);
+
+    // Typing the postfix key opens the lookup and Tab expands the whole comparison.
+    typeIn(pyView, "i");
+    await vi.waitFor(() => expect(currentCompletions(pyView.state).map((c) => c.label)).toContain("if"));
+    typeIn(pyView, "f");
+    expect(expandPostfixAtCaret(pyView)).toBe(true);
+    await vi.waitFor(() =>
+      expect(pyView.state.doc.toString()).toBe(
+        "def is_prime(origin_number):\n    if origin_number < 2:\n      \n    return True",
+      ),
+    );
+
+    const javaPrefix = "class A { void f(int x) {\n  x < 2";
+    const javaView = await editor("java", `${javaPrefix}\n} }`, javaPrefix.length, [completionExtension()]);
+    typeIn(javaView, ".");
+    await tick();
+    expect(currentCompletions(javaView.state)).toEqual([]);
+    typeIn(javaView, "i");
+    await vi.waitFor(() => expect(currentCompletions(javaView.state).map((c) => c.label)).toContain("if"));
+    typeIn(javaView, "f");
+    expect(expandPostfixAtCaret(javaView)).toBe(true);
+    await vi.waitFor(() =>
+      expect(javaView.state.doc.toString()).toBe("class A { void f(int x) {\n  if (x < 2) {\n    \n  }\n} }"),
+    );
   });
 
   it("offers live templates for a word", async () => {

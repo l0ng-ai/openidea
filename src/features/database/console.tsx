@@ -67,7 +67,6 @@ import {
   consoleHasPending,
   consoleUsesManualCommit,
   rebindConsole,
-  cancelConsole,
   closeInlineResults,
   inEditorResults,
   setInEditorResults,
@@ -595,9 +594,11 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
       )}
       <IconButton
         icon="stop"
-        title="Cancel Running Statement"
+        className={styles.cancelStatements}
+        title="Cancel Running Statements"
+        action="db.cancelRunningStatements"
+        actionArg={path}
         disabled={!running}
-        onClick={() => cancelConsole(path)}
       />
       <span className={styles.toolbarSeparator} />
       <Select
@@ -866,7 +867,7 @@ function applyCandidate(c: SqlCandidate, driver: SqlDriver, sql: SqlText) {
     // A selected template placeholder is replaced, as CodeMirror's own string completions do.
     const sel = view.state.selection.main;
     if (to === sel.from) to = sel.to;
-    const escape = (value: string) => sql.escape?.(view.state, from, value) ?? value;
+    const escape = (value: string, pos = from) => sql.escape?.(view.state, pos, value) ?? value;
     if (c.snippet) {
       snippet(escape(c.snippet))(view, completion, from, to);
       return;
@@ -887,10 +888,10 @@ function applyCandidate(c: SqlCandidate, driver: SqlDriver, sql: SqlText) {
     // Re-read the statement as it is now: the user may have typed on since the popup opened.
     const a = analyze(sql.text(view.state), to, driver);
     if (a.fromInsert !== null) {
-      const clause = escape(` ${a.lowerKeywords ? "from" : "FROM"} ${c.addFrom}`);
+      const clause = ` ${a.lowerKeywords ? "from" : "FROM"} ${c.addFrom}`;
       // Embedded SQL: the statement's end may not be a place in the host file's strings.
-      if (a.fromInsert <= to || (sql.at && !sql.at(view.state, a.fromInsert))) changes[0]!.insert += clause;
-      else changes.push({ from: a.fromInsert, insert: clause });
+      if (a.fromInsert <= to || (sql.at && !sql.at(view.state, a.fromInsert))) changes[0]!.insert += escape(clause);
+      else changes.push({ from: a.fromInsert, insert: escape(clause, a.fromInsert) });
     }
     view.dispatch({
       changes,

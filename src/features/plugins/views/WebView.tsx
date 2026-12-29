@@ -16,12 +16,13 @@
  * - uses the clipboard, when the plugin was granted `clipboard`;
  * - passes on IDE shortcuts it doesn't handle itself (Save, Close…).
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tx } from "@/platform/i18n";
 import { dispatchForwardedKey } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { bindFrameMessages, postToFrame } from "@/platform/popupFrame";
 import { EmptyState, Spinner } from "@/ui";
+import { PopupDocument } from "@/ui/popupDocument";
 import {
   editorService,
   registerFontZoomSurface,
@@ -34,7 +35,7 @@ import { ToolWindowCornerActions, useOwnToolWindowHeader } from "@/workbench/too
 import { pluginsBackend, type FileFilter } from "../backend";
 import { errorText, usePlugins } from "../store";
 import { FRAME_TAG, HEADERLESS_CORNER_INSET, frameTheme, frameThemeMessage, useFrameThemeUpdates } from "./frame";
-import { syncContentTabSession } from "./contentEditor";
+import { syncContentTabSession } from "./contentSession";
 import {
   PLUGIN_CONTENT_EDITOR_KIND,
   contentTabData,
@@ -43,7 +44,7 @@ import {
   openPluginDiffRequest,
   registerContentTabSender,
 } from "./contentTab";
-import { PLUGIN_LOG_EDITOR_KIND } from "./logEditor";
+import { PLUGIN_LOG_EDITOR_KIND } from "./logEditorKind";
 import { logTabData } from "./logTab";
 import { webPtyBackend } from "./ptyBackend";
 import { onViewMessage } from "./viewStore";
@@ -322,24 +323,33 @@ function validFilters(value: unknown): FileFilter[] | undefined {
 
 type PageState = { url: string } | { error: string };
 
+let detachedFrames = 0;
+
 /**
  * The `openidea-plugin` URL of the page, or why there is none. Asked again
  * whenever the plugin changes (`plugin`: its info, a new object then): the URL
  * names the installed package's revision, so an update, a reinstall or
  * disabling it reach the frame, and the frame only reloads when the URL is new.
  */
-function usePageUrl(pluginId: string, view: string, plugin: unknown) {
+function usePageUrl(pluginId: string, view: string, plugin: unknown, detached: boolean) {
   const page = `${pluginId}/${view}`;
-  const [state, setState] = useState<{ page: string; value: PageState } | null>(null);
+  const detachedFrame = useMemo(() => (detached ? String(++detachedFrames) : undefined), [detached]);
+  const [state, setState] = useState<{ page: string; detachedFrame?: string; value: PageState } | null>(null);
   useEffect(() => {
     let live = true;
     const set = (value: PageState) =>
       live &&
       setState((s) =>
-        s?.page === page && "url" in s.value && "url" in value && s.value.url === value.url ? s : { page, value },
+        s?.page === page &&
+        s.detachedFrame === detachedFrame &&
+        "url" in s.value &&
+        "url" in value &&
+        s.value.url === value.url
+          ? s
+          : { page, detachedFrame, value },
       );
     pluginsBackend()
-      .webPageUrl(pluginId, view)
+      .webPageUrl(pluginId, view, detachedFrame)
       .then(
         (url) => set({ url }),
         (e: unknown) => set({ error: errorText(e) }),
@@ -347,8 +357,17 @@ function usePageUrl(pluginId: string, view: string, plugin: unknown) {
     return () => {
       live = false;
     };
-  }, [pluginId, view, page, plugin]);
-  return state?.page === page ? state.value : null;
+  }, [pluginId, view, page, plugin, detachedFrame]);
+  // Only when the frame is docked or closed: a changed plugin list must not reload its page.
+  useEffect(() => {
+    if (!detachedFrame) return;
+    return () =>
+      void pluginsBackend()
+        .releaseWebPage(detachedFrame)
+        .catch(() => {});
+  }, [detachedFrame]);
+  // A detached frame's URL is of no use to the docked one, and the other way round.
+  return state?.page === page && state.detachedFrame === detachedFrame ? state.value : null;
 }
 
 export interface WebViewProps {
@@ -397,7 +416,9 @@ export function WebView({
   onText,
 }: WebViewProps) {
   const plugin = usePlugins((s) => s.plugins.find((p) => p.id === pluginId));
-  const page = usePageUrl(pluginId, view, plugin);
+  const popupDocument = useContext(PopupDocument);
+  const detached = popupDocument !== null && popupDocument !== globalThis.document;
+  const page = usePageUrl(pluginId, view, plugin, detached);
   const shown = usePaneShown();
   const [loadedPage, setLoadedPage] = useState<PageState | null>(null);
   const [fileDropPage, setFileDropPage] = useState<PageState | null>(null);
@@ -881,6 +902,9 @@ export function WebView({
   // No `allow-same-origin`: an opaque origin without access to the IDE. `onLoad` sends the theme.
   const iframe = (
     <iframe
+      // A fresh element after a move: WebView2 keeps the old popup routing on an iframe
+      // adopted back into the main document, so the docked scheme would lose its files.
+      key={detached ? "detached" : "docked"}
       ref={frame}
       className={styles.frame}
       data-plugin-webview={pluginId}

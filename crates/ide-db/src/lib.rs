@@ -706,7 +706,9 @@ fn tunnel_target(source: &DataSource) -> (&str, u16) {
     (if source.host.trim().is_empty() { "localhost" } else { source.host.trim() }, port)
 }
 
-fn is_duckdb(source: &DataSource) -> bool {
+/// Whether the source is a DuckDB database: a `DbDriver::Jdbc` source whose vendor is `duckdb`
+/// (or whose URL says so), since `DbDriver` has no variant of its own.
+pub fn is_duckdb(source: &DataSource) -> bool {
     const PREFIX: &str = "jdbc:duckdb:";
     source.driver == DbDriver::Jdbc
         && (source.vendor == "duckdb"

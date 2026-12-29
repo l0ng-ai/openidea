@@ -250,6 +250,25 @@ describe("IDEA keymap parity", () => {
     order(km, "vcs.newBranch", "refactor.inline");
     order(km, "vcs.addToVcs", "diff.applyRightSide");
     order(km, "code.reformat", "vcs.reformatCommitMessage");
+    order(km, "run.stop", "db.cancelRunningStatements");
+  });
+
+  // IDEA's action uses the shortcut of Stop in every keymap; VS Code has no counterpart.
+  it.each([
+    ["intellij-macos", ["Meta+F2"]],
+    ["intellij-windows", ["Ctrl+F2"]],
+    ["eclipse-macos", ["Meta+F2"]],
+    ["eclipse-windows", ["Ctrl+F2"]],
+    ["netbeans-macos", ["Shift+F5", "Ctrl+Shift+Delete"]],
+    ["netbeans-windows", ["Shift+F5", "Ctrl+Shift+Delete"]],
+    ["visualstudio-macos", ["Shift+F5"]],
+    ["visualstudio-windows", ["Shift+F5"]],
+    ["resharper-macos", ["Shift+F5"]],
+    ["resharper-windows", ["Shift+F5"]],
+    ["vscode-macos", []],
+    ["vscode-windows", []],
+  ])("binds Cancel Running Statements in %s", (preset, keys) => {
+    expect(PRESETS[preset]!["db.cancelRunningStatements"]).toEqual(keys);
   });
 });
 

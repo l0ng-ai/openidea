@@ -84,9 +84,9 @@ Windows 11، بمعالج AMD من 32 نواة، وذاكرة RAM بسعة 62 GB
 
   <img src=".github/assets/qq-group-qr.png" alt="رمز QR لمجموعة OpenIDEA على QQ" width="200">
 
-- مجموعة WeChat: امسح الرمز للانضمام:
+- امسح الرمز وأضفنا على WeChat لتصلك دعوة إلى المجموعة.
 
-  <img src=".github/assets/wechat-group-9.png" alt="رمز QR لمجموعة WeChat" width="200">
+  <img src=".github/assets/wechat-contact.png" alt="رمز QR لإضافة صديق على WeChat" width="200">
 
 - المساهمة: راجع [CONTRIBUTING.md](CONTRIBUTING.md) و[توثيق المساهمين](https://openidea.sh/en/contribute/setup).
 

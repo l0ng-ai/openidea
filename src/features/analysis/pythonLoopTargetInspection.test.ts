@@ -239,12 +239,14 @@ describe("the loop target inspection in the editor", () => {
   });
 
   it("clears published diagnostics when the inspection is turned off", async () => {
-    mount("for x in a:\n    for x in b:\n        pass\n");
+    const view = mount("for x in a:\n    for x in b:\n        pass\n");
     await reported();
     profile({ [PYTHON_LOOP_TARGET_INSPECTION]: { enabled: false } });
     await wait(20);
     expect(diagnosticsFor(PATH)).toEqual([]);
 
+    // An edit needs fresh facts, so turning the inspection back on asks again.
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "\n" } });
     let resolveFacts!: (value: { status: "ok"; data: PythonFacts }) => void;
     docPythonFacts.mockImplementationOnce(
       () => new Promise<{ status: "ok"; data: PythonFacts }>((resolve) => (resolveFacts = resolve)),

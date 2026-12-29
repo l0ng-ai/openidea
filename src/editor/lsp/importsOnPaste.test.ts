@@ -72,12 +72,12 @@ const ok = <T>(data: T) => ({ status: "ok" as const, data });
 const views: EditorView[] = [];
 const mode = (importsOnPaste: string) =>
   useProject.setState({ settings: { editor: { autoImport: { importsOnPaste } } } as never });
-function editor(readOnly = false, stateReadOnly = false, compartment?: Compartment) {
+function editor(readOnly = false, stateReadOnly = false, compartment?: Compartment, language = "java") {
   const view = new EditorView({
     parent: document.body,
     state: EditorState.create({
       extensions: [
-        lspDoc.of({ doc: 3, path, language: "java", virtual: false, readOnly, uiMode: "code" }),
+        lspDoc.of({ doc: 3, path, language, virtual: false, readOnly, uiMode: "code" }),
         compartment ? compartment.of(EditorState.readOnly.of(stateReadOnly)) : EditorState.readOnly.of(stateReadOnly),
         importsOnPasteExtension(),
       ],
@@ -301,6 +301,29 @@ describe("imports on paste", () => {
     expect(useLspPopup.getState().popup).toBeNull();
   });
 
+  it.each([
+    ["Import java.util.ArrayList", "ArrayList", "import java.util.ArrayList;\n", "java.util.ArrayList"],
+    ["导入 java.util.ArrayList", "ArrayList", "import java.util.ArrayList;\n", "java.util.ArrayList"],
+    ["导入 org.exemple.École", "École", "\nimport org.exemple.École;", "org.exemple.École"],
+  ])("offers the Java fix '%s' by its qualified name", async (title, name, added, qualified) => {
+    paste(editor(), `${name} value`);
+    const files = [{ kind: "edit" as const, path, edits: [edit(added)] }];
+    mocks.query.mockResolvedValueOnce(ok({ actions: [action({ title, edit: { files } })] }));
+    await publish([diagnostic({ range: range(0, 0, name.length) })]);
+    await settle();
+    expect(offered()).toEqual([[qualified, null]]);
+  });
+
+  it("keeps the title of another language's fix", async () => {
+    const title = "import xml.etree.ElementTree as ET";
+    paste(editor(false, false, undefined, "python"), "ET.parse(f)");
+    const files = [{ kind: "edit" as const, path, edits: [edit(`${title}\n`)] }];
+    mocks.query.mockResolvedValueOnce(ok({ actions: [action({ title, edit: { files } })] }));
+    await publish([diagnostic({ range: range(0, 0, 2) })]);
+    await settle();
+    expect(offered()).toEqual([[title, null]]);
+  });
+
   it("Always applies all distinct imports in one edit", async () => {
     mode("always");
     const view = editor();
@@ -323,7 +346,7 @@ describe("imports on paste", () => {
     await publish(Array.from({ length: 40 }, (_value, line) => diagnostic({ range: range(line) })));
     await settle();
     expect(mocks.query).toHaveBeenCalledOnce();
-    expect(offered()).toEqual([[action().title, null]]);
+    expect(offered()).toEqual([["java.util.ArrayList", null]]);
   });
 
   it("finishes when many names together take longer than the deadline", async () => {
@@ -385,9 +408,9 @@ describe("imports on paste", () => {
     await settle();
     expect(mocks.resolve).toHaveBeenCalledOnce();
     expect(offered()).toEqual([
-      [action().title, null],
-      ["Import 'List' (java.awt)", 0],
-      ["Import 'List' (java.util)", 0],
+      ["java.util.ArrayList", null],
+      ["java.awt.List", 0],
+      ["java.util.List", 0],
     ]);
     const popup = useLspPopup.getState().popup;
     if (popup?.kind === "importsOnPaste") popup.onApply([0, 2]);

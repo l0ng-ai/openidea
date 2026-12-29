@@ -637,6 +637,10 @@ describe("connection and metadata continuations", () => {
       },
     });
     await revealInTree("pg", "public", "orders_2026_01", undefined);
+    expect(backend.details).toHaveBeenCalledWith("pg", "public", "orders");
+    expect(backend.details).toHaveBeenCalledWith("pg", "public", "orders_2026");
+    expect(useDatabase.getState().details[detailsKey("pg", "public", "orders")]?.status).toBe("ok");
+    expect(useDatabase.getState().details[detailsKey("pg", "public", "orders_2026")]?.status).toBe("ok");
     const tail = () =>
       useDatabase
         .getState()
@@ -651,6 +655,58 @@ describe("connection and metadata continuations", () => {
     ]);
     await revealInTree("pg", "public", "elsewhere", undefined);
     expect(tail().slice(-2)).toEqual(["", "/elsewhere"]);
+  });
+
+  it("stops revealing a partition when its parent's details become stale", async () => {
+    const partition = (name: string, parent?: string) => ({ name, kind: "table" as const, parent });
+    useDatabase.setState({
+      databases: { pg: { status: "ok", value: { current: "app", names: ["app"] } } },
+      schemas: { pg: { status: "ok", value: ["public"] } },
+      tables: {
+        "pg\u0000public": {
+          status: "ok",
+          value: [partition("orders"), partition("orders_p0", "public.orders")],
+        },
+      },
+    });
+    const response = deferred();
+    backend.details.mockReturnValueOnce(response.promise);
+    const pending = revealInTree("pg", "public", "orders_p0", undefined);
+    await vi.waitFor(() => expect(backend.details).toHaveBeenCalledWith("pg", "public", "orders"));
+    await disconnect("pg");
+    response.resolve(ok(details));
+    await pending;
+    expect(useDatabase.getState().treeReveal).toBeNull();
+    expect(useDatabase.getState().treeExpanded.size).toBe(0);
+    expect(ui.show).not.toHaveBeenCalled();
+  });
+
+  it("keeps a partition path flat when its parent is hidden by the object filter", async () => {
+    const partition = (name: string, parent?: string) => ({ name, kind: "table" as const, parent });
+    useDatabase.setState({
+      sources: [{ ...pg, introspection: { objectFilter: "orders_p*" } }],
+      databases: { pg: { status: "ok", value: { current: "app", names: ["app"] } } },
+      schemas: { pg: { status: "ok", value: ["public"] } },
+      tables: {
+        "pg\u0000public": {
+          status: "ok",
+          value: [
+            partition("orders"),
+            partition("orders_p0", "public.orders"),
+            partition("orders_p1", "public.orders"),
+            partition("orders_p1_a", "public.orders_p1"),
+          ],
+        },
+      },
+    });
+    await revealInTree("pg", "public", "orders_p0", undefined);
+    expect(backend.details).not.toHaveBeenCalled();
+    expect(useDatabase.getState().treeReveal?.path.at(-1)).toBe("pg/public/tables/orders_p0");
+
+    await revealInTree("pg", "public", "orders_p1_a", undefined);
+    expect(backend.details).toHaveBeenCalledTimes(1);
+    expect(backend.details).toHaveBeenCalledWith("pg", "public", "orders_p1");
+    expect(useDatabase.getState().treeReveal?.path.at(-1)).toBe("pg/public/tables/orders_p1/partitions/orders_p1_a");
   });
 
   it("infers a view's folder while revealing a current table editor", async () => {
