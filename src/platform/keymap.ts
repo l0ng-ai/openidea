@@ -1368,7 +1368,34 @@ export function installKeyboardDispatcher(
       if (hasShortcutOverride(id)) (specific ? overridePreferred : overrideFallback).push(id);
       else (specific ? presetPreferred : presetFallback).push(id);
     }
-    for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
+    const candidates = [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback];
+    const showDiff = candidates.indexOf("vcs.showDiff");
+    if (showDiff >= 0) {
+      const editor = whenContextForKey(e, ctx);
+      if (editor.editorTextFocus || editor.diffEditorFocus || editor.embeddedEditorFocus) {
+        const outsideEditor = {
+          ...editor,
+          editorTextFocus: false,
+          diffEditorFocus: false,
+          embeddedEditorFocus: false,
+          suspendEditorKeys: true,
+        };
+        const editorAction = candidates.findIndex((id, index) => {
+          if (index <= showDiff || (limit && !limit(id)) || (restricted && !isForwardableAction(id, e.target)))
+            return false;
+          const action = actionForShortcut(id, seq);
+          return (
+            !!action &&
+            actionEnabledForKey(action, e) &&
+            !(evaluateWhen(action.when, outsideEditor) && evaluateWhen(action.keyWhen, outsideEditor))
+          );
+        });
+        // Keep a standalone Show Diff shortcut usable in the editor; yield only to an enabled
+        // action on the same key that needs editor focus.
+        if (editorAction >= 0) candidates.splice(editorAction, 0, ...candidates.splice(showDiff, 1));
+      }
+    }
+    for (const id of candidates) {
       const action = actionForShortcut(id, seq);
       // A caret action pressed where there is no text editor to move in: the key moves the
       // focused list, tree, popup or text field instead, ahead of other actions on the key.

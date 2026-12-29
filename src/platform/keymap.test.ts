@@ -330,6 +330,53 @@ describe("keymap", () => {
       }
     });
 
+    it("lets Delete Line keep a custom Show Diff shortcut in the editor", () => {
+      const initial = useKeymap.getState();
+      const diff = vi.fn();
+      const deleteLine = vi.fn();
+      const dispose = [
+        registerAction({
+          id: "code.deleteLine",
+          title: "Delete Line",
+          when: `${TEXT_WHEN} || diffEditorFocus || embeddedEditorFocus`,
+          run: deleteLine,
+        }),
+        registerAction({
+          id: "vcs.showDiff",
+          title: "Show Diff",
+          keyWhen: "!vcsLogChangesFocus && !vcsLogRevisionFocus",
+          sharedKeyWhen:
+            "!editorTextFocus && !diffEditorFocus && !embeddedEditorFocus && !vcsLogChangesFocus && !vcsLogRevisionFocus",
+          run: diff,
+        }),
+      ];
+      const press = (code: string, key: string) =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { code, key, ctrlKey: true }));
+      try {
+        useKeymap.setState({
+          preset: "intellij-macos",
+          overrides: { "code.deleteLine": ["Ctrl+D"], "vcs.showDiff": ["Ctrl+D", "Ctrl+F8"] },
+        });
+        uninstall = installKeyboardDispatcher(window);
+        setContext("editorTextFocus", true);
+        press("KeyD", "d");
+        expect(deleteLine).toHaveBeenCalledOnce();
+        expect(diff).not.toHaveBeenCalled();
+        press("F8", "F8");
+        expect(diff).toHaveBeenCalledOnce();
+        clearContext("editorTextFocus");
+        setContext("activeToolWindow", "commit");
+        press("KeyD", "d");
+        expect(diff).toHaveBeenCalledTimes(2);
+        expect(deleteLine).toHaveBeenCalledOnce();
+      } finally {
+        clearContext("editorTextFocus");
+        clearContext("activeToolWindow");
+        dispose.forEach((fn) => fn());
+        useKeymap.setState(initial);
+      }
+    });
+
     it("runs bound actions and chords", async () => {
       const single = vi.fn();
       const chord = vi.fn();
