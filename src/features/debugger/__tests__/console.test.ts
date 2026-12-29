@@ -4,6 +4,14 @@ import { adoptSession, appendConsole, appendConsoleQueued, clearConsole, useDebu
 
 const lines = (session: number) => useDebug.getState().console[session] ?? [];
 
+function mockConsoleBuffer(kb: number) {
+  const current = settings.workflowSettings();
+  vi.spyOn(settings, "workflowSettings").mockReturnValue({
+    ...current,
+    console: { ...current.console, overrideBuffer: true, bufferKb: kb },
+  });
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -172,4 +180,89 @@ it("shows queued output at most at the Max FPS rate (#5897)", () => {
   expect(lines(15)).toHaveLength(1);
   vi.advanceTimersByTime(60);
   expect(lines(15).map((l) => l.text)).toEqual(["one\n", "two\n", "three\n"]);
+});
+
+describe("console buffer accounting", () => {
+  it("keeps repeated flushes under the configured buffer with exact dropped counts", () => {
+    vi.useFakeTimers();
+    adoptSession(21);
+    const line = "x".repeat(99) + "\n";
+    const perFrame = 400;
+    const frames = 30;
+    for (let i = 0; i < frames; i++) {
+      appendConsoleQueued(21, "stdout", line.repeat(perFrame));
+      vi.advanceTimersToNextFrame();
+    }
+    const output = lines(21);
+    const weight = output.reduce((n, l) => n + l.text.length + 1, 0);
+    expect(weight).toBeLessThanOrEqual(1024 * 1024);
+    expect(weight).toBeGreaterThan(1024 * 1024 - 101);
+    expect(useDebug.getState().consoleDropped[21]).toBe(frames * perFrame - output.length);
+    expect(output.every((l) => l.text === line)).toBe(true);
+  });
+
+  it("keeps the buffer weight exact when carriage returns replace lines across flushes", () => {
+    vi.useFakeTimers();
+    mockConsoleBuffer(1);
+    adoptSession(22);
+    appendConsoleQueued(22, "stdout", "start\n" + "a".repeat(700));
+    vi.advanceTimersToNextFrame();
+    appendConsoleQueued(22, "stdout", "\r" + "b".repeat(500) + "\n");
+    vi.advanceTimersToNextFrame();
+    expect(lines(22).map((l) => l.text)).toEqual(["start\n", "b".repeat(500) + "\n"]);
+    // Weights 7 + 502 + 1025 exceed 1024 even after the first two lines, so one new line goes too.
+    appendConsoleQueued(22, "stdout", ("c".repeat(126) + "\n").repeat(7) + "d".repeat(127) + "\n");
+    vi.advanceTimersToNextFrame();
+    const output = lines(22);
+    expect(output.map((l) => l.text)).toEqual([
+      ...Array.from({ length: 6 }, () => "c".repeat(126) + "\n"),
+      "d".repeat(127) + "\n",
+    ]);
+    expect(useDebug.getState().consoleDropped[22]).toBe(3);
+    expect(output.reduce((n, l) => n + l.text.length + 1, 0)).toBe(897);
+  });
+
+  it("trims interleaved stdout and stderr chunks in one frame in order", () => {
+    vi.useFakeTimers();
+    mockConsoleBuffer(1);
+    adoptSession(23);
+    appendConsoleQueued(23, "stdout", "out\n");
+    appendConsoleQueued(23, "stderr", "err\n");
+    appendConsoleQueued(23, "stdout", "x".repeat(300) + "\n");
+    appendConsoleQueued(23, "stderr", "y".repeat(400) + "\n");
+    appendConsoleQueued(23, "stdout", "z".repeat(400) + "\n");
+    vi.advanceTimersToNextFrame();
+    expect(lines(23).map((l) => [l.category, l.text])).toEqual([
+      ["stderr", "y".repeat(400) + "\n"],
+      ["stdout", "z".repeat(400) + "\n"],
+    ]);
+    expect(useDebug.getState().consoleDropped[23]).toBe(3);
+  });
+
+  it("recounts the buffer after clearConsole", () => {
+    mockConsoleBuffer(1);
+    adoptSession(24);
+    appendConsole(24, "stdout", "old\n".repeat(200));
+    clearConsole(24);
+    appendConsole(24, "stdout", "fresh\n");
+    appendConsole(24, "stdout", ("n".repeat(126) + "\n").repeat(8));
+    expect(lines(24).map((l) => l.text)).toEqual(Array.from({ length: 8 }, () => "n".repeat(126) + "\n"));
+    expect(useDebug.getState().consoleDropped[24]).toBe(1);
+    expect(lines(24).reduce((n, l) => n + l.text.length + 1, 0)).toBe(1024);
+  });
+
+  it("counts merged session buffers when adoptSession takes over a tab", () => {
+    mockConsoleBuffer(1);
+    adoptSession(25);
+    appendConsole(25, "stdout", ("n".repeat(126) + "\n").repeat(8));
+    adoptSession(26, {}, 25);
+    expect(useDebug.getState().console[25]).toBeUndefined();
+    appendConsole(26, "stdout", "tail\n");
+    expect(lines(26).map((l) => l.text)).toEqual([
+      ...Array.from({ length: 7 }, () => "n".repeat(126) + "\n"),
+      "tail\n",
+    ]);
+    expect(useDebug.getState().consoleDropped[26]).toBe(1);
+    expect(lines(26).reduce((n, l) => n + l.text.length + 1, 0)).toBe(902);
+  });
 });

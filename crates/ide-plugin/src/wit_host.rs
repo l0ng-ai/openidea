@@ -6097,6 +6097,13 @@ impl bindings::openidea::plugin::extensions::Host for StoreData {
     }
 }
 impl bindings::openidea::plugin::mcp::Host for StoreData {
+    fn tools_changed(&mut self) -> wasmtime::Result<()> {
+        if self.last_call != "mcp-visibility" {
+            self.host.mcp_tools_changed();
+        }
+        Ok(())
+    }
+
     fn stdio_command(&mut self) -> wasmtime::Result<Option<Vec<String>>> {
         Ok(self.client().and_then(|client| self.host.mcp_stdio_command(client)))
     }
@@ -6152,6 +6159,15 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
             })
             .map_err(to_wit))
     }
+}
+
+pub(crate) mod visibility_bindings {
+    wasmtime::component::bindgen!({ world: "mcp-visibility", path: "../../wit",
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+        },
+    });
 }
 
 pub(crate) mod mcp_bindings {

@@ -37,7 +37,7 @@ pub use plan::{PlanNode, PlanProperty};
 pub use source::{
     DataSource, DbAuth, DbColor, DbDriver, DbDuckLake, DbDuckLakeKind, DbExternalTunnel, DbIntrospection, DbOptions,
     DbProperty, DbSchemaSelection, DbSnowflake, DbSnowflakeAuth, DbSourceFolder, DbSsh, DbSshAuth, DbSslMode, DbTxMode,
-    DbVisibilityChange,
+    DbVirtualForeignKey, DbVisibilityChange,
 };
 pub use sql::{CellValue, DbRowEdit, SortKey};
 
@@ -930,7 +930,7 @@ impl DbManager {
         Ok(source)
     }
 
-    /// Saves the data source list, preserving connections when only visibility rules change.
+    /// Saves the data source list, preserving connections when only visibility rules or virtual foreign keys change.
     /// Global ones (`global`) go to the app-wide list, the others to the project's.
     pub async fn save_sources(&self, mut sources: Vec<DataSource>) -> IdeResult<()> {
         for source in &sources {
@@ -983,7 +983,7 @@ impl DbManager {
         };
         for o in old {
             match sources.iter().find(|s| s.id == o.id) {
-                Some(n) if o.same_except_visibility(n) => {}
+                Some(n) if o.same_connection(n) => {}
                 gone_or_changed => {
                     let keys =
                         [o.id.clone(), secrets::jdbc_key(&o.id), secrets::ssh_key(&o.id), Self::sso_credential(&o.id)];
@@ -1067,7 +1067,7 @@ impl DbManager {
             return false;
         }
         for o in &before {
-            if now.iter().find(|s| s.id == o.id).is_none_or(|n| !o.same_except_visibility(n)) {
+            if now.iter().find(|s| s.id == o.id).is_none_or(|n| !o.same_connection(n)) {
                 self.disconnect_source(&o.id).await;
             }
         }

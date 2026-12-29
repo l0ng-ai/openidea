@@ -43,7 +43,7 @@ import {
   useLanguageChoices,
 } from "./ServerSettings";
 import { runningServer, serverChoiceToggles, serverChoiceValue, VUE_HYBRID_SERVERS } from "./serverChoice";
-import { serverKey, type ServerEntry } from "./serverConfig";
+import { isCustomServer, serverKey, type ServerEntry } from "./serverConfig";
 import {
   cancelInstall,
   checkToolUpdates,
@@ -750,11 +750,10 @@ export function LanguageServersPage() {
 
   // The backend's list, minus servers removed here and plus servers added here (until Apply).
   const { all, pending } = useMemo(() => {
-    const isCustom = (e: ServerEntry | undefined) => (e?.languages?.length ?? 0) > 0;
-    const list = sidebarTools.filter((t) => !isCustom(applied?.[t.name]) || isCustom(servers[t.name]));
+    const list = sidebarTools.filter((t) => !isCustomServer(applied?.[t.name]) || isCustomServer(servers[t.name]));
     const added = new Set<string>();
     for (const [name, entry] of Object.entries(servers)) {
-      if (!isCustom(entry) || list.some((t) => t.name === name)) continue;
+      if (!isCustomServer(entry) || list.some((t) => t.name === name)) continue;
       list.push(pendingTool(name, entry, languageNames(entry.languages ?? [], known)));
       added.add(name);
     }

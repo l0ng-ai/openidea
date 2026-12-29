@@ -10408,6 +10408,8 @@ export type DataSource_Deserialize = {
 	/**  Snowflake settings (`None`: not a Snowflake data source, or all defaults). */
 	snowflake?: DbSnowflake | null,
 	duckLake?: DbDuckLake_Deserialize | null,
+	/**  Kept as declared, even when a table or column they name is not there. */
+	virtualForeignKeys?: DbVirtualForeignKey_Deserialize[],
 	/**
 	 *  Stored app-wide and listed in every project. Implied by the file it is read from,
 	 *  so not written to it.
@@ -10459,6 +10461,8 @@ export type DataSource_Serialize = {
 	/**  Snowflake settings (`None`: not a Snowflake data source, or all defaults). */
 	snowflake: DbSnowflake | null,
 	duckLake?: DbDuckLake_Serialize | null,
+	/**  Kept as declared, even when a table or column they name is not there. */
+	virtualForeignKeys?: DbVirtualForeignKey_Serialize[],
 	/**
 	 *  Stored app-wide and listed in every project. Implied by the file it is read from,
 	 *  so not written to it.
@@ -11224,6 +11228,33 @@ export type DbTruncatedCell = {
 
 /**  Transaction control of the data source's consoles. */
 export type DbTxMode = "auto" | "manual";
+
+/**  A foreign key the user declared: the database has none, so only the IDE follows it. */
+export type DbVirtualForeignKey = DbVirtualForeignKey_Serialize | DbVirtualForeignKey_Deserialize;
+
+/**  A foreign key the user declared: the database has none, so only the IDE follows it. */
+export type DbVirtualForeignKey_Deserialize = {
+	/**  Database of the server both tables are in; empty: the one the data source connects to. */
+	database?: string,
+	schema?: string,
+	table?: string,
+	columns?: string[],
+	refSchema?: string,
+	refTable?: string,
+	refColumns?: string[],
+};
+
+/**  A foreign key the user declared: the database has none, so only the IDE follows it. */
+export type DbVirtualForeignKey_Serialize = {
+	/**  Database of the server both tables are in; empty: the one the data source connects to. */
+	database?: string,
+	schema: string,
+	table: string,
+	columns: string[],
+	refSchema: string,
+	refTable: string,
+	refColumns: string[],
+};
 
 export type DbVisibilityChange = { kind: "databases"; selection: DbSchemaSelection } | { kind: "schemas"; selection: DbSchemaSelection } | { kind: "databaseSchemas"; database: string; selection: DbSchemaSelection | null };
 
@@ -12811,6 +12842,12 @@ export type EditorSettings_Deserialize = {
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
 	 */
 	docstringFormat?: string,
+	/**
+	 *  Settings › Python › Docstrings › Insert type placeholders in the documentation comment
+	 *  stub: write the signature's parameter and return annotations into the docstring stub.
+	 *  Off by default: the annotation in the signature already says the type.
+	 */
+	docstringTypePlaceholders?: boolean,
 	/**  Color Scheme › Language Defaults › Rainbow brackets: `()`, `[]`, `{}` coloured by depth. */
 	rainbowBrackets?: boolean,
 	/**  The bracket kinds rainbow brackets colour. */
@@ -12886,6 +12923,12 @@ export type EditorSettings_Serialize = {
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
 	 */
 	docstringFormat: string,
+	/**
+	 *  Settings › Python › Docstrings › Insert type placeholders in the documentation comment
+	 *  stub: write the signature's parameter and return annotations into the docstring stub.
+	 *  Off by default: the annotation in the signature already says the type.
+	 */
+	docstringTypePlaceholders: boolean,
 	/**  Color Scheme › Language Defaults › Rainbow brackets: `()`, `[]`, `{}` coloured by depth. */
 	rainbowBrackets: boolean,
 	/**  The bracket kinds rainbow brackets colour. */
@@ -21156,6 +21199,8 @@ export type PythonSettings = {
 	 *  unless the run sets it); off: matplotlib's own window.
 	 */
 	showPlotsInToolWindow?: boolean,
+	/**  Run the Python Console in IPython when the interpreter has it installed; off: a plain interpreter. */
+	useIpython?: boolean,
 };
 
 /**  A name that shadows a binding from an enclosing scope. */
@@ -25233,7 +25278,8 @@ export type ToolInfo = {
 	defaultInitializationOptions: string | null,
 	/**
 	 *  The interchangeable servers this one belongs to, in preference order: a
-	 *  server and the `fallback` ones after it. Empty when it has none.
+	 *  server and the `fallback` ones after it. Only itself for a language's main
+	 *  server without fallbacks; empty for one that only adds to others (ESLint).
 	 */
 	alternatives: string[],
 	/**
