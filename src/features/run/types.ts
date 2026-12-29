@@ -34,6 +34,7 @@ import { rakeType, rspecType, rubyScriptType } from "./rubyTypes";
 import { celeryType } from "./celeryTypes";
 import { djangoTestType } from "./djangoTypes";
 import { fastapiType, flaskType } from "./pythonWebTypes";
+import { sphinxType } from "./sphinxType";
 import { doctestType, pythonType, unittestType } from "./pythonTypes";
 import { phpunitType } from "./phpunitTypes";
 import { cypressType } from "./cypressType";
@@ -640,6 +641,7 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
   flaskType,
   fastapiType,
   celeryType,
+  sphinxType,
   phpunitType,
   dotnetProjectType,
   dotnetTestType,

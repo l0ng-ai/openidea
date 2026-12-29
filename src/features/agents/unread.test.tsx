@@ -17,6 +17,7 @@ import { chainNeighbour, loadSide } from "@/features/vcs/diffInput";
 import { openChangeDiff } from "./session/ChangesTab";
 import * as actions from "@/platform/actions";
 import { getContext } from "@/platform/context";
+import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { commands } from "@/platform/ipc";
 import { deferred } from "@/test/deferred";
@@ -1036,6 +1037,29 @@ describe("Send to Agent menus", () => {
 });
 
 describe("Agent session notices", () => {
+  it("translates the rollback warning and keeps saved paths verbatim", async () => {
+    await connect();
+    await setLocale("zh");
+    try {
+      emit({
+        type: "notice",
+        task: "one",
+        severity: "warning",
+        title: "Files saved in the IDE were kept during rollback",
+        description: "Open\npricing.txt",
+      });
+      expect(backend.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "回滚时已保留在 IDE 中保存的文件",
+          body: "Open\npricing.txt",
+          verbatim: true,
+        }),
+      );
+    } finally {
+      await setLocale("en");
+    }
+  });
+
   it("warns when the review queue left changes out, and only then", async () => {
     await connect();
     backend.notify.mockClear();

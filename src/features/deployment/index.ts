@@ -19,7 +19,7 @@ import {
   type RevisionFile,
 } from "@/workbench/contributions";
 import { executeAction } from "@/platform/actions";
-import { autoUploadOn, registerDeploymentActions } from "./actions";
+import { autoUploadOn, registerDeploymentActions, showConflicts } from "./actions";
 import { transferMenuEntries, uploadMenuEntries } from "./model";
 import { REMOTE_HOST_WINDOW, refreshIrohHosts, useDeployment } from "./store";
 import { installDeploymentEditorHost } from "./windowBridge";
@@ -124,6 +124,7 @@ export function activate(): () => void {
     unsubProject,
     unsubRemote,
     unsubIrohHosts,
+    onIdeEvent("deploymentConflicts", (event) => showConflicts(event.conflicts)),
     registerDeploymentActions(),
     installDeploymentEditorHost(),
     registerToolWindow({

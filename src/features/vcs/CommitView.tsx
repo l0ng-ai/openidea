@@ -897,8 +897,8 @@ function ChangesPanel() {
       storageKey={preview ? "openidea.vcs.commitPreviewSplit" : undefined}
     >
       <SplitPanel id="commit" defaultSize="62%" minSize="20%">
-        <SplitGroup orientation="vertical" className={styles.split} storageKey="openidea.vcs.commitMessageSplit">
-          <SplitPanel id="changes" defaultSize="62%" minSize="20%" className={styles.changesPanel}>
+        <SplitGroup orientation="vertical" className={styles.commitSplit} storageKey="openidea.vcs.commitMessageSplit">
+          <SplitPanel id="changes" defaultSize="62%" minSize="120px" className={styles.changesPanel}>
             <ChangesTree mode="commit" amended={amended} runner={runner} />
           </SplitPanel>
           <SplitHandle />

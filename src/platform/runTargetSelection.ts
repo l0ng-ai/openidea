@@ -3,7 +3,17 @@ import { validateLanguages } from "./languageSettings";
 import { useProject } from "./project";
 import { workflowSettings } from "./workflowSettings";
 
-const PYTHON_KINDS = new Set(["python", "pytest", "unittest", "doctest", "django-test", "flask", "fastapi", "celery"]);
+const PYTHON_KINDS = new Set([
+  "python",
+  "pytest",
+  "unittest",
+  "doctest",
+  "django-test",
+  "flask",
+  "fastapi",
+  "celery",
+  "sphinx",
+]);
 
 /** Mirrors ide-sdk's interpreter target selection for guards before IPC launch. */
 export function withRunTarget(config: RunConfig): RunConfig {

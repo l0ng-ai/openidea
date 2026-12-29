@@ -163,6 +163,29 @@ describe("Convert for loop to comprehension", () => {
     );
   });
 
+  it("is offered when a loop target only occurs after the loop inside longer identifiers", () => {
+    expect(convert("result = []\nfor ¦total in items:\n    result.append(total)\nprint(total_count)\n", LIST)).toBe(
+      "result = [total for total in items]\nprint(total_count)\n",
+    );
+    expect(convert("result = []\nfor ¦total in items:\n    result.append(total)\nprint(grand_total)\n", LIST)).toBe(
+      "result = [total for total in items]\nprint(grand_total)\n",
+    );
+    expect(convert("result = []\nfor ¦x in items:\n    result.append(x)\n# x\u0301 later\n", LIST)).toBe(
+      "result = [x for x in items]\n# x\u0301 later\n",
+    );
+  });
+
+  it("checks for loop targets after the end of the loop's last line", () => {
+    expect(offered("result = []\nfor ¦x in items:\n    result.append(x)\nx = 1\n")).toBe(false);
+    expect(convert("result = []\nfor ¦x in items:\n    result.append(x)\nx_total = 1\n", LIST)).toBe(
+      "result = [x for x in items]\nx_total = 1\n",
+    );
+    expect(offered("result = []\nfor ¦x in items:\n    result.append(x)\n\nprint(x)\n")).toBe(false);
+    expect(convert("x = 0\nresult = []\nfor ¦x in items:\n    result.append(x)\nprint(x_count)\n", LIST)).toBe(
+      "x = 0\nresult = [x for x in items]\nprint(x_count)\n",
+    );
+  });
+
   it("is not offered when the loop reads the collection it fills", () => {
     for (const code of [
       "result = []\nfor ¦x in items:\n    result.append(result[x])\n",

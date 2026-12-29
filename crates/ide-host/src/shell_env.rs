@@ -154,6 +154,7 @@ const SHELL_OWN: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_"];
 /// shell's own bookkeeping left out.
 #[cfg(unix)]
 pub(crate) fn read_login_env(shell: &str, timeout: std::time::Duration) -> Option<Vec<(OsString, OsString)>> {
+    use ide_core::proxy_settings::PROXY_ENV;
     use std::io::Read;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::CommandExt;
@@ -182,8 +183,17 @@ pub(crate) fn read_login_env(shell: &str, timeout: std::time::Duration) -> Optio
     for (k, _) in ide_core::process::shell_env() {
         cmd.env_remove(k);
     }
-    // What it prints is kept as the user's own environment, which the PAC forwarder is not.
-    ide_core::process::host_env_with(&mut cmd, ide_core::proxy_settings::PROXY_ENV);
+    // What it prints is kept as the user's own environment, so it gets the proxies this process
+    // started with, not the IDE's: neither the manual one nor the PAC forwarder.
+    for name in PROXY_ENV.iter().chain(&["NO_PROXY", "no_proxy"]) {
+        if !cmd.get_envs().any(|(k, _)| k == *name) {
+            match std::env::var_os(name) {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            };
+        }
+    }
+    ide_core::process::host_env(&mut cmd);
     // An interactive shell takes job control from its inherited terminal. A new session leaves it
     // without a controlling terminal, so it cannot stop its parent's process group with SIGTTIN.
     unsafe {
@@ -247,6 +257,9 @@ pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
+
+    /// Held by tests that depend on the process-wide proxy settings.
+    pub(crate) static PROXY: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
     /// Gives the children this thread starts Auto mode's proxy; other tests keep their environment.
     pub(crate) fn use_forwarder() {

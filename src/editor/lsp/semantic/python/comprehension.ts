@@ -2,7 +2,7 @@
  * PyCharm's "Convert list comprehension to for loop": `result = [x * 2 for x in items if x > 0]`
  * becomes `result = []` followed by nested `for` and `if` clauses that append to `result`.
  */
-import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
+import { indentUnit } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
@@ -11,6 +11,7 @@ import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { continuesLine, operandText } from "./conditional";
 import { hasSyntaxError } from "./invertIf";
+import { pythonSyntax } from "./syntax";
 
 type Clause = { kind: "for"; target: string; iterable: string } | { kind: "if"; condition: string };
 
@@ -113,7 +114,7 @@ function planAt(view: EditorView): Plan | null {
   const doc = docOf(view);
   const { empty, head } = state.selection.main;
   if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !empty) return null;
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const tree = pythonSyntax(state);
   const comprehension = comprehensionAt(tree, head);
   if (!comprehension) return null;
   const statement = comprehension.parent;

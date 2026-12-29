@@ -38,18 +38,32 @@ export function stringExpression(node: SyntaxNode, text: Text): boolean {
   return false;
 }
 
+/** The `FunctionDefinition` whose `VariableName` contains `head`, if any. */
+function functionNamedAt(node: SyntaxNode | null, head: number): SyntaxNode | null {
+  for (; node; node = node.parent) {
+    if (node.name !== "FunctionDefinition") continue;
+    const name = node.getChild("VariableName");
+    return name && head >= name.from && head <= name.to ? node : null;
+  }
+  return null;
+}
+
 /** The function whose name contains the caret, unless its first statement is already a docstring. */
 function functionAtCaret(view: EditorView): FunctionTarget | null {
   const state = view.state;
   const doc = docOf(view);
   const selection = state.selection.main;
   if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !selection.empty) return null;
+  const head = selection.head;
+  // Most lookups aren't on a function name, so check around the caret before parsing the rest.
+  const nearby = ensureSyntaxTree(state, Math.min(state.doc.length, head + 1), 50) ?? syntaxTree(state);
+  if (!functionNamedAt(nearby.resolveInner(head, -1), head)) return null;
   const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
-  for (let node: SyntaxNode | null = tree.resolveInner(selection.head, -1); node; node = node.parent) {
+  for (let node: SyntaxNode | null = tree.resolveInner(head, -1); node; node = node.parent) {
     if (node.name !== "FunctionDefinition") continue;
     const name = node.getChild("VariableName");
     const body = node.getChild("Body");
-    if (!name || !body || selection.head < name.from || selection.head > name.to) return null;
+    if (!name || !body || head < name.from || head > name.to) return null;
     const firstStatement = firstBodyStatement(body);
     if (
       firstStatement?.name === "ExpressionStatement" &&
