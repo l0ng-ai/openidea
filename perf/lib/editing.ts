@@ -97,7 +97,7 @@ export function assertTypedKey(before: EditableSnapshot, after: EditableSnapshot
   fail();
 }
 
-/** Runs in the page; shared by UI performance scenarios and code-intelligence evals. */
+/** Runs in the page and verifies the active editor after opening a file. */
 export async function openFileMeasured({ path, text, timeoutMs }: { path: string; text?: string; timeoutMs: number }) {
   const w = window as unknown as { __openideaPerf: EditorProbe };
   const t0 = performance.now();
