@@ -73,6 +73,7 @@ IDEA は Python をより深く解析するため、双方の「準備完了」�
 ## コミュニティ
 
 - [Discord](https://discord.gg/AsZqMgxZm) — 質問、フィードバック、リリース情報。
+- [X（@l0ng_ai）](https://x.com/l0ng_ai) — OpenIDEA の開発状況を発信しています。
 - QQ グループ（ID `959996167`）— スキャンして参加：
 
   <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ グループ QR コード" width="200">

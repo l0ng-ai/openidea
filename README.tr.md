@@ -74,6 +74,7 @@ bak. Eklenti API'si hâlâ önizleme aşamasında.
 ## Topluluk
 
 - [Discord](https://discord.gg/AsZqMgxZm): sorular, geri bildirim ve sürüm haberleri.
+- [@l0ng_ai](https://x.com/l0ng_ai) X’te OpenIDEA’nın geliştirme sürecinden notlar paylaşıyor.
 - QQ grubu (grup numarası `959996167`), katılmak için kodu okut:
 
   <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ grubu QR kodu" width="200">
