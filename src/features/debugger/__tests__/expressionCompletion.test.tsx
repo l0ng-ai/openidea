@@ -124,6 +124,30 @@ describe("expression completion", () => {
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["clientIdString", "clone()"]);
   });
 
+  it("requests again when the current completions may have been cut short", async () => {
+    vi.useFakeTimers();
+    completions.mockResolvedValue({
+      status: "ok",
+      data: Array.from({ length: 50 }, (_, i) => ({
+        label: `client${i}`,
+        text: null,
+        kind: "variable",
+        detail: null,
+        sortText: null,
+      })),
+    });
+    useDebug.setState({ sessions: { 1: session }, active: 1 });
+    render(<DebuggerOverlays />);
+    act(() => openEvaluateDialog());
+    const field = screen.getByRole("textbox", { name: "Expression" });
+    setFieldText(field, "c");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    setFieldText(field, "cl");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(completions).toHaveBeenCalledTimes(2);
+    expect(completions).toHaveBeenLastCalledWith(1, 7, "cl", 0, 2);
+  });
+
   it("requests again after backspace, a dot, an empty result, or an explicit request", async () => {
     vi.useFakeTimers();
     completions.mockResolvedValueOnce({ status: "ok", data: [] });

@@ -43,6 +43,8 @@ export type CompletionSource = (before: string) => Promise<ExpressionCompletionI
 const WORD = /[\p{L}\p{N}_$]+$/u;
 const DELAY = 120;
 const MAX_ITEMS = 200;
+/** A debugger may cut a long list without saying so: only a shorter one is taken as whole. */
+const MAX_WHOLE = 50;
 
 /** The identifier being typed before `caret`. */
 export function completionPrefix(text: string, caret: number): string {
@@ -154,7 +156,9 @@ export function useExpressionCompletion(
     const mine = ++seq.current;
     const done = (result: ExpressionCompletionItem[]) => {
       if (mine !== seq.current) return;
-      query.current = result.length ? { head, prefix } : null;
+      // A language server's answer (`source`) may be partial, and without a prefix some leave out types.
+      const whole = !source && result.length < MAX_WHOLE && (!!prefix || head.endsWith("."));
+      query.current = result.length && whole ? { head, prefix } : null;
       setItems(result.length ? result : null);
       setIndex(0);
     };
