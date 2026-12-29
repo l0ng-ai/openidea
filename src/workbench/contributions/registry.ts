@@ -104,6 +104,10 @@ export interface TitleItemContribution {
   title?: string;
   /** Icon beside the name in Customize Main Toolbar. */
   icon?: string;
+  /** `false`: not in the default toolbar; the Customize Main Toolbar dialog lists it to add. */
+  defaultVisible?: boolean;
+  /** The action the widget runs: the dialog lists the widget in its place. */
+  action?: string;
 }
 
 /** Popups / dialogs rendered above the workbench (Search Everywhere, Settings…). */
@@ -204,6 +208,8 @@ interface WorkbenchSlots {
   welcome?: ComponentType;
   /** The title bar project widget's popup (open / recent projects). */
   projectPopup?: ComponentType<ProjectPopupProps>;
+  /** The title bar project widget's context menu. */
+  projectMenu?: (project: { path: string; name: string }) => MenuItem[];
 }
 
 export interface MarkdownDraftEditorProps {
@@ -233,6 +239,8 @@ export const provideMarkdownDraftEditor = (component: ComponentType<MarkdownDraf
 export const provideWelcomeView = (component: ComponentType) => provideSlot("welcome", component);
 export const provideProjectPopup = (component: ComponentType<ProjectPopupProps>) =>
   provideSlot("projectPopup", component);
+export const provideProjectMenu = (menu: NonNullable<WorkbenchSlots["projectMenu"]>) =>
+  provideSlot("projectMenu", menu);
 
 // ---------------------------------------------------------------------------
 // Status bar info text (IDEA's status bar message, e.g. "3 of 12" after Next

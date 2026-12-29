@@ -117,6 +117,9 @@ export function UsagesTabs() {
 
 const SUMMARY_KEY = "\u0000summary";
 
+const usageKeyOf = (n: Node) => n.key;
+const usageExpandable = (n: Node) => n.kind !== "usage";
+
 /** Usages under a node (itself for a usage). */
 function nodeUsages(n: Node, files: readonly Node[]): Usage[] {
   if (n.kind === "usage") return [n.usage];
@@ -185,6 +188,12 @@ export function UsagesView() {
   const tree = useRef<TreeHandle>(null);
   const [lead, setLead] = useState<Node | null>(null);
   const excluded = useExcluded((s) => (searchId != null ? s.byTab[searchId] : undefined)) ?? NONE;
+  const getLabel = useCallback(
+    (n: Node) =>
+      n.kind === "summary" ? tx("Found usages") : n.kind === "file" ? basename(n.group.path) : n.usage.text.trim(),
+    [tx],
+  );
+  const isOccurrence = useCallback((n: Node) => n.kind === "usage" && !excluded.has(n.key), [excluded]);
 
   useOccurrenceNavigator("usages", (dir, focus) => {
     const step = tree.current?.selectOccurrence(dir);
@@ -340,17 +349,11 @@ export function UsagesView() {
             aria-label="Usages"
             handleRef={tree}
             roots={roots}
-            getKey={(n) => n.key}
-            getLabel={(n) =>
-              n.kind === "summary"
-                ? tx("Found usages")
-                : n.kind === "file"
-                  ? basename(n.group.path)
-                  : n.usage.text.trim()
-            }
+            getKey={usageKeyOf}
+            getLabel={getLabel}
             getChildren={getChildren}
-            isExpandable={(n) => n.kind !== "usage"}
-            isOccurrence={(n) => n.kind === "usage" && !excluded.has(n.key)}
+            isExpandable={usageExpandable}
+            isOccurrence={isOccurrence}
             expanded={expanded}
             onExpandedChange={(next) =>
               setCollapsed({

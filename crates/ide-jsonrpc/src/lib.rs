@@ -284,6 +284,8 @@ enum Outgoing {
     Message(Vec<u8>),
     Reply(Vec<u8>),
     Flush(oneshot::Sender<()>),
+    /// Closes what the peer reads, after everything queued before it.
+    Close,
 }
 
 // Charge at least one slot per frame, and more for large replies. This bounds both
@@ -373,7 +375,7 @@ impl Inner {
         let permit = if let Some(slots) = &self.write_slots {
             let count = match &frame {
                 Outgoing::Message(body) | Outgoing::Reply(body) => body.len().div_ceil(SLOT_BYTES),
-                Outgoing::Flush(_) => 1,
+                Outgoing::Flush(_) | Outgoing::Close => 1,
             };
             // Called from synchronous event sinks. Never wait for a slow client or
             // silently drop part of its ordered event stream.
@@ -840,6 +842,7 @@ impl Peer {
                             let _ = done.send(());
                             continue;
                         }
+                        Outgoing::Close => break,
                     };
                     let write = framing.write(&mut writer, &body, write_timeout);
                     let result = if write_timeout.is_some() {
@@ -1015,6 +1018,12 @@ impl Peer {
     /// for queue space: a full bounded queue fails the same way as [`Self::notify`].
     pub fn send_prepared(&self, prepared: PreparedNotify) -> Result<(), RpcError> {
         self.inner.send_body(prepared.body)
+    }
+
+    /// Closes what the peer reads, after everything queued so far: a server told to `exit`
+    /// may still be reading its input (clangd does) and only exits at its end.
+    pub fn close_input(&self) {
+        let _ = self.inner.enqueue(Outgoing::Close);
     }
 
     /// Waits until previously queued messages have been written.

@@ -6012,6 +6012,24 @@ async fn a_snapshot_equal_to_the_closed_file_is_checked_as_that_file_without_pub
     assert_eq!(shown(&h, &path, "mock"), None);
 }
 
+/// Its configuration can name files by path, which a copy under another name would not match.
+#[tokio::test(flavor = "multi_thread")]
+async fn eslint_checks_a_snapshot_under_the_files_own_path_beside_the_open_document() {
+    let h = harness(&[("eslint", pull_caps())]);
+    let s = h.launcher.state("eslint");
+    *s.responder.lock() = Some(pull_responder());
+    let (_, path) = h.open("a.mk", "newer\n");
+    h.wait_status("eslint", ServerStatus::Ready).await;
+
+    let items = h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &Default::default()).await.unwrap();
+    assert_eq!(items.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["bad"]);
+    let opened = uris(&s.notified("textDocument/didOpen"));
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[1].split_once('?').map(|(file, _)| file), Some(uri_of(&path).as_str()));
+    eventually(|| uris(&s.notified("textDocument/didClose")) == opened[1..]).await;
+    assert!(s.notified("textDocument/didChange").is_empty());
+}
+
 /// What a server published is not known to be about the text it has now.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_publishes_checks_a_copy_of_a_snapshot_equal_to_the_document() {

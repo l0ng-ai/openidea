@@ -16,7 +16,7 @@ import {
   type TemplateLoadUsage,
 } from "./templateUsage";
 import {
-  parseTemplateVariables,
+  parsedTemplateVariables,
   type ParsedTemplateVariables,
   type TemplateElement,
   type TemplateToken,
@@ -190,7 +190,7 @@ function namedOptions(
 export async function templateTagFilterCompletion(ctx: CompletionContext): Promise<CompletionResult | null> {
   if (ctx.aborted) return null;
   const text = ctx.state.doc.toString();
-  const element = elementAt(parseTemplateVariables(text), ctx.pos);
+  const element = elementAt(parsedTemplateVariables(ctx.state.doc), ctx.pos);
   if (!element) return null;
 
   const tag = tagSite(element, ctx.pos);

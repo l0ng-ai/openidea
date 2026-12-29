@@ -4,7 +4,7 @@
  * imports here, so a file is parsed once however often the project's routes are put together.
  */
 import type { SyntaxNode } from "@lezer/common";
-import { parser } from "@lezer/go";
+import { parser } from "@/editor/core/cm/go/parser";
 
 export interface GoSource {
   path: string;
@@ -450,6 +450,7 @@ class Reader {
         return node.getChild("DerefOp") ? value : UNKNOWN;
       }
       case "TypeAssertion":
+      case "ParameterizedExpr":
         return node.firstChild ? this.readExpr(node.firstChild, scope) : UNKNOWN;
       case "BinaryExp": {
         const [left, operator, right] = children(node).filter((child) => !child.name.endsWith("Comment"));
@@ -532,16 +533,8 @@ class Reader {
   }
 }
 
-/**
- * `text` in a form the grammar reads, each node at the same offsets: it knows no `for range ch`,
- * and no end of statement after `true` and `false`, and loses track of the code that follows.
- */
-const parseable = (text: string) =>
-  text
-    .replace(/^\uFEFF/, " ")
-    .replace(/\bfor(\s+)range\b/g, "for$1     ")
-    .replace(/\btrue\b/g, "tru_")
-    .replace(/\bfalse\b/g, "fals_");
+// Keep source offsets intact when skipping the byte order mark.
+const parseable = (text: string) => text.replace(/^\uFEFF/, " ");
 
 /** Takes the `return` statements of an expression that has none of its own. */
 const NOWHERE: Func = {

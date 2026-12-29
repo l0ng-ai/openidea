@@ -526,6 +526,25 @@ export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argume
 export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
 export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
 
+/**
+ * PyCharm's "Function call can be replaced with set literal" inspection
+ * (`features/analysis/pythonSetFunctionToLiteral.ts`).
+ */
+export const PYTHON_SET_FUNCTION_TO_LITERAL_PRODUCER = "python-set-function-to-literal";
+export const PYTHON_SET_FUNCTION_TO_LITERAL_INSPECTION = "builtin:python-set-function-to-literal";
+
+/** PyCharm's "Overly broad 'except' clause" inspection (`features/analysis/pythonBroadException.ts`). */
+export const PYTHON_BROAD_EXCEPTION_PRODUCER = "python-broad-exception";
+export const PYTHON_BROAD_EXCEPTION_INSPECTION = "builtin:python-broad-exception";
+
+/** PyCharm's "Incorrect property definition" inspection (`features/analysis/pythonPropertyDefinition.ts`). */
+export const PYTHON_PROPERTY_DEFINITION_PRODUCER = "python-property-definition";
+export const PYTHON_PROPERTY_DEFINITION_INSPECTION = "builtin:python-property-definition";
+
+/** PyCharm's "Dictionary contains duplicate keys" inspection (`features/analysis/pythonDuplicateDictKeys.ts`). */
+export const PYTHON_DUPLICATE_DICT_KEYS_PRODUCER = "python-duplicate-dict-keys";
+export const PYTHON_DUPLICATE_DICT_KEYS_INSPECTION = "builtin:python-duplicate-dict-keys";
+
 /** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
 export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
 export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
@@ -1363,6 +1382,46 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a division, floor division, remainder or corresponding augmented assignment whose divisor is a syntactically known zero and whose dividend is a syntactically known built-in number: a numeric literal, a unary or parenthesized numeric literal, or a same-scope name assigned a numeric literal or annotated int, float or complex. Zero divisors include zero literals in any numeric format, False, unary + or - and parenthesized zeros, and same-scope names assigned a zero literal; complex dividends are reported only for '/'. Names assigned conditionally, names rebound via global or nonlocal, outer-scope names, attributes and call results are left alone, and '%' is skipped when the dividend is a string, bytes or bytearray literal or a same-scope name assigned or annotated as one. The check reads only the syntax tree. This is a syntax-only check with no quick fix and no constant folding: PyCharm's type evaluation of the dividend and its checks for divmod, operator functions and Fraction are not available. '# noinspection PyDivisionByZero' suppresses it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_SET_FUNCTION_TO_LITERAL_INSPECTION,
+    suppressId: "PySetFunctionToLiteral",
+    producer: PYTHON_SET_FUNCTION_TO_LITERAL_PRODUCER,
+    name: "Function call can be replaced with set literal",
+    group: "Python",
+    description:
+      "Reports a call to the built-in set() with a single argument that is a non-empty list, tuple or set literal, such as set([1, 2]) or set((1, 2)), which can be written as a set literal such as {1, 2}. Calls without arguments, empty literals, string arguments, dictionary literals such as set({1: 2}), generator and comprehension arguments, parenthesized non-tuples, calls with multiple or keyword arguments or * and ** unpacking, calls with comments inside them, calls with syntax errors, and calls where the file binds or imports the name set are left alone. Alt+Enter replaces the call with a set literal; a multi-line call is reported without the fix. Unlike PyCharm, dictionary literals are not reported because rewriting set({1: 2}) to {1: 2} would change the result from a set to a dictionary. '# noinspection PySetFunctionToLiteral' suppresses the inspection. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_BROAD_EXCEPTION_INSPECTION,
+    suppressId: "PyBroadException",
+    producer: PYTHON_BROAD_EXCEPTION_PRODUCER,
+    name: "Overly broad 'except' clause",
+    group: "Python",
+    description:
+      "Reports a bare 'except:' clause, or an 'except' clause catching a plain 'Exception' or 'BaseException' name that is not bound or imported elsewhere in the file. A clause with an 'as' target is reported only when the target name is not referenced in the clause body, and a clause whose body directly re-raises with 'raise' is not reported. Qualified names such as 'builtins.Exception', tuples such as 'except (Exception, ValueError):', aliases and 'except*' clauses are skipped. The check reads only the syntax tree. This is a syntax-only check with no quick fix; '# noinspection PyBroadException' suppresses it.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_PROPERTY_DEFINITION_INSPECTION,
+    suppressId: "PyPropertyDefinition",
+    producer: PYTHON_PROPERTY_DEFINITION_PRODUCER,
+    name: "Incorrect property definition",
+    group: "Python",
+    description:
+      "Reports incorrect property definitions in a class body: a method decorated with '@property' is checked as a getter, and one decorated with '@name.setter' or '@name.deleter' is checked as a setter or deleter when its name matches the decorator, otherwise the mismatch is reported on the decorator. Getter and deleter signatures should be (self) and setter signatures (self, value); a getter should return a value, yield or raise, while a setter or deleter should not return a value or yield. Abstract methods (abstractmethod and abstractproperty decorators) and classes based on Protocol or typing.Protocol are skipped by the return checks. In a class-body 'name = property(...)' call, a non-string literal doc argument and a non-callable literal fget, fset or fdel argument other than None are reported; names, lambdas and calls are not resolved. Parameter lists with *, ** or / markers or syntax errors are skipped. Alt+Enter offers 'Update parameters' to replace the parameter list while keeping the existing first parameter (or self) and, for a setter, the second parameter (or value), and the return annotation; the fix is not offered for a multi-line parameter list or one with comments. The check reads only the syntax tree and, unlike PyCharm, does not resolve named callables passed to property() or check their signatures and return types. '# noinspection PyPropertyDefinition' suppresses it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_DUPLICATE_DICT_KEYS_INSPECTION,
+    suppressId: "PyDictDuplicateKeys",
+    producer: PYTHON_DUPLICATE_DICT_KEYS_PRODUCER,
+    name: "Dictionary contains duplicate keys",
+    group: "Python",
+    description:
+      "Reports a dictionary literal or dict() call that lists the same statically known key more than once, with every occurrence of the duplicate key range. String keys are compared by decoded value (quote style, prefixes and escapes included, raw strings keep backslashes, plain f-strings without replacement fields count, bytes stay separate from str); numbers are compared by value across int, float and complex spellings (1, 1.0, 1e0, 0x1 and 1+0j collide; True, False and None are kept as written and are not equated with 1 and 0); plain names and dotted attribute chains are compared by their source text. Calls, subscripts, collections, comprehensions, unpacking, parenthesized keys and f-strings with replacement fields are skipped, and so is any literal whose escapes cannot be decoded reliably. dict() keyword arguments and a single list or tuple literal of two-element tuples are checked when dict is not bound or imported anywhere in the file. Alt+Enter offers 'Remove this key' for dictionary literals, deleting the entry and its separator comma when the entry has no comments and removing its lines would not break formatting; dict() calls get no quick fix. This is a syntax-only check: PyCharm's type inference is not available and bytes and str keys are deliberately not conflated. '# noinspection PyDictDuplicateKeys' suppresses it.",
     defaultLevel: "warning",
   },
   {

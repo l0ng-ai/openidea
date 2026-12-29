@@ -3,9 +3,11 @@
 use crate::data::{Containers, FileRecord, IndexData, NewFile, Span, SpanSymbol, StoredSymbol};
 use crate::filter::{PathFilter, mtime_of};
 use ide_core::{Range, SymbolKind, TypeFlavor};
-use parking_lot::RwLock;
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableError};
+use parking_lot::{Mutex, RwLock};
+use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableError, WriteTransaction};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,10 +15,14 @@ const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 /// Bump when [`FileRecord`], its encoding or the meaning of a snapshot column changes.
 /// 7: a folder or ignore file the snapshot must not trust has the mtime [`STALE`].
-const SCHEMA: &str = "openidea-index-7";
+/// 8: index writes keep the snapshot and name the changed folders beside it, which load as [`MARKED`].
+const SCHEMA: &str = "openidea-index-8";
 /// Recorded instead of the mtime of a folder or ignore file that may have changed unseen. No
 /// file has it, so the next start always finds it changed.
 pub(crate) const STALE: u64 = u64::MAX;
+/// The loaded mtime of a folder with an index write since the snapshot. Unlike [`STALE`], which
+/// below the root also means changed ignore rules, only the folder itself is listed again.
+const MARKED: u64 = u64::MAX - 1;
 pub(crate) const IGNORE_FILES: [&str; 2] = [".gitignore", ".ignore"];
 /// A repository nested in the project stops the ignore files above it, so the snapshot records
 /// which folders hold one. Only their presence counts.
@@ -325,6 +331,35 @@ impl Snapshot {
         self.meta[file].size
     }
 
+    /// Gives the folders named in `marks` (see [`Store::mark`]) the mtime [`MARKED`]. A folder
+    /// the snapshot does not know marks the nearest one above it that it does.
+    fn apply_marks(&mut self, marks: &[u8]) {
+        let found: Vec<usize> = {
+            let known: HashMap<&str, usize> = (0..self.dirs_len()).map(|i| (self.dir(i), i)).collect();
+            marks
+                .split(|&b| b == 0)
+                // Without the closing '/', an entry was cut short and its write never committed.
+                .filter_map(|entry| entry.strip_suffix(b"/"))
+                .filter_map(|entry| {
+                    let entry = String::from_utf8_lossy(entry);
+                    let mut dir = entry.as_ref();
+                    loop {
+                        match known.get(dir) {
+                            Some(&at) => break Some(at),
+                            None if dir.is_empty() => break None,
+                            None => dir = parent(dir),
+                        }
+                    }
+                })
+                .collect()
+        };
+        for at in found {
+            if self.dir_mtimes[at] != STALE {
+                self.dir_mtimes[at] = MARKED;
+            }
+        }
+    }
+
     /// Rejects a corrupt snapshot before any offsets are used for slicing.
     fn valid(&self) -> bool {
         let max = u32::MAX as usize;
@@ -512,6 +547,30 @@ impl Snapshot {
     }
 }
 
+/// The folder of a `/`-separated path below the root, `""` for the root.
+fn parent(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// What the store knows of the snapshot on disk; its lock keeps a mark and a snapshot write apart.
+#[derive(Default)]
+struct Marks {
+    /// Folders already in the marks file.
+    written: HashSet<String>,
+    /// The index was written since the last snapshot.
+    outdated: bool,
+    /// The snapshot left something out, so it never starts warm and is not worth keeping.
+    incomplete: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fails the next commit on this thread, as a kill between the mark and the commit would.
+    pub(crate) static KILL_BEFORE_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Runs while the next snapshot write on this thread is under way.
+    static DURING_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 type Result<T> = std::result::Result<T, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -584,6 +643,9 @@ pub(crate) struct Store {
     db: RwLock<Option<Database>>,
     /// Columnar warm-start snapshot, kept beside the database.
     snapshot: std::path::PathBuf,
+    /// The folders changed since the snapshot was written, appended to by index writes.
+    marks_file: std::path::PathBuf,
+    marks: Mutex<Marks>,
     /// Recent-file list, readable without opening redb.
     recent_file: std::path::PathBuf,
     stamp: String,
@@ -604,6 +666,8 @@ impl Store {
         Some(Self {
             db: RwLock::new(None),
             snapshot: cache_dir.join("index.snapshot"),
+            marks_file: cache_dir.join("index.stale"),
+            marks: Mutex::default(),
             recent_file: cache_dir.join("recent.snapshot"),
             stamp,
         })
@@ -613,9 +677,53 @@ impl Store {
         self.snapshot.is_file()
     }
 
-    #[cfg(test)]
+    /// Whether the index was written since the snapshot on disk.
+    pub(crate) fn snapshot_outdated(&self) -> bool {
+        self.marks.lock().outdated
+    }
+
+    /// Removes the snapshot, for a change that listing folders again would not find.
     pub(crate) fn remove_snapshot(&self) {
+        self.discard(&mut self.marks.lock());
+    }
+
+    fn discard(&self, marks: &mut Marks) {
         let _ = std::fs::remove_file(&self.snapshot);
+        let _ = std::fs::remove_file(&self.marks_file);
+        marks.written.clear();
+    }
+
+    /// Names the folders of `rels` beside the snapshot, on disk before the caller commits, so a
+    /// start lists them again. Removes the snapshot when that cannot be done.
+    fn mark<'a>(&self, rels: impl Iterator<Item = &'a str>) {
+        let mut marks = self.marks.lock();
+        marks.outdated = true;
+        if marks.incomplete {
+            return self.discard(&mut marks);
+        }
+        if !self.snapshot.is_file() {
+            return;
+        }
+        // Another process writing the snapshot removes the file, and what was in it.
+        if !self.marks_file.is_file() {
+            marks.written.clear();
+        }
+        let mut new = String::new();
+        for dir in rels.map(parent) {
+            if !marks.written.contains(dir) {
+                marks.written.insert(dir.to_owned());
+                // Opened by a NUL too: an entry cut short by a kill does not swallow the next.
+                new.extend(["\0", dir, "/\0"]);
+            }
+        }
+        if new.is_empty() {
+            return;
+        }
+        let file = std::fs::File::options().create(true).append(true).open(&self.marks_file);
+        if let Err(e) = file.and_then(|mut file| file.write_all(new.as_bytes()).and_then(|()| file.sync_data())) {
+            tracing::warn!("index snapshot marks: {e}");
+            self.discard(&mut marks);
+        }
     }
 
     fn open_db(&self) -> Result<Database> {
@@ -718,6 +826,8 @@ impl Store {
     /// A folder or ignore file changed at or after `not_after`, or whose mtime cannot be read,
     /// is recorded as [`STALE`], which the next start re-lists. Returns how many folders are.
     pub(crate) fn save_snapshot(&self, data: &IndexData, filter: &PathFilter, not_after: SystemTime) -> Result<usize> {
+        // Held throughout: a mark made meanwhile waits, and lands beside the new snapshot.
+        let mut marks = self.marks.lock();
         let guard = not_after.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
         let root = filter.root();
         let mut snap = Snapshot { filter: filter.stamp(), stamp: self.stamp.clone(), ..Default::default() };
@@ -866,16 +976,35 @@ impl Store {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
+        #[cfg(test)]
+        if let Some(hook) = DURING_SAVE.take() {
+            hook();
+        }
         let _ = std::fs::remove_file(&self.snapshot);
         std::fs::rename(&tmp, &self.snapshot).map_err(err)?;
+        // After the rename: a kill in between only leaves folders to be listed once more.
+        let _ = std::fs::remove_file(&self.marks_file);
+        *marks = Marks { incomplete: snap.files_left_out || snap.folders_left_out, ..Default::default() };
         Ok(stale)
     }
 
-    /// The columnar start-up snapshot, if it was written and still decodes.
+    /// The columnar start-up snapshot, if it was written and still decodes, with the folders
+    /// marked since.
     pub(crate) fn load_snapshot(&self) -> Option<Snapshot> {
         let bytes = std::fs::read(&self.snapshot).ok()?;
-        let snapshot: Snapshot = postcard::from_bytes(&bytes).ok()?;
-        (snapshot.stamp == self.stamp && snapshot.valid()).then_some(snapshot)
+        let mut snapshot: Snapshot = postcard::from_bytes(&bytes).ok()?;
+        if snapshot.stamp != self.stamp || !snapshot.valid() {
+            return None;
+        }
+        match std::fs::read(&self.marks_file) {
+            Ok(marks) => snapshot.apply_marks(&marks),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!("index snapshot marks: {e}");
+                return None;
+            }
+        }
+        Some(snapshot)
     }
 
     /// Applies upserts and deletions in one transaction. Non-durable commits
@@ -900,9 +1029,7 @@ impl Store {
                 table.remove(rel.as_str()).map_err(err)?;
             }
         }
-        // Any file change makes the columnar start-up snapshot stale.
-        let _ = std::fs::remove_file(&self.snapshot);
-        txn.commit().map_err(err)
+        self.commit(txn, puts.iter().map(|(rel, _)| rel.as_str()).chain(deletes.iter().map(String::as_str)))
     }
 
     /// [`Self::apply`] for records already serialized (by the parse pool).
@@ -922,8 +1049,16 @@ impl Store {
                 table.remove(rel.as_str()).map_err(err)?;
             }
         }
-        // Any file change makes the columnar start-up snapshot stale.
-        let _ = std::fs::remove_file(&self.snapshot);
+        self.commit(txn, puts.iter().map(|(rel, _)| rel.as_str()).chain(deletes.iter().map(String::as_str)))
+    }
+
+    /// Commits a write of the files `rels`, marking their folders first.
+    fn commit<'a>(&self, txn: WriteTransaction, rels: impl Iterator<Item = &'a str>) -> Result<()> {
+        self.mark(rels);
+        #[cfg(test)]
+        if KILL_BEFORE_COMMIT.take() {
+            return Err("killed".to_owned());
+        }
         txn.commit().map_err(err)
     }
 
@@ -971,6 +1106,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::{IndexData, NewFile};
 
     #[cfg(unix)]
     #[test]
@@ -1069,7 +1205,7 @@ mod tests {
 
     #[test]
     fn snapshot_roundtrips_and_is_invalidated_by_changes() {
-        use crate::data::{IndexData, NewFile, StoredSymbol};
+        use crate::data::StoredSymbol;
         use ide_core::{Range, SymbolKind};
 
         let dir = tempfile::tempdir().unwrap();
@@ -1117,8 +1253,14 @@ mod tests {
         let other = Store::open(dir.path(), Path::new("/p"), "fp2").unwrap();
         assert!(other.load_snapshot().is_none(), "another fingerprint invalidates the snapshot");
 
-        store.apply(&[], &[], false).unwrap();
-        assert!(store.load_snapshot().is_none(), "a file change invalidates the snapshot");
+        let same = Store::open(dir.path(), Path::new("/p"), "fp").unwrap();
+        // A database created after the snapshot would drop it.
+        same.load().unwrap();
+        same.save_snapshot(&data, &PathFilter::new(Path::new("/p"), &Vec::new().into(), &[]), SystemTime::now())
+            .unwrap();
+        same.apply(&[], &["src/Order.rs".into()], false).unwrap();
+        let marked = same.load_snapshot().expect("a file change keeps the snapshot");
+        assert_eq!(marked.len(), 1);
     }
 
     #[test]
@@ -1189,5 +1331,152 @@ mod tests {
             assert!(load(good, bad, good).is_none(), "container {what}");
             assert!(load(good, good, bad).is_none(), "bases {what}");
         }
+    }
+
+    /// A store in `dir` with a saved snapshot of a project holding the empty files `rels`.
+    /// Its folders exist: one that does not would be saved as [`STALE`] already.
+    fn saved(dir: &Path, rels: &[&str]) -> (Store, IndexData, PathFilter) {
+        let root = dir.join("project");
+        let mut data = IndexData::default();
+        for rel in rels {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            let (entry, symbols) = NewFile::new(path, (*rel).to_owned(), FileRecord::default());
+            data.insert(entry, symbols);
+        }
+        let store = Store::open(dir, &root, "fp").unwrap();
+        // A database created after the snapshot would drop it.
+        store.load().unwrap();
+        let filter = PathFilter::new(&root, &Vec::new().into(), &[]);
+        store.save_snapshot(&data, &filter, not_after()).unwrap();
+        (store, data, filter)
+    }
+
+    /// Later than any change the test has made.
+    fn not_after() -> SystemTime {
+        SystemTime::now() + std::time::Duration::from_secs(60)
+    }
+
+    fn put(store: &Store, rel: &str) -> Result<()> {
+        store.apply(&[(rel.to_owned(), FileRecord::default())], &[], false)
+    }
+
+    /// The marked folders of the snapshot on disk, which has to be there.
+    fn marked(store: &Store) -> Vec<String> {
+        let snapshot = store.load_snapshot().expect("the snapshot is kept");
+        (0..snapshot.dirs_len())
+            .filter(|&i| snapshot.dir_mtime(i) == MARKED)
+            .map(|i| snapshot.dir(i).to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_write_marks_only_the_folder_of_each_file_it_puts_or_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, ..) = saved(dir.path(), &["a/x.rs", "a/deep/y.rs", "b/z.rs", "c/w.rs"]);
+        store.apply(&[("a/x.rs".into(), FileRecord::default())], &["b/z.rs".into()], false).unwrap();
+        assert_eq!(marked(&store), ["a", "b"]);
+        store.apply_raw(&[("top.rs".into(), Vec::new())], &[], false).unwrap();
+        assert_eq!(marked(&store), ["", "a", "b"]);
+    }
+
+    #[test]
+    fn a_folder_the_snapshot_does_not_know_marks_the_nearest_one_it_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, ..) = saved(dir.path(), &["a/x.rs", "b/y.rs"]);
+        put(&store, "a/new/deeper/n.rs").unwrap();
+        assert_eq!(marked(&store), ["a"]);
+        put(&store, "fresh/n.rs").unwrap();
+        assert_eq!(marked(&store), ["", "a"]);
+    }
+
+    #[test]
+    fn a_mark_is_on_disk_before_the_write_is_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, ..) = saved(dir.path(), &["a/x.rs"]);
+        KILL_BEFORE_COMMIT.set(true);
+        assert!(put(&store, "a/x.rs").is_err());
+        assert!(store.load().unwrap().is_empty(), "nothing was committed");
+        drop(store);
+        let next = Store::open(dir.path(), &dir.path().join("project"), "fp").unwrap();
+        assert_eq!(marked(&next), ["a"]);
+    }
+
+    #[test]
+    fn a_snapshot_that_cannot_be_marked_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, ..) = saved(dir.path(), &["a/x.rs"]);
+        std::fs::create_dir(&store.marks_file).unwrap();
+        put(&store, "a/x.rs").unwrap();
+        assert!(!store.snapshot_exists());
+    }
+
+    #[test]
+    fn a_mark_made_while_the_snapshot_is_written_is_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, data, filter) = saved(dir.path(), &["a/x.rs"]);
+        let store = std::sync::Arc::new(store);
+        let writer = std::sync::Arc::new(Mutex::new(None));
+        let (other, started) = (store.clone(), writer.clone());
+        DURING_SAVE.set(Some(Box::new(move || {
+            let write = std::thread::spawn(move || put(&other, "a/x.rs").unwrap());
+            // Long enough for a write that does not wait to have marked the old snapshot.
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while !write.is_finished() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            *started.lock() = Some(write);
+        })));
+        store.save_snapshot(&data, &filter, not_after()).unwrap();
+        writer.lock().take().expect("the hook ran").join().unwrap();
+        assert_eq!(marked(&store), ["a"]);
+        assert!(store.snapshot_outdated());
+    }
+
+    #[test]
+    fn a_mark_cut_short_does_not_swallow_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, ..) = saved(dir.path(), &["a/x.rs", "b/y.rs"]);
+        std::fs::write(&store.marks_file, b"\0a").unwrap();
+        put(&store, "b/y.rs").unwrap();
+        assert_eq!(marked(&store), ["b"]);
+    }
+
+    #[test]
+    fn a_folder_is_marked_once_until_the_next_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, data, filter) = saved(dir.path(), &["a/x.rs"]);
+        let size = || std::fs::metadata(&store.marks_file).map_or(0, |m| m.len());
+        put(&store, "a/x.rs").unwrap();
+        let once = size();
+        put(&store, "a/other.rs").unwrap();
+        assert_eq!(size(), once);
+        store.save_snapshot(&data, &filter, not_after()).unwrap();
+        assert_eq!((size(), store.snapshot_outdated()), (0, false));
+        assert!(marked(&store).is_empty());
+        put(&store, "a/x.rs").unwrap();
+        assert_eq!(marked(&store), ["a"]);
+    }
+
+    #[test]
+    fn a_folder_stale_for_its_rules_stays_so_when_marked() {
+        let mut snapshot =
+            Snapshot { dirs: "a".into(), dir_ends: vec![0, 1], dir_mtimes: vec![1, STALE], ..Default::default() };
+        snapshot.apply_marks(b"\0a/\0\0/\0");
+        assert_eq!(snapshot.dir_mtimes, [MARKED, STALE]);
+    }
+
+    #[test]
+    fn a_write_drops_a_snapshot_that_left_files_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut data, filter) = saved(dir.path(), &["a/x.rs"]);
+        // A saved name that does not lead back to the file.
+        let odd = dir.path().join("project/a/odd.rs");
+        let (entry, symbols) = NewFile::new(odd, "a/other.rs".into(), FileRecord::default());
+        data.insert(entry, symbols);
+        store.save_snapshot(&data, &filter, not_after()).unwrap();
+        store.apply(&[], &[], true).unwrap();
+        assert!(!store.snapshot_exists());
     }
 }

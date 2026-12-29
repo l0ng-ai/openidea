@@ -651,15 +651,19 @@ impl RowReader {
         }
     }
 
-    fn push(&mut self, chunk: &[u8]) -> IdeResult<()> {
-        self.pending.extend_from_slice(chunk);
-        let buffer = std::mem::take(&mut self.pending);
-        let mut start = 0;
-        while let Some(end) = buffer[start..].iter().position(|&b| b == b'\n') {
-            self.line(&buffer[start..start + end])?;
-            start += end + 1;
+    fn push(&mut self, mut chunk: &[u8]) -> IdeResult<()> {
+        while let Some(end) = chunk.iter().position(|&b| b == b'\n') {
+            let line = &chunk[..end];
+            if self.pending.is_empty() {
+                self.line(line)?;
+            } else {
+                self.pending.extend_from_slice(line);
+                let pending = std::mem::take(&mut self.pending);
+                self.line(&pending)?;
+            }
+            chunk = &chunk[end + 1..];
         }
-        self.pending = buffer[start..].to_vec();
+        self.pending.extend_from_slice(chunk);
         Ok(())
     }
 
@@ -963,6 +967,21 @@ mod tests {
         assert!(rows.is_empty() && !more);
         assert_eq!(decode(b"", 5, 64).unwrap().0.len(), 0);
         assert!(decode(b"[\"x\"]\n[\"UInt8\"]\n[1, 2]\n", 1, 64).is_err());
+    }
+
+    #[test]
+    fn a_long_row_is_read_in_linear_time() {
+        let cell = "x".repeat(4 << 20);
+        let body = format!("[\"n\", \"s\"]\n[\"UInt8\", \"String\"]\n[1, \"{cell}\"]\n[2, \"\"]\n");
+        let started = Instant::now();
+        let mut reader = RowReader::new(0, 5);
+        for chunk in body.as_bytes().chunks(1024) {
+            reader.push(chunk).unwrap();
+            // Linear reading takes a fraction of a second, even in a debug build.
+            assert!(started.elapsed() < Duration::from_secs(10), "the row is rescanned on every chunk");
+        }
+        let (_, rows, more) = reader.finish().unwrap();
+        assert!(rows == [[Some("1".into()), Some(cell)], [Some("2".into()), Some(String::new())]] && !more);
     }
 
     #[test]

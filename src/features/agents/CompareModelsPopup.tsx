@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type RefObject } from "react";
 import clsx from "clsx";
-import type { AgentConfigOption, AgentProvider } from "@/bindings";
+import type { AgentConfigChoice, AgentConfigOption, AgentProvider } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import {
   Button,
@@ -53,7 +53,7 @@ export function CompareModelsPopup({
   const tx = useTx();
   const providers = useVisibleProviders();
   const catalogs = useAgents((s) => s.modelCatalogs);
-  const draft = useAgents((s) => s.draft);
+  const draftProvider = useAgents((s) => s.draft.provider);
   const { defaults, newTaskApprovals } = useAgentSettings();
 
   const installedProviders = useMemo(
@@ -80,12 +80,8 @@ export function CompareModelsPopup({
     configOverride: Record<string, string>,
   ): AgentConfigOption[] => {
     const providerDefs = defaults[provider.id] || {};
-    return draftConfig(
-      provider,
-      { ...draft, provider: provider.id, config: configOverride },
-      providerDefs,
-      newTaskApprovals,
-    );
+    const choices: AgentConfigChoice[] = Object.entries(configOverride).map(([id, value]) => ({ id, value }));
+    return draftConfig(provider, choices, providerDefs, newTaskApprovals);
   };
 
   const catalogGroups = useMemo(() => {
@@ -125,7 +121,7 @@ export function CompareModelsPopup({
       })
       .filter((g) => g.entries.length > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [installedProviders, providerFilter, query, catalogs, defaults, newTaskApprovals, draft]);
+  }, [installedProviders, providerFilter, query, catalogs, defaults, newTaskApprovals]);
 
   const countForEntry = (entry: CatalogModelEntry): number =>
     targets.filter((t) => {
@@ -190,7 +186,7 @@ export function CompareModelsPopup({
   const enableDefaultJudge = () => {
     setJudgeExpanded(true);
     if (judge) return;
-    const defaultProvider = installedProviders.find((p) => p.id === draft.provider) ?? installedProviders[0];
+    const defaultProvider = installedProviders.find((p) => p.id === draftProvider) ?? installedProviders[0];
     if (!defaultProvider) return;
     onChange(targets.slice(), { provider: defaultProvider.id, config: {} });
   };
@@ -334,7 +330,7 @@ export function CompareModelsPopup({
                       <Select
                         variant="ghost"
                         aria-label="Effort Level"
-                        value={slot.config[effortOpt.id] ?? effortOpt.current ?? null}
+                        value={effortOpt.current ?? null}
                         options={effortOpt.values.map((v) => ({
                           value: v.value,
                           label: v.name,

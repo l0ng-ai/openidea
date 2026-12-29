@@ -3698,18 +3698,18 @@ pub async fn vcs_unshelve(
         }
         let mut result = ApplyOutcome { applied: Vec::new(), conflicts: Vec::new() };
         for (selection, wc) in selections.iter().zip(&working_copies) {
-            let outcome = match wc {
+            let (root, outcome) = match wc {
                 Some(backend) => project.backend_recorded(backend.as_ref(), Some("Unshelve"), |b| {
                     let wc = crate::ops::svn::as_svn(b)
                         .ok_or_else(|| ide_core::IdeError::invalid("not a Subversion working copy"))?;
-                    wc.unshelve(selection.patch())
+                    Ok((wc.root().to_path_buf(), wc.unshelve(selection.patch())?))
                 })?,
-                None => {
-                    project.with_repo_recorded(selection.repo.as_deref(), Some("Unshelve"), |r| selection.apply(r))?
-                }
+                None => project.with_repo_recorded(selection.repo.as_deref(), Some("Unshelve"), |r| {
+                    Ok((r.root().to_path_buf(), selection.apply(r)?))
+                })?,
             };
             if remove && outcome.conflicts.is_empty() {
-                ide_vcs::shelf::delete_paths(&shelf, &id, &outcome.applied)?;
+                selection.delete_applied(&shelf, &id, &root, &outcome.applied)?;
             }
             result.applied.extend(outcome.applied);
             result.conflicts.extend(outcome.conflicts);

@@ -214,9 +214,32 @@ describe("HTTP port", () => {
   it("is taken from the web server's started line and cleared on rerun", async () => {
     const app = config("app", { kind: "spring-boot" });
     const session = (await startRun(app))!;
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
     runtime(session.id)!.console.append({ kind: "stdout", text: "Tomcat started on port 8085 (http)\n" });
     expect(useRun.getState().sessions[0]!.httpPort).toBe(8085);
+    expect(useRun.getState().sessions[0]!.startupState).toBe("ready");
     await startRun(app, session.id);
+    expect(useRun.getState().sessions[0]!.httpPort).toBeUndefined();
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
+  });
+
+  it("transitions Spring Boot startupState on Started, Application run failed, and DevTools restart lines", async () => {
+    const app = config("worker", { kind: "spring-boot" });
+    const session = (await startRun(app))!;
+    const out = runtime(session.id)!.console;
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
+
+    out.append({ kind: "stdout", text: "Tomcat initialized with port(s): 8989 (http)\n" });
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
+
+    out.append({ kind: "stdout", text: "Started WorkerApplication in 4.2 seconds (JVM running for 4.9)\n" });
+    expect(useRun.getState().sessions[0]!.startupState).toBe("ready");
+
+    out.append({ kind: "stdout", text: "Starting WorkerApplication using Java 17 on host with PID 42\n" });
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
+
+    out.append({ kind: "stderr", text: "o.s.boot.SpringApplication : Application run failed\n" });
+    expect(useRun.getState().sessions[0]!.startupState).toBe("failed");
     expect(useRun.getState().sessions[0]!.httpPort).toBeUndefined();
   });
 });

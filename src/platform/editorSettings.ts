@@ -258,6 +258,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     fileHeader: true,
     imports: true,
     docComments: false,
+    methodBodies: false,
     goShortBlocks: true,
   },
   tabs: {

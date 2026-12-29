@@ -113,7 +113,7 @@ impl Syntax {
     }
 }
 
-fn extract(tree: &Tree, text: &str) -> PythonFacts {
+pub(super) fn extract(tree: &Tree, text: &str) -> PythonFacts {
     let idx = LineIndex::new(text);
     let imports = ImportBindings::collect(tree, text);
     let mut classes = Vec::new();

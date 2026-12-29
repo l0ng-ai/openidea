@@ -10,7 +10,7 @@ export interface PreviewBlockGeometry {
   top: number;
 }
 
-const IGNORED_CLICK_SELECTOR = 'button, summary, [data-mermaid-tools], [data-dragging="true"]';
+const IGNORED_CLICK_SELECTOR = 'button, summary, [data-mermaid-tools], [data-dragging="true"], [data-table-col-handle]';
 
 /**
  * Resolves a pointer click inside the Markdown preview to a 0-based source line,

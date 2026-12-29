@@ -148,6 +148,42 @@ test("Apply Patch previews clipboard contents and applies them to the previewed 
   await expect.poll(() => ipcCalls(page, "vcs_apply_patch")).toEqual([{ repo, patch, paths: null }]);
 });
 
+test("Apply Patch groups files by directory and includes a directory at once", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  const receipt = { ...invoice, path: "ledger/receipt.ts" };
+  const settle = { ...invoice, path: "apps/batch/settle.ts" };
+  await openPatch(page, "file", [invoice, receipt, settle]);
+  const dialog = page.getByRole("dialog", { name: "Apply Patch: adjust-invoices.patch", exact: true });
+  const tree = dialog.getByRole("tree", { name: "Patch files", exact: true });
+  const group = dialog.getByRole("button", { name: "Group by Directory", exact: true });
+  await expect(group).toHaveAttribute("aria-pressed", "false");
+  await expect(tree.getByRole("treeitem")).toHaveCount(3);
+
+  await group.click();
+  await expect(group).toHaveAttribute("aria-pressed", "true");
+  await expect(tree.getByRole("treeitem")).toHaveCount(5);
+  const ledger = dialog.getByRole("checkbox", { name: "Include ledger", exact: true });
+  await expect(dialog.getByRole("checkbox", { name: "Include apps/batch", exact: true })).toBeChecked();
+  await expect(ledger).toBeChecked();
+  await ledger.uncheck();
+  await expect(dialog.getByRole("checkbox", { name: `Include ${invoice.path}`, exact: true })).not.toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: `Include ${receipt.path}`, exact: true })).not.toBeChecked();
+  await expect(dialog.getByText("1 of 3 selected")).toBeVisible();
+  await dialog.getByRole("checkbox", { name: `Include ${invoice.path}`, exact: true }).check();
+  await expect(ledger).toHaveAttribute("aria-checked", "mixed");
+
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect
+    .poll(() => ipcCalls(page, "vcs_apply_patch"))
+    .toEqual([{ repo, patch, paths: [invoice.path, settle.path] }]);
+
+  // The choice is remembered for the next patch.
+  await openPatch(page, "file", [invoice, settle]);
+  await expect(group).toHaveAttribute("aria-pressed", "true");
+  await expect(tree.getByRole("treeitem")).toHaveCount(4);
+});
+
 test("Apply Patch applies only included files and updates the merge count", async ({ workbench: page }) => {
   await stubDesktop(page);
   const receipt = { ...invoice, path: "ledger/receipt.ts", applies: false };

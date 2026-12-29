@@ -328,6 +328,12 @@ impl ShelfSelection {
         Ok(outcome)
     }
 
+    /// Removes `applied`, what [`Self::apply`] restored in `root`, from the shelf.
+    pub fn delete_applied(&self, shelf: &Path, id: &str, root: &Path, applied: &[String]) -> IdeResult<()> {
+        sync_restored(root, applied.iter().map(|path| path.strip_prefix(&self.prefix).unwrap_or(path)))?;
+        delete_paths(shelf, id, applied)
+    }
+
     pub fn diff_files(&self, r: &Repo) -> IdeResult<Vec<ShelfDiffFile>> {
         diff_from_patch(r, &self.patch, &self.prefix)
     }
@@ -737,6 +743,16 @@ fn save_patch(
     write_entry(shelf, info, patch, snapshot)
 }
 
+/// Synced to disk: once the files are reverted, the shelf is the only copy of the changes.
+fn write_patch(dir: &Path, patch: &str) -> IdeResult<()> {
+    let path = dir.join(PATCH);
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(patch.as_bytes())?;
+    ide_vfs::sync(file.as_file(), &path)?;
+    ide_core::replace::persist(file, &path)?;
+    Ok(())
+}
+
 fn write_entry(shelf: &Path, info: Info, patch: &str, snapshot: Option<&str>) -> IdeResult<ShelvedChangeList> {
     std::fs::create_dir_all(shelf)?;
     let base = slug(&info.name);
@@ -753,10 +769,8 @@ fn write_entry(shelf: &Path, info: Info, patch: &str, snapshot: Option<&str>) ->
         id = format!("{base}_{n}");
     };
     let write = || -> IdeResult<()> {
-        std::fs::write(
-            dir.join(INFO),
-            serde_json::to_vec_pretty(&info).map_err(|e| IdeError::internal(e.to_string()))?,
-        )?;
+        let json = serde_json::to_vec_pretty(&info).map_err(|e| IdeError::internal(e.to_string()))?;
+        ide_vfs::write_atomic(&dir.join(INFO), &json)?;
         if !info.repositories.is_empty() {
             std::fs::write(dir.join(GROUPED), "")?;
         }
@@ -764,10 +778,7 @@ fn write_entry(shelf: &Path, info: Info, patch: &str, snapshot: Option<&str>) ->
             let digest = blake3::hash(patch.as_bytes());
             std::fs::write(dir.join(SNAPSHOT), format!("{snapshot}\n{digest}"))?;
         }
-        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-        file.write_all(patch.as_bytes())?;
-        ide_core::replace::persist(file, &dir.join(PATCH))?;
-        Ok(())
+        write_patch(&dir, patch)
     };
     if let Err(e) = write() {
         let _ = std::fs::remove_dir_all(&dir);
@@ -853,9 +864,26 @@ pub fn unshelve_path(r: &Repo, shelf: &Path, id: &str, remove: bool, path: Optio
     let patch = selected_patch(shelf, id, path)?;
     let outcome = crate::patch::apply(r, &patch)?;
     if remove && outcome.conflicts.is_empty() {
+        sync_restored(r.root(), outcome.applied.iter().map(String::as_str))?;
         delete_path(shelf, id, path)?;
     }
     Ok(outcome)
+}
+
+/// Syncs the restored `files` of `root` to disk. Comes before their removal from the shelf, which
+/// can reach the disk first and would leave no copy of the changes after a power cut.
+pub(crate) fn sync_restored<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> IdeResult<()> {
+    for file in files {
+        let path = root.join(file);
+        // Not a file: a deletion, a symlink or a submodule.
+        let Some(meta) = path.symlink_metadata().ok().filter(std::fs::Metadata::is_file) else { continue };
+        // Windows cannot open a read-only file to sync it.
+        if cfg!(windows) && meta.permissions().readonly() {
+            continue;
+        }
+        ide_vfs::sync_file(&path)?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize, specta::Type)]
@@ -914,9 +942,7 @@ fn delete_paths_in_entry(shelf: &Path, id: &str, paths: &HashSet<&String>) -> Id
     }
     let mut info = read_info(&dir).ok_or_else(|| IdeError::invalid("shelf metadata is missing"))?;
     info.files = changed_files(&remaining);
-    let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-    file.write_all(remaining.as_bytes())?;
-    ide_core::replace::persist(file, &dir.join(PATCH))?;
+    write_patch(&dir, &remaining)?;
     std::fs::write(dir.join(INFO), serde_json::to_vec_pretty(&info).map_err(|e| IdeError::internal(e.to_string()))?)?;
     Ok(())
 }
