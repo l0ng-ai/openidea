@@ -1,4 +1,4 @@
-package openidea:plugin@1.26.0;
+package openidea:plugin@1.27.0;
 
 interface workspace {
     use types.{error, location};
@@ -72,6 +72,14 @@ interface workspace {
         /// contents win over the disk. A missing path is `not-found`.
         /// Requires `project.read`.
         read-file: func(path: string) -> result<string, error>;
+        /// Reads several UTF-8 text files inside the project (API 1.27), each
+        /// as `read-file` reads it (unsaved editor contents win), in the
+        /// returned order. A missing, unreadable or refused path, or one over
+        /// 16 MiB, is `none` for that path; paths leaving the root are refused
+        /// that way too. At most 512 paths and 16 MiB of text per call; a
+        /// larger batch is `invalid` and must be split. Requires
+        /// `project.read`.
+        read-files: func(paths: list<string>) -> result<list<option<string>>, error>;
         /// Reads the bytes of a file inside the project (absolute, or
         /// relative to the root) — images, archives, fonts — at most 16 MiB,
         /// as `fs.read-bytes` allows; paths leaving the root are refused and
@@ -174,6 +182,13 @@ interface editor {
     /// Recompute this plugin's cached tab titles in a trusted project (API 1.26).
     /// A project-relative path targets one file; none targets all open matching tabs.
     refresh-tab-titles: func(project: borrow<project>, path: option<string>) -> result<_, error>;
+
+    /// Ask for this plugin's inlay hints again in a trusted project (API 1.27).
+    /// A project-relative path targets one file. With none, refresh every editor
+    /// of a declared language. Requests are debounced and hidden tabs wait until
+    /// shown. Available from commands and background events. Returns invalid
+    /// without an `inlay-hints` provider declaration.
+    refresh-inlay-hints: func(project: borrow<project>, path: option<string>) -> result<_, error>;
 
     /// A file open in an editor.
     resource text-editor {
