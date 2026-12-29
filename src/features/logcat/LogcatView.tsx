@@ -99,6 +99,15 @@ export function LogcatView() {
     refreshDevices();
   }, [refreshDevices]);
 
+  // A disconnected device makes adb logcat exit. Keep probing while the stream is
+  // stopped so reconnecting the same device starts a fresh stream automatically.
+  useEffect(() => {
+    if (status !== "error") return;
+    const retry = window.setInterval(refreshDevices, 2000);
+    void refreshDevices();
+    return () => window.clearInterval(retry);
+  }, [refreshDevices, status]);
+
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
@@ -138,7 +147,7 @@ export function LogcatView() {
   // One stream per device: switching devices (or closing the window) cancels it.
   useEffect(() => {
     if (!serial) {
-      setStatus("idle");
+      if (useLogcat.getState().status !== "error") setStatus("idle");
       return;
     }
     if (bufferedFor !== serial) {
@@ -169,7 +178,12 @@ export function LogcatView() {
       .catch((e) => {
         if (!isCurrent()) return;
         if (isCancelled(e)) setStatus("idle");
-        else setStatus("error", message(e));
+        else {
+          // Let the device refresh choose the reconnected device again instead
+          // of leaving the failed serial unchanged and never restarting.
+          useLogcat.setState({ serial: null });
+          setStatus("error", message(e));
+        }
       });
     return () => {
       active = false;

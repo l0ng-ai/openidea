@@ -53,14 +53,16 @@ describe("Logcat streams", () => {
   let streams: Stream[];
   let cancelled: RequestId[];
   let simulators: BootedSimulator[];
+  let connectedDevices: AndroidDevice[];
 
   beforeEach(() => {
     resetLogcat();
     streams = [];
     cancelled = [];
     simulators = [];
+    connectedDevices = devices;
     mockIPC((cmd, args) => {
-      if (cmd === "android_devices") return devices;
+      if (cmd === "android_devices") return connectedDevices;
       if (cmd === "ios_booted_simulators") return simulators;
       if (cmd === "ios_simulator_log") {
         const { udid, ...rest } = args as { udid: string; request: RequestId; onLines: Channel<LogcatLine[]> };
@@ -128,6 +130,21 @@ describe("Logcat streams", () => {
     expect(screen.getByText("Streaming")).toBeVisible();
     await act(async () => second.finish());
     expect(screen.getByText("Idle")).toBeVisible();
+  });
+
+  it("restarts the stream after a temporarily disconnected Android device returns", async () => {
+    vi.useFakeTimers();
+    await act(async () => void render(<LogcatView />));
+    const first = streams[0]!;
+    connectedDevices = [];
+    await act(async () => first.fail({ kind: "internal", message: "device offline", data: null }));
+    expect(useLogcat.getState().serial).toBeNull();
+
+    connectedDevices = devices;
+    await act(async () => vi.advanceTimersByTime(2000));
+    expect(streams).toHaveLength(2);
+    expect(streams[1]!.serial).toBe("A");
+    vi.useRealTimers();
   });
 
   it("streams a booted simulator from the same picker and drops it once it shuts down", async () => {
