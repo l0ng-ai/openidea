@@ -7306,6 +7306,7 @@
   "The remote did not provide the full history": "The remote did not provide the full history",
   "The remote has multiple push URLs.": "The remote has multiple push URLs.",
   "The remote host did not respond. Check your connection and try again.": "The remote host did not respond. Check your connection and try again.",
+  "The remote host did not respond. Try again.": "The remote host did not respond. Try again.",
   "The repository already holds settings. Sync Now to choose what happens to this computer's.": "The repository already holds settings. Sync Now to choose what happens to this computer's.",
   "The repository already holds settings. What should happen to the settings on this computer?": "The repository already holds settings. What should happen to the settings on this computer?",
   "The repository for the amend target has changed.": "The repository for the amend target has changed.",
