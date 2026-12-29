@@ -476,6 +476,11 @@ pub fn collect(spec: &ProfileSpec) -> IdeResult<Profile> {
             if !data.is_file() {
                 return Err(nothing_recorded("memray wrote no data"));
             }
+            if std::fs::metadata(&data)?.len() == 0 {
+                return Err(nothing_recorded(
+                    "memray saves its data when the program ends, and this one was killed or exited abruptly",
+                ));
+            }
             let (program, interpreter_args) =
                 python.split_first().ok_or_else(|| IdeError::invalid("No Python interpreter."))?;
             let csv = dir.join("memray.csv");

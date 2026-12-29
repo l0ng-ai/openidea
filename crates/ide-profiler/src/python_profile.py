@@ -191,7 +191,12 @@ def memray_allocations(out):
 
     # Without it memray sees pymalloc's arenas, and charges small objects to whoever opened the
     # arena, even after that code freed its own.
-    tracker = memray.Tracker(os.path.join(out, "memray.bin"), trace_python_allocators=True)
+    options = {"trace_python_allocators": True}
+    # Keeps the totals at the peak instead of every allocation: replaying those afterwards can take
+    # longer than the run did. It is written when tracking ends, so a killed run leaves an empty file.
+    if hasattr(memray, "FileFormat"):  # memray 1.7
+        options["file_format"] = memray.FileFormat.AGGREGATED_ALLOCATIONS
+    tracker = memray.Tracker(os.path.join(out, "memray.bin"), **options)
     return tracker.__enter__, lambda: tracker.__exit__(None, None, None)
 
 

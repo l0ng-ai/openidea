@@ -148,6 +148,39 @@ fn a_stopped_run_still_has_its_allocations() {
 }
 
 #[test]
+fn a_busy_run_leaves_a_small_capture_with_the_same_peak() {
+    let Some(python) = python() else { return };
+    // memray before 1.7 has no `FileFormat` and records every allocation.
+    let old = tempfile::tempdir().unwrap();
+    std::fs::write(old.path().join("sitecustomize.py"), "import memray\nmemray.__dict__.pop('FileFormat', None)\n")
+        .unwrap();
+    let code = "def keep(): return [bytes(200) for _ in range(50_000)]\ndef churn():\n    for _ in range(300_000): bytes(200)\nkept = keep()\nchurn()";
+    let record = |older: bool| {
+        let out = tempfile::tempdir().unwrap();
+        let (mut command, spec) = plan(&python, &["-c", code], &fixture(), out.path());
+        if older {
+            command.env("PYTHONPATH", old.path());
+        }
+        assert!(command.output().unwrap().status.success());
+        let size = std::fs::metadata(out.path().join("memray.bin")).unwrap().len();
+        (size, total(&collect(&spec).unwrap(), "keep"))
+    };
+    let ((small, peak), (full, full_peak)) = (record(false), record(true));
+    assert!(small * 10 < full, "{small} {full}");
+    assert!(peak > 10.0 * MB && (peak - full_peak).abs() < 0.01 * MB, "{peak} {full_peak}");
+}
+
+#[test]
+fn a_killed_run_says_why_it_has_no_profile() {
+    let Some(python) = python() else { return };
+    let code = "import os, signal\nkept = bytearray(8_000_000)\nos.kill(os.getpid(), signal.SIGKILL)";
+    let (status, profile) = run(&python, &["-c", code], &fixture());
+    assert!(!status.success());
+    let error = profile.unwrap_err();
+    assert!(error.message.contains("was killed or exited abruptly"), "{}", error.message);
+}
+
+#[test]
 fn small_objects_belong_to_the_function_still_holding_them() {
     let Some(python) = python() else { return };
     let code = "def temp():\n    junk = [bytes(200) for _ in range(100_000)]\n    return junk[::100]\ndef keeper():\n    return [bytes(200) for _ in range(150_000)]\na = temp()\nb = keeper()";
