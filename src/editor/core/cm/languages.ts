@@ -429,6 +429,11 @@ const OWN_MODES = [
     extensions: ["svelte"],
     load: () => import("./svelte").then((m) => m.svelte()),
   }),
+  // Overrides the language-data Go mode, whose grammar misreads `for range x` and `a || b.c`.
+  LanguageDescription.of({
+    name: "Go",
+    load: () => import("./go").then((m) => m.go()),
+  }),
   // Overrides the language-data HTML mode so versioned `<script>` types highlight as JavaScript.
   LanguageDescription.of({
     name: "HTML",
