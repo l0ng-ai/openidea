@@ -12,6 +12,8 @@ import type { Editor } from "@tiptap/react";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { Icon, type IconName } from "@/ui";
+import { MERMAID_STARTER_GROUPS } from "../mermaidVisualModel";
+import { markNextMermaidAutoEdit } from "./NodeViews";
 import { activeTableColumnInfo, setGfmColumnAlignment } from "./schema";
 import styles from "./MarkdownRichEditor.module.css";
 
@@ -20,7 +22,7 @@ interface RichToolbarProps {
   readOnly: boolean;
 }
 
-type PopoverKind = "heading" | "link" | "image" | null;
+type PopoverKind = "heading" | "link" | "image" | "diagram" | null;
 
 const HEADING_LEVELS = [1, 2, 3, 4, 5, 6] as const;
 
@@ -113,6 +115,22 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
           attrs: { src, alt: imageAlt.trim(), title: null },
         })
         .run();
+    }
+    setPopover(null);
+  };
+
+  const insertMermaidDiagram = (starterSource: string) => {
+    markNextMermaidAutoEdit();
+    const block = {
+      type: "codeBlock",
+      attrs: { language: "mermaid" },
+      content: [{ type: "text", text: starterSource }],
+    };
+    if (editor.isActive("codeBlock")) {
+      const afterPos = editor.state.selection.$from.after();
+      editor.chain().focus().insertContentAt(afterPos, block).run();
+    } else {
+      editor.chain().focus().insertContent(block).run();
     }
     setPopover(null);
   };
@@ -257,6 +275,46 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
         {toolBtn("image", tx("Insert Image"), openImagePopover, {
           active: popover === "image",
         })}
+        <div className={styles.dropdownHost}>
+          <button
+            type="button"
+            className={clsx(styles.toolBtn, popover === "diagram" && styles.toolBtnActive)}
+            aria-label={tx("Insert Diagram")}
+            aria-haspopup="menu"
+            aria-expanded={popover === "diagram"}
+            title={tx("Insert Diagram")}
+            disabled={readOnly || Boolean(tableInfo)}
+            onMouseDown={keepSelection}
+            onClick={() => setPopover((cur) => (cur === "diagram" ? null : "diagram"))}
+          >
+            <Icon name="hierarchy" size={15} />
+          </button>
+          {popover === "diagram" && !readOnly && (
+            <div
+              className={clsx(styles.dropdownMenu, styles.diagramDropdownMenu)}
+              role="menu"
+              aria-label={tx("Insert Diagram")}
+            >
+              {MERMAID_STARTER_GROUPS.map((group) => (
+                <div key={group.label} role="group" aria-label={tx(group.label)} className={styles.dropdownGroup}>
+                  <div className={styles.dropdownGroupTitle}>{tx(group.label)}</div>
+                  {group.items.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      role="menuitem"
+                      className={styles.dropdownItem}
+                      onMouseDown={keepSelection}
+                      onClick={() => insertMermaidDiagram(tpl.source)}
+                    >
+                      {tx(tpl.label)}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Inline Link popover */}
