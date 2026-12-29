@@ -2,6 +2,7 @@
 import { registerEditorContribution } from "@/editor/api";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { pythonAugmentAssignmentInspection } from "./pythonAugmentAssignment";
+import { pythonBroadExceptionInspection } from "./pythonBroadException";
 import { pythonChainedComparisonsInspection } from "./pythonChainedComparisons";
 import { pythonComparisonWithNoneInspection } from "./pythonComparisonWithNone";
 import { pythonDecoratorOutsideClassInspection } from "./pythonDecoratorOutsideClass";
@@ -40,6 +41,7 @@ const syntaxInspections = [
   pythonDecoratorOutsideClassInspection,
   pythonDefaultArgumentInspection,
   pythonDivisionByZeroInspection,
+  pythonBroadExceptionInspection,
 ];
 
 export function activate(): () => void {

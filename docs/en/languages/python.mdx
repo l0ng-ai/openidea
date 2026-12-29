@@ -340,6 +340,12 @@ Names assigned conditionally or in another block, names declared `global` or `no
 
 The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDivisionByZero` suppresses it. It does not constant-fold expressions, and unlike PyCharm it does not use type inference for the dividend or check calls such as `divmod(x, 0)`, `operator.floordiv` or `Fraction(x, 0)`.
 
+### Too broad exception clause
+
+A bare `except:` clause, or an `except` clause that catches a plain `Exception` or `BaseException` name, is reported as a weak warning **Too broad exception clause**. The name is resolved from the syntax tree only: `except Exception` and `except BaseException` are reported when the name is not bound or imported anywhere in the file, so a user-defined `class Exception`, `Exception = …` or `from foo import Exception` is not reported. When the clause has an `as` target such as `except Exception as e:`, it is reported only when the target name is never referenced in the clause body; a reference anywhere in the body counts, including inside nested blocks, attribute access such as `e.args` and calls such as `print(e)`, while rebinding the name (an assignment target, parameter, definition, `for`, `with` or `except` target, import alias, keyword argument name or match capture) does not. A clause whose body directly contains a `raise` statement is not reported, while a `raise` nested inside an `if`, `try` or other inner statement does not prevent the warning.
+
+Qualified names such as `builtins.Exception`, tuples such as `except (Exception, ValueError):`, parenthesized names such as `except (Exception):`, aliases, other exception types such as `ValueError` and `except*` clauses are not reported. A bare `except:` is reported on the `except` keyword, and `except Exception` or `except BaseException` is reported on the exception name. The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyBroadException` suppresses it. It does not resolve aliases to `Exception` or `BaseException` and, conservatively, counts a reference to a shadowing name in an inner scope as a use of the target, so it may report fewer problems than PyCharm's full name resolution. No quick fix is offered.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

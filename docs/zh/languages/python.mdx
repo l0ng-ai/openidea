@@ -340,6 +340,12 @@ d['b'] = 2
 
 该检查只读取语法树，不依赖 basedpyright 或 Ruff；可使用 `# noinspection PyDivisionByZero` 抑制。它不对表达式进行常量折叠，与 PyCharm 不同，也不会对被除数做类型推断，也不检查 `divmod(x, 0)`、`operator.floordiv` 或 `Fraction(x, 0)` 这类调用。
 
+### 异常捕获范围过宽
+
+裸 `except:` 子句，或者捕获普通 `Exception` 或 `BaseException` 名称的 `except` 子句，会报告为弱警告**异常捕获范围过宽**。该名称只通过语法树解析：仅当该名称未在文件其他位置绑定或导入时，`except Exception` 和 `except BaseException` 才会报告，因此用户定义的 `class Exception`、`Exception = …` 或 `from foo import Exception` 不作提示。当子句带有 `except Exception as e:` 这样的 `as` 目标时，只有当子句主体从未引用该目标名称时才会报告；主体任意位置的引用都算作使用，包括嵌套块中的引用、`e.args` 这样的属性访问以及 `print(e)` 这样的调用，而重新绑定该名称（赋值目标、参数、定义、`for`、`with` 或 `except` 目标、导入别名、关键字参数名或 match 捕获）不算使用。主体中直接包含 `raise` 语句的子句不作报告，而嵌套在 `if`、`try` 或其他内部语句中的 `raise` 不会阻止警告。
+
+诸如 `builtins.Exception` 的限定名称、`except (Exception, ValueError):` 这样的元组、`except (Exception):` 这样的带括号名称、别名、其他异常类型（如 `ValueError`）以及 `except*` 子句均不报告。裸 `except:` 报告在 `except` 关键字上，`except Exception` 或 `except BaseException` 报告在异常名称上。该检查只读取语法树，不依赖 basedpyright 或 Ruff；可使用 `# noinspection PyBroadException` 抑制。它不解析指向 `Exception` 或 `BaseException` 的别名，并保守地将内层作用域中遮蔽名称的引用视为对目标的使用，因此报告的问题可能比 PyCharm 的完整名称解析更少。不提供快速修复。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：

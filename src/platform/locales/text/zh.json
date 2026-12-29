@@ -16765,5 +16765,8 @@
   "Upload paused because the remote file changed": "远程文件已更改，上传已暂停",
   "Overwrite Remote": "覆盖远程文件",
   "Deployment settings changed. Upload the file again.": "部署设置已更改。请重新上传文件。",
-  "html": "html"
+  "html": "html",
+  "Too broad exception clause": "异常捕获范围过宽",
+  "Overly broad 'except' clause": "范围过宽的 'except' 子句",
+  "Reports a bare 'except:' clause, or an 'except' clause catching a plain 'Exception' or 'BaseException' name that is not bound or imported elsewhere in the file. A clause with an 'as' target is reported only when the target name is not referenced in the clause body, and a clause whose body directly re-raises with 'raise' is not reported. Qualified names such as 'builtins.Exception', tuples such as 'except (Exception, ValueError):', aliases and 'except*' clauses are skipped. The check reads only the syntax tree. This is a syntax-only check with no quick fix; '# noinspection PyBroadException' suppresses it.": "报告裸 'except:' 子句，以及捕获未在文件其他位置绑定或导入的普通 'Exception' 或 'BaseException' 名称的 'except' 子句。带有 'as' 目标的子句仅在子句主体未引用该目标名称时才会报告，而主体中直接使用 'raise' 重新抛出异常的子句不作报告。诸如 'builtins.Exception' 的限定名称、'except (Exception, ValueError):' 这样的元组、别名以及 'except*' 子句均会跳过。该检查只读取语法树。这是仅基于语法的检查，不提供快速修复；可使用 '# noinspection PyBroadException' 抑制。"
 }
