@@ -4,6 +4,7 @@
 // A trusted caller must arm the eligible editor and carry the token from the
 // original navigation through its actual input-source execution result.
 @interface OIInputGate : NSObject
+@property(nonatomic, weak, readonly) NSView *editor;
 - (instancetype)initWithNavigation:(void (^)(NSUInteger))begin;
 - (void)armEditor:(NSView *)view;
 - (void)disarmEditor:(NSView *)view deliver:(BOOL)deliver;

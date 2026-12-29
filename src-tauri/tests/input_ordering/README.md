@@ -16,3 +16,11 @@ clang -Wall -Werror -fobjc-arc -mmacosx-version-min=11.0 \
 ```
 
 These tests cover plain navigation, same-source completion, matching source notifications, stale navigation, owner-specific disarm and late command expiry without replay. The integrated desktop build must also be checked with a real editor and keyboard input on macOS.
+
+On a logged-in Mac, test early registration and key-window loss with a hidden WebKit window. The process installs a local monitor and sends no keys.
+
+```sh
+clang -Wall -Werror -fobjc-arc -I src-tauri/src/input_ordering \
+  src-tauri/src/input_ordering/ordered-input.m src-tauri/tests/input_ordering/activation-test.m \
+  -framework AppKit -framework WebKit -o "$check_dir/activation" && "$check_dir/activation"
+```

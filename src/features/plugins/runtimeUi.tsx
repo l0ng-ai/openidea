@@ -651,7 +651,6 @@ function trackWorkbenchEvents(): () => void {
   };
   const onWindowFocus = () => {
     context.windowFocus(true);
-    ordering?.ordering.focusRestored();
     if (inputMethodTimer) void pollInputMethod();
     postWindowFocused();
   };
@@ -659,7 +658,12 @@ function trackWorkbenchEvents(): () => void {
   window.addEventListener("blur", onWindowBlur);
   // Returning to a window whose focus is inside a plugin's frame sends the page no `focus` event.
   const offNativeFocus = isTauri()
-    ? getCurrentWindow().onFocusChanged(({ payload }) => payload && postWindowFocused())
+    ? getCurrentWindow().onFocusChanged(({ payload }) => {
+        if (!payload) return;
+        // Another window may have taken the native gate without a DOM focus change.
+        ordering?.ordering.focusRestored();
+        postWindowFocused();
+      })
     : null;
   const offActive = useEditorRegistry.subscribe((s, prev) => {
     if (s.active !== prev.active) invalidateCaret();

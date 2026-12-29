@@ -118,6 +118,18 @@ describe("private input navigation association", () => {
     ordering.dispose();
   });
 
+  it("reclaims native focus without a new semantic sample only for the focused editor", async () => {
+    const { ordering, bridge, setFocused } = await setup();
+    bridge.arm.mockClear();
+    setFocused(false);
+    ordering.focusRestored();
+    expect(bridge.arm).not.toHaveBeenCalled();
+    setFocused(true);
+    ordering.focusRestored();
+    expect(bridge.arm).toHaveBeenCalledExactlyOnceWith(true, false);
+    ordering.dispose();
+  });
+
   it("declines a stale native prepare and returns the held original arrow to its owner", async () => {
     const { bridge, ordering, setFocused } = await setup();
     setFocused(false);

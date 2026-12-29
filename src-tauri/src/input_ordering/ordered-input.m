@@ -21,6 +21,8 @@ typedef NS_ENUM(NSUInteger, OIReleaseMode) {
     __weak NSTextInputContext *origin;
     NSTimeInterval deadline;
 }
+@synthesize editor = editor;
+
 - (instancetype)initWithNavigation:(void (^)(NSUInteger))begin {
     if ((self = [super init])) navigationStarted = [begin copy];
     return self;
@@ -173,7 +175,11 @@ typedef NS_ENUM(NSUInteger, OIReleaseMode) {
 }
 
 - (void)armEditor:(NSView *)view {
-    if (editor != view) [self finish:NO];
+    // WebKit can register before AppKit picks the first responder. Check
+    // ownership when handling input, and never displace a foreground owner.
+    if (editor == view) return;
+    if (editor.window && editor.window == NSApp.keyWindow && view.window != editor.window) return;
+    [self finish:NO];
     editor = view;
 }
 
@@ -221,7 +227,9 @@ typedef NS_ENUM(NSUInteger, OIReleaseMode) {
 - (void)start {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserverForName:NSWindowDidResignKeyNotification object:nil queue:nil usingBlock:^(NSNotification *n){
-        if (n.object == self->editor.window) [self disarmEditor:self->editor deliver:NO];
+        // Cancel the old batch even when WebKit never emits a DOM blur.
+        // Only an explicit disarm revokes the editor registration.
+        if (n.object == self->editor.window) [self finish:NO];
     }];
     [center addObserverForName:NSTextInputContextKeyboardSelectionDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
         usingBlock:^(NSNotification *n){ (void)n; [self changed]; }];
