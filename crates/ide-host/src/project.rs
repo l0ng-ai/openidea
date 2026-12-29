@@ -4929,6 +4929,11 @@ fn delete_deployed(
 
 /// Reports a failed automatic transfer (successes stay quiet).
 fn notify_transfer(sink: &SharedSink, what: &str, path: &Path, result: IdeResult<ide_remote::TransferReport>) {
+    if let Ok(report) = &result
+        && !report.conflicts.is_empty()
+    {
+        sink.emit(IdeEvent::DeploymentConflicts { conflicts: report.conflicts.clone() });
+    }
     let body = match result {
         Ok(r) if r.errors.is_empty() => return,
         Ok(r) => r.errors.iter().map(|e| format!("{}: {}", e.path, e.message)).collect::<Vec<_>>().join("\n"),

@@ -78,9 +78,9 @@ API плагинов пока доступен в предварительной
 
   <img src=".github/assets/qq-group-qr.png" alt="QR-код группы OpenIDEA в QQ" width="200">
 
-- Группа WeChat: отсканируйте QR-код, чтобы присоединиться.
+- Добавьте нас в друзья по QR-коду в WeChat, и мы пригласим вас в группу.
 
-  <img src=".github/assets/wechat-group-9.png" alt="QR-код группы WeChat" width="200">
+  <img src=".github/assets/wechat-contact.png" alt="QR-код для добавления в друзья в WeChat" width="200">
 
 - Как внести вклад: см. [CONTRIBUTING.md](CONTRIBUTING.md) и [документацию для участников проекта](https://openidea.sh/en/contribute/setup).
 

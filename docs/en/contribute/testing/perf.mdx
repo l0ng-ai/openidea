@@ -57,10 +57,6 @@ A scenario in `perf/scenarios.ts` has an `id`, a `title` and a `run(h)` that dri
 
 An already-visible result is not evidence that the measured action worked. Interaction waits require a current input and the requested state transition; file opening checks the active full path, typing checks the resulting text/caret and key-sample count, and scroll/completion navigation checks its destination.
 
-Code-intelligence evals also wait for successful action completion. Rename correctness uses the current matching request only: multi-file previews validate proposed edits, while applied local renames validate the edited document. Incomplete answers are degraded results. Clean-file diagnostics require a fresh backend publication for that document, including an explicitly empty publication; a quiet empty UI alone cannot pass.
-
-Diagnostics acknowledgements match the path, backend source and local opening token. Backend publications carry no document version, so a delayed same-path publication after reopening cannot be distinguished from a newly computed one.
-
 ## Backend: `pnpm perf:rust`
 
 `perf/rust.ts` runs `cargo bench` for `ide-text`, `ide-lsp`, `ide-language`, `ide-index`, `ide-search`, `ide-host`, `ide-heap`, `ide-jsonrpc` and `ide-vfs`, reads the Criterion results, and checks each bench's mean (in µs).
@@ -114,14 +110,6 @@ Each report records medians and spread over the measured runs for:
 - `guidDefinitionFirstMs` and `guidDefinitionWarmMs`: first and median follow-up `lsp_goto` on a Unity `guid:` reference through `openidea-server`.
 
 The machine (`os`, CPU, cores, RAM) and tool versions (.NET SDK, Roslyn, Node, `openidea-server`) are recorded in `report.json` and `report.md`. `report.json` retains per-trial metrics, raw per-keystroke/GUID latencies, correctness checks and errors; a failed warmup or measured trial makes the command exit nonzero. Compare before and after on the same machine and with the same target sizes. See [`perf/csharp/README.md`](https://github.com/l0ng-ai/openidea/blob/main/perf/csharp/README.md) for the report format.
-
-## Code intelligence: `pnpm eval`
-
-Use `pnpm eval --list` for scenario IDs and supported conditions. `--only` accepts comma-separated IDs or dot-prefix groups; every entry must match executable work. `--condition` accepts only `warm` or `cold`, and a selection incompatible with that condition is rejected before building or launching. Repetition counts follow the UI runner's integer requirements.
-
-The selected scenario/condition plan defines the required outcomes independently of collected results. Missing, duplicate or unexpected outcomes fail; an empty workload cannot pass. Required timing and correctness metrics must be present and finite, rather than silently skipped by the judge.
-
-Raw attempts, warmups, results and partial timeout timings remain in `target/eval/report.json`; invalid trials cannot disappear into an otherwise valid median. Startup/build failures also produce a fresh failing report. Session startup, fixture setup and each trial have five-minute wall-clock bounds; renderer measurements additionally have a Node deadline one second beyond their configured timeout. Server initialization is limited to 30 seconds, individual stdio requests to five minutes, release compilation to 60 minutes. Cleanup errors fail the run.
 
 ## Budgets and baselines
 

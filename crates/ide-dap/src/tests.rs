@@ -1318,6 +1318,23 @@ async fn run_in_terminal_spawns_debuggee() {
     assert!(response["body"]["processId"].as_u64().unwrap() > 0);
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn run_in_terminal_compacts_the_adapters_final_path_for_cmd() {
+    let path = r"C:\debug-bin;".repeat(700);
+    let h = harness(Script {
+        run_in_terminal: Some(vec!["cmd.exe".into(), "/d".into(), "/c".into(), "set PATH".into()]),
+        run_in_terminal_env: json!({"Path": path}),
+        ..Script::default()
+    });
+    h.start(LaunchConfig { adapter: adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    h.wait_event(|e| {
+        matches!(e, DebugEvent::Output { category, output }
+        if category == "stdout" && output.contains(r"C:\debug-bin"))
+    })
+    .await;
+}
+
 /// Gives the children this thread starts Auto mode's proxy; other tests keep their environment.
 #[cfg(unix)]
 fn use_forwarder() {
