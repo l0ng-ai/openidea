@@ -1,8 +1,8 @@
 /**
  * Dependency Analyzer editor tab: a Maven module's or a Gradle project's resolved
  * artifacts (flat list or the transitive tree) with conflicts marked, and for the
- * selected artifact every path that brings it in, with Exclude / Jump to Source (Maven)
- * and Copy Coordinates. Gradle trees are read per configuration, on demand.
+ * selected artifact every path that brings it in, with Exclude / Update to latest version /
+ * Jump to Source (Maven) and Copy Coordinates. Gradle trees are read per configuration, on demand.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
@@ -16,7 +16,7 @@ import {
   type MavenDependency,
   type MavenProject,
 } from "@/platform/ipc";
-import { useTx, useTxTemplate } from "@/platform/i18n";
+import { tx, useTx, useTxTemplate } from "@/platform/i18n";
 import { notifications, type EditorInput } from "@/workbench/contributions";
 import {
   Button,
@@ -148,6 +148,33 @@ async function exclude(pom: string, usage: DependencyUsage) {
     return;
   }
   await syncTool("maven");
+}
+
+function upgradableVersion(d: MavenDependency): string | null {
+  const v = d.version;
+  if (!v || v.startsWith("${") || v.includes(",") || v === "LATEST" || v === "RELEASE" || v.endsWith("-SNAPSHOT")) {
+    return null;
+  }
+  return v;
+}
+
+async function upgrade(pom: string, d: MavenDependency) {
+  const version = upgradableVersion(d);
+  if (!version) return;
+  const what = `${d.groupId}:${d.artifactId}`;
+  const request = nextRequestId();
+  try {
+    const latest = await call(commands.mavenUpdateDependencyVersion(pom, d.groupId, d.artifactId, version, request));
+    if (!latest) {
+      notifications().notify({ level: "info", group: "tools", title: tx`No newer version for ${what}` });
+      return;
+    }
+    notifications().notify({ level: "info", group: "tools", title: tx`Updated ${what} to ${latest}` });
+    await syncTool("maven");
+  } catch (e) {
+    if (isCancelled(e)) return;
+    notifications().notify({ level: "error", group: "tools", title: tx`Cannot update ${what}`, body: errorText(e) });
+  }
 }
 
 function versionLabel(d: MavenDependency) {
@@ -504,6 +531,11 @@ export function DependencyAnalyzer(_props: { input: EditorInput }) {
         run: () => void jumpToDependencyDeclaration(pom, usage.path[0]!),
       });
       if (exclusionFor(usage)) items.push({ label: "Exclude", run: () => void exclude(pom, usage) });
+      if (upgradableVersion(usage.dependency))
+        items.push({
+          label: tx("Update to Latest Version"),
+          run: () => void upgrade(pom, usage.dependency),
+        });
     }
     items.push({ label: "Copy Coordinates", icon: "copy", run: () => void copyText(coordinates(usage.dependency)) });
     showContextMenu({ x: e.clientX, y: e.clientY }, items);

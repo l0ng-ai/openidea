@@ -1,6 +1,6 @@
-use ide_core::IdeResult;
 use ide_core::editor_settings::LanguageCodeStyle;
 use ide_core::settings::LanguageServerSettings;
+use ide_core::{IdeResult, Pos, Range, TextEdit};
 use ide_language::LanguageServerConfig;
 use serde_json::json;
 use std::path::Path;
@@ -45,6 +45,60 @@ fn organize_imports_settings(style: Option<&LanguageCodeStyle>, inherited: &serd
     json!({
         "starThreshold": explicit("starThreshold").unwrap_or(json!(class_count)),
         "staticStarThreshold": explicit("staticStarThreshold").unwrap_or(json!(static_count)),
+    })
+}
+
+/// `edits` without the indentation they give comments that start in the first column, as IDEA
+/// keeps those there (KEEP_FIRST_COLUMN_COMMENT). JDT has options for it, but the formatter jdtls
+/// creates always turns them off. Only with the IntelliJ IDEA profile.
+pub(crate) fn keep_first_column_comments(
+    config: &LanguageServerConfig,
+    text: &str,
+    edits: Vec<TextEdit>,
+) -> Vec<TextEdit> {
+    if config.name != "jdtls"
+        || crate::handler::all_settings(config).pointer("/java/format/settings/profile") != Some(&json!(PROFILE))
+    {
+        return edits;
+    }
+    unindent_first_column_comments(text, edits)
+}
+
+fn unindent_first_column_comments(text: &str, edits: Vec<TextEdit>) -> Vec<TextEdit> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    // Where the block comments that keep their first line keep the others too.
+    let mut blocks: Vec<Range> = Vec::new();
+    let mut out: Vec<TextEdit> = Vec::with_capacity(edits.len());
+    for mut edit in edits {
+        let start = edit.range.end;
+        let line = lines.get(start.line as usize).copied().unwrap_or_default();
+        // A Javadoc comment is formatted by its own rules.
+        let block = line.starts_with("/*") && !line.starts_with("/**");
+        if start.col == 0 && (block || line.starts_with("//")) {
+            let kept = edit.new_text.trim_end_matches([' ', '\t']).len();
+            if kept == 0 && edit.range.start.line == start.line || edit.new_text[..kept].ends_with('\n') {
+                edit.new_text.truncate(kept);
+                if block && let Some(end) = block_end(&lines, start) {
+                    blocks.push(Range { start, end });
+                }
+            }
+        }
+        out.push(edit);
+    }
+    out.retain(|e| {
+        !(e.range.start == e.range.end && e.new_text.is_empty())
+            && !blocks.iter().any(|b| b.start < e.range.start && e.range.end <= b.end)
+    });
+    out
+}
+
+/// Where the block comment at `start` ends.
+fn block_end(lines: &[&str], start: Pos) -> Option<Pos> {
+    let first = start.line as usize;
+    lines[first..].iter().enumerate().find_map(|(i, line)| {
+        let from = if i == 0 { 2 } else { 0 };
+        let end = from + line[from..].find("*/")? + 2;
+        Some(Pos { line: (first + i) as u32, col: line[..end].encode_utf16().count() as u32 })
     })
 }
 
@@ -187,6 +241,33 @@ mod tests {
 
     fn config(name: &str) -> LanguageServerConfig {
         serde_json::from_value(json!({"name": name, "command": name})).unwrap()
+    }
+
+    #[test]
+    fn comments_in_the_first_column_stay_there() {
+        let text = "class A {\n  void f() {\n//  x();\n/*\n kept\n*/\n  int a;\n/** doc */\n  int b; // c\n  }\n}\n";
+        let edit = |from: (u32, u32), to: (u32, u32), new_text: &str| TextEdit {
+            range: Range { start: Pos { line: from.0, col: from.1 }, end: Pos { line: to.0, col: to.1 } },
+            new_text: new_text.into(),
+        };
+        let edits = vec![
+            edit((1, 12), (2, 0), "\n        "),
+            edit((2, 8), (3, 0), "\n        "),
+            edit((3, 2), (4, 0), "\n        "),
+            edit((4, 5), (5, 0), "\n        "),
+            edit((5, 2), (6, 2), "\n        "),
+            edit((6, 8), (7, 0), "\n        "),
+            edit((8, 2), (8, 2), "      "),
+        ];
+        let mut document = ide_text::Document::new(text);
+        document.apply_edits(&unindent_first_column_comments(text, edits)).unwrap();
+        assert_eq!(
+            document.text(),
+            "class A {\n  void f() {\n//  x();\n/*\n kept\n*/\n        int a;\n        /** doc */\n        int b; // c\n  }\n}\n"
+        );
+        // An edit that only inserts the indentation goes away.
+        let inserted = vec![edit((2, 0), (2, 0), "        ")];
+        assert_eq!(unindent_first_column_comments(text, inserted), []);
     }
 
     #[test]

@@ -60,7 +60,7 @@ import { openLightweightEditor } from "./openLightweightEditor";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { chooseSavePath } from "@/platform/choosePath";
 import type { DialogFilter as SaveDialogFilter } from "@/platform/dialog";
-import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
+import { effectivePomOf, isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { isRemoteWindow, projectLocation, takeTransportSwitchSource } from "@/platform/remote";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { fileIconName, type MenuItem } from "@/ui";
@@ -230,6 +230,7 @@ async function languageFilters(): Promise<SaveDialogFilter[]> {
     .then((languages) => [
       TXT_FILTER,
       ...languages
+        .filter((l) => l.extensions.length > 0)
         .map((l) => ({ name: `${l.name} (${l.extensions.map((e) => `*.${e}`).join(", ")})`, extensions: l.extensions }))
         .sort((a, b) => a.name.localeCompare(b.name)),
       { name: "All files (*.*)", extensions: ["*"] },
@@ -323,7 +324,12 @@ export function tabTitle(input: EditorInput, kinds: EditorKinds): string {
 export function tabIcon(input: EditorInput, kinds: EditorKinds): string {
   if (input.kind === "file") return fileIconName(basename(input.path ?? ""), input.path ?? null);
   if (input.kind === "untitled") return fileIconName(untitledTitle(input.path ?? ""));
-  if (input.kind === "virtual") return fileIconName(tabTitle(input, kinds));
+  if (input.kind === "virtual") {
+    const uri = input.path ?? input.key;
+    // Effective POM's title is "Effective POM (<module>)", so name-based lookup would fall back to file-text.
+    if (effectivePomOf(uri)) return "file-maven";
+    return fileIconName(tabTitle(input, kinds));
+  }
   const kind = kinds.get(input.kind);
   try {
     return kind?.icon?.(input) ?? "file";

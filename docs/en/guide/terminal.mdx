@@ -50,7 +50,9 @@ The pane's context menu has **Copy**, **Paste**, **Select All**, **Clear Buffer*
 
 ## Command completion
 
-In bash, zsh and fish with **Shell integration** on, a popup suggests files and folders while you type a parameter. After `cd` it lists folders only. The Basic Completion shortcut (`Ctrl+Space`) opens it at any time, also for the command itself: it then lists the programs on the shell's `PATH`.
+In bash, zsh and fish with **Shell integration** on, a popup suggests files and folders while you type a parameter. After `cd` it lists folders only. The Basic Completion shortcut (`Ctrl+Space`) opens it at any time, also for the command itself: it then lists the programs on the shell's `PATH`. Opened this way, the popup also shows commands from the shell's history that start with what you typed.
+
+In fish the popup shows fish's own completions, with subcommands, options and their descriptions. fish's completion scripts run for this while you type; choose **Never** under **Show completion popup automatically** to prevent it.
 
 `↑` and `↓` select, `Enter` or `Tab` inserts the selected name without running the command, and `Esc` closes the popup. While it is closed these keys go to the shell. Names are quoted for the shell when they need it.
 

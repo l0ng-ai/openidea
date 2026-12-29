@@ -58,7 +58,13 @@ import { openideaHighlightStyle } from "./highlight";
 import { syntaxHighlightField } from "./syntaxHighlight";
 import { deleteHumpBackward, deleteHumpForward, deleteWordBackward, moveByWord } from "./editing";
 import { enterAfterDocLineComment, enterInLineComment, lineCommentStyle, type LineCommentStyle } from "./comments";
-import { closeJavadocTag, enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
+import {
+  closeJavadocTag,
+  enterInBlockComment,
+  enterInDocComment,
+  enterInDocstring,
+  spaceInPhpDocComment,
+} from "./docComment";
 import { renderDocComments } from "./renderedDocs";
 import {
   cursorLineEnd,
@@ -83,6 +89,7 @@ import { splitTag } from "./splitTag";
 import { attributeTag } from "./attributeTag";
 import { cdata } from "./cdata";
 import { injectLanguage } from "./injectLanguage";
+import { imeBrackets } from "./imeBrackets";
 import { rubyInterpolation } from "./rubyInterpolation";
 import { attributeQuotes } from "./attributeQuotes";
 import { pythonSelf } from "./pythonSelf";
@@ -1233,7 +1240,7 @@ export function pairingExtension(o: {
     out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
   if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
   if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
-  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket), imeBrackets);
   return out;
 }
 
@@ -1356,6 +1363,7 @@ export function prefsExtension(o: PrefsOptions): Extension[] {
       { mac: "Mod-ArrowRight", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
     );
   if (!o.readOnly && k.insertDocStub) keys.push({ key: "Enter", run: enterInDocComment(o.language) });
+  if (!o.readOnly && k.insertDocStub && o.language === "php") keys.push({ key: "Space", run: spaceInPhpDocComment });
   if (!o.readOnly && k.insertDocStub && o.language === "python")
     keys.push({ key: "Enter", run: enterInDocstring(() => editorPrefs().docstringFormat) });
   if (!o.readOnly)

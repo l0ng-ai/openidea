@@ -111,6 +111,7 @@ import {
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
+import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
 import { followLaunchBuild } from "@/workbench/contributions";
 import { UnityTestRunEvents } from "./testing/unity";
 import { unityConsoleLines } from "./unityConsole";
@@ -155,6 +156,8 @@ export interface RunSession {
   httpPort?: number;
   /** Its servlet context path on that port, when the server reported one. */
   httpPath?: string;
+  /** The configuration whose launch this run is part of: its own, or the one it runs before (`launchOf`). */
+  launch?: string;
   /** Pinned tab: once finished, a later run opens a new tab instead of taking its place. */
   pinned?: boolean;
   /** Commit checks own these tabs so their output stays available for review. */
@@ -1104,16 +1107,20 @@ export function sessionsOf(config: RunConfig, sessions = useRun.getState().sessi
   return sessions.filter((s) => ids.has(s.config.id));
 }
 
+/** The configuration the user launched: `config`, or the one that led to it through before launch tasks or a compound. */
+const launchOf = (config: RunConfig, chain?: readonly string[]) => chain?.[0] ?? config.id;
+
 /**
  * The finished tab a run of `config` takes the place of, as IDEA reuses run content: not a
  * pinned one; that of the same configuration first, then the selected one, then the first.
- * Agents' commands keep to their own tabs.
+ * Agents' commands keep to their own tabs, and the runs of one launch (before launch tasks, then
+ * the configuration) don't take each other's, so the output of each stays.
  */
-function reusableTab(sessions: readonly RunSession[], active: string | null, config: RunConfig) {
+function reusableTab(sessions: readonly RunSession[], active: string | null, config: RunConfig, launch: string) {
   const free = sessions.filter((s) => !isLive(s) && !s.pinned && !s.backgroundCheck && !claimedTabs.has(s.id));
   const same = free.find((s) => s.config.id === config.id);
   if (same || agentName(config) !== null) return same;
-  const others = free.filter((s) => agentName(s.config) === null);
+  const others = free.filter((s) => agentName(s.config) === null && s.launch !== launch);
   return others.find((s) => s.id === active) ?? others[0];
 }
 
@@ -1409,7 +1416,8 @@ async function startRunIn(
   // IDEA there is no time limit: a first Stop waits for the shutdown, a second one kills it.
   await waitForExit(stopping, null);
   const now = useRun.getState();
-  const picked = session || check ? undefined : reusableTab(now.sessions, now.activeSession, config);
+  const launch = launchOf(config, options.chain);
+  const picked = session || check ? undefined : reusableTab(now.sessions, now.activeSession, config, launch);
   session ??= picked;
 
   if (picked) claimedTabs.add(picked.id);
@@ -1444,6 +1452,7 @@ async function startRunIn(
       ...session,
       config,
       baseConfig,
+      launch,
       runId: null,
       status: "starting",
       exitCode: null,
@@ -1474,6 +1483,7 @@ async function startRunIn(
       endedAt: null,
       stdinClosed: false,
       baseConfig,
+      launch,
       pinned: check ? undefined : workflowSettings().run.pinTabs || undefined,
       backgroundCheck: !!check || undefined,
     };
@@ -1683,12 +1693,26 @@ async function startRunIn(
     if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
       return getSession(sessionId) ?? null;
     if (agentNote) enqueue(sessionId, { kind: "system", text: agentNote });
+    let elevationPassword: string | null = null;
+    if (started.elevated && needsSudoPassword()) {
+      elevationPassword = await promptSudoPassword();
+      if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
+        return getSession(sessionId) ?? null;
+      if (elevationPassword === null) {
+        enqueue(sessionId, { kind: "system", text: tx("Elevated launch cancelled.") + "\n" });
+        flush(sessionId);
+        patchSession(sessionId, { status: "failed", endedAt: Date.now() });
+        return getSession(sessionId) ?? null;
+      }
+    }
     const processStarted = performance.now();
     const request = { id: nextRequestId(), controller: new AbortController() };
     rt.resolveRequest = request;
     const info = await startWithRemedies(started, () => {
       request.controller.signal.throwIfAborted();
-      return call(commands.runStart(started, channel, request.id));
+      return elevationPassword === null
+        ? call(commands.runStart(started, channel, request.id))
+        : call(commands.runStartElevated(started, channel, request.id, elevationPassword));
     }).finally(() => {
       if (rt.resolveRequest === request) delete rt.resolveRequest;
     });

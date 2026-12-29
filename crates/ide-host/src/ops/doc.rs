@@ -49,6 +49,9 @@ pub async fn doc_save_as(host: &Host, window: &str, doc: DocId, path: PathBuf) -
     let project = host.project(window)?;
     host.blocking(move || {
         let info = project.documents.save_as(doc, &path)?;
+        if ide_build::maven::is_load_input_path(&path) {
+            ide_build::maven::invalidate_loads(&project.root);
+        }
         project.agents.review_ide_created(&path);
         if let Some(dir) = path.parent().filter(|_| project.light) {
             project.watch_light_dir(dir);
@@ -69,6 +72,9 @@ pub async fn doc_copy_as(host: &Host, window: &str, doc: DocId, path: PathBuf) -
     host.blocking(move || {
         let copied = project.documents.copy_as(doc, &path)?;
         if copied {
+            if ide_build::maven::is_load_input_path(&path) {
+                ide_build::maven::invalidate_loads(&project.root);
+            }
             super::refactor::update_copies(edit, &sink);
             project.agents.review_ide_created(&path);
         }
@@ -125,6 +131,9 @@ fn user_saved(project: &crate::project::Project, doc: DocId, written: Option<Vec
     if let Some(bytes) = written
         && let Ok((path, _)) = project.documents.identity(doc)
     {
+        if ide_build::maven::is_load_input_path(&path) {
+            ide_build::maven::invalidate_loads(&project.root);
+        }
         project.agents.review_user_saved(&path, &bytes);
     }
 }

@@ -1,5 +1,106 @@
-import { describe, expect, it } from "vitest";
-import { missingModule, packageFor } from "./missingImport";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setDiagnostics } from "@codemirror/lint";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import type { EditorDocContext } from "@/editor/api";
+import type { EditorDiagnostic } from "@/editor/lsp/diagnostics";
+
+const mocks = vi.hoisted(() => ({
+  addPackage: vi.fn(),
+  fsEntryKind: vi.fn(),
+  navResolveModule: vi.fn(),
+  notify: vi.fn(),
+  reloadLibraries: vi.fn(),
+}));
+vi.mock("@tauri-apps/api/core", async (orig) => ({
+  ...(await orig<object>()),
+  Channel: class {
+    onmessage = (_: string) => {};
+  },
+}));
+vi.mock("@/platform/ipc", async (orig) => {
+  const actual = await orig<typeof import("@/platform/ipc")>();
+  return {
+    ...actual,
+    commands: {
+      ...actual.commands,
+      fsEntryKind: mocks.fsEntryKind,
+      navResolveModule: mocks.navResolveModule,
+      sdkPythonAddPackage: mocks.addPackage,
+    },
+  };
+});
+vi.mock("@/workbench/tasks", () => ({
+  queueTask: (_queue: string, _task: unknown, work: () => Promise<unknown>) => work(),
+  upsertTask: () => {},
+}));
+vi.mock("@/workbench/contributions", async (orig) => ({
+  ...(await orig<typeof import("@/workbench/contributions")>()),
+  notifications: () => ({ notify: mocks.notify }),
+}));
+
+const ok = <T>(data: T) => ({ status: "ok" as const, data });
+const missing = () => ({ status: "error" as const, error: { kind: "notFound" as const, message: "not found" } });
+const { contributedQuickFixes } = await import("@/editor/api");
+const { registerAction } = await import("@/platform/actions");
+const { useProject } = await import("@/platform/project");
+const { installMissingPackage, missingImportFixes, missingModule, packageFor } = await import("./missingImport");
+
+let unregisterLibraries: () => void;
+const views: EditorView[] = [];
+beforeEach(() => {
+  mocks.addPackage.mockResolvedValue(ok(null));
+  mocks.navResolveModule.mockResolvedValue(ok(null));
+  mocks.fsEntryKind.mockResolvedValue(missing());
+  unregisterLibraries = registerAction({
+    id: "libraries.reload",
+    title: "Reload External Libraries",
+    run: mocks.reloadLibraries,
+  });
+});
+afterEach(() => {
+  unregisterLibraries();
+  views.splice(0).forEach((v) => v.destroy());
+  useProject.setState({ project: null, settings: null });
+  document.body.replaceChildren();
+  vi.clearAllMocks();
+});
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+const editor = (path: string, text: string) => {
+  const doc: EditorDocContext = { doc: 1, path, language: "python", uiMode: "Python", readOnly: false };
+  const view = new EditorView({
+    state: EditorState.create({ doc: text, extensions: [missingImportFixes(doc)] }),
+    parent: document.body,
+  });
+  views.push(view);
+  return view;
+};
+
+function publish(view: EditorView, ...modules: string[]) {
+  const text = view.state.doc.toString();
+  const diagnostics = modules.map((module): EditorDiagnostic => {
+    const from = text.indexOf(module);
+    const message = `Import "${module}" could not be resolved`;
+    return {
+      from,
+      to: from + module.length,
+      severity: "error",
+      message,
+      problem: {
+        range: { start: { line: 0, col: 0 }, end: { line: 0, col: module.length } },
+        severity: "error",
+        message,
+        source: "pyright",
+        code: "reportMissingImports",
+      },
+    };
+  });
+  view.dispatch(setDiagnostics(view.state, diagnostics));
+}
+
+const offered = (view: EditorView) => contributedQuickFixes(view, 0, view.state.doc.length).map((fix) => fix.label);
 
 describe("missingModule", () => {
   it("reads the module of each type checker's unresolved-import diagnostic", () => {
@@ -87,5 +188,82 @@ describe("packageFor", () => {
   it("offers nothing for the standard library", () => {
     for (const module of ["os", "asyncio", "tomllib", "distutils", "_thread", "xml.missing"])
       expect(packageFor(module)).toBeNull();
+  });
+});
+
+describe("install package quick fix", () => {
+  beforeEach(() => {
+    useProject.setState({ project: { root: "/p" } as never, settings: null });
+  });
+
+  it("treats a module resolved through the navigation roots as the project's own", async () => {
+    mocks.navResolveModule.mockResolvedValue(ok("/p/pkg/owned.py"));
+    const view = editor("/p/pkg/app.py", "import owned.sub\n");
+    publish(view, "owned.sub");
+    await vi.waitFor(() => expect(mocks.navResolveModule).toHaveBeenCalledWith("owned", "/p/pkg/app.py"));
+    await settled();
+    expect(offered(view)).toEqual([]);
+    expect(mocks.fsEntryKind).not.toHaveBeenCalled();
+  });
+
+  it("offers to install an unresolved third-party module", async () => {
+    const view = editor("/p/pkg/app.py", "import requests\n");
+    publish(view, "requests");
+    await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests"]));
+    expect(mocks.navResolveModule).toHaveBeenCalledWith("requests", "/p/pkg/app.py");
+  });
+
+  it("treats a module in the project's src folder as the project's own", async () => {
+    mocks.fsEntryKind.mockImplementation(async (path: string) =>
+      path === "/p/src/shared.py" ? ok("file") : missing(),
+    );
+    const view = editor("/p/pkg/app.py", "import shared\n");
+    publish(view, "shared");
+    await vi.waitFor(() => expect(mocks.fsEntryKind).toHaveBeenCalledWith("/p/src/shared.py"));
+    await settled();
+    expect(offered(view)).toEqual([]);
+  });
+
+  it("treats a module next to the file as the project's own", async () => {
+    mocks.fsEntryKind.mockImplementation(async (path: string) => (path === "/p/pkg/local" ? ok("dir") : missing()));
+    const view = editor("/p/pkg/app.py", "import local\n");
+    publish(view, "local");
+    await vi.waitFor(() => expect(mocks.fsEntryKind).toHaveBeenCalledWith("/p/pkg/local"));
+    await settled();
+    expect(offered(view)).toEqual([]);
+  });
+
+  it("reuses module checks across diagnostics updates", async () => {
+    const view = editor("/p/pkg/app.py", "import requests\nimport flask\n");
+    publish(view, "requests", "flask");
+    await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests", "Install package flask"]));
+    const navCalls = mocks.navResolveModule.mock.calls.length;
+    const fsCalls = mocks.fsEntryKind.mock.calls.length;
+    expect(navCalls).toBe(2);
+    expect(fsCalls).toBeGreaterThan(0);
+    publish(view, "requests", "flask");
+    await settled();
+    expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls);
+    expect(mocks.fsEntryKind).toHaveBeenCalledTimes(fsCalls);
+    expect(offered(view)).toEqual(["Install package requests", "Install package flask"]);
+  });
+});
+
+describe("installMissingPackage", () => {
+  it("reloads external libraries after installing the package", async () => {
+    await installMissingPackage("/p/app.py", "six");
+    expect(mocks.addPackage).toHaveBeenCalledWith("/p/app.py", "six", expect.any(Number), expect.anything());
+    expect(mocks.reloadLibraries).toHaveBeenCalledTimes(1);
+    expect(mocks.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reload external libraries when the install fails or is cancelled", async () => {
+    mocks.addPackage.mockResolvedValueOnce({ status: "error", error: { kind: "io", message: "no network" } });
+    await installMissingPackage("/p/app.py", "six");
+    expect(mocks.notify.mock.calls[0]![0]).toMatchObject({ level: "error" });
+    mocks.addPackage.mockResolvedValueOnce({ status: "error", error: { kind: "cancelled", message: "cancelled" } });
+    await installMissingPackage("/p/app.py", "seven");
+    expect(mocks.notify).toHaveBeenCalledTimes(1);
+    expect(mocks.reloadLibraries).not.toHaveBeenCalled();
   });
 });

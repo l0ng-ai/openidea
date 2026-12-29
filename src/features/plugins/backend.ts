@@ -227,8 +227,12 @@ export interface PluginsBackend {
     onError: (message: string) => void,
     onExit: (code: number | null) => void,
   ): () => void;
-  /** The URL of a web view's page (`web = …`), under the `openidea-plugin` scheme. */
-  webPageUrl(pluginId: string, view: string): Promise<string>;
+  /**
+   * The URL of a web view's page (`web = …`). In a detached window on Windows it is a
+   * loopback URL of that frame, valid until `releaseWebPage`; otherwise it uses the scheme.
+   */
+  webPageUrl(pluginId: string, view: string, detachedFrame?: string): Promise<string>;
+  releaseWebPage(detachedFrame: string): Promise<void>;
   /** Save dialog for a web view's `openidea.saveFile`; the path written, or `null` when cancelled. */
   saveWebFile(name: string, filters: FileFilter[] | undefined, bytes: Uint8Array): Promise<string | null>;
   /** Open dialog for a web view's `openidea.openFile`; `null` when cancelled. */
@@ -265,6 +269,15 @@ export interface FileFilter {
  * custom schemes (WebView2 maps them onto `http://<scheme>.localhost`).
  */
 export const webSchemeUrl = sandboxFrameUrl;
+
+/**
+ * The URL of a plugin web view page. The desktop serves the page from a
+ * loopback HTTP server on Windows (WebView2 cannot load a cross-origin
+ * iframe's files from a custom protocol inside a `window.open()` popup) and
+ * returns that absolute URL; elsewhere the page path is relative to the scheme.
+ */
+export const pluginPageUrl = (path: string): string =>
+  /^http:\/\/127\.0\.0\.1:\d+\//.test(path) ? path : webSchemeUrl(path);
 
 let windowEventChain: Promise<void> = Promise.resolve();
 
@@ -465,9 +478,12 @@ export const tauriPluginsBackend: PluginsBackend = {
     });
     return () => void commands.cancelRequest(request);
   },
-  webPageUrl: async (pluginId, view) => {
-    const page = await call(commands.pluginWebPage(pluginId, view));
-    return webSchemeUrl(page.path);
+  webPageUrl: async (pluginId, view, detachedFrame) => {
+    const page = await call(commands.pluginWebPage(pluginId, view, detachedFrame ?? null));
+    return pluginPageUrl(page.path);
+  },
+  releaseWebPage: async (detachedFrame) => {
+    await commands.pluginWebPageRelease(detachedFrame);
   },
   saveWebFile: async (name, filters, bytes) => {
     const { save } = await import("@/platform/dialog");
@@ -975,6 +991,7 @@ export function createMemoryPluginsBackend(
     webPageUrl: async (pluginId, view) => {
       throw new IpcError({ kind: "unavailable", message: `${pluginId} · ${view}: web views need the desktop app` });
     },
+    releaseWebPage: async () => {},
     saveWebFile: async () => null,
     openWebFile: async () => null,
     readFileBytes: async () => {

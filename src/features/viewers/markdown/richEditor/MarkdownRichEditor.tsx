@@ -41,6 +41,7 @@ import {
   usePreviewHighlights,
 } from "../highlight";
 import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
+import { trackMarkdownCopy } from "../markdownCopy";
 import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
 import { headingLine, resolveLink } from "../render";
 import { syncBalancedTableColumns } from "../tableAutoBalance";
@@ -340,6 +341,15 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
       suppressEmitRef.current = false;
     }
   }, [editor, liveText, findBackingEditor]);
+
+  useEffect(() => {
+    if (!editor || draftView) return;
+    const current = () => {
+      const doc = findBackingEditor()?.view.state.doc;
+      return doc?.toString() === lastSyncedRef.current ? doc : undefined;
+    };
+    return trackMarkdownCopy(editor.view.dom, path, current, { editor, lines: blockLinesRef });
+  }, [editor, draftView, path, findBackingEditor]);
 
   const publishCurrentScroll = useCallback(() => {
     const root = scrollRef.current;

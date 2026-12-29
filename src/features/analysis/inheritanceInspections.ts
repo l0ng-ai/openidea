@@ -9,23 +9,24 @@
  * contain (`dict`, a library class) may declare or implement anything, and a missing
  * warning is cheaper than a wrong one.
  */
-import type { Extension } from "@codemirror/state";
+import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
 import {
   inspectionControlProviders,
   intentionProviders,
+  onEditorEvent,
   quickFixProviders,
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
 import { onServerSettled } from "@/editor/lsp/availability";
 import { inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
-import { withDocument } from "@/editor/lsp/files";
 import { lspRequest } from "@/editor/lsp/lsp";
 import {
   ancestryResolution,
   declarationKey,
   forgetInheritanceGraph,
+  inheritanceGraphPaths,
   updateInheritanceGraphForChanged,
   projectPythonIndex,
   type AncestryResolution,
@@ -141,7 +142,7 @@ class ProjectView {
       const item = classItem(this.deps.outline, facts);
       // oxlint-disable-next-line no-await-in-loop -- classes stay in declaration order while ancestryOf fills the shared memo cache
       const { firstUnresolvedDepth } = await this.ancestryOf(decl);
-      out.push({ decl, facts, members: memberNames(item), firstUnresolvedDepth });
+      out.push({ decl, facts, members: memberNames(item, facts), firstUnresolvedDepth });
     }
     return out;
   }
@@ -189,14 +190,17 @@ class ProjectView {
   async membersOf(decl: ClassInheritance): Promise<ReadonlySet<string>> {
     if (decl.path === this.deps.path) {
       const live = this.liveOf.get(declarationKey(decl));
-      return memberNames(live ? classItem(this.deps.outline, live) : null);
+      return memberNames(live ? classItem(this.deps.outline, live) : null, live);
     }
-    const outline = await this.outlineOf(decl.path);
+    const [outline, facts] = await Promise.all([this.outlineOf(decl.path), this.factsOf(decl.path)]);
     const item = outline.find(
       (i) =>
         i.kind === "class" && i.selection_range.start.line === decl.line && i.selection_range.start.col === decl.col,
     );
-    return memberNames(item ?? null);
+    return memberNames(
+      item ?? null,
+      facts?.classes.find((c) => sameDeclaration(c, decl)),
+    );
   }
 
   private declarationOf(facts: PythonClassFacts): ClassInheritance | null {
@@ -228,9 +232,26 @@ function memo<T>(cache: Map<string, Promise<T>>, key: string, read: () => Promis
   return pending;
 }
 
-/** The names a class declares: methods, fields, properties, nested types. */
-function memberNames(item: OutlineItem | null): ReadonlySet<string> {
-  return new Set((item?.children ?? []).map((child) => baseName(child.name)));
+/** Like `memo`, but drops a failed read so the next run asks again. */
+function memoRead<T>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> {
+  let pending = cache.get(key);
+  if (!pending) {
+    const entry: Promise<T> = read();
+    cache.set(key, entry);
+    pending = entry;
+    void entry.then(
+      () => {},
+      () => {
+        if (cache.get(key) === entry) cache.delete(key);
+      },
+    );
+  }
+  return pending;
+}
+
+/** The names a class declares: methods, fields, properties, nested types, attributes its methods assign. */
+function memberNames(item: OutlineItem | null, facts?: PythonClassFacts): ReadonlySet<string> {
+  return new Set([...(item?.children ?? []).map((child) => baseName(child.name)), ...(facts?.attributes ?? [])]);
 }
 
 function classItem(outline: readonly OutlineItem[], cls: PythonClassFacts): OutlineItem | null {
@@ -465,32 +486,59 @@ const problem = (range: Range, producer: string, severity: Diagnostic["severity"
 
 const DEBOUNCE_MS = 500;
 const SOURCE = "Python";
-const refreshables = new Set<() => void>();
+
+interface DocumentRefresh {
+  refresh: () => void;
+  /** Forgets related-file reads whose path changed on disk or in an editor. */
+  invalidate: (paths: readonly string[]) => void;
+  /** Forgets every related-file read (a server settled). */
+  clearCachedReads: () => void;
+  /** Whether changing these Python files can affect this document. */
+  affectedBy: (changed: readonly string[], graphPaths: ReadonlySet<string> | null) => boolean;
+}
+
+const refreshables = new Set<DocumentRefresh>();
 let watching = false;
 
 /** Python files are the ones that change this inheritance graph. */
 const isPythonFile = (path: string) => path.endsWith(".py") || path.endsWith(".pyi");
 
-/** One subscription per window: the graph's inputs changed, so re-run every open document. */
+/** One subscription per window: re-runs the open documents a change can affect. */
 function watchChanges() {
   if (watching) return;
   watching = true;
   const refreshAll = () => {
-    for (const refresh of refreshables) refresh();
+    for (const refresh of refreshables) refresh.refresh();
   };
   onIdeEvent("fsChanged", (e) => {
     const changed = [...e.created, ...e.modified, ...e.removed];
     // A save of open documents patches their entries instead of refetching the whole graph.
     updateInheritanceGraphForChanged(changed);
-    if (changed.some(isPythonFile)) refreshAll();
+    const pythonChanged = changed.filter(isPythonFile);
+    if (!pythonChanged.length) return;
+    for (const refresh of refreshables) refresh.invalidate(changed);
+    const paths = inheritanceGraphPaths();
+    if (!paths) {
+      refreshAll();
+      return;
+    }
+    void paths.then((known) => {
+      for (const refresh of refreshables) if (refresh.affectedBy(pythonChanged, known)) refresh.refresh();
+    });
   });
   onServerSettled(() => {
     forgetInheritanceGraph();
+    for (const refresh of refreshables) refresh.clearCachedReads();
     refreshAll();
   });
   // Switching an inspection on or off in Settings applies to the open documents too: the
   // rules read the profile when they run, so a change must schedule a run.
   subscribeInspectionProfile(refreshAll);
+  // Related-file facts and outlines of an edited or closed document may be stale.
+  onEditorEvent((e) => {
+    if (e.type !== "docChanged" && e.type !== "docClosed" && e.type !== "docSaved") return;
+    for (const refresh of refreshables) refresh.invalidate([e.path]);
+  });
 }
 
 /** The producers whose inspection is on in the profile in effect. */
@@ -563,35 +611,68 @@ export function pythonInheritanceExtension(ctx: EditorDocContext): Extension {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let sequence = 0;
     let disposed = false;
+    let activeOutlines = new WeakMap<Text, OutlineItem[]>();
+    const relatedFacts = new Map<string, Promise<PythonFacts>>();
+    const relatedOutlines = new Map<string, Promise<OutlineItem[]>>();
+    let relatedPaths = new Set<string>();
 
     const run = async () => {
       const enabled = enabledProducers();
       if (!enabled.size) {
+        relatedPaths = new Set();
         setFileDiagnostics(ctx.path, SOURCE, []);
         return;
       }
       const mine = ++sequence;
       const text = view.state.doc;
       try {
-        const outline = await lspRequest(() => commands.docOutline(ctx.doc));
-        // Every rule is about a class: no class, nothing to fetch the graph for.
-        if (!hasClass(outline)) {
+        const facts = await pythonFactsOf(ctx.doc, text);
+        if (disposed || mine !== sequence || view.state.doc !== text) return;
+        // Every rule is about a class: no class, nothing to fetch the outline or graph for.
+        if (!facts.classes.length) {
           latestFacts.delete(view);
+          relatedPaths = new Set();
           setFileDiagnostics(ctx.path, SOURCE, []);
           return;
         }
-        const [facts, project] = await Promise.all([pythonFactsOf(ctx.doc, text), projectPythonIndex()]);
+        let outline = activeOutlines.get(text);
+        if (!outline) {
+          const fetched = await lspRequest(() => commands.docOutline(ctx.doc));
+          if (view.state.doc === text) activeOutlines.set(text, fetched);
+          outline = fetched;
+        }
+        if (disposed || mine !== sequence || view.state.doc !== text) return;
+        // The outline can lag behind the parser while a server settles: stay silent when it
+        // still has no class, as before.
+        if (!hasClass(outline)) {
+          latestFacts.delete(view);
+          relatedPaths = new Set();
+          setFileDiagnostics(ctx.path, SOURCE, []);
+          return;
+        }
+        const project = await projectPythonIndex();
+        const reads = new Set<string>();
         const found = await inheritanceDiagnostics({
           path: ctx.path,
           outline,
           facts,
           index: project.index,
           enabled,
-          factsOf: (path) =>
-            withDocument(path, (doc) => lspRequest(() => commands.docPythonFacts(doc))).catch(() => null),
-          outlineOf: (path) => withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc))).catch(() => []),
+          factsOf: (path) => {
+            reads.add(path);
+            return memoRead(relatedFacts, path, () => lspRequest(() => commands.docPythonFactsAt(path))).catch(
+              (): PythonFacts | null => null,
+            );
+          },
+          outlineOf: (path) => {
+            reads.add(path);
+            return memoRead(relatedOutlines, path, () => lspRequest(() => commands.docPythonOutlineAt(path))).catch(
+              (): readonly OutlineItem[] => [],
+            );
+          },
           subclasses: project.subclasses,
         });
+        relatedPaths = reads;
         if (disposed || mine !== sequence || view.state.doc !== text) return;
         latestFacts.set(view, { facts, doc: text });
         // `# noinspection` comments, then the profile, decide what is shown and how strongly.
@@ -607,7 +688,26 @@ export function pythonInheritanceExtension(ctx: EditorDocContext): Extension {
       timer = setTimeout(() => void run(), DEBOUNCE_MS);
     };
     const refresh = () => schedule();
-    refreshables.add(refresh);
+    const refreshable: DocumentRefresh = {
+      refresh,
+      invalidate: (paths) => {
+        for (const path of paths) {
+          relatedFacts.delete(path);
+          relatedOutlines.delete(path);
+        }
+      },
+      clearCachedReads: () => {
+        // A settled server may answer document symbols differently than before (or than the
+        // syntax fallback did), so the active outline is read again too.
+        activeOutlines = new WeakMap();
+        relatedFacts.clear();
+        relatedOutlines.clear();
+      },
+      affectedBy: (changed, graphPaths) =>
+        graphPaths === null ||
+        changed.some((path) => path === ctx.path || relatedPaths.has(path) || graphPaths.has(path)),
+    };
+    refreshables.add(refreshable);
     schedule();
 
     return {
@@ -617,7 +717,7 @@ export function pythonInheritanceExtension(ctx: EditorDocContext): Extension {
       destroy: () => {
         disposed = true;
         clearTimeout(timer);
-        refreshables.delete(refresh);
+        refreshables.delete(refreshable);
         const left = (viewers.get(ctx.path) ?? 1) - 1;
         if (left > 0) {
           viewers.set(ctx.path, left);

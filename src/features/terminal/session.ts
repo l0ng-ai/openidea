@@ -190,6 +190,8 @@ const CLEAR_SCROLLBACK_MARKER = "\x1b]133;OpenIDEA;ClearScrollback\x07";
 const CLEAR_LINE_KEY = "\x1b[9999~";
 /** `OSC 133;OpenIDEA;Env;NAME=value` at each prompt: the shell's `PATH` and Python environment. */
 const ENV_MARK = "OpenIDEA;Env;";
+/** `OSC 133;OpenIDEA;History;<shell>;<file>` at each prompt; no file when the shell keeps no history. */
+const HISTORY_MARK = "OpenIDEA;History;";
 const REPORTED_ENV = new Set(["PATH", "VIRTUAL_ENV", "CONDA_PREFIX"]);
 
 /** A short beep for BEL (Settings › Terminal › Audible bell). */
@@ -367,6 +369,7 @@ export class TerminalSession {
   private promptEnd: PromptEnd | null = null;
   /** The shell's `PATH`, `VIRTUAL_ENV` and `CONDA_PREFIX`, as shell integration reports them. */
   private shellEnv: Record<string, string> = {};
+  private historySource = "";
   private opts: SessionOptions;
   /** The PTY was spawned by the desktop process (an SSH session): its controls bypass remote routing. */
   get desktopPty() {
@@ -544,6 +547,8 @@ export class TerminalSession {
             const value = assignment.slice(eq + 1);
             this.shellEnv = value ? { ...rest, [name]: value } : rest;
           }
+        } else if (data.startsWith(HISTORY_MARK)) {
+          this.historySource = data.slice(HISTORY_MARK.length);
         } else if (data === "B") {
           this.setPromptEnd(this.term.registerMarker(0));
         } else if (data === "C") {
@@ -630,7 +635,8 @@ export class TerminalSession {
       prompt: () => (this.snapshot.commandRunning ? null : this.promptEnd),
       syntax: () => (dialectOf(this.snapshot.title, false) === "fish" ? "fish" : "posix"),
       mode: () => workflowSettings().terminal.completionPopup,
-      suggest: (word) => this.suggestions(word),
+      suggest: (word, line) => this.suggestions(word, line),
+      history: (line) => this.pastCommands(line),
       send: (data) => this.send(data),
     });
     this.disposables.push(this.linkHighlights, this.pathLinks, this.smartCommands, this.completion, {
@@ -1356,15 +1362,21 @@ export class TerminalSession {
     return { cwd: this.snapshot.cwd, env: this.shellEnv };
   }
 
-  private async suggestions(word: TypedWord): Promise<TerminalSuggestion[]> {
+  private async pastCommands(line: string): Promise<string[] | null> {
+    const source = this.historySource;
+    return !source || source.endsWith(";") ? null : call(commands.termHistory(source, line));
+  }
+
+  private async suggestions(word: TypedWord, line: string): Promise<TerminalSuggestion[]> {
     const remote = commandSession();
     // An older server.
     if (remote && !remote.commands.includes("term_completions")) return [];
     const { value, command, directoriesOnly } = word;
     const { cwd } = this.snapshot;
-    return call(
-      commands.termCompletions({ cwd, path: this.shellEnv.PATH ?? null, word: value, command, directoriesOnly }),
-    );
+    const path = this.shellEnv.PATH ?? null;
+    const fish =
+      this.ptyId !== null && dialectOf(this.snapshot.title, false) === "fish" ? { terminal: this.ptyId, line } : null;
+    return call(commands.termCompletions({ cwd, path, word: value, command, directoriesOnly, fish }));
   }
 
   /** The command typed at the prompt when the IDE recognises it (Run Highlighted Command). */

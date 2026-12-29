@@ -38,6 +38,7 @@ import org.eclipse.aether.repository.WorkspaceRepository;
 public final class LinkedWorkspace implements WorkspaceReader {
     private final WorkspaceRepository repository = new WorkspaceRepository("openidea-linked");
     private Map<String, File[]> linked;
+    private final Map<String, File> packaged = new HashMap<>();
     private Map<String, File[]> reactor = Collections.emptyMap();
     private RepositorySystemSession session;
     /** Read on the threads of Maven's resolvers too. */
@@ -48,6 +49,8 @@ public final class LinkedWorkspace implements WorkspaceReader {
     }
 
     @Override public File findArtifact(Artifact artifact) {
+        File jar = packaged.get(key(artifact) + "\t" + artifact.getExtension() + "\t" + artifact.getClassifier());
+        if (jar != null) return jar;
         File file = find(linked(), artifact);
         if (file != null && linked().get(key(artifact))[1] == null) {
             try {
@@ -61,8 +64,41 @@ public final class LinkedWorkspace implements WorkspaceReader {
 
     synchronized void session(RepositorySystemSession session) {
         this.session = session;
+        packaged.clear();
+        String manifest = System.getProperty("openidea.launch.artifacts");
+        if (manifest != null) {
+            try {
+                for (String line : Files.readAllLines(new File(manifest).toPath(), StandardCharsets.UTF_8)) {
+                    int at = line.lastIndexOf('\t');
+                    if (at > 0) packaged.put(line.substring(0, at), new File(line.substring(at + 1)));
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
         linked = null;
         if (used() != null) used().delete();
+    }
+
+    /** Record what package actually produced, including custom final names and attached jars. */
+    static void record(File manifest, List<MavenProject> projects) throws IOException {
+        StringBuilder out = new StringBuilder();
+        for (MavenProject project : projects) {
+            String id = project.getGroupId() + ":" + project.getArtifactId() + ":" + project.getVersion();
+            out.append(id).append("\tpom\t\t").append(project.getFile()).append('\n');
+            append(out, id, project.getArtifact());
+            for (org.apache.maven.artifact.Artifact artifact : project.getAttachedArtifacts())
+                append(out, id, artifact);
+        }
+        Files.write(manifest.toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void append(StringBuilder out, String id, org.apache.maven.artifact.Artifact artifact) {
+        File file = artifact.getFile();
+        if (file == null || !file.isFile()) return;
+        String classifier = artifact.getClassifier();
+        out.append(id).append('\t').append(artifact.getArtifactHandler().getExtension()).append('\t')
+            .append(classifier == null ? "" : classifier).append('\t').append(file).append('\n');
     }
 
     /** Tells the IDE that this run took a parent POM from the file. */

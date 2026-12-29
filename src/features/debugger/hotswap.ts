@@ -336,6 +336,7 @@ export async function reloadChangedClasses(
           key: KEY,
           title: "Compiling changed classes…",
           sticky: true,
+          suppressGroupAction: false,
           actions: [{ label: "Cancel Hot Swap Build", run: cancelHotSwapBuild }],
         });
         let status: "cancelled" | "failed" | "succeeded" | "withErrors" | null = null;
@@ -378,7 +379,13 @@ export async function reloadChangedClasses(
               ]),
             ),
           }));
-          notifications().notify({ group: "run", level: "info", key: KEY, title: "Hot Swap cancelled" });
+          notifications().notify({
+            group: "run",
+            level: "info",
+            key: KEY,
+            title: "Hot Swap cancelled",
+            suppressGroupAction: false,
+          });
           return;
         }
         const failed = target.own
@@ -483,6 +490,8 @@ export async function reloadChangedClasses(
       try {
         await onStructuralChange();
         for (const s of sessions) unapplied.delete(s.id);
+        // Also takes the place of the progress of the build above.
+        notifications().notify({ group: "run", level: "info", key: KEY, title: "Tomcat application reload requested" });
         return;
       } catch (e) {
         errors.push(e instanceof Error ? e.message : String(e));

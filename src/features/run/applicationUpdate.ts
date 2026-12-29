@@ -135,8 +135,10 @@ export async function updateApplication(
         await buildTomcatArtifact(session.config, { fullWar: true });
         await call(commands.runTomcatUpdate(session.config, mode));
       }
+      const reloadWebapp = async () =>
+        void (await call(commands.runTomcatUpdate(session.config, synced ? "reloadSynced" : "redeploy")));
       const reload = async () => {
-        await call(commands.runTomcatUpdate(session.config, synced ? "reloadSynced" : "redeploy"));
+        await reloadWebapp();
         notifications().notify({ group: "run", level: "info", title: tx("Tomcat application reload requested") });
       };
       if (mode === "classes" && debugging) {
@@ -153,7 +155,7 @@ export async function updateApplication(
             (await executeAction("debug.reloadChangedClasses", {
               configId: session.config.id,
               ...(synced && { built: true, classFiles: synced.classFiles, outputDirs: synced.outputDirs }),
-              ...(!automatic && { onStructuralChange: reload }),
+              ...(!automatic && { onStructuralChange: reloadWebapp }),
             }));
           if (!dispatched && !automatic) await reload();
         }

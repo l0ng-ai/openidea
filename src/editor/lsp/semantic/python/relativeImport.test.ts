@@ -3,6 +3,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { languages } from "@codemirror/language-data";
 import type { EditorDocContext } from "@/editor/api";
+import { useProject } from "@/platform/project";
 import { completedSyntaxState } from "@/test/syntax";
 
 const ipc = vi.hoisted(() => ({ navPythonModule: vi.fn() }));
@@ -11,7 +12,7 @@ vi.mock("@/platform/ipc", async (orig) => {
   return { ...real, commands: { ...real.commands, ...ipc } };
 });
 
-const { pythonImportStyleIntentions } = await import("./relativeImport");
+const { clearRelativeImportCache, pythonImportStyleIntentions } = await import("./relativeImport");
 const { lspDoc } = await import("../../lsp");
 const { languageSemantics } = await import("../languages");
 await import("./index");
@@ -30,11 +31,13 @@ const ok = (data: string | null) => Promise.resolve({ status: "ok", data });
 const views: EditorView[] = [];
 
 beforeEach(() => {
+  clearRelativeImportCache();
   ipc.navPythonModule.mockResolvedValue(ok(defaultModule));
 });
 
 afterEach(() => {
   for (const view of views.splice(0)) view.destroy();
+  useProject.setState({ project: null });
   vi.clearAllMocks();
 });
 
@@ -186,6 +189,30 @@ describe("Python import style intentions", () => {
     ipc.navPythonModule.mockRejectedValue(new Error("no project"));
     const view = mount("from .three import fo|o\n");
     expect(await pythonImportStyleIntentions(view, new AbortController().signal)).toEqual([]);
+  });
+
+  it("caches the module name per file and forgets it on clear or project change", async () => {
+    expect(await offered("from .three import fo|o\n")).toBe(true);
+    expect(await offered("from .three import foo|o\n")).toBe(true);
+    expect(ipc.navPythonModule).toHaveBeenCalledTimes(1);
+    expect(ipc.navPythonModule).toHaveBeenCalledWith("/p/one/two/test.py");
+
+    clearRelativeImportCache();
+    expect(await offered("from .three import fo|o\n")).toBe(true);
+    expect(ipc.navPythonModule).toHaveBeenCalledTimes(2);
+
+    useProject.setState({ project: { root: "/p" } } as never);
+    expect(await offered("from .three import fo|o\n")).toBe(true);
+    expect(ipc.navPythonModule).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not cache a failed module name request", async () => {
+    ipc.navPythonModule.mockRejectedValueOnce(new Error("no project"));
+    const view = mount("from .three import fo|o\n");
+    expect(await pythonImportStyleIntentions(view, new AbortController().signal)).toEqual([]);
+    expect(ipc.navPythonModule).toHaveBeenCalledTimes(1);
+    expect(await offered("from .three import fo|o\n")).toBe(true);
+    expect(ipc.navPythonModule).toHaveBeenCalledTimes(2);
   });
 
   it("is absent outside Python, in read-only documents and with a selection", async () => {

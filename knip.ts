@@ -16,7 +16,6 @@ const config: KnipConfig = {
     "!src/editor/core/cm/twig/parser.terms.ts",
     "scripts/**/*.ts",
     "perf/**/*.ts",
-    "evals/**/*.ts",
     "e2e/**/*.ts",
     "smoke/**/*.ts",
   ],

@@ -1,5 +1,5 @@
 //! Suggestions for the word being typed at a shell prompt: executables on the shell's `PATH` and
-//! entries of the folder the word continues in. Only lists folders; nothing is run.
+//! entries of the folder the word continues in, or fish's own completions.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -10,6 +10,8 @@ use std::time::SystemTime;
 use ide_core::network_path::is_network_path;
 use parking_lot::Mutex;
 
+use crate::{TerminalId, fish};
+
 const MAX_SUGGESTIONS: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -18,6 +20,8 @@ pub enum TerminalSuggestionKind {
     Command,
     Directory,
     File,
+    /// A subcommand, an option or another value fish knows of.
+    Argument,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -25,6 +29,7 @@ pub enum TerminalSuggestionKind {
 pub struct TerminalSuggestion {
     pub name: String,
     pub kind: TerminalSuggestionKind,
+    pub description: Option<String>,
 }
 
 /// The word before the cursor, without its quotes.
@@ -40,11 +45,64 @@ pub struct TerminalCompletionRequest {
     pub command: bool,
     /// Only folders fit (`cd`).
     pub directories_only: bool,
+    /// In fish: what to ask it.
+    pub fish: Option<FishLine>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FishLine {
+    pub terminal: TerminalId,
+    /// Everything typed before the cursor.
+    pub line: String,
+}
+
+/// What fish, when the terminal runs `fish_program`, offers for the word; else what [`names`] finds.
+pub fn complete(request: &TerminalCompletionRequest, fish_program: Option<&str>) -> Vec<TerminalSuggestion> {
+    let offered = match (&request.fish, fish_program) {
+        (Some(fish), Some(program)) => from_fish(request, fish, program),
+        _ => Vec::new(),
+    };
+    // Options are only known to fish.
+    if !offered.is_empty() || request.word.starts_with('-') { offered } else { names(request) }
+}
+
+fn from_fish(request: &TerminalCompletionRequest, fish: &FishLine, program: &str) -> Vec<TerminalSuggestion> {
+    let word = request.word.as_str();
+    let typed_folder = &word[..word.rfind('/').map_or(0, |slash| slash + 1)];
+    let folder = folder(&request.cwd, typed_folder);
+    fish::completions(program, fish.terminal, &fish.line, Path::new(&request.cwd), request.path.as_deref())
+        .into_iter()
+        .filter_map(|(offer, description)| {
+            let name = offer.strip_prefix(typed_folder).filter(|name| !name.is_empty())?;
+            let (name, kind) = if word.starts_with('-') {
+                (name, TerminalSuggestionKind::Argument)
+            } else if let Some(name) = name.strip_suffix('/') {
+                (name, TerminalSuggestionKind::Directory)
+            } else if request.command && typed_folder.is_empty() {
+                (name, TerminalSuggestionKind::Command)
+            } else if folder.as_ref().is_some_and(|folder| folder.join(name).exists()) {
+                (name, TerminalSuggestionKind::File)
+            } else {
+                (name, TerminalSuggestionKind::Argument)
+            };
+            Some(TerminalSuggestion { name: name.to_owned(), kind, description })
+        })
+        .take(MAX_SUGGESTIONS)
+        .collect()
+}
+
+/// The folder that `typed`, empty or ending in `/`, names in `cwd`.
+fn folder(cwd: &str, typed: &str) -> Option<PathBuf> {
+    match typed.strip_prefix("~/") {
+        Some(rest) => std::env::home_dir().map(|home| home.join(rest)),
+        None => Some(Path::new(cwd).join(typed)),
+    }
 }
 
 /// What continues the last part of `request.word`, matched without regard to case: names that match
 /// the case first. A command without a `/` is looked up on `PATH`, anything else in its folder.
-pub fn complete(request: &TerminalCompletionRequest) -> Vec<TerminalSuggestion> {
+fn names(request: &TerminalCompletionRequest) -> Vec<TerminalSuggestion> {
     let word = request.word.as_str();
     if request.command && !word.contains('/') {
         return on_path(word, request.path.as_deref());
@@ -55,13 +113,7 @@ pub fn complete(request: &TerminalCompletionRequest) -> Vec<TerminalSuggestion> 
     }
     let (dir, prefix) = word.rfind('/').map_or(("", word), |slash| word.split_at(slash + 1));
     let cwd = Path::new(&request.cwd);
-    let dir = match dir.strip_prefix("~/") {
-        Some(rest) => match std::env::home_dir() {
-            Some(home) => home.join(rest),
-            None => return Vec::new(),
-        },
-        None => cwd.join(dir),
-    };
+    let Some(dir) = folder(&request.cwd, dir) else { return Vec::new() };
     // Listing a share signs in to its server: typing one must not.
     if !dir.is_absolute() || (is_network_path(&dir) && !is_network_path(cwd)) {
         return Vec::new();
@@ -98,7 +150,7 @@ fn first_matches(
     names.dedup();
     names
         .into_iter()
-        .filter_map(|(_, _, name)| kind(&name).map(|kind| TerminalSuggestion { name, kind }))
+        .filter_map(|(_, _, name)| kind(&name).map(|kind| TerminalSuggestion { name, kind, description: None }))
         .take(MAX_SUGGESTIONS)
         .collect()
 }
@@ -179,7 +231,12 @@ mod tests {
             word: word.into(),
             command: false,
             directories_only: false,
+            fish: None,
         }
+    }
+
+    fn complete(request: &TerminalCompletionRequest) -> Vec<TerminalSuggestion> {
+        super::complete(request, None)
     }
 
     fn names(found: Vec<TerminalSuggestion>) -> Vec<String> {
@@ -265,5 +322,52 @@ mod tests {
         std::fs::create_dir(first.path().join("tools")).unwrap();
         let local = names(complete(&request("./tool")));
         assert!(local.contains(&"tools/".to_owned()) && (cfg!(windows) || !local.contains(&"tool-notes.txt".into())));
+    }
+
+    /// A `fish` that answers with `script`'s output.
+    #[cfg(unix)]
+    fn fake_fish(dir: &Path, script: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let file = dir.join("fish");
+        std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+        file.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    fn ask_fish(dir: &Path, program: &str, word: &str) -> Vec<TerminalSuggestion> {
+        let fish = Some(FishLine { terminal: TerminalId(1), line: format!("git {word}") });
+        super::complete(&TerminalCompletionRequest { fish, ..request(dir, word) }, Some(program))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fish_answers_for_the_typed_line() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "").unwrap();
+        let fish = fake_fish(
+            dir.path(),
+            "read -r line; case $line in *--*) printf '%s\\n' --all ;; *) printf 'src/main.rs\\nsrc/my docs/\\nsrc/topic\\tLocal Branch\\nelsewhere\\n' ;; esac",
+        );
+        let found = ask_fish(dir.path(), &fish, "src/m");
+        let kinds: Vec<_> = found.iter().map(|s| (s.name.as_str(), s.kind, s.description.as_deref())).collect();
+        use TerminalSuggestionKind::*;
+        assert_eq!(
+            kinds,
+            [("main.rs", File, None), ("my docs", Directory, None), ("topic", Argument, Some("Local Branch"))]
+        );
+        assert_eq!(ask_fish(dir.path(), &fish, "--a")[0].kind, Argument);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fish_that_hangs_leaves_the_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("setup.py"), "").unwrap();
+        let fish = fake_fish(dir.path(), "sleep 30");
+        let started = std::time::Instant::now();
+        assert_eq!(names(ask_fish(dir.path(), &fish, "se")), ["setup.py"]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 }
