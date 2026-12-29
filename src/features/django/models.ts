@@ -328,6 +328,7 @@ function stringLookup(before: string, bare: string): Lookup | null {
  * inside one), or in a string argument of a query method that names fields.
  */
 export function lookupAt(before: string): Lookup | null {
+  if (!before.includes("objects")) return null;
   const { bare, inString } = masks(before);
   if (inString) return stringLookup(before, bare);
   const opens: number[] = [];
@@ -493,6 +494,7 @@ export const forgetModels = () => void (cache = null);
 
 export function lookupCompletion(path: string) {
   return async (ctx: CompletionContext): Promise<CompletionResult | null> => {
+    if (ctx.aborted) return null;
     const at = lookupAt(ctx.state.sliceDoc(Math.max(0, ctx.pos - 1000), ctx.pos));
     if (!at) return null;
     const { fields, apps } = await projectModels();
