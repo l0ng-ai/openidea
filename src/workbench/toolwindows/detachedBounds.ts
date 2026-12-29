@@ -1,3 +1,5 @@
+import type { Window as NativeWindow } from "@tauri-apps/api/window";
+
 /** Where the user left each detached tool window, for the next time it opens in one. */
 const KEY = "openidea.toolWindows.detachedBounds";
 const DEFAULT = { width: 560, height: 420 };
@@ -43,18 +45,46 @@ export function detachedFeatures(id: string): string {
   return features.join(",");
 }
 
-/** Remembers the bounds of `child`, whose page is zoomed to `zoom` percent. */
-export function rememberDetachedBounds(id: string, child: Window, zoom: number): void {
-  const width = Math.round((child.innerWidth * zoom) / 100);
-  const height = Math.round((child.innerHeight * zoom) / 100);
-  // A window that is closing has no size; a full-screen one has the screen's.
-  if (width < 200 || height < 120 || height >= window.screen.height) return;
-  try {
-    localStorage.setItem(
-      KEY,
-      JSON.stringify({ ...read(), [id]: { width, height, left: child.screenX, top: child.screenY } }),
-    );
-  } catch {
-    /* storage unavailable or full: the default size next time */
-  }
+/** Dragging reports every step; the place it ends at is kept. */
+const SETTLED_MS = 200;
+
+async function remember(id: string, window: NativeWindow): Promise<void> {
+  const special = await Promise.all([window.isFullscreen(), window.isMaximized(), window.isMinimized()]);
+  if (special.some(Boolean)) return;
+  const [scale, inner, outer] = await Promise.all([
+    window.scaleFactor(),
+    window.innerSize(),
+    window.outerPosition().catch(() => null),
+  ]);
+  const width = Math.round(inner.width / scale);
+  const height = Math.round(inner.height / scale);
+  if (width < 200 || height < 120) return;
+  const place = outer && { left: Math.round(outer.x / scale), top: Math.round(outer.y / scale) };
+  localStorage.setItem(KEY, JSON.stringify({ ...read(), [id]: { width, height, ...place } }));
+}
+
+/** Remembers where the user moves `window` and its size, until the returned function is called. */
+export function trackDetachedBounds(id: string, window: NativeWindow): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const changed = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      // Closed meanwhile, or storage is unavailable: the last bounds stay.
+      void remember(id, window).catch(() => {});
+    }, SETTLED_MS);
+  };
+  const stops: (() => void)[] = [];
+  const listen = async () => {
+    for (const stop of [await window.onResized(changed), await window.onMoved(changed)]) {
+      if (stopped) stop();
+      else stops.push(stop);
+    }
+  };
+  void listen().catch((e) => console.warn("cannot track the tool window's bounds", e));
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    for (const stop of stops) stop();
+  };
 }
