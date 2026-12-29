@@ -86,6 +86,7 @@ pub struct Project {
     /// Entries of the External Libraries archives, for Files with non-project items.
     pub(crate) library_files: crate::ops::library_files::Cache,
     pub(crate) library_classes: crate::ops::library_classes::Cache,
+    pub(crate) library_roots: crate::ops::java::LibraryRootsCache,
     /// Undo stack of file move / rename refactorings.
     pub moves: FileMoves,
     /// Per refactoring in [`Self::moves`], where it put Git index entries: its undo moves only these back.
@@ -1516,6 +1517,7 @@ impl Host {
             android_resources: Mutex::default(),
             library_files: Mutex::default(),
             library_classes: Mutex::default(),
+            library_roots: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -2077,6 +2079,7 @@ impl Host {
             android_resources: Mutex::default(),
             library_files: Mutex::default(),
             library_classes: Mutex::default(),
+            library_roots: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,

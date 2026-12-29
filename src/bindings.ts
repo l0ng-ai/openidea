@@ -1667,9 +1667,10 @@ export const commands = {
 	 *  The compile-time constants of library class `class_name` (`com.acme.Api`, `com.acme.Api$Paths`)
 	 *  as Java source (`package com.acme; public final class Api { public static final String BASE = "/api"; }`), read from
 	 *  the first library jar of the project that has it; `None` when none does. Lets source
-	 *  scans (Spring mapping paths) resolve constants a dependency declares.
+	 *  scans (Spring mapping paths) resolve constants a dependency declares. Lookups with the same
+	 *  `resolution` share one listing of the project's libraries.
 	 */
-	javaLibraryConstants: (className: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("java_library_constants", { className })),
+	javaLibraryConstants: (className: string, resolution: number | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("java_library_constants", { className, resolution })),
 	/**
 	 *  The name jdtls imported `module`'s Java project under, from java-debug's main-class resolution
 	 *  (`main_class` picks among several); `None` when it found no main class to tell.
