@@ -357,13 +357,13 @@
 .codeLanguage {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   padding: 0;
   border: none;
   background: none;
   color: var(--fg-secondary);
   font: inherit;
-  cursor: pointer;
+  cursor: default;
 }
 .codeLanguage:hover {
   color: var(--fg);

@@ -1,9 +1,12 @@
-package openidea:plugin@1.27.0;
+package openidea:plugin@1.28.0;
 
 /// Discovery of the IDE's built-in MCP server; never exposes its URL or token.
 interface mcp {
     /// Stdio bridge argv for the invoking project; none without a window/project or while off.
     stdio-command: func() -> option<list<string>>;
+    /// Invalidate this plugin's visibility answers after a runtime change (API 1.28).
+    /// Settings changes already do this. Do not call from exposed-tools.
+    tools-changed: func();
 }
 
 /// Optional tools declared by contributes.mcpTools, under the plugin's grants and command budget.
@@ -13,4 +16,18 @@ interface mcp-provider {
     /// Calls the declared local tool name with JSON arguments and the project's window context.
     /// Returns text; tools may encode structured data as JSON text.
     call: func(tool: string, arguments: string, ctx: borrow<invocation>) -> result<string, error>;
+}
+
+/// Optional per-window overrides for declared MCP tools (API 1.28).
+/// An empty answer hides all tools. Otherwise omitted names keep their defaults.
+/// Errors leave the manifest in effect. This is discovery, not authorization.
+interface mcp-tool-visibility {
+    use types.{error};
+    use invocation.{invocation};
+    record tool-visibility {
+        name: string,
+        exposed: bool,
+        description: option<string>,
+    }
+    exposed-tools: func(ctx: borrow<invocation>) -> result<list<tool-visibility>, error>;
 }
