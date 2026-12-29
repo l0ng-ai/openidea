@@ -7,6 +7,7 @@ import { create } from "zustand";
 import type { Diagnostic, Severity } from "@/bindings";
 import { isLibraryPath } from "@/editor/api";
 import { onIdeEvent } from "@/platform/ipc";
+import { insideAnyOf } from "@/platform/paths";
 import { onLocalDiagnosticsBatch, type LocalDiagnosticPublication } from "@/platform/localDiagnostics";
 import {
   applyProfile,
@@ -288,6 +289,19 @@ export function clearProblems() {
 
 export function installProblemsEvents(): () => void {
   const off = onIdeEvent("diagnostics", (e) => applyDiagnosticsEvent(e.path, e.source, e.items));
+  const offFiles = onIdeEvent("fsChanged", ({ removed }) => {
+    if (!removed.length) return;
+    // A server may never send an empty diagnostics list for a deleted file.
+    const isRemoved = insideAnyOf(removed);
+    useProblems.setState((s) => {
+      let next = s;
+      for (const [key, sources] of s.raw) {
+        if (!isRemoved(cellNotebook(key) ?? key)) continue;
+        for (const source of sources.keys()) next = applyEvent(next, key, source, []);
+      }
+      return next;
+    });
+  });
   // Typo, file references, SQL: inspections the editor runs itself.
   const offLocal = onLocalDiagnosticsBatch(applyDiagnosticsEvents);
   const offProfile = subscribeInspectionProfile(() =>
@@ -298,6 +312,7 @@ export function installProblemsEvents(): () => void {
   );
   return () => {
     off();
+    offFiles();
     offLocal();
     offProfile();
   };

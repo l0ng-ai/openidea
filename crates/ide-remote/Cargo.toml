@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+blake3.workspace = true
+tempfile.workspace = true
 ide-core.workspace = true
 dunce.workspace = true
 ide-ssh.workspace = true
@@ -24,4 +26,3 @@ percent-encoding = "2"
 [dev-dependencies]
 ide-ssh = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
-tempfile.workspace = true
