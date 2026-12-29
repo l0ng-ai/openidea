@@ -84,6 +84,19 @@ describe("installImeKeyGuard", () => {
     expect(terminal).toHaveBeenCalledOnce();
   });
 
+  it("keeps the WebKit Backspace after IME cancellation out of the macOS keymap", () => {
+    uninstall();
+    uninstall = installImeKeyGuard(window, { macEditorBackspace: true });
+    const editor = vi.fn();
+    el("cm").addEventListener("keydown", editor);
+    expect(press("cm", { key: "Backspace", keyCode: 229 }).defaultPrevented).toBe(false);
+    expect(editor).not.toHaveBeenCalled();
+    press("cm", { key: "Backspace", keyCode: 8 });
+    press("cm", { key: "Backspace", keyCode: 229, isComposing: true });
+    press("cm", { key: "Enter", keyCode: 229 });
+    expect(editor).toHaveBeenCalledTimes(3);
+  });
+
   it("stops listening once uninstalled", () => {
     uninstall();
     const handler = vi.fn();

@@ -29,6 +29,8 @@ mod linux_window_state;
 mod logging;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_input_ordering;
 mod menu;
 mod mobile;
 #[cfg(target_os = "macos")]

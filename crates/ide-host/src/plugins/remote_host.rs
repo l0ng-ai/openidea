@@ -162,7 +162,11 @@ fn sanitize_web_tab_svg(icon: Option<&str>, icon_svg: &mut Option<String>) -> bo
 /// Returns `None` for events a remote server must not trigger on the desktop.
 pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
     match &mut event {
-        PluginEvent::ExecuteCommand { id, .. } => return plugin_command(id).then_some(event),
+        PluginEvent::ExecuteCommand { id, input_ordering_navigation, .. } => {
+            *input_ordering_navigation = None;
+            return plugin_command(id).then_some(event);
+        }
+        PluginEvent::InputOrderingFinished { .. } => return None,
         PluginEvent::OpenReviewDiff { plugin_id, session, diff, path, review, .. } => {
             return (valid_id(plugin_id) && super::diff_review::valid_forwarded_review(session, diff, path, review))
                 .then_some(event);
@@ -801,6 +805,7 @@ mod tests {
             id: id.into(),
             arg: Some(r"\\host.example\share\pkg".into()),
             chain: vec!["tools".into()],
+            input_ordering_navigation: None,
         }
     }
 

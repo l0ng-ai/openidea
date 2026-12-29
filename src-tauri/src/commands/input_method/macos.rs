@@ -158,15 +158,38 @@ pub(super) async fn dispatch(
     window: WebviewWindow,
     request: Option<InputLanguage>,
 ) -> IdeResult<InputMethodState> {
+    dispatch_inner(app, window, request, None).await
+}
+
+pub(super) async fn dispatch_ordered(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: Option<InputLanguage>,
+    navigation: u64,
+) -> IdeResult<InputMethodState> {
+    dispatch_inner(app, window, request, Some(navigation)).await
+}
+
+async fn dispatch_inner(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: Option<InputLanguage>,
+    navigation: Option<u64>,
+) -> IdeResult<InputMethodState> {
     use std::time::{Duration, Instant};
     let (tx, rx) = tokio::sync::oneshot::channel();
     let deadline = Instant::now() + Duration::from_millis(250);
     app.run_on_main_thread(move || {
         let result = while_focused(
-            !tx.is_closed() && Instant::now() < deadline,
+            !tx.is_closed()
+                && Instant::now() < deadline
+                && navigation.is_none_or(|id| crate::macos_input_ordering::can_execute(&window, id)),
             || snapshot::focused(&window),
             || switch(request),
         );
+        if let Some(id) = navigation {
+            crate::macos_input_ordering::finish(&window, id, result.as_ref().ok().map(|state| state.hkl.as_str()));
+        }
         let _ = tx.send(result);
     })
     .map_err(|e| IdeError::internal(e.to_string()))?;

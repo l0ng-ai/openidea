@@ -3682,7 +3682,13 @@ impl HostApi for PluginApi {
         }
         self.shared.sink.emit(
             Some(client),
-            PluginEvent::ExecuteCommand { request_id: request.to_string(), id: id.into(), arg, chain },
+            PluginEvent::ExecuteCommand {
+                request_id: request.to_string(),
+                id: id.into(),
+                arg,
+                chain,
+                input_ordering_navigation: invocation.input_ordering_navigation.clone(),
+            },
         );
         let deadline = Instant::now() + timeout;
         loop {

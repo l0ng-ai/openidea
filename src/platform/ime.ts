@@ -28,11 +28,16 @@ function isPlainTextField(target: EventTarget | null): boolean {
  * when there is no active composition, inserting a newline before the committed text reaches
  * the editor. Keep that key away from the keymap while leaving native editing and IME events alone.
  */
-export function installImeKeyGuard(target: Window = window, { windowsEditorCommits = false } = {}): () => void {
+export function installImeKeyGuard(
+  target: Window = window,
+  { windowsEditorCommits = false, macEditorBackspace = false } = {},
+): () => void {
   const onKeyDown = (e: KeyboardEvent) => {
     if (!isImeKey(e)) return;
-    const commitInEditor =
-      windowsEditorCommits &&
+    // WebKit can deliver keyup between compositionend and its 229 Backspace.
+    // The IME already removed the marked text. A second delete would remove document text.
+    const handledInEditor =
+      (windowsEditorCommits || (macEditorBackspace && e.key === "Backspace")) &&
       !e.isComposing &&
       e.target instanceof Element &&
       e.target.closest('.cm-content[contenteditable="true"]');
@@ -40,7 +45,7 @@ export function installImeKeyGuard(target: Window = window, { windowsEditorCommi
     // alone: Vim, the field's blur and a dialog's cancel would otherwise take it too.
     const cancelInField =
       e.key === "Escape" && e.target instanceof Element && e.target.closest("[data-editor-text-field]");
-    if (isPlainTextField(e.target) || commitInEditor || cancelInField) e.stopImmediatePropagation();
+    if (isPlainTextField(e.target) || handledInEditor || cancelInField) e.stopImmediatePropagation();
   };
   target.addEventListener("keydown", onKeyDown, true);
   return () => target.removeEventListener("keydown", onKeyDown, true);

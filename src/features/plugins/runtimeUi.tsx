@@ -58,7 +58,7 @@ import { setPluginConsoleLinks, setPluginConsoleRules } from "./consoleRules";
 import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
-import { clearContext, setContext, type ContextValue } from "@/platform/context";
+import { clearContext, setContext, useContextKeys, type ContextValue } from "@/platform/context";
 import { callDesktop, isTauri, onIdeEvent, type InputMethodState } from "@/platform/ipc";
 import { onLocalDiagnosticsBatch } from "@/platform/localDiagnostics";
 import { isOpenable, openExternalUrl } from "@/platform/openUrl";
@@ -76,6 +76,7 @@ import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
 import { pluginsBackend } from "./backend";
 import { trackSemanticContext } from "./semanticContext";
+import { startInputOrdering, type InputOrdering } from "./inputOrdering";
 import { askPluginPermission, confirmProgramChange } from "./permissionPrompt";
 import { confirmRemoteClipboardRead, confirmRemoteCopy, confirmRemoteOpen } from "./remoteAsk";
 import { usePluginT } from "./pluginText";
@@ -508,11 +509,14 @@ function flush() {
  * (run-time subscriptions), declared `on-event:` kinds change whenever plugins
  * load, install, toggle or get grants, which the backend reports as `commandsChanged`.
  */
+let inputOrdering: InputOrdering | undefined;
+
 export function refreshEventKinds() {
   void pluginsBackend()
     .eventKinds()
     .then((kinds) => {
       wanted = new Set(kinds);
+      inputOrdering?.refresh(wanted.has("editor-context-changed"));
       semantic?.wanted(wanted.has("editor-context-changed"));
       if (wanted.has("settings-changed")) post({ kind: "settingsChanged", value: [] });
       // A plugin that just subscribed learns the folders already open.
@@ -632,10 +636,19 @@ function syncInputMethodWatch(announce = false) {
 
 /** Reports the events plugins subscribed to: files opened and saved, actions run, repositories changed. */
 function trackWorkbenchEvents(): () => void {
-  const context = trackSemanticContext((events) => pluginsBackend().postEvents(events));
+  const ordering = startInputOrdering();
+  inputOrdering = ordering?.ordering;
+  const context = trackSemanticContext(
+    (events, navigation) =>
+      ordering ? ordering.ordering.post(events, navigation) : pluginsBackend().postEvents(events),
+    (sample) => ordering?.ordering.observe(sample),
+  );
   semantic = context;
   refreshEventKinds();
-  const onWindowBlur = () => context.windowFocus(false);
+  const onWindowBlur = () => {
+    ordering?.ordering.focusLost();
+    context.windowFocus(false);
+  };
   const onWindowFocus = () => {
     context.windowFocus(true);
     if (inputMethodTimer) void pollInputMethod();
@@ -645,15 +658,31 @@ function trackWorkbenchEvents(): () => void {
   window.addEventListener("blur", onWindowBlur);
   // Returning to a window whose focus is inside a plugin's frame sends the page no `focus` event.
   const offNativeFocus = isTauri()
-    ? getCurrentWindow().onFocusChanged(({ payload }) => payload && postWindowFocused())
+    ? getCurrentWindow().onFocusChanged(({ payload }) => {
+        if (!payload) return;
+        // Another window may have taken the native gate without a DOM focus change.
+        ordering?.ordering.focusRestored();
+        postWindowFocused();
+      })
     : null;
   const offActive = useEditorRegistry.subscribe((s, prev) => {
     if (s.active !== prev.active) invalidateCaret();
   });
   const offProject = useProject.subscribe((s, prev) => {
     if (s.project !== prev.project) invalidateCaret();
-    if (s.project?.root !== prev.project?.root) context.reset();
+    if (s.project?.root !== prev.project?.root) {
+      ordering?.ordering.focusLost();
+      context.reset();
+    }
+    if (s.project !== prev.project || s.opening !== prev.opening || s.openingPath !== prev.openingPath) {
+      ordering?.ordering.refresh(wanted.has("editor-context-changed"));
+    }
   });
+  const offOrderingContext = ordering
+    ? useContextKeys.subscribe((s, prev) => {
+        if (s.vimMode !== prev.vimMode) ordering.ordering.refresh(wanted.has("editor-context-changed"));
+      })
+    : undefined;
   const offEditor = onEditorEvent((e) => {
     if (e.type === "docClosed" && e.doc === pendingCaret?.doc) invalidateCaret();
     if (e.type === "docOpened" && wanted.has("file-opened")) post({ kind: "fileOpened", value: e.path });
@@ -731,6 +760,9 @@ function trackWorkbenchEvents(): () => void {
   });
   return () => {
     if (semantic === context) semantic = null;
+    if (inputOrdering === ordering?.ordering) inputOrdering = undefined;
+    offOrderingContext?.();
+    ordering?.dispose();
     context.dispose();
     offEditor();
     offActive();
@@ -968,7 +1000,20 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
       );
       answer = { kind: "value", value };
     } else if (getAction(e.id)) {
-      await executeActionOrThrow(e.id, actionArgument(e.id, e.arg));
+      const arg = actionArgument(e.id, e.arg);
+      const navigation = e.inputOrderingNavigation;
+      const inputAction =
+        e.id === "inputMethod.switchToEnglish" ||
+        e.id === "inputMethod.switchToChinese" ||
+        e.id === "inputMethod.toggle";
+      if (navigation && inputAction) {
+        const pluginId = e.chain.at(-1);
+        const scope = pluginId && (await inputOrdering?.command(navigation, pluginId));
+        if (!scope) throw new Error("Input context expired");
+        await executeActionOrThrow(e.id, arg, scope.navigation);
+      } else {
+        await executeActionOrThrow(e.id, arg);
+      }
       answer = { kind: "value", value: null };
     } else answer = { kind: "notFound" };
   } catch (error) {
@@ -1106,6 +1151,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       }
       return true;
     }
+    case "inputOrderingFinished":
+      inputOrdering?.finished(e.id, e.pluginId);
+      return true;
     case "executeCommand":
       void answerCommand(e);
       return true;

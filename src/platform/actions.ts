@@ -24,6 +24,8 @@ export interface ActionContext {
   ctx: ContextKeys;
   /** Optional argument from the invoker (e.g. a menu passing a file path). */
   arg?: unknown;
+  /** Private desktop input-ordering generation, not a plugin action argument. */
+  inputOrderingNavigation?: string;
 }
 
 export interface Action {
@@ -327,11 +329,16 @@ export function executeAction(id: string, arg?: unknown): Promise<boolean> {
 }
 
 /** Host requests need the launch error before acknowledging an operation. */
-export async function executeActionOrThrow(id: string, arg?: unknown): Promise<void> {
-  if (!(await runAction(id, arg, true))) throw new Error(`Action unavailable: ${id}`);
+export async function executeActionOrThrow(id: string, arg?: unknown, inputOrderingNavigation?: string): Promise<void> {
+  if (!(await runAction(id, arg, true, inputOrderingNavigation))) throw new Error(`Action unavailable: ${id}`);
 }
 
-async function runAction(id: string, arg: unknown, propagateError: boolean): Promise<boolean> {
+async function runAction(
+  id: string,
+  arg: unknown,
+  propagateError: boolean,
+  inputOrderingNavigation?: string,
+): Promise<boolean> {
   const action = getAction(id);
   if (!action) {
     console.warn(`unknown action: ${id}`);
@@ -351,7 +358,7 @@ async function runAction(id: string, arg: unknown, propagateError: boolean): Pro
     let pending: void | Promise<unknown>;
     nesting++;
     try {
-      pending = action.run({ ctx, arg });
+      pending = action.run(inputOrderingNavigation ? { ctx, arg, inputOrderingNavigation } : { ctx, arg });
     } finally {
       nesting--;
     }

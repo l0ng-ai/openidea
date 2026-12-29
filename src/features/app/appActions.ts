@@ -31,7 +31,11 @@ function inputLayouts(arg: unknown): { english: string; chinese: string } {
   return { english, chinese };
 }
 
-async function switchInputMethod(language: "EN" | "CN" | "TOGGLE", arg: unknown): Promise<void> {
+async function switchInputMethod(language: "EN" | "CN" | "TOGGLE", arg: unknown, navigation?: string): Promise<void> {
+  if (navigation) {
+    await callDesktop("input_ordering_execute", { navigation, action: language });
+    return;
+  }
   const layouts = inputLayouts(arg);
   if (language === "TOGGLE") {
     await callDesktop("input_method_toggle", {
@@ -178,7 +182,7 @@ export function appActions(): Action[] {
       category: t("app.category.edit"),
       keywords: ["ime", "input method", "english", "英文", "输入法"],
       hidden: true,
-      run: (c) => switchInputMethod("EN", c.arg),
+      run: (c) => switchInputMethod("EN", c.arg, c.inputOrderingNavigation),
     },
     {
       id: "inputMethod.switchToChinese",
@@ -186,7 +190,7 @@ export function appActions(): Action[] {
       category: t("app.category.edit"),
       keywords: ["ime", "input method", "chinese", "中文", "输入法"],
       hidden: true,
-      run: (c) => switchInputMethod("CN", c.arg),
+      run: (c) => switchInputMethod("CN", c.arg, c.inputOrderingNavigation),
     },
     {
       id: "inputMethod.toggle",
@@ -194,7 +198,7 @@ export function appActions(): Action[] {
       category: t("app.category.edit"),
       keywords: ["ime", "input method", "toggle", "切换", "输入法"],
       hidden: true,
-      run: (c) => switchInputMethod("TOGGLE", c.arg),
+      run: (c) => switchInputMethod("TOGGLE", c.arg, c.inputOrderingNavigation),
     },
   ];
   if (!import.meta.env.VITE_OPENIDEA_PHONE) {

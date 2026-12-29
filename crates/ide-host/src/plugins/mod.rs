@@ -2985,9 +2985,51 @@ impl PluginHost {
             && kind.capability().is_none_or(|cap| meta.granted.iter().any(|g| g.covers(&cap)))
     }
 
-    /// Queues workbench events from window `client` for the plugins that want
-    /// them; [`flush_events`](Self::flush_events) delivers them in batches.
-    pub fn post_window_events(&self, client: &str, mut events: Vec<WorkbenchEvent>, editor: Option<PluginEditor>) {
+    fn ordering_subscriber(plugin: &LoadedPlugin, runtime: Option<&BTreeSet<EventKind>>) -> bool {
+        Self::wants(plugin, EventKind::EditorContextChanged, runtime)
+            && plugin.meta.lock().granted.iter().any(|g| g.covers(&Capability::IdeCommands))
+    }
+
+    /// Whether this window has a real context subscriber allowed to execute actions.
+    pub fn input_ordering_eligible(&self, client: &str) -> bool {
+        let Some(project) = self.shared.project_of(client) else { return false };
+        if self.shared.client_closed(client) || self.shared.workspace().is_none_or(|w| !w.trusted(&project)) {
+            return false;
+        }
+        let subs = self.shared.subscriptions.lock().clone();
+        self.plugins.read().values().any(|p| {
+            self.enabled_for_project(p, Some(&project)) && Self::ordering_subscriber(p, subs.kinds.get(p.id()))
+        })
+    }
+
+    /// Queues workbench events from window `client` for the plugins that want them.
+    pub fn post_window_events(&self, client: &str, events: Vec<WorkbenchEvent>, editor: Option<PluginEditor>) {
+        self.post_window_events_inner(client, events, editor, None);
+    }
+
+    /// Desktop-only: tag the semantic sample and return its actual authorized recipients.
+    pub fn post_ordered_context(
+        &self,
+        client: &str,
+        events: Vec<WorkbenchEvent>,
+        editor: Option<PluginEditor>,
+        navigation: String,
+    ) -> Vec<String> {
+        if events.iter().all(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_))) {
+            self.post_window_events_inner(client, events, editor, Some(navigation))
+        } else {
+            self.post_window_events(client, events, editor);
+            Vec::new()
+        }
+    }
+
+    fn post_window_events_inner(
+        &self,
+        client: &str,
+        mut events: Vec<WorkbenchEvent>,
+        editor: Option<PluginEditor>,
+        navigation: Option<String>,
+    ) -> Vec<String> {
         let has_semantic = events.iter().any(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_)));
         let semantic_only = has_semantic && events.iter().all(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_)));
         if has_semantic {
@@ -3021,7 +3063,7 @@ impl PluginHost {
                 }
             }
         }
-        self.post_events(
+        self.post_events_ordered(
             Some(client),
             events
                 .into_iter()
@@ -3038,7 +3080,9 @@ impl PluginHost {
                     )
                 })
                 .collect(),
-        );
+            None,
+            navigation,
+        )
     }
 
     /// Queues what `events.watch-paths` watchers saw for their plugin and window,
@@ -3112,10 +3156,21 @@ impl PluginHost {
         events: Vec<WorkbenchEvent>,
         source: Option<files_changed::Source>,
     ) {
+        self.post_events_ordered(client, events, source, None);
+    }
+
+    fn post_events_ordered(
+        &self,
+        client: Option<&str>,
+        events: Vec<WorkbenchEvent>,
+        source: Option<files_changed::Source>,
+        navigation: Option<String>,
+    ) -> Vec<String> {
+        let mut accepted = Vec::new();
         let mut events = events;
         files_changed::retain_live(&mut events, source.as_ref());
         if events.is_empty() {
-            return;
+            return accepted;
         }
         let subs = self.shared.subscriptions.lock().clone();
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
@@ -3178,13 +3233,24 @@ impl PluginHost {
             if wants_legacy_problems && has_problem_paths && !has_legacy_problems {
                 wanted.push(WorkbenchEvent::ProblemsChanged);
             }
-            let wanted = Self::filter_path_events(&self.shared, &p, client, &wanted, &subs);
+            let mut wanted = Self::filter_path_events(&self.shared, &p, client, &wanted, &subs);
+            if let Some(navigation) =
+                navigation.as_ref().filter(|_| client_project.is_some() && Self::ordering_subscriber(&p, runtime))
+            {
+                for event in &mut wanted {
+                    if let WorkbenchEvent::EditorContextChanged(Some(sample)) = event {
+                        sample.input_ordering_navigation = Some(navigation.clone());
+                        accepted.push(p.id().to_owned());
+                        break;
+                    }
+                }
+            }
             if !wanted.is_empty() {
                 per_plugin.push((p.id().to_owned(), wanted));
             }
         }
         if per_plugin.is_empty() {
-            return;
+            return accepted;
         }
         let now = Instant::now();
         let mut queues = self.queues.lock();
@@ -3285,6 +3351,7 @@ impl PluginHost {
         if wake {
             self.event_wake().notify();
         }
+        accepted
     }
 
     fn start_mode_delivery(&self, key: &QueueKey) -> Option<ModeDelivery> {
@@ -3535,6 +3602,7 @@ impl PluginHost {
             command_chain: Vec::new(),
             git_action: None,
             confirmed_tool_call: false,
+            input_ordering_navigation: None,
         };
         let mailbox_key = (client.clone(), invocation.workspace_root.clone());
         {
@@ -3650,7 +3718,7 @@ impl PluginHost {
                 if events.is_empty() {
                     return Ok(());
                 }
-                let events = Self::relativize_documents(&shared, invocation.client.as_deref(), events);
+                let mut events = Self::relativize_documents(&shared, invocation.client.as_deref(), events);
                 if events.is_empty() {
                     return Ok(());
                 }
@@ -3658,7 +3726,33 @@ impl PluginHost {
                 if events.iter().all(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_))) {
                     invocation.editor = None;
                 }
-                rt.handle_events(events, invocation)
+                if let Some(index) = events.iter().position(|event| {
+                    matches!(event,
+                    WorkbenchEvent::EditorContextChanged(Some(s)) if s.input_ordering_navigation.is_some())
+                }) {
+                    let mut after = events.split_off(index);
+                    let semantic = after.remove(0);
+                    let WorkbenchEvent::EditorContextChanged(Some(sample)) = &semantic else { unreachable!() };
+                    let navigation = sample.input_ordering_navigation.clone().expect("tagged semantic event");
+                    if !events.is_empty() {
+                        rt.handle_events(events, invocation.clone())?;
+                    }
+                    let mut ordered = invocation.clone();
+                    ordered.editor = None;
+                    ordered.input_ordering_navigation = Some(navigation.clone());
+                    let result = rt.handle_events(vec![semantic], ordered);
+                    shared.sink.emit(
+                        invocation.client.as_deref(),
+                        PluginEvent::InputOrderingFinished { id: navigation, plugin_id: delivery_plugin.id().into() },
+                    );
+                    result?;
+                    if after.is_empty() {
+                        return Ok(());
+                    }
+                    rt.handle_events(after, invocation)
+                } else {
+                    rt.handle_events(events, invocation)
+                }
             },
             move |result| {
                 let crashed = matches!(result, Err(ActorError::Call(CallError::Trap(_))));
@@ -5355,6 +5449,51 @@ mod tests {
     }
 
     #[test]
+    fn ordered_context_routes_only_scoped_authorized_subscribers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let host = input_host(&root);
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/editor-context");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        {
+            let mut subs = host.shared.subscriptions.lock();
+            subs.set("api14", EventKind::EditorContextChanged);
+            subs.set("test.editor-context", EventKind::EditorContextChanged);
+        }
+        assert!(host.input_ordering_eligible("main"));
+        let post = |file: &Path, navigation: &str| {
+            std::fs::write(file, "").unwrap();
+            let path = ide_core::ipc_path::to_ipc(&ide_core::canonicalize(file).unwrap());
+            let event = WorkbenchEvent::EditorContextChanged(Some(ide_plugin::EditorSyntaxSnapshot {
+                path: path.clone(),
+                context: ide_plugin::EditorSyntaxContext::Code,
+                language: "rust".into(),
+                document_version: 1,
+                admission: 0,
+                input_ordering_navigation: None,
+            }));
+            host.post_ordered_context(
+                "main",
+                vec![event],
+                Some(PluginEditor { path, language: "rust".into(), selections: vec![], visible_lines: None }),
+                navigation.into(),
+            )
+        };
+        assert!(post(&outside.path().join("outside.rs"), "1").is_empty());
+        assert_eq!(post(&root.join("inside.rs"), "2"), ["api14"]);
+        let queues = host.queues.lock();
+        let tagged = |id: &str| {
+            queues[&(id.to_owned(), Some("main".to_owned()))].events.iter().find_map(|event| match event {
+                WorkbenchEvent::EditorContextChanged(Some(sample)) => sample.input_ordering_navigation.clone(),
+                _ => None,
+            })
+        };
+        assert_eq!(tagged("api14").as_deref(), Some("2"));
+        assert_eq!(tagged("test.editor-context"), None);
+    }
+
+    #[test]
     fn semantic_editor_context_reaches_consumer_without_position_or_text() {
         use ide_plugin::EditorSyntaxContext::{Code, Comment, String as InString, Unknown};
         let tmp = tempfile::tempdir().unwrap();
@@ -5377,6 +5516,7 @@ mod tests {
                 language: "rust".into(),
                 document_version: version,
                 admission: 0,
+                input_ordering_navigation: None,
             };
             host.post_window_events(
                 "main",
@@ -5604,6 +5744,7 @@ mod tests {
                     language: "rust".into(),
                     document_version: 1,
                     admission: 0,
+                    input_ordering_navigation: None,
                 }))],
                 Some(PluginEditor {
                     path: path.clone(),

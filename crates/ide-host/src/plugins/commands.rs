@@ -81,6 +81,7 @@ pub async fn plugin_run_command(
         global_settings: matches!(settings_scope, Some(SettingsScope::Global)),
         git_action: None,
         confirmed_tool_call: false,
+        input_ordering_navigation: None,
     };
     let cancel = request.map(|id| host.begin_project_read_request(window, id));
     let result = host

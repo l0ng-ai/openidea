@@ -549,6 +549,10 @@ input_method_layouts                         always             desktop      bin
 input_method_set                             always             desktop      bindings async
 input_method_state                           always             desktop      bindings async
 input_method_toggle                          always             desktop      bindings async
+input_ordering_arm                           always             desktop      bindings sync
+input_ordering_complete                      always             desktop      bindings sync
+input_ordering_execute                       always             desktop      bindings async
+input_ordering_prepare                       always             desktop      bindings sync
 inspect_code                                 trusted            project_host bindings async
 ios_booted_simulators                        trusted            desktop      bindings async
 ios_simulator_boot                           trusted            project_host bindings async
@@ -791,6 +795,7 @@ plugin_formatters                            trusted            project_host bin
 plugin_fs_read_setting_path                  always             desktop      bindings async
 plugin_grant                                 outside_restricted desktop      bindings async
 plugin_gutter_actions                        trusted_file       project_host bindings async
+plugin_input_ordering_eligible               trusted            desktop      bindings sync
 plugin_install_dir                           outside_restricted desktop      bindings async
 plugin_install_set                           outside_restricted desktop      bindings async
 plugin_installed_intellij_themes             always             desktop      bindings async
@@ -814,6 +819,7 @@ plugin_own_review                            always             desktop      bin
 plugin_parse_test_results                    trusted            project_host bindings async
 plugin_picker_action                         trusted            project_host bindings async
 plugin_post_events                           trusted            project_host bindings async
+plugin_post_ordered_context                  trusted            desktop      bindings async
 plugin_prepare_debug_run                     trusted            project_host bindings async
 plugin_preview_install                       always             desktop      bindings async
 plugin_program                               outside_restricted project_host bindings async

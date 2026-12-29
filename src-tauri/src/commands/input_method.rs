@@ -370,7 +370,86 @@ mod imp {
     }
 }
 
-ide_command::desktop_domain!(input_method_layouts, input_method_set, input_method_state, input_method_toggle);
+// Private workbench IPC. These receipts are not plugin commands or SDK API.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn input_ordering_arm(window: WebviewWindow, active: bool, deliver: bool) -> IdeResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos_input_ordering::arm(window, active, deliver)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, active, deliver);
+        Err(IdeError::unavailable("Native input ordering is only available on macOS"))
+    }
+}
+
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn input_ordering_prepare(window: WebviewWindow, navigation: String) -> IdeResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos_input_ordering::prepare(window, &navigation)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, navigation);
+        Err(IdeError::unavailable("Native input ordering is only available on macOS"))
+    }
+}
+
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn input_ordering_complete(window: WebviewWindow, navigation: String) -> IdeResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos_input_ordering::complete(window, &navigation)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, navigation);
+        Err(IdeError::unavailable("Native input ordering is only available on macOS"))
+    }
+}
+
+/// The same macOS input action, with a private causal token. A late navigation
+/// result must not select a source for the next editor/arrow.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn input_ordering_execute(
+    app: AppHandle,
+    window: WebviewWindow,
+    navigation: String,
+    action: String,
+) -> IdeResult<InputMethodState> {
+    #[cfg(target_os = "macos")]
+    {
+        let request = if action == "TOGGLE" { None } else { Some(parse_language(&action)?) };
+        let navigation = crate::macos_input_ordering::navigation_id(&navigation)?;
+        macos::dispatch_ordered(app, window, request, navigation).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, window, navigation, action);
+        Err(IdeError::unavailable("Native input ordering is only available on macOS"))
+    }
+}
+
+ide_command::desktop_domain!(
+    input_method_layouts,
+    input_method_set,
+    input_method_state,
+    input_method_toggle,
+    input_ordering_arm,
+    input_ordering_complete,
+    input_ordering_execute,
+    input_ordering_prepare,
+);
 
 #[cfg(test)]
 mod tests {

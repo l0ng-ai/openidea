@@ -67,6 +67,7 @@ fn inv() -> Invocation {
         global_settings: false,
         git_action: None,
         confirmed_tool_call: false,
+        input_ordering_navigation: None,
     }
 }
 

@@ -1001,6 +1001,32 @@ pub fn plugin_set_theme_frame(state: State<'_, AppState>, color: Option<String>)
     state.plugins.set_theme_frame(color.as_deref())
 }
 
+/// The local ordering preview is only for a real authorized context subscriber.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_input_ordering_eligible(window: Window, state: State<'_, AppState>) -> IdeResult<bool> {
+    Ok(state.plugins.input_ordering_eligible(window.label()))
+}
+
+/// Associate this focused editor transition with the local native navigation.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_post_ordered_context(
+    window: Window,
+    state: State<'_, AppState>,
+    events: Vec<ide_plugin::WorkbenchEvent>,
+    editor: Option<ide_host::plugins::PluginEditor>,
+    navigation: String,
+) -> IdeResult<Vec<String>> {
+    let plugins = state.plugins.clone();
+    let client = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || plugins.post_ordered_context(&client, events, editor, navigation))
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))
+}
+
 ide_command::desktop_domain!(
     plugin_activation_event,
     plugin_approve_fs_read_setting,
@@ -1012,6 +1038,7 @@ ide_command::desktop_domain!(
     plugin_forget_net_setting,
     plugin_fs_read_setting_path,
     plugin_grant,
+    plugin_input_ordering_eligible,
     plugin_install_dir,
     plugin_install_set,
     plugin_installed_intellij_themes,
@@ -1023,6 +1050,7 @@ ide_command::desktop_domain!(
     plugin_market_screenshots,
     plugin_market_url,
     plugin_net_setting_host,
+    plugin_post_ordered_context,
     plugin_preview_install,
     plugin_read_intellij_theme,
     plugin_reload,
