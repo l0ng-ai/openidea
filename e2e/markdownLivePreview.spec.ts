@@ -763,6 +763,15 @@ test("drags table column borders to resize across Preview Only, Split, and Live 
   const afterEscape = await measureCols(liveSelector);
   expect(Math.abs(afterEscape.widths[1]! - inLive.widths[1]!)).toBeLessThanOrEqual(3);
 
+  // 4b) Editing a header in Live Preview keeps the widths.
+  await page.locator(liveSelector).locator("th").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" X");
+  await expect(page.locator(liveSelector).locator("th").first()).toHaveText("Dimension X");
+  const afterHeaderEdit = await measureCols(liveSelector);
+  expect(afterHeaderEdit.resized).toBe("fill");
+  expect(Math.abs(afterHeaderEdit.widths[1]! - inLive.widths[1]!)).toBeLessThanOrEqual(3);
+
   // 5) Dragging in Live Preview updates widths and syncs proportionally to Editor and Preview split.
   await page.mouse.move(afterEscape.rights[1]!, afterEscape.midY);
   await page.mouse.down();
@@ -790,6 +799,13 @@ test("drags table column borders to resize across Preview Only, Split, and Live 
   await page.keyboard.press("ArrowRight");
   const afterKey = await measureCols(previewSelector);
   expect(afterKey.widths[0]!).toBeGreaterThan(beforeKey.widths[0]! + 10);
+
+  // Down picks the next border; the tables take a single Tab stop.
+  await page.keyboard.press("ArrowDown");
+  await expect(splitHandle).toHaveAttribute("data-column-divider", "1");
+  await page.keyboard.press("Tab");
+  await expect(splitHandle).not.toBeFocused();
+  await splitHandle.focus();
 
   await page.keyboard.press("Delete");
   const afterKeyReset = await measureCols(previewSelector);

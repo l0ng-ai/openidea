@@ -50,6 +50,11 @@ describe("computeResizedColumnWidths", () => {
     expect(spec).toEqual({ mode: "px", values: [140, 160] });
   });
 
+  it("does not shave a fraction of a pixel off the columns that were not dragged", () => {
+    const spec = computeResizedColumnWidths([69.3, 92.4, 124.2], 2, 100, 800, null);
+    expect(spec).toEqual({ mode: "px", values: [70, 93, 225] });
+  });
+
   it("switches to px mode when dragging the outer right border to grow or shrink the table", () => {
     const spec = computeResizedColumnWidths([140, 220, 440], 2, -100, 800, "fill");
     expect(spec).toEqual({ mode: "px", values: [140, 220, 340] });
@@ -142,6 +147,57 @@ describe("table column width persistence and DOM application", () => {
     unsubscribe();
   });
 
+  const tableHtml = (...headers: string[]) =>
+    `<table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead></table>`;
+  const modes = (host: HTMLElement) => [...host.querySelectorAll("table")].map((t) => t.dataset.colResized);
+
+  it("keeps widths while a header is edited, in place or re-rendered", () => {
+    const file = "/project/HEADERS.md";
+    const host = document.createElement("div");
+    host.innerHTML = tableHtml("Name", "Value");
+    setTableColumnWidths(file, tableColumnKey(host.querySelector("table")!, host)!, { mode: "px", values: [120, 240] });
+    syncTableColumnWidths(host, file);
+
+    host.querySelector("th")!.textContent = "Name2";
+    syncTableColumnWidths(host, file);
+    expect(modes(host)).toEqual(["px"]);
+
+    host.innerHTML = tableHtml("Name23", "Value");
+    syncTableColumnWidths(host, file);
+    expect(modes(host)).toEqual(["px"]);
+    expect(getTableColumnWidths(file, "Name23\u001fValue#0")?.values).toEqual([120, 240]);
+    expect(getTableColumnWidths(file, "Name\u001fValue#0")).toBeNull();
+  });
+
+  it("keeps each table's widths when one of several same-header tables is renamed, with two views open", () => {
+    const file = "/project/SAME.md";
+    const views = [document.createElement("div"), document.createElement("div")];
+    for (const view of views) view.innerHTML = tableHtml("A", "B") + tableHtml("A", "B");
+    setTableColumnWidths(file, "A\u001fB#1", { mode: "px", values: [120, 240] });
+    for (const view of views) syncTableColumnWidths(view, file);
+    expect(modes(views[0]!)).toEqual([undefined, "px"]);
+
+    for (const view of views) {
+      view.innerHTML = tableHtml("Renamed", "B") + tableHtml("A", "B");
+      syncTableColumnWidths(view, file);
+    }
+    for (const view of views) {
+      syncTableColumnWidths(view, file);
+      expect(modes(view)).toEqual([undefined, "px"]);
+    }
+  });
+
+  it("does not hand widths to a different table when tables are added or replaced", () => {
+    const file = "/project/REPLACED.md";
+    const host = document.createElement("div");
+    host.innerHTML = tableHtml("A", "B");
+    setTableColumnWidths(file, "A\u001fB#0", { mode: "px", values: [120, 240] });
+    syncTableColumnWidths(host, file);
+    host.innerHTML = tableHtml("New", "Table") + tableHtml("A", "B");
+    syncTableColumnWidths(host, file);
+    expect(modes(host)).toEqual([undefined, "px"]);
+  });
+
   it("wraps resized tables inside a list or blockquote in an owned scroll block and unwraps on reset", () => {
     const host = document.createElement("div");
     host.innerHTML =
@@ -159,7 +215,7 @@ describe("table column width persistence and DOM application", () => {
     expect(li.querySelector("[data-table-scroll]")).toBeNull();
   });
 
-  it("makes the resize handle keyboard-focusable and supports Tab stepping, Arrow resizing, and Delete reset", () => {
+  it("makes the resize handle keyboard-focusable and supports Up/Down stepping, Left/Right resizing, and Delete reset", () => {
     const file = "/project/KEYBOARD.md";
 
     function Harness() {
@@ -221,10 +277,12 @@ describe("table column width persistence and DOM application", () => {
     expect(handle.dataset.active).toBe("true");
     expect(handle.getAttribute("aria-label")).toBe("Dimension column border");
 
-    // Tab advances to the next column divider; Shift+Tab steps back.
-    fireEvent.keyDown(handle, { key: "Tab" });
+    // Tab is left to the browser, so the tables take one Tab stop; Down/Up move between borders.
+    expect(fireEvent.keyDown(handle, { key: "Tab" })).toBe(true);
+    expect(handle.getAttribute("aria-label")).toBe("Dimension column border");
+    fireEvent.keyDown(handle, { key: "ArrowDown" });
     expect(handle.getAttribute("aria-label")).toBe("Option A column border");
-    fireEvent.keyDown(handle, { key: "Tab", shiftKey: true });
+    fireEvent.keyDown(handle, { key: "ArrowUp" });
     expect(handle.getAttribute("aria-label")).toBe("Dimension column border");
 
     // ArrowRight resizes the column and persists custom widths.

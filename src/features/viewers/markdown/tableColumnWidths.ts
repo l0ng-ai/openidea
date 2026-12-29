@@ -176,6 +176,11 @@ export function tableColumnKey(table: HTMLTableElement, root: ParentNode): strin
   return null;
 }
 
+/** Rounded up: a column that fits its text exactly would wrap it when it loses a fraction of a pixel. */
+function wholePx(width: number): number {
+  return Math.max(MIN_TABLE_COLUMN_WIDTH, Math.min(MAX_TABLE_COLUMN_WIDTH, Math.ceil(width)));
+}
+
 /** Computes updated column widths for dragging divider `colIndex` by `deltaX` pixels. */
 export function computeResizedColumnWidths(
   startWidths: readonly number[],
@@ -210,7 +215,7 @@ export function computeResizedColumnWidths(
     }
     return {
       mode: "px",
-      values: nextPx.map((w) => Math.max(MIN_TABLE_COLUMN_WIDTH, Math.min(MAX_TABLE_COLUMN_WIDTH, Math.round(w)))),
+      values: nextPx.map(wholePx),
     };
   }
 
@@ -218,7 +223,7 @@ export function computeResizedColumnWidths(
   nextPx[count - 1] = Math.max(MIN_TABLE_COLUMN_WIDTH, Math.min(MAX_TABLE_COLUMN_WIDTH, nextPx[count - 1]! + deltaX));
   return {
     mode: "px",
-    values: nextPx.map((w) => Math.max(MIN_TABLE_COLUMN_WIDTH, Math.min(MAX_TABLE_COLUMN_WIDTH, Math.round(w)))),
+    values: nextPx.map(wholePx),
   };
 }
 
@@ -307,9 +312,60 @@ export function clearTableColumnWidths(table: HTMLTableElement): void {
   }
 }
 
+interface SyncedTable {
+  key: string;
+  columns: number;
+  resized: boolean;
+}
+
+const syncedTables = new WeakMap<ParentNode, { filePath: string; tables: SyncedTable[] }>();
+
+function resizableTables(root: ParentNode): SyncedTable[] {
+  const seen = new Map<string, number>();
+  const out: SyncedTable[] = [];
+  for (const table of root.querySelectorAll("table")) {
+    const sig = isResizableTable(table) ? tableSignature(table) : null;
+    if (sig === null) continue;
+    const occurrence = seen.get(sig) ?? 0;
+    seen.set(sig, occurrence + 1);
+    out.push({ key: `${sig}#${occurrence}`, columns: table.rows[0]!.cells.length, resized: false });
+  }
+  return out;
+}
+
+/**
+ * Widths are stored under the header text, so editing one header moves them to the new key. Tables are
+ * matched by position, which also covers same-header tables whose occurrence index shifts.
+ */
+function followHeaderEdit(all: StoredByFile, root: ParentNode, filePath: string, tables: SyncedTable[]): void {
+  const last = syncedTables.get(root);
+  const stored = all[filePath];
+  if (!stored || last?.filePath !== filePath || last.tables.length !== tables.length) return;
+  const signature = (table: SyncedTable) => table.key.slice(0, table.key.lastIndexOf("#"));
+  const edited = tables.flatMap((table, i) => (signature(table) === signature(last.tables[i]!) ? [] : [i]));
+  if (edited.length !== 1) return;
+  const index = edited[0]!;
+  // Another view of the file has already moved them, or these widths were saved for this header before.
+  if (tables[index]!.columns !== last.tables[index]!.columns || stored[tables[index]!.key]) return;
+  const moves = tables.flatMap((table, i) => {
+    const before = last.tables[i]!;
+    const spec = before.resized && before.key !== table.key ? stored[before.key] : undefined;
+    return spec ? [{ from: before.key, to: table.key, spec }] : [];
+  });
+  if (moves.length === 0) return;
+  for (const move of moves) delete stored[move.from];
+  for (const move of moves) stored[move.to] = move.spec;
+  writeAllStored(all);
+}
+
 /** Re-applies all saved custom column widths for `filePath` to tables under `root`. */
 export function syncTableColumnWidths(root: ParentNode, filePath: string): void {
-  const byKey = readAllStored()[filePath];
+  const all = readAllStored();
+  const tables = resizableTables(root);
+  followHeaderEdit(all, root, filePath, tables);
+  const byKey = all[filePath];
+  for (const table of tables) table.resized = byKey?.[table.key] !== undefined;
+  syncedTables.set(root, { filePath, tables });
   const seen = new Map<string, number>();
   let clearedAny = false;
   for (const table of root.querySelectorAll("table")) {
@@ -728,17 +784,13 @@ export function useTableColumnResize(
         onHandleFocus();
         if (!hovered) return;
       }
-      if (e.key === "Tab") {
+      // One Tab stop for all tables: Up/Down picks the border, Left/Right resizes it.
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
         const dividers = listResizableDividers(scrollEl);
         const idx = dividers.findIndex((d) => d.table === hovered!.table && d.colIndex === hovered!.colIndex);
-        if (idx !== -1) {
-          const nextIdx = e.shiftKey ? idx - 1 : idx + 1;
-          if (nextIdx >= 0 && nextIdx < dividers.length) {
-            e.preventDefault();
-            activateDividerForFocus(dividers[nextIdx]!);
-            return;
-          }
-        }
+        const next = idx === -1 ? undefined : dividers[idx + (e.key === "ArrowUp" ? -1 : 1)];
+        if (next) activateDividerForFocus(next);
         return;
       }
       if (e.key === "Escape") {
