@@ -404,6 +404,18 @@ describe("server address", () => {
     expect(hostFromConfig([props])).toBe("http://localhost:9090/shop");
   });
 
+  it("only continues a properties line after an unescaped trailing backslash", () => {
+    const host = (suffix: string) => {
+      const text = [`workspace=cache${suffix}`, "server.port=9191", "server.servlet.context-path=/sto\\", "  re"].join(
+        "\r\n",
+      );
+      return hostFromConfig([parseProperties(text)]);
+    };
+    for (const n of [2, 4]) expect(host("\\".repeat(n))).toBe("http://localhost:9191/store");
+    for (const n of [1, 3]) expect(host("\\".repeat(n))).toBe("http://localhost:8080/store");
+    expect(host("\\ ")).toBe("http://localhost:9191/store");
+  });
+
   it("reads nested and flattened keys from YAML's first document", () => {
     const yml = parseYaml(
       'spring:\n  application:\n    name: demo # x\nserver:\n  port: ${PORT:8181}\n  servlet:\n    context-path: "/api"\n---\nserver:\n  port: 1\n',
