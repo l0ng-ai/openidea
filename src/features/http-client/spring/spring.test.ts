@@ -434,6 +434,17 @@ describe("server address", () => {
     expect(host("${PORT:${SERVER_PORT}}", "${BASE:/${NAME}}")).toBe("http://localhost:8080");
   });
 
+  it("reads relaxed Spring Boot names before falling back to a lower-priority file", () => {
+    const base = parseProperties("server.port=8443\nserver.servlet.context-path=/base\n");
+    const profile = parseYaml(
+      "server:\n  servlet:\n    contextPath: /shop\n  ssl:\n    key_store: classpath:shop.p12\n",
+    );
+    expect(hostFromConfig([profile, base])).toBe("https://localhost:8443/shop");
+    expect(hostFromConfig([parseProperties("server.servlet.context_path=/api")])).toBe("http://localhost:8080/api");
+    expect(hostFromConfig([parseProperties("spring.webflux.basepath=/rx")])).toBe("http://localhost:8080/rx");
+    expect(hostFromConfig([parseProperties("server.servlet.context.path=/extra")])).toBe("http://localhost:8080");
+  });
+
   it("uses https for a key store unless server.ssl.enabled is false", () => {
     const keyStore = "server.port=8443\nserver.ssl.key-store=classpath:keystore.p12\n";
     expect(hostFromConfig([parseProperties(keyStore)])).toBe("https://localhost:8443");
