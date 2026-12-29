@@ -1,0 +1,39 @@
+package openidea:plugin@1.27.0;
+
+/// APIs other plugins expose (`[[exports]]`), listed under `apis` in `[[depends]]` (API 1.27).
+interface plugin-apis {
+    use types.{error};
+    use workspace.{project};
+
+    /// Calls `method` of `api` (`acme.orm.entities`) and returns its answer as JSON.
+    /// `params` is JSON, or none. Requires `plugin:<api>`, which the user grants, and a
+    /// trusted project.
+    ///
+    /// `denied` when `[[depends]]` does not list the API or the user has not granted it.
+    /// `not-found` when the plugin is not installed, is switched off or cannot run, or has
+    /// no such API, version or method. An error the API itself returns is passed on.
+    ///
+    /// The other plugin starts if it has to. The call ends with the invocation's
+    /// cancellation and time budget. At most 1 MiB of params and 4 MiB of answer.
+    call: func(project: borrow<project>, api: string, method: string, params: option<string>) -> result<string, error>;
+}
+
+/// Answers calls to the plugin's own `[[exports]]` (API 1.27). While it answers, the plugin
+/// has only the capabilities that export lists under `uses`: anything else is `denied`.
+interface api-provider {
+    use types.{error};
+    use workspace.{project};
+
+    /// `caller` is the calling plugin's id, set by the host. `api` and `method` are declared
+    /// ones. `params` is JSON, and so must the answer be. No window: nothing can be asked.
+    call: func(project: borrow<project>, caller: string, api: string, method: string, params: option<string>) -> result<string, error>;
+}
+
+world api-provider-exports {
+    export api-provider;
+}
+
+world plugin-api-provider {
+    include plugin;
+    export api-provider;
+}
