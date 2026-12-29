@@ -76,6 +76,17 @@
   }
 }
 @container (max-width: 268px) {
+  .switchers [data-vcs-fallback] {
+    flex: none;
+    justify-content: center;
+    width: var(--phone-hit, 44px);
+  }
+  .switchers [data-vcs-fallback] > :not([data-vcs-symbol]) {
+    display: none;
+  }
+  .switchers [data-vcs-fallback] > [data-vcs-symbol] {
+    display: flex;
+  }
   .switchers [data-phone-project-text] svg {
     display: none;
   }

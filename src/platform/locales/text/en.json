@@ -10044,5 +10044,9 @@
   "Upload paused because the remote file changed": "Upload paused because the remote file changed",
   "Overwrite Remote": "Overwrite Remote",
   "Deployment settings changed. Upload the file again.": "Deployment settings changed. Upload the file again.",
+  "Tap the checkmark to save. Closing discards your changes.": "Tap the checkmark to save. Closing discards your changes.",
+  "Change the app icon in the desktop IDE.": "Change the app icon in the desktop IDE.",
+  "Menu and window options apply to the desktop IDE.": "Menu and window options apply to the desktop IDE.",
+  "Configure external MCP servers for agents and OpenIDEA's built-in IDE MCP server.": "Configure external MCP servers for agents and OpenIDEA's built-in IDE MCP server.",
   "html": "html"
 }

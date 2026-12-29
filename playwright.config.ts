@@ -48,6 +48,7 @@ export default defineConfig({
         "gitInlineBlameLayout.spec.ts",
         "keptTabSpinner.spec.ts",
         "mobileAgentTasks.spec.ts",
+        "mobileSettings.spec.ts",
         "mobileWorkspaces.spec.ts",
         "runConfigScrollbarGutter.spec.ts",
       ],

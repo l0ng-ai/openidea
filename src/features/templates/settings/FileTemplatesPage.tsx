@@ -90,11 +90,18 @@ export function FileTemplatesPage() {
 function TemplateSplit({ list, children }: { list: ReactNode; children: ReactNode }) {
   return (
     <SplitGroup className={layout.split} orientation="horizontal" storageKey="openidea.settings.fileTemplates.panes.v1">
-      <SplitPanel id="file-template-list" defaultSize="30%" minSize="22%" maxSize="42%" className={layout.list}>
+      <SplitPanel
+        id="file-template-list"
+        title="Templates"
+        defaultSize="30%"
+        minSize="22%"
+        maxSize="42%"
+        className={layout.list}
+      >
         {list}
       </SplitPanel>
       <SplitHandle aria-label={tx("Resize file template panes")} />
-      <SplitPanel id="file-template-editor" minSize="58%" className={clsx(styles.editor, layout.editor)}>
+      <SplitPanel id="file-template-editor" title="Editor" minSize="58%" className={clsx(styles.editor, layout.editor)}>
         {children}
       </SplitPanel>
     </SplitGroup>

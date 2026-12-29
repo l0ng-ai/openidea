@@ -308,6 +308,23 @@ test("a target queued before subscription opens that request, not the first one 
   expect(await ipcCalls(page, "agent_respond")).toEqual([{ task: "retry", permission: 8, option: "once" }]);
 });
 
+test("a short phone viewport keeps pending approval actions above the keyboard", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 688 });
+  await openAgents(page);
+  await page.getByRole("button", { name: /Fix retry handling/ }).tap();
+  const detail = page.locator("[data-phone-detail]");
+  const input = detail.locator("[data-agent-composer] .cm-content");
+  await input.tap();
+  await page.evaluate(() => document.documentElement.setAttribute("data-keyboard", ""));
+  await page.setViewportSize({ width: 320, height: 420 });
+  await expect(input).toBeInViewport();
+  for (const name of ["Allow Once", "Decline"]) {
+    await expect(detail.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 0.99 });
+  }
+  await page.screenshot({ path: testInfo.outputPath("approval-keyboard.png"), animations: "disabled" });
+  expect(await ipcCalls(page, "agent_respond")).toEqual([]);
+});
+
 test("switching tasks preserves the reader’s place and never sends or stops a turn", async ({ page }) => {
   await openAgents(page);
   await page.evaluate(() => {

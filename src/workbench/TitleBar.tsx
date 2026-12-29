@@ -2,6 +2,7 @@ import { ContributedToolbar } from "./ContributedToolbar";
 import { useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { useActions } from "@/platform/actions";
+import { useTx } from "@/platform/i18n";
 import { isWebMode } from "@/platform/webBridge";
 import { shortcutLabel, useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
@@ -135,6 +136,7 @@ const VCS_FALLBACK_ACTIONS = ["vcs.createRepository", "vcs.clone", "vcs.localHis
 
 /** "Version Control ▾" shown while no VCS widget is contributed (project without a repository). */
 export function VcsFallback() {
+  const tx = useTx();
   const gitOn = useGitEnabled();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
@@ -151,10 +153,16 @@ export function VcsFallback() {
         ref={ref}
         variant="title"
         className={styles.widget}
+        data-vcs-fallback=""
+        tooltip="Version Control"
+        aria-label={tx("Version Control")}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
+        <span data-vcs-symbol="">
+          <Icon name="branch" size={16} />
+        </span>
         <span className={styles.widgetText} data-toolbar-label="">
           <T>Version Control</T>
         </span>
