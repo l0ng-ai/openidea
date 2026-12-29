@@ -85,6 +85,7 @@ export function ProjectButton() {
   const ref = useRef<HTMLButtonElement>(null);
   const actions = useActions((s) => s.actions);
   const Popup = useWorkbenchSlots((s) => s.projectPopup);
+  const projectMenu = useWorkbenchSlots((s) => s.projectMenu);
   const items = useMemo<MenuItem[]>(() => {
     const list: MenuItem[] = [];
     if (actions.has("file.newProject")) list.push({ kind: "action", action: "file.newProject", label: "New Project…" });
@@ -106,6 +107,11 @@ export function ProjectButton() {
         aria-haspopup={Popup ? "dialog" : "menu"}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
+        onContextMenu={(e) => {
+          if (!location || !projectMenu) return;
+          e.preventDefault();
+          showContextMenu(e, projectMenu({ path: location, name: label }));
+        }}
       >
         <span
           className={clsx(styles.avatar, remote && styles.avatarRemote)}
