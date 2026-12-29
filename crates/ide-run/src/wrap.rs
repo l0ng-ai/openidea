@@ -2,9 +2,12 @@
 //! resolving its directory and tools, and taking its command line apart.
 
 use crate::RunConfig;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 /// The configuration's working directory (relative ones against `root`).
 pub fn run_dir(root: &Path, config: &RunConfig) -> PathBuf {
@@ -101,17 +104,90 @@ pub fn find_tool(name: &str, config: &RunConfig, dir: &Path, root: &Path) -> Opt
     node_bin(name, dir, root).or_else(|| ide_core::process::find_executable(name, &search_path_in(config, dir)))
 }
 
-/// Whether `argv` runs and exits successfully (version probes); output is discarded.
+/// How long a successful [`probe`] is trusted before its tool is probed again.
+const PROBE_TTL: Duration = Duration::from_secs(60);
+
+/// What decides a probe's outcome: the resolved program, its arguments, the working directory
+/// and the environment (a `PATH` override, a project manager's variables).
+#[derive(Eq, Hash, PartialEq)]
+struct ProbeKey {
+    program: PathBuf,
+    args: Vec<String>,
+    dir: PathBuf,
+    env: BTreeMap<String, String>,
+}
+
+/// Successful probes by [`ProbeKey`] and when they succeeded. Failures are never cached, so a
+/// tool installed after a failed probe is found at once.
+static PROBE_CACHE: LazyLock<Mutex<HashMap<ProbeKey, Instant>>> = LazyLock::new(Default::default);
+
+/// Whether `argv` runs and exits successfully (version probes); output is discarded. A successful
+/// probe is remembered for `PROBE_TTL` so repeated runs skip spawning the interpreter and its
+/// project manager resolving the environment again; a failure is not remembered.
 pub fn probe(argv: &[String], dir: &Path, config: &RunConfig) -> bool {
+    probe_at(argv, dir, config, None, Instant::now())
+}
+
+/// [`probe`] that counts a command still running after `timeout` as failed (a project manager
+/// syncing its environment can take seconds). Cached like [`probe`].
+pub fn probe_within(argv: &[String], dir: &Path, config: &RunConfig, timeout: Duration) -> bool {
+    probe_at(argv, dir, config, Some(timeout), Instant::now())
+}
+
+/// [`probe`] as of `now`, which tests control to check expiry without sleeping.
+fn probe_at(argv: &[String], dir: &Path, config: &RunConfig, timeout: Option<Duration>, now: Instant) -> bool {
     let Some((program, args)) = argv.split_first() else { return false };
-    let program = resolve(program, config, dir);
-    ide_core::process::prepare_tool(Command::new(program).current_dir(dir).envs(&config.env), None)
+    let key = ProbeKey {
+        program: resolve(program, config, dir),
+        args: args.to_vec(),
+        dir: dir.to_path_buf(),
+        env: config.env.clone(),
+    };
+    let cached = {
+        let cache = PROBE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.get(&key).is_some_and(|at| now.saturating_duration_since(*at) < PROBE_TTL)
+    };
+    if cached {
+        return true;
+    }
+    let ok = run_probe(&key.program, args, dir, config, timeout);
+    if ok {
+        let fresh = Instant::now();
+        let mut cache = PROBE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|_, at| fresh.saturating_duration_since(*at) < PROBE_TTL);
+        cache.insert(key, now);
+    }
+    ok
+}
+
+/// Runs a resolved `program` with `args` in `dir`, failing when it takes longer than `timeout`
+/// (if given).
+fn run_probe(program: &Path, args: &[String], dir: &Path, config: &RunConfig, timeout: Option<Duration>) -> bool {
+    let mut command = Command::new(program);
+    command.current_dir(dir).envs(&config.env);
+    let command = ide_core::process::prepare_tool(&mut command, None)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        .stderr(Stdio::null());
+    match timeout {
+        None => command.status().is_ok_and(|s| s.success()),
+        Some(timeout) => {
+            let Ok(mut child) = command.spawn() else { return false };
+            let deadline = Instant::now() + timeout;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => return status.success(),
+                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return false;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Like [`probe`], returning what a successful command printed.
@@ -384,5 +460,119 @@ mod tests {
         let sub = dir.path().join("pkg");
         std::fs::create_dir_all(&sub).unwrap();
         assert_eq!(go_module(&sub), Some(("example.com/m".into(), dir.path().to_path_buf())));
+    }
+
+    fn path(p: &Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    fn with_program(program: &str, args: &[&str]) -> Vec<String> {
+        std::iter::once(program.to_owned()).chain(args.iter().map(|a| a.to_string())).collect()
+    }
+
+    /// Writes `script` to `file`, executable on Unix.
+    fn write_script(file: &Path, script: &str) -> String {
+        std::fs::write(file, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path(file)
+    }
+
+    /// A fake tool at `dir/name` that appends a line to `counter` on each run and exits 0 when
+    /// `ok`, else 1.
+    fn fake_tool(dir: &Path, name: &str, counter: &Path, ok: bool) -> String {
+        let file = dir.join(if cfg!(windows) { format!("{name}.cmd") } else { name.to_owned() });
+        let script = if cfg!(windows) {
+            format!("@echo off\r\necho run>>\"{}\"\r\nexit /b {}\r\n", path(counter), u8::from(!ok))
+        } else {
+            format!("#!/bin/sh\necho run >> '{}'\nexit {}\n", path(counter), u8::from(!ok))
+        };
+        write_script(&file, &script)
+    }
+
+    fn run_count(counter: &Path) -> usize {
+        std::fs::read_to_string(counter).map_or(0, |text| text.lines().count())
+    }
+
+    #[test]
+    fn successful_probes_are_cached_and_failures_are_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = dir.path().join("runs");
+        let tool = fake_tool(dir.path(), "tool", &counter, true);
+        let config = cfg("t", &[]);
+        let argv = with_program(&tool, &["arg"]);
+        assert!(probe(&argv, dir.path(), &config));
+        assert!(probe(&argv, dir.path(), &config));
+        assert_eq!(run_count(&counter), 1, "the second probe comes from the cache");
+
+        // Another argument, environment or working directory is another probe.
+        assert!(probe(&with_program(&tool, &["other"]), dir.path(), &config));
+        assert_eq!(run_count(&counter), 2);
+        let mut other_env = config.clone();
+        other_env.env.insert("EXTRA".into(), "1".into());
+        assert!(probe(&argv, dir.path(), &other_env));
+        assert_eq!(run_count(&counter), 3);
+        let other_dir = tempfile::tempdir().unwrap();
+        assert!(probe(&argv, other_dir.path(), &config));
+        assert_eq!(run_count(&counter), 4);
+
+        // A missing tool is not cached either: once the script exists, the next probe runs it.
+        let late_counter = dir.path().join("late-runs");
+        let late = path(&dir.path().join(if cfg!(windows) { "late.cmd" } else { "late" }));
+        let late_argv = with_program(&late, &["arg"]);
+        assert!(!probe(&late_argv, dir.path(), &config));
+        assert_eq!(fake_tool(dir.path(), "late", &late_counter, true), late);
+        assert!(probe(&late_argv, dir.path(), &config));
+        assert_eq!(run_count(&late_counter), 1);
+
+        // A failure is not cached: once the tool succeeds, the next probe runs it and caches that.
+        let failing_counter = dir.path().join("failing-runs");
+        let failing = fake_tool(dir.path(), "failing", &failing_counter, false);
+        let failing_argv = with_program(&failing, &["arg"]);
+        assert!(!probe(&failing_argv, dir.path(), &config));
+        assert!(!probe(&failing_argv, dir.path(), &config));
+        assert_eq!(run_count(&failing_counter), 2, "a failed probe is tried again");
+        fake_tool(dir.path(), "failing", &failing_counter, true);
+        assert!(probe(&failing_argv, dir.path(), &config));
+        assert!(probe(&failing_argv, dir.path(), &config));
+        assert_eq!(run_count(&failing_counter), 3, "the success is cached");
+    }
+
+    #[test]
+    fn cached_probes_expire_after_the_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = dir.path().join("runs");
+        let tool = fake_tool(dir.path(), "tool", &counter, true);
+        let config = cfg("t", &[]);
+        let argv = with_program(&tool, &["arg"]);
+        let start = Instant::now();
+        assert!(probe_at(&argv, dir.path(), &config, None, start));
+        assert!(probe_at(&argv, dir.path(), &config, None, start + Duration::from_secs(1)));
+        assert_eq!(run_count(&counter), 1);
+        let expired = start + PROBE_TTL + Duration::from_secs(1);
+        assert!(probe_at(&argv, dir.path(), &config, None, expired));
+        assert_eq!(run_count(&counter), 2, "the tool is probed again once the entry expires");
+        assert!(probe_at(&argv, dir.path(), &config, None, expired + Duration::from_secs(1)));
+        assert_eq!(run_count(&counter), 2, "the refreshed success is cached");
+    }
+
+    #[test]
+    fn probe_within_limits_how_long_a_probe_may_take() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = dir.path().join("runs");
+        let tool = fake_tool(dir.path(), "tool", &counter, true);
+        let config = cfg("t", &[]);
+        let argv = with_program(&tool, &["arg"]);
+        assert!(probe_within(&argv, dir.path(), &config, Duration::from_secs(10)));
+        assert!(probe_within(&argv, dir.path(), &config, Duration::from_secs(10)));
+        assert_eq!(run_count(&counter), 1, "probe_within caches successes like probe");
+
+        let slow = dir.path().join(if cfg!(windows) { "slow.cmd" } else { "slow" });
+        let script = if cfg!(windows) { "@echo off\r\nping -n 6 127.0.0.1 >nul\r\n" } else { "#!/bin/sh\nsleep 5\n" };
+        let slow = write_script(&slow, script);
+        assert!(!probe_within(&with_program(&slow, &[]), dir.path(), &config, Duration::from_millis(100)));
     }
 }

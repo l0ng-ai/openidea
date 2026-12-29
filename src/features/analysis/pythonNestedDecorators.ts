@@ -26,6 +26,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -170,11 +171,7 @@ export function nestedDecoratorsFindings(state: EditorState, tree?: Tree): Neste
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
   const out: NestedDecoratorsFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name === "DecoratedStatement") visitDecorated(ref.node, doc, out);
-    },
-  });
+  for (const node of nodesNamed(tree, "DecoratedStatement")) visitDecorated(node, doc, out);
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

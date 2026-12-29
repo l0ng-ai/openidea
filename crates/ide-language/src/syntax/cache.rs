@@ -6,7 +6,7 @@
 //! parse instead of a full one.
 
 use super::{
-    Grammar, MAX_PARSE_BYTES, ParsedTree, SpellingRegion, Syntax, SyntaxHighlights, TreeError, outline,
+    Grammar, MAX_PARSE_BYTES, ParsedTree, PythonFacts, SpellingRegion, Syntax, SyntaxHighlights, TreeError, outline,
     parse_cancellable, selection,
 };
 use crate::FoldRange;
@@ -214,6 +214,15 @@ impl SyntaxCache {
                 .or_else(|| self.syntax.builtin_outline(lang, text))
             },
         )
+    }
+
+    /// Python class facts from the cached tree, like [`Self::outline`]: an edit costs an
+    /// incremental re-parse instead of a full one.
+    pub fn python_facts(&self, doc: DocId, lang: &LanguageId, version: u32, text: &str) -> PythonFacts {
+        self.with_tree(doc, lang, version, text, |g, tree, text| {
+            (g.spec.name == "python").then(|| super::python_facts::extract(tree, text))
+        })
+        .unwrap_or_default()
     }
 
     /// The memoized folding ranges, shared like [`Self::outline`].
@@ -542,6 +551,54 @@ mod tests {
         assert_eq!(stats.incremental_parses, 60);
         assert!(stats.hits >= 120);
         assert_eq!((stats.documents, stats.trees), (1, 1));
+    }
+
+    #[test]
+    fn python_facts_match_full_parse_through_edits() {
+        let python = LanguageId::new("python");
+        let src = "class Base(ABC):\n    pass\n\nclass Child(Base):\n    def __init__(self, x):\n        self.x = x\n\n    def run(self):\n        return self.x\n";
+        let cache = cache();
+        let id = DocId::next();
+        let mut doc = Document::new(src);
+        cache.open(id, &python, doc.version());
+        let check = |doc: &Document, round: &str| {
+            let text = doc.text();
+            let cached = cache.python_facts(id, &python, doc.version(), &text);
+            assert_eq!(cached, cache.syntax().python_facts(&python, &text), "{round}");
+        };
+        let first = cache.python_facts(id, &python, doc.version(), &doc.text());
+        assert_eq!(first.classes.len(), 2);
+        assert_eq!(first.classes[1].bases, ["Base"]);
+        assert_eq!(first.classes[1].methods.len(), 2);
+        assert_eq!(first.classes[1].attributes, ["x"]);
+        check(&doc, "open");
+
+        // Each edit changes the facts and keeps the module parseable.
+        let extra = "class Extra(pkg.Mixin):\n    pass\n\n";
+        let edits = edit(&mut doc, 0, 0, extra);
+        cache.edit(id, doc.version(), &edits);
+        check(&doc, "prepend class");
+        let end = doc.len_utf16();
+        let edits = edit(&mut doc, end, end, "\n    def stop(self):\n        self.stopped = True\n");
+        cache.edit(id, doc.version(), &edits);
+        check(&doc, "add method");
+        let at = doc.text().find("    def run(self):\n").unwrap() as u32;
+        let edits = edit(&mut doc, at, at, "    # noinspection ALL\n");
+        cache.edit(id, doc.version(), &edits);
+        check(&doc, "add suppression");
+        let end = doc.len_utf16();
+        let edits = edit(&mut doc, end, end, "\ndef helper():\n    Base = 1\n");
+        cache.edit(id, doc.version(), &edits);
+        check(&doc, "add shadowing");
+        let edits = edit(&mut doc, 0, extra.len() as u32, "");
+        cache.edit(id, doc.version(), &edits);
+        check(&doc, "remove class");
+
+        let stats = cache.stats();
+        assert_eq!(stats.full_parses, 1, "{stats:?}");
+        assert_eq!(stats.incremental_parses, 5, "{stats:?}");
+        // A non-Python language has no facts.
+        assert_eq!(cache.python_facts(DocId::next(), &rust(), 0, "class C {}"), PythonFacts::default());
     }
 
     #[test]

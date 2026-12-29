@@ -1929,11 +1929,18 @@ pub fn configure_server_with_trust(
         }
     }
 
+    // Walks the project, so only for the server whose Vue support it decides.
+    let vue_pkg = if name == "vtsls" {
+        vue_plugin_package(root, server_root, s, trusted).filter(|_| vue::used(server_root, ts_root))
+    } else {
+        None
+    };
     if let Some(lib) = tsdk_in(root, ts_root, server_root, s, trusted) {
         let lib_s = lib.to_string_lossy().into_owned();
         match name {
             // vtsls keeps its bundled TypeScript unless told to use the configured one.
-            "vtsls" => merge_init_options(
+            // The Vue plugin loads in an older one, but its templates lose their types.
+            "vtsls" if vue_pkg.is_none() || vue_tsdk_compatible(&lib, s, (5, 0)) => merge_init_options(
                 cfg,
                 json!({ "typescript": { "tsdk": lib_s }, "vtsls": { "autoUseWorkspaceTsdk": true } }),
             ),
@@ -1943,18 +1950,13 @@ pub fn configure_server_with_trust(
             _ => {}
         }
     }
-    let vue_command = s.tool_path(vue::SERVER).and_then(|p| setting_path(root, p));
-    let vue_command = vue_command.as_deref().map_or(vue::SERVER.into(), Path::to_string_lossy);
-    let vue_pkg = vue::server_package(&vue_command, &search_path());
-    // Walks the project, so only for the server whose Vue support it decides.
-    let is_vue = name == "vtsls" && vue_pkg.is_some() && vue::used(server_root, ts_root);
     // TypeScript 7 serves LSP itself: it replaces the tsserver-based server, whose plugin
     // host goes away with it. The Vue language server's `@vue/typescript-plugin` loads into
     // that host, so a Vue project that has the server keeps the vtsls route and its `.vue`
     // support; elsewhere the native server still wins. Svelte's `typescript-svelte-plugin`
     // doesn't: `.svelte` files work without it, so the TypeScript 7 the user chose stays.
     if matches!(name, "vtsls" | "typescript-language-server")
-        && !is_vue
+        && vue_pkg.is_none()
         && let Some(native) = native_tsdk_in(root, ts_root, server_root, s, trusted)
     {
         cfg.command = native.to_string_lossy().into_owned();
@@ -1968,7 +1970,7 @@ pub fn configure_server_with_trust(
         cfg.tsserver_project = false;
         return;
     }
-    if is_vue && let Some(vue) = vue_pkg {
+    if let Some(vue) = vue_pkg {
         let plugin = vue::tsserver_plugin(&vue);
         merge_init_options(cfg, json!({ "vtsls": { "tsserver": { "globalPlugins": [plugin] } } }));
         cfg.tsserver_project_extras.extensions = vec![vue::EXTENSION.into()];
@@ -2386,6 +2388,34 @@ pub fn server_protocol_overrides(cfg: &mut LanguageServerConfig, s: &Settings) {
     }
 }
 
+/// Look up the server as the launcher does, with the selected or pinned Node first.
+fn vue_server_package(root: &Path, server_root: &Path, s: &Settings, command: &str) -> Option<PathBuf> {
+    let search = node_dir(root, s).map_or_else(search_path, |bin| path_with(&[&bin]).into());
+    let bin = ide_core::tool_path::find_command(command, &search, server_root)?;
+    vue::server_package(&bin.to_string_lossy(), &search)
+}
+
+/// vtsls needs the plugin from the same install. Keep the Tools / PATH lookup
+/// for wrappers outside the package and never load a plugin from an untrusted pin.
+fn vue_plugin_package(root: &Path, server_root: &Path, s: &Settings, trusted: bool) -> Option<PathBuf> {
+    let server = s.language_servers.get(vue::SERVER);
+    let command = |name: &str| tool_command(root, s, name).unwrap_or_else(|| name.into());
+    let fallback = || vue::server_package(&command(vue::SERVER).to_string_lossy(), &search_path());
+    if !trusted || server.is_some_and(|ls| !ls.enabled) {
+        return fallback();
+    }
+    let name = server.and_then(|ls| non_empty(&ls.command)).unwrap_or(vue::SERVER);
+    vue_server_package(root, server_root, s, &command(name).to_string_lossy()).or_else(fallback)
+}
+
+/// Whether Vue's tooling works on `lib`. Only Auto turns down a known older version.
+fn vue_tsdk_compatible(lib: &Path, s: &Settings, minimum: (u64, u64)) -> bool {
+    !matches!(s.languages.typescript.version.trim(), "" | "auto")
+        || crate::discover::typescript_version(lib)
+            .and_then(|v| semver::Version::parse(&v).ok())
+            .is_none_or(|v| (v.major, v.minor) >= minimum)
+}
+
 /// vue-language-server loads TypeScript as a library (`--tsdk`, else its own
 /// `require('typescript')`): the selected version, else its own, else the
 /// project's — whichever still has the language-service API.
@@ -2397,10 +2427,13 @@ fn configure_vue_typescript(
     s: &Settings,
     trusted: bool,
 ) {
-    let selected = tsdk_in(root, ts_root, server_root, s, trusted).filter(|l| has_ts_api(l));
-    let package = vue::server_package(&cfg.command, &search_path());
-    let own = package.as_deref().and_then(own_typescript);
-    let workspace = || trusted.then(|| workspace_tsdk_in(ts_root, server_root)).flatten().filter(|l| has_ts_api(l));
+    // The server reads ts.server.protocol from typescript.js, which has it since 5.3.
+    let usable = |lib: &PathBuf| has_ts_api(lib) && vue_tsdk_compatible(lib, s, (5, 3));
+    let selected = tsdk_in(root, ts_root, server_root, s, trusted).filter(usable);
+    let package = vue_server_package(root, server_root, s, &cfg.command)
+        .or_else(|| vue::server_package(&cfg.command, &search_path()));
+    let own = package.as_deref().and_then(own_typescript).filter(usable);
+    let workspace = || trusted.then(|| workspace_tsdk_in(ts_root, server_root)).flatten().filter(usable);
     let lib = match selected {
         Some(lib) => Some(lib),
         None if own.is_some() => None,
@@ -3421,6 +3454,63 @@ mod maven_linkage_tests {
         let mut native = vtsls();
         native.tsserver_project = false;
         assert!(!configure_tsconfig_plugins(&mut native, &root, &data));
+    }
+
+    fn vue_install(prefix: &Path) -> (PathBuf, PathBuf) {
+        let bin = crate::tests::npm_shim(&prefix.join("bin"), vue::SERVER);
+        let package = prefix.join("lib").join("node_modules").join("@vue/language-server");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("package.json"), "{}").unwrap();
+        (bin, package)
+    }
+
+    #[test]
+    fn vtsls_finds_vue_beside_the_selected_node() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let node = root.join("node");
+        let (_, package) = vue_install(&node);
+        let mut s = Settings::default();
+        s.languages.node.interpreter = node.join("bin").join(exe("node")).to_string_lossy().into_owned();
+        let native = workspace_typescript_7(root, &mut s);
+        let mut plain = crate::tests::server("vtsls");
+        configure_server(&mut plain, root, root, &s);
+        assert_eq!(Path::new(&plain.command), native);
+
+        std::fs::write(root.join("Panel.vue"), "<template/>").unwrap();
+        let mut cfg = crate::tests::server("vtsls");
+        configure_server(&mut cfg, root, root, &s);
+        assert_eq!(cfg.command, "vtsls");
+        assert_eq!(global_plugins(&cfg).unwrap()[0], vue::tsserver_plugin(&package));
+    }
+
+    #[test]
+    fn vtsls_finds_vue_at_the_language_server_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("Panel.vue"), "<template/>").unwrap();
+        let mut s = Settings::default();
+        let (tool, tools_package) = vue_install(&root.join("tools"));
+        s.tools
+            .insert(vue::SERVER.into(), ide_core::settings::ToolSettings { path: tool.to_string_lossy().into_owned() });
+        let (command, package) = vue_install(&root.join("other"));
+        let plugin = |s: &Settings| {
+            let mut cfg = crate::tests::server("vtsls");
+            configure_server(&mut cfg, root, root, s);
+            global_plugins(&cfg).unwrap()[0].clone()
+        };
+        s.language_servers.entry(vue::SERVER.into()).or_default().command = command.to_string_lossy().into_owned();
+        assert_eq!(plugin(&s), vue::tsserver_plugin(&package));
+        let default = vue::tsserver_plugin(&tools_package);
+        s.language_servers.get_mut(vue::SERVER).unwrap().enabled = false;
+        assert_eq!(plugin(&s), default);
+        let entry = s.language_servers.get_mut(vue::SERVER).unwrap();
+        entry.enabled = true;
+        entry.command = "  ".into();
+        assert_eq!(plugin(&s), default);
+        let wrapper = crate::tests::npm_shim(root, "wrapper");
+        s.language_servers.get_mut(vue::SERVER).unwrap().command = wrapper.to_string_lossy().into_owned();
+        assert_eq!(plugin(&s), default);
     }
 
     #[test]

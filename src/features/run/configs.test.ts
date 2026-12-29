@@ -660,9 +660,9 @@ describe("categoryOf", () => {
 });
 
 describe("configIcon", () => {
-  it("shows the Gleam icon for gleam run and the test icon for gleam test", () => {
+  it("shows the Gleam icon for gleam run and gleam test", () => {
     expect(configIcon(cfg({ id: "gleam:run", kind: "gleam" }))).toBe("file-gleam");
-    expect(configIcon(cfg({ id: "gleam:test", kind: "gleam", isTest: true }))).toBe("check");
+    expect(configIcon(cfg({ id: "gleam:test", kind: "gleam", isTest: true }))).toBe("file-gleam");
   });
 });
 

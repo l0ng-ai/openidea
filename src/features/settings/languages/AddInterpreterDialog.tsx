@@ -4,8 +4,8 @@
  * On Windows with WSL, also a Python in a WSL distribution: it becomes a WSL run target.
  */
 import { isCancelled } from "@/platform/ipc";
-import { useEffect, useId, useMemo, useState } from "react";
-import { Checkbox, Dialog, IconButton, Input, Select, Spinner, type SelectOption, T } from "@/ui";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Checkbox, Dialog, IconButton, Input, Menu, type MenuItem, Select, Spinner, type SelectOption, T } from "@/ui";
 import { Icon, type IconName } from "@/ui/icons";
 import { hatchEnvs, pythonInterpreter, rememberSdk, wslDistros, wslPythons, type Sdk, type VenvTool } from "./api";
 import { startCreateVenv } from "./createVenvTask";
@@ -73,6 +73,8 @@ export function AddInterpreterDialog({
   const [hatchEnv, setHatchEnv] = useState<string | null>(null);
   const [existing, setExisting] = useState<string | null>(null);
   const [browsed, setBrowsed] = useState<Sdk[]>([]);
+  const [browseMenu, setBrowseMenu] = useState(false);
+  const browseAnchor = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState<{ cancel: () => void } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const ids = { base: useId(), location: useId(), existing: useId(), distro: useId(), wslPython: useId() };
@@ -172,6 +174,23 @@ export function AddInterpreterDialog({
         if (!cancelled) setBusy(null);
       });
   };
+
+  const browseExisting = async (directory: boolean) => {
+    const p = await choosePath(
+      directory
+        ? { directory: true, title: "Select Python Environment Folder", defaultPath: root }
+        : { directory: false, title: "Select Python Interpreter", defaultPath: root },
+    );
+    if (p)
+      checkExisting(p, (sdk) => {
+        setBrowsed((current) => [sdk, ...current.filter((s) => s.path !== sdk.path)]);
+        setExisting(sdk.path);
+      });
+  };
+  const browseItems: MenuItem[] = [
+    { label: "Python Executable…", icon: "file-python", run: () => void browseExisting(false) },
+    { label: "Virtualenv Folder…", icon: "folder-open", run: () => void browseExisting(true) },
+  ];
 
   useEffect(() => {
     let live = true;
@@ -498,24 +517,28 @@ export function AddInterpreterDialog({
                   onChange={setExisting}
                   placeholder={loading ? "Detecting…" : "Select an interpreter"}
                   aria-label="Interpreter"
+                  searchable
+                  customOption={(query) => ({ value: query, label: query, verbatim: true })}
+                  renderValue={(option) =>
+                    option?.label ?? existing ?? tx(loading ? "Detecting…" : "Select an interpreter")
+                  }
                 />
                 <IconButton
+                  ref={browseAnchor}
                   icon="folder-open"
                   size="small"
                   title="Browse…"
                   disabled={!!busy}
-                  onClick={async () => {
-                    const p = await choosePath({
-                      directory: true,
-                      title: "Select Python Environment Folder",
-                      defaultPath: root,
-                    });
-                    if (p)
-                      checkExisting(p, (sdk) => {
-                        setBrowsed((current) => [sdk, ...current.filter((s) => s.path !== sdk.path)]);
-                        setExisting(sdk.path);
-                      });
-                  }}
+                  aria-haspopup="menu"
+                  aria-expanded={browseMenu}
+                  onClick={() => setBrowseMenu((open) => !open)}
+                />
+                <Menu
+                  open={browseMenu}
+                  onClose={() => setBrowseMenu(false)}
+                  anchor={browseAnchor}
+                  items={browseItems}
+                  aria-label={tx("Browse…")}
                 />
               </div>
             </>

@@ -1052,6 +1052,8 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
       catalog,
     });
     if (!candidates.length) return null;
+    // The editor's relevance sort reads sortText instead of CodeMirror's boost.
+    const hasJoins = candidates.some((c) => c.kind === "join");
     return {
       from: analysis.prefix.from,
       options: candidates.map((c) => ({
@@ -1061,6 +1063,7 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
         icon: iconOf(c),
         type: c.kind === "keyword" ? "keyword" : c.kind,
         boost: Math.max(-99, Math.min(99, c.boost)),
+        sortText: hasJoins ? String(c.kind === "join" ? 100 - c.boost : 100).padStart(3, "0") + c.label : undefined,
         info: c.doc ? () => docNode(c.doc!) : undefined,
         apply: applyCandidate(c, driver, sql),
       })),

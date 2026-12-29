@@ -16,6 +16,7 @@
     "src/editor/core/cm/astro/parser*.ts",
     "src/editor/core/cm/django/parser*.ts",
     "src/editor/core/cm/freemarker/parser*.ts",
+    "src/editor/core/cm/go/parser*.ts",
     "src/editor/core/cm/gohtml/parser*.ts",
     "src/editor/core/cm/gsp/parser*.ts",
     "src/editor/core/cm/twig/parser*.ts",

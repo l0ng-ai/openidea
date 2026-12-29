@@ -1,14 +1,14 @@
-/** Flask endpoint names in Python editors; loads with the first of them. */
+/** Flask endpoint names in Python and Jinja editors; loads with the first of them. */
 import { invalidateNavigationProviders, registerEditorContribution, registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
 import { onIdeEvent } from "@/platform/ipc";
-import { urlForCompletionExtension, urlForNavigation } from "./urlFor";
+import { isUrlForLanguage, urlForCompletionExtension, urlForNavigation } from "./urlFor";
 
 export function activate(): () => void {
   const disposers = [
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
-      if (!doc || doc.virtual || doc.language !== "python") return null;
+      if (!doc || doc.virtual || !isUrlForLanguage(doc.language)) return null;
       const line = view.state.doc.lineAt(offset);
       // With what comes before the line: `url_for(` may end the one above.
       const base = Math.max(0, line.from - 200);

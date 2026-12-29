@@ -63,8 +63,15 @@ const DIALECTS: Record<string, Dialect> = {
   JSX: JSDOC,
   TSX: JSDOC,
   "Angular TypeScript": JSDOC,
+  Vue: JSDOC,
+  Svelte: JSDOC,
+  Astro: JSDOC,
+  HTML: JSDOC,
   PHP: PHPDOC,
 };
+
+/** Markup that embeds scripts: only their comments (`BlockComment`) can be doc comments, not a style's (`Comment`). */
+const SCRIPT_HOSTS = new Set(["Vue", "Svelte", "Astro", "HTML"]);
 
 const COMMENT = /comment/i;
 /** Indentation and the leading `*` of a comment line. */
@@ -94,6 +101,7 @@ function isMarkdownDocLine(state: EditorState, language: string, pos: number): b
 
 function isDocComment(state: EditorState, language: string, node: { name: string; from: number }): boolean {
   if (language === "Kotlin") return node.name === "docComment";
+  if (SCRIPT_HOSTS.has(language) && node.name !== "BlockComment") return false;
   return opensDoc(state.sliceDoc(node.from, node.from + 4)) || isMarkdownDocLine(state, language, node.from);
 }
 
