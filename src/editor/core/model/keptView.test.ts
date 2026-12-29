@@ -232,6 +232,19 @@ describe("a hidden tab's kept view", () => {
     expect(releaseKeptViews()).toBe(0);
   });
 
+  it("finishes a hidden redo even if its dirty notification mounts the view", async () => {
+    const { slot, model } = await open("/p/a.txt", "old");
+    const off = useDocMeta.subscribe(() => {
+      if (model.getMeta().dirty && !slot.view) slot.mount(document.body);
+    });
+    try {
+      slot.dispatchLocal({ changes: { from: 0, insert: "new " }, userEvent: "redo" });
+      expect(slot.view?.state.doc.toString()).toBe("new old");
+    } finally {
+      off();
+    }
+  });
+
   it("does not retain the old snapshot alongside a rebuilt view", async () => {
     const { slot, reload } = await open("/p/a.txt", "old");
     slot.mount(document.body);

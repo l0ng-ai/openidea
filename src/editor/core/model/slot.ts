@@ -538,7 +538,7 @@ export class EditorSlot {
     this.stored = tr.state;
     if (tr.docChanged) this.model.onLocal(tr.changes, this, restoresVcsText(tr), isRemote(tr));
     if (rewritesIndents(tr)) this.model.redetectIndent();
-    followLinkedSaveCleanup([tr], { state: this.stored, dispatch: (next) => this.dispatchLocal(next) });
+    followLinkedSaveCleanup([tr], { state: this.state, dispatch: (next) => this.dispatchLocal(next) });
   }
 
   /** Removes a composition's temporary preedit before the view is detached or discarded. */
