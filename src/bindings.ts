@@ -8078,7 +8078,10 @@ export type ArduinoSettings = {
 export type ArgumentValue = boolean | number | number | null | string;
 
 /**  Packaging artifact definition (Project Structure › Artifacts). */
-export type ArtifactConfig = {
+export type ArtifactConfig = ArtifactConfig_Serialize | ArtifactConfig_Deserialize;
+
+/**  Packaging artifact definition (Project Structure › Artifacts). */
+export type ArtifactConfig_Deserialize = {
 	name?: string,
 	kind?: ArtifactKind,
 	/**  Module relative path (`"."` for root module). */
@@ -8089,6 +8092,24 @@ export type ArtifactConfig = {
 	mainClass?: string,
 	/**  Project library names included in the packaged artifact (`WEB-INF/lib` or JAR manifest). */
 	includeLibraries?: string[],
+	/**  Extract included libraries into the target JAR instead of copying them next to it and linking via `Class-Path`. */
+	extractLibraries?: boolean,
+};
+
+/**  Packaging artifact definition (Project Structure › Artifacts). */
+export type ArtifactConfig_Serialize = {
+	name: string,
+	kind: ArtifactKind,
+	/**  Module relative path (`"."` for root module). */
+	module: string,
+	/**  Output directory (relative to project root or absolute). */
+	outputDirectory: string,
+	/**  Main class for executable JAR artifacts. */
+	mainClass: string,
+	/**  Project library names included in the packaged artifact (`WEB-INF/lib` or JAR manifest). */
+	includeLibraries: string[],
+	/**  Extract included libraries into the target JAR instead of copying them next to it and linking via `Class-Path`. */
+	extractLibraries?: boolean,
 };
 
 /**  `groupId:artifactId` of a dependency. */
@@ -20650,7 +20671,7 @@ export type ProjectStructureSettings_Deserialize = {
 	/**  Module framework facets (`web`, `spring`, `jpa`). */
 	facets?: FacetConfig_Deserialize[],
 	/**  Packaging artifacts (`jar`, `war`, `warExploded`). */
-	artifacts?: ArtifactConfig[],
+	artifacts?: ArtifactConfig_Deserialize[],
 };
 
 export type ProjectStructureSettings_Serialize = {
@@ -20688,7 +20709,7 @@ export type ProjectStructureSettings_Serialize = {
 	/**  Module framework facets (`web`, `spring`, `jpa`). */
 	facets: FacetConfig_Serialize[],
 	/**  Packaging artifacts (`jar`, `war`, `warExploded`). */
-	artifacts: ArtifactConfig[],
+	artifacts: ArtifactConfig_Serialize[],
 };
 
 export type ProjectUpdateTarget = {
