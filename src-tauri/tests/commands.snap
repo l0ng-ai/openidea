@@ -804,6 +804,7 @@ plugin_log_tab_spawn                         trusted            desktop      bin
 plugin_market                                always             desktop      bindings async
 plugin_market_download                       always             desktop      bindings async
 plugin_market_install_set                    always             desktop      bindings async
+plugin_market_read_at                        always             desktop      bindings sync
 plugin_market_screenshots                    always             desktop      bindings async
 plugin_market_url                            always             desktop      bindings sync
 plugin_navigation_files                      trusted            project_host bindings async

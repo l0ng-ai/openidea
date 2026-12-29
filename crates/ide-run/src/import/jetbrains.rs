@@ -1122,8 +1122,12 @@ impl Cx<'_> {
 
     fn django_server(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
         let (exe, mut args, dir, cwd) = self.interpreter(c, ignored)?;
-        args.push(self.manage_py(&dir)?);
+        let manage = self.manage_py(&dir)?;
         let custom = if c.flag("useCustomRunCommand") { self.text(c.option("customRunCommand"))? } else { None };
+        // The Django server form runs `manage.py runserver` from the working directory; another
+        // script or command stays a Python run.
+        let kind = if custom.is_none() && manage == "manage.py" { "django" } else { "python" };
+        args.push(manage);
         args.push(custom.unwrap_or_else(|| "runserver".into()));
         let port = self.text(c.option("port"))?;
         match (self.text(c.option("host"))?, port) {
@@ -1140,7 +1144,7 @@ impl Cx<'_> {
                 ignored.push(key.into());
             }
         }
-        let mut rc = config(name, "python", exe, args, Some("debugpy"));
+        let mut rc = config(name, kind, exe, args, Some("debugpy"));
         rc.cwd = cwd.map(Into::into);
         self.python_env(c, &mut rc, ignored)?;
         Ok(rc)

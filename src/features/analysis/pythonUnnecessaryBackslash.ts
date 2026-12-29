@@ -80,12 +80,22 @@ function needsSpace(before: string | undefined, after: string | undefined): bool
   return (before === "." && digit(after)) || (digit(before) && after === ".");
 }
 
+/** Whether any line ends with a backslash continuation (a `\` right before the line break). */
+function hasTrailingBackslash(doc: Text): boolean {
+  for (const line of doc.iterLines()) {
+    // A line can keep the `\r` of a `\r\n` line break at its end.
+    const end = line.endsWith("\r") ? line.length - 1 : line.length;
+    if (line[end - 1] === "\\") return true;
+  }
+  return false;
+}
+
 /**
  * Backslash line continuations inside brackets of `state`, in source order. Python joins the
  * lines inside any `()`, `[]` or `{}` already, so the backslash is redundant there.
  */
 export function unnecessaryBackslashFindings(state: EditorState, tree?: Tree): UnnecessaryBackslashFinding[] {
-  if (state.doc.length > MAX_LENGTH) return [];
+  if (state.doc.length > MAX_LENGTH || !hasTrailingBackslash(state.doc)) return [];
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   // Past the parsed part, strings and comments are not known yet.
   const text = state.doc.sliceString(0, tree.length);
