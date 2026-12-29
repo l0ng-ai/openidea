@@ -15,7 +15,8 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
-import { collectBindings } from "./pythonShadowingBuiltins";
+import { fileBoundNames } from "./pythonBoundNames";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import { latestSyntaxFacts, pythonSyntaxInspection, pythonSyntaxExtensions } from "./pythonSyntaxRunner";
 
@@ -208,90 +209,29 @@ function targetUsed(node: SyntaxNode, name: string, doc: Text): boolean {
   return false;
 }
 
-/** Names bound by an import statement, in the way Python binds them. */
-function importNames(statement: SyntaxNode, doc: Text): string[] {
-  const children = childrenOf(statement);
-  let importAt = -1;
-  let fromImport = false;
-  for (let i = 0; i < children.length; i++) {
-    const text = doc.sliceString(children[i]!.from, children[i]!.to);
-    if (text === "from") fromImport = true;
-    else if (text === "import") {
-      importAt = i;
-      break;
-    }
-  }
-  if (importAt < 0) return [];
-  const segments: SyntaxNode[][] = [[]];
-  for (let i = importAt + 1; i < children.length; i++) {
-    const child = children[i]!;
-    if (doc.sliceString(child.from, child.to) === ",") {
-      segments.push([]);
-      continue;
-    }
-    segments[segments.length - 1]!.push(child);
-  }
-  const out: string[] = [];
-  for (const segment of segments) {
-    if (!segment.length) continue;
-    const asAt = segment.findIndex((child) => doc.sliceString(child.from, child.to) === "as");
-    if (asAt >= 0) {
-      const alias = segment.slice(asAt + 1).find((child) => child.name === "VariableName");
-      if (alias) out.push(doc.sliceString(alias.from, alias.to));
-      continue;
-    }
-    if (fromImport || segment.some((child) => child.name === "VariableName")) {
-      const first = segment.find((child) => child.name === "VariableName");
-      if (first) out.push(doc.sliceString(first.from, first.to));
-    }
-  }
-  return out;
-}
-
-/** Names the file binds or imports anywhere, so a user-defined Exception is not reported. */
-function boundNames(tree: Tree, doc: Text): Set<string> {
-  const names = new Set<string>();
-  for (const binding of collectBindings(tree, doc)) names.add(binding.name);
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name === "ImportStatement") {
-        for (const name of importNames(ref.node, doc)) names.add(name);
-      } else if (ref.name === "VariableName") {
-        const parent = ref.node.parent?.name;
-        if (parent === "CapturePattern" || parent === "TypeParam" || parent === "TypeDefinition")
-          names.add(doc.sliceString(ref.from, ref.to));
-      }
-    },
-  });
-  return names;
-}
-
 /** Overly broad `except` clauses in `state`, in source order. */
 export function broadExceptionFindings(state: EditorState, tree?: Tree): BroadExceptionFinding[] {
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
-  const bound = boundNames(tree, doc);
+  const bound = fileBoundNames(tree, doc);
   const findings: BroadExceptionFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name !== "TryStatement") return;
-      for (const clause of exceptClauses(ref.node)) {
-        if (reRaises(clause.body)) continue;
-        if (!clause.exception) {
-          findings.push({ from: clause.keyword.from, to: clause.keyword.to });
-          continue;
-        }
-        if (clause.exception.name !== "VariableName") continue;
-        const name = doc.sliceString(clause.exception.from, clause.exception.to);
-        if (!BROAD_NAMES.has(name) || bound.has(name)) continue;
-        if (clause.target) {
-          const target = doc.sliceString(clause.target.from, clause.target.to);
-          if (targetUsed(clause.body, target, doc)) continue;
-        }
-        findings.push({ from: clause.exception.from, to: clause.exception.to });
+  for (const node of nodesNamed(tree, "TryStatement")) {
+    for (const clause of exceptClauses(node)) {
+      if (reRaises(clause.body)) continue;
+      if (!clause.exception) {
+        findings.push({ from: clause.keyword.from, to: clause.keyword.to });
+        continue;
       }
-    },
-  });
+      if (clause.exception.name !== "VariableName") continue;
+      const name = doc.sliceString(clause.exception.from, clause.exception.to);
+      if (!BROAD_NAMES.has(name) || bound.has(name)) continue;
+      if (clause.target) {
+        const target = doc.sliceString(clause.target.from, clause.target.to);
+        if (targetUsed(clause.body, target, doc)) continue;
+      }
+      findings.push({ from: clause.exception.from, to: clause.exception.to });
+    }
+  }
   return findings.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
