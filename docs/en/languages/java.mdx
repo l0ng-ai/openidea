@@ -5,6 +5,10 @@ description: "How OpenIDEA provides code insight, builds, runs, tests and debugs
 
 OpenIDEA uses `java-analyzer` by default for Java code insight. Kotlin uses JetBrains Kotlin LSP. Maven and Gradle projects are imported automatically, and run, test and debug work through the same run configurations for both languages. See the [support matrix](/en/languages/index) for how this compares with other languages.
 
+## Creating a Maven project from an archetype
+
+**File › New Project › Maven Archetype** (under Java) generates a project with `mvn archetype:generate`. The **Archetype** list merges the archetypes built into the IDE, the `archetype-catalog.xml` files in `~/.m2` and the local repository, and the catalog on Maven Central (downloaded at most once a day and cached). Pick one, or choose **Custom…** and type the archetype's own groupId, artifactId and version. The project's **Group**, **Artifact**, **Version** and **Package** are the generated POM's coordinates, not the archetype's. The form needs `mvn` 3.6.3 or later on the `PATH`; archetype-defined properties beyond these take their defaults in the non-interactive run.
+
 ## Language servers
 
 | Language               | Server                                    | Fallback                                                           | Debugger                                                                |
