@@ -14,7 +14,8 @@ vi.mock("./mainToolbar", async (original) => ({
   ...(await original<typeof import("./mainToolbar")>()),
   readIconFile: io.read,
 }));
-const { MainToolbarDialogHost, showCustomizeToolbar } = await import("./MainToolbarDialog");
+const { CustomizeDialog, MainToolbarDialogHost, showCustomizeToolbar } = await import("./customizeToolbar");
+await CustomizeDialog.preload();
 
 const rowIcon = (list: HTMLElement, text: string) =>
   within(list).getByText(text).parentElement!.querySelector("svg")!.innerHTML;
