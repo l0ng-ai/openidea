@@ -5509,10 +5509,12 @@ dependencies = [
 name = "ide-scaffold"
 version = "0.1.64"
 dependencies = [
+ "dirs 6.0.0",
  "ide-core",
  "ide-tools",
  "ide-vcs",
  "insta",
+ "roxmltree",
  "serde",
  "serde_json",
  "specta",
