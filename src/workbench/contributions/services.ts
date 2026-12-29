@@ -28,6 +28,8 @@ export interface ServiceTreeItem {
   key: string;
   label: string;
   icon: string;
+  /** Shows a loading spinner instead of `icon` (e.g. while a service is starting). */
+  loading?: boolean;
   /** Grey text after the label (status, counts…). */
   detail?: string;
   /** Greyed label (stopped, not running). */

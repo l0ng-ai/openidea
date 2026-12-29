@@ -657,7 +657,8 @@ function MultiPushDialog({
       if (!alive) return;
       const fulfilled = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
       const loaded = fulfilled.map((r) => r.repo);
-      setRemotesOf(Object.fromEntries(fulfilled.map((r) => [r.repo.root, r.remotes])));
+      const remotes = Object.fromEntries(fulfilled.map((r) => [r.repo.root, r.remotes]));
+      setRemotesOf(remotes);
       setLoadErrors(
         selectedBranch || review || !loaded.length
           ? results.flatMap((r, index) =>
@@ -669,20 +670,18 @@ function MultiPushDialog({
       setRepos(list);
       // Push all checks what has outgoing commits, plus a new branch of the current repository;
       // Push… from one repository checks it unless it is up to date.
-      setChecked(
-        new Set(
-          list
-            .filter((r) => {
-              if (repositories) return true;
-              if (selected) return selected.includes(r.root) || (selected.includes(null) && r.root === current);
-              if (only !== undefined) return !hasNothingToPush(r);
-              const destination = r.choices?.destination?.selection;
-              const other = destination && `${destination.remote}/${destination.target}` !== r.branch.upstream;
-              return r.branch.upstream ? r.commits.length > 0 || other : r.root === current;
-            })
-            .map((r) => r.root),
-        ),
-      );
+      const initial = list.filter((r) => {
+        if (repositories) return true;
+        if (selected) return selected.includes(r.root) || (selected.includes(null) && r.root === current);
+        if (only !== undefined) return !hasNothingToPush(r);
+        const destination = r.choices?.destination?.selection;
+        const other = destination && `${destination.remote}/${destination.target}` !== r.branch.upstream;
+        return r.branch.upstream ? r.commits.length > 0 || other : r.root === current;
+      });
+      // Push all: a current repository without a remote would block pushing the others.
+      const withRemote = initial.filter((r) => remotes[r.root]?.length);
+      const pushAll = !repositories && !selected && only === undefined;
+      setChecked(new Set((pushAll && withRemote.length ? withRemote : initial).map((r) => r.root)));
     });
     return () => {
       alive = false;

@@ -51,20 +51,26 @@ export interface SyncHost {
 export type Scheduler = (fn: () => void) => void;
 
 /** Next animation frame, or a short timeout when frames are paused (window hidden or occluded). */
-export const frameScheduler: Scheduler = (fn) => {
-  if (typeof requestAnimationFrame !== "function") {
-    setTimeout(fn, 0);
-    return;
-  }
+export function frameScheduler(fn: () => void, delay = 50): () => void {
   let done = false;
-  const once = () => {
+  let frame: number | undefined;
+  const cancel = () => {
     if (done) return;
     done = true;
+    clearTimeout(timer);
+    if (frame !== undefined) cancelAnimationFrame(frame);
+  };
+  const once = () => {
+    if (done) return;
+    // A paused frame can keep the document alive long after the timeout has flushed it.
+    cancel();
     fn();
   };
-  requestAnimationFrame(once);
-  setTimeout(once, 50);
-};
+  const hasFrames = typeof requestAnimationFrame === "function";
+  const timer = setTimeout(once, hasFrames ? delay : 0);
+  if (hasFrames) frame = requestAnimationFrame(once);
+  return cancel;
+}
 
 export function toTextChanges(cs: ChangeSet): TextChange[] {
   const out: TextChange[] = [];

@@ -5539,6 +5539,7 @@ dependencies = [
  "ignore",
  "pep508_rs",
  "quick-xml 0.42.0",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",

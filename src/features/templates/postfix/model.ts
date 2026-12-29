@@ -1653,11 +1653,15 @@ export function findPostfixTarget(state: EditorState, pos: number, language: str
   }
 
   // Widen through the syntax tree: ancestors ending at the key (or the dot).
-  let n: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(state).resolveInner(dot, -1);
+  // A Go line that ends in a dot goes on in the next one, so there the tree is that of the text without the key.
+  const isGo = language === "go";
+  const tree = syntaxTree(isGo ? state.update({ changes: { from: dot, to: pos }, filter: false }).state : state);
+  const end = isGo ? dot : pos;
+  let n: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(dot, -1);
   while (n.parent && (n.from > start || n.to < dot)) n = n.parent;
   for (; n; n = n.parent) {
     if (STOP_NODE.test(n.name) || n.type.isError) break;
-    if (n.to < dot || n.to > pos) break;
+    if (n.to < dot || n.to > end) break;
     if (n.from >= start) continue;
     const textN = state.sliceDoc(n.from, dot).trim();
     if (!textN || KEYWORD_START.test(textN) || textN.endsWith(".")) break;

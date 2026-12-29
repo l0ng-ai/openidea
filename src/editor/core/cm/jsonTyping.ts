@@ -1,9 +1,10 @@
 /** Smart Keys › JSON: the comma Enter adds after a property, and the quotes `:` puts around its name. */
-import { insertNewlineAndIndent, insertNewlineKeepIndent } from "@codemirror/commands";
+import { insertNewlineKeepIndent } from "@codemirror/commands";
 import { syntaxTree } from "@codemirror/language";
 import { EditorSelection, Prec, type EditorState, type Extension, type Transaction } from "@codemirror/state";
 import { EditorView, type Command } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
+import { newlineAndIndent } from "./newline";
 
 export const JSON_LANGUAGES: ReadonlySet<string> = new Set(["json", "jsonc"]);
 
@@ -103,7 +104,7 @@ export function enterAfterJsonProperty(smartIndent: boolean): Command {
       filter: false,
     }).state;
     let newline: Transaction | undefined;
-    (smartIndent ? insertNewlineAndIndent : insertNewlineKeepIndent)({
+    (smartIndent ? newlineAndIndent : insertNewlineKeepIndent)({
       state: after,
       dispatch: (tr) => (newline = tr),
     });

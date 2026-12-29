@@ -682,6 +682,7 @@ mod tests {
             output_directory: "web/target/app".into(),
             main_class: String::new(),
             include_libraries: vec!["spring".into()],
+            extract_libraries: false,
         });
         assert_eq!(
             discover_artifacts(Path::new("/project"), &model, &settings),
