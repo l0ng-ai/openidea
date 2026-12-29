@@ -8330,6 +8330,32 @@ mod tests {
         assert!(on.projects.iter().any(|project| project.artifact_id == "jdk21"));
     }
 
+    #[test]
+    fn java_specification_version_activates_the_matching_maven_module() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "pom.xml",
+            r#"<project><groupId>demo</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+              <profiles>
+                <profile><id>legacy</id><activation><property><name>java.specification.version</name><value>1.8</value></property></activation>
+                  <modules><module>legacy</module></modules></profile>
+                <profile><id>modern</id><activation><property><name>java.specification.version</name><value>25</value></property></activation>
+                  <modules><module>modern</module></modules></profile>
+              </profiles>
+            </project>"#,
+        );
+        write(root, "legacy/pom.xml", "<project><artifactId>legacy</artifactId></project>");
+        write(root, "modern/pom.xml", "<project><artifactId>modern</artifactId></project>");
+        let modules = |jdk| load_with_linked_jdk(root, None, &[], jdk, &[]).projects[0].modules.clone();
+        assert_eq!(modules(Some(8)), ["legacy/pom.xml"]);
+        assert_eq!(modules(Some(25)), ["modern/pom.xml"]);
+        assert!(modules(None).is_empty());
+        write(root, ".mvn/maven.config", "-Djava.specification.version=1.8\n");
+        assert_eq!(modules(Some(25)), ["legacy/pom.xml"]);
+    }
+
     /// The `<os><family>` of the machine running the tests.
     fn os_family() -> &'static str {
         if cfg!(windows) {
