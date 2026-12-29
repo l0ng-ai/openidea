@@ -84,9 +84,13 @@ fn default_read_idle() -> Duration {
     DEFAULT_READ_IDLE
 }
 
-/// Idle wait until response headers arrive.
-fn header_read_idle(tags: &RequestTags) -> Duration {
-    tags.timeout.unwrap_or_else(default_read_idle)
+/// The slowest upload (bytes per second) the default wait for response headers leaves time for.
+const SLOWEST_UPLOAD: u64 = 16 * 1024;
+
+/// Wait until response headers arrive. It also covers sending the `uploaded` bytes of the body,
+/// which without `# @timeout` add the time they take over a slow connection.
+fn header_read_idle(tags: &RequestTags, uploaded: usize) -> Duration {
+    tags.timeout.unwrap_or_else(|| default_read_idle() + Duration::from_secs(uploaded as u64 / SLOWEST_UPLOAD))
 }
 
 fn no_data_message(timeout: Duration, tags: &RequestTags) -> String {
@@ -127,7 +131,7 @@ fn body_read_idle(
     if tags.timeout.is_none() && quiet_stream(status, headers, content_type) {
         None
     } else {
-        Some(header_read_idle(tags))
+        Some(tags.timeout.unwrap_or_else(default_read_idle))
     }
 }
 
@@ -965,7 +969,8 @@ pub(crate) async fn execute_with_sink(
     let mut response;
     loop {
         let request = request_to(&client, &method, req, body, cookies, &original, &url)?;
-        response = receive(client.execute(request), header_read_idle(tags), tags, cancel).await?;
+        let uploaded = request.body().and_then(|body| body.as_bytes()).map_or(0, <[u8]>::len);
+        response = receive(client.execute(request), header_read_idle(tags, uploaded), tags, cancel).await?;
         cookies.receive(&url, response.headers());
         let status = response.status();
         if tags.no_redirect || redirects.len() >= MAX_REDIRECTS || !REDIRECT_STATUSES.contains(&status.as_u16()) {
@@ -1834,7 +1839,10 @@ mod tests {
     fn default_idle_is_sixty_seconds_and_quiet_streams_are_recognised() {
         let _idle = IdleOverride::hold();
         assert_eq!(DEFAULT_READ_IDLE, Duration::from_secs(60));
-        assert_eq!(header_read_idle(&RequestTags::default()), Duration::from_secs(60));
+        assert_eq!(header_read_idle(&RequestTags::default(), 1000), Duration::from_secs(60));
+        assert_eq!(header_read_idle(&RequestTags::default(), 16 * 1024 * 1024), Duration::from_secs(60 + 1024));
+        let limited = RequestTags { timeout: Some(Duration::from_secs(5)), ..RequestTags::default() };
+        assert_eq!(header_read_idle(&limited, 16 * 1024 * 1024), Duration::from_secs(5));
         let sse = headers_of(&[("content-type", "text/event-stream; charset=utf-8")]);
         assert!(quiet_stream(reqwest::StatusCode::OK, &sse, Some("text/event-stream; charset=utf-8")));
         assert_eq!(
