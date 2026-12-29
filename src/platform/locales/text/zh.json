@@ -16284,6 +16284,7 @@
   "Copy Response Body": "复制响应正文",
   "Copied the response body": "已复制响应正文",
   "Copied the response body (truncated)": "已复制响应正文（已截断）",
+  "more than 256 MB": "超过 256 MB",
   "Raises": "抛出",
   "Yields": "产出",
   "Note": "注意",
