@@ -7,6 +7,8 @@ const ipc = vi.hoisted(() => ({
   files: {} as Record<string, string>,
   listed: [] as string[],
   reads: 0,
+  /** Holds back the answer of a read that already has its texts. */
+  gate: null as Promise<void> | null,
   /** Template documents open in an editor, by path. */
   open: {} as Record<string, Text>,
 }));
@@ -31,7 +33,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
         ),
       fsReadTexts: (paths: string[]) => {
         ipc.reads++;
-        return ok(paths.map((path) => ipc.files[path] ?? null));
+        const answer = ok(paths.map((path) => ipc.files[path] ?? null));
+        return ipc.gate ? ipc.gate.then(() => answer) : answer;
       },
       fsReadText: (path: string) => ok(ipc.files[path] ?? null),
     },
@@ -276,6 +279,19 @@ describe("Jinja macro completion", () => {
     forgetMacroCache();
     expect((await complete('{% from "forms.html" import | %}'))?.options.map((o) => o.label)).toEqual(["uploaded"]);
     expect(ipc.reads).toBe(2);
+  });
+
+  it("does not cache a text whose read was overtaken by a change", async () => {
+    let release = () => {};
+    ipc.gate = new Promise((resolve) => (release = resolve));
+    const pending = complete('{% from "forms.html" import | %}');
+    await vi.waitFor(() => expect(ipc.reads).toBe(1));
+    ipc.files = { ...ipc.files, [FORMS_PATH]: "{% macro uploaded() %}{% endmacro %}" };
+    forgetMacroCache();
+    ipc.gate = null;
+    release();
+    await pending;
+    expect((await complete('{% from "forms.html" import | %}'))?.options.map((o) => o.label)).toEqual(["uploaded"]);
   });
 
   it("does not return a cached template text after it is removed and the cache forgotten", async () => {

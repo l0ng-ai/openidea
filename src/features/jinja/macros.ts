@@ -249,6 +249,8 @@ function parseMacros(text: string): ParsedMacros {
 /** Template texts read from disk by path, least recently used first. */
 const diskTexts = new Map<string, string>();
 const DISK_TEXTS_SIZE = 64;
+/** Counts the clears: a read started before one may hold the text from before the change. */
+let diskGeneration = 0;
 
 function cachedDiskText(path: string): string | undefined {
   const text = diskTexts.get(path);
@@ -267,6 +269,7 @@ function rememberDiskText(path: string, text: string): void {
 
 /** Drops the cached disk template texts and parsed macros. */
 export function forgetMacroCache(): void {
+  diskGeneration++;
   diskTexts.clear();
   macroCache.clear();
 }
@@ -317,9 +320,10 @@ async function readTemplateTexts(paths: readonly string[]): Promise<Map<string, 
     else disk.push(path);
   }
   if (!disk.length) return out;
+  const generation = diskGeneration;
   const read = await readDiskTexts(disk);
   for (const [path, text] of read) {
-    rememberDiskText(path, text);
+    if (generation === diskGeneration) rememberDiskText(path, text);
     out.set(path, text);
   }
   return out;
