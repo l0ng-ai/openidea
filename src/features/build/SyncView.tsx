@@ -21,7 +21,7 @@ import {
 import { OutputConsole } from "@/ui/OutputConsole";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { useBuildSync, type SyncBuild, type SyncRun, type SyncRunStatus } from "@/platform/buildSync";
-import { chooseGradleJvmAction, gradleJvmTooOld } from "@/platform/buildToolRecovery";
+import { chooseGradleJvmAction, gradleJvmUnsuitable, translateGradleJvmHint } from "@/platform/buildToolRecovery";
 import { downloadJdkActions } from "@/platform/jdk";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { tx } from "@/platform/i18n";
@@ -235,7 +235,7 @@ function SyncTree({
 function FailureDetail({ failure }: { failure: BuildSyncFailure }) {
   const text = [failure.hint, failure.detail].filter(Boolean).join("\n");
   const fixes = [
-    ...(failure.hint && gradleJvmTooOld(failure.hint) ? [chooseGradleJvmAction()] : []),
+    ...(failure.hint && gradleJvmUnsuitable(failure.hint) ? [chooseGradleJvmAction()] : []),
     ...downloadJdkActions(text),
   ];
   return (
@@ -246,7 +246,7 @@ function FailureDetail({ failure }: { failure: BuildSyncFailure }) {
       role="document"
       aria-label={tx("Sync failure")}
     >
-      {failure.hint && <div className={styles.detailHint}>{failure.hint}</div>}
+      {failure.hint && <div className={styles.detailHint}>{translateGradleJvmHint(failure.hint)}</div>}
       <div className={clsx(styles.detailText, styles.err)}>{failure.detail}</div>
       {fixes.length > 0 && (
         <div className={styles.detailActions}>
