@@ -16806,6 +16806,8 @@
   "Overwrite Remote": "覆盖远程文件",
   "Deployment settings changed. Upload the file again.": "部署设置已更改。请重新上传文件。",
   "html": "html",
+  "Show return values": "显示返回值",
+  "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.": "单步越过或跳出函数调用后，在调用方的局部变量中以 (return) 变量显示返回值。",
   "8000": "8000",
   "127.0.0.1": "127.0.0.1",
   "Run a Django application with manage.py runserver": "使用 manage.py runserver 运行 Django 应用",
