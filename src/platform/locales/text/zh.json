@@ -953,6 +953,7 @@
   "One column per line": "每行一列",
   "Preserve": "保留",
   "Wrap SELECT and INSERT lists at this margin where possible. Also sets the editor guide.": "尽可能在此边界处对 SELECT 和 INSERT 列表换行，同时设置编辑器参考线。",
+  "The right margin guide in the editor, and where Reformat Code wraps Java. java-analyzer ignores the general value, and a width in .editorconfig comes first there.": "编辑器中的右边距参考线，也是“重新格式化代码”对 Java 换行的位置。java-analyzer 不使用“常规”中的值，并优先采用 .editorconfig 中的宽度。",
   "Align wrapped items with the first item in each list.": "将换行后的项与各列表中的第一项对齐。",
   "Align key-value pairs": "对齐键值对",
   "Align left": "左对齐",

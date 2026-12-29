@@ -662,6 +662,37 @@ fn java_analyzer_settings_that_are_no_object_stay_as_they_are() {
 }
 
 #[test]
+fn java_analyzer_gets_the_java_hard_wrap_unless_its_own_options_name_one() {
+    let configured = |name: &str, own: Option<serde_json::Value>, init: Option<serde_json::Value>, columns| {
+        let mut s = Settings::default();
+        let own = ide_core::settings::LanguageServerSettings {
+            settings: own,
+            initialization_options: init,
+            ..Default::default()
+        };
+        s.language_servers.insert(name.into(), own);
+        let mut cfg = server(name);
+        server_protocol_overrides(&mut cfg, &s);
+        crate::apply::configure_java_analyzer_hard_wrap(&mut cfg, columns);
+        cfg.settings
+    };
+    let sent = |columns: u32| Some(serde_json::json!({ "format": { "max_line_length": columns } }));
+    assert_eq!(configured("java-analyzer", None, None, Some(100)), sent(100));
+    assert_eq!(configured("java-analyzer", None, None, None), None);
+    assert_eq!(configured("jdtls", None, None, Some(100)), None);
+    // A width in the server's own settings or initialization options wins; its other options stay.
+    assert_eq!(configured("java-analyzer", sent(140), None, Some(100)), sent(140));
+    assert_eq!(configured("java-analyzer", None, sent(140), Some(100)), None);
+    let upper = Some(serde_json::json!({ "format": { " MAX_LINE_LENGTH ": 140 } }));
+    assert_eq!(configured("java-analyzer", upper.clone(), None, Some(100)), upper);
+    assert_eq!(
+        configured("java-analyzer", Some(serde_json::json!({ "format": { "indent_size": 2 } })), None, Some(100)),
+        Some(serde_json::json!({ "format": { "indent_size": 2, "max_line_length": 100 } }))
+    );
+    assert_eq!(configured("java-analyzer", Some(serde_json::json!([])), None, Some(100)), Some(serde_json::json!([])));
+}
+
+#[test]
 fn java_analyzer_gets_a_project_encoding_other_than_utf8() {
     let tmp = folder_without_maven_options();
     let configured = |s: &Settings| {
