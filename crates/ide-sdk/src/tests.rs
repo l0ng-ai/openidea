@@ -3751,8 +3751,23 @@ fn vue_language_server_gets_a_typescript_with_the_language_service_api() {
     assert_eq!(cfg.args, [format!("--tsdk={}", lib.to_string_lossy())]);
 }
 
+#[test]
+fn vue_server_beside_the_selected_node_uses_its_own_typescript() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (tools, project) = vue_setup(tmp.path(), "typescript.js", "typescript.js");
+    let bin = tools.join(".bin");
+    npm_shim(&bin, "vue-language-server");
+    let mut s = Settings::default();
+    s.languages.node.interpreter = bin.join(exe("node")).to_string_lossy().into_owned();
+    s.languages.typescript.version = "bundled".into();
+    let mut cfg = server("vue-language-server");
+    configure_server(&mut cfg, &project, &project, &s);
+    assert_eq!(cfg.launch_error, None);
+    assert!(cfg.args.is_empty(), "unexpected workspace fallback: {:?}", cfg.args);
+}
+
 /// An npm shim for `name` in `dir`: `name.cmd` on Windows, an executable elsewhere.
-fn npm_shim(dir: &Path, name: &str) -> std::path::PathBuf {
+pub(crate) fn npm_shim(dir: &Path, name: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let shim = dir.join(if cfg!(windows) { format!("{name}.cmd") } else { name.to_owned() });
     std::fs::write(&shim, "").unwrap();
