@@ -1841,9 +1841,9 @@ mod tests {
     fn run_plan(plan: &BuildPlan) {
         let cancel = CancellationToken::new();
         for step in &plan.steps {
-            if let Some((action, _)) = &step.action {
-                action.run(&cancel).unwrap();
-            }
+            let (action, _) =
+                step.action.as_ref().expect("run_plan only supports actions; use compile::run for command steps");
+            action.run(&cancel).unwrap();
         }
     }
 
@@ -2840,7 +2840,10 @@ mod tests {
 
     #[test]
     fn jar_artifact_extract_mode_runs_standalone_with_java_dash_jar() {
-        let Some(jdk) = test_jdk() else { return };
+        let Some(jdk) = test_jdk() else {
+            eprintln!("skipped: needs JAVA_HOME");
+            return;
+        };
         let tmp = tempfile::tempdir().unwrap();
 
         // 1. Build a small dependency library JAR (with dummy signature files that would break java -jar if kept).
@@ -2858,7 +2861,7 @@ mod tests {
             .unwrap();
         assert!(status.success());
 
-        let root = tmp.path().join("app");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("app");
         let lib_jar = root.join("lib/greeter.jar");
         let greeter_bytes = fs::read(lib_classes.join("dep/Greeter.class")).unwrap();
         write_jar_entries(
@@ -2891,8 +2894,21 @@ mod tests {
         };
         let roots = StructureRoots { sources: vec![root.join("src")], ..Default::default() };
         let cache = tmp.path().join("cache");
-        let plan = structure_plan(&root, &ps, &roots, Some(&jdk), "", BuildKind::Artifacts, &cache).unwrap().unwrap();
-        run_plan(&plan);
+        let service = crate::jbuild::JavaBuildService::default();
+        let ctx = StructureBuildContext {
+            root: &root,
+            ps: &ps,
+            roots: &roots,
+            jdk: &jdk,
+            language_level: "",
+            javac_heap_mb: None,
+            javac_vm_options: &[],
+            cache: &cache,
+            jar: Path::new(JAVA_BUILD_JAR),
+            service: &service,
+        };
+        let res = structure_build(&ctx, BuildKind::Artifacts, &CancellationToken::new(), &|_| {}).unwrap().unwrap();
+        assert!(res.success, "{:?}", res.messages);
 
         // 3. Copy ONLY the produced JAR to a clean directory and run `java -jar`.
         let built_jar = root.join("out/artifacts/App_jar/App.jar");
