@@ -529,6 +529,10 @@ export const PYTHON_SET_FUNCTION_TO_LITERAL_INSPECTION = "builtin:python-set-fun
 export const PYTHON_BROAD_EXCEPTION_PRODUCER = "python-broad-exception";
 export const PYTHON_BROAD_EXCEPTION_INSPECTION = "builtin:python-broad-exception";
 
+/** PyCharm's "Incorrect property definition" inspection (`features/analysis/pythonPropertyDefinition.ts`). */
+export const PYTHON_PROPERTY_DEFINITION_PRODUCER = "python-property-definition";
+export const PYTHON_PROPERTY_DEFINITION_INSPECTION = "builtin:python-property-definition";
+
 /** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
 export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
 export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
@@ -1387,6 +1391,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports a bare 'except:' clause, or an 'except' clause catching a plain 'Exception' or 'BaseException' name that is not bound or imported elsewhere in the file. A clause with an 'as' target is reported only when the target name is not referenced in the clause body, and a clause whose body directly re-raises with 'raise' is not reported. Qualified names such as 'builtins.Exception', tuples such as 'except (Exception, ValueError):', aliases and 'except*' clauses are skipped. The check reads only the syntax tree. This is a syntax-only check with no quick fix; '# noinspection PyBroadException' suppresses it.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_PROPERTY_DEFINITION_INSPECTION,
+    suppressId: "PyPropertyDefinition",
+    producer: PYTHON_PROPERTY_DEFINITION_PRODUCER,
+    name: "Incorrect property definition",
+    group: "Python",
+    description:
+      "Reports incorrect property definitions in a class body: a method decorated with '@property' is checked as a getter, and one decorated with '@name.setter' or '@name.deleter' is checked as a setter or deleter when its name matches the decorator, otherwise the mismatch is reported on the decorator. Getter and deleter signatures should be (self) and setter signatures (self, value); a getter should return a value, yield or raise, while a setter or deleter should not return a value or yield. Abstract methods (abstractmethod and abstractproperty decorators) and classes based on Protocol or typing.Protocol are skipped by the return checks. In a class-body 'name = property(...)' call, a non-string literal doc argument and a non-callable literal fget, fset or fdel argument other than None are reported; names, lambdas and calls are not resolved. Parameter lists with *, ** or / markers or syntax errors are skipped. Alt+Enter offers 'Update parameters' to replace the parameter list while keeping the existing first parameter (or self) and, for a setter, the second parameter (or value), and the return annotation; the fix is not offered for a multi-line parameter list or one with comments. The check reads only the syntax tree and, unlike PyCharm, does not resolve named callables passed to property() or check their signatures and return types. '# noinspection PyPropertyDefinition' suppresses it.",
+    defaultLevel: "warning",
   },
   {
     id: DJANGO_EXTENDS_TAG_POSITION_INSPECTION,
