@@ -2370,7 +2370,8 @@ export const commands = {
 	pluginAnswerCommit: (requestId: string, answer: CommitAnswer_Deserialize) => __TAURI_INVOKE<boolean>("plugin_answer_commit", { requestId, answer }),
 	/**
 	 *  Reports the user's answer to a plugin's `promptRequested`: the chosen keys
-	 *  (pick), `[text]` (input), anything (confirm: OK), or `None` when dismissed.
+	 *  (pick), `[text]` (input), `[key]` (read-key), anything (confirm: OK), or
+	 *  `None` when dismissed.
 	 */
 	pluginAnswerPrompt: (promptId: string, answer: string[] | null) => __TAURI_INVOKE<boolean>("plugin_answer_prompt", { promptId, answer }),
 	pluginAnswerRunTarget: (id: string, useTarget: boolean) => typedError<Settings_Serialize, IdeError>(__TAURI_INVOKE("plugin_answer_run_target", { id, useTarget })),
@@ -20825,7 +20826,7 @@ export type PromoteAgentMemoryInput = {
 
 /**
  *  What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
- *  `ui.input-multiline`, `ui.confirm`, `ui.message`).
+ *  `ui.input-multiline`, `ui.confirm`, `ui.message`, `ui.read-key`).
  */
 export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; multiple: boolean; anchor: PickAnchor | null } | { kind: "searchPick"; title: string; items: PickItem[]; multiple: boolean } | { kind: "input"; prompt: string; value: string | null; multiline: boolean } | { kind: "confirm"; title: string; message: string } | { kind: "message"; level: NotificationLevel; title: string; message: string } | { kind: "pickDirectory"; title: string; initial: string | null } | { kind: "pickFile"; title: string; save: boolean; name: string | null; filters: PluginFileFilter[] } | 
 /**  A host-resolved executable for a previously granted process capability. */
@@ -20834,7 +20835,7 @@ export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; mult
  *  The host's own question under `net:ask` (never plugin-initiated): the
  *  plugin reached an HTTPS host its manifest does not list.
  */
-{ kind: "netPermission"; host: string; sessionOnly: boolean };
+{ kind: "netPermission"; host: string; sessionOnly: boolean } | { kind: "readKey" };
 
 export type ProxyKind = "http" | "socks";
 

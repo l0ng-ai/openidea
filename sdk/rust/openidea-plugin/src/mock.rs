@@ -941,8 +941,9 @@ impl MockHost {
     }
 
     /// The answer the next [`crate::host::pick`], [`crate::host::input`],
-    /// [`crate::host::confirm`] or [`crate::host::message`] gets: the chosen keys,
-    /// the text (one element), anything for OK, or `None` for dismissed.
+    /// [`crate::host::confirm`], [`crate::host::message`] or
+    /// [`crate::host::read_key`] gets: the chosen keys, the text (one element),
+    /// the pressed key (one element), anything for OK, or `None` for dismissed.
     /// Unscripted prompts are dismissed.
     pub fn answer_next_prompt(&self, answer: Option<&[&str]>) {
         let answer = answer.map(|a| a.iter().map(|&s| s.to_owned()).collect());
@@ -1979,6 +1980,11 @@ pub mod current {
     }
 
     pub fn input_multiline(_prompt: &str, _value: Option<&str>) -> Result<Option<String>, Error> {
+        Ok(with(|s| s.answers.pop_front().flatten()).and_then(|a| a.into_iter().next()))
+    }
+
+    pub fn read_key() -> Result<Option<String>, Error> {
+        with(|s| require(s, "events.input"))?;
         Ok(with(|s| s.answers.pop_front().flatten()).and_then(|a| a.into_iter().next()))
     }
 
@@ -5472,6 +5478,10 @@ mod tests {
         assert_eq!(host::input_multiline("Notes", None).unwrap().as_deref(), Some("a\nb"));
         mock.answer_next_prompt(None);
         assert_eq!(host::input_multiline("Notes", None).unwrap(), None);
+        mock.answer_next_prompt(Some(&["ArrowUp"]));
+        assert_eq!(host::read_key().unwrap().as_deref(), Some("ArrowUp"));
+        mock.answer_next_prompt(None);
+        assert_eq!(host::read_key().unwrap(), None);
         mock.answer_next_prompt(Some(&[]));
         assert!(host::confirm("Sure?", "Really").unwrap());
         mock.answer_next_prompt(None);
@@ -5697,6 +5707,7 @@ mod tests {
         assert_eq!(editor.apply_edits(1, &[]), Err(Error::Denied("editor.write".into())));
         assert_eq!(host::storage::get("k"), Err(Error::Denied("storage".into())));
         assert_eq!(host::subscribe(EventKind::ActionPerformed), Err(Error::Denied("events.input".into())));
+        assert_eq!(host::read_key(), Err(Error::Denied("events.input".into())));
         assert_eq!(mock.invocation().project().unwrap().vcs_remotes(), Err(Error::Denied("vcs.read".into())));
         assert_eq!(host::copy_to_clipboard("x"), Err(Error::Denied("clipboard".into())));
     }
