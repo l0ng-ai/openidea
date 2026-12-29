@@ -2075,7 +2075,9 @@ mod tests {
             }
         }
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        // The spelling the edit records (`normalize_edit` canonicalizes through `ide_core`), which on
+        // Windows has no `\\?\` prefix.
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let (a, b) = (root.join("a.txt"), root.join("b.txt"));
         for path in [&a, &b] {
             fs::write(path, "old\n").unwrap();
