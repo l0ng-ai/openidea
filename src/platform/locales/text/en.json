@@ -1781,6 +1781,8 @@
   "Connection driver": "Connection driver",
   "Connection failed": "Connection failed",
   "Connection latency": "Connection latency",
+  "Connection lost — checking connectivity (auto-retry window: {remaining})": "Connection lost — checking connectivity (auto-retry window: {remaining})",
+  "Connection lost — probing in {wait}s (auto-retry window: {remaining})": "Connection lost — probing in {wait}s (auto-retry window: {remaining})",
   "Connection method": "Connection method",
   "Connection method:": "Connection method:",
   "Connection succeeded.": "Connection succeeded.",
