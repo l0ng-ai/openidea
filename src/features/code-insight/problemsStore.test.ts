@@ -352,11 +352,21 @@ it("drops all sources for removed files and directories without clearing similar
     applyDiagnosticsEvent("/p/a.gd", "local", [d(2, "warning")]);
     applyDiagnosticsEvent("/p/src/sub/b.gd", "godot", [d(3)]);
     applyDiagnosticsEvent("/p/src2/c.gd", "godot", [d(4, "info")]);
-    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: ["/p/a.gd", "/p/src"] });
+    applyDiagnosticsEvent("vscode-notebook-cell:/p/nb/demo.ipynb#c1", "pyright", [d(5)]);
+    applyDiagnosticsEvent("C:/win/dir/d.gd", "godot", [d(6)]);
+    emitLocalIdeEvent({
+      type: "fsChanged",
+      created: [],
+      modified: [],
+      removed: ["/p/a.gd", "/p/src/", "/p/nb", "C:\\win\\dir"],
+    });
     const { raw, map, counts } = useProblems.getState();
     expect([...raw.keys()]).toEqual(["/p/src2/c.gd"]);
     expect([...map.keys()]).toEqual(["/p/src2/c.gd"]);
     expect(counts).toEqual({ error: 0, warning: 0, info: 1, hint: 0 });
+    const before = useProblems.getState();
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: ["/p/other"] });
+    expect(useProblems.getState()).toBe(before);
   } finally {
     off();
     clearProblems();

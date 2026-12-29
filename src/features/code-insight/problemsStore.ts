@@ -7,6 +7,7 @@ import { create } from "zustand";
 import type { Diagnostic, Severity } from "@/bindings";
 import { isLibraryPath } from "@/editor/api";
 import { onIdeEvent } from "@/platform/ipc";
+import { insideAnyOf } from "@/platform/paths";
 import { onLocalDiagnosticsBatch, type LocalDiagnosticPublication } from "@/platform/localDiagnostics";
 import {
   applyProfile,
@@ -291,13 +292,11 @@ export function installProblemsEvents(): () => void {
   const offFiles = onIdeEvent("fsChanged", ({ removed }) => {
     if (!removed.length) return;
     // A server may never send an empty diagnostics list for a deleted file.
-    const deleted = new Set(removed);
+    const isRemoved = insideAnyOf(removed);
     useProblems.setState((s) => {
       let next = s;
       for (const [key, sources] of s.raw) {
-        let path = cellNotebook(key) ?? key;
-        while (path && !deleted.has(path)) path = path.substring(0, path.lastIndexOf("/"));
-        if (!path) continue;
+        if (!isRemoved(cellNotebook(key) ?? key)) continue;
         for (const source of sources.keys()) next = applyEvent(next, key, source, []);
       }
       return next;
