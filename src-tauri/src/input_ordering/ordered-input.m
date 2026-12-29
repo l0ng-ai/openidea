@@ -60,11 +60,15 @@
         [initialSource isEqualToString:live.selectedKeyboardInputSource];
 }
 
+- (NSUInteger)unresolvedNavigation {
+    return initialSource && !selectedSource && self.initialSourceIsCurrent ? generation : 0;
+}
+
 - (void)expire:(NSUInteger)navigation {
     if (navigation != generation || !pending) return;
     // Bound key delivery, not an already acknowledged navigation's command.
     // A late command may still switch the same editor, but never replay keys.
-    BOOL keep = !navigationEvent && !selectedSource && self.ownsEditor && self.initialSourceIsCurrent;
+    BOOL keep = !navigationEvent && self.ownsEditor && self.unresolvedNavigation == navigation;
     [self releasePending:YES preserveNavigation:keep];
 }
 
@@ -120,8 +124,7 @@
             return event;
         }
         // Only a live, unsatisfied switch can follow a second move in the same context.
-        NSUInteger previous = !navigationEvent && initialSource && !selectedSource && self.initialSourceIsCurrent
-            ? generation : 0;
+        NSUInteger previous = self.unresolvedNavigation;
         [self finish:YES];
         NSTextInputContext *context = NSTextInputContext.currentInputContext;
         if (!context || !OIPlainNavigation(event.keyCode, event.modifierFlags, event.isARepeat, context.client.hasMarkedText)) return event;

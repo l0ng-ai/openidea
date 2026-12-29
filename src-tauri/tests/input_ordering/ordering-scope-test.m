@@ -20,6 +20,7 @@
 // context, tests expiry without registering a monitor or sending events.
 @interface OIInputGate (ExpiryTest)
 - (void)expire:(NSUInteger)navigation;
+- (NSUInteger)unresolvedNavigation;
 @end
 @interface ExpiryGate : OIInputGate
 @property(nonatomic) BOOL ownerValid;
@@ -44,6 +45,14 @@ static void expiryRegression(NSView *owner) {
         (void)navigation;
         (void)previous;
     }];
+    // The next arrow flushes even an arrow still waiting for prepare.
+    prime(gate, owner, 8);
+    [gate setValue:[NSEvent new] forKey:@"navigationEvent"];
+    assert(gate.unresolvedNavigation == 8);
+    gate.sourceValid = NO;
+    assert(gate.unresolvedNavigation == 0);
+    [gate finish:NO];
+
     prime(gate, owner, 9);
     [gate setValue:@(NSProcessInfo.processInfo.systemUptime + 1) forKey:@"deadline"];
     assert([gate canExecuteNavigation:9 inEditor:owner]);
@@ -75,6 +84,7 @@ static void expiryRegression(NSView *owner) {
 
     prime(gate, owner, 7);
     [gate setValue:@"source-b" forKey:@"selectedSource"];
+    assert(gate.unresolvedNavigation == 0);
     [gate expire:7];
     assert(![gate canExecuteNavigation:7 inEditor:owner]);
     assert(![gate valueForKey:@"pending"]);
