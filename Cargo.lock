@@ -5426,7 +5426,9 @@ dependencies = [
  "ide-core",
  "ide-extension",
  "image",
+ "libc",
  "parking_lot 0.12.5",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
@@ -5438,6 +5440,7 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wat",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -17,6 +17,7 @@ mod sandbox;
 pub mod search;
 mod types;
 mod wit_host;
+mod write_session;
 
 pub use actor::{Actor, ActorError, Pending};
 pub use runtime::review;
