@@ -1287,7 +1287,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "revealView":
       if (
-        !openPluginDialog(e.pluginId, e.view) &&
+        !openPluginDialog(e.pluginId, e.view, e.anchor ?? null) &&
         !revealCustomEditorTab(e.pluginId, e.view) &&
         !revealWindowView(e.pluginId, e.view)
       )

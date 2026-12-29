@@ -167,7 +167,7 @@ impl PluginHost {
             })?;
         self.sink.emit(
             Some(window),
-            PluginEvent::RevealView { plugin_id: view.plugin_id.clone(), view: view.view_id.clone() },
+            PluginEvent::RevealView { plugin_id: view.plugin_id.clone(), view: view.view_id.clone(), anchor: None },
         );
         Ok(view)
     }

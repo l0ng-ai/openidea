@@ -46,6 +46,14 @@ pub struct PickAtCall {
     pub keys: Vec<String>,
 }
 
+/// An anchored `reveal-at` call recorded by the mock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevealViewAtCall {
+    pub view: String,
+    pub path: String,
+    pub range: Range,
+}
+
 /// A task the plugin began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MockTask {
@@ -162,6 +170,7 @@ struct State {
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
     pick_at_calls: Vec<PickAtCall>,
+    reveal_view_at_calls: Vec<RevealViewAtCall>,
     message_calls: Vec<MessageCall>,
     logs: Vec<(LogLevel, String)>,
     status: BTreeMap<String, StatusItem>,
@@ -947,6 +956,11 @@ impl MockHost {
     /// Views brought forward with [`crate::host::reveal_view`], in order.
     pub fn revealed_views(&self) -> Vec<String> {
         self.state.borrow().revealed_views.clone()
+    }
+
+    /// Anchored `reveal-at` calls recorded by [`crate::host::reveal_view_at`], in order.
+    pub fn reveal_view_at_calls(&self) -> Vec<RevealViewAtCall> {
+        self.state.borrow().reveal_view_at_calls.clone()
     }
 
     /// Active stripe badges set with [`crate::host::set_view_badge`], by view id.
@@ -1976,6 +1990,22 @@ pub mod current {
 
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         with(|s| s.revealed_views.push(view.to_owned()));
+        Ok(())
+    }
+
+    pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+        let b = path.as_bytes();
+        let absolute = path.starts_with('/')
+            || path.starts_with("\\\\")
+            || (b.first().is_some_and(u8::is_ascii_alphabetic)
+                && b.get(1) == Some(&b':')
+                && matches!(b.get(2), Some(b'/' | b'\\')));
+        if !absolute || path.len() > 8192 || path.chars().any(char::is_control) {
+            return Err(Error::Invalid("expected an absolute UI path of at most 8192 bytes".into()));
+        }
+        with(|s| {
+            s.reveal_view_at_calls.push(RevealViewAtCall { view: view.to_owned(), path: path.to_owned(), range });
+        });
         Ok(())
     }
 

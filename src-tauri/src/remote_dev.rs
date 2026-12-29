@@ -676,7 +676,7 @@ impl SettingsDialogs {
     fn accepts(&self, event: &ide_host::plugins::PluginEvent) -> bool {
         use ide_host::plugins::PluginEvent;
         match event {
-            PluginEvent::RevealView { plugin_id, view } | PluginEvent::ViewMessage { plugin_id, view, .. } => {
+            PluginEvent::RevealView { plugin_id, view, .. } | PluginEvent::ViewMessage { plugin_id, view, .. } => {
                 self.0.lock().contains_key(&(plugin_id.clone(), view.clone()))
             }
             _ => false,
@@ -3043,7 +3043,8 @@ mod tests {
     fn settings_dialog_routes_are_scoped_to_the_call_and_plugin() {
         use ide_host::plugins::PluginEvent;
         let routes = SettingsDialogs::default();
-        let reveal = |id: &str, view: &str| PluginEvent::RevealView { plugin_id: id.into(), view: view.into() };
+        let reveal =
+            |id: &str, view: &str| PluginEvent::RevealView { plugin_id: id.into(), view: view.into(), anchor: None };
         let reply =
             PluginEvent::ViewMessage { plugin_id: "notes".into(), view: "password".into(), message: "ok".into() };
         let outer = routes.begin("notes", std::iter::once("password".into()));

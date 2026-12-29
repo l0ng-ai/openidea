@@ -1065,7 +1065,7 @@ mod tests {
     }
 
     fn reveal_dialog() -> PluginEvent {
-        PluginEvent::RevealView { plugin_id: "test.backup".to_owned(), view: "backup-results".to_owned() }
+        PluginEvent::RevealView { plugin_id: "test.backup".to_owned(), view: "backup-results".to_owned(), anchor: None }
     }
 
     #[test]
