@@ -80,6 +80,7 @@ import {
   smartBackspace,
   smartBackspaceApplies,
   tabOut,
+  placeholderBrace,
   templateBrace,
 } from "./smartKeys";
 import { enterAfterJsonProperty, JSON_LANGUAGES, jsonNameQuotes } from "./jsonTyping";
@@ -1238,6 +1239,7 @@ export function pairingExtension(o: {
   if (k.templateStringOnBrace && !o.readOnly)
     out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(placeholderBrace(o.language ?? "")));
   if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
   // Ahead of the handlers that wrap or replace the selection.
   if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
