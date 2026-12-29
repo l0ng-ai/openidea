@@ -1,7 +1,7 @@
 //! The background indexing thread: initial load + full scan, then incremental
 //! updates queued by the watcher.
 
-use crate::data::{FileRecord, IndexData, NewFile, StoredSymbol, safe_rel};
+use crate::data::{FileRecord, IndexData, NewFile, StoredSymbol, ancestors_within, safe_rel, shortest_len};
 use crate::filter::{Found, PathFilter, mtime_of};
 use crate::store::{IGNORE_FILES, REPO_MARKERS, STALE, Snapshot, Store, has_ignore_input};
 use ide_core::event::IndexScan;
@@ -1368,8 +1368,9 @@ impl Shared {
             // Match each path against the reported folders on its ancestor chain: a watcher
             // burst reporting many folders no longer multiplies against every indexed path.
             let reported: HashMap<&Path, usize> = dirs.iter().enumerate().map(|(i, d)| (d.as_path(), i)).collect();
+            let shortest = shortest_len(dirs);
             for path in d.paths() {
-                for (depth, ancestor) in path.ancestors().skip(1).enumerate() {
+                for (depth, ancestor) in ancestors_within(path, shortest).skip(1).enumerate() {
                     let Some(&at) = reported.get(ancestor) else { continue };
                     if depth == 0 {
                         known[at].1 += 1;
@@ -1845,20 +1846,27 @@ struct ScanStaleRoots<'a> {
     single_tree: Option<&'a Path>,
     trees: HashSet<&'a Path>,
     shallow: HashSet<&'a Path>,
+    /// [`shortest_len`] of `trees`.
+    shortest: usize,
 }
 
 impl<'a> ScanStaleRoots<'a> {
     fn new(trees: Option<&'a [PathBuf]>, shallow: &'a [PathBuf]) -> Self {
         let shallow: HashSet<&Path> = shallow.iter().map(PathBuf::as_path).collect();
+        let shortest = shortest_len(trees.unwrap_or_default());
         match trees {
-            None => Self { full_scan: true, single_tree: None, trees: HashSet::new(), shallow },
-            Some([]) => Self { full_scan: false, single_tree: None, trees: HashSet::new(), shallow },
-            Some([one]) => Self { full_scan: false, single_tree: Some(one.as_path()), trees: HashSet::new(), shallow },
+            None => Self { full_scan: true, single_tree: None, trees: HashSet::new(), shallow, shortest },
+            Some([]) => Self { full_scan: false, single_tree: None, trees: HashSet::new(), shallow, shortest },
+            Some([one]) => {
+                let single_tree = Some(one.as_path());
+                Self { full_scan: false, single_tree, trees: HashSet::new(), shallow, shortest }
+            }
             Some(many) => Self {
                 full_scan: false,
                 single_tree: None,
                 trees: many.iter().map(PathBuf::as_path).collect(),
                 shallow,
+                shortest,
             },
         }
     }
@@ -1870,7 +1878,7 @@ impl<'a> ScanStaleRoots<'a> {
         if self.single_tree.is_some_and(|dir| p.starts_with(dir)) {
             return true;
         }
-        if !self.trees.is_empty() && p.ancestors().any(|a| self.trees.contains(a)) {
+        if !self.trees.is_empty() && ancestors_within(p, self.shortest).any(|a| self.trees.contains(a)) {
             return true;
         }
         p.parent().is_some_and(|parent| self.shallow.contains(parent))
@@ -1889,7 +1897,7 @@ impl<'a> ScanStaleRoots<'a> {
             return (true, comparisons);
         }
         if !self.trees.is_empty()
-            && p.ancestors().any(|a| {
+            && ancestors_within(p, self.shortest).any(|a| {
                 comparisons += 1;
                 self.trees.contains(a)
             })
@@ -2115,6 +2123,16 @@ mod metric_tests {
             .cloned()
             .collect();
         (stale, comparisons)
+    }
+
+    #[test]
+    fn ancestors_above_the_reported_folders_are_not_looked_up() {
+        let root = Path::new("/a/b/proj");
+        // As `join("")` spells a folder, with a trailing separator.
+        let dirs = [root.join(""), root.join("src/deep")];
+        let file = root.join("src/deep/f.rs");
+        let looked: Vec<&Path> = ancestors_within(&file, shortest_len(&dirs)).collect();
+        assert_eq!(looked, [file.as_path(), &root.join("src/deep"), &root.join("src"), root]);
     }
 
     #[test]
