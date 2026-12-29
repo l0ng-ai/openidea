@@ -3,9 +3,11 @@
  * parses ANSI SGR colours (`ui/ansi`, one stateful parser per stream),
  * handles `\r` overwrites (progress bars) and caps the buffer.
  */
+import { tx } from "@/platform/i18n";
 import type { OutputChunk } from "@/platform/ipc";
 import { AnsiStream, sameStyle, type Span } from "@/ui/ansi";
 import type { LogLevel } from "@/ui/logColors";
+import type { Comparison } from "./testing/comparison";
 
 export { paletteColor, type Span } from "@/ui/ansi";
 
@@ -13,6 +15,19 @@ export type ChunkKind = OutputChunk["kind"];
 
 /** Levels the console toolbar can filter by, least severe first. */
 export const CONSOLE_LEVELS = ["error", "warn", "info", "debug", "trace"] as const satisfies readonly LogLevel[];
+
+export interface TestDiff {
+  path: string[];
+  name: string;
+  comparison: Comparison;
+}
+
+/** A streaming test reporter can mark a line, then add a link there once the failure ends. */
+export interface ConsoleMark {
+  position?: { line: ConsoleLine; id: number };
+}
+
+export type ConsoleChunk = OutputChunk & { mark?: ConsoleMark; diff?: TestDiff };
 
 export interface ConsoleLine {
   /** Monotonic id (stable across trimming). */
@@ -25,6 +40,8 @@ export interface ConsoleLine {
   level?: LogLevel;
   /** Cut at `MAX_LINE_LENGTH`: the next line continues it, with no line break between. */
   continues?: boolean;
+  /** A link the IDE showed alongside the output, not written by the process. */
+  diff?: TestDiff;
 }
 
 export const MAX_LINES = 50_000;
@@ -68,7 +85,11 @@ export class ConsoleModel {
     this.trim();
   }
 
-  append(chunk: OutputChunk, level?: LogLevel) {
+  append(chunk: ConsoleChunk, level?: LogLevel) {
+    if (chunk.diff) {
+      if (chunk.mark?.position) this.showDiff(chunk.diff, chunk.mark.position);
+      return;
+    }
     const { kind } = chunk;
     // Streams don't share a line; system messages always start on a fresh one.
     if (this.open && (this.open.kind !== kind || kind === "system")) {
@@ -83,6 +104,8 @@ export class ConsoleModel {
       if (!last) this.closeLine(kind);
     });
     if (kind === "system" && this.open?.text) this.closeLine();
+    // Reserve the id now so later insertions keep the lines in id order.
+    if (chunk.mark && this.lines.length) chunk.mark.position = { line: this.lines.at(-1)!, id: this.nextId++ };
     this.trim();
   }
 
@@ -141,9 +164,32 @@ export class ConsoleModel {
     if (line) this.onLine?.(line.text, line.kind);
   }
 
+  /** Another package may already have printed lines after this failure. */
+  showDiff(diff: TestDiff, position?: ConsoleMark["position"]) {
+    const after = position?.line;
+    const text = tx("<Click to see difference>");
+    const at = after && after !== this.lines.at(-1) ? this.lines.lastIndexOf(after) + 1 : this.lines.length;
+    if (after && !at) return;
+    if (!after || after === this.open) this.flush();
+    const line: ConsoleLine = {
+      id: position?.id ?? this.nextId++,
+      kind: "stdout",
+      spans: [{ text }],
+      text,
+      diff,
+    };
+    if (at === this.lines.length) this.lines.push(line);
+    // Folding and find can reuse their previous rows only for appends.
+    else this.lines = [...this.lines.slice(0, at), line, ...this.lines.slice(at)];
+    this.chars += text.length + 1;
+    this.trim();
+  }
+
   /** The buffered output as plain-text chunks (the line still being written without a line break). */
   textChunks(): OutputChunk[] {
-    return this.lines.map((l) => ({ kind: l.kind, text: l === this.open || l.continues ? l.text : `${l.text}\n` }));
+    return this.lines
+      .filter((l) => !l.diff)
+      .map((l) => ({ kind: l.kind, text: l === this.open || l.continues ? l.text : `${l.text}\n` }));
   }
 
   /** Completes a trailing partial line (at process exit). */

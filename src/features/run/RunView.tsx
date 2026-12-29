@@ -53,7 +53,8 @@ import {
 import { toggleAutoRerun } from "./autoRerun";
 import { runWithExecutor } from "./executors";
 import { rerunFailedConfigs } from "./testing/rerun";
-import { formatDuration, frameworkFor, nodeOutput } from "./testing";
+import { formatDuration, frameworkFor } from "./testing";
+import { testConsole } from "./testConsole";
 import { TestStatusBar, TestTreeView } from "./TestTreeView";
 import { useStackTraces, type StackTraceTab } from "./stackTrace";
 import { StackTracePanel } from "./StackTraceViews";
@@ -226,11 +227,8 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   // Selecting a test or a group with captured output shows just that output (like IDEA).
   const testModel = useMemo(() => {
     const node = selectedTest ? rt?.tests?.get(selectedTest) : undefined;
-    const output = node ? nodeOutput(node) : [];
-    if (output.length === 0) return null;
-    const m = new ConsoleModel();
-    m.append({ kind: "stdout", text: output.join("\n") + "\n" });
-    return m;
+    const model = node && testConsole([node]);
+    return model?.size ? model : null;
   }, [selectedTest, rt, version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const logFiles = useMemo(() => parsePluginLogFiles(session.config), [session.config]);

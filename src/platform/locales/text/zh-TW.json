@@ -5214,6 +5214,7 @@
   "Terminating": "正在終止",
   "Waiting for process detach": "等待處理程序退出",
   "Stopping… (click to kill)": "正在停止…（點選強殺）",
+  "<Click to see difference>": "<點擊查看差異>",
   "Comparison Failure: {name}": "比較失敗：{name}",
   "Process '{name}' Is Running": "處理程序 '{name}' 正在執行",
   "'{name}' is not allowed to run in parallel.\nWould you like to stop {count} running instances?": "'{name}' 不允許並行執行。\n是否停止 {count} 個正在執行的執行個體？",

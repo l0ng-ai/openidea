@@ -4001,6 +4001,7 @@
   "Stop ({count} running)": "Arrêter ({count} en cours)",
   "Rerun '{name}'": "Réexécuter '{name}'",
   "Stop '{name}'": "Arrêter '{name}'",
+  "<Click to see difference>": "<Cliquez pour voir la différence>",
   "Comparison Failure: {name}": "Échec de la comparaison : {name}",
   "Process '{name}' Is Running": "Le processus '{name}' est en cours d'exécution",
   "'{name}' is not allowed to run in parallel.\nWould you like to stop {count} running instances?": "'{name}' ne peut pas s'exécuter en parallèle.\nVoulez-vous arrêter les {count} instances en cours ?",

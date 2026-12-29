@@ -4070,6 +4070,7 @@
   "Stop ({count} running)": "Parar ({count} em execução)",
   "Rerun '{name}'": "Executar '{name}' novamente",
   "Stop '{name}'": "Parar '{name}'",
+  "<Click to see difference>": "<Clique para ver a diferença>",
   "Comparison Failure: {name}": "Falha na comparação: {name}",
   "Process '{name}' Is Running": "O processo '{name}' está em execução",
   "'{name}' is not allowed to run in parallel.\nWould you like to stop {count} running instances?": "'{name}' não tem permissão para ser executado em paralelo.\nDeseja parar as {count} instâncias em execução?",

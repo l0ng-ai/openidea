@@ -896,8 +896,8 @@ function flush(sessionId: string) {
   const chunks = rt.queue.splice(0);
   for (const c of chunks) {
     for (const shown of c.kind === "stdout" && rt.stdout ? rt.stdout.feed(c.text) : [c]) {
-      if (!shown.text) continue;
       rt.console.append(shown);
+      if (!shown.text) continue;
       for (const l of rt.outputListeners) l(shown.kind, shown.text);
       if (shown.kind === "stderr" && c.kind === "stdout") rt.onDecodedStderr?.();
     }
@@ -2554,6 +2554,8 @@ export function clearConsole(sessionId: string) {
   flush(sessionId);
   rt.input = "";
   rt.console.clear();
+  rt.stdout?.clearOutput?.();
+  rt.parser?.clearOutput?.();
   rt.terminal?.clear();
   // A selected test shows its own captured output, so that goes too (as in IDEA).
   rt.tests?.clearOutput();

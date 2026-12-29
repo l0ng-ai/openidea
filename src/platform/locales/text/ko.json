@@ -4165,6 +4165,7 @@
   "Stop ({count} running)": "중지({count}개 실행 중)",
   "Rerun '{name}'": "'{name}' 다시 실행",
   "Stop '{name}'": "'{name}' 중지",
+  "<Click to see difference>": "<클릭하여 차이점 보기>",
   "Comparison Failure: {name}": "비교 실패: {name}",
   "Process '{name}' Is Running": "'{name}' 프로세스가 실행 중입니다",
   "'{name}' is not allowed to run in parallel.\nWould you like to stop {count} running instances?": "'{name}'은(는) 병렬 실행이 허용되지 않습니다.\n실행 중인 인스턴스 {count}개를 중지하시겠습니까?",
