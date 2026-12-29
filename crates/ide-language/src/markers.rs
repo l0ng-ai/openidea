@@ -2,8 +2,12 @@
 //! framework's project there (`Cargo.toml`, `angular.json`). Language server
 //! roots (`root-markers`) and framework modes (`framework-ui-modes`) share them.
 
+use parking_lot::Mutex;
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
+use std::time::SystemTime;
 
 /// `path` as the project's roots spell it, `inside` telling whether a path is
 /// under one. Roots are canonical, while a file can arrive under another
@@ -56,6 +60,89 @@ pub fn arduino_sketch_root(project: &Path, path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// At most this many marker file probes (parsed TOML / JSON, decoded dependency text) are kept;
+/// the cache is cleared when it fills.
+const MAX_CACHED_MARKER_FILES: usize = 256;
+
+/// Modification time and length of a marker file.
+type FileStamp = (SystemTime, u64);
+
+type TomlCache = Mutex<HashMap<PathBuf, (FileStamp, Option<Arc<toml::Value>>)>>;
+type JsonCache = Mutex<HashMap<PathBuf, (FileStamp, Option<Arc<serde_json::Value>>)>>;
+type TextCache = Mutex<HashMap<PathBuf, (FileStamp, Arc<str>)>>;
+
+/// `pyproject.toml` / `Pipfile` parsed as TOML (`#table` and `::package` markers).
+static MARKER_TOML: LazyLock<TomlCache> = LazyLock::new(Default::default);
+/// `package.json` / `tsconfig.json` parsed as JSON with comments (`#key` markers).
+static MARKER_JSON: LazyLock<JsonCache> = LazyLock::new(Default::default);
+/// `requirements*.txt` / `setup.cfg` / `setup.py` decoded (`::package` markers).
+static MARKER_TEXT: LazyLock<TextCache> = LazyLock::new(Default::default);
+
+/// Modification time and length of `path`; `None` when it is missing or unreadable,
+/// in which case the file is not cached.
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// `path`'s cached value in `cache`, loaded by `load` when absent or when the file's stamp
+/// changed. The lock is not held while loading.
+fn cached<T: Clone>(
+    cache: &Mutex<HashMap<PathBuf, (FileStamp, T)>>,
+    path: &Path,
+    load: impl FnOnce(&Path) -> T,
+) -> Option<T> {
+    let stamp = file_stamp(path)?;
+    {
+        let cache = cache.lock();
+        if let Some((cached_stamp, value)) = cache.get(path)
+            && *cached_stamp == stamp
+        {
+            return Some(value.clone());
+        }
+    }
+    let value = load(path);
+    let mut cache = cache.lock();
+    if cache.len() >= MAX_CACHED_MARKER_FILES && !cache.contains_key(path) {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (stamp, value.clone()));
+    Some(value)
+}
+
+/// `path` parsed as TOML; `None` when unreadable or invalid.
+fn cached_toml(path: &Path) -> Option<Arc<toml::Value>> {
+    cached(&MARKER_TOML, path, |path| {
+        // `decode` strips a BOM and reads UTF-16, as the `::package` markers always did.
+        let text = decode(&std::fs::read(path).ok()?);
+        match toml::from_str::<toml::Value>(&text) {
+            Ok(value) => Some(Arc::new(value)),
+            Err(e) => {
+                tracing::debug!("root marker {}: {e}", path.display());
+                None
+            }
+        }
+    })
+    .flatten()
+}
+
+/// `path` parsed as JSON with comments; `None` when unreadable or invalid.
+fn cached_json(path: &Path) -> Option<Arc<serde_json::Value>> {
+    cached(&MARKER_JSON, path, |path| {
+        let text = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str::<serde_json::Value>(&ide_core::jsonc::strip(&text)).ok().map(Arc::new)
+    })
+    .flatten()
+}
+
+/// `path`'s decoded dependency text; empty when unreadable.
+fn cached_text(path: &Path) -> Option<Arc<str>> {
+    cached(&MARKER_TEXT, path, |path| {
+        let text = std::fs::read(path).map(|bytes| decode(&bytes)).unwrap_or_default();
+        Arc::<str>::from(text)
+    })
+}
+
 /// `dir` contains `marker`: a relative path, a file name pattern with one
 /// `*` (`*.csproj`), or a TOML or JSON file name (no pattern) and a dotted table
 /// or JSON key it must contain (`pyproject.toml#tool.ruff`, `package.json#eslintConfig`,
@@ -64,10 +151,14 @@ pub fn arduino_sketch_root(project: &Path, path: &Path) -> Option<PathBuf> {
 pub(crate) fn has_marker(dir: &Path, marker: &str) -> bool {
     if let Some((file, packages)) = marker.split_once("::") {
         return marker_files(dir, file).any(|file| {
-            let Ok(bytes) = std::fs::read(&file) else { return false };
             let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            let text = decode(&bytes);
-            packages.split(',').any(|p| declares(name, &text, p))
+            if matches!(name, "pyproject.toml" | "Pipfile") {
+                let Some(value) = cached_toml(&file) else { return false };
+                packages.split(',').any(|p| toml_declares(&value, p))
+            } else {
+                let Some(text) = cached_text(&file) else { return false };
+                packages.split(',').any(|p| declares(name, &text, p))
+            }
         });
     }
     if let Some((file, table)) = marker.split_once('#') {
@@ -165,15 +256,8 @@ fn line_declares(line: &str, package: &str) -> bool {
 
 /// `file` parses as TOML and has the dotted `table` (`tool.ruff`).
 fn has_toml_table(file: &Path, table: &str) -> bool {
-    let Ok(text) = std::fs::read_to_string(file) else { return false };
-    let value = match toml::from_str::<toml::Value>(&text) {
-        Ok(value) => value,
-        Err(e) => {
-            tracing::debug!("root marker {}: {e}", file.display());
-            return false;
-        }
-    };
-    table.split('.').try_fold(&value, |v, key| v.get(key)).is_some_and(toml::Value::is_table)
+    let Some(value) = cached_toml(file) else { return false };
+    table.split('.').try_fold(&*value, |v, key| v.get(key)).is_some_and(toml::Value::is_table)
 }
 
 /// `file` parses as JSON (with comments: `tsconfig.json`) and has the dotted `key` with a value
@@ -189,9 +273,8 @@ fn has_json_key(file: &Path, key: &str) -> bool {
 fn json_key(file: &Path, key: &str, depth: usize) -> Option<serde_json::Value> {
     // ponytail: package `extends` (`@tsconfig/node20`) are not resolved; only local files.
     const MAX_DEPTH: usize = 8;
-    let text = std::fs::read_to_string(file).ok()?;
-    let value = serde_json::from_str::<serde_json::Value>(&ide_core::jsonc::strip(&text)).ok()?;
-    if let Some(v) = key.split('.').try_fold(&value, |v, key| v.get(key)) {
+    let value = cached_json(file)?;
+    if let Some(v) = key.split('.').try_fold(&*value, |v, key| v.get(key)) {
         return Some(v.clone());
     }
     let name = file.file_name()?.to_string_lossy();
@@ -330,6 +413,47 @@ mod tests {
         assert!(!has_marker(&dir.join("app"), cmk));
         std::fs::write(dir.join("app/tsconfig.json"), r#"{ "extends": "./tsconfig.json" }"#).unwrap();
         assert!(!has_marker(&dir.join("app"), cmk), "a cycle ends");
+    }
+
+    #[test]
+    fn marker_file_probes_are_cached_by_stamp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let pyproject = dir.join("pyproject.toml");
+        std::fs::write(&pyproject, "[project]\ndependencies = [\"requests\"]\n").unwrap();
+        let first = cached_toml(&pyproject).unwrap();
+        let second = cached_toml(&pyproject).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "an unchanged file is not parsed again");
+        std::fs::write(&pyproject, "[project]\ndependencies = [\"requests\", \"flask\"]\n").unwrap();
+        let third = cached_toml(&pyproject).unwrap();
+        assert!(!Arc::ptr_eq(&first, &third), "a rewritten file is parsed again");
+        assert!(has_marker(dir, "pyproject.toml::flask"));
+        std::fs::write(&pyproject, "[project]\ndependencies = [\"django\"]\n").unwrap();
+        assert!(!has_marker(dir, "pyproject.toml::flask"));
+        assert!(has_marker(dir, "pyproject.toml::django"));
+        let requirements = dir.join("requirements.txt");
+        std::fs::write(&requirements, "requests\n").unwrap();
+        let first = cached_text(&requirements).unwrap();
+        let second = cached_text(&requirements).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "an unchanged file is not decoded again");
+        std::fs::write(&requirements, "flask\n").unwrap();
+        assert!(has_marker(dir, "requirements*.txt::flask"));
+    }
+
+    #[test]
+    fn marker_file_cache_is_bounded() {
+        let cache: TomlCache = Mutex::new(HashMap::new());
+        {
+            let mut entries = cache.lock();
+            for i in 0..MAX_CACHED_MARKER_FILES {
+                entries.insert(PathBuf::from(format!("marker-{i}.toml")), ((SystemTime::UNIX_EPOCH, 0), None));
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("pyproject.toml");
+        std::fs::write(&file, "[tool.ruff]\n").unwrap();
+        assert!(cached(&cache, &file, |_| None).is_some());
+        assert_eq!(cache.lock().len(), 1, "a full cache is cleared before the new entry is added");
     }
 
     #[test]
