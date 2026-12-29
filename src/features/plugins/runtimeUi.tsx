@@ -512,7 +512,6 @@ function flush() {
 let inputOrdering: InputOrdering | undefined;
 
 export function refreshEventKinds() {
-  inputOrdering?.refresh(wanted.has("editor-context-changed"));
   void pluginsBackend()
     .eventKinds()
     .then((kinds) => {
@@ -998,7 +997,7 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
       answer = { kind: "value", value };
     } else if (getAction(e.id)) {
       const arg = actionArgument(e.id, e.arg);
-      const navigation = (e as typeof e & { inputOrderingNavigation?: string }).inputOrderingNavigation;
+      const navigation = e.inputOrderingNavigation;
       const inputAction =
         e.id === "inputMethod.switchToEnglish" ||
         e.id === "inputMethod.switchToChinese" ||

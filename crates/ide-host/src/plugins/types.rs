@@ -389,7 +389,6 @@ pub enum PluginEvent {
         chain: Vec<String>,
         // Only the desktop ordering protocol reads this; it is not a guest API.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[specta(skip)]
         input_ordering_navigation: Option<String>,
     },
     /// An ordered semantic callback finished; the frontend can retire its navigation.

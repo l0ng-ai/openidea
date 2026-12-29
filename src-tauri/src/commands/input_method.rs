@@ -371,8 +371,9 @@ mod imp {
 }
 
 // Private workbench IPC. These receipts are not plugin commands or SDK API.
-#[desktop_command(trust = always, bindings = none)]
+#[desktop_command(trust = always)]
 #[tauri::command]
+#[specta::specta]
 pub fn input_ordering_arm(window: WebviewWindow, active: bool, deliver: bool) -> IdeResult<()> {
     #[cfg(target_os = "macos")]
     {
@@ -385,8 +386,9 @@ pub fn input_ordering_arm(window: WebviewWindow, active: bool, deliver: bool) ->
     }
 }
 
-#[desktop_command(trust = always, bindings = none)]
+#[desktop_command(trust = always)]
 #[tauri::command]
+#[specta::specta]
 pub fn input_ordering_prepare(window: WebviewWindow, navigation: String) -> IdeResult<()> {
     #[cfg(target_os = "macos")]
     {
@@ -399,8 +401,9 @@ pub fn input_ordering_prepare(window: WebviewWindow, navigation: String) -> IdeR
     }
 }
 
-#[desktop_command(trust = always, bindings = none)]
+#[desktop_command(trust = always)]
 #[tauri::command]
+#[specta::specta]
 pub fn input_ordering_complete(window: WebviewWindow, navigation: String) -> IdeResult<()> {
     #[cfg(target_os = "macos")]
     {
@@ -415,8 +418,9 @@ pub fn input_ordering_complete(window: WebviewWindow, navigation: String) -> Ide
 
 /// The same macOS input action, with a private causal token. A late navigation
 /// result must not select a source for the next editor/arrow.
-#[desktop_command(trust = always, bindings = none)]
+#[desktop_command(trust = always)]
 #[tauri::command]
+#[specta::specta]
 pub async fn input_ordering_execute(
     app: AppHandle,
     window: WebviewWindow,
@@ -436,7 +440,16 @@ pub async fn input_ordering_execute(
     }
 }
 
-ide_command::desktop_domain!(input_method_layouts, input_method_set, input_method_state, input_method_toggle);
+ide_command::desktop_domain!(
+    input_method_layouts,
+    input_method_set,
+    input_method_state,
+    input_method_toggle,
+    input_ordering_arm,
+    input_ordering_complete,
+    input_ordering_execute,
+    input_ordering_prepare,
+);
 
 #[cfg(test)]
 mod tests {

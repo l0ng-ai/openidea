@@ -226,11 +226,8 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop window_group;
         desktop wsl;
         host;
-        // Raw responses and private desktop-only ordering receipts do not belong in SDK bindings.
-        raw [fonts::user_font_data, input_method::input_ordering_arm,
-             input_method::input_ordering_prepare, input_method::input_ordering_complete,
-             input_method::input_ordering_execute, plugin::plugin_input_ordering_eligible,
-             plugin::plugin_post_ordered_context]
+        // Its raw response isn't a JSON type: `lib.rs` registers it outside the bindings.
+        raw [fonts::user_font_data]
     );
     (commands, declarations.to_vec())
 }
