@@ -27,6 +27,7 @@ import {
   type TestStatus,
 } from "./testing";
 import { nodeComparison } from "./testing/comparison";
+import { sharedPackagePath } from "./testing/go";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { AUTO_TEST_DELAYS, autoTestDelay, setAutoTestDelay } from "./autoRerun";
 import { ExportTestResultsDialog } from "./ExportTestResultsDialog";
@@ -209,6 +210,8 @@ export interface TestTreeViewProps {
   module?: string | null;
   /** The Docker / Compose run target the run is in (`containerTarget`). */
   container?: string | null;
+  /** `go test` runs: the top-level rows are packages, named by their import path. */
+  goPackages?: boolean;
   selected: string | null;
   onSelect: (id: string | null) => void;
   running: boolean;
@@ -236,6 +239,7 @@ export function TestTreeView({
   cwd,
   module,
   container,
+  goPackages = false,
   selected,
   onSelect,
   running,
@@ -381,6 +385,13 @@ export function TestTreeView({
     const shown = showPassed && showIgnored ? [...results.roots] : filterTree(results.roots, keep);
     return byDuration || sortAlphabetically ? sortTree(shown, byDuration) : shown;
   }, [results, version, showPassed, showIgnored, sortAlphabetically, byDuration]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Of all the packages, not the shown ones: the filters don't rename rows.
+  const sharedPath = useMemo(
+    () => (goPackages ? sharedPackagePath(results.roots.map((n) => n.name)) : ""),
+    [goPackages, results, version], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const isPackage = (n: TestNode) => goPackages && n.path.length === 1 && n.name.includes("/");
 
   // Expand failed suites by default (IDEA reveals failures); the user's toggles win afterwards.
   const effectiveExpanded = useMemo(() => {
@@ -637,8 +648,11 @@ export function TestTreeView({
           return (
             <span className={styles.testRow}>
               <StatusIcon status={s} />
-              <span className={clsx(styles.testName, s === "skipped" && styles.skipped)} title={n.name}>
-                {n.name}
+              <span
+                className={clsx(styles.testName, isPackage(n) && styles.testPackage, s === "skipped" && styles.skipped)}
+                title={n.name}
+              >
+                {isPackage(n) ? n.name.slice(sharedPath.length) : n.name}
               </span>
               {d !== undefined && <span className={styles.testDuration}>{formatDuration(d)}</span>}
             </span>

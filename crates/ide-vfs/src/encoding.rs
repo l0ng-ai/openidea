@@ -32,13 +32,27 @@ fn unicode_character(text: &str) -> Option<(char, usize)> {
         let low = unicode_escape(&text[6..]).filter(|low| (0xDC00..=0xDFFF).contains(low))?;
         char::from_u32(0x10000 + ((unit as u32 - 0xD800) << 10) + low as u32 - 0xDC00).map(|c| (c, 12))
     } else {
-        // A decoded line terminator would save as a real line break and split the property.
-        char::from_u32(unit as u32).filter(|c| !matches!(c, '\n' | '\r')).map(|c| (c, 6))
+        char::from_u32(unit as u32).filter(|&c| !has_properties_syntax(c, &text[6..])).map(|c| (c, 6))
     }
 }
 
-/// Decodes eligible Java properties Unicode escapes once. Backslash pairs,
-/// malformed escapes and unpaired surrogates retain their literal spelling.
+/// Whether `c`, escaped before `rest`, means something else when written as itself: a line break
+/// splits the property, whitespace is trimmed, `=` and `:` end the key, `#` and `!` start a
+/// comment, and a backslash escapes what follows.
+fn has_properties_syntax(c: char, rest: &str) -> bool {
+    match c {
+        // `encode_properties_ascii` writes a backslash before a native character this way.
+        '\\' => match unicode_escape(rest) {
+            Some(unit) => unit < 0x80 || unicode_character(rest).is_none(),
+            None => rest.chars().next().is_none_or(|next| next.is_ascii()),
+        },
+        '\n' | '\r' | ' ' | '\t' | '\x0c' | '=' | ':' | '#' | '!' => true,
+        _ => false,
+    }
+}
+
+/// Decodes eligible Java properties Unicode escapes once. Backslash pairs, malformed escapes,
+/// unpaired surrogates and escaped syntax characters retain their literal spelling.
 pub fn decode_properties_escapes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -626,7 +640,7 @@ mod tests {
             (r"\\u0041", r"\\u0041"),
             (r"\\\u0041", r"\\A"),
             (r"\\\\u0041", r"\\\\u0041"),
-            (r"\u005Cu0041", r"\u0041"),
+            (r"\u005Cu0041", r"\u005Cu0041"),
             (r"\u123 \u12xz \uu0041 \uD800 \uDC00", r"\u123 \u12xz \uu0041 \uD800 \uDC00"),
             (r"\uD800\u0041", r"\uD800A"),
             (r"\uD800\uD83D\uDE00", "\\uD800😀"),
@@ -669,6 +683,30 @@ mod tests {
         let displayed = decode_properties_escapes(source);
         assert_eq!(displayed, source);
         assert_eq!(encode_properties_ascii(&displayed.replace("three", "3")), r"key=one\u000Atwo\u000D3");
+    }
+
+    #[test]
+    fn properties_escapes_with_a_syntax_meaning_survive_an_edit() {
+        for source in [
+            r"separator=\u0020",
+            r"tab=\u0009 feed=\u000C",
+            r"folder=C:\u005Cnew\u005ctemp",
+            r"a\u003Db\u003ac=1",
+            r"\u0023channel=general",
+            r"\u0021channel=general",
+        ] {
+            assert_eq!(decode_properties_escapes(source), source);
+            assert_eq!(encode_properties_ascii(source), source);
+        }
+        // A backslash before a native character is written as an escape, and reads back as typed.
+        for (source, displayed) in
+            [(r"\u005C\u4E2D", "\\中"), (r"\u005C\u005C\u4E2D", "\\u005C\\中"), (r"\u005C\uD83D\uDE00", "\\😀")]
+        {
+            assert_eq!(decode_properties_escapes(source), displayed);
+            assert_eq!(encode_properties_ascii(displayed), source);
+        }
+        let run = r"\u005C".repeat(100_000);
+        assert_eq!(decode_properties_escapes(&run), run);
     }
 
     #[test]

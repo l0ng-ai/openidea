@@ -7,6 +7,7 @@ mod output;
 
 use crate::Host;
 use ide_command::command;
+use ide_core::process::manual_proxy_twins;
 use ide_core::settings::Settings;
 use ide_core::{DebugSessionId, IdeResult};
 use ide_dap::*;
@@ -100,12 +101,14 @@ async fn debug_start_with_password(
         let plots = super::plots::prepare(host, &project).await;
         // The debuggee inherits the IDE's environment as a run started in its folder does.
         let dir = config.cwd.as_deref().map(|c| c.to_path_buf()).unwrap_or_else(|| project.root.clone());
-        super::python::prepare_debug(
-            &mut config,
-            &paths,
-            plots.as_ref().map(|p| (p, dir.as_path())),
-            conda.as_deref(),
-        )?;
+        // A conda environment's `activate.d` scripts run here.
+        config = host
+            .blocking(move || {
+                let plots = plots.as_ref().map(|p| (p, dir.as_path()));
+                super::python::prepare_debug(&mut config, &paths, plots, conda.as_deref())?;
+                Ok(config)
+            })
+            .await?;
     }
     let label = window;
     let mut window_sink = host.window_sink(label);
@@ -418,17 +421,20 @@ fn add_debug_server_preamble(host: &Host, window: &str, config: &mut LaunchConfi
     config.extra_json = Some(serde_json::Value::Object(extra).to_string());
 }
 
-/// Adds what `vars` gives for the names of a launch's variables: its launch JSON's `env`, which
-/// replaces the configuration's.
+/// Adds what `vars` gives for the names of a launch's variables (its launch JSON's `env`, which
+/// replaces the configuration's) and the other case of a proxy they name: the launch can't take
+/// the manual proxy's out of the environment its debug server runs in.
 fn add_launch_env(config: &mut LaunchConfig, vars: impl FnOnce(&[String]) -> Vec<(String, String)>) {
     let mut extra: Option<serde_json::Value> = config.extra_json.as_deref().and_then(|e| serde_json::from_str(e).ok());
     if let Some(env) = extra.as_mut().and_then(|extra| extra.get_mut("env")?.as_object_mut()) {
         let own: Vec<String> = env.keys().cloned().collect();
-        env.extend(vars(&own).into_iter().map(|(name, value)| (name, value.into())));
+        let twins = manual_proxy_twins(env.iter().filter_map(|(name, value)| Some((name.as_str(), value.as_str()?))));
+        env.extend(vars(&own).into_iter().chain(twins).map(|(name, value)| (name, value.into())));
         config.extra_json = extra.map(|extra| extra.to_string());
     } else {
         let own: Vec<String> = config.env.keys().cloned().collect();
-        config.env.extend(vars(&own));
+        let twins = manual_proxy_twins(config.env.iter().map(|(name, value)| (name.as_str(), value.as_str())));
+        config.env.extend(vars(&own).into_iter().chain(twins));
     }
 }
 
@@ -1291,6 +1297,31 @@ mod tests {
         let extra: serde_json::Value = serde_json::from_str(config.extra_json.as_deref().unwrap()).unwrap();
         assert_eq!(extra["env"], serde_json::json!({"PORT": "1", "added": "PORT"}));
         assert!(!config.env.contains_key("added"));
+    }
+
+    /// java-debug adds a launch's variables to the ones its jdtls runs with.
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_proxy_covers_the_manual_one_of_the_debug_server() {
+        use ide_core::proxy_settings::{ProxyMode, ProxySettings, set_proxy};
+        let _alone = crate::shell_env::tests::PROXY.lock();
+        set_proxy(ProxySettings { mode: ProxyMode::Manual, host: "manual".into(), ..Default::default() });
+        let own = serde_json::json!({"HTTPS_PROXY": "mine", "no_proxy": "a", "http_proxy": "b", "HTTP_PROXY": "c"});
+        let mut json = launch("java-debug", "launch", serde_json::json!({ "env": own }));
+        add_launch_env(&mut json, |_| Vec::new());
+        let mut plain = launch("java-debug", "launch", serde_json::json!({}));
+        plain.env = serde_json::from_value(own.clone()).unwrap();
+        add_launch_env(&mut plain, |_| Vec::new());
+        set_proxy(ProxySettings::default());
+        let mut expected = own.clone();
+        expected["https_proxy"] = "mine".into();
+        expected["NO_PROXY"] = "a".into();
+        let extra: serde_json::Value = serde_json::from_str(json.extra_json.as_deref().unwrap()).unwrap();
+        assert_eq!(extra["env"], expected);
+        assert_eq!(serde_json::to_value(&plain.env).unwrap(), expected);
+        plain.env = serde_json::from_value(own.clone()).unwrap();
+        add_launch_env(&mut plain, |_| Vec::new());
+        assert_eq!(serde_json::to_value(&plain.env).unwrap(), own, "only a manual proxy needs it");
     }
 
     fn launch(adapter: &str, request: &str, extra: serde_json::Value) -> LaunchConfig {

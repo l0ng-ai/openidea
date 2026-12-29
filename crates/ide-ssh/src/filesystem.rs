@@ -521,7 +521,8 @@ async fn local_entry(path: &str, meta: std::fs::Metadata) -> IdeResult<RemoteEnt
     })
 }
 
-async fn reject_same_file(from: &Path, to: &Path) -> IdeResult<()> {
+/// Check the original paths before staging a local transfer in a temporary file.
+pub async fn reject_same_file(from: &Path, to: &Path) -> IdeResult<()> {
     let source = tokio::fs::metadata(from).await?;
     let target = match tokio::fs::metadata(to).await {
         Ok(m) => m,

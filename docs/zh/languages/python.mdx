@@ -103,6 +103,8 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 `requirements.txt`、`requirements-dev.txt` 以及 `requirements` 文件夹中除约束文件外的其他 `.txt` 文件会按 pip requirements 语法高亮。在需求行开头输入包名时，包名补全会提示项目 Python 解释器中已安装的软件包及其已安装版本，不会查询 PyPI。在 requirements 文件和 `pyproject.toml` 的 `[project].dependencies` 中，版本补全会列出 PyPI 上发布的版本，**有更新的依赖版本可用** 检查会提供快速修复来更新版本要求。
 
+`Pipfile` 的 `[packages]` 和 `[dev-packages]` 条目也会被检查，无论是版本说明符字符串（`requests = ">=2.31"`）还是表（`flask = {version = ">=2.0", extras = ["dotenv"]}`，可带 `markers`）：依赖要求检查、**有更新的依赖版本可用** 检查和快速修复，以及版本说明符上的版本补全都适用。IDE 本身不安装 Pipfile 中的条目，由 pipenv 负责（在 Pipfile 上执行 **安装 Python 依赖** 会运行 `pipenv install`）。与其他清单一样，`[[source]]` 不是 PyPI 或某个软件包的 `index` 指向非 PyPI 索引时，对该 Pipfile 的 PyPI 查询会被禁用，私有软件包名称不会发送到 pypi.org。
+
 页面上的其他选项：
 
 - **激活 virtualenv**（**终端** 分组）：新的终端会话会运行虚拟环境的激活脚本。
@@ -113,6 +115,10 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 在方法名后输入 `(` 会自动补上第一个参数，光标停在它后面：普通方法为 `self`，`@classmethod`、`__new__`、`__init_subclass__` 和 `__class_getitem__` 为 `cls`，`@staticmethod` 不补。紧接着手动输入参数（例如习惯性地输入 `self`）会替换已插入的内容。可在 **设置 › 编辑器 › 常规 › 智能键** 的 **Python** 分组中关闭 **定义方法时插入 'self'**。
 
 在语句中间按 Enter 时，语句仍保持为一条。在表达式、元组或 `from … import` 的名称列表中，会为其加上圆括号并对齐新行：`total = price + tax` 变为 `total = (price +` / `tax)`。不能加圆括号的位置（例如 `assert` 中，或 `with` 的各项之间）会在行尾加上反斜杠。在括号内 Python 会自动续行，因此只换行。若要始终使用反斜杠，请在 **设置 › 编辑器 › 常规 › 智能键** 的 **Python** 分组中关闭 **断行时使用圆括号代替反斜杠**。
+
+### 实时模板
+
+Python 的实时模板包括 `main`、`def`、`class`、`ifmain`、`with`、`try`、`for`、`prop` 和 `test`（`pytest` 测试函数）；Flask 模板组另有 `route`，展开为 `@app.route('/')` 装饰器和 `def index():` 视图存根。输入缩写后按 `⇥` / `Tab`，或在补全列表里选中它；模板列在 **设置 › 编辑器 › 实时模板** 中。
 
 ### 格式化
 
@@ -188,7 +194,11 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 ### 类型注释
 
-光标位于以类型注释结尾的赋值语句上时，`⌥⏎` / `Alt+Enter` 提供**转换为变量注解**：`x = []  # type: List[int]` 变为 `x: List[int] = []`。类型之后的注释（如 `# type: ignore`）会保留。Python 会对模块变量和类变量的注解求值，因此可能求值失败的类型会加上引号，例如用到了此处尚未定义的名称、仅在 `if TYPE_CHECKING:` 下导入的名称，或 `int | None` 这类比 `requires-python` 允许的最低 Python 版本更新的语法。以下情况不提供该操作：有多个目标（`a, b = …` 或 `a = b = …`）、名称声明为 `global`，或注解会给类增加字段（`NamedTuple`、`msgspec.Struct`，或带装饰器的类，如 dataclass）。
+光标位于以类型注释结尾的赋值语句上时，`⌥⏎` / `Alt+Enter` 提供**转换为变量注解**：`x = []  # type: List[int]` 变为 `x: List[int] = []`。类型之后的注释（如 `# type: ignore`）会保留。Python 会对模块变量和类变量的注解求值，因此可能求值失败的类型会加上引号，例如用到了此处尚未定义的名称、仅在 `if TYPE_CHECKING:` 下导入的名称，或 `int | None` 这类比项目允许的最低 Python 版本（`requires-python`，或 Poetry 项目的 `python` 约束）更新的语法。以下情况不提供该操作：有多个目标（`a, b = …` 或 `a = b = …`）、名称声明为 `global`，或注解会给类增加字段（`NamedTuple`、`msgspec.Struct`，或带装饰器的类，如 dataclass）。
+
+### 从文档字符串添加类型提示
+
+将光标放在函数名上，如果函数的第一个语句是给出了类型的文档字符串，`⌥⏎` / `Alt+Enter` 会提供**从文档字符串添加类型提示**，把文档字符串中的参数类型和返回类型复制到函数签名的注解中。可读取 reStructuredText（`:type x: int`、`:param int x:`、`:rtype: int`）、Epytext（`@type x: int`、`@param int x:`、`@rtype: int`）、Google（`Args:` 中的 `x (int): …` 和 `Returns:` 中的 `int: …`）以及 NumPy（`Parameters` 和 `Returns` 中的 `x : int` 和 `int`）。已有注解的参数、`*args` 和 `**kwargs` 以及第一个 `self` 或 `cls` 参数保持不变，只补充缺少的注解，并在 `=` 两侧加空格，如 `x: int = 1`。该操作只读取语法树，无需语言服务器即可使用；函数头有语法错误或文档字符串没有可添加的类型时不提供。
 
 ### 三引号字符串
 
@@ -198,7 +208,7 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 光标位于 f-string 中任意位置（包括前缀）时，按 `⌥⏎` / `Alt+Enter` 提供**将 f-string 转换为 t-string**：`f"Hello {name}"` 变为 `t"Hello {name}"`，`rf"{path}"` 变为 `rt"{path}"`（`fr` 变为 `tr`）。光标位于 t-string 中时，**将 t-string 转换为 f-string** 会把 `t"{value}"` 变回 `f"{value}"`。原始 `r` 前缀和每个字母的大小写都会保留。只有前缀字母会改变：引号、替换字段、格式说明符、转换符和调试 `=` 保持原样。
 
-该操作要求 Python 3.14：当项目的 `requires-python` 允许 3.14 或更高版本时提供；如果 `requires-python` 未设置最低版本，则当所选解释器报告 Python 3.14 或更高版本时提供。无法确定版本信息时不提供。
+该操作要求 Python 3.14：当项目的 `requires-python` 允许 3.14 或更高版本时提供（没有 `requires-python` 的 Poetry 项目按 `[tool.poetry.dependencies]` 中的 `python` 约束判断）；如果两者都未设置最低版本，则当所选解释器报告 Python 3.14 或更高版本时提供。无法确定版本信息时不提供。
 
 模板字符串不是普通字符串：运行时 t-string 求值为 `string.templatelib.Template` 对象（PEP 750），而不是 `str`，它把文本和插值保留为独立部分，而不是拼接成一个格式化字符串。期望 `str` 的代码（例如把 f-string 传给只接受字符串的 API）在转换后需要显式处理模板。转换回 f-string 会恢复 `str` 结果。
 
@@ -272,7 +282,9 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 将光标放在被报告的参数或文档字符串中的参数名上，`⌥⏎` / `Alt+Enter` 会提供**添加文档字符串参数 'x'**（按文档字符串的格式在最后一个参数条目之后插入新条目）和**移除文档字符串参数 'x'**（删除条目所在行及其后续缩进行的续行，仅在名称只被记录一次时提供）。混用多种格式的文档字符串会按 reStructuredText、Epytext、Google、NumPy 的顺序使用最先找到的格式写入新条目；非三引号文档字符串无法插入新行，因此不提供添加条目的操作。使用 `# noinspection PyIncorrectDocstring` 可在函数级别关闭该检查。
 
-该检查只读取语法树，不依赖 basedpyright 或 Ruff。它仅基于语法，不提供 PyCharm 的 **Fix docstring** 或 **Insert docstring stub** 操作；创建文档字符串存根请使用**插入文档字符串存根**意图操作。
+将光标放在该函数的任一问题处或文档字符串内任意位置时，`⌥⏎` / `Alt+Enter` 还会提供**修复文档字符串**，它会在一次编辑中应用该函数所有缺失和未预期参数的修复：移除未预期的条目，并按函数签名顺序在最后一个保留的参数条目之后以文档字符串的格式添加缺失条目，保留已有的条目及其描述。没有安全修复的问题会被跳过；如果没有任何问题可以安全修复（例如唯一的问题是文档字符串不是三引号而需要添加条目），则不提供**修复文档字符串**。
+
+该检查只读取语法树，不依赖 basedpyright 或 Ruff。它仅基于语法，不提供 PyCharm 的 **Insert docstring stub** 操作；创建文档字符串存根请使用**插入文档字符串存根**意图操作。
 
 ### 嵌套的装饰器
 
@@ -342,7 +354,7 @@ d['b'] = 2
 
 工具会通过项目的包管理器运行：有 `uv.lock` 时用 `uv run`，有 `poetry.lock` 时用 `poetry run`，有 `pdm.lock` 时用 `pdm run`，否则用 `.venv` 或 `venv` 中的工具，pixi 环境则用 `pixi run`。如果在设置中选了解释器，运行配置会直接使用它。
 
-如果这个解释器属于某个 conda 环境，运行、测试和调试时会设置 `conda activate` 会设的变量：`CONDA_PREFIX`、`CONDA_DEFAULT_ENV`，并把环境的目录放在 `PATH` 最前面（Windows 上还包括 `Library\bin`，numpy 等包要加载的 DLL 就在这里）。环境里 `etc/conda/activate.d` 下的脚本不会执行，它们设置的变量（例如 `GDAL_DATA`、`JAVA_HOME`）不会出现；需要时请把它们加到运行配置的环境变量里。
+如果这个解释器属于某个 conda 环境，运行、测试和调试时会设置 `conda activate` 会设的变量：`CONDA_PREFIX`、`CONDA_DEFAULT_ENV`，把环境的目录放在 `PATH` 最前面（Windows 上还包括 `Library\bin`，numpy 等包要加载的 DLL 就在这里），并采用环境里 `etc/conda/activate.d` 脚本设置或修改的变量（例如 `GDAL_DATA`、`JAVA_HOME`）。运行配置里自己设置的变量保持你的值。
 
 编辑器左侧栏的图标可以运行或调试：
 
@@ -377,17 +389,21 @@ Jupyter Notebook（`.ipynb`）在 Python 解释器上运行，见 [Notebook](/zh
 
 **Python 控制台** 工具窗口（位于底部）用项目解释器运行交互式解释器——即状态栏显示的解释器（在工作区中为当前文件所属成员的解释器）——工作目录为项目根目录，`PYTHONPATH` 上带有项目的源码根目录和解释器添加的路径。可从 **视图 › 工具窗口 › Python 控制台** 或在查找操作中运行 **Python 控制台** 打开；第一次打开之前，它收在工具窗口栏的 **…** 菜单里。解释器为 Docker 或 Compose 运行目标时，控制台在该目标的容器中运行。没有选择解释器时，窗口显示 **没有 Python 解释器**，并提供 **解释器设置…** 和 **重试** 按钮。
 
-工具栏包含 **重启控制台**（启动新的解释器并清空输出，变量随之丢失）、**停止控制台**（结束进程；已停止时禁用——之后的命令会启动新的解释器，保留已有输出）、**清除**（只清空输出，解释器和变量保留；在查找操作中为 **清空控制台**）和 **显示变量**（切换输出右侧的变量面板；默认显示并记住开关状态；查找操作中也有该项）。按钮旁边的文字显示解释器，例如 `Python 3.12.1 (IPython 8.20.0)`，设置好 Django 时还会加上 Django 版本。
+工具栏包含 **重启控制台**（启动新的解释器并清空输出，变量随之丢失）、**停止控制台**（结束进程；已停止时禁用——之后的命令会启动新的解释器，保留已有输出）、**清除**（只清空输出，解释器和变量保留；在查找操作中为 **清空控制台**）和 **显示变量**（切换输出右侧的变量面板；默认显示并记住开关状态；查找操作中也有该项）。按钮旁边的文字显示解释器，例如 `Python 3.12.1 (IPython 8.20.0)`，设置好 Django 或 Flask 时还会加上对应的版本。
 
 在输出下方的输入框中输入代码，按 `Enter` 运行；`Shift+Enter` 换行。没有代码在运行时，光标位于输入框第一行或最后一行时可用 `↑` / `↓` 调出之前的命令；保留最近 200 条命令，连续重复的同一条命令只记一条。在输入框中按 `Tab` 或 `Ctrl+Space` 可补全控制台当前命名空间中的名称和属性：`↑` / `↓` 选择条目，`Enter` 或 `Tab` 插入，`Esc` 关闭列表。每条命令都以 `>>>` 和 `...` 提示符回显，输出保留 ANSI 颜色，错误输出为红色，进程结束时显示退出码。代码运行时，同一个输入框用来回答它的 `input()` 提示：按 `Enter` 把该行发送给正在运行的程序。代码运行期间用 **在 Python 控制台中执行选中内容** 提交的命令会排队，等当前命令结束后再运行。单击输出中的文件路径或 `File "…", line N` 链接会在编辑器中打开对应文件并定位到该行，单击 URL 会在浏览器中打开。
 
 解释器环境中装有 IPython 时，驱动用 IPython 运行代码，因此魔术命令和 `exit()` / `quit()` 都可用；没有 IPython 时使用带独立 `__main__` 的普通解释器，末尾表达式的值会像在 `>>>` 提示符下一样打印出来。`exit()` 和 `quit()` 会结束控制台进程。控制台中打开的 matplotlib 图形会显示在 **绘图** 工具窗口，详见[绘图](#绘图)。
 
-**显示变量** 会在每条命令执行完后列出控制台变量，按名称排序，显示名称、类型和缩短后的 `repr()`（字符串最多 200 个字符）。以下划线开头的名称、模块、IPython 自带的名称，以及为 Django 导入且值未改动的名称不会列出；`__repr__` 出错时显示错误信息，不会影响控制台。
+**显示变量** 会在每条命令执行完后列出控制台变量，按名称排序，显示名称、类型和缩短后的 `repr()`（字符串最多 200 个字符）。以下划线开头的名称、模块、IPython 自带的名称，以及为 Django 或 Flask 导入且值未改动的名称不会列出；`__repr__` 出错时显示错误信息，不会影响控制台。
 
 ### Django 控制台
 
 项目里有 `manage.py` 时（包含当前文件的目录中最近的那个，否则取项目中最浅的那个），控制台按 Django 控制台设置：把 `manage.py` 所在目录放到导入路径最前面，把 `DJANGO_SETTINGS_MODULE` 设为 `manage.py` 中写明的模块（`os.environ.setdefault(…)` 或 `os.environ[…] = …` 形式），除非环境中已经设置了它；然后执行 `django.setup()`，并导入 `manage.py shell` 提供的名称（Django 5.2+ 导入模型；6.0+ 还包括 `settings`、`timezone`、函数等）。这些自动导入的名称在未被你赋新值之前不会出现在变量面板中。`manage.py` 没有写明 settings 模块时，只有环境设置了 `DJANGO_SETTINGS_MODULE` 才会设置 Django。设置失败时会打印 traceback，控制台继续以没有 Django 的状态运行。
+
+### Flask 控制台
+
+如果项目中的 `app.py`、`wsgi.py`、`main.py` 或 `app/main.py`（以及 `src/` 下的同名文件）在模块级赋值 `Flask(...)`（或 `flask.Flask(...)`），或定义了返回 Flask 应用的模块级 `create_app` / `make_app` 工厂函数，控制台会按 Flask 控制台设置：导入该应用（模块级赋值优先于工厂函数），压入应用上下文，使 `current_app`、`g`、`url_for` 和应用的配置在控制台中可用，并暴露 `app`（在未被你赋新值之前不出现在变量面板中）。环境中的 `FLASK_APP` 会代替检测到的应用；设置失败时会打印 traceback，控制台继续以没有 Flask 的状态运行。
 
 ### 在 Python 控制台中执行选中内容
 
@@ -487,6 +503,10 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 - **Celery 应用** 留空时，发送任务会把任务所在的模块当作应用（`-A proj.tasks`）。如果任务用 `@shared_task` 声明，而所在模块没有导入应用，就需要填写 **Celery 应用**（`proj`）。
 - Windows 上默认的 prefork 进程池不能用，请在 **参数** 里加上 `-P solo`。Celery 在 Windows 上也不接受 `-B`，所以不要勾选 **运行 Beat 调度器**，改为单独运行 Beat（`celery -A proj beat`）。
 - 调试器附加到的每个进程池子进程都会显示为一个单独的调试会话。用 `-P solo` 时任务直接在 worker 进程里运行，只有一个会话。
+
+### Sphinx
+
+**Sphinx task** 配置类型（**运行 › 编辑配置…**）用 `python -m sphinx -b <builder> <input> <output>` 构建文档，即 `sphinx-build` 的模块形式，并使用 Python 配置的解释器选择，可以调试。**Input directory** 是包含 `conf.py` 的目录（默认 `docs`），**Output directory** 是输出写入的目录（默认 `docs/_build`），**Builder** 是 Sphinx 构建器（`html`、`dirhtml`、`latexpdf`、`doctest`，默认 `html`），**Additional options** 在目录参数之后传给 `sphinx-build`（如 `-W --keep-going -n`）。项目解释器中需要安装 Sphinx。
 
 ## 限制
 
