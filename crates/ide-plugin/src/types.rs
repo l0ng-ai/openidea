@@ -244,6 +244,14 @@ pub struct PickAnchor {
     pub line: u32,
 }
 
+/// Where `views.reveal-at` anchors a popup dialog: `range` in `path` in the call's window (API 1.28).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealAnchor {
+    pub path: String,
+    pub range: ide_core::Range,
+}
+
 /// A group of file extensions in a plugin's native chooser.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginFileFilter {
