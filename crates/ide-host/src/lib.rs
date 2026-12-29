@@ -8,6 +8,7 @@ pub mod android_env;
 pub mod automations;
 mod build_problems;
 pub mod catalogue;
+pub mod client_secrets;
 pub mod clients;
 pub(crate) mod clone;
 pub mod coalesce;

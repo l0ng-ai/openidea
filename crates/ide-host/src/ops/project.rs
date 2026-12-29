@@ -152,7 +152,10 @@ fn settings_for_window(host: &Host, window: &str) -> Settings {
 #[command(trust = always, desktop_body = async)]
 pub async fn settings_get(host: &Arc<Host>, window: &str) -> Settings {
     let (h, window) = (host.clone(), window.to_owned());
-    host.runtime.spawn_blocking(move || settings_for_window(&h, &window)).await.expect("settings_get worker")
+    host.runtime
+        .spawn_blocking(ide_ssh::secrets::for_caller(move || settings_for_window(&h, &window)))
+        .await
+        .expect("settings_get worker")
 }
 
 /// Defaults plus the global layer, without any project's values: what new
@@ -161,7 +164,9 @@ pub async fn settings_get(host: &Arc<Host>, window: &str) -> Settings {
 pub async fn settings_get_global(host: &Arc<Host>) -> Settings {
     let h = host.clone();
     host.runtime
-        .spawn_blocking(move || h.with_settings_sync_password(h.with_proxy_password(h.global_settings.effective())))
+        .spawn_blocking(ide_ssh::secrets::for_caller(move || {
+            h.with_settings_sync_password(h.with_proxy_password(h.global_settings.effective()))
+        }))
         .await
         .expect("settings_get_global worker")
 }
