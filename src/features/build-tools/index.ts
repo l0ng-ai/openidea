@@ -10,6 +10,7 @@ import { isGradleBuildInput } from "@/platform/buildFiles";
 import { registerBuildToolLaunch } from "@/platform/buildModel";
 import { onIdeEvent, type BuildModel, type BuildTool } from "@/platform/ipc";
 import { validateLanguages } from "@/platform/languageSettings";
+import { insideAnyOf, isAbsolutePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
 import { isRemoteWindow, useRemote } from "@/platform/remote";
@@ -429,7 +430,16 @@ export function activate(): () => void {
     }),
     onIdeEvent("fsChanged", (e) => {
       const changed = [...e.created, ...e.modified, ...e.removed].filter(isBuildFile);
-      if (!changed.length) return;
+      if (!changed.length) {
+        // A watcher may report only the removed folder, without the build scripts inside it.
+        const { root, model } = useBuild.getState();
+        if (root && e.removed.length) {
+          const removed = insideAnyOf(e.removed);
+          if (model?.gradle?.some(({ dir }) => removed(isAbsolutePath(dir) ? dir : dir ? `${root}/${dir}` : root)))
+            scheduleRecheck();
+        }
+        return;
+      }
       // Changes the IDE's own saves didn't make came from outside (a VCS update, another tool),
       // also for a build file open in a tab.
       if (changedOutsideIde(changed)) noteExternalBuildChange();

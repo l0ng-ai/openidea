@@ -346,6 +346,51 @@ Names assigned conditionally or in another block, names declared `global` or `no
 
 The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDivisionByZero` suppresses it. It does not constant-fold expressions, and unlike PyCharm it does not use type inference for the dividend or check calls such as `divmod(x, 0)`, `operator.floordiv` or `Fraction(x, 0)`.
 
+### Set function to literal
+
+A call to the built-in `set` with one literal argument — such as `set([1, 2])`, `set((1, 2))` or `set({1, 2})` — is reported as a weak warning **Function call can be replaced with set literal** on the whole call, since it can be written as `{1, 2}` instead. The argument may be a non-empty list literal, a non-empty tuple literal (including a single-element tuple such as `(1,)` and a parenthesized tuple literal such as `((1, 2))`), or a non-empty set literal, and a trailing comma after the argument is allowed. `set([1, 2])`, `set((1, 2))` and `set({1, 2})` are rewritten as `{1, 2}`, `set((1,))` as `{1}`, and `set([*xs])` as `{*xs}`.
+
+`set()` without arguments, empty literals (`set([])`, `set(())`, `set({})`), string arguments such as `set("ab")`, dictionary literals such as `set({1: 2})` (PyCharm reports these, but rewriting `set({1: 2})` to `{1: 2}` would produce a dictionary), generator and comprehension arguments, parenthesized non-tuples such as `set((x))`, calls with multiple or keyword arguments or `*`/`**` unpacking, calls with comments inside them, calls with syntax errors, and calls where the file binds or imports the name `set` anywhere are left alone.
+
+With the caret in the reported call, `⌥⏎` / `Alt+Enter` offers **Replace function call with set literal**, which replaces the whole call with a set literal keeping the elements' source text. The fix is offered only when the call is on one line; a multi-line call is still reported but has no quick fix.
+
+The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PySetFunctionToLiteral` suppresses it. Unlike PyCharm, it does not use type information.
+
+### Too broad exception clause
+
+A bare `except:` clause, or an `except` clause that catches a plain `Exception` or `BaseException` name, is reported as a weak warning **Too broad exception clause**. The name is resolved from the syntax tree only: `except Exception` and `except BaseException` are reported when the name is not bound or imported anywhere in the file, so a user-defined `class Exception`, `Exception = …` or `from foo import Exception` is not reported. When the clause has an `as` target such as `except Exception as e:`, it is reported only when the target name is never referenced in the clause body; a reference anywhere in the body counts, including inside nested blocks, attribute access such as `e.args` and calls such as `print(e)`, while rebinding the name (an assignment target, parameter, definition, `for`, `with` or `except` target, import alias, keyword argument name or match capture) does not. A clause whose body directly contains a `raise` statement is not reported, while a `raise` nested inside an `if`, `try` or other inner statement does not prevent the warning.
+
+Qualified names such as `builtins.Exception`, tuples such as `except (Exception, ValueError):`, parenthesized names such as `except (Exception):`, aliases, other exception types such as `ValueError` and `except*` clauses are not reported. A bare `except:` is reported on the `except` keyword, and `except Exception` or `except BaseException` is reported on the exception name. The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyBroadException` suppresses it. It does not resolve aliases to `Exception` or `BaseException` and, conservatively, counts a reference to a shadowing name in an inner scope as a use of the target, so it may report fewer problems than PyCharm's full name resolution. No quick fix is offered.
+
+### Incorrect property definition
+
+A property getter, setter or deleter in a class body whose definition does not match what Python's `property` descriptor expects is reported as a warning:
+
+- a method decorated with `@x.setter` or `@x.deleter` whose name differs from `x` is reported on the decorator as **Names of function and decorator don't match; property accessor is not created**;
+- a getter (`@property`) whose signature is not `(self)` is reported as **Getter signature should be (self)**, a setter (`@x.setter`) whose signature is not `(self, value)` as **Setter signature should be (self, value)** and a deleter (`@x.deleter`) whose signature is not `(self)` as **Deleter signature should be (self)**. Parameters with defaults and annotations are counted; a first parameter other than `self` is reported, and parameter lists with `*`, `**` or `/` markers or syntax errors are skipped;
+- a getter whose body has no `return` with a value, `yield`/`yield from` or `raise` is reported as **Getter should return or yield something**; a bare `return` does not count. A setter or deleter whose body has a `return` with a value or yields is reported as **Setter should not return a value** or **Deleter should not return a value**. Nested functions, classes and lambdas are not searched. The return checks are skipped for methods decorated with `abstractmethod` or `abstractproperty` (including through another module, matched by the decorator's last name component) and for classes whose bases include `Protocol` or `typing.Protocol`.
+
+The class-body call form `x = property(...)` is checked conservatively for literal keyword arguments: `doc` with a literal that is not a string (a number, a list, dictionary, set or tuple literal, `True`, `False` or `None`) is reported as **The doc parameter should be a string**, and `fget`, `fset` or `fdel` with a literal that is not callable (a number, a string, a list, dictionary, set or tuple literal, `True` or `False`; `None` is accepted) is reported as **Strange argument; a callable is expected**. Names, lambdas, calls and other expressions are accepted without resolution, and positional arguments are not checked.
+
+With the caret on a reported signature, `⌥⏎` / `Alt+Enter` offers **Update parameters**. It replaces the parameter list from `(` to `)` with the existing first parameter (or `self` when there is none) and, for a setter, the existing second parameter (or `value` when there is none), keeping the return annotation and everything after the closing parenthesis. The action is not offered when the parameter list spans lines or contains a comment.
+
+The check reads only the syntax tree, does not resolve names and does not depend on basedpyright or Ruff. Unlike PyCharm it does not resolve named callables passed to `fget`, `fset` or `fdel` (including ones from other files) and does not check their signatures or return types. `# noinspection PyPropertyDefinition` suppresses it.
+
+### Duplicate dictionary keys
+
+A dictionary literal or `dict(…)` call that lists the same statically known key more than once is reported as a warning **Dictionary contains duplicate keys `a`** on each occurrence of the key. Both forms are checked: a dictionary display such as `{'a': 1, 'a': 2}`, and `dict` calls with keyword arguments such as `dict(a=1, a=2)` or with a single list or tuple literal of two-element tuples such as `dict([('a', 1), ('a', 2)])` or `dict((('a', 1), ('a', 2)))`. A `dict` call is checked only when the file does not bind or import the name `dict` anywhere.
+
+Keys are compared by value where the syntax allows it:
+
+- string literals are decoded, so `'a'`, `"a"` and `'''a'''` are the same key, as are `"\x61"`, `"\u0061"` and `"a"`; prefixes are handled, raw strings keep their backslashes (`r"\n"` is not `"\n"`), plain f-strings without replacement fields count as strings, and bytes literals (`b"a"`, `rb"a"`) are kept in a separate namespace from strings so `b"a"` and `"a"` are not reported as duplicates;
+- numeric literals are normalised to their value, including unary `+` and `-` and complex literals, so `1`, `1.0`, `1e0`, `0x1`, `+1` and `1+0j` are the same key, as are `0`, `-0`, `0.0` and `0j`, while `1j` is only `1j`; integers are compared exactly and floats as IEEE doubles;
+- `True`, `False` and `None` are compared as written and are not equated with `1` and `0`;
+- plain variable names and dotted attribute chains such as `x` and `a.b` are compared by their source text, so `{x: 1, x: 2}` and `{a.b: 1, a.b: 2}` are reported, while a name and a string with the same text are different keys.
+
+Calls, subscripts, tuples, lists, dictionaries, sets, comprehensions, unpacking (`**d`), parenthesized keys and f-strings with replacement fields are dynamic and skipped, as is any literal whose escapes cannot be decoded reliably (for example `\N{…}` names). In a `dict(…)` call only keyword arguments and the elements of a single list or tuple literal that are two-element tuples are checked; other arguments are skipped.
+
+With the caret on a reported key in a dictionary literal, `⌥⏎` / `Alt+Enter` offers **Remove this key**, which removes the entry (`key: value`) and its separator comma — the following comma when there is one, otherwise the preceding one — keeping the remaining entries intact. No fix is offered for `dict(…)` calls, for an entry containing comments, or for an entry spanning lines. The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDictDuplicateKeys` suppresses it. Unlike PyCharm, it does not conflate bytes and string keys, and it cannot resolve references or evaluate dynamic key expressions.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
