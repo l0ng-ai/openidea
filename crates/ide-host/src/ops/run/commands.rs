@@ -630,7 +630,7 @@ fn tomcat_lib_modules(
     mapped
 }
 
-/// The only jar in `lib` named `<artifactId>.jar` or `<artifactId>-*.jar`: matches a module whose
+/// The only jar in `lib` named `<artifactId>.jar` or `<artifactId>-<some version>.jar`: matches a module whose
 /// archive has another version, classifier or final name than the build model reports.
 fn unique_artifact_jar(lib: &std::path::Path, artifact_id: &str) -> Option<String> {
     let prefix = format!("{artifact_id}-");
@@ -642,7 +642,9 @@ fn unique_artifact_jar(lib: &std::path::Path, artifact_id: &str) -> Option<Strin
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".jar") && (name == bare || name.starts_with(&prefix)) {
+        // `core` is not the module of `core-utils-1.0.jar`.
+        let versioned = name.strip_prefix(&prefix).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        if name.ends_with(".jar") && (name == bare || versioned) {
             if found.is_some() {
                 return None;
             }
@@ -1171,5 +1173,9 @@ mod tests {
         write_jar("assets-2.0.jar", &["static/app.js", "messages.properties"]);
         let mapped = tomcat_lib_modules(&root, &cache, &model, &paths, &module, None, &state);
         assert_eq!(mapped[0].jar, std::path::PathBuf::from("WEB-INF/lib/assets-2.0.jar"));
+        // Another library whose name only starts with the artifact's.
+        std::fs::remove_file(lib.join("assets-2.0.jar")).unwrap();
+        write_jar("assets-pipeline-3.1.jar", &["other.txt"]);
+        assert!(tomcat_lib_modules(&root, &cache, &model, &paths, &module, None, &state).is_empty());
     }
 }
